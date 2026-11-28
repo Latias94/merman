@@ -509,6 +509,7 @@ fn inline_pipelines_reuse_unchanged_math_structure_but_revalidate_opaque_output(
     }
 }
 
+#[cfg(feature = "math")]
 #[test]
 fn inline_pipelines_project_renderer_owned_math_before_admission() {
     let projection = concat!(
@@ -579,6 +580,7 @@ fn inline_pipelines_project_renderer_owned_math_before_admission() {
     }
 }
 
+#[cfg(feature = "math")]
 #[test]
 fn resvg_seal_preserves_math_receipt_error_before_resource_closure_error() {
     let projection = "<g><path d=\"M0 0h1\"/></g>";

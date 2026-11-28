@@ -107,12 +107,16 @@ layout-elk = ["dep:merman-layout-elk", "merman-render-core/layout-elk", "merman-
 layout-grid = ["merman-render-flow?/layout-grid", "merman-render-graph?/layout-grid"]
 layout-layered = ["merman-render-flow?/layout-layered", "merman-render-graph?/layout-layered"]
 layout-shoal = ["dep:kurbo", "dep:merman-layout-shoal", "merman-render-core/shoal-bridge", "merman-render-flow?/layout-shoal", "merman-render-graph?/layout-shoal"]
-math = ["merman-render-core/math", "merman-render-sequence?/math"]
+math = [
+    "merman-render-core/math",
+    "merman-render-core/prepared-math-svg",
+    "merman-render-sequence?/math",
+]
 
 [dependencies]
 merman-model = { workspace = true, features = ["presentation-data", "compat-json", "html-entities"] }
 merman-render-charts = { workspace = true, optional = true }
-merman-render-core = { workspace = true, features = ["error-diagram", "euclid-geometry", "icon-registry", "prepared-math-svg", "svg-bounds", "svg-css-postprocess", "svg-fallback", "svg-identity", "svg-validation", "theme-svg"] }
+merman-render-core = { workspace = true, features = ["error-diagram", "euclid-geometry", "icon-registry", "math-labels", "svg-bounds", "svg-css-postprocess", "svg-fallback", "svg-identity", "svg-validation", "theme-svg"] }
 merman-render-flow = { workspace = true, optional = true }
 merman-render-graph = { workspace = true, optional = true }
 merman-render-sequence = { workspace = true, optional = true }
