@@ -76,6 +76,27 @@ pub fn write_backplate(
     fill: Color,
     border: Color,
 ) -> fmt::Result {
+    if let Some(backplate) = prepare_backplate(label_bounds, mode, fill, border) {
+        backplate.write(out)?;
+    }
+    Ok(())
+}
+
+/// A resolved native label backplate before it is projected to SVG or a scene.
+#[derive(Debug, Clone, Copy)]
+pub struct EdgeLabelBackplate {
+    pub bounds: kurbo::Rect,
+    pub radius: f64,
+    pub fill: Color,
+    pub stroke: Option<(Color, f64)>,
+}
+
+pub fn prepare_backplate(
+    label_bounds: kurbo::Rect,
+    mode: EdgeLabelBackground,
+    fill: Color,
+    border: Color,
+) -> Option<EdgeLabelBackplate> {
     let pill = mode == EdgeLabelBackground::Pill;
     // Auto samples an already painted surface. Repainting a translucent sample changes it.
     if mode == EdgeLabelBackground::Transparent
@@ -84,24 +105,36 @@ pub fn write_backplate(
         || label_bounds.width() <= 0.0
         || label_bounds.height() <= 0.0
     {
-        return Ok(());
+        return None;
     }
     let bounds = backplate_rect(label_bounds);
-    let radius = canonical_number(if pill { bounds.height() / 2.0 } else { 4.0 });
-    write!(
-        out,
-        r#"<rect class="merman-edge-label-background" x="{}" y="{}" width="{}" height="{}" rx="{radius}" ry="{radius}" "#,
-        canonical_number(bounds.x0),
-        canonical_number(bounds.y0),
-        canonical_number(bounds.width()),
-        canonical_number(bounds.height()),
-    )?;
-    write_color(out, "fill", fill, 1.0)?;
-    if pill {
-        write!(out, r#" stroke-width="{PILL_BORDER_WIDTH}" "#)?;
-        write_color(out, "stroke", border, 1.0)?;
+    Some(EdgeLabelBackplate {
+        bounds,
+        radius: if pill { bounds.height() / 2.0 } else { 4.0 },
+        fill,
+        stroke: pill.then_some((border, PILL_BORDER_WIDTH)),
+    })
+}
+
+impl EdgeLabelBackplate {
+    pub fn write(self, out: &mut impl Write) -> fmt::Result {
+        let bounds = self.bounds;
+        let radius = canonical_number(self.radius);
+        write!(
+            out,
+            r#"<rect class="merman-edge-label-background" x="{}" y="{}" width="{}" height="{}" rx="{radius}" ry="{radius}" "#,
+            canonical_number(bounds.x0),
+            canonical_number(bounds.y0),
+            canonical_number(bounds.width()),
+            canonical_number(bounds.height()),
+        )?;
+        write_color(out, "fill", self.fill, 1.0)?;
+        if let Some((border, width)) = self.stroke {
+            write!(out, r#" stroke-width="{width}" "#)?;
+            write_color(out, "stroke", border, 1.0)?;
+        }
+        out.write_str("/>")
     }
-    out.write_str("/>")
 }
 
 #[cfg(test)]

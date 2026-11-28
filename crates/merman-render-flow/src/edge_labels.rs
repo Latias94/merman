@@ -22,6 +22,16 @@ mod ordinary;
 pub mod svg;
 mod swimlane;
 
+#[cfg(all(
+    feature = "native-compact",
+    feature = "diagram-flowchart",
+    any(
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-shoal"
+    )
+))]
+pub(crate) use ordinary::adaptive_edge_label_ink;
 pub use ordinary::{FlowchartEdgeLabelPlacement, OrdinaryEdgeLabel, write_ordinary_edge_label};
 pub use swimlane::{SwimlaneEdgeLabel, SwimlaneEdgeLabelPaint};
 

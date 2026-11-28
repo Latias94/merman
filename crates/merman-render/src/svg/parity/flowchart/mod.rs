@@ -116,7 +116,7 @@ fn svg_services<'a>(options: &'a SvgExecution<'_>) -> FlowchartSvgServices<'a> {
         diagram_id,
         root_viewport: options.root_viewport(options.family_id(), diagram_id),
         operation: session.operation_context(),
-        work_meter: options.work_meter(),
+        work_meter: session.work_meter(),
         render_seed: options.seed(),
         timing: options.timing(),
         measurer: options.text_measurer(),

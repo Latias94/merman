@@ -385,6 +385,8 @@ pub(in crate::svg) fn finish_edge_route(
 pub struct LinearPaintedRoute {
     pub points: Vec<merman_render_core::LayoutPoint>,
     pub bounds: path_bounds::SvgPathBounds,
+    #[cfg(feature = "native-compact")]
+    pub label: Option<merman_render_core::LayoutLabel>,
 }
 
 #[cfg(all(
@@ -404,10 +406,6 @@ pub(in crate::svg) fn dagre_linear_painted_route(
         || !ctx.model.subgraphs.is_empty()
         || request.edge.from == request.edge.to
         || request.key.self_loop_segment_order().is_some()
-        || ctx
-            .model
-            .edge_label_for_occurrence(request.key, request.edge)
-            .is_some_and(|label| !label.is_empty())
     {
         return None;
     }
@@ -417,7 +415,18 @@ pub(in crate::svg) fn dagre_linear_painted_route(
         return None;
     }
     let prepared = prepare_edge_paint(request, le, route, scratch);
-    LinearPaintedRoute::from_line_data(prepared.curve.into_linear_points()?)
+    let shaft = LinearPaintedRoute::from_line_data(prepared.curve.into_linear_points()?)?;
+    #[cfg(feature = "native-compact")]
+    let shaft = shaft.with_label(
+        le.label.clone().map(|mut label| {
+            label.x += ctx.tx - request.origin_x;
+            label.y += ctx.ty - request.origin_y;
+            label
+        }),
+        &prepared.original_label_path_points,
+        &prepared.label_path_points,
+    );
+    Some(shaft)
 }
 
 #[cfg(all(
@@ -432,7 +441,7 @@ pub(in crate::svg) fn elk_straight_painted_route(
 ) -> Option<LinearPaintedRoute> {
     let ctx = request.ctx;
     let le = ctx.layout_edges_by_key.get(&request.key)?.materialized()?;
-    if le.from_cluster.is_some() || le.to_cluster.is_some() || le.label.is_some() {
+    if le.from_cluster.is_some() || le.to_cluster.is_some() {
         return None;
     }
     let [port_start, port_end] = le.points.as_slice() else {
@@ -461,7 +470,12 @@ pub(in crate::svg) fn elk_straight_painted_route(
         }
     }
     let prepared = prepare_edge_paint(request, le, route, scratch);
-    let shaft = LinearPaintedRoute::from_line_data(prepared.curve.into_straight_rounded_points()?)?;
+    let shaft = LinearPaintedRoute::from_line_data(prepared.curve.into_straight_rounded_points()?)?
+        .with_label(
+            prepared.label,
+            &prepared.original_label_path_points,
+            &prepared.label_path_points,
+        );
     let [start, end] = shaft.points.as_slice() else {
         return None;
     };
@@ -490,7 +504,34 @@ impl LinearPaintedRoute {
             round_linear_point(point)?;
             bounds.include_point(point.x, point.y);
         }
-        Some(Self { points, bounds })
+        Some(Self {
+            points,
+            bounds,
+            #[cfg(feature = "native-compact")]
+            label: None,
+        })
+    }
+
+    #[cfg(feature = "native-compact")]
+    fn with_label(
+        mut self,
+        label: Option<merman_render_core::LayoutLabel>,
+        original: &[merman_render_core::LayoutPoint],
+        clipped: &[merman_render_core::LayoutPoint],
+    ) -> Self {
+        use merman_render_core::svg_edge_parity::edge_label_geometry::position_linear_edge_label;
+
+        self.label = label.map(|mut label| {
+            let anchor = merman_render_core::LayoutPoint {
+                x: label.x,
+                y: label.y,
+            };
+            let resolved = position_linear_edge_label(anchor, original, clipped, &self.points);
+            label.x = resolved.x;
+            label.y = resolved.y;
+            label
+        });
+        self
     }
 }
 

@@ -103,26 +103,76 @@ pub fn position_edge_label(
     rendered_d: &str,
     points_were_explicitly_updated: bool,
 ) -> LayoutPoint {
+    position_edge_label_with(
+        dagre_anchor,
+        original_path_points,
+        label_path_points,
+        points_were_explicitly_updated,
+        |midpoint| is_label_coordinate_in_path(midpoint, rendered_d),
+    )
+}
+
+/// Resolve the same label offset directly from the emitted, rounded coordinates of a shaft
+/// containing only absolute moves and lines.
+pub fn position_linear_edge_label(
+    anchor: LayoutPoint,
+    original_path_points: &[LayoutPoint],
+    label_path_points: &[LayoutPoint],
+    painted_points: &[LayoutPoint],
+) -> LayoutPoint {
+    position_edge_label_with(
+        anchor,
+        Some(original_path_points),
+        label_path_points,
+        false,
+        |midpoint| {
+            let Some(needle_x) = js_rounded_number_string(midpoint.x) else {
+                return false;
+            };
+            let Some(needle_y) = js_rounded_number_string(midpoint.y) else {
+                return false;
+            };
+            painted_points
+                .iter()
+                .flat_map(|point| [point.x, point.y])
+                .any(|coordinate| {
+                    // Mermaid rounds the unsigned part of each path token, keeping its sign.
+                    let rounded = coordinate.round();
+                    let mut buffer = ryu_js::Buffer::new();
+                    let number = buffer.format_finite(rounded);
+                    number.contains(&needle_x) || number.contains(&needle_y)
+                })
+        },
+    )
+}
+
+fn position_edge_label_with(
+    anchor: LayoutPoint,
+    original_path_points: Option<&[LayoutPoint]>,
+    label_path_points: &[LayoutPoint],
+    points_were_explicitly_updated: bool,
+    retained_midpoint: impl FnOnce(&LayoutPoint) -> bool,
+) -> LayoutPoint {
     let path_was_updated = points_were_explicitly_updated
         || label_path_points
             .get(label_path_points.len() / 2)
-            .is_some_and(|midpoint| !is_label_coordinate_in_path(midpoint, rendered_d));
+            .is_some_and(|midpoint| !retained_midpoint(midpoint));
     if !path_was_updated {
-        return dagre_anchor;
+        return anchor;
     }
 
     let Some(updated_midpoint) = calc_label_position(label_path_points) else {
-        return dagre_anchor;
+        return anchor;
     };
     let Some(original_path_points) = original_path_points else {
         return updated_midpoint;
     };
     let Some(original_midpoint) = calc_label_position(original_path_points) else {
-        return dagre_anchor;
+        return anchor;
     };
     LayoutPoint {
-        x: dagre_anchor.x + (updated_midpoint.x - original_midpoint.x),
-        y: dagre_anchor.y + (updated_midpoint.y - original_midpoint.y),
+        x: anchor.x + (updated_midpoint.x - original_midpoint.x),
+        y: anchor.y + (updated_midpoint.y - original_midpoint.y),
     }
 }
 
@@ -195,6 +245,42 @@ mod tests {
         let actual = actual.expect("expected a label point");
         assert_eq!(actual.x, expected_x);
         assert_eq!(actual.y, expected_y);
+    }
+
+    #[test]
+    fn linear_label_probe_matches_mermaid_decimal_and_substring_rules() {
+        let original = [
+            LayoutPoint { x: 0.0, y: 0.0 },
+            LayoutPoint { x: 10.0, y: 0.0 },
+            LayoutPoint { x: 20.0, y: 0.0 },
+        ];
+        let clipped = [
+            LayoutPoint { x: -21.0, y: 0.0 },
+            LayoutPoint { x: -10.5, y: 300.0 },
+            LayoutPoint { x: 40.0, y: 0.0 },
+        ];
+        let anchor = LayoutPoint { x: 11.0, y: 8.0 };
+        for (painted, rendered) in [
+            (
+                [
+                    LayoutPoint { x: -10.5, y: 0.0 },
+                    LayoutPoint { x: 22.0, y: 0.0 },
+                ],
+                "M-10.5,0L22,0",
+            ),
+            (
+                [
+                    LayoutPoint { x: -101.0, y: 0.0 },
+                    LayoutPoint { x: 22.0, y: 0.0 },
+                ],
+                "M-101,0L22,0",
+            ),
+        ] {
+            let typed = position_linear_edge_label(anchor.clone(), &original, &clipped, &painted);
+            let parity =
+                position_edge_label(anchor.clone(), Some(&original), &clipped, rendered, false);
+            assert_eq!((typed.x, typed.y), (parity.x, parity.y), "{rendered}");
+        }
     }
 
     #[test]

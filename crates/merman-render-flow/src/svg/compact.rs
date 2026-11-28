@@ -1,5 +1,8 @@
 //! NativeCompact projection of an admitted, ungrouped Flowchart.
 
+use std::ops::Range;
+
+use kurbo::Rect;
 use merman_markup::theme_color::ThemeColor;
 use merman_model::{
     OperationPhase,
@@ -8,14 +11,14 @@ use merman_model::{
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::route_paint::RouteCommand;
 use merman_render_core::{
-    Bounds, Error, Result,
+    Bounds, Error, LayoutLabel, Result,
     paint_scene::{
-        self, PaintScene, SceneBox, SceneColor, SceneFontFamily, SceneGroup, SceneItem,
-        SceneMarkerRef, SceneMetadata, ScenePaint, ScenePath, ScenePathCommand, SceneRole,
-        SceneStroke, SceneTextStyle, SceneViewport,
+        self, PaintScene, SceneBox, SceneClipWindow, SceneColor, SceneFontFamily, SceneGroup,
+        SceneItem, SceneMarkerRef, SceneMetadata, ScenePaint, ScenePath, ScenePathCommand,
+        SceneRole, SceneStroke, SceneTextStyle, SceneViewport,
     },
     resources::OperationWorkMeter,
-    root_svg::{self, RootViewportContext},
+    root_svg,
     svg_output::SvgOutputProfile,
     text::{FontStyle, parse_css_font_stack},
     theme_svg::{elevation::HardShadows, marker::arrow_commands},
@@ -37,6 +40,7 @@ use super::paint::prepare_dagre_linear_edge_route;
 use super::{
     FlowchartSvgModelRequest, FlowchartSvgRoute, FlowchartSvgServices,
     defs::compact_classic_point_end,
+    edge_label_cutout,
     paint::with_flowchart_paint_context_in_phase,
     types::{FlowchartEdgeDataPointsScratch, FlowchartRenderCtx},
     viewbox::{FlowchartRenderedBoundsRequest, prepare_flowchart_rendered_bounds},
@@ -46,8 +50,10 @@ use super::{edge_geom::elk_straight_painted_route, paint::prepare_elk_clipped_ro
 #[cfg(feature = "layout-shoal")]
 use super::{edge_geom::paint_canonical_edge_commands, paint::charged_edge_route_request};
 
+mod captions;
 mod nodes;
 
+use captions::Captions;
 use nodes::PreparedNodes;
 
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
@@ -260,12 +266,8 @@ fn admit_edge(
         || edge.animate.is_some()
         || edge.animation.is_some()
         || edge.step.is_some()
-        || ctx
-            .model
-            .edge_label_for_occurrence(render_edge.key, edge)
-            .is_some_and(|label| !label.is_empty())
     {
-        return Err(unsupported(meter, "flowchart-edge-shape-style-or-label"));
+        return Err(unsupported(meter, "flowchart-edge-shape-or-style"));
     }
     let style = ctx.edge_style_plan.edge_for(render_edge.key)?;
     let layout = ctx
@@ -283,7 +285,6 @@ fn admit_edge(
             .edge_style_plan
             .animation_for(render_edge.key)?
             .is_active()
-        || (canonical_axis && layout.label().is_some())
         || materialized.is_some_and(|layout| {
             layout.start_label_left.is_some()
                 || layout.start_label_right.is_some()
@@ -305,12 +306,41 @@ fn reserve(items: &mut Vec<impl Sized>, additional: usize) -> Result<()> {
         .map_err(|_| invalid("Flowchart compact scene capacity"))
 }
 
+fn scene_box(bounds: Rect) -> SceneBox {
+    SceneBox {
+        x: bounds.x0,
+        y: bounds.y0,
+        width: bounds.width(),
+        height: bounds.height(),
+    }
+}
+
+fn contain_painted_bounds(mut view: root_svg::DiagramBounds, ink: Rect) -> root_svg::DiagramBounds {
+    let max_x = view.min_x + view.width;
+    if ink.x0 < view.min_x || ink.x1 > max_x {
+        view.min_x = view.min_x.min(ink.x0);
+        view.width = max_x.max(ink.x1) - view.min_x;
+    }
+    let max_y = view.min_y + view.height;
+    if ink.y0 < view.min_y || ink.y1 > max_y {
+        view.min_y = view.min_y.min(ink.y0);
+        view.height = max_y.max(ink.y1) - view.min_y;
+    }
+    view
+}
+
+struct EdgeSpan {
+    commands: Range<usize>,
+    marker: bool,
+    cutout: Option<usize>,
+}
+
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 fn append_linear_route(
     route: LinearPaintedRoute,
     commands: &mut Vec<ScenePathCommand>,
     meter: &OperationWorkMeter,
-) -> Result<Bounds> {
+) -> Result<(Bounds, Option<LayoutLabel>)> {
     meter.charge_emit_work(route.points.len())?;
     reserve(commands, route.points.len())?;
     for (index, point) in route.points.into_iter().enumerate() {
@@ -321,12 +351,15 @@ fn append_linear_route(
             ScenePathCommand::LineTo(point)
         });
     }
-    Ok(Bounds {
-        min_x: route.bounds.min_x,
-        min_y: route.bounds.min_y,
-        max_x: route.bounds.max_x,
-        max_y: route.bounds.max_y,
-    })
+    Ok((
+        Bounds {
+            min_x: route.bounds.min_x,
+            min_y: route.bounds.min_y,
+            max_x: route.bounds.max_x,
+            max_y: route.bounds.max_y,
+        },
+        route.label,
+    ))
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -370,7 +403,7 @@ fn render_scene(
     edges: &[FlowchartRenderEdge<'_>],
     hierarchy: &FlowchartHierarchyPlan<'_>,
     (canvas, shadows): (Option<SceneColor>, HardShadows<'_>),
-    root_viewport: &RootViewportContext<'_>,
+    services: &FlowchartSvgServices<'_>,
 ) -> Result<String> {
     let meter = ctx.work_meter;
     let root = hierarchy.root(None)?;
@@ -440,11 +473,11 @@ fn render_scene(
         .checked_mul(shadows.layer_count())
         .ok_or_else(|| meter.arithmetic_overflow())?;
     if shadow_count != 0 {
-        let elements = element_count
+        element_count = element_count
             .checked_add(shadow_count)
             .and_then(|count| count.checked_add(1))
             .ok_or_else(|| meter.arithmetic_overflow())?;
-        meter.preflight_svg_element_count(elements, OperationPhase::Emit)?;
+        meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
         meter.charge_emit_work(shadow_count)?;
     }
     let mut items = Vec::new();
@@ -469,14 +502,18 @@ fn render_scene(
     let mut min_y = bounds.min_y + ctx.ty;
     let mut max_x = bounds.max_x + ctx.tx;
     let mut max_y = bounds.max_y + ctx.ty;
-    if let Some(bounds) = node_bounds {
-        min_x = min_x.min(bounds.x0);
-        min_y = min_y.min(bounds.y0);
-        max_x = max_x.max(bounds.x1);
-        max_y = max_y.max(bounds.y1);
+    if let Some(bounds) = &node_bounds {
+        let geometry = bounds.geometry;
+        min_x = min_x.min(geometry.x0);
+        min_y = min_y.min(geometry.y0);
+        max_x = max_x.max(geometry.x1);
+        max_y = max_y.max(geometry.y1);
     }
     let mut commands = Vec::new();
     let mut ranges = Vec::new();
+    let mut windows = Vec::new();
+    let mut captions = Captions::default();
+    let use_cutouts = edge_label_cutout::applies(ctx, services);
     meter.charge_emit_work(edges.len())?;
     reserve(&mut ranges, edges.len())?;
     let mut scratch = FlowchartEdgeDataPointsScratch::default();
@@ -494,7 +531,19 @@ fn render_scene(
     for edge in edges {
         let edge = edge.as_ref();
         let start = commands.len();
-        let route_bounds: Bounds = match ctx.layout.route_contract {
+        if !ctx.layout.route_contract.is_canonical_axis()
+            && let Some(solved) = ctx.layout_edges_by_key.get(&edge.key)
+            && solved.label().is_some()
+        {
+            let label_route_work = solved
+                .points()
+                .len()
+                .max(2)
+                .checked_mul(8)
+                .ok_or_else(|| meter.arithmetic_overflow())?;
+            meter.charge_emit_work(label_route_work)?;
+        }
+        let (route_bounds, label) = match ctx.layout.route_contract {
             #[cfg(feature = "layout-dagre")]
             FlowchartSvgRoute::DagreParity => {
                 let route = prepare_dagre_linear_edge_route(ctx, edge, hierarchy, &mut scratch)?
@@ -515,7 +564,7 @@ fn render_scene(
             }
             #[cfg(feature = "layout-shoal")]
             FlowchartSvgRoute::CanonicalAxis(axis) => {
-                let (request, _) = charged_edge_route_request(ctx, edge, hierarchy)?;
+                let (request, offsets) = charged_edge_route_request(ctx, edge, hierarchy)?;
                 let bounds = paint_canonical_edge_commands(
                     request,
                     axis,
@@ -527,7 +576,17 @@ fn render_scene(
                 if commands.len() - start < 2 {
                     return Err(unsupported(meter, "flowchart-shoal-painted-route"));
                 }
-                bounds
+                let label = ctx
+                    .layout_edges_by_key
+                    .get(&edge.key)
+                    .and_then(|edge| edge.label())
+                    .cloned()
+                    .map(|mut label| {
+                        label.x += ctx.tx - offsets.origin_x;
+                        label.y += ctx.ty - offsets.origin_y;
+                        label
+                    });
+                (bounds, label)
             }
             _ => return Err(invalid("unadmitted Flowchart compact route contract")),
         };
@@ -535,16 +594,57 @@ fn render_scene(
         min_y = min_y.min(route_bounds.min_y);
         max_x = max_x.max(route_bounds.max_x);
         max_y = max_y.max(route_bounds.max_y);
-        ranges.push((
-            start..commands.len(),
-            flowchart_edge_marker_end_base(edge.edge).is_some(),
-        ));
+        let gap = captions.push(
+            ctx,
+            hierarchy,
+            edge,
+            label,
+            services.work_meter,
+            &mut element_count,
+        )?;
+        let cutout = if let Some(gap) = gap.filter(|_| use_cutouts) {
+            element_count = element_count
+                .checked_add(3)
+                .ok_or_else(|| meter.arithmetic_overflow())?;
+            meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
+            let outset = edge_label_cutout::frame_outset(ctx, edge.key)?;
+            let shaft = Rect::new(
+                route_bounds.min_x,
+                route_bounds.min_y,
+                route_bounds.max_x,
+                route_bounds.max_y,
+            );
+            let index = windows.len();
+            reserve(&mut windows, 1)?;
+            windows.push(SceneClipWindow {
+                frame: scene_box(shaft.union(gap).inflate(outset, outset)),
+                cutout: scene_box(gap),
+            });
+            Some(index)
+        } else {
+            None
+        };
+        ranges.push(EdgeSpan {
+            commands: start..commands.len(),
+            marker: flowchart_edge_marker_end_base(edge.edge).is_some(),
+            cutout,
+        });
     }
     meter.checkpoint(OperationPhase::Emit)?;
 
-    let root_bounds =
+    if let Some(bounds) = captions.bounds() {
+        min_x = min_x.min(bounds.x0);
+        min_y = min_y.min(bounds.y0);
+        max_x = max_x.max(bounds.x1);
+        max_y = max_y.max(bounds.y1);
+    }
+    let mut root_bounds =
         root_svg::DiagramBounds::from_extents(min_x, min_y, max_x, max_y, config.diagram_padding);
-    let view = root_viewport
+    if let Some(bounds) = node_bounds {
+        root_bounds = contain_painted_bounds(root_bounds, bounds.strokes);
+    }
+    let view = services
+        .root_viewport
         .plan(
             root_svg::RootViewportSpec::mermaid(root_bounds, config.use_max_width)
                 .with_max_width(root_svg::RootMaxWidth::CssSixSignificant(root_bounds.width)),
@@ -552,18 +652,29 @@ fn render_scene(
         .view_box()
         .ok_or_else(|| invalid("Flowchart compact viewport has no viewBox"))?;
     reserve(&mut items, ranges.len())?;
-    for (span, marker) in ranges {
-        items.push(SceneItem::Path(ScenePath {
-            commands: &commands[span],
+    for edge in ranges {
+        let path = ScenePath {
+            commands: &commands[edge.commands],
             paint: ScenePaint {
                 fill: None,
                 stroke: Some(connector),
             },
             start_marker: None,
-            end_marker: marker.then_some(SceneMarkerRef(0)),
-        }));
+            end_marker: edge.marker.then_some(SceneMarkerRef(0)),
+        };
+        let item = if let Some(index) = edge.cutout {
+            SceneItem::WindowedPath {
+                path,
+                window: &windows[index],
+            }
+        } else {
+            SceneItem::Path(path)
+        };
+        items.push(item);
     }
-    let groups = [
+    let runs = captions.runs(meter)?;
+    let caption_items = captions.items(&runs, text_style, meter)?;
+    let mut groups = [
         SceneGroup {
             id: None,
             role: SceneRole::Depth,
@@ -576,10 +687,21 @@ fn render_scene(
         },
         SceneGroup {
             id: None,
+            role: SceneRole::EdgeLabel,
+            items: &caption_items,
+        },
+        SceneGroup {
+            id: None,
             role: SceneRole::Node,
             items: &items[..edge_layer_start],
         },
     ];
+    let group_end = if caption_items.is_empty() {
+        groups.swap(2, 3);
+        3
+    } else {
+        groups.len()
+    };
     let marker_style = ctx
         .native
         .map_or(MarkerStyle::Classic, |native| native.form.marker_style);
@@ -610,7 +732,7 @@ fn render_scene(
         },
         metadata: SceneMetadata::default(),
         markers,
-        groups: &groups[usize::from(depth_items.is_empty())..],
+        groups: &groups[usize::from(depth_items.is_empty())..group_end],
     };
     paint_scene::write_svg(&scene, ctx.diagram_id, meter)
 }
@@ -633,16 +755,7 @@ pub fn render_native_compact(
         request,
         services,
         OperationPhase::Emit,
-        |ctx, edges, hierarchy| {
-            render_scene(
-                request,
-                ctx,
-                edges,
-                hierarchy,
-                paint,
-                &services.root_viewport,
-            )
-        },
+        |ctx, edges, hierarchy| render_scene(request, ctx, edges, hierarchy, paint, services),
     )
 }
 

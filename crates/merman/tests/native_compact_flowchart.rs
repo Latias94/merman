@@ -296,6 +296,78 @@ F --> G{{Prepare}}";
 
 #[cfg(feature = "layout-dagre")]
 #[test]
+fn compact_flowchart_zero_padding_keeps_the_circle_and_diamond_strokes() {
+    let assert_contains = |view: [f64; 4], bounds: [f64; 4]| {
+        let [left, top, width, height] = view;
+        let [min_x, min_y, max_x, max_y] = bounds;
+        assert!(
+            left <= min_x + 1e-6
+                && top <= min_y + 1e-6
+                && left + width >= max_x - 1e-6
+                && top + height >= max_y - 1e-6,
+            "{view:?} must contain {bounds:?}"
+        );
+    };
+    let render_shape = |body, tag, check: &dyn Fn(roxmltree::Node<'_, '_>, [f64; 4])| {
+        let svg = render(body, compact_request()).unwrap();
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let root = document.root_element();
+        let shape = root
+            .descendants()
+            .find(|node| node.has_tag_name(tag))
+            .unwrap();
+        check(shape, paint::view_box(root));
+    };
+    let number = |node: roxmltree::Node<'_, '_>, name| -> f64 {
+        node.attribute(name).unwrap().parse().unwrap()
+    };
+    render_shape("flowchart LR\nA((X))", "circle", &|circle, view| {
+        let center_x = number(circle, "cx");
+        let center_y = number(circle, "cy");
+        let extent = number(circle, "r") + number(circle, "stroke-width") / 2.0;
+        assert_contains(
+            view,
+            [
+                center_x - extent,
+                center_y - extent,
+                center_x + extent,
+                center_y + extent,
+            ],
+        );
+    });
+    render_shape("flowchart LR\nA{X}", "polygon", &|diamond, view| {
+        let points: Vec<[f64; 2]> = diamond
+            .attribute("points")
+            .unwrap()
+            .split_ascii_whitespace()
+            .map(|pair| {
+                let (x_text, y_text) = pair.split_once(',').unwrap();
+                [x_text.parse().unwrap(), y_text.parse().unwrap()]
+            })
+            .collect();
+        let (min_x, max_x) = (points[3][0], points[1][0]);
+        let (min_y, max_y) = (points[2][1], points[0][1]);
+        let width = max_x - min_x;
+        let height = max_y - min_y;
+        let radius = number(diamond, "stroke-width") / 2.0;
+        let length = width.hypot(height);
+        let (outset_x, outset_y) = (radius * length / height, radius * length / width);
+        assert!(outset_x > radius && outset_x < 4.0 * radius);
+        assert!(outset_y > radius && outset_y < 4.0 * radius);
+        assert_contains(
+            view,
+            [
+                min_x - outset_x,
+                min_y - outset_y,
+                max_x + outset_x,
+                max_y + outset_y,
+            ],
+        );
+    });
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
 fn compact_flowchart_hard_shadows_follow_circle_and_diamond_contours() {
     let body = "flowchart LR\nA((Loop)) --> B{Choose} --> C[(Store)]";
     let request = compact_request()
@@ -569,20 +641,133 @@ fn compact_flowchart_transparent_canvas_rejects_blurred_elevation() {
     assert_compact_unsupported(render(source, request), "flowchart-native-material");
 }
 
+#[test]
+fn compact_flowchart_places_caption_rows_at_the_parity_anchor() {
+    let source = "flowchart LR\nA[Plan] -->|Review before<br/>ticket &amp; ship| B[Done]";
+    let translate = |node: roxmltree::Node<'_, '_>| -> [f64; 2] {
+        node.attribute("transform")
+            .unwrap()
+            .strip_prefix("translate(")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap()
+            .split([',', ' '])
+            .filter(|part| !part.is_empty())
+            .map(|part| part.parse().unwrap())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap()
+    };
+    for config in [
+        #[cfg(feature = "layout-dagre")]
+        FLOWCHART_CONFIG,
+        #[cfg(feature = "layout-elk")]
+        ELK_CONFIG,
+        #[cfg(feature = "layout-shoal")]
+        SHOAL_CONFIG,
+    ] {
+        let parity = render_with_config(config, source, SvgRequest::default()).unwrap();
+        let compact = render_with_config(config, source, compact_request()).unwrap();
+        let parity = roxmltree::Document::parse(&parity).unwrap();
+        let compact = roxmltree::Document::parse(&compact).unwrap();
+        let original = parity
+            .descendants()
+            .find(|node| {
+                node.attribute("class") == Some("edgeLabel")
+                    && node.attribute("transform").is_some()
+            })
+            .unwrap();
+        let original_label = original.first_element_child().unwrap();
+        let [edge_x, edge_y] = translate(original);
+        let [label_x, label_y] = translate(original_label);
+        let original_rows: Vec<_> = original_label
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("row text-outer-tspan"))
+            .collect();
+        let root = compact.root_element();
+        let group = root
+            .children()
+            .find(|node| node.attribute("data-scene-role") == Some("edge-label"))
+            .unwrap();
+        assert_eq!(
+            group
+                .prev_sibling_element()
+                .unwrap()
+                .attribute("data-scene-role"),
+            Some("edge")
+        );
+        assert_eq!(
+            group
+                .next_sibling_element()
+                .unwrap()
+                .attribute("data-scene-role"),
+            Some("node")
+        );
+        let plate = group.first_element_child().unwrap();
+        assert!(plate.has_tag_name("rect"));
+        assert_eq!(plate.attribute("fill-opacity"), Some("0.5"));
+        let label = group.last_element_child().unwrap();
+        assert!(label.has_tag_name("text"));
+        let size = label
+            .attribute("font-size")
+            .unwrap()
+            .strip_suffix("px")
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        let rows: Vec<_> = label
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), original_rows.len());
+        let em = |row: roxmltree::Node<'_, '_>, attribute| {
+            row.attribute(attribute)
+                .unwrap()
+                .strip_suffix("em")
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+        };
+        for ((row, original), expected) in rows
+            .into_iter()
+            .zip(original_rows)
+            .zip(["Review before", "ticket & ship"])
+        {
+            assert!(row.has_tag_name("tspan"));
+            assert_eq!(row.text(), Some(expected));
+            assert_eq!(
+                row.text().unwrap(),
+                original
+                    .children()
+                    .filter_map(|word| word.text())
+                    .collect::<String>(),
+            );
+            let coordinate = |attribute| row.attribute(attribute).unwrap().parse::<f64>().unwrap();
+            assert!((coordinate("x") - (edge_x + label_x)).abs() < 1e-6);
+            let original_baseline =
+                edge_y + label_y + (em(original, "y") + em(original, "dy")) * size;
+            assert!((coordinate("y") + coordinate("dy") - original_baseline).abs() < 1e-6);
+        }
+        assert_eq!(shafts(root), shafts(parity.root_element()));
+        assert!(
+            !root
+                .descendants()
+                .any(|node| node.has_tag_name("style") || node.has_tag_name("foreignObject"))
+        );
+    }
+}
+
 #[cfg(feature = "layout-dagre")]
 #[test]
-fn compact_flowchart_refuses_an_edge_label_without_falling_back() {
-    let source = "flowchart LR\nA[Plan] -->|Review| B[Ship]";
+fn compact_flowchart_refuses_a_markdown_edge_label_without_falling_back() {
+    let source = concat!("flowchart LR\nA[Plan] -->", r#"|"`**Review**`"| B[Ship]"#);
     let parity = render(source, SvgRequest::default()).unwrap();
     assert!(parity.contains("Review"));
-    let error = render(source, compact_request()).unwrap_err();
-    assert!(matches!(
-        error,
-        RenderError::Svg(merman_render::Error::UnsupportedSvgOutputProfile {
-            profile: SvgOutputProfile::NativeCompact,
-            ..
-        })
-    ));
+    assert_compact_unsupported(
+        render(source, compact_request()),
+        "flowchart-edge-label-text",
+    );
 }
 
 #[cfg(feature = "layout-dagre")]
@@ -693,7 +878,7 @@ fn compact_flowchart_elk_explicit_rounded_keeps_the_default_shaft() {
 
 #[cfg(feature = "layout-elk")]
 #[test]
-fn compact_flowchart_elk_refuses_rounded_bends_line_hops_and_labels() {
+fn compact_flowchart_elk_refuses_rounded_bends_and_line_hops() {
     let line_hops = ELK_CONFIG.replace("lineHops: false", "lineHops: true");
     let bent = "flowchart TB\nA[Plan] --> Z[Ship]\nB[Check] --> Z\nC[Read] --> Z\nlinkStyle 0 interpolate rounded";
     let parity = render_with_config(ELK_CONFIG, bent, SvgRequest::default()).unwrap();
@@ -709,11 +894,6 @@ fn compact_flowchart_elk_refuses_rounded_bends_line_hops_and_labels() {
             "flowchart LR\nA[Plan] --> B[Ship]",
             "flowchart-elk-line-hops",
         ),
-        (
-            ELK_CONFIG,
-            "flowchart LR\nA[Plan] -->|Review| B[Ship]",
-            "flowchart-edge-shape-style-or-label",
-        ),
     ] {
         let error = render_with_config(config, body, compact_request()).unwrap_err();
         assert!(
@@ -723,6 +903,92 @@ fn compact_flowchart_elk_refuses_rounded_bends_line_hops_and_labels() {
         }) if reason == expected),
             "{error:?}"
         );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn compact_flowchart_shoal_cuts_out_a_transparent_caption_with_exact_limits() {
+    let source = "flowchart LR\nA[Plan] -->|Review| B[Check]\nB --> C[Ship]";
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"monograph","form":{"edge_label_bg":"transparent"}}"#,
+            None,
+        )
+        .unwrap();
+    let request = compact_request()
+        .with_native_theme(ThemeSelection::compiled(theme))
+        .with_background(Color::TRANSPARENT);
+    let parity = render_with_config(
+        SHOAL_CONFIG,
+        source,
+        request
+            .clone()
+            .with_output_profile(SvgOutputProfile::MermaidV12Parity),
+    )
+    .unwrap();
+    assert!(parity.contains("#compact-flow{font-weight:600;}"));
+    let svg = render_with_config(SHOAL_CONFIG, source, request.clone()).unwrap();
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let root = document.root_element();
+    let paths: Vec<_> = shaft_nodes(root).collect();
+    assert_eq!(paths.len(), 2);
+    let clip = root
+        .descendants()
+        .find(|node| node.has_tag_name("clipPath"))
+        .unwrap();
+    let id = clip.attribute("id").unwrap();
+    assert!(id.starts_with("compact-flow-scene-window-"));
+    assert_eq!(
+        paths[0].attribute("clip-path"),
+        Some(format!("url(#{id})").as_str())
+    );
+    assert!(paths[1].attribute("clip-path").is_none());
+    assert_eq!(
+        clip.first_element_child().unwrap().attribute("clip-rule"),
+        Some("evenodd")
+    );
+    let label = root
+        .children()
+        .find(|node| node.attribute("data-scene-role") == Some("edge-label"))
+        .unwrap();
+    assert!(!label.children().any(|node| node.has_tag_name("rect")));
+    assert_eq!(
+        label
+            .first_element_child()
+            .unwrap()
+            .attribute("font-weight"),
+        Some("600")
+    );
+    assert!(
+        label
+            .descendants()
+            .any(|node| node.has_tag_name("tspan") && node.text() == Some("Review"))
+    );
+    for (limit, actual, name) in [
+        (
+            ResourceLimitId::MaxSvgElements,
+            root.descendants()
+                .filter(roxmltree::Node::is_element)
+                .count(),
+            "max_svg_elements",
+        ),
+        (ResourceLimitId::MaxSvgBytes, svg.len(), "max_svg_bytes"),
+    ] {
+        let render_capped = |maximum| {
+            let mut request = request.clone();
+            request.environment = request.environment.with_resource_policy(
+                RenderResourcePolicy::unbounded_for_trusted_input()
+                    .with_limit(limit, maximum)
+                    .unwrap(),
+            );
+            render_with_config(SHOAL_CONFIG, source, request)
+        };
+        assert_eq!(render_capped(actual).unwrap(), svg);
+        assert!(matches!(
+            render_capped(actual - 1),
+            Err(RenderError::ResourceLimitExceeded(error)) if error.id == name
+        ));
     }
 }
 

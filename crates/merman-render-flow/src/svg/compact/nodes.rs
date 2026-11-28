@@ -26,7 +26,9 @@ use crate::{
     svg_label::FlowchartSvgLabelRenderPlan,
 };
 
-use super::{FlowchartRenderCtx, admit_token, invalid, reserve, resolved_color, unsupported};
+use super::{
+    FlowchartRenderCtx, admit_token, invalid, reserve, resolved_color, scene_box, unsupported,
+};
 
 #[derive(Default)]
 struct Contours {
@@ -91,6 +93,48 @@ impl NodeContour {
             Geometry::Rect(_) | Geometry::Circle { .. } | Geometry::Diamond(_)
         )
     }
+
+    fn bounds(&self) -> Rect {
+        let surface = self.bounds;
+        Rect::from_origin_size((surface.x, surface.y), (surface.width, surface.height))
+    }
+
+    fn stroke_bounds(&self, contours: &Contours, stroke: Option<SceneStroke>) -> Rect {
+        let bounds = self.bounds();
+        let Some(stroke) = stroke.filter(|stroke| stroke.color.alpha > 0.0) else {
+            return bounds;
+        };
+        let radius = stroke.width / 2.0;
+        let points = match self.geometry {
+            Geometry::Diamond(start) => &contours.points[start..start + 4],
+            Geometry::Hexagon(start) => &contours.points[start..start + 6],
+            _ => return bounds.inflate(radius, radius),
+        };
+        polygon_stroke_bounds(points, bounds, radius)
+    }
+}
+
+fn polygon_stroke_bounds(points: &[[f64; 2]], bounds: Rect, radius: f64) -> Rect {
+    const SVG_DEFAULT_MITER_LIMIT: f64 = 4.0;
+
+    let mut bounds = bounds.inflate(radius, radius);
+    let point = |index: usize| Point::new(points[index][0], points[index][1]);
+    for index in 0..points.len() {
+        let vertex = point(index);
+        let previous = point((index + points.len() - 1) % points.len());
+        let next = point((index + 1) % points.len());
+        let incoming = (vertex - previous).normalize();
+        let outgoing = (next - vertex).normalize();
+        let turn = incoming.cross(outgoing);
+        let divisor = 1.0 + incoming.dot(outgoing);
+        if turn == 0.0 || !(2.0 / SVG_DEFAULT_MITER_LIMIT.powi(2)..).contains(&divisor) {
+            continue;
+        }
+        let joined = incoming + outgoing;
+        let offset = Vec2::new(joined.y, -joined.x) * (radius * turn.signum() / divisor);
+        bounds = bounds.union_pt(vertex + offset);
+    }
+    bounds
 }
 
 impl Contours {
@@ -254,19 +298,15 @@ impl Contours {
     }
 }
 
-fn scene_box(bounds: Rect) -> SceneBox {
-    SceneBox {
-        x: bounds.x0,
-        y: bounds.y0,
-        width: bounds.width(),
-        height: bounds.height(),
-    }
-}
-
 struct NodePaint {
     contour: NodeContour,
     surface: ScenePaint,
     rows: Range<usize>,
+}
+
+pub(super) struct NodeExtents {
+    pub geometry: Rect,
+    pub strokes: Rect,
 }
 
 #[derive(Default)]
@@ -461,8 +501,8 @@ impl<'a> PreparedNodes<'a> {
         depth: &mut Vec<SceneItem<'scene>>,
         shadows: HardShadows<'_>,
         meter: &OperationWorkMeter,
-    ) -> Result<Option<Rect>> {
-        let mut bounds: Option<Rect> = None;
+    ) -> Result<Option<NodeExtents>> {
+        let mut bounds: Option<NodeExtents> = None;
         for (index, node) in self.nodes.iter().enumerate() {
             if index.is_multiple_of(64) {
                 meter.checkpoint(OperationPhase::Emit)?;
@@ -475,18 +515,23 @@ impl<'a> PreparedNodes<'a> {
                     .copied()
                     .map(SceneItem::Text),
             );
-            let surface = contour.bounds;
-            let extents = if contour.has_native_silhouette() {
+            let geometry = if contour.has_native_silhouette() {
                 depth.extend(
                     shadows
                         .layers()
                         .map(|(offset, paint)| contour.item(&self.contours, paint, offset)),
                 );
-                shadows.bounds(surface)
+                shadows.bounds(contour.bounds)
             } else {
-                Rect::from_origin_size((surface.x, surface.y), (surface.width, surface.height))
+                contour.bounds()
             };
-            bounds = Some(bounds.map_or(extents, |bounds| bounds.union(extents)));
+            let strokes = contour.stroke_bounds(&self.contours, node.surface.stroke);
+            bounds = Some(
+                bounds.map_or(NodeExtents { geometry, strokes }, |bounds| NodeExtents {
+                    geometry: bounds.geometry.union(geometry),
+                    strokes: bounds.strokes.union(strokes),
+                }),
+            );
         }
         Ok(bounds)
     }

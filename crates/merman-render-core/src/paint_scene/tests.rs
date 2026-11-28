@@ -357,6 +357,95 @@ fn compact_scene_honors_cumulative_id_projection() {
 }
 
 #[test]
+fn compact_scene_escapes_text_runs_and_scopes_a_window_to_its_shaft() {
+    let commands = [
+        ScenePathCommand::MoveTo([0.0, 10.0]),
+        ScenePathCommand::LineTo([40.0, 10.0]),
+    ];
+    let window = SceneClipWindow {
+        frame: VIEW_BOX,
+        cutout: SceneBox {
+            x: 10.0,
+            y: 5.0,
+            width: 20.0,
+            height: 20.0,
+        },
+    };
+    let runs = [
+        SceneTextRun {
+            text: "<check>",
+            position: [20.0, 10.0],
+            dy: 0.0,
+        },
+        SceneTextRun {
+            text: "Ship & verify",
+            position: [20.0, 24.0],
+            dy: 0.0,
+        },
+    ];
+    let items = [
+        SceneItem::WindowedPath {
+            path: ScenePath {
+                commands: &commands,
+                paint: ScenePaint::default(),
+                start_marker: None,
+                end_marker: None,
+            },
+            window: &window,
+        },
+        SceneItem::TextRuns(SceneTextRuns {
+            runs: &runs,
+            anchor: SceneTextAnchor::Middle,
+            baseline: SceneTextBaseline::Alphabetic,
+            style: SceneTextStyle {
+                families: &[SceneFontFamily::Generic(GenericFontFamily::SansSerif)],
+                size: 14.0,
+                weight: None,
+                style: FontStyle::Normal,
+                fill: INK,
+            },
+        }),
+    ];
+    let groups = [SceneGroup {
+        id: None,
+        role: SceneRole::EdgeLabel,
+        items: &items,
+    }];
+    let scene = scene(&[], &groups);
+    let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+    let svg = write_svg(&scene, scope(), &meter).unwrap();
+    let parsed = roxmltree::Document::parse(&svg).unwrap();
+    let group = parsed.root_element().last_element_child().unwrap();
+    let clip = group
+        .first_element_child()
+        .unwrap()
+        .first_element_child()
+        .unwrap();
+    assert_eq!(clip.attribute("id"), Some("seq-main-scene-window-0-0"));
+    assert_eq!(
+        clip.first_element_child().unwrap().attribute("d"),
+        Some("M-5 -10H95V60H-5ZM10 5V25H30V5Z"),
+    );
+    let shaft = clip
+        .parent_element()
+        .unwrap()
+        .next_sibling_element()
+        .unwrap();
+    assert_eq!(
+        shaft.attribute("clip-path"),
+        Some("url(#seq-main-scene-window-0-0)")
+    );
+    let text = group.last_element_child().unwrap();
+    assert_eq!(
+        text.children()
+            .filter_map(|row| row.text())
+            .collect::<Vec<_>>(),
+        ["<check>", "Ship & verify"]
+    );
+    assert!(!parsed.descendants().any(|node| node.has_tag_name("check")));
+}
+
+#[test]
 fn compact_scene_work_and_elements_use_the_existing_meter() {
     with_sequence_paint(|scene| {
         let policy = RenderResourcePolicy::unbounded_for_trusted_input();

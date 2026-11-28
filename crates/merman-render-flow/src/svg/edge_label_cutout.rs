@@ -10,6 +10,20 @@ use merman_theme_contract::v2::{EdgeLabelBackground, Paint};
 // A clip affects the shaft and its marker paint. The viewport may exclude off-canvas ink.
 const CUTOUT_FRAME_OUTSET: f64 = 32.0;
 
+pub(super) fn frame_outset(ctx: &FlowchartRenderCtx<'_>, key: FlowchartEdgeKey) -> Result<f64> {
+    #[cfg(any(feature = "canonical-edge-paint", test))]
+    let stroke_outset = ctx
+        .edge_style_plan
+        .stroke_outset_for(key)?
+        .unwrap_or_default();
+    #[cfg(not(any(feature = "canonical-edge-paint", test)))]
+    let stroke_outset = {
+        let _ = (ctx, key);
+        0.0
+    };
+    Ok(CUTOUT_FRAME_OUTSET + stroke_outset)
+}
+
 pub(super) fn applies(ctx: &FlowchartRenderCtx<'_>, services: &FlowchartSvgServices<'_>) -> bool {
     if !ctx.layout.route_contract.is_canonical_axis() || ctx.diagram_type == "agentflow" {
         return false;
@@ -77,14 +91,7 @@ pub(super) fn write_definitions(
         if let Some(ink) = ink {
             outer = outer.union(Rect::new(ink.min_x, ink.min_y, ink.max_x, ink.max_y));
         }
-        #[cfg(any(feature = "canonical-edge-paint", test))]
-        let outset = CUTOUT_FRAME_OUTSET
-            + ctx
-                .edge_style_plan
-                .stroke_outset_for(key)?
-                .unwrap_or_default();
-        #[cfg(not(any(feature = "canonical-edge-paint", test)))]
-        let outset = CUTOUT_FRAME_OUTSET;
+        let outset = frame_outset(ctx, key)?;
         if cutouts.is_empty() {
             out.push_str("<defs>");
         }

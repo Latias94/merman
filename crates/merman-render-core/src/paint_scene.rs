@@ -91,7 +91,12 @@ pub enum SceneItem<'a> {
     Ellipse(SceneEllipse),
     Polygon(ScenePolygon<'a>),
     Path(ScenePath<'a>),
+    WindowedPath {
+        path: ScenePath<'a>,
+        window: &'a SceneClipWindow,
+    },
     Text(SceneText<'a>),
+    TextRuns(SceneTextRuns<'a>),
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -171,6 +176,13 @@ pub struct ScenePath<'a> {
     pub end_marker: Option<SceneMarkerRef>,
 }
 
+/// Keeps paint inside the frame but outside one rectangular cutout.
+#[derive(Debug, Clone, Copy)]
+pub struct SceneClipWindow {
+    pub frame: SceneBox,
+    pub cutout: SceneBox,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum SceneMarkerUnits {
     UserSpaceOnUse,
@@ -233,6 +245,22 @@ pub struct SceneText<'a> {
     pub text: &'a str,
     pub position: [f64; 2],
     pub dy: f64,
+    pub anchor: SceneTextAnchor,
+    pub baseline: SceneTextBaseline,
+    pub style: SceneTextStyle<'a>,
+}
+
+/// A positioned span within a text object. Positions are in diagram coordinates.
+#[derive(Debug, Clone, Copy)]
+pub struct SceneTextRun<'a> {
+    pub text: &'a str,
+    pub position: [f64; 2],
+    pub dy: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SceneTextRuns<'a> {
+    pub runs: &'a [SceneTextRun<'a>],
     pub anchor: SceneTextAnchor,
     pub baseline: SceneTextBaseline,
     pub style: SceneTextStyle<'a>,
@@ -369,15 +397,21 @@ impl SceneSvgWriter<'_, '_> {
             self.emit(format_args!(r#" id="{scope}-scene-group-{index}-{id}""#))?;
         }
         self.emit(format_args!(">"))?;
-        for item in group.items {
+        for (item_index, item) in group.items.iter().enumerate() {
             self.elements(1)?;
             match *item {
                 SceneItem::Rect(rect) => self.rect(rect)?,
                 SceneItem::Circle(circle) => self.circle(circle)?,
                 SceneItem::Ellipse(ellipse) => self.ellipse(ellipse)?,
                 SceneItem::Polygon(polygon) => self.polygon(polygon)?,
-                SceneItem::Path(path) => self.path(path)?,
+                SceneItem::Path(path) => self.path(path, None)?,
+                SceneItem::WindowedPath { path, window } => {
+                    let id = (index, item_index);
+                    self.clip_window(*window, id)?;
+                    self.path(path, Some(id))?;
+                }
                 SceneItem::Text(text) => self.text(text)?,
+                SceneItem::TextRuns(text) => self.text_runs(text)?,
             }
         }
         self.emit(format_args!("</g>"))
@@ -434,7 +468,7 @@ impl SceneSvgWriter<'_, '_> {
         self.emit(format_args!("/>"))
     }
 
-    fn path(&mut self, path: ScenePath<'_>) -> Result<()> {
+    fn path(&mut self, path: ScenePath<'_>, window_id: Option<(usize, usize)>) -> Result<()> {
         self.path_open(path.commands)?;
         self.paint(path.paint)?;
         let scope = self.scope;
@@ -451,7 +485,49 @@ impl SceneSvgWriter<'_, '_> {
                 ))?;
             }
         }
+        if let Some((group, item)) = window_id {
+            self.emit(format_args!(
+                r##" clip-path="url(#{scope}-scene-window-{group}-{item})""##
+            ))?;
+        }
         self.emit(format_args!("/>"))
+    }
+
+    fn clip_window(&mut self, window: SceneClipWindow, id: (usize, usize)) -> Result<()> {
+        let SceneClipWindow { frame, cutout } = window;
+        for bounds in [frame, cutout] {
+            validate_box(bounds)?;
+            positive_size(bounds.width, bounds.height)?;
+        }
+        if cutout.x < frame.x
+            || cutout.y < frame.y
+            || cutout.x + cutout.width > frame.x + frame.width
+            || cutout.y + cutout.height > frame.y + frame.height
+        {
+            return Err(invalid("cutout lies outside its clip frame"));
+        }
+        let (group, item) = id;
+        let scope = self.scope;
+        self.elements(3)?;
+        self.meter.charge_emit_work(10)?;
+        self.emit(format_args!(
+            r#"<defs><clipPath id="{scope}-scene-window-{group}-{item}"><path clip-rule="evenodd" d=""#
+        ))?;
+        let corners = |bounds: SceneBox| {
+            [
+                bounds.x,
+                bounds.y,
+                bounds.x + bounds.width,
+                bounds.y + bounds.height,
+            ]
+            .map(canonical_number)
+        };
+        let [left, top, right, bottom] = corners(frame);
+        self.emit(format_args!("M{left} {top}H{right}V{bottom}H{left}Z"))?;
+        let [left, top, right, bottom] = corners(cutout);
+        self.emit(format_args!(
+            r#"M{left} {top}V{bottom}H{right}V{top}Z"/></clipPath></defs>"#
+        ))
     }
 
     fn marker(&mut self, index: usize, marker: SceneMarker<'_>) -> Result<()> {
@@ -581,35 +657,71 @@ impl SceneSvgWriter<'_, '_> {
     }
 
     fn text(&mut self, text: SceneText<'_>) -> Result<()> {
-        let [x, y] = point(text.position)?;
-        let dy = finite(text.dy)?;
-        let size = positive(text.style.size)?;
-        let families = FontFamilies::new(text.style.families)?;
+        let position = TextPosition(Some((point(text.position)?, finite(text.dy)?)));
+        self.open_text(position, text.anchor, text.baseline, text.style)?;
+        self.text_content(text.text)?;
+        self.emit(format_args!("</text>"))
+    }
+
+    fn text_runs(&mut self, text: SceneTextRuns<'_>) -> Result<()> {
+        if text.runs.is_empty() {
+            return Err(invalid("missing text runs"));
+        }
+        self.open_text(TextPosition(None), text.anchor, text.baseline, text.style)?;
+        for run in text.runs {
+            self.elements(1)?;
+            let [left, top] = point(run.position)?;
+            let dy = finite(run.dy)?;
+            self.emit(format_args!(r#"<tspan x="{left}" y="{top}" dy="{dy}">"#))?;
+            self.text_content(run.text)?;
+            self.emit(format_args!("</tspan>"))?;
+        }
+        self.emit(format_args!("</text>"))
+    }
+
+    fn open_text(
+        &mut self,
+        position: TextPosition,
+        anchor: SceneTextAnchor,
+        baseline: SceneTextBaseline,
+        text_style: SceneTextStyle<'_>,
+    ) -> Result<()> {
+        let size = positive(text_style.size)?;
+        let families = FontFamilies::new(text_style.families)?;
         let families = escape_attr_display(families);
-        let anchor = match text.anchor {
+        let anchor = match anchor {
             SceneTextAnchor::Start => "start",
             SceneTextAnchor::Middle => "middle",
             SceneTextAnchor::End => "end",
         };
-        let baseline = match text.baseline {
+        let baseline = match baseline {
             SceneTextBaseline::Alphabetic => "alphabetic",
             SceneTextBaseline::Central => "central",
             SceneTextBaseline::Middle => "middle",
         };
-        let style = text.style.style.id();
+        let style = text_style.style.id();
         self.emit(format_args!(
-            r#"<text x="{x}" y="{y}" dy="{dy}" text-anchor="{anchor}" dominant-baseline="{baseline}" alignment-baseline="{baseline}" font-family="{families}" font-size="{size}px" font-style="{style}""#
+            r#"<text{position} text-anchor="{anchor}" dominant-baseline="{baseline}" alignment-baseline="{baseline}" font-family="{families}" font-size="{size}px" font-style="{style}""#
         ))?;
-        if let Some(weight) = text.style.weight {
+        if let Some(weight) = text_style.weight {
             if !(1..=1000).contains(&weight) {
                 return Err(invalid("invalid resolved font weight"));
             }
             self.emit(format_args!(r#" font-weight="{weight}""#))?;
         }
-        self.color("fill", checked_color(text.style.fill)?)?;
-        self.emit(format_args!(">"))?;
-        self.text_content(text.text)?;
-        self.emit(format_args!("</text>"))
+        self.color("fill", checked_color(text_style.fill)?)?;
+        self.emit(format_args!(">"))
+    }
+}
+
+struct TextPosition(Option<([CanonicalNumber; 2], CanonicalNumber)>);
+
+impl fmt::Display for TextPosition {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(([left, top], dy)) = self.0 {
+            write!(out, r#" x="{left}" y="{top}" dy="{dy}""#)?;
+        }
+        Ok(())
     }
 }
 
