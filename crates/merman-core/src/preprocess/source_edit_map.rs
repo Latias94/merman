@@ -253,7 +253,12 @@ impl PreprocessedSource {
         edits: Vec<SourceEdit>,
         control: &OperationControl,
     ) -> OperationControlResult<()> {
-        self.mapped.apply_edits(edits, control)
+        let removes_prefix = edits.first().is_some_and(SourceEdit::removes_prefix);
+        self.mapped.apply_edits(edits, control)?;
+        if removes_prefix {
+            self.first_line_column_offset = 0;
+        }
+        Ok(())
     }
 }
 

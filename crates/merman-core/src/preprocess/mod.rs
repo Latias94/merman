@@ -521,8 +521,11 @@ fn preprocess_source_capture_controlled(
             control,
         )?;
     }
-    source.set_first_line_column_offset(0);
+    let untrimmed_len = source.text().len();
     trim_source_start_controlled(source.mapped_mut(), control)?;
+    if source.text().len() != untrimmed_len {
+        source.set_first_line_column_offset(0);
+    }
     #[cfg(feature = "editor-facts")]
     if let Some(with_comments) = &mut with_comments {
         with_comments.copy_global_editor_evidence_from(&source);
