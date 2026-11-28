@@ -268,11 +268,19 @@ pub fn flowchart_insert_style_by_spelling<K: Eq + Hash, V>(
             entry.insert(declaration);
         }
         Entry::Occupied(mut entry) => {
-            if !is_important(entry.get()) || is_important(&declaration) {
+            if style_priority_can_replace(is_important(entry.get()), || is_important(&declaration))
+            {
                 entry.insert(declaration);
             }
         }
     }
+}
+
+fn style_priority_can_replace(
+    previous_important: bool,
+    incoming_important: impl FnOnce() -> bool,
+) -> bool {
+    !previous_important || incoming_important()
 }
 
 fn flowchart_style_declarations<'b, 's>(
@@ -412,6 +420,16 @@ pub fn flowchart_node_layout_style<'a>(
     classes: &[String],
     inline_styles: &[String],
 ) -> (FlowchartTextStyleResolution<'a>, [Option<f64>; 2]) {
+    flowchart_node_layout_style_with_observer(base, class_defs, classes, inline_styles, |_| {})
+}
+
+pub(crate) fn flowchart_node_layout_style_with_observer<'a>(
+    base: &'a TextStyle,
+    class_defs: &IndexMap<String, Vec<String>>,
+    classes: &[String],
+    inline_styles: &[String],
+    mut observe: impl FnMut(&ParsedStyleDeclaration<'_>),
+) -> (FlowchartTextStyleResolution<'a>, [Option<f64>; 2]) {
     let classes = flowchart_effective_node_class_names(class_defs, classes);
     if inline_styles.is_empty() && classes.clone().next().is_none() {
         return (FlowchartTextStyleResolution::borrowed(base), [None; 2]);
@@ -422,6 +440,7 @@ pub fn flowchart_node_layout_style<'a>(
     for (declaration, provenance) in
         flowchart_style_declarations(class_defs, classes, inline_styles)
     {
+        observe(&declaration);
         if matches!(declaration.property(), "width" | "height") {
             dimensions.observe(declaration);
         } else {

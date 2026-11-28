@@ -5,6 +5,11 @@ use std::{fmt::Write as _, sync::Arc};
 use merman_render_core::{Result, mermaid_style, resources::OperationWorkMeter};
 use merman_theme_contract::v2::Color;
 
+#[cfg(feature = "layout-shoal")]
+use merman_model::presentation::PresentationConfig;
+
+#[cfg(feature = "layout-shoal")]
+use super::style_priority_can_replace;
 use super::{
     compiled::{FlowchartCompiledStyles, FlowchartNodeClassStyles},
     flowchart_split_mermaid_style_decls,
@@ -17,6 +22,8 @@ use crate::{
     svg_label::FlowchartNodeSourceTypography,
     theme::{FlowchartCompatibilityBinding, FlowchartNativeStyle},
 };
+#[cfg(feature = "layout-shoal")]
+use crate::{node_body::RectangleStyle, theme::FlowchartPreparedTheme};
 
 #[derive(Debug)]
 pub struct PreparedNodeTerminal {
@@ -81,7 +88,7 @@ struct NodeSourcePaint {
 
 impl NodeSourcePaint {
     fn prepare_shape(
-        shape: Option<&str>,
+        shape: Option<FlowchartShape>,
         class_defs: &FlowchartClassDefinitions<'_>,
         html_labels: bool,
         hand_drawn: bool,
@@ -89,9 +96,6 @@ impl NodeSourcePaint {
     ) -> Result<Self> {
         let mut owners = Self::default();
         let Some(shape) = shape else {
-            return Ok(owners);
-        };
-        let Some(shape) = FlowchartShape::resolve(shape) else {
             return Ok(owners);
         };
         let (bpmn_shape, native_rectangle) = match shape {
@@ -170,6 +174,136 @@ impl NodeSourcePaint {
     }
 }
 
+fn configured_rectangle_radius(
+    compatibility: &FlowchartCompatibilityBinding,
+    owns_radius: bool,
+) -> Option<f64> {
+    (compatibility.look.is_neo() && compatibility.node_corner_radius_configured && owns_radius)
+        .then_some(compatibility.node_corner_radius)
+}
+
+fn native_rectangle_radius(
+    shape: Option<FlowchartShape>,
+    source_owns_radius: bool,
+    native_radius: f64,
+) -> Option<f32> {
+    (matches!(
+        shape,
+        Some(FlowchartShape::Process | FlowchartShape::RoundedRectangle)
+    ) && !source_owns_radius)
+        .then_some(native_radius as f32)
+}
+
+#[cfg(feature = "layout-shoal")]
+#[derive(Default)]
+pub(crate) struct RectangleRadiusSources {
+    axes: [Option<(Option<f64>, bool)>; 2],
+    resets_geometry: bool,
+}
+
+#[cfg(feature = "layout-shoal")]
+impl RectangleRadiusSources {
+    pub(crate) fn observe(&mut self, declaration: &mermaid_style::ParsedStyleDeclaration<'_>) {
+        let slot = match declaration.property() {
+            "rx" => &mut self.axes[0],
+            "ry" => &mut self.axes[1],
+            "all" => {
+                self.resets_geometry = true;
+                return;
+            }
+            _ => return,
+        };
+        if slot.is_none_or(|(_, important)| {
+            style_priority_can_replace(important, || declaration.important())
+        }) {
+            *slot = Some((declaration.svg_number_or_px(), declaration.important()));
+        }
+    }
+
+    fn into_radii(self) -> Option<[Option<f64>; 2]> {
+        if self.resets_geometry {
+            return None;
+        }
+        let axis = |winner: Option<(Option<f64>, bool)>| match winner {
+            None => Some(None),
+            Some((value, _)) => value.map(Some),
+        };
+        Some([axis(self.axes[0])?, axis(self.axes[1])?])
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+pub(crate) fn prepare_shoal_rectangle_radii(
+    shape: FlowchartShape,
+    sources: RectangleRadiusSources,
+    theme: &FlowchartPreparedTheme,
+    config: &PresentationConfig,
+    class_defs: &FlowchartClassDefinitions<'_>,
+    mut charge: impl FnMut(usize) -> Result<()>,
+) -> Result<Option<(f64, f64)>> {
+    let compatibility = &theme.compatibility;
+    if compatibility.look.is_hand_drawn()
+        || !matches!(
+            shape,
+            FlowchartShape::Process | FlowchartShape::RoundedRectangle
+        )
+        || config
+            .get_str("themeCSS")
+            .is_some_and(|css| !css.is_empty())
+    {
+        return Ok(None);
+    }
+    let Some(source_radii) = sources.into_radii() else {
+        return Ok(None);
+    };
+    let has_source_radius = source_radii.iter().any(Option::is_some);
+    if theme.native.is_none() && !has_source_radius {
+        return Ok(None);
+    }
+    if !compatibility.html_labels && source_radii.iter().any(Option::is_none) {
+        for class in ["root", "nodes"] {
+            if class_defs
+                .prepare_shell(class, &mut charge)?
+                .is_some_and(|shell| shell.paint.radius || shell.paint.resets_properties)
+            {
+                return Ok(None);
+            }
+        }
+    }
+    let style = RectangleStyle {
+        source_radii,
+        native_radius: theme.native.as_ref().and_then(|native| {
+            native_rectangle_radius(Some(shape), has_source_radius, native.form.radius)
+                .map(f64::from)
+        }),
+        configured_radius: configured_rectangle_radius(
+            compatibility,
+            config.explicit_config_owns_path("themeVariables.radius"),
+        ),
+        effect_filter_style: "",
+    };
+    let fallback = match shape {
+        FlowchartShape::Process => style.process_radius(),
+        FlowchartShape::RoundedRectangle => style.rounded_radius(compatibility),
+        _ => unreachable!("only rectangle bodies have radii"),
+    };
+    let [rx, ry] = style.radii_with_fallback(fallback);
+    let rx = rx.or(ry).unwrap_or_default();
+    let ry = ry.unwrap_or(rx);
+    Ok(
+        if ![rx, ry]
+            .into_iter()
+            .all(|radius| radius.is_finite() && radius >= 0.0)
+        {
+            None
+        } else if rx == 0.0 || ry == 0.0 {
+            Some((0.0, 0.0))
+        } else {
+            Some((rx, ry))
+        },
+    )
+}
+
 impl PreparedNodeSelection {
     fn prepare(ctx: &NodeSelectionInputs<'_>, source: &FlowchartCompiledStyles) -> Self {
         let compatibility = ctx.compatibility;
@@ -184,9 +318,10 @@ impl PreparedNodeSelection {
             stroke_width: width.unwrap_or(1.3),
             native_radius: None,
             source_radii: source.rectangle_source_radii(),
-            configured_radius: (compatibility.look.is_neo()
-                && ctx.node_corner_radius_config_override)
-                .then_some(compatibility.node_corner_radius),
+            configured_radius: configured_rectangle_radius(
+                compatibility,
+                ctx.node_corner_radius_config_override,
+            ),
             native_label_color: None,
         }
     }
@@ -257,8 +392,11 @@ impl PreparedNodeTerminal {
         inputs: &NodeSelectionInputs<'_>,
         work: &OperationWorkMeter,
     ) -> Result<Option<Self>> {
+        let shape = terminal_shape
+            .filter(|_| inputs.native.is_some())
+            .and_then(FlowchartShape::resolve);
         let terminal_sources = NodeSourcePaint::prepare_shape(
-            terminal_shape.filter(|_| inputs.native.is_some()),
+            shape,
             class_defs,
             // Class selectors follow the CSS writer's mode, which can differ from node labels.
             inputs.compatibility.html_labels,
@@ -273,7 +411,6 @@ impl PreparedNodeTerminal {
         let source = node_classes.compile(classes, inline_styles, include_default_class);
         let mut selection = PreparedNodeSelection::prepare(inputs, &source);
         if let Some(native) = inputs.native {
-            let shape = terminal_shape.and_then(FlowchartShape::resolve);
             if let Some((fill, text)) = native.node_colors(shape, ordinal, classes) {
                 if source.fill.is_none() && !terminal_sources.fill {
                     selection.native_fill =
@@ -283,14 +420,11 @@ impl PreparedNodeTerminal {
                     selection.native_label_color = Some(text.to_string());
                 }
             }
-            if matches!(
+            selection.native_radius = native_rectangle_radius(
                 shape,
-                Some(FlowchartShape::Process | FlowchartShape::RoundedRectangle)
-            ) && !source.has_source_radius()
-                && !terminal_sources.radius
-            {
-                selection.native_radius = Some(native.form.radius as f32);
-            }
+                source.has_source_radius() || terminal_sources.radius,
+                native.form.radius,
+            );
             if source.stroke_width.is_none() && !terminal_sources.stroke_width {
                 selection.stroke_width = native.form.stroke_width as f32;
             }
@@ -365,6 +499,115 @@ fn prepare_hand_drawn_shape_group_style(inline_styles: &[String]) -> String {
         text_decls.join(";")
     } else {
         node_decls.join(";")
+    }
+}
+
+#[cfg(all(test, feature = "layout-shoal"))]
+mod shoal_rectangle_radius_tests {
+    use super::*;
+    use crate::style::flowchart_node_layout_style_with_observer;
+    use indexmap::IndexMap;
+    use merman_model::{MermaidConfig, OperationControl, resources::InputResourcePolicy};
+    use merman_render_core::text::TextStyle;
+
+    fn radii(
+        shape: FlowchartShape,
+        definitions: &IndexMap<String, Vec<String>>,
+        assigned: &[String],
+        inline: &[String],
+    ) -> Option<(f64, f64)> {
+        let config = PresentationConfig::from_config_controlled(
+            MermaidConfig::from_value(serde_json::json!({"htmlLabels": false})),
+            &InputResourcePolicy::default(),
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap();
+        let theme = FlowchartPreparedTheme::resolve(&config, None, None);
+        let classes = FlowchartClassDefinitions::new(definitions);
+        let mut sources = RectangleRadiusSources::default();
+        flowchart_node_layout_style_with_observer(
+            &TextStyle::default(),
+            definitions,
+            assigned,
+            inline,
+            |declaration| sources.observe(declaration),
+        );
+        prepare_shoal_rectangle_radii(shape, sources, &theme, &config, &classes, |_| Ok(()))
+            .unwrap()
+    }
+
+    #[test]
+    fn shoal_rectangle_radii_follow_class_inline_and_important_priority() {
+        let definitions = IndexMap::from([
+            ("default".to_owned(), vec!["rx:9px".to_owned()]),
+            (
+                "corner".to_owned(),
+                vec!["rx:11px!important,ry:4px".to_owned()],
+            ),
+        ]);
+        let classes = ["corner".to_owned()];
+        for (inline, expected) in [
+            ("RX:19px,ry:2px", Some((11.0, 2.0))),
+            ("RX:19px!important,ry:0", Some((0.0, 0.0))),
+            ("RX:19px!important,ry:var(--radius)", None),
+            ("RX:19px!important,all:initial", None),
+        ] {
+            assert_eq!(
+                radii(
+                    FlowchartShape::Process,
+                    &definitions,
+                    &classes,
+                    &[inline.to_owned()],
+                ),
+                expected,
+                "{inline}"
+            );
+        }
+    }
+
+    #[test]
+    fn shoal_rectangle_radii_keep_fallback_and_unverified_shells_distinct() {
+        let no_classes = IndexMap::new();
+        let inline = ["ry:12px".to_owned()];
+        assert_eq!(
+            radii(FlowchartShape::Process, &no_classes, &[], &inline),
+            Some((12.0, 12.0))
+        );
+        assert_eq!(
+            radii(FlowchartShape::RoundedRectangle, &no_classes, &[], &inline),
+            Some((5.0, 12.0))
+        );
+        assert_eq!(
+            radii(FlowchartShape::RoundedRectangle, &no_classes, &[], &[]),
+            None
+        );
+        let assigned = ["custom".to_owned()];
+        for (class, source, expected) in [
+            ("nodes", "rx:3px", None),
+            ("nodes", "all:initial", None),
+            ("node", "rx:0px", Some((0.0, 0.0))),
+            ("default", "rx:9px", Some((9.0, 12.0))),
+        ] {
+            let structural = IndexMap::from([
+                (class.to_owned(), vec![source.to_owned()]),
+                ("custom".to_owned(), vec!["fill:#123456".to_owned()]),
+            ]);
+            assert_eq!(
+                radii(FlowchartShape::Process, &structural, &assigned, &inline),
+                expected,
+                "{class}: {source}"
+            );
+            assert_eq!(
+                radii(
+                    FlowchartShape::Process,
+                    &structural,
+                    &assigned,
+                    &["rx:7px,ry:12px".to_owned()]
+                ),
+                Some((7.0, 12.0))
+            );
+        }
     }
 }
 

@@ -234,9 +234,16 @@ impl RectangleStyle<'_> {
             .or(compatibility.rounded_rect_radius_numeric)
     }
 
+    pub(crate) fn radii_with_fallback(&self, fallback: Option<f64>) -> [Option<f64>; 2] {
+        self.source_radii.map(|source| source.or(fallback))
+    }
+
     fn write_radii(&self, out: &mut impl SvgOutput, fallback: Option<f64>) {
-        for (axis, source) in ["rx", "ry"].into_iter().zip(self.source_radii) {
-            if let Some(radius) = source.or(fallback) {
+        for (axis, radius) in ["rx", "ry"]
+            .into_iter()
+            .zip(self.radii_with_fallback(fallback))
+        {
+            if let Some(radius) = radius {
                 let _ = write!(out, " {axis}=\"{}\"", fmt(radius));
             }
         }

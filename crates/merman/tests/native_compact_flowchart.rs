@@ -1127,7 +1127,7 @@ fn compact_flowchart_elk_refuses_rounded_bends_and_line_hops() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn compact_flowchart_shoal_refuses_a_radius_that_moves_a_prepared_port() {
+fn compact_flowchart_shoal_uses_prepared_radii_for_parallel_ports() {
     let config = SHOAL_CONFIG.replace(
         "  flowchart:",
         "  themeVariables:\n    radius: 0\n  flowchart:",
@@ -1146,7 +1146,7 @@ fn compact_flowchart_shoal_refuses_a_radius_that_moves_a_prepared_port() {
     render_with_config(&config, single, compact.clone()).unwrap();
 
     let parallel = format!("{single}\nA --- B\nA --- B\nA --- B\nA --- B\nA --- B");
-    render_with_config(
+    let parity = render_with_config(
         &config,
         &parallel,
         SvgRequest::default()
@@ -1154,10 +1154,12 @@ fn compact_flowchart_shoal_refuses_a_radius_that_moves_a_prepared_port() {
             .with_background(Color::TRANSPARENT),
     )
     .unwrap();
-    assert_compact_unsupported(
-        render_with_config(&config, &parallel, compact),
-        "flowchart-shoal-node-contour",
-    );
+    let compact = render_with_config(&config, &parallel, compact).unwrap();
+    let parity = roxmltree::Document::parse(&parity).unwrap();
+    let compact = roxmltree::Document::parse(&compact).unwrap();
+    let parity_shafts = shafts(parity.root_element());
+    assert_eq!(parity_shafts.len(), 6);
+    assert_eq!(shafts(compact.root_element()), parity_shafts);
 }
 
 #[cfg(feature = "layout-shoal")]

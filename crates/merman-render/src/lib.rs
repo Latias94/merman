@@ -743,6 +743,12 @@ pub(crate) fn layout_flowchart_typed_by_engine(
         false,
         options.work_meter_ref(),
     )?;
+    #[cfg(feature = "layout-shoal")]
+    let prepared_theme = flowchart::FlowchartPreparedTheme::resolve(
+        effective_config,
+        options.native_family_theme(),
+        options.family.session().canvas_background(),
+    );
     layout_flowchart_typed_with_render_labels_by_engine(
         model,
         &merman_model::families::flowchart::FlowchartRenderContext::default(),
@@ -751,6 +757,8 @@ pub(crate) fn layout_flowchart_typed_by_engine(
         options,
         None,
         &edge_style_plan,
+        #[cfg(feature = "layout-shoal")]
+        &prepared_theme,
         false,
     )
 }
@@ -784,6 +792,7 @@ pub(crate) fn layout_flowchart_typed_with_render_labels_by_engine(
     options: &LayoutExecution<'_>,
     svg_label_sidecar: Option<&flowchart::FlowchartSvgLabelSidecarBuilder>,
     edge_style_plan: &crate::svg::FlowchartEdgeStylePlan,
+    #[cfg(feature = "layout-shoal")] prepared_theme: &flowchart::FlowchartPreparedTheme,
     #[cfg_attr(not(feature = "layout-shoal"), allow(unused_variables))] prepare_for_svg: bool,
 ) -> Result<model::FlowchartLayout> {
     #[cfg(any(
@@ -820,6 +829,7 @@ pub(crate) fn layout_flowchart_typed_with_render_labels_by_engine(
             options,
             svg_label_sidecar,
             edge_style_plan,
+            prepared_theme,
             prepare_for_svg,
         ),
         #[cfg(feature = "layout-elk")]

@@ -80,6 +80,7 @@ fn prepare_flowchart_artifact<'parsed, L>(
         &crate::flowchart::FlowchartClassDefinitions<'_>,
         Option<&crate::flowchart::FlowchartSvgLabelSidecarBuilder>,
         &crate::svg::FlowchartEdgeStylePlan,
+        &crate::flowchart::FlowchartPreparedTheme,
         bool,
     ) -> std::result::Result<L, FlowchartLayoutFailure>,
 ) -> Result<Box<FlowchartFamilyArtifact<'parsed, L>>> {
@@ -139,6 +140,7 @@ fn prepare_flowchart_artifact<'parsed, L>(
             &class_defs,
             labels.as_ref(),
             &edge_style_plan,
+            &prepared_theme,
             dagre_fallback,
         )?;
         Ok::<_, FlowchartLayoutFailure>((layout, edge_style_plan, prepared_theme, labels))
@@ -230,7 +232,7 @@ fn prepare_projected_flowchart<'parsed>(
         false,
         preparation,
         crate::model::FlowchartLayout::node_layout_view,
-        |model, context, classes, labels, styles, _dagre_fallback| {
+        |model, context, classes, labels, styles, _prepared_theme, _dagre_fallback| {
             #[cfg(all(feature = "layout-layered", feature = "layout-dagre"))]
             if _dagre_fallback {
                 let mut layout = crate::flowchart::dagre::layout(
@@ -262,6 +264,8 @@ fn prepare_projected_flowchart<'parsed>(
                 execution,
                 labels,
                 styles,
+                #[cfg(feature = "layout-shoal")]
+                _prepared_theme,
                 preparation != FamilyPreparation::Layout,
             )
             .map_err(FlowchartLayoutFailure::Render)
@@ -504,7 +508,7 @@ fn prepare_flowchart_family<'parsed>(
                 true,
                 preparation,
                 crate::model::SwimlaneLayout::node_layout_view,
-                |model, render_context, _, svg_label_sidecar, edge_style_plan, _| {
+                |model, render_context, _, svg_label_sidecar, edge_style_plan, _, _| {
                     crate::swimlane::layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
                         model,
                         render_context,

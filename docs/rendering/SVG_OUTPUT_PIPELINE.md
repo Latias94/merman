@@ -125,8 +125,9 @@ let svg = Renderer::new().render_svg_with(
   - With `layout-shoal`, select `layout: shoal` and use `linear`, `basis`, or `rounded` for the
     curve. The compact writer consumes the canonical shaft commands, including cubic segments,
     rounded corners, and marker setback. Where the parity profile reserves a transparent window
-    beneath an edge label, compact output clips only that label's own shaft. Compact rejects a
-    rectangle corner radius if it would move a prepared port's point of contact.
+    beneath an edge label, compact output clips only that label's own shaft. Shoal uses resolved
+    rectangle radii when reserving parallel contacts. Compact still rejects a contour that would
+    move a prepared port's point of contact.
 - Both producers support Theme v2 arrow styles for their admitted edges and hard shadow layers
   on rectangular nodes. Flowchart also paints hard shadows for stadium, diamond, and circle
   nodes using the same contours as their foregrounds. Cylinders and hexagons have no shadow
