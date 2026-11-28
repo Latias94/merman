@@ -908,6 +908,41 @@ fn compact_flowchart_elk_refuses_rounded_bends_and_line_hops() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn compact_flowchart_shoal_refuses_a_radius_that_moves_a_prepared_port() {
+    let config = SHOAL_CONFIG.replace(
+        "  flowchart:",
+        "  themeVariables:\n    radius: 0\n  flowchart:",
+    );
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"monograph","form":{"radius":24}}"#,
+            None,
+        )
+        .map(ThemeSelection::compiled)
+        .unwrap();
+    let compact = compact_request()
+        .with_native_theme(theme.clone())
+        .with_background(Color::TRANSPARENT);
+    let single = "flowchart LR\nA(Plan) --- B(Ship)";
+    render_with_config(&config, single, compact.clone()).unwrap();
+
+    let parallel = format!("{single}\nA --- B\nA --- B\nA --- B\nA --- B\nA --- B");
+    render_with_config(
+        &config,
+        &parallel,
+        SvgRequest::default()
+            .with_native_theme(theme)
+            .with_background(Color::TRANSPARENT),
+    )
+    .unwrap();
+    assert_compact_unsupported(
+        render_with_config(&config, &parallel, compact),
+        "flowchart-shoal-node-contour",
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn compact_flowchart_shoal_cuts_out_a_transparent_caption_with_exact_limits() {
     let source = "flowchart LR\nA[Plan] -->|Review| B[Check]\nB --> C[Ship]";
     let theme = ThemeCompiler::new()

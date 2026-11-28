@@ -565,6 +565,7 @@ fn render_scene(
             #[cfg(feature = "layout-shoal")]
             FlowchartSvgRoute::CanonicalAxis(axis) => {
                 let (request, offsets) = charged_edge_route_request(ctx, edge, hierarchy)?;
+                nodes::admit_shoal_rectangle_contacts(ctx, axis, edge.key)?;
                 let bounds = paint_canonical_edge_commands(
                     request,
                     axis,

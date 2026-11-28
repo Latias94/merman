@@ -13,6 +13,13 @@ use merman_render_core::{
     text::svg_label::SVG_SOURCE_WORD_LINE_HEIGHT_EM,
     theme_svg::elevation::HardShadows,
 };
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::{
+    LayoutPoint,
+    graph_layout::contour::{Outline, ShapePortProfile},
+    number_format::canonicalize_number,
+    route_types::{Axis, Endpoint, RoutePoint, Side},
+};
 
 use crate::{
     bpmn,
@@ -25,6 +32,8 @@ use crate::{
     style::node::PreparedNodeSelection,
     svg_label::FlowchartSvgLabelRenderPlan,
 };
+#[cfg(feature = "layout-shoal")]
+use crate::{graph::AxisRoutes, projection::FlowchartEdgeKey};
 
 use super::{
     FlowchartRenderCtx, admit_token, invalid, reserve, resolved_color, scene_box, unsupported,
@@ -137,6 +146,119 @@ fn polygon_stroke_bounds(points: &[[f64; 2]], bounds: Rect, radius: f64) -> Rect
     bounds
 }
 
+fn rectangle_radius(
+    ctx: &FlowchartRenderCtx<'_>,
+    shape: FlowchartShape,
+    selection: &PreparedNodeSelection,
+) -> Result<f64> {
+    let meter = ctx.work_meter;
+    let style = RectangleStyle {
+        source_radii: selection.source_radii,
+        native_radius: selection.native_radius.map(f64::from),
+        configured_radius: selection.configured_radius,
+        effect_filter_style: "",
+    };
+    let radius = if shape == FlowchartShape::Process {
+        style.process_radius()
+    } else {
+        let radius = style.rounded_radius(ctx.compatibility);
+        if radius.is_none() && ctx.compatibility.rounded_rect_radius_truthy {
+            return Err(unsupported(meter, "flowchart-rectangle-radius"));
+        }
+        radius
+    }
+    .unwrap_or_default();
+    if !radius.is_finite() || radius < 0.0 {
+        return Err(unsupported(meter, "flowchart-rectangle-radius"));
+    }
+    Ok(radius)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn same_rectangle_contact(
+    solved: &ShapePortProfile,
+    radius: f64,
+    center: LayoutPoint,
+    side: Side,
+    point: &LayoutPoint,
+) -> bool {
+    let &Outline::Box { cx, cy, hw, hh, .. } = solved.outline() else {
+        return false;
+    };
+    let outline = Outline::rect_at((cx, cy), 2.0 * hw, 2.0 * hh, radius, radius);
+    if &outline == solved.outline() {
+        return true;
+    }
+    let painted = ShapePortProfile::new(outline, 0.0, 0.0);
+    let axis = match side {
+        Side::Top | Side::Bottom => Axis::Vertical,
+        Side::Left | Side::Right => Axis::Horizontal,
+    };
+    let endpoint = RoutePoint::new(point.x, point.y, axis);
+    let contact = |profile: &ShapePortProfile| {
+        profile
+            .try_contact(&center, side, endpoint)
+            .map(|point| [canonicalize_number(point.x), canonicalize_number(point.y)])
+    };
+    contact(solved) == contact(&painted)
+}
+
+#[cfg(feature = "layout-shoal")]
+pub(super) fn admit_shoal_rectangle_contacts(
+    ctx: &FlowchartRenderCtx<'_>,
+    axis: &AxisRoutes,
+    key: FlowchartEdgeKey,
+) -> Result<()> {
+    let Some(route) = axis
+        .routes
+        .get(key.semantic_index())
+        .and_then(Option::as_ref)
+    else {
+        return Ok(());
+    };
+    let Some((first, last)) = ctx
+        .layout_edges_by_key
+        .get(&key)
+        .and_then(|edge| edge.points().first().zip(edge.points().last()))
+    else {
+        return Ok(());
+    };
+    ctx.work_meter.charge_emit_work(2)?;
+    for (endpoint, side, point) in [
+        (route.endpoints.0, route.ports.0, first),
+        (route.endpoints.1, route.ports.1, last),
+    ] {
+        let Endpoint::Node(index) = endpoint else {
+            continue;
+        };
+        let index = index as usize;
+        let Some((layout, profile)) = ctx.layout.nodes.get(index).zip(axis.nodes.get(index)) else {
+            return Err(invalid("missing Flowchart canonical node"));
+        };
+        let Some(node) = ctx.nodes_by_id.get(layout.id.as_str()) else {
+            return Err(invalid("missing Flowchart node"));
+        };
+        let Some(shape @ (FlowchartShape::Process | FlowchartShape::RoundedRectangle)) =
+            FlowchartShape::resolve(node.layout_shape.as_deref().unwrap_or("squareRect"))
+        else {
+            continue;
+        };
+        let terminal = ctx
+            .prepared_nodes
+            .node(&layout.id)
+            .ok_or_else(|| invalid("missing Flowchart terminal node style"))?;
+        let radius = rectangle_radius(ctx, shape, &terminal.selection)?;
+        let center = LayoutPoint {
+            x: layout.x,
+            y: layout.y,
+        };
+        if !same_rectangle_contact(profile, radius, center, side, point) {
+            return Err(unsupported(ctx.work_meter, "flowchart-shoal-node-contour"));
+        }
+    }
+    Ok(())
+}
+
 impl Contours {
     fn prepare(
         &mut self,
@@ -181,25 +303,7 @@ impl Contours {
                 {
                     return Err(unsupported(meter, "flowchart-rectangle-geometry"));
                 }
-                let style = RectangleStyle {
-                    source_radii: selection.source_radii,
-                    native_radius: selection.native_radius.map(f64::from),
-                    configured_radius: selection.configured_radius,
-                    effect_filter_style: "",
-                };
-                let radius = if shape == FlowchartShape::Process {
-                    style.process_radius()
-                } else {
-                    let radius = style.rounded_radius(ctx.compatibility);
-                    if radius.is_none() && ctx.compatibility.rounded_rect_radius_truthy {
-                        return Err(unsupported(meter, "flowchart-rectangle-radius"));
-                    }
-                    radius
-                }
-                .unwrap_or_default();
-                if !radius.is_finite() || radius < 0.0 {
-                    return Err(unsupported(meter, "flowchart-rectangle-radius"));
-                }
+                let radius = rectangle_radius(ctx, shape, selection)?;
                 (local_box(rect), Geometry::Rect(radius))
             }
             FlowchartShape::Stadium => {
@@ -534,5 +638,41 @@ impl<'a> PreparedNodes<'a> {
             );
         }
         Ok(bounds)
+    }
+}
+
+#[cfg(all(test, feature = "layout-shoal"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_shoal_checks_contacts_when_a_resolved_radius_differs() {
+        let solved = ShapePortProfile::rectangle(100.0, 60.0);
+        let at = |local_y| LayoutPoint {
+            x: 125.0,
+            y: 80.0 + local_y,
+        };
+        let center = || LayoutPoint { x: 75.0, y: 80.0 };
+        assert!(same_rectangle_contact(
+            &solved,
+            20.0,
+            center(),
+            Side::Right,
+            &at(10.0),
+        ));
+        assert!(!same_rectangle_contact(
+            &solved,
+            20.0,
+            center(),
+            Side::Right,
+            &at(15.0),
+        ));
+        assert!(same_rectangle_contact(
+            &solved,
+            0.0,
+            center(),
+            Side::Right,
+            &at(15.0),
+        ));
     }
 }
