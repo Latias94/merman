@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use merman_model::families::sequence::{
-    SequenceControlKind, SequenceControlRole, SequenceDiagramModel,
+    SequenceControlKind, SequenceControlRole, SequenceDiagramModel, SequenceMessagePayload,
 };
 use merman_render_core::{
     Bounds, LayoutNode,
@@ -51,26 +51,35 @@ struct OpenFrame<'a> {
     next_section: usize,
 }
 
+#[derive(Default)]
+pub(super) struct MessageAdmission {
+    pub(super) rect_count: usize,
+    pub(super) has_visible_autonumber: bool,
+}
+
 pub(super) fn admit_messages(
     model: &SequenceDiagramModel,
     prepared: &SequencePreparedArtifact,
     meter: &OperationWorkMeter,
-) -> Result<usize> {
+) -> Result<MessageAdmission> {
     let checks = SequenceEmitCheckpoints::for_emit(meter);
     let missing = || unsupported(meter, "sequence-frame-placement");
     let mut frames = prepared.layout().frames.iter().enumerate();
     let mut open = Vec::<OpenFrame<'_>>::new();
-    let mut rect_count = 0;
+    let mut admission = MessageAdmission::default();
     for (index, message) in model.messages.iter().enumerate() {
         checks.checkpoint_loop(index)?;
         admit_token(&message.id, meter)?;
         let Some(control) = message.control_semantics() else {
             allow_message(message, meter)?;
+            if let SequenceMessagePayload::Autonumber(directive) = &message.message {
+                admission.has_visible_autonumber |= directive.visible;
+            }
             continue;
         };
         match control.kind {
             SequenceControlKind::Rect => {
-                rect_count += usize::from(control.role == SequenceControlRole::Start);
+                admission.rect_count += usize::from(control.role == SequenceControlRole::Start);
                 continue;
             }
             SequenceControlKind::ParOver => {
@@ -127,7 +136,7 @@ pub(super) fn admit_messages(
     if !open.is_empty() || frames.next().is_some() {
         return Err(missing());
     }
-    Ok(rect_count)
+    Ok(admission)
 }
 
 pub(super) fn project_backgrounds(

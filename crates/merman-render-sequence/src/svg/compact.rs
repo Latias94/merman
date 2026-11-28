@@ -13,9 +13,10 @@ use merman_render_core::{
     Bounds, Error, LayoutEdge, LayoutNode,
     config::config_diagram_look,
     entities::decode_mermaid_entities_for_render_text,
+    mermaid_style::resolve_explicit_css_absolute_font_size_px,
     paint_scene::{
-        self, PaintScene, SceneBox, SceneColor, SceneFontFamily, SceneGroup, SceneItem,
-        SceneMarker, SceneMarkerOrient, SceneMarkerRef, SceneMarkerUnits, SceneMetadata,
+        self, PaintScene, SceneBox, SceneCircle, SceneColor, SceneFontFamily, SceneGroup,
+        SceneItem, SceneMarker, SceneMarkerOrient, SceneMarkerRef, SceneMarkerUnits, SceneMetadata,
         ScenePaint, ScenePath, ScenePathCommand, SceneRect, SceneRole, SceneStroke, SceneText,
         SceneTextAnchor, SceneTextBaseline, SceneTextStyle, SceneViewport,
     },
@@ -23,8 +24,8 @@ use merman_render_core::{
     root_svg::RootViewportSpec,
     svg_css::SvgId,
     text::{
-        FontStyle, ParsedCssFontStack, TextMeasurer, line_break::split_mermaid_common_br_lines,
-        parse_css_font_stack,
+        FontStyle, ParsedCssFontStack, TextMeasurer, TextStyle,
+        line_break::split_mermaid_common_br_lines, parse_css_font_stack,
     },
     theme_svg::elevation::HardShadows,
 };
@@ -38,7 +39,10 @@ use super::{
     geometry::{
         actor_label_dy, lifeline_endpoints, message_label_x, node_left_top, note_label_position,
     },
-    messages::SequenceMessagePaintPlan,
+    messages::{
+        SequenceMessagePaintPlan, SequenceNumbering, format_sequence_number,
+        sequence_number_font_size,
+    },
     root::sequence_root_bounds,
     settings::SequenceRenderSettings,
 };
@@ -128,6 +132,12 @@ enum TextRole {
     Note = 2,
     ControlKeyword = 3,
     ControlTitle = 4,
+    DiagramTitle = 5,
+    SequenceNumber = 6,
+}
+
+impl TextRole {
+    const COUNT: usize = Self::SequenceNumber as usize + 1;
 }
 
 struct TerminalFont {
@@ -243,6 +253,7 @@ impl<'a> Label<'a> {
 
 enum Item<'a> {
     Rect(SceneRect),
+    Circle(SceneCircle),
     Line {
         points: [ScenePathCommand; 2],
         stroke: SceneStroke,
@@ -266,11 +277,12 @@ enum Item<'a> {
 impl Item<'_> {
     fn view<'a>(
         &'a self,
-        styles: &[Option<SceneTextStyle<'a>>; 5],
+        styles: &[Option<SceneTextStyle<'a>>; TextRole::COUNT],
         keyword_boxes: &'a [[ScenePathCommand; 6]],
     ) -> Result<SceneItem<'a>> {
         Ok(match self {
             Self::Rect(rect) => SceneItem::Rect(*rect),
+            Self::Circle(circle) => SceneItem::Circle(*circle),
             Self::Line {
                 points,
                 stroke,
@@ -303,15 +315,21 @@ impl Item<'_> {
                 dy,
                 anchor,
                 baseline,
-            } => SceneItem::Text(SceneText {
-                text: &label.text,
-                position: *position,
-                dy: *dy,
-                anchor: *anchor,
-                baseline: *baseline,
-                style: styles[*role as usize]
-                    .ok_or_else(|| invalid("Sequence compact text lacks a resolved style"))?,
-            }),
+            } => {
+                let mut style = styles[*role as usize]
+                    .ok_or_else(|| invalid("Sequence compact text lacks a resolved style"))?;
+                if matches!(role, TextRole::SequenceNumber) {
+                    style.size = f64::from(sequence_number_font_size(label.text.len()));
+                }
+                SceneItem::Text(SceneText {
+                    text: &label.text,
+                    position: *position,
+                    dy: *dy,
+                    anchor: *anchor,
+                    baseline: *baseline,
+                    style,
+                })
+            }
         })
     }
 }
@@ -387,7 +405,7 @@ impl<'a> Projected<'a> {
 
     fn views<'view>(
         &'view self,
-        styles: &[Option<SceneTextStyle<'view>>; 5],
+        styles: &[Option<SceneTextStyle<'view>>; TextRole::COUNT],
     ) -> Result<Vec<SceneItem<'view>>> {
         self.meter.charge_emit_work(self.items.len())?;
         let mut views = Vec::new();
@@ -641,6 +659,56 @@ fn drawn_rows<'a>(
     Ok(())
 }
 
+fn project_number_badge(
+    projected: &mut Projected<'_>,
+    font: &mut Option<TerminalFont>,
+    prepared: &SequencePreparedArtifact,
+    number: f64,
+    center: [f64; 2],
+    fill: SceneColor,
+) -> Result<()> {
+    if font.is_none() {
+        let typography = prepared.typography();
+        let message = typography.message();
+        let classic;
+        let text_style = if message.native_terminal_style().is_some()
+            || message.fixed_size_terminal_style().is_some()
+        {
+            message.terminal_text_style()
+        } else {
+            classic = TextStyle {
+                font_family: Some("sans-serif".to_owned()),
+                ..TextStyle::default()
+            };
+            &classic
+        };
+        *font = Some(TerminalFont::resolve(
+            SequenceTerminalTextStyle {
+                text_style,
+                foreground: &typography.compat_binding().sequence_number,
+            },
+            projected.meter,
+        )?);
+    }
+    let label = Label::retain(Cow::Owned(format_sequence_number(number)), projected.meter)?;
+    projected.item(Item::Circle(SceneCircle {
+        center,
+        radius: css::SEQUENCE_NUMBER_PAINT_RADIUS,
+        paint: ScenePaint {
+            fill: Some(fill),
+            stroke: None,
+        },
+    }))?;
+    projected.item(Item::Text {
+        label,
+        role: TextRole::SequenceNumber,
+        position: [center[0], center[1] + 4.0],
+        dy: 0.0,
+        anchor: SceneTextAnchor::Middle,
+        baseline: SceneTextBaseline::Alphabetic,
+    })
+}
+
 fn allow_message(message: &SequenceMessage, meter: &OperationWorkMeter) -> Result<()> {
     match message.semantic_kind() {
         SequenceMessageKind::Signal => {
@@ -667,8 +735,9 @@ fn allow_message(message: &SequenceMessage, meter: &OperationWorkMeter) -> Resul
             admit_text(message.message_text(), message.wrap, meter)
         }
         SequenceMessageKind::Note => admit_text(message.message_text(), message.wrap, meter),
-        SequenceMessageKind::ActivationStart | SequenceMessageKind::ActivationEnd => Ok(()),
-        SequenceMessageKind::Autonumber => Err(unsupported(meter, "sequence-numbers")),
+        SequenceMessageKind::ActivationStart
+        | SequenceMessageKind::ActivationEnd
+        | SequenceMessageKind::Autonumber => Ok(()),
         _ => Err(unsupported(meter, "sequence-control")),
     }
 }
@@ -684,10 +753,10 @@ pub fn render_compact(
 
 struct SequenceCompactPrepared<'a> {
     viewport: SceneViewport,
-    title: Option<Label<'a>>,
+    accessible_title: Option<Label<'a>>,
     description: Option<Label<'a>>,
     marker: SceneMarker<'static>,
-    fonts: [Option<TerminalFont>; 5],
+    fonts: [Option<TerminalFont>; TextRole::COUNT],
     projected: Projected<'a>,
 }
 
@@ -710,7 +779,10 @@ impl SequenceCompactPrepared<'_> {
         let scene = PaintScene {
             viewport: self.viewport,
             metadata: SceneMetadata {
-                title: self.title.as_ref().map(|label| label.text.as_ref()),
+                title: self
+                    .accessible_title
+                    .as_ref()
+                    .map(|label| label.text.as_ref()),
                 description: self.description.as_ref().map(|label| label.text.as_ref()),
             },
             markers: if self.projected.uses_arrow {
@@ -751,11 +823,8 @@ fn prepare_sequence_compact<'a>(
     let elevation = native.map_or(&Elevation::Flat, |theme| &theme.elevation);
     let shadows =
         HardShadows::resolve(elevation).ok_or_else(|| unsupported(meter, "sequence-elevation"))?;
-    if config.get_bool("sequence.showSequenceNumbers") == Some(true) {
-        return Err(unsupported(meter, "sequence-numbers"));
-    }
-    if !model.boxes.is_empty() || layout.title.is_some() {
-        return Err(unsupported(meter, "box-frame-or-title"));
+    if !model.boxes.is_empty() {
+        return Err(unsupported(meter, "box-frame"));
     }
     for (index, actor_id) in model.actor_order.iter().enumerate() {
         checks.checkpoint_loop(index)?;
@@ -773,7 +842,7 @@ fn prepare_sequence_compact<'a>(
         }
         admit_text(&actor.description, actor.wrap, meter)?;
     }
-    let rect_count = frames::admit_messages(model, prepared, meter)?;
+    let message_admission = frames::admit_messages(model, prepared, meter)?;
 
     let canvas = compact_canvas(request.canvas_background, policy, meter)?;
     let has_root_canvas = native.is_some() || request.canvas_background.is_some();
@@ -813,6 +882,8 @@ fn prepare_sequence_compact<'a>(
         resolve_font(SequenceTextSurface::ParticipantLabel)?,
         resolve_font(SequenceTextSurface::MessageLabel)?,
         resolve_font(SequenceTextSurface::NoteLabel)?,
+        None,
+        None,
         None,
         None,
     ];
@@ -858,7 +929,7 @@ fn prepare_sequence_compact<'a>(
         prepared,
         &nodes,
         &settings.rect_default_fill,
-        rect_count,
+        message_admission.rect_count,
     )?;
     let actor_shadow_bounds = project_actor_shadows(
         &mut projected,
@@ -999,9 +1070,24 @@ fn prepare_sequence_compact<'a>(
         }
     }
 
+    let always_number = config.get_bool("sequence.showSequenceNumbers") == Some(true);
+    let mut numbering = (always_number || message_admission.has_visible_autonumber)
+        .then(|| SequenceNumbering::new(always_number, settings.activation_width));
     for (index, message) in model.messages.iter().enumerate() {
         checks.checkpoint_loop(index)?;
         let Some(semantics) = message.signal_semantics() else {
+            if let Some(numbering) = &mut numbering {
+                let kind = message.semantic_kind();
+                if matches!(
+                    kind,
+                    SequenceMessageKind::Autonumber
+                        | SequenceMessageKind::ActivationStart
+                        | SequenceMessageKind::ActivationEnd
+                ) {
+                    meter.charge_emit_work(1)?;
+                    numbering.handle_directive(message, kind, &nodes);
+                }
+            }
             continue;
         };
         let edge = edges
@@ -1052,7 +1138,51 @@ fn prepare_sequence_compact<'a>(
             },
             markers,
         )?;
+        if let Some(numbering) = &mut numbering {
+            meter.charge_emit_work(1)?;
+            if let Some(number) = numbering.advance_signal() {
+                let center_x = numbering
+                    .marker_x(&nodes, message, from.x, to.x)
+                    .unwrap_or(from.x);
+                project_number_badge(
+                    &mut projected,
+                    &mut fonts[TextRole::SequenceNumber as usize],
+                    prepared,
+                    number,
+                    [center_x, from.y],
+                    signal_color,
+                )?;
+            }
+        }
         projected.group(SceneRole::Edge, start)?;
+    }
+
+    if let Some(title) = &layout.title {
+        let mut style = prepared.typography().base_measurement_style();
+        if native.is_none() {
+            admit_token(&compat.font_size_css, meter)?;
+            style.font_size = resolve_explicit_css_absolute_font_size_px(&compat.font_size_css)
+                .filter(|size| size.is_finite() && *size > 0.0)
+                .ok_or_else(|| unsupported(meter, "title-font-size"))?;
+        }
+        let native_foreground = native.map(|theme| theme.title.to_string());
+        fonts[TextRole::DiagramTitle as usize] = Some(TerminalFont::resolve(
+            SequenceTerminalTextStyle {
+                text_style: &style,
+                foreground: native_foreground.as_deref().unwrap_or(&compat.text_color),
+            },
+            meter,
+        )?);
+        let start = projected.items.len();
+        projected.item(Item::Text {
+            label: Label::prepare(&title.text, meter, decode_mermaid_entities_for_render_text)?,
+            role: TextRole::DiagramTitle,
+            position: [title.x, title.y],
+            dy: 0.0,
+            anchor: SceneTextAnchor::Start,
+            baseline: SceneTextBaseline::Alphabetic,
+        })?;
+        projected.group(SceneRole::Annotation, start)?;
     }
 
     let message_bounds = SequenceMessagePaintPlan::prepare(
@@ -1103,7 +1233,7 @@ fn prepare_sequence_compact<'a>(
     };
     let metadata_label =
         |label| Label::prepare(label, meter, decode_mermaid_entities_for_render_text);
-    let title = model.acc_title.as_deref().map(metadata_label).transpose()?;
+    let accessible_title = model.acc_title.as_deref().map(metadata_label).transpose()?;
     let description = model.acc_descr.as_deref().map(metadata_label).transpose()?;
     checks.checkpoint()?;
     Ok(SequenceCompactPrepared {
@@ -1118,7 +1248,7 @@ fn prepare_sequence_compact<'a>(
             height: view_box.height,
             canvas,
         },
-        title,
+        accessible_title,
         description,
         marker,
         fonts,

@@ -9,7 +9,7 @@ use crate::preparation::{
     measure_sequence_drawn_line_height, sequence_drawn_text_style, sequence_drawn_text_y,
 };
 use merman_model::families::sequence::{
-    SequenceCentralDecoration, SequenceMessageDirection, SequenceMessageKind,
+    SequenceCentralDecoration, SequenceMessage, SequenceMessageDirection, SequenceMessageKind,
     SequenceMessageMarker, SequenceMessageStroke,
 };
 use merman_render_core::{LayoutEdge, text::line_break::split_mermaid_common_br_lines};
@@ -194,95 +194,117 @@ fn is_reverse_arrow_type(msg: &merman_model::families::sequence::SequenceMessage
         .is_some_and(|semantics| semantics.direction == SequenceMessageDirection::Reverse)
 }
 
-fn actor_center_x(ctx: &SequenceMessageRenderContext<'_>, actor_id: &str) -> Option<f64> {
-    ctx.nodes_by_id
+fn actor_center_x(nodes: &FxHashMap<&str, &LayoutNode>, actor_id: &str) -> Option<f64> {
+    nodes
         .get(format!("actor-top-{actor_id}").as_str())
         .map(|node| node.x)
 }
 
-struct SequenceAutonumberActivationBounds {
-    width: f64,
-    depths: BTreeMap<String, usize>,
+pub(super) struct SequenceNumbering<'a> {
+    always_visible: bool,
+    autonumber_visible: bool,
+    next: f64,
+    step: f64,
+    activation_width: f64,
+    depths: BTreeMap<&'a str, usize>,
 }
 
-impl SequenceAutonumberActivationBounds {
-    fn new(width: f64) -> Self {
+impl<'a> SequenceNumbering<'a> {
+    pub(super) fn new(always_visible: bool, activation_width: f64) -> Self {
         Self {
-            width,
+            always_visible,
+            autonumber_visible: false,
+            next: 1.0,
+            step: 1.0,
+            activation_width,
             depths: BTreeMap::new(),
         }
     }
 
-    fn handle_directive(
+    pub(super) fn handle_directive(
         &mut self,
-        msg: &merman_model::families::sequence::SequenceMessage,
-        ctx: &SequenceMessageRenderContext<'_>,
-    ) -> bool {
-        match msg.semantic_kind() {
-            SequenceMessageKind::ActivationStart => {
-                let Some(actor_id) = msg.from.as_deref() else {
-                    return true;
-                };
-                if actor_center_x(ctx, actor_id).is_none() {
-                    return true;
+        message: &'a SequenceMessage,
+        kind: SequenceMessageKind,
+        nodes: &FxHashMap<&str, &LayoutNode>,
+    ) {
+        match kind {
+            SequenceMessageKind::Autonumber => {
+                if let SequenceSvgMessagePayload::Autonumber(autonumber) = &message.message {
+                    self.autonumber_visible = autonumber.visible;
+                    if let Some(start) = autonumber.start.filter(|start| *start != 0.0) {
+                        self.next = start;
+                    }
+                    if let Some(step) = autonumber.step.filter(|step| *step != 0.0) {
+                        self.step = step;
+                    }
                 }
-                let depth = self.depths.entry(actor_id.to_string()).or_default();
-                *depth = depth.saturating_add(1);
-                true
+            }
+            SequenceMessageKind::ActivationStart => {
+                if let Some(actor_id) = message.from.as_deref()
+                    && actor_center_x(nodes, actor_id).is_some()
+                {
+                    let depth = self.depths.entry(actor_id).or_default();
+                    *depth = depth.saturating_add(1);
+                }
             }
             SequenceMessageKind::ActivationEnd => {
-                let Some(actor_id) = msg.from.as_deref() else {
-                    return true;
-                };
-                if let Some(depth) = self.depths.get_mut(actor_id) {
+                if let Some(actor_id) = message.from.as_deref()
+                    && let Some(depth) = self.depths.get_mut(actor_id)
+                {
                     *depth = depth.saturating_sub(1);
                 }
-                true
             }
-            _ => false,
+            _ => {}
         }
+    }
+
+    pub(super) fn advance_signal(&mut self) -> Option<f64> {
+        let current = self.next;
+        // Mermaid advances the sequence index for every signal, even while autonumber is hidden.
+        self.next = round_sequence_number(current + self.step);
+        (self.autonumber_visible || self.always_visible).then_some(current)
     }
 
     fn actor_bounds(&self, actor_id: &str, center_x: f64) -> (f64, f64) {
         sequence_activation_stack_bounds(
             self.depths.get(actor_id).copied().unwrap_or_default(),
             center_x,
-            self.width,
+            self.activation_width,
         )
     }
-}
 
-fn sequence_number_marker_x(
-    activation_bounds: &SequenceAutonumberActivationBounds,
-    ctx: &SequenceMessageRenderContext<'_>,
-    msg: &merman_model::families::sequence::SequenceMessage,
-    from: &str,
-    to: &str,
-    startx: f64,
-    stopx: f64,
-) -> Option<f64> {
-    let from_center = actor_center_x(ctx, from)?;
-    let to_center = actor_center_x(ctx, to)?;
-    let (from_left, from_right) = activation_bounds.actor_bounds(from, from_center);
-    let (to_left, to_right) = activation_bounds.actor_bounds(to, to_center);
-    let from_bounds = from_left.min(from_right).min(to_left).min(to_right);
-    let to_bounds = from_left.max(from_right).max(to_left).max(to_right);
-    let is_self_message = (startx - stopx).abs() <= f64::EPSILON;
-    let is_left_to_right = startx <= stopx;
+    pub(super) fn marker_x(
+        &self,
+        nodes: &FxHashMap<&str, &LayoutNode>,
+        message: &SequenceMessage,
+        startx: f64,
+        stopx: f64,
+    ) -> Option<f64> {
+        let from = message.from.as_deref()?;
+        let to = message.to.as_deref()?;
+        let from_center = actor_center_x(nodes, from)?;
+        let to_center = actor_center_x(nodes, to)?;
+        let (from_left, from_right) = self.actor_bounds(from, from_center);
+        let (to_left, to_right) = self.actor_bounds(to, to_center);
+        let from_bounds = from_left.min(from_right).min(to_left).min(to_right);
+        let to_bounds = from_left.max(from_right).max(to_left).max(to_right);
+        let is_self_message = (startx - stopx).abs() <= f64::EPSILON;
+        let is_left_to_right = startx <= stopx;
 
-    Some(if is_self_message {
-        from_bounds + 1.0
-    } else if is_reverse_arrow_type(msg) {
-        if is_left_to_right {
-            to_bounds - 1.0
-        } else {
+        Some(if is_self_message {
             from_bounds + 1.0
-        }
-    } else if is_left_to_right {
-        from_bounds + 1.0
-    } else {
-        to_bounds - 1.0
-    })
+        } else if is_reverse_arrow_type(message) {
+            if is_left_to_right {
+                to_bounds - 1.0
+            } else {
+                from_bounds + 1.0
+            }
+        } else if is_left_to_right {
+            from_bounds + 1.0
+        } else {
+            to_bounds - 1.0
+        })
+    }
 }
 
 fn write_central_connection_circles(
@@ -301,9 +323,10 @@ fn write_central_connection_circles(
         return;
     }
 
-    let (Some(mut from_center), Some(mut to_center)) =
-        (actor_center_x(ctx, from), actor_center_x(ctx, to))
-    else {
+    let (Some(mut from_center), Some(mut to_center)) = (
+        actor_center_x(ctx.nodes_by_id, from),
+        actor_center_x(ctx.nodes_by_id, to),
+    ) else {
         return;
     };
     let is_left_to_right = from_center <= to_center;
@@ -374,10 +397,7 @@ pub(super) fn render_sequence_messages(
         .sanitize_config
         .get_bool("sequence.showSequenceNumbers")
         .unwrap_or(false);
-    let mut autonumber_visible = false;
-    let mut sequence_number = 1.0;
-    let mut sequence_number_step = 1.0;
-    let mut activation_bounds = SequenceAutonumberActivationBounds::new(ctx.activation_width);
+    let mut numbering = SequenceNumbering::new(show_sequence_numbers, ctx.activation_width);
 
     for (decoration_index, _) in ctx
         .model
@@ -395,21 +415,12 @@ pub(super) fn render_sequence_messages(
     for (message_index, msg) in ctx.model.messages.iter().enumerate() {
         ctx.checkpoints.checkpoint_loop(message_index)?;
         out.checkpoint()?;
-        match msg.semantic_kind() {
-            SequenceMessageKind::Autonumber => {
-                if let SequenceSvgMessagePayload::Autonumber(autonumber) = &msg.message {
-                    autonumber_visible = autonumber.visible;
-                    if let Some(start) = autonumber.start.filter(|start| *start != 0.0) {
-                        sequence_number = start;
-                    }
-                    if let Some(step) = autonumber.step.filter(|step| *step != 0.0) {
-                        sequence_number_step = step;
-                    }
-                }
-                continue;
-            }
-            SequenceMessageKind::ActivationStart | SequenceMessageKind::ActivationEnd => {
-                let _ = activation_bounds.handle_directive(msg, ctx);
+        let kind = msg.semantic_kind();
+        match kind {
+            SequenceMessageKind::Autonumber
+            | SequenceMessageKind::ActivationStart
+            | SequenceMessageKind::ActivationEnd => {
+                numbering.handle_directive(msg, kind, ctx.nodes_by_id);
                 continue;
             }
             SequenceMessageKind::Note => continue,
@@ -423,10 +434,8 @@ pub(super) fn render_sequence_messages(
         let Some(signal_semantics) = msg.signal_semantics() else {
             continue;
         };
-        let sequence_number_visible = autonumber_visible || show_sequence_numbers;
-        let current_sequence_number = sequence_number;
-        // Mermaid advances the sequence index for every signal, even while autonumber is hidden.
-        sequence_number = round_sequence_number(sequence_number + sequence_number_step);
+        let current_sequence_number = numbering.advance_signal();
+        let sequence_number_visible = current_sequence_number.is_some();
 
         let (Some(from), Some(to)) = (msg.from.as_deref(), msg.to.as_deref()) else {
             continue;
@@ -442,7 +451,8 @@ pub(super) fn render_sequence_messages(
         let p0 = &edge.points[0];
         let p1 = &edge.points[1];
         let sequence_number_x = if sequence_number_visible {
-            sequence_number_marker_x(&activation_bounds, ctx, msg, from, to, p0.x, p1.x)
+            numbering
+                .marker_x(ctx.nodes_by_id, msg, p0.x, p1.x)
                 .unwrap_or(p0.x)
         } else {
             p0.x
@@ -592,7 +602,15 @@ pub(super) fn render_sequence_messages(
                     .unwrap_or_default(),
                 style = style
             );
-            write_central_connection_circles(out, ctx, msg, from, to, y, autonumber_visible);
+            write_central_connection_circles(
+                out,
+                ctx,
+                msg,
+                from,
+                to,
+                y,
+                numbering.autonumber_visible,
+            );
         } else {
             let _ = write!(
                 out,
@@ -607,18 +625,20 @@ pub(super) fn render_sequence_messages(
                 marker_end = marker_end.as_deref().unwrap_or(""),
                 style = style
             );
-            write_central_connection_circles(out, ctx, msg, from, to, p0.y, autonumber_visible);
+            write_central_connection_circles(
+                out,
+                ctx,
+                msg,
+                from,
+                to,
+                p0.y,
+                numbering.autonumber_visible,
+            );
         }
 
-        if sequence_number_visible {
-            let sequence_number_text = format_sequence_number(current_sequence_number);
-            let font_size = if sequence_number_text.len() > 5 {
-                "7px"
-            } else if sequence_number_text.len() > 3 {
-                "9px"
-            } else {
-                "12px"
-            };
+        if let Some(number) = current_sequence_number {
+            let sequence_number_text = format_sequence_number(number);
+            let font_size = sequence_number_font_size(sequence_number_text.len());
             let x = sequence_number_x;
             let y = p0.y;
             // Autonumbers keep Mermaid's size ladder, so they borrow only the resolved font
@@ -639,7 +659,7 @@ pub(super) fn render_sequence_messages(
             ctx.checkpoints.checkpoint()?;
             let _ = write!(
                 out,
-                r#"<text x="{x}" y="{y}" font-family="sans-serif" font-size="{font_size}" text-anchor="middle" class="sequenceNumber"{style}>{n}</text>"#,
+                r#"<text x="{x}" y="{y}" font-family="sans-serif" font-size="{font_size}px" text-anchor="middle" class="sequenceNumber"{style}>{n}</text>"#,
                 x = fmt(x),
                 y = fmt(y + 4.0),
                 style = sequence_number_style,
@@ -658,8 +678,16 @@ fn round_sequence_number(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
-fn format_sequence_number(value: f64) -> String {
+pub(super) fn format_sequence_number(value: f64) -> String {
     ryu_js::Buffer::new().format(value).to_owned()
+}
+
+pub(super) fn sequence_number_font_size(text_bytes: usize) -> u8 {
+    match text_bytes {
+        0..=3 => 12,
+        4..=5 => 9,
+        _ => 7,
+    }
 }
 
 #[derive(Clone, Copy)]

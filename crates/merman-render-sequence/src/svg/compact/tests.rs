@@ -99,7 +99,7 @@ fn with_measured_pair<T>(
     let family_theme = native.map(|theme| theme.family("sequence"));
     let prepared = prepare_sequence_diagram_typed_with_title_and_work_meter(
         model,
-        None,
+        parsed.metadata().title.as_deref(),
         config,
         family_theme.map(|theme| (theme, canvas_background)),
         measurer,
@@ -143,6 +143,178 @@ fn first_text<'tree>(node: Node<'tree, '_>) -> &'tree str {
         .find(|child| child.is_text())
         .and_then(|child| child.text())
         .unwrap()
+}
+
+#[derive(Default)]
+struct TitleMeasurer {
+    inner: DeterministicTextMeasurer,
+    probes: RefCell<Vec<(&'static str, f64)>>,
+}
+
+impl TitleMeasurer {
+    const TEXT: &str = "Measured Sequence title";
+
+    fn observes(&self, operation: &'static str, text: &str, style: &TextStyle) -> bool {
+        if text == Self::TEXT {
+            self.probes.borrow_mut().push((operation, style.font_size));
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl TextMeasurer for TitleMeasurer {
+    fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
+        self.inner.measure(text, style)
+    }
+
+    fn measure_svg_title_bbox_x(&self, text: &str, style: &TextStyle) -> (f64, f64) {
+        if self.observes("title-bbox-x", text, style) {
+            (100.0, 140.0)
+        } else {
+            self.inner.measure_svg_title_bbox_x(text, style)
+        }
+    }
+
+    fn measure_svg_text_computed_length_px(&self, text: &str, style: &TextStyle) -> f64 {
+        if self.observes("advance", text, style) {
+            220.0
+        } else {
+            self.inner.measure_svg_text_computed_length_px(text, style)
+        }
+    }
+
+    fn measure_svg_raw_text_bbox_y_offset_px(&self, text: &str, style: &TextStyle) -> Option<f64> {
+        if self.observes("raw-bbox-y", text, style) {
+            Some(-38.0)
+        } else {
+            self.inner
+                .measure_svg_raw_text_bbox_y_offset_px(text, style)
+        }
+    }
+
+    fn measure_svg_raw_text_bbox_height_px(&self, text: &str, style: &TextStyle) -> f64 {
+        if self.observes("raw-bbox-height", text, style) {
+            49.0
+        } else {
+            self.inner.measure_svg_raw_text_bbox_height_px(text, style)
+        }
+    }
+}
+
+#[test]
+fn compact_title_reuses_prepared_host_measurements_without_replay() {
+    let source = "---\ntitle: Measured Sequence title\nconfig:\n  look: classic\n  theme: default\n  themeVariables:\n    fontSize: 29px\n---\nsequenceDiagram\nA->>B: Signal\n";
+    let measurer = TitleMeasurer::default();
+    let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::interactive()));
+    with_measured_pair(source, meter, None, None, &measurer, |request, policy| {
+        assert_eq!(
+            measurer.probes.take(),
+            [
+                ("title-bbox-x", 29.0),
+                ("advance", 29.0),
+                ("raw-bbox-y", 29.0),
+                ("raw-bbox-height", 29.0),
+            ],
+        );
+        let title = request.prepared.layout().title.as_ref().unwrap();
+        let expected_bounds = request.prepared.layout().bounds.as_ref().unwrap();
+        assert!(expected_bounds.max_x >= title.x + 250.0);
+        assert!(expected_bounds.min_y <= title.y - 38.0);
+        let prepared = prepare_sequence_compact(&request, policy).unwrap();
+        let viewport = prepared.viewport.view_box;
+        assert!(viewport.x + viewport.width >= title.x + 250.0);
+        assert!(viewport.y <= title.y - 38.0);
+        assert!(measurer.probes.borrow().is_empty());
+        assert!(
+            prepared
+                .write_svg(request.diagram_id)
+                .unwrap()
+                .contains(TitleMeasurer::TEXT)
+        );
+        assert!(measurer.probes.borrow().is_empty());
+    });
+}
+
+#[test]
+fn compact_numbered_title_obeys_exact_scene_limits_and_emit_cancellation() {
+    let source = "\
+---
+title: 'Build #lt; release'
+config:
+  look: classic
+  theme: default
+---
+sequenceDiagram
+autonumber 10.01 .01
+A->>B: Start
+B-->>A: Finish
+";
+    let budget = RenderResourcePolicy::unbounded_for_trusted_input();
+    let meter = Arc::new(OperationWorkMeter::new(budget));
+    let (expected, work) = with_pair(source, meter, None, None, |request, policy| {
+        (
+            render_compact(&request, policy).unwrap(),
+            request.work_meter.used(),
+        )
+    });
+    let document = Document::parse(&expected).unwrap();
+    let elements = document.descendants().filter(Node::is_element).count();
+    assert_eq!(
+        document
+            .descendants()
+            .filter(|node| node.has_tag_name("circle"))
+            .count(),
+        2,
+    );
+    for (id, exact, name) in [
+        (
+            ResourceLimitId::MaxSvgElements,
+            elements,
+            "max_svg_elements",
+        ),
+        (
+            ResourceLimitId::MaxLayoutWorkUnits,
+            work,
+            "max_layout_work_units",
+        ),
+    ] {
+        for maximum in [exact - 1, exact] {
+            let meter = Arc::new(OperationWorkMeter::new(
+                budget.with_limit(id, maximum).unwrap(),
+            ));
+            with_pair(source, meter, None, None, |request, policy| {
+                let result = render_compact(&request, policy);
+                if maximum == exact {
+                    assert_eq!(result.unwrap(), expected);
+                } else {
+                    assert!(
+                        matches!(result, Err(SequenceCompactError::Render(Error::ResourceLimitExceeded(error))) if error.limit == name && error.max == maximum)
+                    );
+                }
+            });
+        }
+    }
+
+    let control = OperationControl::new();
+    let meter = Arc::new(OperationWorkMeter::new_with_control(
+        budget,
+        control.clone(),
+    ));
+    with_pair(source, meter, None, None, |request, policy| {
+        let meter = request.work_meter;
+        let retained = meter.prepared_text_retained_bytes();
+        let scene = prepare_sequence_compact(&request, policy).unwrap();
+        assert!(meter.prepared_text_retained_bytes() > retained);
+        control.cancel();
+        assert!(
+            matches!(scene.write_svg(request.diagram_id), Err(SequenceCompactError::Render(Error::Cancelled(error))) if error.phase == OperationPhase::Emit)
+        );
+        assert_eq!(meter.projected_svg_bytes(), 0);
+        drop(scene);
+        assert_eq!(meter.prepared_text_retained_bytes(), retained);
+    });
 }
 
 fn first_tag<'tree, 'input: 'tree>(

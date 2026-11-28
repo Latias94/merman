@@ -103,7 +103,9 @@ let svg = Renderer::new().render_svg_with(
   participants, plain notes, activation bars, and supported straight messages. With the classic
   look, it supports `loop`, `alt`/`else`, `opt`, `par`/`and`, `critical`/`option`, and `break` frames
   with prepared bounds and plain headings in both Mermaid and Theme v2. `rect` blocks keep their
-  background order and accept resolved color or `none` fills.
+  background order and accept resolved color or `none` fills. Plain visible titles reuse the
+  prepared title placement. `autonumber` badges share the parity counter and activation-aware
+  anchor. Self-messages still require parity output.
 - With `diagram-flowchart`, the producer supports classic, ungrouped diagrams with rectangular,
   rounded, stadium, diamond, circle, cylinder, or hexagon nodes. Set `htmlLabels` to `false`.
   Plain node labels may wrap between whole words. Literal edge labels use the prepared anchor,

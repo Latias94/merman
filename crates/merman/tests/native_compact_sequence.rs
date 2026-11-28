@@ -25,6 +25,58 @@ sequenceDiagram
     Note over Server: Plain note
 "#;
 
+#[cfg(feature = "native-compact")]
+const TITLED: &str = r##"---
+title: "Frontmatter #lt; title & scope"
+config:
+  look: classic
+  theme: default
+  themeVariables:
+    fontFamily: "Title Root, serif"
+    fontSize: 29px
+    textColor: "#123456"
+---
+sequenceDiagram
+    accTitle: Accessible name
+    Client->>Server: Request
+"##;
+
+#[cfg(feature = "native-compact")]
+const NUMBERED: &str = r##"---
+config:
+  look: classic
+  theme: default
+  themeVariables:
+    signalColor: "#345678"
+    sequenceNumberColor: "#DCBA98"
+---
+sequenceDiagram
+    participant Client
+    participant Server
+    activate Client
+    activate Client
+    Client->>Server: Before numbering
+    autonumber 10.01 .01
+    Client->>Server: Start decimal
+    opt Counting only signals
+        Note over Server: This does not consume a number
+        Server-->>Client: Next decimal
+    end
+    autonumber off
+    Client->>Server: Hidden decimal
+    deactivate Client
+    autonumber
+    Client->>Server: Continue after hidden signal
+    autonumber 999999 0
+    Server<<-->>Client: Restart with retained step
+    deactivate Client
+    autonumber 0
+    Server-->>Client: Keep start and reset step
+    Client->>Server: After default step
+    autonumber 8
+    Server-->>Client: One digit
+"##;
+
 const STANDARD_FRAMES: &str = r#"---
 config:
   look: classic
@@ -130,6 +182,251 @@ fn positive_attribute(node: roxmltree::Node<'_, '_>, name: &str) -> bool {
     node.attribute(name)
         .and_then(|value| value.parse::<f64>().ok())
         .is_some_and(|value| value.is_finite() && value > 0.0)
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_projects_visible_title_separately_from_accessibility_metadata() {
+    use merman::theme::{Color, ThemeCompiler, ThemeSelection};
+
+    let source_title = TITLED.replace("    accTitle:", "    title In-source title\n    accTitle:");
+    let native = ThemeCompiler::new()
+        .compile_json(
+            br##"{
+                "schema_version": 2, "extends": "paper",
+                "roles": {"text.title": "#2468AC"},
+                "typography": {
+                    "serif": ["Display Serif", "serif"], "title_family": "serif",
+                    "base_size_px": 24, "title_weight": 650
+                }
+            }"##,
+            None,
+        )
+        .map(ThemeSelection::compiled)
+        .unwrap();
+
+    for (source, expected, native) in [
+        (TITLED, "Frontmatter < title & scope", None),
+        (source_title.as_str(), "In-source title", Some(native)),
+    ] {
+        let mut compact_request = compact_request();
+        let mut parity_request = SvgRequest::default();
+        if let Some(theme) = &native {
+            compact_request = compact_request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT);
+            parity_request = parity_request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT);
+        }
+        let compact = standalone(source, compact_request).unwrap();
+        let parity = standalone(source, parity_request).unwrap();
+        let compact = roxmltree::Document::parse(compact.svg()).unwrap();
+        let parity = roxmltree::Document::parse(parity.svg()).unwrap();
+        let root = compact.root_element();
+        let parity_root = parity.root_element();
+        assert_no_css_or_html(root);
+        assert_eq!(root.attribute("viewBox"), parity_root.attribute("viewBox"));
+
+        let accessible = root
+            .children()
+            .find(|node| node.has_tag_name("title"))
+            .unwrap();
+        assert_eq!(accessible.text(), Some("Accessible name"));
+        assert_eq!(
+            root.attribute("aria-labelledby"),
+            accessible.attribute("id")
+        );
+        let annotation = root
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .last()
+            .unwrap();
+        assert_eq!(annotation.attribute("data-scene-role"), Some("annotation"));
+        let visible = annotation.first_element_child().unwrap();
+        assert!(visible.has_tag_name("text"));
+        assert_eq!(visible.text(), Some(expected));
+        let original = parity_root
+            .children()
+            .find(|node| node.has_tag_name("text") && node.text() == Some(expected))
+            .unwrap();
+        for attribute in ["x", "y"] {
+            assert_eq!(visible.attribute(attribute), original.attribute(attribute));
+        }
+        assert_eq!(visible.attribute("text-anchor"), Some("start"));
+        assert_eq!(visible.attribute("dominant-baseline"), Some("alphabetic"));
+        let [family, size, weight, fill] = if native.is_some() {
+            [r#""Display Serif", serif"#, "24px", "650", "#2468AC"]
+        } else {
+            [r#""Title Root", serif"#, "29px", "400", "#123456"]
+        };
+        for (attribute, value) in [
+            ("font-family", family),
+            ("font-size", size),
+            ("font-weight", weight),
+            ("fill", fill),
+        ] {
+            assert_eq!(visible.attribute(attribute), Some(value));
+        }
+    }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_badges_keep_parity_counter_positions_and_paint() {
+    use merman::theme::{Color, ThemeCompiler, ThemeSelection};
+
+    let forced = NUMBERED.replace(
+        "  theme: default\n",
+        "  theme: default\n  fontFamily: 'Badge Face, serif'\n  fontWeight: 700\n  sequence:\n    showSequenceNumbers: true\n",
+    );
+    let native = ThemeCompiler::new()
+        .compile_json(
+            br##"{
+                "schema_version": 2, "extends": "paper",
+                "roles": {"stroke.connector": "#E3D7CB"},
+                "typography": {
+                    "mono": ["Badge Mono", "monospace"], "body_family": "mono",
+                    "base_size_px": 24, "label_weight": 650
+                }
+            }"##,
+            None,
+        )
+        .map(ThemeSelection::compiled)
+        .unwrap();
+    let visible: &[&str] = &[
+        "10.01",
+        "10.02",
+        "10.04",
+        "999999",
+        "999999.01",
+        "1000000.01",
+        "8",
+    ];
+    let always: &[&str] = &[
+        "1",
+        "10.01",
+        "10.02",
+        "10.03",
+        "10.04",
+        "999999",
+        "999999.01",
+        "1000000.01",
+        "8",
+    ];
+    for (source, native, expected, family, weight, badge, ink) in [
+        (
+            NUMBERED,
+            None,
+            visible,
+            "sans-serif",
+            "400",
+            "#345678",
+            "#DCBA98",
+        ),
+        (
+            forced.as_str(),
+            None,
+            always,
+            r#""Badge Face", serif"#,
+            "700",
+            "#345678",
+            "#DCBA98",
+        ),
+        (
+            NUMBERED,
+            Some(native),
+            visible,
+            r#""Badge Mono", monospace"#,
+            "650",
+            "#E3D7CB",
+            "#000000",
+        ),
+    ] {
+        let mut compact_request = compact_request();
+        let mut parity_request = SvgRequest::default();
+        if let Some(theme) = &native {
+            compact_request = compact_request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT);
+            parity_request = parity_request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT);
+        }
+        let compact = standalone(source, compact_request).unwrap();
+        let parity = standalone(source, parity_request).unwrap();
+        let compact = roxmltree::Document::parse(compact.svg()).unwrap();
+        let parity = roxmltree::Document::parse(parity.svg()).unwrap();
+        let root = compact.root_element();
+        assert_no_css_or_html(root);
+
+        let badges = root
+            .children()
+            .filter(|node| node.attribute("data-scene-role") == Some("edge"))
+            .map(|group| {
+                group
+                    .children()
+                    .filter(roxmltree::Node::is_element)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|children| children.len() > 1)
+            .collect::<Vec<_>>();
+        let parity_labels = parity
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("sequenceNumber"))
+            .collect::<Vec<_>>();
+        let parity_centers = parity
+            .descendants()
+            .filter(|node| {
+                node.has_tag_name("line")
+                    && node
+                        .attribute("marker-start")
+                        .is_some_and(|url| url.ends_with("-sequencenumber)"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(badges.len(), expected.len());
+        assert_eq!(parity_labels.len(), expected.len());
+        assert_eq!(parity_centers.len(), expected.len());
+
+        let active_client_left = root
+            .children()
+            .filter(|node| node.attribute("data-scene-role") == Some("activation"))
+            .filter_map(|node| node.first_element_child())
+            .map(|node| node.attribute("x").unwrap().parse::<f64>().unwrap())
+            .reduce(f64::min)
+            .unwrap();
+        for (((items, original), center), &number) in badges
+            .iter()
+            .zip(parity_labels)
+            .zip(parity_centers)
+            .zip(expected)
+        {
+            let [shaft, circle, text] = items.as_slice() else {
+                panic!("expected a shaft followed by its badge and number");
+            };
+            assert!(shaft.has_tag_name("path"));
+            assert!(circle.has_tag_name("circle"));
+            assert_eq!(circle.attribute("cx"), center.attribute("x1"));
+            assert_eq!(circle.attribute("cy"), center.attribute("y1"));
+            assert_eq!(circle.attribute("r"), Some("12"));
+            assert_eq!(circle.attribute("fill"), Some(badge));
+            assert!(text.has_tag_name("text"));
+            assert_eq!(text.text(), Some(number));
+            assert_eq!(text.text(), original.text());
+            for attribute in ["x", "y", "font-size", "text-anchor"] {
+                assert_eq!(text.attribute(attribute), original.attribute(attribute));
+            }
+            assert_eq!(text.attribute("font-family"), Some(family));
+            assert_eq!(text.attribute("font-weight"), Some(weight));
+            assert_eq!(text.attribute("fill"), Some(ink));
+            if number == "10.01" {
+                assert_eq!(
+                    circle.attribute("cx").unwrap().parse::<f64>().unwrap(),
+                    active_client_left + 1.0,
+                );
+            }
+        }
+    }
 }
 
 #[cfg(feature = "native-compact")]
@@ -600,12 +897,15 @@ fn compact_sequence_admits_exact_svg_bytes_but_rejects_one_less() {
 
     let framed =
         format!("{SEQUENCE}    loop Retry\n        Client->>Server: Send again\n    end\n");
+    let titled_and_numbered =
+        TITLED.replace("    Client->>", "    autonumber 10.01 .01\n    Client->>");
     let theme = ThemeSelection::preset(BuiltinPreset::Prism, None);
     for (source, request) in [
         (SEQUENCE, compact_request()),
         (framed.as_str(), compact_request()),
         (STANDARD_FRAMES, compact_request()),
         (FRAMED_RECTS, compact_request().with_native_theme(theme)),
+        (titled_and_numbered.as_str(), compact_request()),
     ] {
         let expected = standalone(source, request.clone()).unwrap();
         let bytes = expected.svg().len();

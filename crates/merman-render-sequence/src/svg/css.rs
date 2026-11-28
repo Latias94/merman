@@ -5,6 +5,9 @@ use merman_render_core::{
 
 const BASELINE_LINE_STROKE_WIDTH_PX: f64 = 2.0;
 
+#[cfg(feature = "native-compact")]
+pub(super) const SEQUENCE_NUMBER_PAINT_RADIUS: f64 = 6.0 * BASELINE_LINE_STROKE_WIDTH_PX;
+
 pub(super) fn lifeline_effective_stroke_width(native_width: Option<f32>) -> f64 {
     // Mermaid's broad line rule overrides the 0.5px presentation attribute.
     native_width
