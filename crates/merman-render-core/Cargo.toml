@@ -60,7 +60,7 @@ svg-animation = ["svg-parse", "dep:svgtypes"]
 svg-bounds = []
 svg-css-postprocess = ["svg-parse", "dep:cssparser"]
 svg-edge-parity = ["css-style", "svg-bounds", "svg-output", "dep:kurbo"]
-svg-fallback = ["styled-html-labels"]
+svg-fallback = ["styled-html-labels", "dep:roxmltree"]
 svg-output = ["resources", "dep:memchr", "dep:merman-markup", "dep:ryu-js", "dep:serde_json", "merman-model/compat-json", "merman-model/html-entities"]
 svg-parse = ["svg-output", "dep:quick-xml"]
 svg-identity = ["svg-parse", "dep:cssparser"]
@@ -71,7 +71,7 @@ text-layout = ["css-style", "dep:thiserror", "dep:unicode-linebreak", "dep:unico
 theme-elevation = ["theme-svg", "dep:kurbo"]
 theme-label-background = ["theme-svg", "dep:kurbo", "dep:svgtypes"]
 theme-svg = ["svg-output", "dep:merman-theme-contract"]
-xhtml-labels = ["svg-parse", "text-layout", "dep:roxmltree"]
+xhtml-labels = ["svg-parse", "text-layout"]
 
 [dependencies]
 cssparser = { workspace = true, optional = true }

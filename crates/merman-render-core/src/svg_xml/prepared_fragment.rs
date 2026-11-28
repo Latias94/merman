@@ -1,14 +1,15 @@
 //! Source positions in complete, renderer-produced label fragments.
 
 use super::{
-    is_xml_name_char, is_xml_name_start_char, resolve_xml_reference_value, validate_xml_characters,
+    is_xml_name_start_char, resolve_xml_reference_value, validate_xml_characters,
     validate_xml_qname, xml_validation_error,
 };
 use crate::xml_namespace::{Namespace, NamespaceScopes, XML_NAMESPACE, XMLNS_NAMESPACE};
 use crate::{Error, Result};
+use quick_xml::errors::IllFormedError;
 use quick_xml::escape::{EscapeError, ParseCharRefError, resolve_xml_entity};
 use quick_xml::events::{
-    BytesRef, Event,
+    BytesEnd, BytesRef, Event,
     attributes::{Attribute, Attributes},
 };
 use quick_xml::name::{PrefixDeclaration, QName};
@@ -56,6 +57,63 @@ impl TextRun {
     }
 }
 
+#[derive(Default)]
+struct DecodedText {
+    output: String,
+    after_reference: bool,
+    trailing_literal_cr: bool,
+}
+
+impl DecodedText {
+    fn literal(&mut self, raw: &str) -> Result<()> {
+        if raw.is_empty() {
+            return Ok(());
+        }
+        let keep_cr = self.after_reference && raw == "\r";
+        if keep_cr {
+            self.output.try_reserve(1).map_err(allocation_error)?;
+            self.output.push('\r');
+        } else {
+            self.normalized(raw)?;
+        }
+        self.after_reference = false;
+        self.trailing_literal_cr = !keep_cr && raw.ends_with('\r');
+        Ok(())
+    }
+
+    fn reference(&mut self, value: char) -> Result<()> {
+        self.output
+            .try_reserve(value.len_utf8())
+            .map_err(allocation_error)?;
+        if self.trailing_literal_cr {
+            self.output.pop();
+            self.output.push('\r');
+        }
+        self.output.push(value);
+        self.after_reference = true;
+        self.trailing_literal_cr = false;
+        Ok(())
+    }
+
+    fn boundary(&mut self) {
+        self.after_reference = false;
+        self.trailing_literal_cr = false;
+    }
+
+    fn normalized(&mut self, mut raw: &str) -> Result<()> {
+        self.output
+            .try_reserve(raw.len())
+            .map_err(allocation_error)?;
+        while let Some((line, rest)) = raw.split_once('\r') {
+            self.output.push_str(line);
+            self.output.push('\n');
+            raw = rest.strip_prefix('\n').unwrap_or(rest);
+        }
+        self.output.push_str(raw);
+        Ok(())
+    }
+}
+
 /// Walk a complete, caller-bounded prepared label root, including any producer-owned wrapper.
 ///
 /// Positions refer to the original UTF-8 bytes. The first attribute with the requested local
@@ -68,7 +126,38 @@ pub fn visit<'xml>(
     attribute_name: Option<&str>,
     visit: &mut dyn FnMut(usize, FragmentEvent<'xml>) -> std::result::Result<(), TryReserveError>,
 ) -> Result<()> {
-    let mut observe = |depth, event| visit(depth, event).map_err(allocation_error);
+    visit_impl(
+        xml,
+        attribute_name,
+        &mut |depth, event| visit(depth, event).map_err(allocation_error),
+        None,
+    )
+}
+
+#[cfg(feature = "xhtml-labels")]
+pub(crate) fn collect_text<'xml>(
+    xml: &'xml str,
+    visit: &mut dyn FnMut(usize, FragmentEvent<'xml>),
+) -> Result<String> {
+    let mut decoded = DecodedText::default();
+    visit_impl(
+        xml,
+        None,
+        &mut |depth, event| {
+            visit(depth, event);
+            Ok(())
+        },
+        Some(&mut decoded),
+    )?;
+    Ok(decoded.output)
+}
+
+fn visit_impl<'xml>(
+    xml: &'xml str,
+    attribute_name: Option<&str>,
+    observe: &mut dyn FnMut(usize, FragmentEvent<'xml>) -> Result<()>,
+    mut decoded: Option<&mut DecodedText>,
+) -> Result<()> {
     let bom_bytes = if xml.starts_with('\u{feff}') { 3 } else { 0 };
     let mut reader = Reader::from_str(xml);
     reader.config_mut().enable_all_checks(true);
@@ -80,9 +169,18 @@ pub fn visit<'xml>(
 
     loop {
         let start = bom_bytes + reader.buffer_position() as usize;
-        let event = reader
-            .read_event()
-            .map_err(|error| xml_validation_error(error.to_string()))?;
+        let event = match reader.read_event() {
+            Ok(event) => event,
+            Err(quick_xml::Error::IllFormed(IllFormedError::MismatchedEndTag {
+                expected,
+                found,
+            })) if prepared_qname(&expected)
+                .is_ok_and(|name| prepared_qname(&found).is_ok_and(|other| name == other)) =>
+            {
+                Event::End(BytesEnd::new(found))
+            }
+            Err(error) => return Err(xml_validation_error(error.to_string())),
+        };
         let end = bom_bytes + reader.buffer_position() as usize;
         match &event {
             Event::Text(text) => {
@@ -92,6 +190,9 @@ pub fn visit<'xml>(
                 }
                 if depth != 0 && !text.is_empty() {
                     text_run.append(start..end);
+                    if let Some(decoded) = decoded.as_deref_mut() {
+                        decoded.literal(text)?;
+                    }
                 }
                 continue;
             }
@@ -101,12 +202,19 @@ pub fn visit<'xml>(
                         "XML reference outside the prepared root",
                     ));
                 }
-                if let Err(message) = resolve_xml_reference_value(reference)
-                    && !reference
-                        .resolve_char_ref()
-                        .is_err_and(|error| replaces_non_scalar(&error))
-                {
-                    return Err(xml_validation_error(message));
+                let value = match resolve_xml_reference_value(reference) {
+                    Ok(value) => value,
+                    Err(_)
+                        if reference
+                            .resolve_char_ref()
+                            .is_err_and(|error| replaces_non_scalar(&error)) =>
+                    {
+                        '\u{fffd}'
+                    }
+                    Err(message) => return Err(xml_validation_error(message)),
+                };
+                if let Some(decoded) = decoded.as_deref_mut() {
+                    decoded.reference(value)?;
                 }
                 text_run.append(start..end);
                 continue;
@@ -116,6 +224,10 @@ pub fn visit<'xml>(
                     return Err(xml_validation_error("CDATA outside the prepared root"));
                 }
                 validate_xml_characters(text, &mut || Ok(()))?;
+                if let Some(decoded) = decoded.as_deref_mut() {
+                    decoded.boundary();
+                    decoded.normalized(text)?;
+                }
                 match std::mem::replace(&mut text_run, TextRun::Reported) {
                     TextRun::None => observe(depth, FragmentEvent::Text(start..end))?,
                     TextRun::Plain(range) => observe(depth, FragmentEvent::Text(range))?,
@@ -126,6 +238,9 @@ pub fn visit<'xml>(
             _ => {}
         }
 
+        if let Some(decoded) = decoded.as_deref_mut() {
+            decoded.boundary();
+        }
         if let TextRun::Plain(range) = std::mem::take(&mut text_run) {
             observe(depth, FragmentEvent::Text(range))?;
         }
@@ -179,16 +294,11 @@ pub fn visit<'xml>(
                 observe(depth, FragmentEvent::Other)?;
             }
             Event::PI(instruction) => {
-                let mut target = instruction.target().chars();
-                if !target
-                    .next()
-                    .is_some_and(|ch| ch == ':' || is_xml_name_start_char(ch))
-                    || !target.all(is_xml_name_char)
-                    || instruction.target().eq_ignore_ascii_case("xml")
-                {
-                    return Err(xml_validation_error("invalid XML instruction target"));
-                }
-                validate_xml_characters(instruction.content(), &mut || Ok(()))?;
+                validate_prepared_instruction(instruction.as_ref())?;
+                observe(depth, FragmentEvent::Other)?;
+            }
+            Event::Decl(declaration) if depth != 0 => {
+                validate_prepared_instruction(declaration.as_ref())?;
                 observe(depth, FragmentEvent::Other)?;
             }
             Event::Eof if root_seen && depth == 0 => return Ok(()),
@@ -239,7 +349,10 @@ fn read_attributes<'xml>(
         let value = normalize_attribute(&attribute)?;
         validate_xml_characters(&value, &mut || Ok(()))?;
 
-        match key.as_namespace_binding() {
+        let declaration = key.as_namespace_binding().or_else(|| {
+            (key.local_name().into_inner() == "xmlns").then_some(PrefixDeclaration::Default)
+        });
+        match declaration {
             Some(PrefixDeclaration::Default) => {
                 if matches!(value.as_ref(), XML_NAMESPACE | XMLNS_NAMESPACE) {
                     return Err(xml_validation_error(
@@ -320,6 +433,18 @@ fn prepared_qname(raw: &str) -> Result<QName<'_>> {
     };
     validate_xml_qname(name)?;
     Ok(QName(name))
+}
+
+fn validate_prepared_instruction(body: &str) -> Result<()> {
+    if body.starts_with("xml ")
+        || !body
+            .chars()
+            .next()
+            .is_some_and(|ch| ch == ':' || is_xml_name_start_char(ch))
+    {
+        return Err(xml_validation_error("invalid XML instruction target"));
+    }
+    validate_xml_characters(body, &mut || Ok(()))
 }
 
 fn is_xml_space(byte: u8) -> bool {

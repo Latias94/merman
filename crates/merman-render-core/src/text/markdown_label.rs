@@ -4,6 +4,7 @@ use super::{
     is_ecmascript_whitespace, is_html_collapsible_ascii_whitespace,
     trim_html_collapsible_ascii_whitespace,
 };
+use crate::svg_xml::prepared_fragment;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MermaidMarkdownBlockKind {
@@ -520,7 +521,7 @@ fn mermaid_markdown_to_label_fragment(
         // XHTML byte-for-byte, and recover HTML only after the complete projection so tags
         // spanning blocks remain connected. Code and escaped HTML are already literal text.
         let wrapped = format!(r#"<div xmlns="http://www.w3.org/1999/xhtml">{out}</div>"#);
-        if roxmltree::Document::parse(&wrapped).is_err() {
+        if prepared_fragment::visit(&wrapped, None, &mut |_, _| Ok(())).is_err() {
             return merman_markup::sanitize::html_fragment_to_xhtml(&out).unwrap_or_else(|| {
                 // A rejected conversion remains visible as literal projection text.
                 let mut literal = String::with_capacity(out.len());
@@ -789,6 +790,36 @@ mod tests {
 
         let valid = "<div data-theme='custom'><br/><span>A &amp; B</span></div>";
         assert_eq!(mermaid_markdown_to_xhtml_label_fragment(valid, true), valid);
+    }
+
+    #[test]
+    fn xhtml_raw_block_preservation_and_recovery_match_the_dom_oracle() {
+        for raw in [
+            "<div data-theme='custom'><br/><span>é&amp; B</span></div>",
+            "<div><x:span xmlns:x='urn:&#120;'><![CDATA[A<&]]></x:span></div>",
+            "<div><?xml\tprobe?><:span ignored:xmlns='urn:local'>x</span></div>",
+            "<div><br><img src='icon.png' alt='A &amp; B'></div>",
+            "<div><span data-a='one'data-b='two'>x</span></div>",
+            "<div><span xmlns:x='urn:x' xmlns:y='urn:&#120;' x:a='' y:a=''>x</span></div>",
+            "<div>unknown &missing;</div>",
+            "<div><x!>&lt;code&gt; &amp; `<br>`</x!></div>",
+        ] {
+            let wrapped = format!(r#"<div xmlns="http://www.w3.org/1999/xhtml">{raw}</div>"#);
+            let expected = if roxmltree::Document::parse(&wrapped).is_ok() {
+                raw.to_owned()
+            } else {
+                merman_markup::sanitize::html_fragment_to_xhtml(raw).unwrap_or_else(|| {
+                    let mut literal = String::new();
+                    escape_xml_segment(&mut literal, raw);
+                    literal
+                })
+            };
+            assert_eq!(
+                mermaid_markdown_to_xhtml_label_fragment(raw, true),
+                expected,
+                "{raw:?}"
+            );
+        }
     }
 
     #[test]
