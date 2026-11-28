@@ -112,6 +112,236 @@ fn shafts(root: roxmltree::Node<'_, '_>) -> Vec<Vec<f64>> {
         .collect()
 }
 
+fn referenced_marker<'a, 'input>(
+    root: roxmltree::Node<'a, 'input>,
+    shaft: roxmltree::Node<'a, 'input>,
+    attribute: &str,
+) -> Option<roxmltree::Node<'a, 'input>> {
+    shaft.attribute(attribute).map(|reference| {
+        let id = reference
+            .strip_prefix("url(#")
+            .and_then(|fragment| fragment.strip_suffix(')'))
+            .expect("expected a scoped marker reference");
+        root.descendants()
+            .find(|node| node.has_tag_name("marker") && node.attribute("id") == Some(id))
+            .expect("expected a marker definition")
+    })
+}
+
+#[test]
+fn compact_flowchart_edge_strokes_and_double_points_keep_prepared_shafts() {
+    let body = "flowchart LR\nA[Plan] --> B[Ship]\nB -.-> C[Check]\nC <==> D[Pack]\nD --- E[Done]";
+    for (backend, config) in [
+        #[cfg(feature = "layout-dagre")]
+        ("Dagre", FLOWCHART_CONFIG),
+        #[cfg(feature = "layout-elk")]
+        ("ELK", ELK_CONFIG),
+        #[cfg(feature = "layout-shoal")]
+        ("Shoal", SHOAL_CONFIG),
+    ] {
+        let parity = render_with_config(config, body, SvgRequest::default()).unwrap();
+        let compact = render_with_config(config, body, compact_request()).unwrap();
+        let parity = roxmltree::Document::parse(&parity).unwrap();
+        let compact = roxmltree::Document::parse(&compact).unwrap();
+        let parity = parity.root_element();
+        let compact = compact.root_element();
+        assert_eq!(shafts(compact), shafts(parity), "{backend}");
+        assert!(
+            !compact
+                .descendants()
+                .any(|node| { node.has_tag_name("style") || node.has_tag_name("foreignObject") })
+        );
+
+        let css = parity
+            .descendants()
+            .find(|node| node.has_tag_name("style"))
+            .and_then(|style| style.text())
+            .unwrap();
+        let normal_width = css
+            .split_once(".edge-thickness-normal{stroke-width:")
+            .and_then(|(_, value)| value.split_once("px;}"))
+            .unwrap()
+            .0;
+        assert!(css.contains(".edge-thickness-thick{stroke-width:3.5px;}"));
+        assert!(css.contains(".edge-pattern-dotted{stroke-dasharray:2;}"));
+
+        let parity_edges: Vec<_> = shaft_nodes(parity).collect();
+        let compact_edges: Vec<_> = shaft_nodes(compact).collect();
+        assert_eq!(
+            (compact_edges.len(), parity_edges.len()),
+            (4, 4),
+            "{backend}"
+        );
+        for (index, (&actual, &expected)) in compact_edges.iter().zip(&parity_edges).enumerate() {
+            let width = if index == 2 { "3.5" } else { normal_width };
+            assert_eq!(actual.attribute("stroke-width"), Some(width), "{backend}");
+            assert_eq!(
+                actual.attribute("stroke-dasharray"),
+                (index == 1).then_some("2 2"),
+                "{backend}"
+            );
+            for (attribute, present) in [("marker-start", index == 2), ("marker-end", index != 3)] {
+                let actual = referenced_marker(compact, actual, attribute);
+                let expected = referenced_marker(parity, expected, attribute);
+                assert_eq!((actual.is_some(), expected.is_some()), (present, present));
+                if let Some((actual, expected)) = actual.zip(expected) {
+                    for name in [
+                        "viewBox",
+                        "refX",
+                        "refY",
+                        "markerUnits",
+                        "markerWidth",
+                        "markerHeight",
+                        "orient",
+                    ] {
+                        assert_eq!(
+                            actual.attribute(name),
+                            expected.attribute(name),
+                            "{backend} {name}"
+                        );
+                    }
+                    let glyph = actual.first_element_child().unwrap();
+                    let (index, commands) = if attribute == "marker-start" {
+                        (1, "M0 5 L10 10 L10 0 Z")
+                    } else {
+                        (0, "M0 0 L10 5 L0 10 Z")
+                    };
+                    let id = format!("compact-flow-scene-marker-{index}");
+                    assert_eq!(actual.attribute("id"), Some(id.as_str()));
+                    assert_eq!(glyph.attribute("d"), Some(commands));
+                }
+            }
+        }
+        assert_eq!(
+            compact
+                .descendants()
+                .filter(|node| node.has_tag_name("marker"))
+                .count(),
+            2
+        );
+    }
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn compact_flowchart_edge_strokes_mirror_the_native_open_start_marker() {
+    let body = "flowchart LR\nA[Plan] <-.-> B[Ship]";
+    let theme = ThemeSelection::preset(BuiltinPreset::Blueprint, None);
+    let request = compact_request()
+        .with_native_theme(theme)
+        .with_background(Color::rgba(18, 52, 86, 0));
+    let svg = render(body, request).unwrap();
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let root = document.root_element();
+    let shaft = shaft_nodes(root).next().unwrap();
+    assert_eq!(shaft.attribute("stroke-dasharray"), Some("2 2"));
+    for (attribute, reference_x, commands) in [
+        ("marker-start", "4.5", "M9 1 L0 5 L9 9"),
+        ("marker-end", "5", "M1 1 L10 5 L1 9"),
+    ] {
+        let marker = referenced_marker(root, shaft, attribute).unwrap();
+        assert_eq!(marker.attribute("refX"), Some(reference_x));
+        assert_eq!(marker.attribute("refY"), Some("5"));
+        assert_eq!(marker.attribute("orient"), Some("auto"));
+        let glyph = marker.first_element_child().unwrap();
+        assert_eq!(glyph.attribute("d"), Some(commands));
+        assert_eq!(glyph.attribute("stroke"), shaft.attribute("stroke"));
+        assert_eq!(glyph.attribute("stroke-width"), Some("1"));
+        assert_eq!(glyph.attribute("fill"), Some("none"));
+        assert_eq!(glyph.attribute("stroke-linecap"), Some("round"));
+        assert_eq!(glyph.attribute("stroke-linejoin"), Some("round"));
+        assert_eq!(glyph.attribute("stroke-dasharray"), None);
+    }
+    assert!(
+        !root
+            .descendants()
+            .any(|node| { node.has_tag_name("style") || node.has_tag_name("foreignObject") })
+    );
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn compact_flowchart_edge_strokes_keep_both_arrowheads_in_a_tight_viewport() {
+    let config = FLOWCHART_CONFIG.replace(
+        "  flowchart:",
+        "  themeVariables:\n    fontSize: 1px\n  flowchart:\n    padding: \"0\"",
+    );
+    let svg = render_with_config(
+        &config,
+        "flowchart LR\nA <-.-> B\nA <-.-> C",
+        compact_request(),
+    )
+    .unwrap();
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let root = document.root_element();
+    let [_, top, _, height] = paint::view_box(root);
+    let paths = shafts(root);
+    assert_eq!(paths.len(), 2);
+    for points in &paths {
+        let end_y = points[points.len() - 1];
+        let previous_y = points[points.len() - 3];
+        assert_eq!(end_y, previous_y);
+        assert!(
+            top <= end_y - 4.0,
+            "{top} must contain the upper marker ink"
+        );
+        assert!(
+            top + height >= end_y + 4.0,
+            "{top} + {height} must contain the lower marker ink"
+        );
+    }
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn compact_flowchart_edge_strokes_keep_the_exact_marker_element_boundary() {
+    for (operator, marker_elements) in [("---", 0), ("-->", 3), ("<-->", 5)] {
+        let body = format!("flowchart LR\nA[Plan] {operator} B[Ship]");
+        let expected = render(&body, compact_request()).unwrap();
+        let document = roxmltree::Document::parse(&expected).unwrap();
+        let elements = document
+            .descendants()
+            .filter(roxmltree::Node::is_element)
+            .count();
+        assert_eq!(elements, 8 + marker_elements, "{operator}");
+        let render_capped = |maximum| {
+            let mut request = compact_request();
+            request.environment = request.environment.with_resource_policy(
+                RenderResourcePolicy::unbounded_for_trusted_input()
+                    .with_limit(ResourceLimitId::MaxSvgElements, maximum)
+                    .unwrap(),
+            );
+            render(&body, request)
+        };
+        assert_eq!(render_capped(elements).unwrap(), expected);
+        let RenderError::ResourceLimitExceeded(error) = render_capped(elements - 1).unwrap_err()
+        else {
+            panic!("expected the SVG element limit");
+        };
+        assert_eq!(error.id, "max_svg_elements");
+        assert_eq!(
+            (error.actual, error.maximum),
+            (elements as u64, (elements - 1) as u64)
+        );
+    }
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn compact_flowchart_edge_strokes_do_not_admit_custom_paint_or_other_endpoints() {
+    for body in [
+        "flowchart LR\nA[Plan] <--> B[Ship]\nlinkStyle 0 stroke-width:4px",
+        "flowchart LR\nA[Plan] o--o B[Ship]",
+        "flowchart LR\nA[Plan] x--> B[Ship]",
+        "flowchart LR\nA[Plan] ~~~ B[Ship]",
+    ] {
+        assert_compact_unsupported(
+            render(body, compact_request()),
+            "flowchart-edge-shape-or-style",
+        );
+    }
+}
+
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn renderer_builder_applies_compact_defaults_only_to_inherited_svg_requests() {
@@ -809,21 +1039,6 @@ fn compact_flowchart_checks_the_exact_svg_byte_boundary() {
 #[cfg(feature = "layout-elk")]
 #[test]
 fn compact_flowchart_elk_keeps_straight_shafts_and_marker_contacts() {
-    fn marker<'a, 'input>(
-        root: roxmltree::Node<'a, 'input>,
-        shaft: roxmltree::Node<'a, 'input>,
-    ) -> roxmltree::Node<'a, 'input> {
-        let reference = shaft.attribute("marker-end").unwrap();
-        let id = reference
-            .strip_prefix("url(#")
-            .unwrap()
-            .strip_suffix(')')
-            .unwrap();
-        root.descendants()
-            .find(|node| node.has_tag_name("marker") && node.attribute("id") == Some(id))
-            .unwrap()
-    }
-
     for direction in ["LR", "TB", "RL", "BT"] {
         let body = format!("flowchart {direction}\nA[Plan] --> B[Ship] --- C[Done]");
         let parity = render_with_config(ELK_CONFIG, &body, SvgRequest::default()).unwrap();
@@ -843,8 +1058,10 @@ fn compact_flowchart_elk_keeps_straight_shafts_and_marker_contacts() {
 
         let mut parity_edges = shaft_nodes(parity);
         let mut compact_edges = shaft_nodes(compact);
-        let parity_marker = marker(parity, parity_edges.next().unwrap());
-        let compact_marker = marker(compact, compact_edges.next().unwrap());
+        let parity_marker =
+            referenced_marker(parity, parity_edges.next().unwrap(), "marker-end").unwrap();
+        let compact_marker =
+            referenced_marker(compact, compact_edges.next().unwrap(), "marker-end").unwrap();
         for attr in [
             "viewBox",
             "refX",

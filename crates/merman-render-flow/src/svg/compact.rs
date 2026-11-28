@@ -27,9 +27,7 @@ use merman_theme_contract::v2::{Color, Elevation, MarkerStyle, Paint, Texture};
 
 use crate::{
     graph::FlowchartHierarchyPlan,
-    markers::{
-        FlowchartMarkerBase, flowchart_edge_marker_end_base, flowchart_edge_marker_start_base,
-    },
+    markers::{FlowchartMarkerBase, flowchart_marker_shape_spec},
     projection::{FlowchartRenderEdge, FlowchartRenderEdgeRef},
 };
 
@@ -39,7 +37,7 @@ use super::edge_geom::LinearPaintedRoute;
 use super::paint::prepare_dagre_linear_edge_route;
 use super::{
     FlowchartSvgModelRequest, FlowchartSvgRoute, FlowchartSvgServices,
-    defs::compact_classic_point_end,
+    defs::compact_point_marker,
     edge_label_cutout,
     paint::with_flowchart_paint_context_in_phase,
     types::{FlowchartEdgeDataPointsScratch, FlowchartRenderCtx},
@@ -57,6 +55,10 @@ use captions::Captions;
 use nodes::PreparedNodes;
 
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
+const END_MARKER: SceneMarkerRef = SceneMarkerRef(0);
+const START_MARKER: SceneMarkerRef = SceneMarkerRef(1);
+const DOTTED_DASH: [f64; 2] = [2.0, 2.0];
+const SVG_DEFAULT_MITER_LIMIT: f64 = 4.0;
 
 fn unsupported(meter: &OperationWorkMeter, reason: &'static str) -> Error {
     meter.checkpoint(OperationPhase::Emit).err().map_or(
@@ -230,14 +232,25 @@ fn admit_request(
 fn admit_edge(
     ctx: &FlowchartRenderCtx<'_>,
     render_edge: FlowchartRenderEdgeRef<'_>,
-) -> Result<bool> {
+) -> Result<usize> {
     let meter = ctx.work_meter;
     meter.checkpoint(OperationPhase::Emit)?;
     let edge = render_edge.edge;
-    let end = flowchart_edge_marker_end_base(edge);
-    let valid_end = matches!(
-        (edge.end_marker, end),
-        (FlowEdgeMarker::None, None) | (FlowEdgeMarker::Point, Some(FlowchartMarkerBase::PointEnd))
+    let marker_count = match (
+        edge.edge_type.as_deref(),
+        edge.start_marker,
+        edge.end_marker,
+    ) {
+        (Some("arrow_open"), FlowEdgeMarker::None, FlowEdgeMarker::None) => 0,
+        (Some("arrow_point"), FlowEdgeMarker::None, FlowEdgeMarker::Point) => 1,
+        (Some("double_arrow_point"), FlowEdgeMarker::Point, FlowEdgeMarker::Point) => 2,
+        _ => return Err(unsupported(meter, "flowchart-edge-shape-or-style")),
+    };
+    let valid_stroke = matches!(
+        (edge.stroke_kind, edge.stroke.as_deref()),
+        (FlowEdgeStroke::Normal, None | Some("normal"))
+            | (FlowEdgeStroke::Dotted, Some("dotted"))
+            | (FlowEdgeStroke::Thick, Some("thick"))
     );
     let valid_curve = match edge.interpolate.as_deref() {
         None | Some("linear") => true,
@@ -248,15 +261,8 @@ fn admit_edge(
         }
         Some(_) => false,
     };
-    if !valid_end
+    if !valid_stroke
         || !valid_curve
-        || flowchart_edge_marker_start_base(edge).is_some()
-        || edge.start_marker != FlowEdgeMarker::None
-        || !matches!(
-            edge.edge_type.as_deref(),
-            Some("arrow_point" | "arrow_open")
-        )
-        || edge.stroke_kind != FlowEdgeStroke::Normal
         || edge.visibility != FlowEdgeVisibility::Visible
         || edge.from == edge.to
         || render_edge.key.self_loop_segment_order().is_some()
@@ -297,7 +303,7 @@ fn admit_edge(
     {
         return Err(unsupported(meter, "flowchart-edge-style"));
     }
-    Ok(end.is_some())
+    Ok(marker_count)
 }
 
 fn reserve(items: &mut Vec<impl Sized>, additional: usize) -> Result<()> {
@@ -331,8 +337,30 @@ fn contain_painted_bounds(mut view: root_svg::DiagramBounds, ink: Rect) -> root_
 
 struct EdgeSpan {
     commands: Range<usize>,
-    marker: bool,
+    stroke_width: f64,
+    dotted: bool,
+    start_marker: bool,
+    end_marker: bool,
     cutout: Option<usize>,
+}
+
+fn mirrored_arrow_commands(
+    commands: &[ScenePathCommand],
+    width: f64,
+    meter: &OperationWorkMeter,
+) -> Result<Vec<ScenePathCommand>> {
+    meter.charge_emit_work(commands.len())?;
+    let mut mirrored = Vec::new();
+    reserve(&mut mirrored, commands.len())?;
+    for &command in commands {
+        mirrored.push(match command {
+            ScenePathCommand::MoveTo([left, top]) => ScenePathCommand::MoveTo([width - left, top]),
+            ScenePathCommand::LineTo([left, top]) => ScenePathCommand::LineTo([width - left, top]),
+            ScenePathCommand::Close => ScenePathCommand::Close,
+            _ => return Err(unsupported(meter, "flowchart-start-marker-geometry")),
+        });
+    }
+    Ok(mirrored)
 }
 
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
@@ -411,7 +439,7 @@ fn render_scene(
     if nodes.len() != request.layout.nodes.len() || root.edges().len() != edges.len() {
         return Err(unsupported(meter, "flowchart-nested-or-hidden-geometry"));
     }
-    let mut marked = false;
+    let mut marker_count = 0;
     let theme_sketch = super::paint::uses_theme_sketch(ctx);
     for (edge, ordered) in edges.iter().zip(root.edges()) {
         if edge.key != ordered.key {
@@ -419,7 +447,7 @@ fn render_scene(
                 "Flowchart compact painter order differs from ungrouped routes",
             ));
         }
-        marked |= admit_edge(ctx, edge.as_ref())?;
+        marker_count = marker_count.max(admit_edge(ctx, edge.as_ref())?);
         if theme_sketch && !super::paint::has_authored_curve(ctx, edge.key) {
             return Err(unsupported(meter, "flowchart-shoal-sketch-painted-route"));
         }
@@ -429,11 +457,10 @@ fn render_scene(
         .checked_mul(2)
         .and_then(|count| count.checked_add(edges.len()))
         .ok_or_else(|| meter.arithmetic_overflow())?;
+    let marker_elements = usize::from(marker_count != 0) + 2 * marker_count;
     let mut element_count = minimum_item_count
         .checked_add(
-            2 + usize::from(!edges.is_empty())
-                + usize::from(canvas.is_some())
-                + 3 * usize::from(marked),
+            2 + usize::from(!edges.is_empty()) + usize::from(canvas.is_some()) + marker_elements,
         )
         .ok_or_else(|| meter.arithmetic_overflow())?;
     meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
@@ -458,11 +485,15 @@ fn render_scene(
     };
     let node_width = css_width(&ctx.compatibility.stroke_width, meter)?;
     let line_color = resolved_color(&ctx.compatibility.line_color, meter)?;
-    let connector = SceneStroke {
-        color: line_color,
-        width: css_width(&ctx.compatibility.normal_edge_css_width(), meter)?,
-        dash: None,
-    };
+    let connector_width = css_width(&ctx.compatibility.normal_edge_css_width(), meter)?;
+    let start_viewport =
+        flowchart_marker_shape_spec(FlowchartMarkerBase::PointStart, false).viewport;
+    let start_marker_diameter = (marker_count == 2).then(|| 2.0 * start_viewport.rotation_radius());
+    let end_marker_diameter = (marker_count != 0).then(|| {
+        2.0 * flowchart_marker_shape_spec(FlowchartMarkerBase::PointEnd, false)
+            .viewport
+            .rotation_radius()
+    });
 
     let mut prepared_nodes = PreparedNodes::new(nodes.len())?;
     for id in nodes {
@@ -513,6 +544,7 @@ fn render_scene(
     let mut ranges = Vec::new();
     let mut windows = Vec::new();
     let mut captions = Captions::default();
+    let mut edge_ink: Option<Rect> = None;
     let use_cutouts = edge_label_cutout::applies(ctx, services);
     meter.charge_emit_work(edges.len())?;
     reserve(&mut ranges, edges.len())?;
@@ -595,6 +627,54 @@ fn render_scene(
         min_y = min_y.min(route_bounds.min_y);
         max_x = max_x.max(route_bounds.max_x);
         max_y = max_y.max(route_bounds.max_y);
+        let thick = edge.edge.stroke_kind == FlowEdgeStroke::Thick;
+        let stroke_width = if thick {
+            ctx.edge_style_plan
+                .stroke_outset_for(edge.key)?
+                .map(|outset| 2.0 * outset)
+                .filter(|width| width.is_finite() && *width > 0.0)
+                .ok_or_else(|| unsupported(meter, "flowchart-stroke-width"))?
+        } else {
+            connector_width
+        };
+        let start_marker = edge.edge.start_marker == FlowEdgeMarker::Point;
+        let end_marker = edge.edge.end_marker == FlowEdgeMarker::Point;
+        let shaft = Rect::new(
+            route_bounds.min_x,
+            route_bounds.min_y,
+            route_bounds.max_x,
+            route_bounds.max_y,
+        );
+        if line_color.alpha > 0.0 && (thick || start_marker || end_marker) {
+            let mut ink = shaft;
+            if thick {
+                let outset = stroke_width / 2.0 * SVG_DEFAULT_MITER_LIMIT;
+                ink = ink.inflate(outset, outset);
+            }
+            for (command, diameter) in [
+                (
+                    commands.get(start),
+                    start_marker_diameter.filter(|_| start_marker),
+                ),
+                (commands.last(), end_marker_diameter.filter(|_| end_marker)),
+            ] {
+                let Some(diameter) = diameter else {
+                    continue;
+                };
+                let [left, top] = match command {
+                    Some(
+                        ScenePathCommand::MoveTo(point)
+                        | ScenePathCommand::LineTo(point)
+                        | ScenePathCommand::QuadTo { end: point, .. }
+                        | ScenePathCommand::CubicTo { end: point, .. }
+                        | ScenePathCommand::ArcTo { end: point, .. },
+                    ) => *point,
+                    _ => return Err(invalid("missing Flowchart compact marker position")),
+                };
+                ink = ink.union(Rect::from_center_size((left, top), (diameter, diameter)));
+            }
+            edge_ink = Some(edge_ink.map_or(ink, |bounds| bounds.union(ink)));
+        }
         let gap = captions.push(
             ctx,
             hierarchy,
@@ -609,12 +689,6 @@ fn render_scene(
                 .ok_or_else(|| meter.arithmetic_overflow())?;
             meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
             let outset = edge_label_cutout::frame_outset(ctx, edge.key)?;
-            let shaft = Rect::new(
-                route_bounds.min_x,
-                route_bounds.min_y,
-                route_bounds.max_x,
-                route_bounds.max_y,
-            );
             let index = windows.len();
             reserve(&mut windows, 1)?;
             windows.push(SceneClipWindow {
@@ -627,7 +701,10 @@ fn render_scene(
         };
         ranges.push(EdgeSpan {
             commands: start..commands.len(),
-            marker: flowchart_edge_marker_end_base(edge.edge).is_some(),
+            stroke_width,
+            dotted: edge.edge.stroke_kind == FlowEdgeStroke::Dotted,
+            start_marker,
+            end_marker,
             cutout,
         });
     }
@@ -644,6 +721,9 @@ fn render_scene(
     if let Some(bounds) = node_bounds {
         root_bounds = contain_painted_bounds(root_bounds, bounds.strokes);
     }
+    if let Some(ink) = edge_ink {
+        root_bounds = contain_painted_bounds(root_bounds, ink);
+    }
     let view = services
         .root_viewport
         .plan(
@@ -658,10 +738,14 @@ fn render_scene(
             commands: &commands[edge.commands],
             paint: ScenePaint {
                 fill: None,
-                stroke: Some(connector),
+                stroke: Some(SceneStroke {
+                    color: line_color,
+                    width: edge.stroke_width,
+                    dash: edge.dotted.then_some(DOTTED_DASH),
+                }),
             },
-            start_marker: None,
-            end_marker: edge.marker.then_some(SceneMarkerRef(0)),
+            start_marker: edge.start_marker.then_some(START_MARKER),
+            end_marker: edge.end_marker.then_some(END_MARKER),
         };
         let item = if let Some(index) = edge.cutout {
             SceneItem::WindowedPath {
@@ -710,19 +794,15 @@ fn render_scene(
     let marker_style = ctx
         .native
         .map_or(MarkerStyle::Classic, |native| native.form.marker_style);
-    let mut marker = compact_classic_point_end(line_color);
-    if let Some(commands) = arrow_commands(marker_style) {
-        marker.commands = commands;
-    }
-    if marker_style == MarkerStyle::Open {
-        marker.paint.fill = None;
-        marker.round_stroke = true;
-    }
-    let markers = if marked {
-        std::slice::from_ref(&marker)
-    } else {
-        &[]
-    };
+    let end_commands = arrow_commands(marker_style);
+    let start_commands = end_commands
+        .filter(|_| marker_count == 2)
+        .map(|commands| mirrored_arrow_commands(commands, start_viewport.view_box[0], meter))
+        .transpose()?;
+    let markers = [
+        compact_point_marker(line_color, false, marker_style, end_commands),
+        compact_point_marker(line_color, true, marker_style, start_commands.as_deref()),
+    ];
     let scene = PaintScene {
         viewport: SceneViewport {
             view_box: SceneBox {
@@ -736,7 +816,7 @@ fn render_scene(
             canvas,
         },
         metadata: SceneMetadata::default(),
-        markers,
+        markers: &markers[..marker_count],
         groups: &groups[usize::from(depth_items.is_empty())..group_end],
     };
     paint_scene::write_svg(&scene, ctx.diagram_id, meter)

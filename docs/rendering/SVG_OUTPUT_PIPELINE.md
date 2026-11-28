@@ -111,6 +111,8 @@ let svg = Renderer::new().render_svg_with(
   rounded, stadium, diamond, circle, cylinder, or hexagon nodes. Set `htmlLabels` to `false`.
   Plain node labels may wrap between whole words. Literal edge labels use the prepared anchor,
   text rows, and background paint. Markdown edge labels and math still require parity output.
+  Normal, dotted, and thick shafts support no arrowhead, a point at the end, or a point at each
+  end. Other endpoint styles and authored edge paint still require parity output.
   Stadiums use a smooth capsule from the family's measured dimensions rather than the parity
   writer's RoughJS path.
   - With `layout-dagre`, select `layout: dagre` and set `flowchart.curve: linear` to reuse clipped

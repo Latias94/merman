@@ -1,6 +1,6 @@
 //! Operation-local Flowchart edge source-style plan.
 
-#[cfg(any(feature = "canonical-edge-paint", test))]
+#[cfg(any(feature = "canonical-edge-paint", feature = "native-compact", test))]
 use super::compiled::admitted_flowchart_source_stroke_width;
 use super::{
     FlowchartTextStyleResolution,
@@ -553,7 +553,7 @@ impl FlowchartEdgeStylePlan {
         Ok(self)
     }
 
-    #[cfg(any(feature = "canonical-edge-paint", test))]
+    #[cfg(any(feature = "canonical-edge-paint", feature = "native-compact", test))]
     pub fn stroke_outset_for(&self, key: FlowchartEdgeKey) -> Result<Option<f64>> {
         let occurrence = self.occurrence(key)?;
         let mut resolved = occurrence.stroke_width.ok_or_else(|| Error::InvalidModel {

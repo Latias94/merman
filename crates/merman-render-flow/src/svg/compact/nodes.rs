@@ -36,7 +36,8 @@ use crate::{
 use crate::{graph::AxisRoutes, projection::FlowchartEdgeKey};
 
 use super::{
-    FlowchartRenderCtx, admit_token, invalid, reserve, resolved_color, scene_box, unsupported,
+    FlowchartRenderCtx, SVG_DEFAULT_MITER_LIMIT, admit_token, invalid, reserve, resolved_color,
+    scene_box, unsupported,
 };
 
 #[derive(Default)]
@@ -124,8 +125,6 @@ impl NodeContour {
 }
 
 fn polygon_stroke_bounds(points: &[[f64; 2]], bounds: Rect, radius: f64) -> Rect {
-    const SVG_DEFAULT_MITER_LIMIT: f64 = 4.0;
-
     let mut bounds = bounds.inflate(radius, radius);
     let point = |index: usize| Point::new(points[index][0], points[index][1]);
     for index in 0..points.len() {
