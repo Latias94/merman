@@ -1,46 +1,44 @@
 //! Tracks authored order and the winning coordinate source through Grid config merges.
 
+use super::super::GridPlacementsSource;
 use super::{GridCoordinateError, GridCoordinateField, js_array_index, ordered_entries};
-use crate::preprocess::PreprocessedSource;
-use crate::{
-    MermaidConfig, OperationControl, OperationControlResult, ParseDiagnostic,
-    ParseDiagnosticSpanKind, SourceSpan,
-};
-use merman_core_preprocess::yaml::GridPlacementsSource;
+use crate::MappedSource;
+use merman_model::config::{MermaidConfig, replace_value_nonrecursive};
 use merman_model::json::{ManagedJson, clone_value_nonrecursive_with_control};
+use merman_model::{OperationControl, OperationControlResult, SourceSpan};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::ops::Range;
 
-#[derive(Clone, Copy)]
-struct Origin {
-    span: SourceSpan,
-    kind: ParseDiagnosticSpanKind,
+#[derive(Debug, Clone, Copy)]
+pub enum GridSourceOrigin {
+    Exact(SourceSpan),
+    Fallback(SourceSpan),
 }
 
 struct FieldSource {
     field: GridCoordinateField,
-    origin: Option<Origin>,
+    origin: Option<GridSourceOrigin>,
     nonfinite: Option<f64>,
 }
 
 #[derive(Default)]
 struct PlacementSource {
     order: usize,
-    fallback: Option<Origin>,
+    fallback: Option<GridSourceOrigin>,
     slots: BTreeMap<Option<usize>, Vec<FieldSource>>,
 }
 
 #[derive(Default)]
-pub(in crate::preprocess) struct GridSource {
+pub struct GridSource {
     entries: BTreeMap<String, PlacementSource>,
     next_order: usize,
-    fallback: Option<Origin>,
+    fallback: Option<GridSourceOrigin>,
 }
 
 impl GridSource {
-    pub(in crate::preprocess) fn capture(
-        source: &PreprocessedSource,
+    pub fn capture(
+        source: &MappedSource,
         evidence: Option<GridPlacementsSource>,
         offset: usize,
         construct: SourceSpan,
@@ -50,20 +48,15 @@ impl GridSource {
             return Ok(Self::default());
         };
         source.prepare_span_mapping_controlled(control)?;
-        let map_key = |span: Range<usize>, kind| {
+        let map_key = |span: Range<usize>| {
             let span = SourceSpan::new(offset + span.start, offset + span.end);
-            source.try_map_span(span).map(|span| Origin { span, kind })
+            source.try_map_span(span)
         };
-        let fallback_kind = ParseDiagnosticSpanKind::Fallback;
         let fallback = evidence
             .key_span
-            .and_then(|span| map_key(span, fallback_kind))
-            .or_else(|| {
-                source.try_map_enclosing_span(construct).map(|span| Origin {
-                    span,
-                    kind: fallback_kind,
-                })
-            });
+            .and_then(map_key)
+            .or_else(|| source.try_map_enclosing_span(construct))
+            .map(GridSourceOrigin::Fallback);
         let mut result = Self {
             fallback,
             ..Self::default()
@@ -72,7 +65,8 @@ impl GridSource {
             control.checkpoint()?;
             let fallback = entry
                 .key_span
-                .and_then(|span| map_key(span, fallback_kind))
+                .and_then(map_key)
+                .map(GridSourceOrigin::Fallback)
                 .or(fallback);
             let mut slots = BTreeMap::new();
             for occurrence in entry.occurrences {
@@ -85,7 +79,8 @@ impl GridSource {
                             field,
                             origin: item
                                 .key_span
-                                .and_then(|span| map_key(span, ParseDiagnosticSpanKind::Exact))
+                                .and_then(map_key)
+                                .map(GridSourceOrigin::Exact)
                                 .or(fallback),
                             nonfinite: item.nonfinite,
                         });
@@ -132,13 +127,8 @@ impl GridSource {
             )
     }
 
-    pub(super) fn attach_span(
-        &self,
-        diagnostic: ParseDiagnostic,
-        error: &GridCoordinateError<'_>,
-    ) -> ParseDiagnostic {
-        let origin = self
-            .entries
+    pub(super) fn origin(&self, error: &GridCoordinateError<'_>) -> Option<GridSourceOrigin> {
+        self.entries
             .get(error.placement_id)
             .and_then(|entry| {
                 entry
@@ -152,11 +142,7 @@ impl GridSource {
                     })
                     .or(entry.fallback)
             })
-            .or(self.fallback);
-        match origin {
-            Some(origin) => diagnostic.with_span(origin.span, origin.kind),
-            None => diagnostic,
-        }
+            .or(self.fallback)
     }
 
     fn insert(&mut self, id: String, mut source: PlacementSource) {
@@ -173,7 +159,7 @@ impl GridSource {
         }
     }
 
-    pub(in crate::preprocess) fn replace_init_entries(
+    pub fn replace_init_entries(
         &mut self,
         config: &Value,
         mut update: Self,
@@ -266,7 +252,7 @@ impl PlacementSource {
     }
 }
 
-pub(in crate::preprocess) fn merge_source_grid(
+pub fn merge_source_grid(
     frontmatter: &MermaidConfig,
     origins: &mut GridSource,
     directives: &MermaidConfig,
@@ -346,7 +332,7 @@ fn merge_grid_member(
         }
         (destination, update) => {
             let replacement = clone_value_nonrecursive_with_control(update, control)?;
-            crate::config::replace_value_nonrecursive(destination, replacement);
+            replace_value_nonrecursive(destination, replacement);
         }
     }
     Ok(())

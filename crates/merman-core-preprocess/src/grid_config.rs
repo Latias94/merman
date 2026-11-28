@@ -1,6 +1,15 @@
-//! Order and origins for the decoded source placement dictionary.
+//! Order, origins, and admission for the decoded source placement dictionary.
 
 use std::ops::Range;
+
+#[cfg(feature = "yaml")]
+#[path = "grid_config/admission.rs"]
+mod admission;
+#[cfg(feature = "yaml")]
+pub use admission::{
+    GridSource, GridSourceError, GridSourceOrigin, merge_source_grid, sanitize_grid_section,
+    validate_configured_grid,
+};
 
 /// Source evidence for one `grid.placements` member. Values remain in the decoded JSON.
 #[derive(Debug, Clone, Default)]

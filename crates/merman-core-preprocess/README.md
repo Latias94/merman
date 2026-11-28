@@ -8,8 +8,10 @@ and source decoding for frontmatter and directives. The `yaml` feature admits bo
 materialization and projects decoded frontmatter configuration. The `directive-config` feature
 decodes bounded JSON5 arguments. `yaml-editor` enables local key ranges and authored order for
 the selected decoders, including order hints for frontmatter compatibility fields.
-`merman-core` handles detector-dependent configuration, value admission, and remapping
-diagnostics and editor facts to the original source.
+The Grid placement module merges decoded values with their authored order and coordinate
+origins, filters source placement shapes, and validates configured coordinates.
+`merman-core` selects when those checks run and owns detector-dependent configuration,
+general source admission, public diagnostics, and editor facts.
 
 This crate exposes a workspace-internal service provider interface (SPI). It is published in
 lockstep with Merman and expects an exact version match with the Merman crates that use it.
