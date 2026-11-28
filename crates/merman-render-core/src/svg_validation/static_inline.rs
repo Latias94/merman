@@ -18,10 +18,11 @@ use crate::svg_safety::{
     validate_resvg_css_stylesheet_with_checkpoints,
 };
 use crate::svg_scan::checkpoint_loop;
+use crate::svg_xml::SVG_NAMESPACE;
+use crate::svg_xml::inline_projection::InlineXml;
 use std::cell::{Cell, RefCell};
 
 const STATIC_VALIDATION_PASS: &str = "validate-static-inline-svg";
-const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 const XHTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
 const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
 const CSS_NESTING_HARD_LIMIT: u8 = 64;
@@ -76,17 +77,17 @@ fn validate(
     let limits = execution.resource_policy();
     let mut checkpoint = || execution.checkpoint();
     checkpoint()?;
-    let document = roxmltree::Document::parse(svg).map_err(|error| {
+    let document = InlineXml::read(svg, true).map_err(|error| {
         static_validation_error(format!("rendered SVG is not valid XML: {error}"))
     })?;
     checkpoint()?;
-    let root = document.root_element();
-    if !root.tag_name().name().eq_ignore_ascii_case("svg") {
+    let root = document.root();
+    if !root.name().eq_ignore_ascii_case("svg") {
         return Err(static_validation_error(
             "rendered document root is not <svg>",
         ));
     }
-    let root_id = unnamespaced_attribute(root, "id");
+    let root_id = root.attribute(None, "id");
     let root_dimension_limit = root_dimension_limit(limits);
     let step_elements = if css_stage == CssStage::Admission && svg.contains("edge-step-") {
         crate::step_animation::validate(&document, &mut checkpoint)?
@@ -95,23 +96,18 @@ fn validate(
     };
 
     let mut ids = BTreeSet::new();
-    let mut inside_foreign_objects = vec![false; document.descendants().len()];
-    for (iteration, node) in document
-        .descendants()
-        .filter(roxmltree::Node::is_element)
-        .enumerate()
-    {
+    let mut inside_foreign_objects = vec![false; document.len()];
+    for (iteration, node) in document.elements().enumerate() {
         checkpoint_loop(iteration, &mut checkpoint)?;
         let inherited = node
             .parent()
-            .is_some_and(|parent| inside_foreign_objects[parent.id().get_usize()]);
-        inside_foreign_objects[node.id().get_usize()] = inherited
-            || (node.tag_name().name().eq_ignore_ascii_case("foreignObject")
+            .is_some_and(|parent| inside_foreign_objects[parent.index()]);
+        inside_foreign_objects[node.index()] = inherited
+            || (node.name().eq_ignore_ascii_case("foreignObject")
                 && node
-                    .tag_name()
                     .namespace()
                     .is_none_or(|namespace| namespace == SVG_NAMESPACE));
-        if let Some(id) = unnamespaced_attribute(node, "id") {
+        if let Some(id) = node.attribute(None, "id") {
             if id.is_empty() {
                 return Err(static_validation_error("rendered SVG contains an empty id"));
             }
@@ -124,15 +120,11 @@ fn validate(
     }
 
     let mut attribute_iteration = 0usize;
-    for (node_iteration, node) in document
-        .descendants()
-        .filter(roxmltree::Node::is_element)
-        .enumerate()
-    {
+    for (node_iteration, node) in document.elements().enumerate() {
         checkpoint_loop(node_iteration, &mut checkpoint)?;
-        let element = node.tag_name().name();
-        let namespace = node.tag_name().namespace();
-        let inside_foreign_object = inside_foreign_objects[node.id().get_usize()];
+        let element = node.name();
+        let namespace = node.namespace();
+        let inside_foreign_object = inside_foreign_objects[node.index()];
         let safe_xhtml = foreign_objects == ForeignObjectPolicy::AllowSafeXhtml
             && namespace == Some(XHTML_NAMESPACE)
             && inside_foreign_object;
@@ -146,14 +138,11 @@ fn validate(
         }
         let allowed_foreign_object = foreign_objects == ForeignObjectPolicy::AllowSafeXhtml
             && element.eq_ignore_ascii_case("foreignObject")
-            && node
-                .tag_name()
-                .namespace()
-                .is_none_or(|namespace| namespace == SVG_NAMESPACE);
+            && namespace.is_none_or(|namespace| namespace == SVG_NAMESPACE);
         if element.eq_ignore_ascii_case("base")
             || (matches_active_svg_element(element)
                 && !allowed_foreign_object
-                && !step_elements.contains(&node.id()))
+                && !step_elements.contains(&node.index()))
             || (inside_foreign_object && is_forbidden_xhtml_element(element))
         {
             return Err(static_validation_error(format!(
@@ -166,7 +155,8 @@ fn validate(
                     "rendered SVG contains forbidden XHTML element <{element}>"
                 )));
             }
-        } else if !is_allowed_static_svg_element(element) && !step_elements.contains(&node.id()) {
+        } else if !is_allowed_static_svg_element(element) && !step_elements.contains(&node.index())
+        {
             return Err(static_validation_error(format!(
                 "rendered SVG contains unsupported SVG element <{element}>"
             )));
@@ -175,9 +165,9 @@ fn validate(
         for attribute in node.attributes() {
             checkpoint_loop(attribute_iteration, &mut checkpoint)?;
             attribute_iteration = attribute_iteration.saturating_add(1);
-            let name = attribute.name();
-            let value = attribute.value();
-            if node == root && attribute.namespace().is_none() {
+            let name = attribute.name;
+            let value = attribute.value;
+            if node.index() == root.index() && attribute.namespace.is_none() {
                 if matches!(name.to_ascii_lowercase().as_str(), "width" | "height") {
                     validate_root_layout_value_with_checkpoint(
                         || validate_root_dimension(name, value, root_dimension_limit),
@@ -212,7 +202,7 @@ fn validate(
                 )));
             }
             if name.eq_ignore_ascii_case("href") {
-                if let Some(namespace) = attribute.namespace()
+                if let Some(namespace) = attribute.namespace
                     && namespace != XLINK_NAMESPACE
                 {
                     return Err(static_validation_error(format!(
@@ -235,7 +225,7 @@ fn validate(
             }
             if is_css_value_attribute(name) {
                 validate_css(value, &ids, false, execution)?;
-                if node == root && name.eq_ignore_ascii_case("style") {
+                if node.index() == root.index() && name.eq_ignore_ascii_case("style") {
                     validate_root_layout_declaration_text(value, root_dimension_limit, execution)?;
                 }
                 if css_stage == CssStage::Final && name.eq_ignore_ascii_case("style") {
@@ -253,9 +243,9 @@ fn validate(
 
         if element.eq_ignore_ascii_case("style") {
             let mut css = String::new();
-            for (child_iteration, child) in node.children().enumerate() {
+            for (child_iteration, text) in node.style_children().enumerate() {
                 checkpoint_loop(child_iteration, &mut checkpoint)?;
-                if let Some(text) = child.text() {
+                if let Some(text) = text {
                     checkpoint()?;
                     css.push_str(text);
                     checkpoint()?;
@@ -288,50 +278,42 @@ fn validate(
 }
 
 fn validate_browser_reference_expansion(
-    document: &roxmltree::Document<'_>,
+    document: &InlineXml<'_>,
     execution: SvgValidation<'_>,
 ) -> Result<()> {
     let mut checkpoint = || execution.checkpoint();
     checkpoint()?;
     let mut elements = Vec::new();
-    for (iteration, node) in document
-        .descendants()
-        .filter(roxmltree::Node::is_element)
-        .enumerate()
-    {
+    for (iteration, node) in document.elements().enumerate() {
         checkpoint_loop(iteration, &mut checkpoint)?;
         elements.push(node);
     }
     checkpoint()?;
-    let mut indices = HashMap::with_capacity(elements.len());
     let mut ids = HashMap::new();
     let mut dependencies = vec![Vec::new(); elements.len()];
 
     for (index, node) in elements.iter().copied().enumerate() {
         checkpoint_loop(index, &mut checkpoint)?;
-        indices.insert(node.id(), index);
-        if let Some(id) = unnamespaced_attribute(node, "id") {
+        if let Some(id) = node.attribute(None, "id") {
             ids.insert(id, index);
         }
-        if let Some(parent) = node.parent_element()
-            && let Some(&parent_index) = indices.get(&parent.id())
-        {
-            dependencies[parent_index].push((index, 1));
+        if let Some(parent) = node.parent() {
+            dependencies[parent.index()].push((index, 1));
         }
     }
 
     for (index, node) in elements.iter().copied().enumerate() {
         checkpoint_loop(index, &mut checkpoint)?;
-        if !node.tag_name().name().eq_ignore_ascii_case("use")
+        if !node.name().eq_ignore_ascii_case("use")
             || node
-                .tag_name()
                 .namespace()
                 .is_some_and(|namespace| namespace != SVG_NAMESPACE)
         {
             continue;
         }
-        let href = unnamespaced_attribute(node, "href")
-            .or_else(|| node.attribute((XLINK_NAMESPACE, "href")));
+        let href = node
+            .attribute(None, "href")
+            .or_else(|| node.attribute(Some(XLINK_NAMESPACE), "href"));
         let Some(target) = href.and_then(|value| value.trim().strip_prefix('#')) else {
             continue;
         };
@@ -356,15 +338,6 @@ fn validate_browser_reference_expansion(
         .check_svg_element_count(summary.elements)
         .map_err(|error| execution.terminate_resource_error(error))?;
     checkpoint()
-}
-
-fn unnamespaced_attribute<'a, 'input>(
-    node: roxmltree::Node<'a, 'input>,
-    name: &str,
-) -> Option<&'a str> {
-    node.attributes()
-        .find(|attribute| attribute.namespace().is_none() && attribute.name() == name)
-        .map(|attribute| attribute.value())
 }
 
 fn is_event_attribute(name: &str) -> bool {
@@ -1462,6 +1435,34 @@ mod tests {
             .expect_err("the byte limit must reject before XML parsing");
 
         assert!(matches!(error, Error::ResourceLimitExceeded(_)));
+    }
+
+    #[test]
+    fn raw_xml_and_element_limits_win_before_normalized_attribute_collisions() {
+        let source = concat!(
+            "<svg xmlns:p='urn:a' xmlns:q='urn:&#97;' p:id='first' q:id='second'>",
+            "<missing:g/></svg>",
+        );
+        let policy = RenderResourcePolicy::trusted_native();
+        let error = validate_admission_with_limits(source, policy).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::SvgPostprocess { pass, .. } if pass == crate::svg_xml::XML_VALIDATION_PASS
+        ));
+
+        let source = source.replace("<missing:g/>", "<g/>");
+        let limits = policy
+            .with_limit(ResourceLimitId::MaxSvgElements, 1)
+            .unwrap();
+        assert!(matches!(
+            validate_admission_with_limits(&source, limits),
+            Err(Error::ResourceLimitExceeded(_))
+        ));
+        assert!(matches!(
+            validate_admission_with_limits(&source, policy),
+            Err(Error::SvgPostprocess { pass, message })
+                if pass == STATIC_VALIDATION_PASS && message.starts_with("rendered SVG is not valid XML:")
+        ));
     }
 
     #[test]

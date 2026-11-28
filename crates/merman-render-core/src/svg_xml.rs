@@ -1,5 +1,8 @@
 //! XML grammar and raw structure admission for SVG postprocessing.
 
+#[cfg(feature = "svg-animation")]
+pub(crate) mod inline_projection;
+
 use crate::{Error, Result};
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesDecl, BytesRef, BytesStart, Event};
