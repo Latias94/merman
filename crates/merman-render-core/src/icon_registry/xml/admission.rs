@@ -111,6 +111,9 @@ pub(super) fn admit_wrapped_fragment<'xml>(
                     raw_scopes.push(scope);
                 }
                 observe(&mut projection, |xml| {
+                    if prefix.as_ref().is_some_and(Prefix::is_xmlns) {
+                        return Err(ProjectionError::InvalidXml);
+                    }
                     xml.finish_element(name, start..end, empty)
                 });
             }

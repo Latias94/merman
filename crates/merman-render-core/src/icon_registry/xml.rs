@@ -526,6 +526,7 @@ fn plan_rewrites(
     }
 
     if !id_indexes.is_empty() {
+        let mut smil_ids = None;
         for attribute in sources
             .attributes
             .iter()
@@ -539,6 +540,7 @@ fn plan_rewrites(
             let semantic_edits = attribute_reference_edits(
                 attribute,
                 &id_indexes,
+                &mut smil_ids,
                 edits.len(),
                 limits.max_id_rewrite_edits_per_body,
                 pack_index,
@@ -896,9 +898,10 @@ struct SemanticEdit {
     id_index: usize,
 }
 
-fn attribute_reference_edits(
+fn attribute_reference_edits<'id>(
     attribute: &RewriteAttribute<'_>,
-    id_indexes: &HashMap<&str, usize>,
+    id_indexes: &HashMap<&'id str, usize>,
+    smil_ids: &mut Option<SmilIdIndex<'id>>,
     base_count: usize,
     maximum: usize,
     pack_index: usize,
@@ -909,7 +912,11 @@ fn attribute_reference_edits(
             fragment_reference_edits(value, id_indexes, base_count, maximum, pack_index)
         }
         AttributeKind::Smil => {
-            smil_reference_edits(value, id_indexes, base_count, maximum, pack_index)
+            let prefixes = match smil_ids {
+                Some(prefixes) => prefixes,
+                None => smil_ids.insert(SmilIdIndex::new(id_indexes, pack_index)?),
+            };
+            smil_reference_edits(value, prefixes, base_count, maximum, pack_index)
         }
         AttributeKind::IdRefList => {
             idref_list_edits(value, id_indexes, base_count, maximum, pack_index)
@@ -983,9 +990,133 @@ fn idref_list_edits(
     Ok(edits)
 }
 
+struct SmilIdIndex<'id> {
+    nodes: Vec<SmilIdNode<'id>>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SmilIdNode<'id> {
+    label: &'id [u8],
+    id_index: Option<usize>,
+    first_child: Option<usize>,
+    next_sibling: Option<usize>,
+}
+
+impl<'id> SmilIdIndex<'id> {
+    fn new(
+        id_indexes: &HashMap<&'id str, usize>,
+        pack_index: usize,
+    ) -> Result<Self, IconRegistryBuildError> {
+        let mut index = Self { nodes: Vec::new() };
+        index.push_node(SmilIdNode::default(), pack_index)?;
+        for (&id, &id_index) in id_indexes {
+            index.insert(id.as_bytes(), id_index, pack_index)?;
+        }
+        Ok(index)
+    }
+
+    fn push_node(
+        &mut self,
+        node: SmilIdNode<'id>,
+        pack_index: usize,
+    ) -> Result<usize, IconRegistryBuildError> {
+        let index = self.nodes.len();
+        self.nodes
+            .try_reserve(1)
+            .map_err(|_| allocation_error(pack_index, "icon SMIL ID index allocation failed"))?;
+        self.nodes.push(node);
+        Ok(index)
+    }
+
+    fn child(&self, parent: usize, first_byte: u8) -> Option<usize> {
+        let mut child = self.nodes[parent].first_child;
+        while let Some(index) = child {
+            let node = &self.nodes[index];
+            if node.label.first() == Some(&first_byte) {
+                return Some(index);
+            }
+            child = node.next_sibling;
+        }
+        None
+    }
+
+    fn insert(
+        &mut self,
+        mut remaining: &'id [u8],
+        id_index: usize,
+        pack_index: usize,
+    ) -> Result<(), IconRegistryBuildError> {
+        let mut parent = 0;
+        while let Some(&first_byte) = remaining.first() {
+            let Some(child) = self.child(parent, first_byte) else {
+                let index = self.push_node(
+                    SmilIdNode {
+                        label: remaining,
+                        id_index: Some(id_index),
+                        first_child: None,
+                        next_sibling: self.nodes[parent].first_child,
+                    },
+                    pack_index,
+                )?;
+                self.nodes[parent].first_child = Some(index);
+                return Ok(());
+            };
+            let node = self.nodes[child];
+            let common = node
+                .label
+                .iter()
+                .zip(remaining)
+                .take_while(|(left, right)| left == right)
+                .count();
+            if common < node.label.len() {
+                let tail = self.push_node(
+                    SmilIdNode {
+                        label: &node.label[common..],
+                        next_sibling: None,
+                        ..node
+                    },
+                    pack_index,
+                )?;
+                self.nodes[child] = SmilIdNode {
+                    label: &node.label[..common],
+                    id_index: None,
+                    first_child: Some(tail),
+                    next_sibling: node.next_sibling,
+                };
+            }
+            parent = child;
+            remaining = &remaining[common..];
+        }
+        self.nodes[parent].id_index = Some(id_index);
+        Ok(())
+    }
+
+    fn longest_timing_prefix(&self, timing: &str) -> Option<(usize, usize)> {
+        let mut remaining = timing.as_bytes();
+        let mut node = 0;
+        let mut selected = None;
+        loop {
+            if let [b'.', event, ..] = remaining
+                && event.is_ascii_alphabetic()
+                && let Some(id_index) = self.nodes[node].id_index
+            {
+                selected = Some((timing.len() - remaining.len(), id_index));
+            }
+            let Some(child) = remaining.first().and_then(|&byte| self.child(node, byte)) else {
+                return selected;
+            };
+            let Some(suffix) = remaining.strip_prefix(self.nodes[child].label) else {
+                return selected;
+            };
+            remaining = suffix;
+            node = child;
+        }
+    }
+}
+
 fn smil_reference_edits(
     value: &str,
-    id_indexes: &HashMap<&str, usize>,
+    prefixes: &SmilIdIndex<'_>,
     base_count: usize,
     maximum: usize,
     pack_index: usize,
@@ -996,18 +1127,7 @@ fn smil_reference_edits(
         let content = segment.strip_suffix(';').unwrap_or(segment);
         let leading = content.len() - content.trim_start_matches(char::is_whitespace).len();
         let timing = &content[leading..];
-        let mut selected = None;
-        for (dot, _) in timing.match_indices('.') {
-            if timing[dot + 1..]
-                .chars()
-                .next()
-                .is_some_and(|character| character.is_ascii_alphabetic())
-                && let Some(&id_index) = id_indexes.get(&timing[..dot])
-            {
-                selected = Some((dot, id_index));
-            }
-        }
-        if let Some((id_len, id_index)) = selected {
+        if let Some((id_len, id_index)) = prefixes.longest_timing_prefix(timing) {
             let start = segment_start + leading;
             push_semantic_edit(
                 &mut edits,
@@ -1063,6 +1183,9 @@ fn url_reference_edits(
 
         let id_start = cursor + 1;
         let Some((id_end, function_end)) = url_reference_end(bytes, id_start, quote) else {
+            if quote.is_none() {
+                break;
+            }
             scan = function_start + 4;
             continue;
         };
@@ -1787,6 +1910,71 @@ mod tests {
     }
 
     #[test]
+    fn url_references_keep_closed_candidate_skips_and_malformed_fallback() {
+        let source = concat!(
+            r#"<path id="p&#x61;int"/>"#,
+            r##"<path fill="URL( &#34;#p&#97;int&#34; ) url( #paint  ) "##,
+            r##"url( '#missing url(#paint)' ) url(#missing url(#paint)) "##,
+            r##"url('#broken url(#paint)'; url(&quot;#open url(#paint) url(#tail url(#tail"/>"##,
+        );
+        let body = parse(source).unwrap();
+        let expected = format!(
+            concat!(
+                r#"<path id="{paint}"/>"#,
+                r##"<path fill="URL( &#34;#{paint}&#34; ) url( #{paint}  ) "##,
+                r##"url( '#missing url(#paint)' ) url(#missing url(#paint)) "##,
+                r##"url('#broken url(#{paint})'; url(&quot;#open url(#{paint}) url(#tail url(#tail"/>"##,
+            ),
+            paint = scoped_id("diagram-a", 0),
+        );
+        assert_eq!(body.edit_count(), 5);
+        assert_eq!(
+            rewrite_inline(&body, "diagram-a").untrusted_xml_parts(),
+            ("", expected.as_str()),
+        );
+
+        let mut limits = IconRegistryBuildLimits::fixed();
+        limits.max_id_rewrite_edits_per_body = 4;
+        let error = ParsedIconBody::parse(source, 7, &limits).unwrap_err();
+        assert_eq!(
+            error.limit(),
+            Some(IconRegistryResourceLimitId::MaxIdRewriteEditsPerBody)
+        );
+        assert_eq!(error.actual(), Some(5));
+        assert_eq!(error.maximum(), Some(4));
+    }
+
+    #[test]
+    fn smil_references_choose_the_longest_eligible_id_prefix() {
+        let source = concat!(
+            r#"<path id=""/><path id="é"/><path id="ê"/><path id="é.a"/>"#,
+            r#"<path id="é.a.b"/><path id="é.a.b.2dot"/>"#,
+            r#"<animate begin="&#x2003;é.a.b.click; é.a.b.2dot.end; é.a.b.2dot; é.a.4; ê.end; .end; é.a; indefinite" "#,
+            r#"end="é&#46;a.end; é.a&#46;b.end"/>"#,
+        );
+        let body = parse(source).unwrap();
+        let expected = format!(
+            concat!(
+                r#"<path id="{empty}"/><path id="{root}"/><path id="{neighbor}"/><path id="{branch}"/>"#,
+                r#"<path id="{deep}"/><path id="{punctuated}"/>"#,
+                r#"<animate begin="&#x2003;{deep}.click; {punctuated}.end; {branch}.b.2dot; {root}.a.4; {neighbor}.end; {empty}.end; {root}.a; indefinite" "#,
+                r#"end="{branch}.end; {deep}.end"/>"#,
+            ),
+            empty = scoped_id("diagram-a", 0),
+            root = scoped_id("diagram-a", 1),
+            neighbor = scoped_id("diagram-a", 2),
+            branch = scoped_id("diagram-a", 3),
+            deep = scoped_id("diagram-a", 4),
+            punctuated = scoped_id("diagram-a", 5),
+        );
+        assert_eq!(body.edit_count(), 15);
+        assert_eq!(
+            rewrite_inline(&body, "diagram-a").untrusted_xml_parts(),
+            ("", expected.as_str()),
+        );
+    }
+
+    #[test]
     fn id_rewrite_edit_limit_is_exact_and_structured() {
         let source = r#"<path id="shape" aria-controls="shape shape"/>"#;
         let mut exact = IconRegistryBuildLimits::fixed();
@@ -2015,6 +2203,56 @@ mod tests {
             parse(r#"<g xmlns:xml="http://www.w3.org/XML/1998/namespac&#101;"/>"#).unwrap_err(),
             invalid_xml_error(7, "icon body is not well-formed XML"),
         );
+    }
+
+    #[test]
+    fn reserved_xmlns_element_prefix_is_rejected_at_strict_admission() {
+        let mut limits = IconRegistryBuildLimits::fixed();
+        limits.max_build_work_units = 1;
+        for source in ["<xmlns:foo/>", "<xmlns:foo></xmlns:foo>"] {
+            assert_eq!(
+                parse(source).unwrap_err(),
+                invalid_xml_error(7, "icon body could not be represented as strict XML"),
+            );
+
+            let error = ParsedIconBody::parse(source, 7, &limits).unwrap_err();
+            assert_eq!(
+                error.limit(),
+                Some(IconRegistryResourceLimitId::MaxBuildWorkUnits)
+            );
+            assert_eq!(error.actual(), Some(2));
+            assert_eq!(error.maximum(), Some(1));
+        }
+        assert_eq!(
+            parse("<xmlns:foo/><missing:circle/>").unwrap_err(),
+            invalid_xml_error(7, "icon body uses an undeclared namespace prefix"),
+        );
+
+        let source = r#"<xmlnsish:xmlns xmlns:xmlnsish="urn:metadata"/>"#;
+        let body = parse(source).unwrap();
+        assert_eq!(
+            rewrite_inline(&body, "diagram-a").untrusted_xml_parts(),
+            ("", source),
+        );
+    }
+
+    #[test]
+    fn reserved_xmlns_prefix_declarations_are_rejected_during_streaming() {
+        let mut limits = IconRegistryBuildLimits::fixed();
+        limits.max_build_work_units = 1;
+        for namespace in [
+            "urn:metadata",
+            "http://www.w3.org/2000/xmlns/",
+            "http://www.w3.org/2000/xmlns&#47;",
+        ] {
+            let source = format!(r#"<g xmlns:xmlns="{namespace}"/>"#);
+            let expected = invalid_xml_error(7, "icon body is not well-formed XML");
+            assert_eq!(parse(&source).unwrap_err(), expected);
+            assert_eq!(
+                ParsedIconBody::parse(&source, 7, &limits).unwrap_err(),
+                expected,
+            );
+        }
     }
 
     #[test]
