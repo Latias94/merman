@@ -114,6 +114,30 @@ fn shafts(root: roxmltree::Node<'_, '_>) -> Vec<Vec<f64>> {
 
 #[cfg(feature = "layout-dagre")]
 #[test]
+fn renderer_builder_applies_compact_defaults_only_to_inherited_svg_requests() {
+    let source = format!("{FLOWCHART_CONFIG}flowchart LR\nA[Plan] --> B[Ship]");
+    let renderer = Renderer::builder()
+        .with_output_profile(SvgOutputProfile::NativeCompact)
+        .build()
+        .unwrap();
+    let request = renderer.default_svg_request();
+    assert_eq!(request.output_profile, SvgOutputProfile::NativeCompact);
+
+    let compact = renderer.render_svg(&source).unwrap();
+    let inherited = renderer
+        .render_svg_with(&source, request, OperationControl::new())
+        .unwrap();
+    assert_eq!(compact.svg(), inherited.svg());
+    assert!(!compact.svg().contains("<style"));
+
+    let parity = renderer
+        .render_svg_with(&source, SvgRequest::default(), OperationControl::new())
+        .unwrap();
+    assert!(parity.svg().contains("<style"));
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
 fn compact_flowchart_keeps_the_prepared_dagre_shafts() {
     let source = "flowchart TB\nA[Left lane] --> Z[Join here]\nB[Middle] --> Z\nC[Right] --> Z";
     let parity = render(source, SvgRequest::default()).unwrap();

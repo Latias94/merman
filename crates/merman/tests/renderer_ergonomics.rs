@@ -423,15 +423,19 @@ mod graphical {
 
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     #[test]
-    fn renderer_builder_renders_each_enabled_binary_target() {
-        let source = format!(
-            "---\nconfig:\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n---\n{FLOWCHART}"
+    fn renderer_builder_keeps_binary_targets_on_parity_with_a_compact_svg_default() {
+        let source = concat!(
+            "---\nconfig:\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n---\n",
+            "flowchart LR\nA[\" \"] --> B[\" \"]",
         );
-        let renderer = builder().build().unwrap();
+        let renderer = builder()
+            .with_output_profile(merman::svg::SvgOutputProfile::NativeCompact)
+            .build()
+            .unwrap();
         #[cfg(feature = "png")]
         assert!(
             renderer
-                .render_png(&source)
+                .render_png(source)
                 .unwrap()
                 .bytes()
                 .starts_with(b"\x89PNG\r\n\x1a\n")
@@ -439,7 +443,7 @@ mod graphical {
         #[cfg(feature = "jpeg")]
         assert!(
             renderer
-                .render_jpeg(&source)
+                .render_jpeg(source)
                 .unwrap()
                 .bytes()
                 .starts_with(b"\xff\xd8")
@@ -447,7 +451,7 @@ mod graphical {
         #[cfg(feature = "pdf")]
         assert!(
             renderer
-                .render_pdf(&source)
+                .render_pdf(source)
                 .unwrap()
                 .bytes()
                 .starts_with(b"%PDF-")

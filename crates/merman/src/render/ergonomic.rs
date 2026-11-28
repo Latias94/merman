@@ -19,7 +19,8 @@ use super::{SvgEnvironment, SvgOutput, SvgRequest};
 use crate::ascii::AsciiRenderOptions;
 #[cfg(feature = "svg")]
 use crate::svg::{
-    RenderResourceLimitId, RenderResourcePolicy, ResourceLimitId, TextMeasurementPolicy,
+    RenderResourceLimitId, RenderResourcePolicy, ResourceLimitId, SvgOutputProfile,
+    TextMeasurementPolicy,
 };
 #[cfg(any(feature = "svg", feature = "ascii"))]
 use crate::theme::{Appearance, BuiltinPreset, ThemeSelection};
@@ -98,6 +99,8 @@ pub struct RendererBuilder {
     #[cfg(feature = "svg")]
     svg_environment: Option<SvgEnvironment>,
     #[cfg(feature = "svg")]
+    svg_output_profile: SvgOutputProfile,
+    #[cfg(feature = "svg")]
     render_resources: Option<RenderResourcePolicy>,
     #[cfg(feature = "svg")]
     text_measurement: Option<TextMeasurementPolicy>,
@@ -111,6 +114,8 @@ pub(super) struct ErgonomicDefaults {
     input_resources: Option<InputResourcePolicy>,
     #[cfg(feature = "svg")]
     svg_environment: Option<Box<AssertUnwindSafe<SvgEnvironment>>>,
+    #[cfg(feature = "svg")]
+    svg_output_profile: SvgOutputProfile,
     #[cfg(feature = "ascii")]
     ascii: Option<Box<AsciiRequest>>,
 }
@@ -120,7 +125,9 @@ impl ErgonomicDefaults {
     fn into_shared(self) -> Option<Arc<Self>> {
         let configured = self.input_resources.is_some();
         #[cfg(feature = "svg")]
-        let configured = configured || self.svg_environment.is_some();
+        let configured = configured
+            || self.svg_environment.is_some()
+            || self.svg_output_profile != SvgOutputProfile::MermaidV12Parity;
         #[cfg(feature = "ascii")]
         let configured = configured || self.ascii.is_some();
         configured.then(|| Arc::new(self))
@@ -173,6 +180,15 @@ impl RendererBuilder {
     #[cfg(feature = "svg")]
     pub fn with_svg_environment(mut self, environment: SvgEnvironment) -> Self {
         self.svg_environment = Some(environment);
+        self
+    }
+
+    /// Selects the profile used by [`Renderer::render_svg`] and its default request.
+    ///
+    /// The one-argument PNG, JPEG, and PDF helpers keep the Mermaid parity profile.
+    #[cfg(feature = "svg")]
+    pub fn with_output_profile(mut self, profile: SvgOutputProfile) -> Self {
+        self.svg_output_profile = profile;
         self
     }
 
@@ -275,6 +291,8 @@ impl RendererBuilder {
                 input_resources: self.input_resources,
                 #[cfg(feature = "svg")]
                 svg_environment,
+                #[cfg(feature = "svg")]
+                svg_output_profile: self.svg_output_profile,
                 #[cfg(feature = "ascii")]
                 ascii,
             }
@@ -349,16 +367,27 @@ impl Renderer {
         self.render_typed_target(request)
     }
 
-    /// Copies the SVG target used by [`Self::render_svg`], including the configured theme and
-    /// environment. Change only the fields you want to override before calling
-    /// [`Self::render_svg_with`]. The copy also supplies the SVG settings for raster and PDF requests.
     #[cfg(feature = "svg")]
-    pub fn default_svg_request(&self) -> SvgRequest {
+    fn default_graphical_request(&self) -> SvgRequest {
         self.ergonomic_defaults
             .as_deref()
             .and_then(|defaults| defaults.svg_environment.as_deref())
             .map(|environment| SvgRequest::for_environment(environment.0.clone()))
             .unwrap_or_default()
+    }
+
+    /// Copies the SVG target used by [`Self::render_svg`], including the configured theme,
+    /// environment, and output profile. Override individual fields before calling
+    /// [`Self::render_svg_with`]. For raster or PDF requests, use [`SvgOutputProfile::MermaidV12Parity`].
+    #[cfg(feature = "svg")]
+    pub fn default_svg_request(&self) -> SvgRequest {
+        let profile = self
+            .ergonomic_defaults
+            .as_deref()
+            .map(|defaults| defaults.svg_output_profile)
+            .unwrap_or_default();
+        self.default_graphical_request()
+            .with_output_profile(profile)
     }
 
     /// Renders SVG with bounded defaults. Missing diagrams return [`RenderError::NoDiagram`].
@@ -427,7 +456,7 @@ impl Renderer {
     #[cfg(feature = "png")]
     pub fn render_png(&self, source: &str) -> Result<RasterOutput, RenderError> {
         let target = RenderTarget::Png(PngRequest {
-            svg: self.default_svg_request(),
+            svg: self.default_graphical_request(),
             options: Default::default(),
         });
         require_output!(self.render_default_target(source, target), Png, "png")
@@ -452,7 +481,7 @@ impl Renderer {
     #[cfg(feature = "jpeg")]
     pub fn render_jpeg(&self, source: &str) -> Result<RasterOutput, RenderError> {
         let target = RenderTarget::Jpeg(JpegRequest {
-            svg: self.default_svg_request(),
+            svg: self.default_graphical_request(),
             options: Default::default(),
         });
         require_output!(self.render_default_target(source, target), Jpeg, "jpeg")
@@ -477,7 +506,7 @@ impl Renderer {
     #[cfg(feature = "pdf")]
     pub fn render_pdf(&self, source: &str) -> Result<PdfOutput, RenderError> {
         let target = RenderTarget::Pdf(PdfRequest {
-            svg: self.default_svg_request(),
+            svg: self.default_graphical_request(),
             options: Default::default(),
         });
         require_output!(self.render_default_target(source, target), Pdf, "pdf")
