@@ -228,8 +228,6 @@ impl LabelPass<'_, '_> {
             return Ok(self.existing_route_outcome());
         }
 
-        // A failed single-owner attempt has no provisional edits to rewind. The parked
-        // reservations and original routes can be reused for the second pass.
         let [owner] = pending else {
             return Ok(LabelPassOutcome::ExistingSegmentsExhausted);
         };
@@ -247,9 +245,6 @@ impl LabelPass<'_, '_> {
         ) else {
             return Ok(LabelPassOutcome::ExistingSegmentsExhausted);
         };
-        if self.position(pending, slots, work)? {
-            return Ok(self.existing_route_outcome());
-        }
         let obstacles = LabelCollisionView {
             solids: &self.solids,
             group_borders: &self.group_borders,

@@ -132,6 +132,14 @@ impl<'a> GridRoutingTopology<'a> {
         let portal_ranges = ordered_portal_ranges(input.portal_ranges, work)?;
         let mut vertices = seeds(bounds, input.container_id, &obstacles, &portal_ranges, work)?;
         let seed_count = vertices.len();
+        if seed_count > caps.max_vertices {
+            work.checkpoint(OperationPhase::Layout)?;
+            return Err(GridTopologyLimit::Vertices {
+                actual: seed_count,
+                max: caps.max_vertices,
+            }
+            .into());
+        }
         let mut budget = intervals::IntervalBudget::new(obstacles.len(), caps.max_estimated_bytes);
         let horizontal = GridIntervalIndex::build(&obstacles, Axis::Horizontal, &mut budget, work)?;
         let vertical = GridIntervalIndex::build(&obstacles, Axis::Vertical, &mut budget, work)?;
@@ -732,5 +740,44 @@ fn allocation_failed() -> Error {
 fn invalid(message: &'static str) -> Error {
     Error::InvalidModel {
         message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resources::RenderResourcePolicy;
+
+    #[test]
+    fn vertex_cap_rejects_excess_unique_seeds_before_projecting_rays() {
+        let obstacles = [GridTopologyObstacle {
+            id: "box",
+            bounds: Rect::new(30.0, 30.0, 70.0, 70.0),
+        }];
+        let input = GridTopologyInput {
+            container_id: "container",
+            bounds: Rect::new(0.0, 0.0, 100.0, 100.0),
+            obstacles: &obstacles,
+            title_exclusions: &[],
+            portal_ranges: &[],
+        };
+        let caps = GridTopologyCaps {
+            max_vertices: 4,
+            ..GridTopologyCaps::default()
+        };
+        let work = || OperationWorkMeter::new(RenderResourcePolicy::default());
+        assert!(matches!(
+            GridRoutingTopology::build(input, caps, &work()),
+            Err(GridTopologyError::Limit(GridTopologyLimit::Vertices {
+                actual: 8,
+                max: 4,
+            }))
+        ));
+        let at_limit = GridTopologyInput {
+            obstacles: &[],
+            ..input
+        };
+        let topology = GridRoutingTopology::build(at_limit, caps, &work()).unwrap();
+        assert_eq!(topology.vertices.len(), caps.max_vertices);
     }
 }
