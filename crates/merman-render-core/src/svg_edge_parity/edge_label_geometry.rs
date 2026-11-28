@@ -119,12 +119,13 @@ pub fn position_linear_edge_label(
     original_path_points: &[LayoutPoint],
     label_path_points: &[LayoutPoint],
     painted_points: &[LayoutPoint],
+    points_were_explicitly_updated: bool,
 ) -> LayoutPoint {
     position_edge_label_with(
         anchor,
         Some(original_path_points),
         label_path_points,
-        false,
+        points_were_explicitly_updated,
         |midpoint| {
             let Some(needle_x) = js_rounded_number_string(midpoint.x) else {
                 return false;
@@ -276,10 +277,23 @@ mod tests {
                 "M-101,0L22,0",
             ),
         ] {
-            let typed = position_linear_edge_label(anchor.clone(), &original, &clipped, &painted);
-            let parity =
-                position_edge_label(anchor.clone(), Some(&original), &clipped, rendered, false);
-            assert_eq!((typed.x, typed.y), (parity.x, parity.y), "{rendered}");
+            for updated in [false, true] {
+                let typed = position_linear_edge_label(
+                    anchor.clone(),
+                    &original,
+                    &clipped,
+                    &painted,
+                    updated,
+                );
+                let parity = position_edge_label(
+                    anchor.clone(),
+                    Some(&original),
+                    &clipped,
+                    rendered,
+                    updated,
+                );
+                assert_eq!((typed.x, typed.y), (parity.x, parity.y), "{rendered}");
+            }
         }
     }
 

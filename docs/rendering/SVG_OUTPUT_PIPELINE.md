@@ -107,16 +107,19 @@ let svg = Renderer::new().render_svg_with(
   plain headings in both Mermaid and Theme v2. `rect` blocks keep their background order and
   accept resolved color or `none` fills. Plain visible titles reuse the prepared title placement.
   `autonumber` badges share the parity counter and activation-aware anchor.
-- With `diagram-flowchart`, the producer supports classic, ungrouped diagrams with rectangular,
+- With `diagram-flowchart`, the producer supports classic diagrams with rectangular,
   rounded, stadium, diamond, circle, cylinder, or hexagon nodes. Set `htmlLabels` to `false`.
   Plain node labels may wrap between whole words. Literal edge labels use the prepared anchor,
   text rows, and background paint. Markdown edge labels and math still require parity output.
+  Expanded subgraphs use the prepared frames, plain titles, and layout-root paint order.
+  Collapsed subgraphs, authored subgraph styles, and titles that need a route-overlap halo
+  still require parity output.
   Normal, dotted, and thick shafts support no arrowhead, a point at the end, or a point at each
   end. Other endpoint styles and authored edge paint still require parity output.
   Stadiums use a smooth capsule from the family's measured dimensions rather than the parity
   writer's RoughJS path.
   - With `layout-dagre`, select `layout: dagre` and set `flowchart.curve: linear` to reuse clipped
-    linear routes.
+    linear routes, including cross-subgraph routes and their adjusted labels.
   - With `layout-elk`, select `layout: elk`, keep the default `rounded` curve, and set
     `elk.lineHops: false`. The producer reuses clipped, straight edges from two-point ELK sections.
   - With `layout-shoal`, select `layout: shoal` and use `linear`, `basis`, or `rounded` for the

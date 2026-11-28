@@ -18,6 +18,8 @@ use merman::{OperationControl, RenderError, RenderOutput, RenderRequest, Rendere
 #[cfg(feature = "layout-elk")]
 use merman::{OperationPhase, OperationResourceDomain};
 
+#[path = "native_compact/flowchart_clusters.rs"]
+mod clusters;
 #[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
 #[path = "native_compact/paint.rs"]
 mod paint;

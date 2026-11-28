@@ -1,16 +1,15 @@
-use std::{ops::Range, sync::Arc};
+use std::sync::Arc;
 
 use kurbo::Rect;
 use merman_model::OperationPhase;
 use merman_render_core::{
     LayoutLabel, Result,
-    entities::decode_svg_text_content_entities,
     math::contains_delimited_math,
     paint_scene::{
         SceneColor, SceneItem, ScenePaint, SceneRect, SceneStroke, SceneTextAnchor,
         SceneTextBaseline, SceneTextRun, SceneTextRuns, SceneTextStyle,
     },
-    resources::{OperationWorkMeter, PreparedTextRetainedReservation},
+    resources::OperationWorkMeter,
     text::{
         literal_label::FlowchartSvgWidthMode, svg_label::SVG_SOURCE_WORD_LINE_HEIGHT_EM,
         trim_html_collapsible_ascii_whitespace,
@@ -29,18 +28,16 @@ use crate::{
 };
 
 use super::{
-    FlowchartRenderCtx, admit_token, invalid, reserve, resolved_color, scene_box, solid_color,
-    unsupported,
+    FlowchartRenderCtx, admit_token, reserve, resolved_color, scene_box, solid_color,
+    text::RetainedRows, unsupported,
 };
 
 struct Caption {
-    text: String,
-    rows: Vec<Range<usize>>,
+    rows: RetainedRows,
     position: [f64; 2],
     size: f64,
     ink: SceneColor,
     plate: Option<SceneRect>,
-    _retained: PreparedTextRetainedReservation,
 }
 
 #[derive(Default)]
@@ -49,15 +46,23 @@ pub(super) struct Captions {
     row_count: usize,
     plate_count: usize,
     bounds: Option<Rect>,
+    preflight_single_layer: bool,
 }
 
 impl Captions {
+    pub(super) fn new(preflight_single_layer: bool) -> Self {
+        Self {
+            preflight_single_layer,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn push(
         &mut self,
         ctx: &FlowchartRenderCtx<'_>,
         hierarchy: &FlowchartHierarchyPlan<'_>,
         edge: FlowchartRenderEdgeRef<'_>,
-        label: Option<LayoutLabel>,
+        (label, origin): (Option<LayoutLabel>, (f64, f64)),
         work: &Arc<OperationWorkMeter>,
         elements: &mut usize,
     ) -> Result<Option<Rect>> {
@@ -115,7 +120,7 @@ impl Captions {
         }
 
         let gap = Rect::from_center_size((label.x, label.y), (label.width, label.height));
-        let native = prepare_native_label_paint(ctx, hierarchy, edge.key, &label, (0.0, 0.0))?;
+        let native = prepare_native_label_paint(ctx, hierarchy, edge.key, &label, origin)?;
         let default_ink = &ctx.compatibility.text_color;
         let edge_style = ctx.edge_style_plan.edge_for(edge.key)?;
         let (ink, plate) = if let Some(native) = native {
@@ -156,47 +161,23 @@ impl Captions {
 
         let extra = wrapped
             .len()
-            .checked_add(1 + usize::from(plate.is_some()) + usize::from(self.captions.is_empty()))
+            .checked_add(1 + usize::from(plate.is_some()))
             .ok_or_else(|| work.arithmetic_overflow())?;
+        let first_caption = self.captions.is_empty();
         *elements = elements
             .checked_add(extra)
-            .ok_or_else(|| work.arithmetic_overflow())?;
-        work.preflight_svg_element_count(*elements, OperationPhase::Emit)?;
-        work.charge_emit_work(extra)?;
-
-        let row_bytes = wrapped
-            .iter()
-            .flatten()
-            .try_fold(0usize, |bytes, word| {
-                bytes.checked_add(word.len().checked_add(1)?)
+            .and_then(|count| {
+                count.checked_add(usize::from(first_caption && self.preflight_single_layer))
             })
             .ok_or_else(|| work.arithmetic_overflow())?;
-        let mut visible = String::new();
-        visible
-            .try_reserve_exact(row_bytes)
-            .map_err(|_| invalid("Flowchart compact caption text capacity"))?;
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(wrapped.len())
-            .map_err(|_| invalid("Flowchart compact caption rows capacity"))?;
-        let retained = rows
-            .capacity()
-            .checked_mul(std::mem::size_of::<Range<usize>>())
-            .and_then(|bytes| bytes.checked_add(visible.capacity()))
-            .ok_or_else(|| work.arithmetic_overflow())?;
-        let retained = work.reserve_prepared_text_retained_bytes(retained)?;
-        for (index, words) in wrapped.iter().enumerate() {
-            if index.is_multiple_of(64) {
-                work.checkpoint(OperationPhase::Emit)?;
-            }
-            let start = visible.len();
-            for (index, word) in words.iter().enumerate() {
-                if index != 0 {
-                    visible.push(' ');
-                }
-                visible.push_str(&decode_svg_text_content_entities(word));
-            }
-            rows.push(start..visible.len());
-        }
+        work.preflight_svg_element_count(*elements, OperationPhase::Emit)?;
+        work.charge_emit_work(
+            extra
+                .checked_add(usize::from(first_caption))
+                .ok_or_else(|| work.arithmetic_overflow())?,
+        )?;
+
+        let rows = RetainedRows::from_source_words(&wrapped, work)?;
         self.row_count = self
             .row_count
             .checked_add(rows.len())
@@ -212,19 +193,21 @@ impl Captions {
         self.bounds = Some(self.bounds.map_or(bounds, |prior| prior.union(bounds)));
         reserve(&mut self.captions, 1)?;
         self.captions.push(Caption {
-            text: visible,
             rows,
             position: [label.x, label.y + text_bounds.translate_y],
             size,
             ink,
             plate,
-            _retained: retained,
         });
         Ok(Some(gap))
     }
 
     pub(super) fn bounds(&self) -> Option<Rect> {
         self.bounds
+    }
+
+    pub(super) fn item_count(&self) -> usize {
+        self.captions.len() + self.plate_count
     }
 
     pub(super) fn runs(&self, work: &OperationWorkMeter) -> Result<Vec<SceneTextRun<'_>>> {
@@ -235,13 +218,13 @@ impl Captions {
         let mut runs = Vec::new();
         reserve(&mut runs, self.row_count)?;
         for caption in &self.captions {
-            for (index, row) in caption.rows.iter().enumerate() {
+            for (index, text) in caption.rows.iter().enumerate() {
                 if runs.len().is_multiple_of(64) {
                     work.checkpoint(OperationPhase::Emit)?;
                 }
                 let [left, top] = caption.position;
                 runs.push(SceneTextRun {
-                    text: &caption.text[row.clone()],
+                    text,
                     position: [
                         left,
                         top + index as f64 * SVG_SOURCE_WORD_LINE_HEIGHT_EM * caption.size,
@@ -283,6 +266,7 @@ impl Captions {
                 runs: &runs[start..end],
                 anchor: SceneTextAnchor::Middle,
                 baseline: SceneTextBaseline::Alphabetic,
+                text_length: None,
                 style: SceneTextStyle {
                     size: caption.size,
                     fill: caption.ink,

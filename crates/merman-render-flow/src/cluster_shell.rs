@@ -22,6 +22,7 @@ mod geometry;
 #[doc(hidden)]
 pub mod swimlane;
 pub use flowchart::{FlowchartClusterShape, FlowchartClusterSvg, FlowchartClusterTitle};
+pub(crate) use geometry::cluster_title_origin;
 pub use geometry::{
     PaintedClusterFrame, SwimlaneTerminalGeometry, cluster_container_radius,
     swimlane_terminal_geometry,

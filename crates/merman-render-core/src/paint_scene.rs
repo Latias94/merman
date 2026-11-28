@@ -280,6 +280,7 @@ pub struct SceneTextRuns<'a> {
     pub anchor: SceneTextAnchor,
     pub baseline: SceneTextBaseline,
     pub style: SceneTextStyle<'a>,
+    pub text_length: Option<f64>,
 }
 
 /// Emits the complete SVG through the existing exact-byte sink under the caller's operation.
@@ -724,7 +725,7 @@ impl SceneSvgWriter<'_, '_> {
 
     fn text(&mut self, text: SceneText<'_>) -> Result<()> {
         let position = TextPosition(Some((point(text.position)?, finite(text.dy)?)));
-        self.open_text(position, text.anchor, text.baseline, text.style)?;
+        self.open_text(position, text.anchor, text.baseline, text.style, None)?;
         self.text_content(text.text)?;
         self.emit(format_args!("</text>"))
     }
@@ -733,7 +734,13 @@ impl SceneSvgWriter<'_, '_> {
         if text.runs.is_empty() {
             return Err(invalid("missing text runs"));
         }
-        self.open_text(TextPosition(None), text.anchor, text.baseline, text.style)?;
+        self.open_text(
+            TextPosition(None),
+            text.anchor,
+            text.baseline,
+            text.style,
+            text.text_length,
+        )?;
         for run in text.runs {
             self.elements(1)?;
             let [left, top] = point(run.position)?;
@@ -751,8 +758,10 @@ impl SceneSvgWriter<'_, '_> {
         anchor: SceneTextAnchor,
         baseline: SceneTextBaseline,
         text_style: SceneTextStyle<'_>,
+        text_length: Option<f64>,
     ) -> Result<()> {
         let size = positive(text_style.size)?;
+        let text_length = text_length.map(positive).transpose()?;
         let families = FontFamilies::new(text_style.families)?;
         let families = escape_attr_display(families);
         let anchor = match anchor {
@@ -774,6 +783,11 @@ impl SceneSvgWriter<'_, '_> {
                 return Err(invalid("invalid resolved font weight"));
             }
             self.emit(format_args!(r#" font-weight="{weight}""#))?;
+        }
+        if let Some(length) = text_length {
+            self.emit(format_args!(
+                r#" textLength="{length}" lengthAdjust="spacingAndGlyphs""#
+            ))?;
         }
         self.color("fill", checked_color(text_style.fill)?)?;
         self.emit(format_args!(">"))

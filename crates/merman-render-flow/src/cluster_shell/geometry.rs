@@ -44,6 +44,27 @@ impl PaintedClusterFrame {
     }
 }
 
+pub(crate) fn cluster_title_origin(
+    cluster: &LayoutCluster,
+    title: Size,
+    frame_top: f64,
+    canonical: bool,
+    translation: Vec2,
+    group_origin: Point,
+) -> Point {
+    if canonical {
+        Point::new(
+            cluster.title_label.x + translation.x - group_origin.x - title.width / 2.0,
+            cluster.title_label.y + translation.y - group_origin.y - title.height / 2.0,
+        )
+    } else {
+        Point::new(
+            cluster.x + translation.x - group_origin.x - title.width / 2.0,
+            frame_top + cluster.title_margin_top.max(0.0),
+        )
+    }
+}
+
 pub fn cluster_container_radius(native_radius: Option<f64>, agentflow: bool, size: Size) -> f64 {
     let radius = native_radius.unwrap_or(if agentflow { 10.0 } else { 0.0 });
     radius.min(size.width.min(size.height) * 0.5).max(0.0)

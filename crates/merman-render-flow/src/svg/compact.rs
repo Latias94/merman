@@ -1,8 +1,8 @@
-//! NativeCompact projection of an admitted, ungrouped Flowchart.
+//! NativeCompact projection of prepared Flowchart paint.
 
 use std::ops::Range;
 
-use kurbo::Rect;
+use kurbo::{Rect, Vec2};
 use merman_markup::theme_color::ThemeColor;
 use merman_model::{
     OperationPhase,
@@ -10,12 +10,14 @@ use merman_model::{
 };
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::route_paint::RouteCommand;
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
+use merman_render_core::{Bounds, LayoutLabel};
 use merman_render_core::{
-    Bounds, Error, LayoutLabel, Result,
+    Error, Result,
     paint_scene::{
-        self, PaintScene, SceneBox, SceneClipWindow, SceneColor, SceneFontFamily, SceneGroup,
-        SceneItem, SceneMarkerRef, SceneMetadata, ScenePaint, ScenePath, ScenePathCommand,
-        SceneRole, SceneStroke, SceneTextStyle, SceneViewport,
+        self, PaintScene, SceneBox, SceneClipWindow, SceneColor, SceneFontFamily, SceneItem,
+        SceneMarkerRef, SceneMetadata, ScenePaint, ScenePath, ScenePathCommand, SceneRole,
+        SceneStroke, SceneTextStyle, SceneViewport,
     },
     resources::OperationWorkMeter,
     root_svg,
@@ -49,10 +51,17 @@ use super::{edge_geom::elk_straight_painted_route, paint::prepare_elk_clipped_ro
 use super::{edge_geom::paint_canonical_edge_commands, paint::charged_edge_route_request};
 
 mod captions;
+mod clusters;
+mod layers;
 mod nodes;
+mod order;
+mod text;
 
 use captions::Captions;
+use clusters::Clusters;
+use layers::{GroupOffsets, LayerItems, scene_group};
 use nodes::PreparedNodes;
+use order::ProjectionOrder;
 
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
 const END_MARKER: SceneMarkerRef = SceneMarkerRef(0);
@@ -201,8 +210,6 @@ fn admit_request(
         return Err(unsupported(meter, "flowchart-elk-line-hops"));
     }
     if request.swimlane_layout.is_some()
-        || !model.subgraphs.is_empty()
-        || !request.layout.clusters.is_empty()
         || model.nodes.is_empty()
         || request.diagram_title.is_some_and(|title| !title.is_empty())
         || model.acc_title.is_some()
@@ -368,11 +375,12 @@ fn append_linear_route(
     route: LinearPaintedRoute,
     commands: &mut Vec<ScenePathCommand>,
     meter: &OperationWorkMeter,
+    translation: Vec2,
 ) -> Result<(Bounds, Option<LayoutLabel>)> {
     meter.charge_emit_work(route.points.len())?;
     reserve(commands, route.points.len())?;
     for (index, point) in route.points.into_iter().enumerate() {
-        let point = [point.x, point.y];
+        let point = [point.x + translation.x, point.y + translation.y];
         commands.push(if index == 0 {
             ScenePathCommand::MoveTo(point)
         } else {
@@ -395,18 +403,20 @@ fn append_shoal_command(
     command: RouteCommand,
     commands: &mut Vec<ScenePathCommand>,
     meter: &OperationWorkMeter,
+    translation: Vec2,
 ) -> Result<()> {
+    let project = |point: kurbo::Point| [point.x + translation.x, point.y + translation.y];
     let command = match command {
-        RouteCommand::MoveTo(point) => ScenePathCommand::MoveTo([point.x, point.y]),
-        RouteCommand::LineTo(point) => ScenePathCommand::LineTo([point.x, point.y]),
+        RouteCommand::MoveTo(point) => ScenePathCommand::MoveTo(project(point)),
+        RouteCommand::LineTo(point) => ScenePathCommand::LineTo(project(point)),
         RouteCommand::CubicTo {
             control1,
             control2,
             end,
         } => ScenePathCommand::CubicTo {
-            control1: [control1.x, control1.y],
-            control2: [control2.x, control2.y],
-            end: [end.x, end.y],
+            control1: project(control1),
+            control2: project(control2),
+            end: project(end),
         },
         RouteCommand::QuarterArcTo {
             radius,
@@ -416,7 +426,7 @@ fn append_shoal_command(
             radii: [radius; 2],
             large_arc: false,
             clockwise,
-            end: [end.x, end.y],
+            end: project(end),
         },
     };
     meter.charge_emit_work(1)?;
@@ -435,36 +445,46 @@ fn render_scene(
 ) -> Result<String> {
     let meter = ctx.work_meter;
     let root = hierarchy.root(None)?;
-    let nodes = root.dom_order();
-    if nodes.len() != request.layout.nodes.len() || root.edges().len() != edges.len() {
+    let grouped = !request.model.subgraphs.is_empty() || !request.layout.clusters.is_empty();
+    let order = grouped
+        .then(|| ProjectionOrder::prepare(ctx, hierarchy))
+        .transpose()?;
+    let ordered_edges = hierarchy.ordered_edges();
+    if ordered_edges.len() != edges.len()
+        || !grouped && root.dom_order().len() != request.layout.nodes.len()
+    {
         return Err(unsupported(meter, "flowchart-nested-or-hidden-geometry"));
     }
+    let (node_count, cluster_count) = order.as_ref().map_or((root.dom_order().len(), 0), |order| {
+        (order.nodes.len(), order.clusters.len())
+    });
     let mut marker_count = 0;
     let theme_sketch = super::paint::uses_theme_sketch(ctx);
-    for (edge, ordered) in edges.iter().zip(root.edges()) {
-        if edge.key != ordered.key {
-            return Err(invalid(
-                "Flowchart compact painter order differs from ungrouped routes",
-            ));
-        }
-        marker_count = marker_count.max(admit_edge(ctx, edge.as_ref())?);
+    for &edge in ordered_edges {
+        marker_count = marker_count.max(admit_edge(ctx, edge)?);
         if theme_sketch && !super::paint::has_authored_curve(ctx, edge.key) {
             return Err(unsupported(meter, "flowchart-shoal-sketch-painted-route"));
         }
     }
-    let minimum_item_count = nodes
-        .len()
+    let minimum_item_count = node_count
         .checked_mul(2)
         .and_then(|count| count.checked_add(edges.len()))
+        .and_then(|count| count.checked_add(cluster_count))
         .ok_or_else(|| meter.arithmetic_overflow())?;
     let marker_elements = usize::from(marker_count != 0) + 2 * marker_count;
+    let single_root_layers = if grouped {
+        0
+    } else {
+        usize::from(node_count != 0) + usize::from(!edges.is_empty())
+    };
     let mut element_count = minimum_item_count
-        .checked_add(
-            2 + usize::from(!edges.is_empty()) + usize::from(canvas.is_some()) + marker_elements,
-        )
+        .checked_add(1 + usize::from(canvas.is_some()) + marker_elements + single_root_layers)
         .ok_or_else(|| meter.arithmetic_overflow())?;
     meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
     meter.charge_emit_work(minimum_item_count)?;
+    let mut group_offsets = grouped
+        .then(|| GroupOffsets::new(node_count, edges.len(), cluster_count, meter))
+        .transpose()?;
 
     let config = request.render_config;
     admit_token(&config.font_family, meter)?;
@@ -495,9 +515,26 @@ fn render_scene(
             .rotation_radius()
     });
 
-    let mut prepared_nodes = PreparedNodes::new(nodes.len())?;
-    for id in nodes {
-        prepared_nodes.push(ctx, id, text_style, node_width, &mut element_count)?;
+    let mut clusters = Clusters::new(cluster_count)?;
+    let mut prepared_nodes = PreparedNodes::new(node_count)?;
+    if let Some((order, offsets)) = order.as_ref().zip(group_offsets.as_mut()) {
+        for &(cluster, world_y) in &order.clusters {
+            clusters.push(
+                ctx,
+                cluster,
+                world_y,
+                services.work_meter,
+                &mut element_count,
+            )?;
+            offsets.titles.push(clusters.title_count());
+        }
+        for &(id, world_y) in &order.nodes {
+            prepared_nodes.push(ctx, id, world_y, text_style, node_width, &mut element_count)?;
+        }
+    } else {
+        for &id in root.dom_order() {
+            prepared_nodes.push(ctx, id, 0.0, text_style, node_width, &mut element_count)?;
+        }
     }
     let shadow_count = prepared_nodes
         .depth_surfaces()
@@ -506,44 +543,53 @@ fn render_scene(
     if shadow_count != 0 {
         element_count = element_count
             .checked_add(shadow_count)
-            .and_then(|count| count.checked_add(1))
+            .and_then(|count| count.checked_add(usize::from(!grouped)))
             .ok_or_else(|| meter.arithmetic_overflow())?;
         meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
         meter.charge_emit_work(shadow_count)?;
     }
     let mut items = Vec::new();
-    let foreground_count = nodes
-        .len()
+    let foreground_count = node_count
         .checked_add(prepared_nodes.row_count())
         .and_then(|count| count.checked_add(edges.len()))
         .ok_or_else(|| meter.arithmetic_overflow())?;
     reserve(&mut items, foreground_count)?;
     let mut depth_items = Vec::new();
     reserve(&mut depth_items, shadow_count)?;
-    let node_bounds = prepared_nodes.append_to(&mut items, &mut depth_items, shadows, meter)?;
+    let node_bounds =
+        prepared_nodes.append_to(&mut items, &mut depth_items, shadows, meter, |ends| {
+            if let Some(offsets) = &mut group_offsets {
+                offsets.nodes.push(ends);
+            }
+        })?;
     let edge_layer_start = items.len();
-    let bounds = prepare_flowchart_rendered_bounds(
-        FlowchartRenderedBoundsRequest {
-            ctx,
-            subgraph_title_y_shift: 0.0,
-        },
-        hierarchy,
-    )?;
-    let mut min_x = bounds.min_x + ctx.tx;
-    let mut min_y = bounds.min_y + ctx.ty;
-    let mut max_x = bounds.max_x + ctx.tx;
-    let mut max_y = bounds.max_y + ctx.ty;
-    if let Some(bounds) = &node_bounds {
-        let geometry = bounds.geometry;
-        min_x = min_x.min(geometry.x0);
-        min_y = min_y.min(geometry.y0);
-        max_x = max_x.max(geometry.x1);
-        max_y = max_y.max(geometry.y1);
+    let mut bounds = if grouped {
+        clusters
+            .geometry()
+            .or_else(|| node_bounds.as_ref().map(|bounds| bounds.geometry))
+            .ok_or_else(|| invalid("Flowchart compact group geometry is empty"))?
+    } else {
+        let bounds = prepare_flowchart_rendered_bounds(
+            FlowchartRenderedBoundsRequest {
+                ctx,
+                subgraph_title_y_shift: 0.0,
+            },
+            hierarchy,
+        )?;
+        Rect::new(
+            bounds.min_x + ctx.tx,
+            bounds.min_y + ctx.ty,
+            bounds.max_x + ctx.tx,
+            bounds.max_y + ctx.ty,
+        )
+    };
+    if let Some(node) = &node_bounds {
+        bounds = bounds.union(node.geometry);
     }
     let mut commands = Vec::new();
     let mut ranges = Vec::new();
     let mut windows = Vec::new();
-    let mut captions = Captions::default();
+    let mut captions = Captions::new(!grouped);
     let mut edge_ink: Option<Rect> = None;
     let use_cutouts = edge_label_cutout::applies(ctx, services);
     meter.charge_emit_work(edges.len())?;
@@ -560,9 +606,17 @@ fn render_scene(
     } else {
         None
     };
-    for edge in edges {
-        let edge = edge.as_ref();
+    for &edge in ordered_edges {
         let start = commands.len();
+        let (translation, world_y) = if let Some(order) = &order {
+            let placement = order.placement(hierarchy.edge_root(edge.key)?)?;
+            (
+                Vec2::new(placement.translation[0], placement.translation[1]),
+                placement.delta_y,
+            )
+        } else {
+            (Vec2::ZERO, 0.0)
+        };
         if !ctx.layout.route_contract.is_canonical_axis()
             && let Some(solved) = ctx.layout_edges_by_key.get(&edge.key)
             && solved.label().is_some()
@@ -575,12 +629,12 @@ fn render_scene(
                 .ok_or_else(|| meter.arithmetic_overflow())?;
             meter.charge_emit_work(label_route_work)?;
         }
-        let (route_bounds, label) = match ctx.layout.route_contract {
+        let (route_bounds, mut label) = match ctx.layout.route_contract {
             #[cfg(feature = "layout-dagre")]
             FlowchartSvgRoute::DagreParity => {
                 let route = prepare_dagre_linear_edge_route(ctx, edge, hierarchy, &mut scratch)?
                     .ok_or_else(|| unsupported(meter, "flowchart-linear-painted-route"))?;
-                append_linear_route(route, &mut commands, meter)?
+                append_linear_route(route, &mut commands, meter, translation)?
             }
             #[cfg(feature = "layout-elk")]
             FlowchartSvgRoute::ElkParity => {
@@ -592,7 +646,7 @@ fn render_scene(
                         elk_straight_painted_route(request, route, &mut scratch)
                     })
                     .ok_or_else(|| unsupported(meter, "flowchart-elk-straight-painted-route"))?;
-                append_linear_route(route, &mut commands, meter)?
+                append_linear_route(route, &mut commands, meter, translation)?
             }
             #[cfg(feature = "layout-shoal")]
             FlowchartSvgRoute::CanonicalAxis(axis) => {
@@ -603,7 +657,7 @@ fn render_scene(
                     axis,
                     &mut scratch,
                     &mut commands,
-                    |command, commands| append_shoal_command(command, commands, meter),
+                    |command, commands| append_shoal_command(command, commands, meter, translation),
                 )?
                 .ok_or_else(|| invalid("missing Flowchart canonical route"))?;
                 if commands.len() - start < 2 {
@@ -623,10 +677,10 @@ fn render_scene(
             }
             _ => return Err(invalid("unadmitted Flowchart compact route contract")),
         };
-        min_x = min_x.min(route_bounds.min_x);
-        min_y = min_y.min(route_bounds.min_y);
-        max_x = max_x.max(route_bounds.max_x);
-        max_y = max_y.max(route_bounds.max_y);
+        if let Some(label) = &mut label {
+            label.x += translation.x;
+            label.y += translation.y;
+        }
         let thick = edge.edge.stroke_kind == FlowEdgeStroke::Thick;
         let stroke_width = if thick {
             ctx.edge_style_plan
@@ -644,7 +698,8 @@ fn render_scene(
             route_bounds.min_y,
             route_bounds.max_x,
             route_bounds.max_y,
-        );
+        ) + translation;
+        bounds = bounds.union(shaft);
         if line_color.alpha > 0.0 && (thick || start_marker || end_marker) {
             let mut ink = shaft;
             if thick {
@@ -679,10 +734,13 @@ fn render_scene(
             ctx,
             hierarchy,
             edge,
-            label,
+            (label, (0.0, -world_y)),
             services.work_meter,
             &mut element_count,
         )?;
+        if let Some(offsets) = &mut group_offsets {
+            offsets.captions.push(captions.item_count());
+        }
         let cutout = if let Some(gap) = gap.filter(|_| use_cutouts) {
             element_count = element_count
                 .checked_add(3)
@@ -710,18 +768,23 @@ fn render_scene(
     }
     meter.checkpoint(OperationPhase::Emit)?;
 
-    if let Some(bounds) = captions.bounds() {
-        min_x = min_x.min(bounds.x0);
-        min_y = min_y.min(bounds.y0);
-        max_x = max_x.max(bounds.x1);
-        max_y = max_y.max(bounds.y1);
+    if let Some(ink) = captions.bounds() {
+        bounds = bounds.union(ink);
     }
-    let mut root_bounds =
-        root_svg::DiagramBounds::from_extents(min_x, min_y, max_x, max_y, config.diagram_padding);
+    let mut root_bounds = root_svg::DiagramBounds::from_extents(
+        bounds.x0,
+        bounds.y0,
+        bounds.x1,
+        bounds.y1,
+        config.diagram_padding,
+    );
     if let Some(bounds) = node_bounds {
         root_bounds = contain_painted_bounds(root_bounds, bounds.strokes);
     }
     if let Some(ink) = edge_ink {
+        root_bounds = contain_painted_bounds(root_bounds, ink);
+    }
+    if let Some(ink) = clusters.strokes() {
         root_bounds = contain_painted_bounds(root_bounds, ink);
     }
     let view = services
@@ -759,38 +822,52 @@ fn render_scene(
     }
     let runs = captions.runs(meter)?;
     let caption_items = captions.items(&runs, text_style, meter)?;
-    let mut groups = [
-        SceneGroup {
-            id: None,
-            role: SceneRole::Depth,
-            effects: None,
-            items: &depth_items,
-        },
-        SceneGroup {
-            id: None,
-            role: SceneRole::Edge,
-            effects: None,
-            items: &items[edge_layer_start..],
-        },
-        SceneGroup {
-            id: None,
-            role: SceneRole::EdgeLabel,
-            effects: None,
-            items: &caption_items,
-        },
-        SceneGroup {
-            id: None,
-            role: SceneRole::Node,
-            effects: None,
-            items: &items[..edge_layer_start],
-        },
+    let title_runs = clusters.runs(meter)?;
+    let title_items = clusters.title_items(&title_runs, text_style, meter)?;
+    let mut flat_groups = [
+        scene_group(SceneRole::Depth, &depth_items),
+        scene_group(SceneRole::Edge, &items[edge_layer_start..]),
+        scene_group(SceneRole::EdgeLabel, &caption_items),
+        scene_group(SceneRole::Node, &items[..edge_layer_start]),
     ];
-    let group_end = if caption_items.is_empty() {
-        groups.swap(2, 3);
-        3
+    let with_depth = ctx.native.is_some_and(|native| native.has_depth());
+    let combined_clusters;
+    let grouped_layers;
+    let groups = if let Some((order, offsets)) = order.as_ref().zip(group_offsets.as_ref()) {
+        combined_clusters = if with_depth {
+            Vec::new()
+        } else {
+            layers::interleave_clusters(clusters.shells(), &title_items, &offsets.titles, meter)?
+        };
+        let layers = LayerItems {
+            clusters: if with_depth {
+                clusters.shells()
+            } else {
+                &combined_clusters
+            },
+            titles: &title_items,
+            depth: &depth_items,
+            edges: &items[edge_layer_start..],
+            captions: &caption_items,
+            nodes: &items[..edge_layer_start],
+        };
+        grouped_layers = layers.grouped(order, offsets, with_depth, meter)?;
+        &grouped_layers[..]
     } else {
-        groups.len()
+        let end = if caption_items.is_empty() {
+            flat_groups.swap(2, 3);
+            3
+        } else {
+            flat_groups.len()
+        };
+        &flat_groups[usize::from(depth_items.is_empty())..end]
     };
+    if grouped {
+        let element_count = element_count
+            .checked_add(groups.len())
+            .ok_or_else(|| meter.arithmetic_overflow())?;
+        meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
+    }
     let marker_style = ctx
         .native
         .map_or(MarkerStyle::Classic, |native| native.form.marker_style);
@@ -817,7 +894,7 @@ fn render_scene(
         },
         metadata: SceneMetadata::default(),
         markers: &markers[..marker_count],
-        groups: &groups[usize::from(depth_items.is_empty())..group_end],
+        groups,
     };
     paint_scene::write_svg(&scene, ctx.diagram_id, meter)
 }
@@ -872,7 +949,7 @@ mod tests {
         let render = |meter: &OperationWorkMeter, cancel: bool| {
             let mut commands = Vec::new();
             let result = route().paint_commands(&mut Default::default(), |command| {
-                append_shoal_command(command, &mut commands, meter)?;
+                append_shoal_command(command, &mut commands, meter, Vec2::ZERO)?;
                 if cancel {
                     meter.control().cancel();
                 }

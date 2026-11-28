@@ -403,7 +403,6 @@ pub(in crate::svg) fn dagre_linear_painted_route(
         || ctx.uses_elk_adapter_dom
         || ctx.swimlane_direction.is_some()
         || request.trace_enabled
-        || !ctx.model.subgraphs.is_empty()
         || request.edge.from == request.edge.to
         || request.key.self_loop_segment_order().is_some()
     {
@@ -411,9 +410,6 @@ pub(in crate::svg) fn dagre_linear_painted_route(
     }
     let route = prepare_edge_route(request, scratch)?;
     let le = ctx.layout_edges_by_key.get(&request.key)?.materialized()?;
-    if le.from_cluster.is_some() || le.to_cluster.is_some() {
-        return None;
-    }
     let prepared = prepare_edge_paint(request, le, route, scratch);
     let shaft = LinearPaintedRoute::from_line_data(prepared.curve.into_linear_points()?)?;
     #[cfg(feature = "native-compact")]
@@ -425,6 +421,7 @@ pub(in crate::svg) fn dagre_linear_painted_route(
         }),
         &prepared.original_label_path_points,
         &prepared.label_path_points,
+        prepared.is_cluster_edge,
     );
     Some(shaft)
 }
@@ -475,6 +472,7 @@ pub(in crate::svg) fn elk_straight_painted_route(
             prepared.label,
             &prepared.original_label_path_points,
             &prepared.label_path_points,
+            prepared.is_cluster_edge,
         );
     let [start, end] = shaft.points.as_slice() else {
         return None;
@@ -518,6 +516,7 @@ impl LinearPaintedRoute {
         label: Option<merman_render_core::LayoutLabel>,
         original: &[merman_render_core::LayoutPoint],
         clipped: &[merman_render_core::LayoutPoint],
+        points_were_explicitly_updated: bool,
     ) -> Self {
         use merman_render_core::svg_edge_parity::edge_label_geometry::position_linear_edge_label;
 
@@ -526,7 +525,13 @@ impl LinearPaintedRoute {
                 x: label.x,
                 y: label.y,
             };
-            let resolved = position_linear_edge_label(anchor, original, clipped, &self.points);
+            let resolved = position_linear_edge_label(
+                anchor,
+                original,
+                clipped,
+                &self.points,
+                points_were_explicitly_updated,
+            );
             label.x = resolved.x;
             label.y = resolved.y;
             label

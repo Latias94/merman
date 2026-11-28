@@ -265,11 +265,10 @@ impl Contours {
         layout: &LayoutNode,
         shape: FlowchartShape,
         selection: &PreparedNodeSelection,
-        label: &str,
-        label_height: f64,
+        (label, label_height): (&str, f64),
+        position: Point,
     ) -> Result<NodeContour> {
         let meter = ctx.work_meter;
-        let position = Point::new(layout.x + ctx.tx, layout.y + ctx.ty);
         if layout.is_cluster
             || ![position.x, position.y, layout.width, layout.height]
                 .into_iter()
@@ -432,6 +431,7 @@ impl<'a> PreparedNodes<'a> {
         &mut self,
         ctx: &'a FlowchartRenderCtx<'_>,
         id: &str,
+        world_y: f64,
         font: SceneTextStyle<'a>,
         width: f64,
         element_count: &mut usize,
@@ -527,9 +527,15 @@ impl<'a> PreparedNodes<'a> {
         {
             return Err(unsupported(meter, "flowchart-literal-label"));
         }
-        let contour =
-            self.contours
-                .prepare(ctx, layout, shape, &terminal.selection, label, height)?;
+        let position = Point::new(layout.x + ctx.tx, layout.y + ctx.ty + world_y);
+        let contour = self.contours.prepare(
+            ctx,
+            layout,
+            shape,
+            &terminal.selection,
+            (label, height),
+            position,
+        )?;
         let fill = resolved_color(terminal.fill_color(ctx.compatibility), meter)?;
         let border = resolved_color(terminal.stroke_color(ctx.compatibility), meter)?;
         let text_fill = match terminal.selection.native_label_color.as_deref() {
@@ -551,7 +557,7 @@ impl<'a> PreparedNodes<'a> {
         } else {
             0.0
         };
-        let label_top = layout.y + ctx.ty + (-height / 2.0 + label_offset);
+        let label_top = position.y + (-height / 2.0 + label_offset);
         let line_step = font.size * SVG_SOURCE_WORD_LINE_HEIGHT_EM;
         let mut start = 0;
         for (index, words) in wrapped.iter().enumerate() {
@@ -563,7 +569,7 @@ impl<'a> PreparedNodes<'a> {
             };
             self.rows.push(SceneText {
                 text: &label[start..end],
-                position: [layout.x + ctx.tx, row_y],
+                position: [position.x, row_y],
                 dy: font.size,
                 anchor: SceneTextAnchor::Middle,
                 baseline: SceneTextBaseline::Alphabetic,
@@ -604,6 +610,7 @@ impl<'a> PreparedNodes<'a> {
         depth: &mut Vec<SceneItem<'scene>>,
         shadows: HardShadows<'_>,
         meter: &OperationWorkMeter,
+        mut node_items_end: impl FnMut(super::layers::NodeItemEnds),
     ) -> Result<Option<NodeExtents>> {
         let mut bounds: Option<NodeExtents> = None;
         for (index, node) in self.nodes.iter().enumerate() {
@@ -629,6 +636,10 @@ impl<'a> PreparedNodes<'a> {
                 contour.bounds()
             };
             let strokes = contour.stroke_bounds(&self.contours, node.surface.stroke);
+            node_items_end(super::layers::NodeItemEnds {
+                foreground: foreground.len(),
+                depth: depth.len(),
+            });
             bounds = Some(
                 bounds.map_or(NodeExtents { geometry, strokes }, |bounds| NodeExtents {
                     geometry: bounds.geometry.union(geometry),

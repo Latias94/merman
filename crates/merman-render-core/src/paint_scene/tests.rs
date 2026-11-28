@@ -401,6 +401,7 @@ fn compact_scene_escapes_text_runs_and_scopes_a_window_to_its_shaft() {
             runs: &runs,
             anchor: SceneTextAnchor::Middle,
             baseline: SceneTextBaseline::Alphabetic,
+            text_length: Some(82.5),
             style: SceneTextStyle {
                 families: &[SceneFontFamily::Generic(GenericFontFamily::SansSerif)],
                 size: 14.0,
@@ -441,6 +442,8 @@ fn compact_scene_escapes_text_runs_and_scopes_a_window_to_its_shaft() {
         Some("url(#seq-main-scene-window-0-0)")
     );
     let text = group.last_element_child().unwrap();
+    assert_eq!(text.attribute("textLength"), Some("82.5"));
+    assert_eq!(text.attribute("lengthAdjust"), Some("spacingAndGlyphs"));
     assert_eq!(
         text.children()
             .filter_map(|row| row.text())
