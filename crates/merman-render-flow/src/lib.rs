@@ -174,6 +174,11 @@ pub mod measured;
 ))]
 #[doc(hidden)]
 pub mod projection;
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 #[doc(hidden)]
 pub mod shapes;
 #[cfg(feature = "layout-swimlane")]

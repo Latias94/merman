@@ -1312,6 +1312,11 @@ impl FeatureGraph {
             ),
             ("merman", Vec::new(), "facade-base"),
             ("merman", vec!["svg".to_string()], "facade-svg"),
+            (
+                "merman-render-flow",
+                vec!["layout-swimlane".to_string()],
+                "swimlane-measured-layout",
+            ),
             ("merman-lsp", Vec::new(), "lsp-library"),
             ("merman-lsp", vec!["stdio".to_string()], "lsp-stdio"),
         ] {

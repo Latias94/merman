@@ -44,11 +44,10 @@ impl WorkingNode {
         use crate::bpmn::BpmnShape;
 
         if use_bpmn_drawn_size
-            && let Some(shape) = BpmnShape::resolve(&self.shape)
-            && !matches!(shape, BpmnShape::Activity | BpmnShape::Annotation)
+            && let Some(size) =
+                BpmnShape::resolve(&self.shape).and_then(BpmnShape::fixed_outline_size)
         {
-            let geometry = shape.geometry(kurbo::Size::ZERO, false, false, false);
-            return (geometry.drawn_width, geometry.drawn_height);
+            return size;
         }
         (self.width, self.height)
     }

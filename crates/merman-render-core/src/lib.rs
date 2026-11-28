@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "css-style")]
+#[cfg(feature = "config")]
 #[doc(hidden)]
 pub mod config;
 #[cfg(all(feature = "euclid-geometry", feature = "layout-dagre"))]
