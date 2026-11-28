@@ -81,7 +81,23 @@ pub struct SceneGroup<'a> {
     /// Optional local identity. The SVG writer prefixes it with the root ID and group ordinal.
     pub id: Option<SvgId<'a>>,
     pub role: SceneRole,
+    pub effects: Option<&'a SceneGroupEffects>,
     pub items: &'a [SceneItem<'a>],
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SceneGroupEffects {
+    pub transform: Option<SceneGroupTransform>,
+    pub opacity: Option<f64>,
+    /// A clip in the group's coordinates before applying its transform.
+    pub clip: Option<SceneBox>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SceneGroupTransform {
+    /// The images of the unit X and Y vectors, in that order.
+    pub columns: [[f64; 2]; 2],
+    pub translation: [f64; 2],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -386,6 +402,9 @@ impl SceneSvgWriter<'_, '_> {
             self.meter.charge_emit_work(1)?;
             return Ok(());
         }
+        if let Some(clip) = group.effects.and_then(|effects| effects.clip) {
+            self.group_clip(index, clip)?;
+        }
         self.elements(1)?;
         let scope = self.scope;
         let role = group.role.as_str();
@@ -395,6 +414,9 @@ impl SceneSvgWriter<'_, '_> {
         }
         if let Some(id) = group.id {
             self.emit(format_args!(r#" id="{scope}-scene-group-{index}-{id}""#))?;
+        }
+        if let Some(effects) = group.effects {
+            self.group_effect_attributes(index, effects)?;
         }
         self.emit(format_args!(">"))?;
         for (item_index, item) in group.items.iter().enumerate() {
@@ -415,6 +437,50 @@ impl SceneSvgWriter<'_, '_> {
             }
         }
         self.emit(format_args!("</g>"))
+    }
+
+    fn group_clip(&mut self, index: usize, clip: SceneBox) -> Result<()> {
+        validate_box(clip)?;
+        let SceneBox {
+            x: left,
+            y: top,
+            width,
+            height,
+        } = clip;
+        let scope = self.scope;
+        self.elements(3)?;
+        self.emit(format_args!(
+            r#"<defs><clipPath id="{scope}-scene-group-clip-{index}" clipPathUnits="userSpaceOnUse"><rect x="{left}" y="{top}" width="{width}" height="{height}"/></clipPath></defs>"#
+        ))
+    }
+
+    fn group_effect_attributes(&mut self, index: usize, effects: &SceneGroupEffects) -> Result<()> {
+        if let Some(transform) = effects.transform {
+            let [[scale_x, skew_y], [skew_x, scale_y]] = transform.columns;
+            let [offset_x, offset_y] = transform.translation;
+            if ![scale_x, skew_y, skew_x, scale_y, offset_x, offset_y]
+                .into_iter()
+                .all(f64::is_finite)
+            {
+                return Err(invalid("non-finite group transform"));
+            }
+            self.emit(format_args!(
+                r#" transform="matrix({scale_x} {skew_y} {skew_x} {scale_y} {offset_x} {offset_y})""#
+            ))?;
+        }
+        if let Some(opacity) = effects.opacity {
+            if !(0.0..=1.0).contains(&opacity) {
+                return Err(invalid("invalid group opacity"));
+            }
+            self.emit(format_args!(r#" opacity="{opacity}""#))?;
+        }
+        if effects.clip.is_some() {
+            let scope = self.scope;
+            self.emit(format_args!(
+                r##" clip-path="url(#{scope}-scene-group-clip-{index})""##
+            ))?;
+        }
+        Ok(())
     }
 
     fn rect(&mut self, rect: SceneRect) -> Result<()> {

@@ -119,16 +119,19 @@ fn with_sequence_paint<T>(run: impl FnOnce(&PaintScene<'_>) -> T) -> T {
         SceneGroup {
             id: SvgId::new("A"),
             role: SceneRole::Node,
+            effects: None,
             items: &node,
         },
         SceneGroup {
             id: None,
             role: SceneRole::EdgeLabel,
+            effects: None,
             items: &[],
         },
         SceneGroup {
             id: SvgId::new("A"),
             role: SceneRole::Edge,
+            effects: None,
             items: &edge,
         },
     ];
@@ -239,6 +242,7 @@ fn compact_scene_emits_typed_contours_under_the_element_and_work_limits() {
     let groups = [SceneGroup {
         id: None,
         role: SceneRole::Node,
+        effects: None,
         items: &items,
     }];
     let scene = scene(&[], &groups);
@@ -409,6 +413,7 @@ fn compact_scene_escapes_text_runs_and_scopes_a_window_to_its_shaft() {
     let groups = [SceneGroup {
         id: None,
         role: SceneRole::EdgeLabel,
+        effects: None,
         items: &items,
     }];
     let scene = scene(&[], &groups);
@@ -443,6 +448,135 @@ fn compact_scene_escapes_text_runs_and_scopes_a_window_to_its_shaft() {
         ["<check>", "Ship & verify"]
     );
     assert!(!parsed.descendants().any(|node| node.has_tag_name("check")));
+}
+
+#[test]
+fn compact_scene_projects_group_effects_with_local_clip_and_exact_admission() {
+    let clip = SceneBox {
+        x: 2.0,
+        y: 3.0,
+        width: 0.000_000_5,
+        height: 24.0,
+    };
+    let transform = SceneGroupTransform {
+        columns: [[0.000_000_5, 0.25], [-0.5, 2.0]],
+        translation: [7.0, -3.0],
+    };
+    let effects = SceneGroupEffects {
+        transform: Some(transform),
+        opacity: Some(0.000_000_5),
+        clip: Some(clip),
+    };
+    let items = [SceneItem::Rect(SceneRect {
+        bounds: VIEW_BOX,
+        radius: 0.0,
+        paint: ScenePaint {
+            fill: Some(INK),
+            stroke: None,
+        },
+    })];
+    let group = |effects| SceneGroup {
+        id: SvgId::new("cluster"),
+        role: SceneRole::Cluster,
+        effects,
+        items: &items,
+    };
+    let groups = [group(Some(&effects)), group(None)];
+    let scene_value = scene(&[], &groups);
+    let budget = RenderResourcePolicy::unbounded_for_trusted_input();
+    let meter = OperationWorkMeter::new(budget);
+    let svg = write_svg(&scene_value, scope(), &meter).unwrap();
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let [clipped, sibling] = document
+        .root_element()
+        .children()
+        .filter(|node| node.has_tag_name("g"))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    assert_eq!(
+        clipped.attribute("transform"),
+        Some("matrix(0.0000005 0.25 -0.5 2 7 -3)")
+    );
+    assert_eq!(clipped.attribute("opacity"), Some("0.0000005"));
+    assert_eq!(
+        clipped.attribute("clip-path"),
+        Some("url(#seq-main-scene-group-clip-0)")
+    );
+    let defs = clipped.prev_sibling_element().unwrap();
+    assert!(defs.has_tag_name("defs"));
+    let clip = defs.first_element_child().unwrap();
+    assert_eq!(clip.attribute("id"), Some("seq-main-scene-group-clip-0"));
+    assert_eq!(clip.attribute("clipPathUnits"), Some("userSpaceOnUse"));
+    let rect = clip.first_element_child().unwrap();
+    for (name, value) in [
+        ("x", "2"),
+        ("y", "3"),
+        ("width", "0.0000005"),
+        ("height", "24"),
+    ] {
+        assert_eq!(rect.attribute(name), Some(value));
+    }
+    for name in ["transform", "opacity", "clip-path"] {
+        assert_eq!(sibling.attribute(name), None);
+    }
+    for (id, exact, name) in [
+        (
+            ResourceLimitId::MaxSvgElements,
+            document
+                .descendants()
+                .filter(roxmltree::Node::is_element)
+                .count(),
+            "max_svg_elements",
+        ),
+        (ResourceLimitId::MaxSvgBytes, svg.len(), "max_svg_bytes"),
+        (
+            ResourceLimitId::MaxLayoutWorkUnits,
+            meter.used(),
+            "max_layout_work_units",
+        ),
+    ] {
+        let capped = |max| OperationWorkMeter::new(budget.with_limit(id, max).unwrap());
+        assert_eq!(
+            write_svg(&scene_value, scope(), &capped(exact)).unwrap(),
+            svg
+        );
+        assert!(matches!(
+            write_svg(&scene_value, scope(), &capped(exact - 1)),
+            Err(Error::ResourceLimitExceeded(error)) if error.limit == name
+        ));
+    }
+
+    for invalid_effects in [
+        SceneGroupEffects {
+            transform: Some(SceneGroupTransform {
+                translation: [0.0, f64::INFINITY],
+                ..transform
+            }),
+            ..effects
+        },
+        SceneGroupEffects {
+            opacity: Some(1.1),
+            ..effects
+        },
+        SceneGroupEffects {
+            clip: Some(SceneBox {
+                height: -1.0,
+                ..VIEW_BOX
+            }),
+            ..effects
+        },
+    ] {
+        let groups = [SceneGroup {
+            effects: Some(&invalid_effects),
+            ..groups[0]
+        }];
+        let invalid_scene = scene(&[], &groups);
+        assert!(matches!(
+            write_svg(&invalid_scene, scope(), &OperationWorkMeter::new(budget)),
+            Err(Error::InvalidModel { .. })
+        ));
+    }
 }
 
 #[test]

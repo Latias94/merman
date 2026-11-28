@@ -678,21 +678,25 @@ fn render_scene(
         SceneGroup {
             id: None,
             role: SceneRole::Depth,
+            effects: None,
             items: &depth_items,
         },
         SceneGroup {
             id: None,
             role: SceneRole::Edge,
+            effects: None,
             items: &items[edge_layer_start..],
         },
         SceneGroup {
             id: None,
             role: SceneRole::EdgeLabel,
+            effects: None,
             items: &caption_items,
         },
         SceneGroup {
             id: None,
             role: SceneRole::Node,
+            effects: None,
             items: &items[..edge_layer_start],
         },
     ];

@@ -454,6 +454,7 @@ impl<'a> Projected<'a> {
             groups.push(SceneGroup {
                 id: None,
                 role: *role,
+                effects: None,
                 items: &items[range.clone()],
             });
         }
