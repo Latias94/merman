@@ -16,7 +16,7 @@ pub(in crate::svg::render::node) fn render_cylinder(
     details: &mut FlowchartRenderDetails,
 ) {
     // Mermaid applies an extra downward label shift of `node.padding / 1.5`.
-    label.dy = ctx.node_padding / 1.5;
+    label.dy = CylinderBody::vertical_label_offset(ctx.node_padding);
     let cylinder = CylinderBody::vertical(common.layout_node.width, common.layout_node.height);
     write_cylinder_body(out, ctx, common, details, cylinder);
 }

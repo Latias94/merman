@@ -9,32 +9,25 @@ use merman_model::{
 use merman_render_core::route_paint::RouteCommand;
 use merman_render_core::{
     Bounds, Error, Result,
-    math::contains_delimited_math,
     paint_scene::{
         self, PaintScene, SceneBox, SceneColor, SceneFontFamily, SceneGroup, SceneItem,
-        SceneMarkerRef, SceneMetadata, ScenePaint, ScenePath, ScenePathCommand, SceneRect,
-        SceneRole, SceneStroke, SceneText, SceneTextAnchor, SceneTextBaseline, SceneTextStyle,
-        SceneViewport,
+        SceneMarkerRef, SceneMetadata, ScenePaint, ScenePath, ScenePathCommand, SceneRole,
+        SceneStroke, SceneTextStyle, SceneViewport,
     },
     resources::OperationWorkMeter,
     root_svg::{self, RootViewportContext},
     svg_output::SvgOutputProfile,
-    text::svg_label::SVG_SOURCE_WORD_LINE_HEIGHT_EM,
     text::{FontStyle, parse_css_font_stack},
     theme_svg::{elevation::HardShadows, marker::arrow_commands},
 };
 use merman_theme_contract::v2::{Color, Elevation, MarkerStyle, Paint, Texture};
 
 use crate::{
-    bpmn,
     graph::FlowchartHierarchyPlan,
     markers::{
         FlowchartMarkerBase, flowchart_edge_marker_end_base, flowchart_edge_marker_start_base,
     },
-    node_geometry::flowchart_node_svg_width_mode,
     projection::{FlowchartRenderEdge, FlowchartRenderEdgeRef},
-    shapes::FlowchartShape,
-    svg_label::FlowchartSvgLabelRenderPlan,
 };
 
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
@@ -52,6 +45,10 @@ use super::{
 use super::{edge_geom::elk_straight_painted_route, paint::prepare_elk_clipped_routes};
 #[cfg(feature = "layout-shoal")]
 use super::{edge_geom::paint_canonical_edge_commands, paint::charged_edge_route_request};
+
+mod nodes;
+
+use nodes::PreparedNodes;
 
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
 
@@ -160,21 +157,22 @@ fn admit_request(
     let model = request.model;
     let config = request.render_config;
     let route = request.layout.route_contract;
-    let (curve, reason) = match route {
+    let curve = config.default_edge_interpolate.as_str();
+    let (supported_curve, reason) = match route {
         #[cfg(feature = "layout-dagre")]
         FlowchartSvgRoute::DagreParity => (
-            "linear",
+            curve == "linear",
             "flowchart-requires-classic-dagre-linear-svg-labels",
         ),
         #[cfg(feature = "layout-elk")]
         FlowchartSvgRoute::ElkParity => (
-            "rounded",
+            curve == "rounded",
             "flowchart-requires-classic-elk-rounded-svg-labels",
         ),
         #[cfg(feature = "layout-shoal")]
         FlowchartSvgRoute::CanonicalAxis(_) => (
-            "linear",
-            "flowchart-requires-classic-shoal-linear-svg-labels",
+            matches!(curve, "linear" | "basis" | "rounded"),
+            "flowchart-requires-classic-shoal-svg-labels-and-supported-curve",
         ),
         _ => {
             return Err(unsupported(
@@ -184,7 +182,7 @@ fn admit_request(
         }
     };
     if request.prepared_theme.compatibility.look.as_str() != "classic"
-        || config.default_edge_interpolate != curve
+        || !supported_curve
         || config.node_html_labels
         || config.edge_html_labels
     {
@@ -237,7 +235,11 @@ fn admit_edge(
     );
     let valid_curve = match edge.interpolate.as_deref() {
         None | Some("linear") => true,
-        Some("rounded") => ctx.layout.route_contract.is_elk_parity(),
+        Some("basis") => ctx.layout.route_contract.is_canonical_axis(),
+        Some("rounded") => {
+            ctx.layout.route_contract.is_elk_parity()
+                || ctx.layout.route_contract.is_canonical_axis()
+        }
         Some(_) => false,
     };
     if !valid_end
@@ -297,183 +299,6 @@ fn admit_edge(
     Ok(end.is_some())
 }
 
-fn append_plain_node_items<'a>(
-    ctx: &'a FlowchartRenderCtx<'_>,
-    id: &str,
-    font: SceneTextStyle<'a>,
-    width: f64,
-    items: &mut Vec<SceneItem<'a>>,
-    element_count: &mut usize,
-) -> Result<SceneRect> {
-    let meter = ctx.work_meter;
-    meter.checkpoint(OperationPhase::Emit)?;
-    let node = ctx
-        .nodes_by_id
-        .get(id)
-        .ok_or_else(|| invalid("missing Flowchart node"))?;
-    let shape = node.layout_shape.as_deref().unwrap_or("squareRect");
-    if !matches!(
-        FlowchartShape::resolve(shape),
-        Some(FlowchartShape::Process)
-    ) || node.is_subgraph_anchor()
-        || node.link.is_some()
-        || node.link_target.is_some()
-        || node.have_callback
-        || node.icon.is_some()
-        || node.img.is_some()
-        || !node.classes.is_empty()
-        || !node.styles.is_empty()
-        || node
-            .label_type
-            .as_deref()
-            .is_some_and(|kind| kind != "text")
-    {
-        return Err(unsupported(
-            meter,
-            "flowchart-node-shape-style-or-interaction",
-        ));
-    }
-    let label = ctx.model.node_label_for_render(node).unwrap_or(&node.id);
-    admit_token(label, meter)?;
-    if label.is_empty()
-        || label.chars().any(|ch| {
-            (ch.is_whitespace() && ch != ' ') || ch.is_control() || matches!(ch, '&' | '<' | '>')
-        })
-        || contains_delimited_math(label)
-    {
-        return Err(unsupported(meter, "flowchart-literal-label"));
-    }
-    let layout = ctx
-        .layout_nodes_by_id
-        .get(id)
-        .ok_or_else(|| invalid("missing Flowchart layout node"))?;
-    let terminal = ctx
-        .prepared_nodes
-        .node(id)
-        .ok_or_else(|| invalid("missing Flowchart terminal node style"))?;
-    let geometry = ctx.rectangle_geometry(layout);
-    let rect = geometry.shape;
-    let height = layout
-        .label_height
-        .filter(|height| height.is_finite() && *height > 0.0)
-        .ok_or_else(|| unsupported(meter, "flowchart-label-metrics"))?;
-    let source_style = terminal.source_text_style.as_ref();
-    let owner = ctx
-        .svg_label_sidecar
-        .and_then(|sidecar| sidecar.node_owner(id, false));
-    let plan = FlowchartSvgLabelRenderPlan::new(
-        ctx.svg_label_sidecar,
-        owner,
-        label,
-        ctx.measurer,
-        source_style,
-        Some(bpmn::wrapping_width(Some(shape), ctx.wrapping_width)),
-        true,
-        flowchart_node_svg_width_mode(label, "text", ctx.node_wrap_mode, shape),
-    );
-    let wrapped = plan.wrapped_lines();
-    meter.checkpoint(OperationPhase::Emit)?;
-    // A literal label can lend its row text when the prepared wrapping only moved
-    // whole words between rows and the parity writer separates them with one space.
-    if wrapped.is_empty()
-        || wrapped.iter().any(Vec::is_empty)
-        || !wrapped
-            .iter()
-            .flatten()
-            .map(String::as_str)
-            .eq(label.split(' '))
-    {
-        return Err(unsupported(meter, "flowchart-literal-label"));
-    }
-    let coordinates = [
-        layout.x,
-        layout.y,
-        rect.x0,
-        rect.y0,
-        rect.width(),
-        rect.height(),
-        geometry.group.x0,
-        geometry.group.y0,
-        geometry.group.x1,
-        geometry.group.y1,
-    ];
-    if layout.is_cluster
-        || !coordinates.into_iter().all(f64::is_finite)
-        || rect.width() <= 0.0
-        || rect.height() <= 0.0
-    {
-        return Err(unsupported(meter, "flowchart-rectangle-geometry"));
-    }
-    let x = layout.x + ctx.tx;
-    let y = layout.y + ctx.ty;
-    let radius = terminal
-        .selection
-        .native_radius
-        .map(f64::from)
-        .or(terminal.selection.configured_radius)
-        .unwrap_or_default();
-    if !radius.is_finite() || radius < 0.0 {
-        return Err(unsupported(meter, "flowchart-rectangle-radius"));
-    }
-    let fill = resolved_color(terminal.fill_color(ctx.compatibility), meter)?;
-    let border = resolved_color(terminal.stroke_color(ctx.compatibility), meter)?;
-    let text_fill = match terminal.selection.native_label_color.as_deref() {
-        Some(color) => resolved_color(color, meter)?,
-        None => font.fill,
-    };
-    let extra_rows = wrapped.len() - 1;
-    if extra_rows != 0 {
-        *element_count = element_count
-            .checked_add(extra_rows)
-            .ok_or_else(|| meter.arithmetic_overflow())?;
-        meter.preflight_svg_element_count(*element_count, OperationPhase::Emit)?;
-        meter.charge_emit_work(extra_rows)?;
-    }
-    reserve(items, 1 + wrapped.len())?;
-    let surface = SceneRect {
-        bounds: SceneBox {
-            x: x + rect.x0,
-            y: y + rect.y0,
-            width: rect.width(),
-            height: rect.height(),
-        },
-        radius,
-        paint: ScenePaint {
-            fill: Some(fill),
-            stroke: Some(SceneStroke {
-                color: border,
-                width,
-                dash: None,
-            }),
-        },
-    };
-    items.push(SceneItem::Rect(surface));
-    let label_top = y - height / 2.0;
-    let line_step = font.size * SVG_SOURCE_WORD_LINE_HEIGHT_EM;
-    let mut start = 0;
-    for (index, words) in wrapped.iter().enumerate() {
-        let end = start + words.iter().map(|word| word.len() + 1).sum::<usize>() - 1;
-        let row_y = if index == 0 {
-            label_top
-        } else {
-            label_top + index as f64 * line_step
-        };
-        items.push(SceneItem::Text(SceneText {
-            text: &label[start..end],
-            position: [x, row_y],
-            dy: font.size,
-            anchor: SceneTextAnchor::Middle,
-            baseline: SceneTextBaseline::Alphabetic,
-            style: SceneTextStyle {
-                fill: text_fill,
-                ..font
-            },
-        }));
-        start = end + 1;
-    }
-    Ok(surface)
-}
-
 fn reserve(items: &mut Vec<impl Sized>, additional: usize) -> Result<()> {
     items
         .try_reserve(additional)
@@ -513,9 +338,25 @@ fn append_shoal_command(
     let command = match command {
         RouteCommand::MoveTo(point) => ScenePathCommand::MoveTo([point.x, point.y]),
         RouteCommand::LineTo(point) => ScenePathCommand::LineTo([point.x, point.y]),
-        RouteCommand::CubicTo { .. } | RouteCommand::QuarterArcTo { .. } => {
-            return Err(unsupported(meter, "flowchart-shoal-linear-painted-route"));
-        }
+        RouteCommand::CubicTo {
+            control1,
+            control2,
+            end,
+        } => ScenePathCommand::CubicTo {
+            control1: [control1.x, control1.y],
+            control2: [control2.x, control2.y],
+            end: [end.x, end.y],
+        },
+        RouteCommand::QuarterArcTo {
+            radius,
+            clockwise,
+            end,
+        } => ScenePathCommand::ArcTo {
+            radii: [radius; 2],
+            large_arc: false,
+            clockwise,
+            end: [end.x, end.y],
+        },
     };
     meter.charge_emit_work(1)?;
     reserve(commands, 1)?;
@@ -550,28 +391,20 @@ fn render_scene(
             return Err(unsupported(meter, "flowchart-shoal-sketch-painted-route"));
         }
     }
-    let foreground_count = nodes
+    let minimum_item_count = nodes
         .len()
         .checked_mul(2)
         .and_then(|count| count.checked_add(edges.len()))
         .ok_or_else(|| meter.arithmetic_overflow())?;
-    let shadow_count = nodes
-        .len()
-        .checked_mul(shadows.layer_count())
-        .ok_or_else(|| meter.arithmetic_overflow())?;
-    let item_count = foreground_count
-        .checked_add(shadow_count)
-        .ok_or_else(|| meter.arithmetic_overflow())?;
-    let mut element_count = item_count
+    let mut element_count = minimum_item_count
         .checked_add(
             2 + usize::from(!edges.is_empty())
                 + usize::from(canvas.is_some())
-                + usize::from(shadow_count != 0)
                 + 3 * usize::from(marked),
         )
         .ok_or_else(|| meter.arithmetic_overflow())?;
     meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
-    meter.charge_emit_work(item_count)?;
+    meter.charge_emit_work(minimum_item_count)?;
 
     let config = request.render_config;
     admit_token(&config.font_family, meter)?;
@@ -598,31 +431,32 @@ fn render_scene(
         dash: None,
     };
 
+    let mut prepared_nodes = PreparedNodes::new(nodes.len())?;
+    for id in nodes {
+        prepared_nodes.push(ctx, id, text_style, node_width, &mut element_count)?;
+    }
+    let shadow_count = prepared_nodes
+        .depth_surfaces()
+        .checked_mul(shadows.layer_count())
+        .ok_or_else(|| meter.arithmetic_overflow())?;
+    if shadow_count != 0 {
+        let elements = element_count
+            .checked_add(shadow_count)
+            .and_then(|count| count.checked_add(1))
+            .ok_or_else(|| meter.arithmetic_overflow())?;
+        meter.preflight_svg_element_count(elements, OperationPhase::Emit)?;
+        meter.charge_emit_work(shadow_count)?;
+    }
     let mut items = Vec::new();
+    let foreground_count = nodes
+        .len()
+        .checked_add(prepared_nodes.row_count())
+        .and_then(|count| count.checked_add(edges.len()))
+        .ok_or_else(|| meter.arithmetic_overflow())?;
     reserve(&mut items, foreground_count)?;
     let mut depth_items = Vec::new();
     reserve(&mut depth_items, shadow_count)?;
-    let mut depth_bounds: Option<kurbo::Rect> = None;
-    for id in nodes {
-        let rect = append_plain_node_items(
-            ctx,
-            id,
-            text_style,
-            node_width,
-            &mut items,
-            &mut element_count,
-        )?;
-        if shadow_count != 0 {
-            depth_items.extend(
-                shadows
-                    .rectangles(rect.bounds, rect.radius)
-                    .map(SceneItem::Rect),
-            );
-            let shadow_bounds = shadows.bounds(rect.bounds);
-            depth_bounds =
-                Some(depth_bounds.map_or(shadow_bounds, |bounds| bounds.union(shadow_bounds)));
-        }
-    }
+    let node_bounds = prepared_nodes.append_to(&mut items, &mut depth_items, shadows, meter)?;
     let edge_layer_start = items.len();
     let bounds = prepare_flowchart_rendered_bounds(
         FlowchartRenderedBoundsRequest {
@@ -635,7 +469,7 @@ fn render_scene(
     let mut min_y = bounds.min_y + ctx.ty;
     let mut max_x = bounds.max_x + ctx.tx;
     let mut max_y = bounds.max_y + ctx.ty;
-    if let Some(bounds) = depth_bounds {
+    if let Some(bounds) = node_bounds {
         min_x = min_x.min(bounds.x0);
         min_y = min_y.min(bounds.y0);
         max_x = max_x.max(bounds.x1);
@@ -691,7 +525,7 @@ fn render_scene(
                 )?
                 .ok_or_else(|| invalid("missing Flowchart canonical route"))?;
                 if commands.len() - start < 2 {
-                    return Err(unsupported(meter, "flowchart-shoal-linear-painted-route"));
+                    return Err(unsupported(meter, "flowchart-shoal-painted-route"));
                 }
                 bounds
             }

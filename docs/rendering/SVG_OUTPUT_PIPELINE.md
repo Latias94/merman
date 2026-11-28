@@ -104,18 +104,22 @@ let svg = Renderer::new().render_svg_with(
   look, it supports `loop`, `alt`/`else`, `opt`, `par`/`and`, `critical`/`option`, and `break` frames
   with prepared bounds and plain headings in both Mermaid and Theme v2. `rect` blocks keep their
   background order and accept resolved color or `none` fills.
-- With `diagram-flowchart`, the producer supports classic, ungrouped diagrams with rectangular
-  nodes and unlabeled edges. Plain node labels may wrap between whole words. Set `htmlLabels`
-  to `false`.
+- With `diagram-flowchart`, the producer supports classic, ungrouped diagrams with unlabeled
+  edges and rectangular, rounded, stadium, diamond, circle, cylinder, or hexagon nodes. Plain
+  node labels may wrap between whole words. Set `htmlLabels` to `false`. Stadiums use a smooth
+  capsule from the family's measured dimensions rather than the parity writer's RoughJS path.
   - With `layout-dagre`, select `layout: dagre` and set `flowchart.curve: linear` to reuse clipped
     linear routes.
   - With `layout-elk`, select `layout: elk`, keep the default `rounded` curve, and set
     `elk.lineHops: false`. The producer reuses clipped, straight edges from two-point ELK sections.
-  - With `layout-shoal`, select `layout: shoal` and set `flowchart.curve: linear`. The compact
-    writer consumes the canonical shaft commands, including bends and marker setback.
+  - With `layout-shoal`, select `layout: shoal` and use `linear`, `basis`, or `rounded` for the
+    curve. The compact writer consumes the canonical shaft commands, including cubic segments,
+    rounded corners, and marker setback.
 - Both producers support Theme v2 arrow styles for their admitted edges and hard shadow layers
-  on rectangular nodes. A fully transparent canvas suppresses theme canvas textures. A visible
-  textured canvas or a blurred elevation still requires the parity producer.
+  on rectangular nodes. Flowchart also paints hard shadows for stadium, diamond, and circle
+  nodes using the same contours as their foregrounds. Cylinders and hexagons have no shadow
+  silhouette in this family. A fully transparent canvas suppresses theme canvas textures. A
+  visible textured canvas or a blurred elevation still requires the parity producer.
 
 The compact writer emits native SVG without Mermaid compatibility styles or `<foreignObject>`
 labels. Unsupported families, constructs, or transforms return an explicit error. The profile is

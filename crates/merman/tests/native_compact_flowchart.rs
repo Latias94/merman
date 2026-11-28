@@ -170,6 +170,189 @@ fn compact_flowchart_keeps_the_prepared_dagre_shafts() {
 
 #[cfg(feature = "layout-dagre")]
 #[test]
+fn compact_flowchart_projects_common_node_contours_and_keeps_their_labels() {
+    let body = "\
+flowchart LR
+A[Plan] --> B(Check)
+B --> C([Done])
+C --> D{Choose}
+D --> E((Loop))
+E --> F[(Store)]
+F --> G{{Prepare}}";
+    let config = FLOWCHART_CONFIG.replace(
+        "  flowchart:",
+        "  themeVariables:\n    radius: 9\n  flowchart:",
+    );
+    let parity = render_with_config(&config, body, SvgRequest::default()).unwrap();
+    let compact = render_with_config(&config, body, compact_request()).unwrap();
+    let parity = roxmltree::Document::parse(&parity).unwrap();
+    let document = roxmltree::Document::parse(&compact).unwrap();
+    let root = document.root_element();
+    let nodes = root
+        .children()
+        .find(|node| node.attribute("data-scene-role") == Some("node"))
+        .unwrap();
+    let children: Vec<_> = nodes
+        .children()
+        .filter(roxmltree::Node::is_element)
+        .collect();
+    assert_eq!(children.len(), 14);
+    let figures: std::collections::HashMap<_, _> = children
+        .chunks_exact(2)
+        .map(|pair| (pair[1].text().unwrap(), (pair[0], pair[1])))
+        .collect();
+    let parity_node = |label| {
+        parity
+            .descendants()
+            .find(|node| node.is_text() && node.text() == Some(label))
+            .and_then(|node| {
+                node.ancestors().find(|ancestor| {
+                    ancestor.attribute("class").is_some_and(|classes| {
+                        classes.split_ascii_whitespace().any(|name| name == "node")
+                    })
+                })
+            })
+            .unwrap()
+    };
+    let position = |node: roxmltree::Node<'_, '_>| -> [f64; 2] {
+        node.attribute("transform")
+            .unwrap()
+            .trim_start_matches("translate(")
+            .trim_end_matches(')')
+            .split([',', ' '])
+            .filter(|part| !part.is_empty())
+            .map(|part| part.parse().unwrap())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap()
+    };
+    let points = |polygon: roxmltree::Node<'_, '_>| {
+        polygon
+            .attribute("points")
+            .unwrap()
+            .split_ascii_whitespace()
+            .map(|pair| {
+                let (px, py) = pair.split_once(',').unwrap();
+                [px.parse::<f64>().unwrap(), py.parse::<f64>().unwrap()]
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for (label, expected) in [
+        ("Plan", "rect"),
+        ("Check", "rect"),
+        ("Done", "rect"),
+        ("Choose", "polygon"),
+        ("Loop", "circle"),
+        ("Store", "path"),
+        ("Prepare", "polygon"),
+    ] {
+        let (shape, text) = figures[label];
+        assert!(shape.has_tag_name(expected), "{label}");
+        assert!(text.has_tag_name("text"), "{label}");
+    }
+    assert_eq!(figures["Check"].0.attribute("rx"), Some("9"));
+    let stadium = figures["Done"].0;
+    let height = stadium.attribute("height").unwrap().parse::<f64>().unwrap();
+    let radius = stadium.attribute("rx").unwrap().parse::<f64>().unwrap();
+    assert!((2.0 * radius - height).abs() < 1e-6);
+    let circle = parity_node("Loop").first_element_child().unwrap();
+    assert_eq!(figures["Loop"].0.attribute("r"), circle.attribute("r"));
+    for label in ["Choose", "Prepare"] {
+        let node = parity_node(label);
+        let source = node.first_element_child().unwrap();
+        let [node_x, node_y] = position(node);
+        let [offset_x, offset_y] = position(source);
+        let expected = points(source);
+        let actual = points(figures[label].0);
+        assert_eq!(actual.len(), expected.len());
+        for ([actual_x, actual_y], [source_x, source_y]) in actual.into_iter().zip(expected) {
+            assert!((actual_x - (node_x + offset_x + source_x)).abs() < 1e-5);
+            assert!((actual_y - (node_y + offset_y + source_y)).abs() < 1e-5);
+        }
+    }
+    let store = parity_node("Store");
+    let cylinder = figures["Store"].0;
+    assert_eq!(cylinder.attribute("d").unwrap().matches('A').count(), 3);
+    assert!(cylinder.attribute("marker-end").is_none());
+    let label = store
+        .children()
+        .find(|node| node.attribute("class") == Some("label"))
+        .unwrap();
+    let label_y = figures["Store"]
+        .1
+        .attribute("y")
+        .unwrap()
+        .parse::<f64>()
+        .unwrap();
+    assert!((label_y - (position(store)[1] + position(label)[1])).abs() < 1e-5);
+    let expected = shafts(parity.root_element());
+    let actual = shafts(root);
+    assert_eq!(actual.len(), expected.len());
+    assert!(actual.iter().all(|shaft| expected.contains(shaft)));
+    assert!(!compact.contains("<style"));
+    assert!(!compact.contains("<foreignObject"));
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn compact_flowchart_hard_shadows_follow_circle_and_diamond_contours() {
+    let body = "flowchart LR\nA((Loop)) --> B{Choose} --> C[(Store)]";
+    let request = compact_request()
+        .with_native_theme(ThemeSelection::preset(BuiltinPreset::Cyberpunk, None))
+        .with_background(Color::TRANSPARENT);
+    let svg = render(body, request.clone()).unwrap();
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let root = document.root_element();
+    let layer = |role| {
+        root.children()
+            .find(|child| child.attribute("data-scene-role") == Some(role))
+            .unwrap()
+    };
+    let depth = layer("depth");
+    assert_eq!(depth.attribute("aria-hidden"), Some("true"));
+    let shadows: Vec<_> = depth
+        .children()
+        .filter(roxmltree::Node::is_element)
+        .collect();
+    assert_eq!(
+        shadows
+            .iter()
+            .map(|node| node.tag_name().name())
+            .collect::<Vec<_>>(),
+        ["circle", "circle", "polygon", "polygon"]
+    );
+    assert!(
+        shadows
+            .iter()
+            .all(|shadow| shadow.attribute("stroke").is_none())
+    );
+    let circle = layer("node").first_element_child().unwrap();
+    assert_eq!(circle.attribute("r"), shadows[0].attribute("r"));
+    assert_ne!(circle.attribute("cx"), shadows[0].attribute("cx"));
+
+    let elements = document
+        .descendants()
+        .filter(roxmltree::Node::is_element)
+        .count();
+    let capped = |limit| {
+        let mut request = request.clone();
+        request.environment = request.environment.with_resource_policy(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxSvgElements, limit)
+                .unwrap(),
+        );
+        render(body, request)
+    };
+    assert_eq!(capped(elements).unwrap(), svg);
+    assert!(matches!(
+        capped(elements - 1),
+        Err(RenderError::ResourceLimitExceeded(limit)) if limit.id == "max_svg_elements"
+    ));
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
 fn compact_flowchart_reuses_wrapped_literal_rows_and_charges_their_elements() {
     let config = FLOWCHART_CONFIG.replace(
         "    curve: linear",
@@ -804,7 +987,43 @@ fn compact_flowchart_shoal_refuses_sketch_shafts_with_no_authored_curve() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn compact_flowchart_shoal_keeps_output_limits_and_rejects_rounded() {
+fn compact_flowchart_shoal_reuses_cubic_and_rounded_shafts() {
+    let body = "flowchart LR\nA[Plan] --> B[Ship]\nA --- B\nB --> C[Done]\nC --- A";
+    let geometry = |root: roxmltree::Node<'_, '_>| {
+        shaft_nodes(root)
+            .map(|node| {
+                let path = node.attribute("d").unwrap();
+                let commands = path.matches(['M', 'L', 'C', 'A']).collect::<String>();
+                let numbers = path
+                    .split(['M', 'L', 'C', 'A', ',', ' '])
+                    .filter(|part| !part.is_empty())
+                    .map(|part| part.parse::<f64>().unwrap())
+                    .collect::<Vec<_>>();
+                (commands, numbers, node.attribute("marker-end").is_some())
+            })
+            .collect::<Vec<_>>()
+    };
+    for (curve, command) in [("basis", 'C'), ("rounded", 'A')] {
+        let config = SHOAL_CONFIG.replace("curve: linear", &format!("curve: {curve}"));
+        let parity = render_with_config(&config, body, SvgRequest::default()).unwrap();
+        let compact = render_with_config(&config, body, compact_request()).unwrap();
+        let parity = roxmltree::Document::parse(&parity).unwrap();
+        let compact = roxmltree::Document::parse(&compact).unwrap();
+        let expected = geometry(parity.root_element());
+        let actual = geometry(compact.root_element());
+        assert!(
+            expected
+                .iter()
+                .any(|(commands, _, _)| commands.contains(command)),
+            "{curve} did not exercise {command} in parity: {expected:?}"
+        );
+        assert_eq!(actual, expected, "{curve}");
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn compact_flowchart_shoal_keeps_output_limits_and_rejects_unsupported_curves() {
     let body = "flowchart LR\nA[Plan] --> B[Ship] --- C[Done]";
     let expected = render_with_config(SHOAL_CONFIG, body, compact_request()).unwrap();
     let elements = roxmltree::Document::parse(&expected)
@@ -841,13 +1060,9 @@ fn compact_flowchart_shoal_keeps_output_limits_and_rejects_rounded() {
         assert_eq!(error.id, id);
     }
 
-    let rounded = SHOAL_CONFIG.replace("curve: linear", "curve: rounded");
-    let error = render_with_config(&rounded, body, compact_request()).unwrap_err();
-    assert!(matches!(
-        error,
-        RenderError::Svg(merman_render::Error::UnsupportedSvgOutputProfile {
-            profile: SvgOutputProfile::NativeCompact,
-            reason: "flowchart-requires-classic-shoal-linear-svg-labels",
-        })
-    ));
+    let step = SHOAL_CONFIG.replace("curve: linear", "curve: step");
+    assert_compact_unsupported(
+        render_with_config(&step, body, compact_request()),
+        "flowchart-requires-classic-shoal-svg-labels-and-supported-curve",
+    );
 }

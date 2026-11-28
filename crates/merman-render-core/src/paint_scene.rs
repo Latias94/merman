@@ -87,6 +87,9 @@ pub struct SceneGroup<'a> {
 #[derive(Debug, Clone, Copy)]
 pub enum SceneItem<'a> {
     Rect(SceneRect),
+    Circle(SceneCircle),
+    Ellipse(SceneEllipse),
+    Polygon(ScenePolygon<'a>),
     Path(ScenePath<'a>),
     Text(SceneText<'a>),
 }
@@ -112,12 +115,45 @@ pub struct SceneRect {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct SceneCircle {
+    pub center: [f64; 2],
+    pub radius: f64,
+    pub paint: ScenePaint,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SceneEllipse {
+    pub center: [f64; 2],
+    pub radii: [f64; 2],
+    pub paint: ScenePaint,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ScenePolygon<'a> {
+    pub points: &'a [[f64; 2]],
+    /// Diagram-space offset applied to each point without copying the outline.
+    pub offset: [f64; 2],
+    pub paint: ScenePaint,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub enum ScenePathCommand {
     MoveTo([f64; 2]),
     LineTo([f64; 2]),
+    QuadTo {
+        control: [f64; 2],
+        end: [f64; 2],
+    },
     CubicTo {
         control1: [f64; 2],
         control2: [f64; 2],
+        end: [f64; 2],
+    },
+    /// An axis-aligned elliptical arc, including circular arcs with equal radii.
+    ArcTo {
+        radii: [f64; 2],
+        large_arc: bool,
+        clockwise: bool,
         end: [f64; 2],
     },
     Close,
@@ -337,6 +373,9 @@ impl SceneSvgWriter<'_, '_> {
             self.elements(1)?;
             match *item {
                 SceneItem::Rect(rect) => self.rect(rect)?,
+                SceneItem::Circle(circle) => self.circle(circle)?,
+                SceneItem::Ellipse(ellipse) => self.ellipse(ellipse)?,
+                SceneItem::Polygon(polygon) => self.polygon(polygon)?,
                 SceneItem::Path(path) => self.path(path)?,
                 SceneItem::Text(text) => self.text(text)?,
             }
@@ -354,6 +393,44 @@ impl SceneSvgWriter<'_, '_> {
             self.emit(format_args!(r#" rx="{radius}" ry="{radius}""#))?;
         }
         self.paint(rect.paint)?;
+        self.emit(format_args!("/>"))
+    }
+
+    fn circle(&mut self, circle: SceneCircle) -> Result<()> {
+        let [cx, cy] = point(circle.center)?;
+        let radius = positive(circle.radius)?;
+        self.emit(format_args!(r#"<circle cx="{cx}" cy="{cy}" r="{radius}""#))?;
+        self.paint(circle.paint)?;
+        self.emit(format_args!("/>"))
+    }
+
+    fn ellipse(&mut self, ellipse: SceneEllipse) -> Result<()> {
+        let [cx, cy] = point(ellipse.center)?;
+        let [rx, ry] = positive_size(ellipse.radii[0], ellipse.radii[1])?;
+        self.emit(format_args!(
+            r#"<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}""#
+        ))?;
+        self.paint(ellipse.paint)?;
+        self.emit(format_args!("/>"))
+    }
+
+    fn polygon(&mut self, polygon: ScenePolygon<'_>) -> Result<()> {
+        self.meter.charge_emit_work(polygon.points.len())?;
+        if polygon.points.len() < 3 {
+            return Err(invalid("polygon needs at least three points"));
+        }
+        self.emit(format_args!(r#"<polygon points=""#))?;
+        let [dx, dy] = polygon.offset;
+        for (index, &[point_x, point_y]) in polygon.points.iter().enumerate() {
+            if index.is_multiple_of(64) {
+                self.out.observe_operation()?;
+            }
+            let [translated_x, translated_y] = point([point_x + dx, point_y + dy])?;
+            let separator = if index == 0 { "" } else { " " };
+            self.emit(format_args!("{separator}{translated_x},{translated_y}"))?;
+        }
+        self.emit(format_args!(r#"""#))?;
+        self.paint(polygon.paint)?;
         self.emit(format_args!("/>"))
     }
 
@@ -428,6 +505,11 @@ impl SceneSvgWriter<'_, '_> {
                     let [x, y] = point(position)?;
                     self.emit(format_args!("{separator}L{x} {y}"))?;
                 }
+                ScenePathCommand::QuadTo { control, end } => {
+                    let [cx, cy] = point(control)?;
+                    let [end_x, end_y] = point(end)?;
+                    self.emit(format_args!("{separator}Q{cx} {cy} {end_x} {end_y}"))?;
+                }
                 ScenePathCommand::CubicTo {
                     control1,
                     control2,
@@ -437,6 +519,21 @@ impl SceneSvgWriter<'_, '_> {
                     let [x2, y2] = point(control2)?;
                     let [x, y] = point(end)?;
                     self.emit(format_args!("{separator}C{x1} {y1} {x2} {y2} {x} {y}"))?;
+                }
+                ScenePathCommand::ArcTo {
+                    radii: [rx, ry],
+                    large_arc,
+                    clockwise,
+                    end,
+                } => {
+                    nonnegative(rx)?;
+                    nonnegative(ry)?;
+                    let [rx, ry] = [rx, ry].map(canonical_number);
+                    let [end_x, end_y] = point(end)?;
+                    let [large_arc, sweep] = [large_arc, clockwise].map(u8::from);
+                    self.emit(format_args!(
+                        "{separator}A{rx} {ry} 0 {large_arc} {sweep} {end_x} {end_y}"
+                    ))?;
                 }
                 ScenePathCommand::Close => self.emit(format_args!("{separator}Z"))?,
             }

@@ -194,6 +194,100 @@ fn compact_scene_serializes_only_typed_paint_and_escaped_text() {
 }
 
 #[test]
+fn compact_scene_emits_typed_contours_under_the_element_and_work_limits() {
+    let paint = ScenePaint {
+        fill: Some(INK),
+        stroke: None,
+    };
+    let commands = [
+        ScenePathCommand::MoveTo([0.0, 0.0]),
+        ScenePathCommand::QuadTo {
+            control: [4.0, 2.0],
+            end: [8.0, 0.0],
+        },
+        ScenePathCommand::ArcTo {
+            radii: [4.0, 2.0],
+            large_arc: false,
+            clockwise: true,
+            end: [0.0, 0.0],
+        },
+        ScenePathCommand::Close,
+    ];
+    let items = [
+        SceneItem::Circle(SceneCircle {
+            center: [4.0, 2.0],
+            radius: 2.0,
+            paint,
+        }),
+        SceneItem::Ellipse(SceneEllipse {
+            center: [4.0, 2.0],
+            radii: [4.0, 2.0],
+            paint,
+        }),
+        SceneItem::Polygon(ScenePolygon {
+            points: &[[0.0, 0.0], [8.0, 0.0], [4.0, 4.0]],
+            offset: [1.0, -1.0],
+            paint,
+        }),
+        SceneItem::Path(ScenePath {
+            commands: &commands,
+            paint,
+            start_marker: None,
+            end_marker: None,
+        }),
+    ];
+    let groups = [SceneGroup {
+        id: None,
+        role: SceneRole::Node,
+        items: &items,
+    }];
+    let scene = scene(&[], &groups);
+    let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+    let meter = OperationWorkMeter::new(policy);
+    let svg = write_svg(&scene, scope(), &meter).unwrap();
+    let parsed = roxmltree::Document::parse(&svg).unwrap();
+    let group = parsed.root_element().last_element_child().unwrap();
+    let [circle, ellipse, polygon, path] = group
+        .children()
+        .filter(roxmltree::Node::is_element)
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    assert!(circle.has_tag_name("circle"));
+    assert_eq!(circle.attribute("r"), Some("2"));
+    assert!(ellipse.has_tag_name("ellipse"));
+    assert_eq!(ellipse.attribute("rx"), Some("4"));
+    assert_eq!(ellipse.attribute("ry"), Some("2"));
+    assert_eq!(polygon.attribute("points"), Some("1,-1 9,-1 5,3"));
+    assert_eq!(path.attribute("d"), Some("M0 0 Q4 2 8 0 A4 2 0 0 1 0 0 Z"));
+
+    let elements = parsed
+        .descendants()
+        .filter(roxmltree::Node::is_element)
+        .count();
+    assert_eq!(meter.used(), elements + 2 + 3 + commands.len());
+    for (id, actual, limit_name) in [
+        (
+            ResourceLimitId::MaxSvgElements,
+            elements,
+            "max_svg_elements",
+        ),
+        (
+            ResourceLimitId::MaxLayoutWorkUnits,
+            meter.used(),
+            "max_layout_work_units",
+        ),
+    ] {
+        let capped = |max| OperationWorkMeter::new(policy.with_limit(id, max).unwrap());
+        assert_eq!(write_svg(&scene, scope(), &capped(actual)).unwrap(), svg);
+        assert!(matches!(
+            write_svg(&scene, scope(), &capped(actual - 1)),
+            Err(Error::ResourceLimitExceeded(error)) if error.limit == limit_name
+        ));
+    }
+}
+
+#[test]
 fn compact_scene_admits_exact_bytes_and_keeps_the_first_terminal() {
     with_sequence_paint(|scene| {
         let policy = RenderResourcePolicy::unbounded_for_trusted_input();

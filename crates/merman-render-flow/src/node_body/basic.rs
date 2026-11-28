@@ -37,6 +37,17 @@ const FLOWCHART_DIAMOND_HAND_DRAWN_FILL_WEIGHT: f32 = 1.5;
 const FLOWCHART_DIAMOND_HAND_DRAWN_HACHURE_GAP: f32 = 1.5;
 const SUPPRESS_NEO_FILTER_STYLE: &str = ";filter:none !important";
 
+pub(crate) fn diamond_translation(width: f64, height: f64, centered: bool) -> [f64; 2] {
+    [
+        -width / 2.0 + if centered { 0.0 } else { 0.5 },
+        height / 2.0,
+    ]
+}
+
+pub(crate) fn circle_radius(width: f64, height: f64) -> f64 {
+    (width.max(1.0).min(height.max(1.0)) / 2.0).max(0.5)
+}
+
 pub fn write_diamond(
     out: &mut impl SvgOutput,
     mut body: NodeBodySvg<'_>,
@@ -45,8 +56,7 @@ pub fn write_diamond(
 ) {
     let w = body.geometry.width.max(1.0);
     let h = body.geometry.height.max(1.0);
-    let tx = -w / 2.0 + if centered_diamond { 0.0 } else { 0.5 };
-    let ty = h / 2.0;
+    let [tx, ty] = diamond_translation(w, h, centered_diamond);
 
     if body.geometry.hand_drawn {
         // RoughJS normalizes this path to a left-edge hachure start. `roughr` is start-point
@@ -112,9 +122,7 @@ pub fn write_circle(
     source_styles: &[String],
     suppress_neo_filter: bool,
 ) -> Result<()> {
-    let w = body.geometry.width.max(1.0);
-    let h = body.geometry.height.max(1.0);
-    let r = (w.min(h) / 2.0).max(0.5);
+    let r = circle_radius(body.geometry.width, body.geometry.height);
     if body.geometry.hand_drawn {
         let paths = body.timed_rough(|geometry| {
             roughjs_paths_for_circle(
