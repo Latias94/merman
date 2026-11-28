@@ -61,17 +61,26 @@ impl Operation {
         parser: &SemanticParser,
         source: &str,
         options: ParseOptions,
+        allow_missing_diagram: bool,
     ) -> Result<Option<SemanticArtifact>, RenderError> {
         checkpoint(&self.control, OperationPhase::Parse)?;
-        let parsed = parser
-            .parse_diagram_with_options_controlled_in_context_sync(
+        let parsed = if allow_missing_diagram {
+            parser.parse_detected_semantic_model_in_context_sync(
                 source,
                 options,
                 &self.control,
                 &self.context,
             )
-            .map_err(RenderError::Cancelled)?
-            .map_err(RenderError::from)?;
+        } else {
+            parser.parse_diagram_with_options_controlled_in_context_sync(
+                source,
+                options,
+                &self.control,
+                &self.context,
+            )
+        }
+        .map_err(RenderError::Cancelled)?
+        .map_err(RenderError::from)?;
         let Some(parsed) = parsed else {
             return Ok(None);
         };

@@ -25,6 +25,8 @@ use crate::svg::{
 use crate::theme::{Appearance, BuiltinPreset, ThemeSelection};
 #[cfg(any(feature = "svg", feature = "ascii"))]
 use merman_model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
+#[cfg(feature = "svg")]
+use std::panic::AssertUnwindSafe;
 #[cfg(any(feature = "svg", feature = "ascii"))]
 use std::sync::Arc;
 
@@ -108,20 +110,17 @@ pub struct RendererBuilder {
 pub(super) struct ErgonomicDefaults {
     input_resources: Option<InputResourcePolicy>,
     #[cfg(feature = "svg")]
-    svg: Option<Box<SvgRequest>>,
+    svg_environment: Option<Box<AssertUnwindSafe<SvgEnvironment>>>,
     #[cfg(feature = "ascii")]
     ascii: Option<Box<AsciiRequest>>,
 }
-
-#[cfg(any(feature = "svg", feature = "ascii"))]
-impl std::panic::RefUnwindSafe for ErgonomicDefaults {}
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
 impl ErgonomicDefaults {
     fn into_shared(self) -> Option<Arc<Self>> {
         let configured = self.input_resources.is_some();
         #[cfg(feature = "svg")]
-        let configured = configured || self.svg.is_some();
+        let configured = configured || self.svg_environment.is_some();
         #[cfg(feature = "ascii")]
         let configured = configured || self.ascii.is_some();
         configured.then(|| Arc::new(self))
@@ -145,8 +144,8 @@ impl RendererBuilder {
 
     /// Sets input admission for all typed render helpers, including `*_with`.
     /// This policy takes precedence over the default graphical target environment.
-    /// Graphical `*_with` methods also enforce stricter ceilings from the supplied target and
-    /// [`Renderer::with_resource_policy`].
+    /// Typed helpers also enforce stricter ceilings from [`Renderer::with_resource_policy`].
+    /// Graphical `*_with` methods additionally enforce the supplied target's input ceilings.
     #[cfg(any(feature = "svg", feature = "ascii"))]
     pub fn with_input_resource_policy(mut self, policy: InputResourcePolicy) -> Self {
         self.input_resources = Some(policy);
@@ -212,20 +211,17 @@ impl RendererBuilder {
         }
 
         #[cfg(feature = "svg")]
-        let svg = if self.svg_environment.is_some()
+        let svg_environment = if self.svg_environment.is_some()
             || self.render_resources.is_some()
             || self.text_measurement.is_some()
             || self.theme.is_some()
             || self.input_resources.is_some()
         {
-            let mut request = SvgRequest::default();
-            if let Some(environment) = self.svg_environment {
-                request.environment = environment;
-            }
+            let mut environment = self.svg_environment.unwrap_or_default();
             if let Some(policy) = self.render_resources {
-                request.environment = request.environment.with_resource_policy(policy);
+                environment = environment.with_resource_policy(policy);
             }
-            let render_policy = *request.environment.resource_policy();
+            let render_policy = *environment.resource_policy();
             if render_policy.profile() == ResourceProfile::UnboundedForTrustedInput
                 || RenderResourceLimitId::ALL.into_iter().any(|id| {
                     matches!(
@@ -237,18 +233,18 @@ impl RendererBuilder {
                 return Err(RendererBuilderError::UnboundedRenderPolicy);
             }
             if let Some(policy) = self.input_resources {
-                request.environment = request.environment.with_input_resource_policy(policy);
+                environment = environment.with_input_resource_policy(policy);
             }
-            if input_policy_is_unbounded(*request.environment.resource_policy().input_policy()) {
+            if input_policy_is_unbounded(*environment.resource_policy().input_policy()) {
                 return Err(RendererBuilderError::UnboundedInputPolicy);
             }
             if let Some(policy) = self.text_measurement {
-                request.environment = request.environment.with_text_measurement_policy(policy);
+                environment = environment.with_text_measurement_policy(policy);
             }
             if let Some(theme) = &self.theme {
-                request.environment.native_theme = Some(theme.clone());
+                environment.native_theme = Some(theme.clone());
             }
-            Some(Box::new(request))
+            Some(Box::new(AssertUnwindSafe(environment)))
         } else {
             None
         };
@@ -278,7 +274,7 @@ impl RendererBuilder {
             renderer.ergonomic_defaults = ErgonomicDefaults {
                 input_resources: self.input_resources,
                 #[cfg(feature = "svg")]
-                svg,
+                svg_environment,
                 #[cfg(feature = "ascii")]
                 ascii,
             }
@@ -309,18 +305,18 @@ impl Renderer {
         &self,
         mut request: RenderRequest<'_>,
     ) -> Result<RenderOutput, RenderError> {
-        if request.resources.is_none()
-            && let Some(policy) = self.configured_input_policy()
-        {
-            #[cfg(feature = "svg")]
-            let policy = match request.target.svg_input_resource_policy() {
-                Some(target) if self.resources_explicit => {
-                    policy.meet(&self.resources).meet(&target)
-                }
-                Some(target) => policy.meet(&target),
-                None => policy,
+        if request.resources.is_none() {
+            let policy = match (self.configured_input_policy(), self.resources_explicit) {
+                (Some(configured), true) => Some(configured.meet(&self.resources)),
+                (None, true) => Some(self.resources),
+                (configured, false) => configured,
             };
-            request.resources = Some(policy);
+            #[cfg(feature = "svg")]
+            let policy = match (policy, request.target.svg_input_resource_policy()) {
+                (Some(policy), Some(target)) => Some(policy.meet(&target)),
+                (policy, _) => policy,
+            };
+            request.resources = policy;
         }
         request.allow_missing_diagram = true;
         self.render(request)
@@ -339,19 +335,16 @@ impl Renderer {
         source: &str,
         target: RenderTarget,
     ) -> Result<RenderOutput, RenderError> {
-        let policy = self.configured_input_policy().or_else(|| {
-            if !input_policy_is_unbounded(self.resources) {
-                return None;
-            }
+        let mut request = RenderRequest::new(source, target, OperationControl::new());
+        if self.configured_input_policy().is_none() && input_policy_is_unbounded(self.resources) {
             #[cfg(feature = "svg")]
-            let bounded = target.svg_input_resource_policy().unwrap_or_default();
+            let bounded = request
+                .target
+                .svg_input_resource_policy()
+                .unwrap_or_default();
             #[cfg(not(feature = "svg"))]
             let bounded = InputResourcePolicy::default();
-            Some(bounded.meet(&self.resources))
-        });
-        let mut request = RenderRequest::new(source, target, OperationControl::new());
-        if let Some(policy) = policy {
-            request = request.with_resource_policy(policy);
+            request.resources = Some(bounded.meet(&self.resources));
         }
         self.render_typed_target(request)
     }
@@ -363,8 +356,8 @@ impl Renderer {
     pub fn default_svg_request(&self) -> SvgRequest {
         self.ergonomic_defaults
             .as_deref()
-            .and_then(|defaults| defaults.svg.as_deref())
-            .cloned()
+            .and_then(|defaults| defaults.svg_environment.as_deref())
+            .map(|environment| SvgRequest::for_environment(environment.0.clone()))
             .unwrap_or_default()
     }
 
