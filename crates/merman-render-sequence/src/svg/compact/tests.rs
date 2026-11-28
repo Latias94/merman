@@ -31,13 +31,13 @@ sequenceDiagram
     activate B
 "#;
 
-const SELF_MESSAGE: &str = r#"---
+const SELF_MESSAGE_WITH_CROSS: &str = r#"---
 config:
   look: classic
   theme: default
 ---
 sequenceDiagram
-    A->>A: Self
+    A-xA: Self
 "#;
 
 const FRAMES: &str = r#"---
@@ -532,24 +532,30 @@ fn compact_keeps_prepared_sequence_geometry_and_order() {
 }
 
 #[test]
-fn compact_rejects_self_messages_and_replays_an_existing_cancellation() {
+fn compact_rejects_unsupported_self_message_markers_and_replays_cancellation() {
     let control = OperationControl::new();
     let meter = Arc::new(OperationWorkMeter::new_with_control(
         RenderResourcePolicy::interactive(),
         control.clone(),
     ));
-    with_pair(SELF_MESSAGE, meter, None, None, |request, policy| {
-        assert!(matches!(
-            render_compact(&request, policy),
-            Err(SequenceCompactError::Unsupported("self-message"))
-        ));
-        control.cancel();
-        assert!(matches!(
-            render_compact(&request, policy),
-            Err(SequenceCompactError::Render(Error::Cancelled(error)))
-                if error.phase == OperationPhase::Emit
-        ));
-    });
+    with_pair(
+        SELF_MESSAGE_WITH_CROSS,
+        meter,
+        None,
+        None,
+        |request, policy| {
+            assert!(matches!(
+                render_compact(&request, policy),
+                Err(SequenceCompactError::Unsupported("signal-marker"))
+            ));
+            control.cancel();
+            assert!(matches!(
+                render_compact(&request, policy),
+                Err(SequenceCompactError::Render(Error::Cancelled(error)))
+                    if error.phase == OperationPhase::Emit
+            ));
+        },
+    );
 }
 
 #[test]
@@ -921,4 +927,174 @@ fn compact_frames_admit_exact_cumulative_work_and_release_rows_on_cancellation()
             assert_eq!(request.work_meter.projected_svg_bytes(), 0);
         },
     );
+}
+
+const TIGHT_SELF_MESSAGE: &str = "\
+---
+config:
+  look: classic
+  theme: default
+  sequence:
+    width: 12
+    diagramMarginX: 0
+    diagramMarginY: 0
+    mirrorActors: false
+    rightAngles: false
+---
+sequenceDiagram
+autonumber
+A->>A: X
+";
+
+#[test]
+fn compact_self_message_fits_tight_classic_viewport_and_exact_element_cap() {
+    let budget = RenderResourcePolicy::unbounded_for_trusted_input();
+    let orthogonal = TIGHT_SELF_MESSAGE.replace("rightAngles: false", "rightAngles: true");
+    for source in [TIGHT_SELF_MESSAGE, orthogonal.as_str()] {
+        let meter = Arc::new(OperationWorkMeter::new(budget));
+        let expected = with_pair(source, meter, None, None, |request, policy| {
+            let scene = prepare_sequence_compact(&request, policy).unwrap();
+            let base = request.prepared.layout().bounds.as_ref().unwrap();
+            let viewport = scene.viewport.view_box;
+            assert!(viewport.x + viewport.width > base.max_x);
+            assert!(viewport.y + viewport.height > base.max_y);
+            let fits = |[point_x, point_y]: [f64; 2], outset: f64| {
+                const EPSILON: f64 = 1e-7;
+                assert!(point_x - outset >= viewport.x - EPSILON);
+                assert!(point_y - outset >= viewport.y - EPSILON);
+                assert!(point_x + outset <= viewport.x + viewport.width + EPSILON);
+                assert!(point_y + outset <= viewport.y + viewport.height + EPSILON);
+            };
+            for command in &scene.projected.path_commands {
+                match *command {
+                    ScenePathCommand::MoveTo(point) | ScenePathCommand::LineTo(point) => {
+                        fits(point, 0.75);
+                    }
+                    ScenePathCommand::CubicTo {
+                        control1,
+                        control2,
+                        end,
+                    } => {
+                        for point in [control1, control2, end] {
+                            fits(point, 0.75);
+                        }
+                    }
+                    _ => panic!("unexpected self-message command {command:?}"),
+                }
+            }
+            let badge = scene
+                .projected
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Circle(circle) => Some(circle),
+                    _ => None,
+                })
+                .unwrap();
+            fits(badge.center, badge.radius);
+            scene.write_svg(request.diagram_id).unwrap()
+        });
+        let document = Document::parse(&expected).unwrap();
+        let elements = document.descendants().filter(Node::is_element).count();
+        for maximum in [elements - 1, elements] {
+            let meter = Arc::new(OperationWorkMeter::new(
+                budget
+                    .with_limit(ResourceLimitId::MaxSvgElements, maximum)
+                    .unwrap(),
+            ));
+            with_pair(source, meter, None, None, |request, policy| {
+                let result = render_compact(&request, policy);
+                if maximum == elements {
+                    assert_eq!(result.unwrap(), expected);
+                } else {
+                    assert!(
+                        matches!(result, Err(SequenceCompactError::Render(Error::ResourceLimitExceeded(error))) if error.limit == "max_svg_elements" && error.max == maximum)
+                    );
+                }
+            });
+        }
+    }
+}
+
+#[derive(Default)]
+struct SelfMessageMeasurer {
+    inner: DeterministicTextMeasurer,
+    rows: RefCell<Vec<(String, f64)>>,
+    cancel_on_row: Cell<bool>,
+    control: OperationControl,
+}
+
+impl TextMeasurer for SelfMessageMeasurer {
+    fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
+        self.inner.measure(text, style)
+    }
+
+    fn measure_svg_raw_text_bbox_height_px(&self, text: &str, style: &TextStyle) -> f64 {
+        self.rows
+            .borrow_mut()
+            .push((text.to_owned(), style.font_size));
+        if self.cancel_on_row.replace(false) {
+            self.control.cancel();
+        }
+        self.inner.measure_svg_raw_text_bbox_height_px(text, style)
+    }
+}
+
+#[test]
+fn compact_self_message_preserves_emit_probe_order_and_cancellation() {
+    const SOURCE: &str = "\
+---
+config:
+  look: classic
+  theme: default
+  sequence:
+    rightAngles: true
+    wrapPadding: 10
+---
+sequenceDiagram
+autonumber
+A->>A: First #lt; row<br>Second row
+A->>A: Following
+";
+    let budget = RenderResourcePolicy::interactive();
+    let measurer = SelfMessageMeasurer::default();
+    let meter = Arc::new(OperationWorkMeter::new(budget));
+    with_measured_pair(SOURCE, meter, None, None, &measurer, |request, policy| {
+        measurer.rows.borrow_mut().clear();
+        render_parity(SequenceSvgRequest {
+            viewport: request.viewport.clone(),
+            ..request
+        })
+        .unwrap()
+        .into_string_for(DiagramFamilyId::SEQUENCE)
+        .unwrap();
+        let expected = measurer.rows.take();
+        assert_eq!(
+            expected
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            ["First < row", "Second row", "Following"],
+        );
+        render_compact(&request, policy).unwrap();
+        assert_eq!(measurer.rows.take(), expected);
+    });
+
+    let meter = Arc::new(OperationWorkMeter::new_with_control(
+        budget,
+        measurer.control.clone(),
+    ));
+    with_measured_pair(SOURCE, meter, None, None, &measurer, |request, policy| {
+        measurer.rows.borrow_mut().clear();
+        measurer.cancel_on_row.set(true);
+        let retained = request.work_meter.prepared_text_retained_bytes();
+        assert!(
+            matches!(render_compact(&request, policy), Err(SequenceCompactError::Render(Error::Cancelled(error))) if error.phase == OperationPhase::Emit)
+        );
+        let rows = measurer.rows.take();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "First < row");
+        assert_eq!(request.work_meter.prepared_text_retained_bytes(), retained);
+        assert_eq!(request.work_meter.projected_svg_bytes(), 0);
+    });
 }

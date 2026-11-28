@@ -103,6 +103,27 @@ sequenceDiagram
     end
 "#;
 
+const SELF_MESSAGES: &str = r#"---
+config:
+  look: classic
+  theme: default
+  sequence:
+    rightAngles: false
+    messageAlign: right
+---
+sequenceDiagram
+    participant Client
+    participant Service
+    activate Client
+    autonumber 11 .5
+    Client->>Client: Prepare<br>loop
+    Client<<-->>Client: Poll
+    autonumber off
+    Client->Client: Record
+    deactivate Client
+    Client->>Service: Transfer
+"#;
+
 #[cfg(feature = "native-compact")]
 const FRAMED_RECTS: &str = r##"---
 config:
@@ -156,7 +177,7 @@ fn compact_unsupported(error: RenderError) -> &'static str {
 
 #[test]
 fn default_sequence_svg_matches_explicit_mermaid_parity() {
-    for source in [SEQUENCE, STANDARD_FRAMES] {
+    for source in [SEQUENCE, STANDARD_FRAMES, SELF_MESSAGES] {
         let default = standalone(source, SvgRequest::default()).unwrap();
         let parity = standalone(
             source,
@@ -823,8 +844,8 @@ fn compact_sequence_transparent_canvas_rejects_blurred_elevation() {
 fn compact_sequence_rejects_instead_of_falling_back_to_parity() {
     let (source, reason_fragment) = if cfg!(feature = "native-compact") {
         (
-            "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\n    Client->>Client: Self message\n",
-            Some("self-message"),
+            "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\n    Client-xClient: Self message with unsupported marker\n",
+            Some("signal-marker"),
         )
     } else {
         (SEQUENCE, None)
@@ -906,6 +927,7 @@ fn compact_sequence_admits_exact_svg_bytes_but_rejects_one_less() {
         (STANDARD_FRAMES, compact_request()),
         (FRAMED_RECTS, compact_request().with_native_theme(theme)),
         (titled_and_numbered.as_str(), compact_request()),
+        (SELF_MESSAGES, compact_request()),
     ] {
         let expected = standalone(source, request.clone()).unwrap();
         let bytes = expected.svg().len();
@@ -929,5 +951,150 @@ fn compact_sequence_admits_exact_svg_bytes_but_rejects_one_less() {
         assert_eq!(limit.id, "max_svg_bytes");
         assert_eq!(limit.maximum, (bytes - 1) as u64);
         assert!(limit.actual > limit.maximum);
+    }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_self_messages_keep_prepared_geometry_and_badges() {
+    use merman::theme::{Color, ThemeCompiler, ThemeSelection};
+
+    let native = ThemeCompiler::new()
+        .compile_json(
+            br##"{
+                "schema_version": 2, "extends": "paper",
+                "roles": {"stroke.connector": "#345678"},
+                "form": {"connector_width": 3.5, "marker_style": "open"}
+            }"##,
+            None,
+        )
+        .map(ThemeSelection::compiled)
+        .unwrap();
+    let orthogonal = SELF_MESSAGES.replace("rightAngles: false", "rightAngles: true");
+    for source in [SELF_MESSAGES, orthogonal.as_str()] {
+        for native in [None, Some(&native)] {
+            let mut compact_request = compact_request();
+            let mut parity_request = SvgRequest::default();
+            if let Some(theme) = native {
+                compact_request = compact_request
+                    .with_native_theme(theme.clone())
+                    .with_background(Color::TRANSPARENT);
+                parity_request = parity_request
+                    .with_native_theme(theme.clone())
+                    .with_background(Color::TRANSPARENT);
+            }
+            let compact = standalone(source, compact_request).unwrap();
+            let parity = standalone(source, parity_request).unwrap();
+            let compact = roxmltree::Document::parse(compact.svg()).unwrap();
+            let parity = roxmltree::Document::parse(parity.svg()).unwrap();
+            let root = compact.root_element();
+            assert_no_css_or_html(root);
+            assert_eq!(
+                root.attribute("viewBox"),
+                parity.root_element().attribute("viewBox")
+            );
+            let edges = root
+                .children()
+                .filter(|group| group.attribute("data-scene-role") == Some("edge"))
+                .collect::<Vec<_>>();
+            let loops = parity
+                .descendants()
+                .filter(|node| {
+                    node.has_tag_name("path") && node.attribute("data-et") == Some("message")
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(edges.len(), 4);
+            assert_eq!(loops.len(), 3);
+            let marker = root
+                .descendants()
+                .find(|node| node.has_tag_name("marker"))
+                .unwrap();
+            let marker_url = format!("url(#{})", marker.attribute("id").unwrap());
+            if native.is_some() {
+                let tip = marker.first_element_child().unwrap();
+                assert_eq!(tip.attribute("fill"), Some("none"));
+                assert_eq!(tip.attribute("stroke"), Some("#345678"));
+            }
+            for (index, (edge, original)) in edges.iter().zip(loops).enumerate() {
+                let shaft = edge.first_element_child().unwrap();
+                let reference = original.attribute("d").unwrap();
+                let tokens = reference.split_ascii_whitespace().collect::<Vec<_>>();
+                let expected = match tokens.as_slice() {
+                    ["M", origin, "C", first, second, end] => format!(
+                        "M{} C{} {} {}",
+                        origin.replace(',', " "),
+                        first.replace(',', " "),
+                        second.replace(',', " "),
+                        end.replace(',', " "),
+                    ),
+                    ["M", origin, "H", outer_x, "V", end_y, "H", end_x] => {
+                        let (_, origin_y) = origin.split_once(',').unwrap();
+                        format!(
+                            "M{} L{outer_x} {origin_y} L{outer_x} {end_y} L{end_x} {end_y}",
+                            origin.replace(',', " "),
+                        )
+                    }
+                    _ => panic!("unexpected parity self-message path {reference}"),
+                };
+                assert_eq!(shaft.attribute("d"), Some(expected.as_str()));
+                let width = if native.is_some() { "3.5" } else { "1.5" };
+                assert_eq!(shaft.attribute("stroke-width"), Some(width));
+                assert_eq!(
+                    shaft.attribute("stroke-dasharray"),
+                    (index == 1).then_some("3 3"),
+                );
+                for endpoint in ["marker-start", "marker-end"] {
+                    assert_eq!(
+                        shaft.attribute(endpoint),
+                        original.attribute(endpoint).map(|_| marker_url.as_str()),
+                    );
+                }
+                let number = ["11", "11.5"].get(index).copied();
+                let circle = edge.children().find(|node| node.has_tag_name("circle"));
+                let text = edge.children().find(|node| node.has_tag_name("text"));
+                assert_eq!(text.and_then(|node| node.text()), number);
+                assert_eq!(circle.is_some(), number.is_some());
+                if let Some(text) = text {
+                    let parity_number = parity
+                        .descendants()
+                        .find(|node| {
+                            node.attribute("class") == Some("sequenceNumber")
+                                && node.text() == number
+                        })
+                        .unwrap();
+                    for attr in ["x", "y", "font-size"] {
+                        assert_eq!(text.attribute(attr), parity_number.attribute(attr));
+                    }
+                    assert_eq!(
+                        circle.unwrap().attribute("cx"),
+                        parity_number.attribute("x")
+                    );
+                }
+            }
+            let labels = root
+                .children()
+                .filter(|group| group.attribute("data-scene-role") == Some("edge-label"))
+                .flat_map(|group| group.children().filter(roxmltree::Node::is_element))
+                .collect::<Vec<_>>();
+            let parity_labels = parity
+                .descendants()
+                .filter(|node| node.attribute("class") == Some("messageText"))
+                .collect::<Vec<_>>();
+            assert_eq!(labels.len(), 5);
+            assert_eq!(labels.len(), parity_labels.len());
+            for (label, parity_label) in labels.into_iter().zip(parity_labels) {
+                assert_eq!(label.text(), parity_label.text());
+                for attr in ["x", "y", "text-anchor", "dominant-baseline"] {
+                    assert_eq!(label.attribute(attr), parity_label.attribute(attr));
+                }
+                assert_eq!(parity_label.attribute("dy"), Some("1em"));
+                assert_eq!(
+                    label.attribute("dy"),
+                    label
+                        .attribute("font-size")
+                        .and_then(|size| size.strip_suffix("px")),
+                );
+            }
+        }
     }
 }

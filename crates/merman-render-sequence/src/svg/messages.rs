@@ -10,7 +10,7 @@ use crate::preparation::{
 };
 use merman_model::families::sequence::{
     SequenceCentralDecoration, SequenceMessage, SequenceMessageDirection, SequenceMessageKind,
-    SequenceMessageMarker, SequenceMessageStroke,
+    SequenceMessageMarker, SequenceMessageStroke, SequenceSignalSemantics,
 };
 use merman_render_core::{LayoutEdge, text::line_break::split_mermaid_common_br_lines};
 use rustc_hash::FxHashMap;
@@ -58,49 +58,62 @@ impl SequenceMessagePaintPlan {
             } else {
                 [(p0.x, p0.y), (p0.x, p0.y), (p1.x, p1.y), (p1.x, p1.y)]
             };
-            // The cubic's control hull bounds its curve; axis-aligned right-angle joins fit
-            // inside the same rectangle expanded by half the stroke width.
-            let mut bounds = Bounds::from_points(points).expect("four message points");
-            bounds.min_x -= width / 2.0;
-            bounds.min_y -= width / 2.0;
-            bounds.max_x += width / 2.0;
-            bounds.max_y += width / 2.0;
-            for (marker, source, (x, y)) in [
-                (semantics.source_marker, true, points[0]),
-                (semantics.target_marker, false, points[3]),
-            ] {
-                // These hidden marker viewports are pinned in the Sequence defs. A rotation
-                // radius also covers the cubic endpoint tangent, without guessing its angle.
-                let radius = match endpoint_marker_local_id(marker, source) {
-                    Some("crosshead") => 11.0_f64.hypot(4.5) * width,
-                    Some("filled-head") => 15.5_f64.hypot(21.0) * width,
-                    Some("arrowhead") => ARROWHEAD_REF_X.hypot(7.0),
-                    Some("solidTopArrowHead") => 7.9_f64.hypot(7.25),
-                    Some("solidBottomArrowHead") => 7.9_f64.hypot(11.25),
-                    Some("stickTopArrowHead") => 7.5_f64.hypot(7.0),
-                    Some("stickBottomArrowHead") => 7.5_f64.hypot(12.0),
-                    _ => 0.0,
-                };
-                bounds.min_x = bounds.min_x.min(x - radius);
-                bounds.min_y = bounds.min_y.min(y - radius);
-                bounds.max_x = bounds.max_x.max(x + radius);
-                bounds.max_y = bounds.max_y.max(y + radius);
-            }
-            if let Some(total) = &mut plan.bounds {
-                total.min_x = total.min_x.min(bounds.min_x);
-                total.min_y = total.min_y.min(bounds.min_y);
-                total.max_x = total.max_x.max(bounds.max_x);
-                total.max_y = total.max_y.max(bounds.max_y);
-            } else {
-                plan.bounds = Some(bounds);
-            }
+            plan.include_shaft(points, width, semantics);
         }
         Ok(plan)
+    }
+
+    pub(super) fn include_shaft(
+        &mut self,
+        points: [(f64, f64); 4],
+        width: f64,
+        semantics: SequenceSignalSemantics,
+    ) {
+        // The cubic's control hull bounds its curve; axis-aligned right-angle joins fit
+        // inside the same rectangle expanded by half the stroke width.
+        let mut bounds = Bounds::from_points(points).expect("four message points");
+        bounds.min_x -= width / 2.0;
+        bounds.min_y -= width / 2.0;
+        bounds.max_x += width / 2.0;
+        bounds.max_y += width / 2.0;
+        for (marker, source, (marker_x, marker_y)) in [
+            (semantics.source_marker, true, points[0]),
+            (semantics.target_marker, false, points[3]),
+        ] {
+            // These hidden marker viewports are pinned in the Sequence defs. A rotation
+            // radius also covers the cubic endpoint tangent, without guessing its angle.
+            let radius = match endpoint_marker_local_id(marker, source) {
+                Some("crosshead") => 11.0_f64.hypot(4.5) * width,
+                Some("filled-head") => 15.5_f64.hypot(21.0) * width,
+                Some("arrowhead") => ARROWHEAD_REF_X.hypot(7.0),
+                Some("solidTopArrowHead") => 7.9_f64.hypot(7.25),
+                Some("solidBottomArrowHead") => 7.9_f64.hypot(11.25),
+                Some("stickTopArrowHead") => 7.5_f64.hypot(7.0),
+                Some("stickBottomArrowHead") => 7.5_f64.hypot(12.0),
+                _ => 0.0,
+            };
+            bounds.min_x = bounds.min_x.min(marker_x - radius);
+            bounds.min_y = bounds.min_y.min(marker_y - radius);
+            bounds.max_x = bounds.max_x.max(marker_x + radius);
+            bounds.max_y = bounds.max_y.max(marker_y + radius);
+        }
+        self.include_bounds(bounds);
+    }
+
+    pub(super) fn include_bounds(&mut self, bounds: Bounds) {
+        if let Some(total) = &mut self.bounds {
+            total.min_x = total.min_x.min(bounds.min_x);
+            total.min_y = total.min_y.min(bounds.min_y);
+            total.max_x = total.max_x.max(bounds.max_x);
+            total.max_y = total.max_y.max(bounds.max_y);
+        } else {
+            self.bounds = Some(bounds);
+        }
     }
 }
 
 /// Shared control points keep self-message output and its paint bounds in agreement.
-fn self_message_points(
+pub(super) fn self_message_points(
     edge: &LayoutEdge,
     nodes: &FxHashMap<&str, &LayoutNode>,
     from: &str,
