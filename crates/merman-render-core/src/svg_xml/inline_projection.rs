@@ -9,7 +9,7 @@ use quick_xml::events::{BytesRef, Event};
 use quick_xml::reader::Reader;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::ops::Range;
 
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
@@ -25,23 +25,30 @@ pub(crate) struct InlineXml<'xml> {
     namespaces: Vec<Cow<'xml, str>>,
     styles: Vec<Vec<Option<usize>>>,
     text: Vec<Cow<'xml, str>>,
+    nodes_after_document_root: u32,
 }
 
 struct ElementFacts<'xml> {
     name: &'xml str,
     namespace: Option<Namespace>,
     attributes: Range<usize>,
+    #[cfg(feature = "svg-animation")]
     parent: Option<usize>,
+    #[cfg(feature = "svg-animation")]
     previous_element: Option<usize>,
     subtree_end: usize,
+    #[cfg(feature = "svg-animation")]
     range: Range<usize>,
-    has_non_whitespace_text: bool,
+    first_non_whitespace_text: Option<NonZeroU32>,
+    #[cfg(any(feature = "svg-validation", feature = "svg-fallback"))]
+    document_ordinal: u32,
     #[cfg(feature = "svg-validation")]
     style: Option<usize>,
 }
 
 struct AttributeFacts<'xml> {
     name: &'xml str,
+    #[cfg(feature = "svg-animation")]
     namespace: Option<Namespace>,
     value: Cow<'xml, str>,
 }
@@ -54,6 +61,7 @@ pub(crate) struct InlineElement<'view, 'xml> {
 
 pub(crate) struct InlineAttribute<'view> {
     pub(crate) name: &'view str,
+    #[cfg(feature = "svg-animation")]
     pub(crate) namespace: Option<&'view str>,
     pub(crate) value: &'view str,
 }
@@ -79,6 +87,11 @@ impl<'xml> InlineXml<'xml> {
         self.elements.len()
     }
 
+    #[cfg(any(feature = "svg-validation", feature = "svg-fallback"))]
+    pub(crate) fn last_document_ordinal(&self) -> usize {
+        self.nodes_after_document_root as usize
+    }
+
     fn namespace(&self, namespace: Option<Namespace>) -> Option<&str> {
         namespace.map(|id| self.namespaces[id.get() - 1].as_ref())
     }
@@ -91,6 +104,11 @@ impl<'view, 'xml> InlineElement<'view, 'xml> {
 
     pub(crate) fn index(self) -> usize {
         self.index
+    }
+
+    #[cfg(any(feature = "svg-validation", feature = "svg-fallback"))]
+    pub(crate) fn document_ordinal(self) -> usize {
+        self.facts().document_ordinal as usize
     }
 
     pub(crate) fn name(self) -> &'xml str {
@@ -107,6 +125,7 @@ impl<'view, 'xml> InlineElement<'view, 'xml> {
             .iter()
             .map(|attribute| InlineAttribute {
                 name: attribute.name,
+                #[cfg(feature = "svg-animation")]
                 namespace: xml.namespace(attribute.namespace),
                 value: attribute.value.as_ref(),
             })
@@ -125,10 +144,12 @@ impl<'view, 'xml> InlineElement<'view, 'xml> {
             .map(|attribute| attribute.value)
     }
 
+    #[cfg(feature = "svg-animation")]
     pub(crate) fn parent(self) -> Option<Self> {
         self.facts().parent.map(|index| self.xml.element(index))
     }
 
+    #[cfg(feature = "svg-animation")]
     pub(crate) fn previous_element(self) -> Option<Self> {
         self.facts()
             .previous_element
@@ -148,10 +169,19 @@ impl<'view, 'xml> InlineElement<'view, 'xml> {
         })
     }
 
+    #[cfg(feature = "svg-animation")]
     pub(crate) fn has_non_whitespace_text(self) -> bool {
-        self.facts().has_non_whitespace_text
+        self.facts().first_non_whitespace_text.is_some()
     }
 
+    #[cfg(feature = "svg-fallback")]
+    pub(crate) fn first_non_whitespace_text_ordinal(self) -> Option<usize> {
+        self.facts()
+            .first_non_whitespace_text
+            .map(|ordinal| ordinal.get() as usize)
+    }
+
+    #[cfg(feature = "svg-animation")]
     pub(crate) fn range(self) -> Range<usize> {
         self.facts().range.clone()
     }
@@ -171,6 +201,7 @@ type StyleSlot = (usize, usize);
 struct OpenElement {
     index: usize,
     namespace_scope: usize,
+    #[cfg(feature = "svg-animation")]
     last_child: Option<usize>,
     style: Option<usize>,
     outer_style_slot: Option<StyleSlot>,
@@ -188,7 +219,6 @@ struct Projection<'xml> {
     pending_attributes: Vec<(&'xml str, &'xml str, Cow<'xml, str>)>,
     seen_attributes: HashSet<(Option<Namespace>, &'xml str)>,
     pending_text: Option<Range<usize>>,
-    nodes_after_document_root: u32,
     adjoining_text: bool,
 }
 
@@ -231,7 +261,10 @@ impl<'xml> Projection<'xml> {
                     let subtree_end = self.xml.len();
                     let element = &mut self.xml.elements[frame.index];
                     element.subtree_end = subtree_end;
-                    element.range.end = end;
+                    #[cfg(feature = "svg-animation")]
+                    {
+                        element.range.end = end;
+                    }
                     self.restore(frame.namespace_scope);
                 }
                 Event::Text(_) => {
@@ -327,6 +360,8 @@ impl<'xml> Projection<'xml> {
         empty: bool,
         collect_styles: bool,
     ) -> XmlResult<()> {
+        #[cfg(not(feature = "svg-animation"))]
+        let _ = range;
         if self.open.is_empty() && !self.xml.elements.is_empty() {
             return Err("more than one XML root".into());
         }
@@ -385,6 +420,7 @@ impl<'xml> Projection<'xml> {
             }
             self.xml.attributes.push(AttributeFacts {
                 name,
+                #[cfg(feature = "svg-animation")]
                 namespace,
                 value,
             });
@@ -392,12 +428,17 @@ impl<'xml> Projection<'xml> {
 
         self.count_node()?;
         let index = self.xml.len();
+        #[cfg(feature = "svg-animation")]
         let mut parent = None;
+        #[cfg(feature = "svg-animation")]
         let mut previous_element = None;
         let mut outer_style_slot = None;
         if let Some(frame) = self.open.last_mut() {
-            parent = Some(frame.index);
-            previous_element = frame.last_child.replace(index);
+            #[cfg(feature = "svg-animation")]
+            {
+                parent = Some(frame.index);
+                previous_element = frame.last_child.replace(index);
+            }
             frame.text_run = None;
             frame.outer_style_slot = None;
             if let Some(style) = frame.style {
@@ -415,11 +456,16 @@ impl<'xml> Projection<'xml> {
             name,
             namespace,
             attributes: attributes_start..self.xml.attributes.len(),
+            #[cfg(feature = "svg-animation")]
             parent,
+            #[cfg(feature = "svg-animation")]
             previous_element,
             subtree_end: index + 1,
+            #[cfg(feature = "svg-animation")]
             range,
-            has_non_whitespace_text: false,
+            first_non_whitespace_text: None,
+            #[cfg(any(feature = "svg-validation", feature = "svg-fallback"))]
+            document_ordinal: self.xml.nodes_after_document_root,
             #[cfg(feature = "svg-validation")]
             style,
         });
@@ -429,6 +475,7 @@ impl<'xml> Projection<'xml> {
             self.open.push(OpenElement {
                 index,
                 namespace_scope,
+                #[cfg(feature = "svg-animation")]
                 last_child: None,
                 style,
                 outer_style_slot,
@@ -476,7 +523,8 @@ impl<'xml> Projection<'xml> {
     }
 
     fn count_node(&mut self) -> XmlResult<()> {
-        self.nodes_after_document_root = self
+        self.xml.nodes_after_document_root = self
+            .xml
             .nodes_after_document_root
             .checked_add(1)
             .filter(|&count| count < u32::MAX)
@@ -506,8 +554,9 @@ impl<'xml> Projection<'xml> {
             self.count_node()?;
             self.adjoining_text = true;
         }
-        if let Some(frame) = self.open.last() {
-            self.xml.elements[frame.index].has_non_whitespace_text |= non_whitespace;
+        if non_whitespace && let Some(frame) = self.open.last() {
+            let first_text = &mut self.xml.elements[frame.index].first_non_whitespace_text;
+            *first_text = first_text.or(NonZeroU32::new(self.xml.nodes_after_document_root));
         }
         Ok(())
     }

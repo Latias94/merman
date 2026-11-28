@@ -1,6 +1,6 @@
 //! XML grammar and raw structure admission for SVG postprocessing.
 
-#[cfg(feature = "svg-animation")]
+#[cfg(any(feature = "svg-animation", feature = "svg-fallback"))]
 pub(crate) mod inline_projection;
 
 use crate::{Error, Result};
