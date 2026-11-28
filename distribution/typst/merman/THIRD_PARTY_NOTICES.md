@@ -201,7 +201,7 @@ Merman independently implements Mermaid-compatible behavior while translating se
 - Source path: `packages/mermaid`
 - Relationship: `behavior-reference`, `copied`, `fixtures`, `generated`, `modified`, `translated`
 - License: `MIT`
-- Local evidence: `crates/merman-core/src`, `crates/merman-core-flow/src`, `crates/merman-core-graph/src`, `crates/merman-core-preprocess/src`, `crates/merman-core-sequence/src`, `crates/merman-core-structured/src`, `crates/merman-model/src`, `crates/merman-markup/src`, `crates/merman-render/src`, `crates/merman-render-graph/src/architecture/renderer/svg/icons.rs`, `crates/merman-render-charts/src`, `crates/merman-render-core/src`, `crates/merman-render-flow/src`, `crates/merman-render-graph/src`, `crates/merman-render-sequence/src`, `crates/merman-render-structured/src`, `fixtures`
+- Local evidence: `crates/merman-core/src`, `crates/merman-core-flow/src`, `crates/merman-core-graph/src`, `crates/merman-core-preprocess/src`, `crates/merman-core-sequence/src`, `crates/merman-core-structured/src`, `crates/merman-model/src`, `crates/merman-markup/src`, `crates/merman-render/src`, `crates/merman-render-charts/src`, `crates/merman-render-core/src`, `crates/merman-render-flow/src`, `crates/merman-render-graph/src`, `crates/merman-render-sequence/src`, `crates/merman-render-structured/src`, `fixtures`
 - Legal file: `THIRD_PARTY_LICENSES/mermaid/LICENSE`
 
 ### non-layered-tidy-tree-layout
