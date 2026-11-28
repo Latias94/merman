@@ -422,12 +422,20 @@ impl<'a> Projected<'a> {
 }
 
 fn resolved_color(raw: &str, meter: &OperationWorkMeter) -> Result<SceneColor> {
+    resolved_fill(raw, meter)?.ok_or_else(|| unsupported(meter, "unresolved-paint"))
+}
+
+fn resolved_fill(raw: &str, meter: &OperationWorkMeter) -> Result<Option<SceneColor>> {
     admit_token(raw, meter)?;
-    let color = ThemeColor::parse(raw.trim())
+    let raw = raw.trim();
+    if raw.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    let color = ThemeColor::parse(raw)
         .map_err(|_| unsupported(meter, "unresolved-paint"))?
         .rgba_channels();
     meter.checkpoint(OperationPhase::Emit)?;
-    Ok(color)
+    Ok(Some(color))
 }
 
 fn solid(color: Color) -> SceneColor {
@@ -749,9 +757,6 @@ fn prepare_sequence_compact<'a>(
     if !model.boxes.is_empty() || layout.title.is_some() {
         return Err(unsupported(meter, "box-frame-or-title"));
     }
-    if native.is_some() && !layout.frames.is_empty() {
-        return Err(unsupported(meter, "sequence-native-frame"));
-    }
     for (index, actor_id) in model.actor_order.iter().enumerate() {
         checks.checkpoint_loop(index)?;
         admit_token(actor_id, meter)?;
@@ -768,7 +773,7 @@ fn prepare_sequence_compact<'a>(
         }
         admit_text(&actor.description, actor.wrap, meter)?;
     }
-    frames::admit_messages(model, prepared, meter)?;
+    let rect_count = frames::admit_messages(model, prepared, meter)?;
 
     let canvas = compact_canvas(request.canvas_background, policy, meter)?;
     let has_root_canvas = native.is_some() || request.canvas_background.is_some();
@@ -847,6 +852,14 @@ fn prepare_sequence_compact<'a>(
         uses_arrow: false,
         keyword_boxes: Vec::new(),
     };
+    frames::project_backgrounds(
+        &mut projected,
+        model,
+        prepared,
+        &nodes,
+        &settings.rect_default_fill,
+        rect_count,
+    )?;
     let actor_shadow_bounds = project_actor_shadows(
         &mut projected,
         shadows,

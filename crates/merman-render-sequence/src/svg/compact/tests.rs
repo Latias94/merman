@@ -647,12 +647,11 @@ fn compact_frames_keep_parity_geometry_paint_and_host_probe_order() {
 #[test]
 fn compact_frames_reject_other_controls_and_unplaced_frames() {
     for (body, reason) in [
-        ("opt Optional\nA->>B: In frame\nend", "sequence-control"),
-        ("par Parallel\nA->>B: In frame\nend", "sequence-control"),
         (
-            "rect rgb(0, 0, 0)\nA->>B: In frame\nend",
+            "par_over Overlapping\nA->>B: First\nand Other\nB->>A: Next\nend",
             "sequence-control",
         ),
+        ("opt $$x$$\nA->>B: In frame\nend", "math-label"),
         ("loop Empty\nend", "sequence-frame-placement"),
     ] {
         let source = format!(
@@ -666,33 +665,6 @@ fn compact_frames_reject_other_controls_and_unplaced_frames() {
             assert_eq!(request.work_meter.projected_svg_bytes(), 0);
         });
     }
-    let theme = ThemeCompiler::new()
-        .compile_preset(BuiltinPreset::Prism, None)
-        .unwrap();
-    let budget = RenderResourcePolicy::unbounded_for_trusted_input();
-    let layout_work = with_pair(
-        FRAMES,
-        Arc::new(OperationWorkMeter::new(budget)),
-        Some(&theme),
-        None,
-        |request, _| request.work_meter.used(),
-    );
-    let policy = budget
-        .with_limit(ResourceLimitId::MaxLayoutWorkUnits, layout_work)
-        .unwrap();
-    with_pair(
-        FRAMES,
-        Arc::new(OperationWorkMeter::new(policy)),
-        Some(&theme),
-        None,
-        |request, policy| {
-            assert!(matches!(
-                render_compact(&request, policy),
-                Err(SequenceCompactError::Unsupported("sequence-native-frame"))
-            ));
-            assert_eq!(request.work_meter.used(), layout_work);
-        },
-    );
 }
 
 #[test]
@@ -711,29 +683,36 @@ fn compact_frames_keep_keyword_and_stroke_inside_the_viewport() {
 #[test]
 fn compact_frames_admit_exact_cumulative_work_and_release_rows_on_cancellation() {
     let budget = RenderResourcePolicy::unbounded_for_trusted_input();
-    let meter = Arc::new(OperationWorkMeter::new(budget));
-    let (expected, work) = with_pair(FRAMES, meter, None, None, |request, policy| {
-        (
-            render_compact(&request, policy).unwrap(),
-            request.work_meter.used(),
-        )
-    });
-    for limit in [work - 1, work] {
-        let meter = Arc::new(OperationWorkMeter::new(
-            budget
-                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
-                .unwrap(),
-        ));
-        with_pair(FRAMES, meter, None, None, |request, policy| {
-            let result = render_compact(&request, policy);
-            if limit == work {
-                assert_eq!(result.unwrap(), expected);
-            } else {
-                assert!(
-                    matches!(result, Err(SequenceCompactError::Render(Error::ResourceLimitExceeded(error))) if error.limit == "max_layout_work_units")
-                );
-            }
+    let rect_source =
+        format!("{FRAMES}    rect rgba(10, 20, 30, 0.5)\n        A->>B: Shaded\n    end\n");
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Prism, None)
+        .unwrap();
+    for (source, theme) in [(FRAMES, None), (rect_source.as_str(), Some(theme.as_ref()))] {
+        let meter = Arc::new(OperationWorkMeter::new(budget));
+        let (expected, work) = with_pair(source, meter, theme, None, |request, policy| {
+            (
+                render_compact(&request, policy).unwrap(),
+                request.work_meter.used(),
+            )
         });
+        for limit in [work - 1, work] {
+            let meter = Arc::new(OperationWorkMeter::new(
+                budget
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
+                    .unwrap(),
+            ));
+            with_pair(source, meter, theme, None, |request, policy| {
+                let result = render_compact(&request, policy);
+                if limit == work {
+                    assert_eq!(result.unwrap(), expected);
+                } else {
+                    assert!(
+                        matches!(result, Err(SequenceCompactError::Render(Error::ResourceLimitExceeded(error))) if error.limit == "max_layout_work_units")
+                    );
+                }
+            });
+        }
     }
 
     let measurer = FrameMeasurer::default();
@@ -741,26 +720,33 @@ fn compact_frames_admit_exact_cumulative_work_and_release_rows_on_cancellation()
         budget,
         measurer.control.clone(),
     ));
-    with_measured_pair(FRAMES, meter, None, None, &measurer, |request, policy| {
-        let retained = request.work_meter.prepared_text_retained_bytes();
-        measurer.probes.borrow_mut().clear();
-        measurer.cancel_on_primary.set(true);
-        assert!(
-            matches!(render_compact(&request, policy), Err(SequenceCompactError::Render(Error::Cancelled(error))) if error.phase == OperationPhase::Emit)
-        );
-        let probes = measurer.probes.take();
-        assert!(matches!(
-            probes.last(),
-            Some((FrameProbe::PrimaryHeight, _))
-        ));
-        assert_eq!(
-            probes
-                .iter()
-                .filter(|(probe, _)| *probe == FrameProbe::PrimaryHeight)
-                .count(),
-            1
-        );
-        assert_eq!(request.work_meter.prepared_text_retained_bytes(), retained);
-        assert_eq!(request.work_meter.projected_svg_bytes(), 0);
-    });
+    with_measured_pair(
+        &rect_source,
+        meter,
+        Some(&theme),
+        None,
+        &measurer,
+        |request, policy| {
+            let retained = request.work_meter.prepared_text_retained_bytes();
+            measurer.probes.borrow_mut().clear();
+            measurer.cancel_on_primary.set(true);
+            assert!(
+                matches!(render_compact(&request, policy), Err(SequenceCompactError::Render(Error::Cancelled(error))) if error.phase == OperationPhase::Emit)
+            );
+            let probes = measurer.probes.take();
+            assert!(matches!(
+                probes.last(),
+                Some((FrameProbe::PrimaryHeight, _))
+            ));
+            assert_eq!(
+                probes
+                    .iter()
+                    .filter(|(probe, _)| *probe == FrameProbe::PrimaryHeight)
+                    .count(),
+                1
+            );
+            assert_eq!(request.work_meter.prepared_text_retained_bytes(), retained);
+            assert_eq!(request.work_meter.projected_svg_bytes(), 0);
+        },
+    );
 }

@@ -115,23 +115,43 @@ pub(super) fn render_sequence_backgrounds(
         out.push_str("</g>");
     }
 
-    if let Some((native, frames)) = options.native_frames {
-        return render_native_backgrounds(
-            out,
+    visit_block_backgrounds(
+        model,
+        nodes_by_id,
+        options.rect_default_fill,
+        options.native_frames,
+        checkpoints,
+        |background| {
+            background.write(out);
+            Ok(())
+        },
+    )
+}
+
+pub(super) fn visit_block_backgrounds<'a, E: From<Error>>(
+    model: &'a SequenceSvgModel,
+    nodes_by_id: &FxHashMap<&str, &LayoutNode>,
+    rect_default_fill: &'a str,
+    native_frames: Option<(&'a SequenceNativeStyle, &'a [SequenceFrameLayout])>,
+    checkpoints: SequenceEmitCheckpoints<'_>,
+    mut visit: impl FnMut(Background<'a>) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    if let Some((native, frames)) = native_frames {
+        return visit_native_backgrounds(
             model,
             nodes_by_id,
-            options.rect_default_fill,
+            rect_default_fill,
             native,
             frames,
             checkpoints,
+            visit,
         );
     }
 
     let mut rects = Vec::with_capacity(model.messages.len());
     for (index, message) in model.messages.iter().enumerate() {
         checkpoints.checkpoint_loop(index)?;
-        if let Some(rect) = RectBlock::for_message(message, nodes_by_id, options.rect_default_fill)
-        {
+        if let Some(rect) = RectBlock::for_message(message, nodes_by_id, rect_default_fill) {
             rects.push(rect);
         }
     }
@@ -153,14 +173,34 @@ pub(super) fn render_sequence_backgrounds(
     checkpoints.checkpoint()?;
     for (index, rect) in rects.into_iter().enumerate() {
         checkpoints.checkpoint_loop(index)?;
-        rect.write(out);
+        visit(Background::Rect(rect))?;
     }
-    checkpoints.checkpoint()
+    checkpoints.checkpoint().map_err(E::from)
 }
 
-enum Background<'a> {
-    Control(&'a SequenceFrameLayout),
+pub(super) enum Background<'a> {
+    Control(&'a SequenceFrameLayout, &'a SequenceNativeStyle),
     Rect(RectBlock<'a>),
+}
+
+impl Background<'_> {
+    fn write(self, out: &mut impl SvgOutput) {
+        match self {
+            Self::Control(frame, native) => {
+                let _ = write!(
+                    out,
+                    r#"<rect class="merman-sequence-frame-surface" x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{}"/>"#,
+                    fmt(frame.x),
+                    fmt(frame.y),
+                    fmt(frame.width),
+                    fmt(frame.height),
+                    fmt(native.form.container_radius),
+                    native.container,
+                );
+            }
+            Self::Rect(rect) => rect.write(out),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -170,15 +210,15 @@ struct BackgroundLayer<'a> {
     last_child: Option<usize>,
 }
 
-fn render_native_backgrounds(
-    out: &mut impl SvgOutput,
-    model: &SequenceSvgModel,
+fn visit_native_backgrounds<'a, E: From<Error>>(
+    model: &'a SequenceSvgModel,
     nodes_by_id: &FxHashMap<&str, &LayoutNode>,
-    rect_default_fill: &str,
-    native: &SequenceNativeStyle,
-    frames: &[SequenceFrameLayout],
+    rect_default_fill: &'a str,
+    native: &'a SequenceNativeStyle,
+    frames: &'a [SequenceFrameLayout],
     checkpoints: SequenceEmitCheckpoints<'_>,
-) -> Result<()> {
+    mut visit: impl FnMut(Background<'a>) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
     let mut frames = frames.iter().peekable();
     let mut layers = vec![BackgroundLayer::default()];
     let mut parents = vec![0];
@@ -195,7 +235,7 @@ fn render_native_backgrounds(
                 } else {
                     frames
                         .next_if(|frame| frame.id == message.id)
-                        .map(Background::Control)
+                        .map(|frame| Background::Control(frame, native))
                 };
                 let parent = *parents.last().expect("background root");
                 let layer = if background.is_some() {
@@ -225,33 +265,19 @@ fn render_native_backgrounds(
     while let Some(index) = pending.pop() {
         checkpoints.checkpoint()?;
         let layer = &mut layers[index];
-        match layer.background.take().expect("visible background layer") {
-            Background::Control(frame) => {
-                let _ = write!(
-                    out,
-                    r#"<rect class="merman-sequence-frame-surface" x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{}"/>"#,
-                    fmt(frame.x),
-                    fmt(frame.y),
-                    fmt(frame.width),
-                    fmt(frame.height),
-                    fmt(native.form.container_radius),
-                    native.container,
-                );
-            }
-            Background::Rect(rect) => rect.write(out),
-        }
+        visit(layer.background.take().expect("visible background layer"))?;
         pending.extend(layer.previous_sibling);
         pending.extend(layer.last_child);
     }
-    checkpoints.checkpoint()
+    checkpoints.checkpoint().map_err(E::from)
 }
 
-struct RectBlock<'a> {
-    fill: &'a str,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+pub(super) struct RectBlock<'a> {
+    pub(super) fill: &'a str,
+    pub(super) x: f64,
+    pub(super) y: f64,
+    pub(super) width: f64,
+    pub(super) height: f64,
 }
 
 impl<'a> RectBlock<'a> {

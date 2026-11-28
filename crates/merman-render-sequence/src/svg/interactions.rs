@@ -1,5 +1,5 @@
 use super::SequenceEmitCheckpoints;
-use super::blocks::{SequenceBlockRenderContext, render_sequence_block};
+use super::blocks::{SequenceBlockRenderContext, block_label_box_height, render_sequence_block};
 use super::model::*;
 use super::notes::{SequenceNoteRenderContext, render_sequence_note};
 use super::prelude::*;
@@ -39,11 +39,10 @@ pub(super) fn render_sequence_interaction_overlays(
         block_widths_by_id: ctx.block_widths_by_id,
         label_box_width: ctx.block_label_box_metrics.width(),
         label_box_drawn_width: ctx.block_label_box_metrics.drawn_width(),
-        label_box_height: if ctx.block_label_box_metrics.typography_expanded() {
-            ctx.block_label_box_metrics.terminal_height()
-        } else {
-            ctx.settings.label_box_height
-        },
+        label_box_height: block_label_box_height(
+            ctx.block_label_box_metrics,
+            ctx.settings.label_box_height,
+        ),
         box_margin: ctx.settings.box_margin,
         box_text_margin: ctx.settings.box_text_margin,
         wrap_padding: ctx.settings.wrap_padding,

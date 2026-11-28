@@ -89,6 +89,17 @@ pub(super) fn block_frame_lines([x1, y1, x2, y2]: [f64; 4]) -> [[f64; 4]; 4] {
     ]
 }
 
+pub(super) fn block_label_box_height(
+    metrics: crate::preparation::SequenceBlockLabelBoxMetrics,
+    configured_height: f64,
+) -> f64 {
+    if metrics.typography_expanded() {
+        metrics.terminal_height()
+    } else {
+        configured_height
+    }
+}
+
 pub(super) struct BlockLabelBox {
     pub(super) points: [[f64; 2]; 5],
     pub(super) text_position: [f64; 2],

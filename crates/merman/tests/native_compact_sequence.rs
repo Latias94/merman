@@ -25,6 +25,59 @@ sequenceDiagram
     Note over Server: Plain note
 "#;
 
+const STANDARD_FRAMES: &str = r#"---
+config:
+  look: classic
+  theme: default
+---
+sequenceDiagram
+    opt Cached
+        par Read
+            Client->>Server: Lookup
+        and Notify
+            Server-->>Client: Notify
+        end
+        Note over Server: After parallel
+    end
+    critical Write
+        Client->>Server: Save
+    option Rollback
+        break Failed
+            Server-->>Client: Stop
+        end
+        Client->>Server: Retry
+    option Audit
+        Server-->>Client: Record
+    end
+"#;
+
+#[cfg(feature = "native-compact")]
+const FRAMED_RECTS: &str = r##"---
+config:
+  look: classic
+  theme: default
+  themeVariables:
+    rectBkgColor: "#213243"
+  sequence:
+    labelBoxHeight: 4
+---
+sequenceDiagram
+    opt Parent
+        rect rgba(237, 18, 8, 0.5)
+            critical Nested
+                rect
+                    Client->>Server: Request
+                end
+            option Other
+                Server-->>Client: Fallback
+            end
+        end
+    end
+    rect rgb(8, 150, 70)
+        Client->>Server: Second
+    end
+"##;
+
 fn standalone(source: &str, request: SvgRequest) -> Result<SvgOutput, RenderError> {
     let output =
         Renderer::new().render(RenderRequest::svg(source, OperationControl::new(), request))?;
@@ -51,14 +104,25 @@ fn compact_unsupported(error: RenderError) -> &'static str {
 
 #[test]
 fn default_sequence_svg_matches_explicit_mermaid_parity() {
-    let default = standalone(SEQUENCE, SvgRequest::default()).unwrap();
-    let parity = standalone(
-        SEQUENCE,
-        SvgRequest::default().with_output_profile(SvgOutputProfile::MermaidV12Parity),
-    )
-    .unwrap();
-    assert_eq!(default.svg(), parity.svg());
-    assert!(parity.svg().contains("<style"));
+    for source in [SEQUENCE, STANDARD_FRAMES] {
+        let default = standalone(source, SvgRequest::default()).unwrap();
+        let parity = standalone(
+            source,
+            SvgRequest::default().with_output_profile(SvgOutputProfile::MermaidV12Parity),
+        )
+        .unwrap();
+        assert_eq!(default.svg(), parity.svg());
+        assert!(parity.svg().contains("<style"));
+    }
+}
+
+#[cfg(feature = "native-compact")]
+fn assert_no_css_or_html(root: roxmltree::Node<'_, '_>) {
+    assert!(
+        !root
+            .descendants()
+            .any(|node| node.has_tag_name("foreignObject") || node.has_tag_name("style"))
+    );
 }
 
 #[cfg(feature = "native-compact")]
@@ -79,11 +143,7 @@ fn compact_sequence_has_visible_svg_and_locally_scoped_markers() {
         let root = document.root_element();
         assert!(root.has_tag_name(("http://www.w3.org/2000/svg", "svg")));
         assert_eq!(root.attribute("id"), Some(diagram_id));
-        assert!(
-            !root
-                .descendants()
-                .any(|node| node.has_tag_name("foreignObject") || node.has_tag_name("style"))
-        );
+        assert_no_css_or_html(root);
 
         let find_text = |label: &str| {
             root.descendants()
@@ -134,6 +194,260 @@ fn compact_sequence_has_visible_svg_and_locally_scoped_markers() {
                     .is_some_and(|parent| parent.has_tag_name("defs"))
         }));
     }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_projects_standard_frames_in_close_order() {
+    let compact = standalone(STANDARD_FRAMES, compact_request()).unwrap();
+    let parity = standalone(STANDARD_FRAMES, SvgRequest::default()).unwrap();
+    let compact = roxmltree::Document::parse(compact.svg()).unwrap();
+    let parity = roxmltree::Document::parse(parity.svg()).unwrap();
+    let root = compact.root_element();
+    assert_no_css_or_html(root);
+    let roles = root
+        .children()
+        .filter_map(|node| node.attribute("data-scene-role"))
+        .filter(|role| matches!(*role, "cluster" | "note"))
+        .collect::<Vec<_>>();
+    assert_eq!(roles, ["cluster", "note", "cluster", "cluster", "cluster"]);
+
+    let compact_frames = root
+        .children()
+        .filter(|node| node.attribute("data-scene-role") == Some("cluster"))
+        .collect::<Vec<_>>();
+    let parity_frames = parity
+        .root_element()
+        .children()
+        .filter(|node| node.attribute("data-et") == Some("control-structure"))
+        .collect::<Vec<_>>();
+    let expected: &[(&[&str], usize)] = &[
+        (&["par", "[Read]", "[Notify]"], 1),
+        (&["opt", "[Cached]"], 0),
+        (&["break", "[Failed]"], 0),
+        (&["critical", "[Write]", "[Rollback]", "[Audit]"], 2),
+    ];
+    assert_eq!(compact_frames.len(), expected.len());
+    assert_eq!(parity_frames.len(), expected.len());
+    for ((frame, parity_frame), &(labels, sections)) in
+        compact_frames.into_iter().zip(parity_frames).zip(expected)
+    {
+        let text = frame
+            .children()
+            .filter(|node| node.has_tag_name("text"))
+            .filter_map(|node| node.text())
+            .collect::<Vec<_>>();
+        assert_eq!(text, labels);
+        let paths = frame
+            .children()
+            .filter(|node| node.has_tag_name("path"))
+            .collect::<Vec<_>>();
+        let lines = parity_frame
+            .children()
+            .filter(|node| node.has_tag_name("line"))
+            .collect::<Vec<_>>();
+        assert_eq!(paths.len(), 5 + sections);
+        assert_eq!(lines.len(), 4 + sections);
+        for (index, (path, line)) in paths.into_iter().zip(lines).enumerate() {
+            let [x1, y1, x2, y2] =
+                ["x1", "y1", "x2", "y2"].map(|name| line.attribute(name).unwrap());
+            assert_eq!(
+                path.attribute("d").unwrap(),
+                format!("M{x1} {y1} L{x2} {y2}")
+            );
+            assert_eq!(
+                path.attribute("stroke-dasharray"),
+                Some(if index < 4 { "2 2" } else { "3 3" }),
+            );
+        }
+    }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_paints_rects_and_native_frames_beneath_the_actors() {
+    use merman::theme::{Color, ThemeCompiler, ThemeSelection};
+
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br##"{
+                "schema_version": 2, "extends": "paper",
+                "typography": {
+                    "base_size_px": 23, "label_weight": 650,
+                    "body_family": "mono", "mono": ["Frame Mono", "monospace"]
+                },
+                "roles": {
+                    "surface.container": "#A1B2C3", "stroke.border": "#603254",
+                    "surface.emphasis": "#244466", "text.on_emphasis": "#F0F1F2",
+                    "text.primary": "#143256"
+                },
+                "form": {"elevation": "flat", "container_radius": 9, "stroke_width": 3.5}
+            }"##,
+            None,
+        )
+        .map(ThemeSelection::compiled)
+        .unwrap();
+
+    for native in [None, Some(theme)] {
+        let mut compact_request = compact_request();
+        let mut parity_request = SvgRequest::default();
+        if let Some(theme) = &native {
+            compact_request = compact_request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT);
+            parity_request = parity_request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT);
+        }
+        let compact = standalone(FRAMED_RECTS, compact_request).unwrap();
+        let parity = standalone(FRAMED_RECTS, parity_request).unwrap();
+        let compact = roxmltree::Document::parse(compact.svg()).unwrap();
+        let parity = roxmltree::Document::parse(parity.svg()).unwrap();
+        let root = compact.root_element();
+        assert_no_css_or_html(root);
+        let first_group = root.children().find(|node| node.has_tag_name("g")).unwrap();
+        assert_eq!(first_group.attribute("data-scene-role"), Some("depth"));
+        assert_eq!(first_group.attribute("aria-hidden"), Some("true"));
+        let backgrounds = first_group
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .collect::<Vec<_>>();
+        let original_backgrounds = parity
+            .root_element()
+            .children()
+            .filter(|node| {
+                node.has_tag_name("rect")
+                    && matches!(
+                        node.attribute("class"),
+                        Some("rect" | "merman-sequence-frame-surface")
+                    )
+            })
+            .collect::<Vec<_>>();
+        let expected_fills: &[&str] = if native.is_some() {
+            &["#089646", "#A1B2C3", "#ED1208", "#A1B2C3", "#A1B2C3"]
+        } else {
+            &["#089646", "#ED1208", "#213243"]
+        };
+        assert_eq!(backgrounds.len(), expected_fills.len());
+        assert_eq!(backgrounds.len(), original_backgrounds.len());
+        for ((rect, original), &fill) in backgrounds
+            .into_iter()
+            .zip(original_backgrounds)
+            .zip(expected_fills)
+        {
+            assert!(rect.has_tag_name("rect"));
+            assert_eq!(rect.attribute("fill"), Some(fill));
+            assert_eq!(rect.attribute("stroke"), None);
+            assert_eq!(
+                rect.attribute("fill-opacity"),
+                (fill == "#ED1208").then_some("0.5")
+            );
+            for attribute in ["x", "y", "width", "height", "rx"] {
+                assert_eq!(rect.attribute(attribute), original.attribute(attribute));
+            }
+        }
+
+        if native.is_some() {
+            let frame = root
+                .children()
+                .find(|node| node.attribute("data-scene-role") == Some("cluster"))
+                .unwrap();
+            let paths = frame
+                .children()
+                .filter(|node| node.has_tag_name("path"))
+                .collect::<Vec<_>>();
+            let [border, .., keyword_box] = paths.as_slice() else {
+                panic!("expected a frame outline and keyword box");
+            };
+            for path in [border, keyword_box] {
+                assert_eq!(path.attribute("stroke"), Some("#603254"));
+                assert_eq!(path.attribute("stroke-width"), Some("3.5"));
+            }
+            assert_eq!(keyword_box.attribute("fill"), Some("#244466"));
+            for (label, fill) in [
+                ("critical", "#F0F1F2"),
+                ("[Nested]", "#143256"),
+                ("[Other]", "#143256"),
+            ] {
+                let text = frame
+                    .children()
+                    .find(|node| node.has_tag_name("text") && node.text() == Some(label))
+                    .unwrap();
+                assert_eq!(text.attribute("fill"), Some(fill));
+                assert_eq!(text.attribute("font-size"), Some("23px"));
+                assert_eq!(text.attribute("font-weight"), Some("650"));
+                assert_eq!(
+                    text.attribute("font-family"),
+                    Some(r#""Frame Mono", monospace"#)
+                );
+            }
+            let original_frame = parity
+                .root_element()
+                .children()
+                .find(|node| node.attribute("data-et") == Some("control-structure"))
+                .unwrap();
+            let original_points = original_frame
+                .children()
+                .find(|node| node.has_tag_name("polygon"))
+                .unwrap()
+                .attribute("points")
+                .unwrap();
+            let coordinates = original_points
+                .split([',', ' '])
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>();
+            let [x1, y1, x2, y2, x3, y3, x4, y4, x5, y5] = coordinates.as_slice() else {
+                panic!("expected the five-point keyword box");
+            };
+            assert_eq!(
+                keyword_box.attribute("d").unwrap(),
+                format!("M{x1} {y1} L{x2} {y2} L{x3} {y3} L{x4} {y4} L{x5} {y5} Z")
+            );
+        }
+    }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_rejects_unresolved_rect_paint_without_falling_back() {
+    let source = FRAMED_RECTS.replace("#213243", "currentColor");
+    assert!(
+        standalone(&source, SvgRequest::default())
+            .unwrap()
+            .svg()
+            .contains(r#"fill="currentColor""#)
+    );
+    let error = standalone(&source, compact_request())
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(compact_unsupported(error), "unresolved-paint");
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_admits_an_unpainted_rect_background() {
+    let source = "\
+---
+config:
+  look: classic
+  theme: default
+---
+sequenceDiagram
+rect none
+A->>B: Send
+end";
+    let svg = standalone(source, compact_request()).unwrap();
+    let document = roxmltree::Document::parse(svg.svg()).unwrap();
+    let background = document
+        .root_element()
+        .children()
+        .find(|node| node.attribute("data-scene-role") == Some("depth"))
+        .unwrap()
+        .first_element_child()
+        .unwrap();
+    assert!(background.has_tag_name("rect"));
+    assert_eq!(background.attribute("fill"), Some("none"));
+    assert_eq!(background.attribute("stroke"), None);
 }
 
 #[cfg(feature = "native-compact")]
@@ -282,14 +596,21 @@ fn compact_sequence_rejects_non_standalone_or_custom_pipeline() {
 #[test]
 fn compact_sequence_admits_exact_svg_bytes_but_rejects_one_less() {
     use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+    use merman::theme::{BuiltinPreset, ThemeSelection};
 
     let framed =
         format!("{SEQUENCE}    loop Retry\n        Client->>Server: Send again\n    end\n");
-    for source in [SEQUENCE, framed.as_str()] {
-        let expected = standalone(source, compact_request()).unwrap();
+    let theme = ThemeSelection::preset(BuiltinPreset::Prism, None);
+    for (source, request) in [
+        (SEQUENCE, compact_request()),
+        (framed.as_str(), compact_request()),
+        (STANDARD_FRAMES, compact_request()),
+        (FRAMED_RECTS, compact_request().with_native_theme(theme)),
+    ] {
+        let expected = standalone(source, request.clone()).unwrap();
         let bytes = expected.svg().len();
         let with_limit = |limit| {
-            let mut request = compact_request();
+            let mut request = request.clone();
             request.environment = request.environment.with_resource_policy(
                 RenderResourcePolicy::unbounded_for_trusted_input()
                     .with_limit(ResourceLimitId::MaxSvgBytes, limit)
