@@ -401,6 +401,7 @@ function addJsonWireToken(budget, limits) {
 function addJsonStringWireBytes(value, label, limits, budget) {
   const maxStringUtf8Bytes = limits.max_string_utf8_bytes;
   let utf8Bytes = 0;
+  let hasIsolatedSurrogate = false;
   addJsonWireBytes(budget, 1);
   for (let index = 0; index < value.length; index += 1) {
     const codeUnit = value.charCodeAt(index);
@@ -413,18 +414,20 @@ function addJsonStringWireBytes(value, label, limits, budget) {
       if (codeUnit > 0xdbff || !(low >= 0xdc00 && low <= 0xdfff)) {
         // Count replacement bytes for the field ceiling, keeping the wire budget in traversal order.
         if (
-          value.length > maxStringUtf8Bytes ||
-          (value.length > maxStringUtf8Bytes / 3 && Buffer.byteLength(value, "utf8") > maxStringUtf8Bytes)
+          !hasIsolatedSurrogate &&
+          (value.length > maxStringUtf8Bytes ||
+            (value.length > maxStringUtf8Bytes / 3 &&
+              Buffer.byteLength(value, "utf8") > maxStringUtf8Bytes))
         ) {
           throw jsonStringFieldLimitError(label, maxStringUtf8Bytes);
         }
-        throw new MermanInvalidTransportError(
-          `Merman transport ${label} contains an isolated UTF-16 surrogate.`,
-        );
+        hasIsolatedSurrogate = true;
+        wireBytes = 6;
+      } else {
+        characterBytes = 4;
+        wireBytes = 4;
+        index += 1;
       }
-      characterBytes = 4;
-      wireBytes = 4;
-      index += 1;
     }
     utf8Bytes += characterBytes;
     if (utf8Bytes > maxStringUtf8Bytes) {
@@ -433,6 +436,11 @@ function addJsonStringWireBytes(value, label, limits, budget) {
     addJsonWireBytes(budget, wireBytes);
   }
   addJsonWireBytes(budget, 1);
+  if (hasIsolatedSurrogate) {
+    throw new MermanInvalidTransportError(
+      `Merman transport ${label} contains an isolated UTF-16 surrogate.`,
+    );
+  }
 }
 
 function jsonStringFieldLimitError(label, maxUtf8Bytes) {
