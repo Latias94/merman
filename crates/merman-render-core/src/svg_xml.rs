@@ -8,6 +8,9 @@ use quick_xml::reader::NsReader;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+#[doc(hidden)]
+pub mod prepared_fragment;
+
 pub const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 pub const XML_VALIDATION_PASS: &str = "validate-well-formed-svg";
 

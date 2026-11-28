@@ -117,6 +117,8 @@ pub mod theme_svg;
 pub mod xml;
 #[cfg(any(feature = "icon-registry", feature = "svg-output"))]
 mod xml_chars;
+#[cfg(any(feature = "icon-registry", feature = "svg-parse"))]
+mod xml_namespace;
 
 pub use geometry::{Bounds, LayoutPoint};
 #[doc(hidden)]

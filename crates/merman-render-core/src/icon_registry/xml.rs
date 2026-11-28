@@ -12,8 +12,6 @@ use std::mem::size_of;
 use std::ops::Range;
 use std::sync::Arc;
 
-const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
-const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
 const WRAPPER_PREFIX: &str =
     r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">"#;
 const WRAPPER_SUFFIX: &str = "</svg>";
@@ -1722,6 +1720,7 @@ fn limit_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xml_namespace::XLINK_NAMESPACE;
 
     fn scope(value: &str) -> IconIdScope {
         super::super::icon_id_scope_for_test(value)

@@ -1,9 +1,8 @@
 use super::super::error::IconRegistryBuildError;
 use super::super::limits::{IconRegistryBuildLimits, IconRegistryResourceLimitId};
-use super::projection::{
-    Namespace, NamespaceScopes, ProjectionError, ProjectionResult, RewriteSources, XmlProjection,
-};
+use super::projection::{ProjectionError, ProjectionResult, RewriteSources, XmlProjection};
 use super::{allocation_error, arithmetic_error, invalid_xml_error, limit_error};
+use crate::xml_namespace::{Namespace, NamespaceScopes};
 use quick_xml::escape::{resolve_predefined_entity, resolve_xml_entity};
 use quick_xml::events::attributes::Attributes;
 use quick_xml::events::{BytesRef, Event};

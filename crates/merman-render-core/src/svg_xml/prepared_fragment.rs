@@ -1,0 +1,527 @@
+//! Source positions in complete, renderer-produced label fragments.
+
+use super::{
+    is_xml_name_char, is_xml_name_start_char, resolve_xml_reference_value, validate_xml_characters,
+    validate_xml_qname, xml_validation_error,
+};
+use crate::xml_namespace::{Namespace, NamespaceScopes, XML_NAMESPACE, XMLNS_NAMESPACE};
+use crate::{Error, Result};
+use quick_xml::escape::{EscapeError, ParseCharRefError, resolve_xml_entity};
+use quick_xml::events::{
+    BytesRef, Event,
+    attributes::{Attribute, Attributes},
+};
+use quick_xml::name::{PrefixDeclaration, QName};
+use quick_xml::{Reader, XmlVersion};
+use std::borrow::Cow;
+use std::collections::{HashSet, TryReserveError};
+use std::ops::Range;
+
+pub struct AttributeSpan<'xml> {
+    pub range: Range<usize>,
+    pub value_end: usize,
+    pub value: Cow<'xml, str>,
+}
+
+pub struct StartTag<'xml> {
+    pub local_name: &'xml str,
+    pub name_end: usize,
+    pub end: usize,
+    pub empty: bool,
+    pub attribute: Option<AttributeSpan<'xml>>,
+}
+
+pub enum FragmentEvent<'xml> {
+    Start(StartTag<'xml>),
+    End(usize),
+    Text(Range<usize>),
+    Other,
+}
+
+#[derive(Default)]
+enum TextRun {
+    #[default]
+    None,
+    Plain(Range<usize>),
+    Reported,
+}
+
+impl TextRun {
+    fn append(&mut self, range: Range<usize>) {
+        match self {
+            Self::None => *self = Self::Plain(range),
+            Self::Plain(previous) => previous.end = range.end,
+            Self::Reported => {}
+        }
+    }
+}
+
+/// Walk a complete, caller-bounded prepared label root, including any producer-owned wrapper.
+///
+/// Positions refer to the original UTF-8 bytes. The first attribute with the requested local
+/// name excludes namespace declarations and retains its normalized value and original range.
+/// Consecutive character data is one node, with the span of its first plain token or CDATA.
+/// Visitors may reserve temporary position storage, but must not apply edits or charge work
+/// until the entire walk succeeds.
+pub fn visit<'xml>(
+    xml: &'xml str,
+    attribute_name: Option<&str>,
+    visit: &mut dyn FnMut(usize, FragmentEvent<'xml>) -> std::result::Result<(), TryReserveError>,
+) -> Result<()> {
+    let mut observe = |depth, event| visit(depth, event).map_err(allocation_error);
+    let bom_bytes = if xml.starts_with('\u{feff}') { 3 } else { 0 };
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().enable_all_checks(true);
+    let mut namespaces = NamespaceScopes::default();
+    let mut namespace_scopes = Vec::new();
+    let mut depth = 0usize;
+    let mut root_seen = false;
+    let mut text_run = TextRun::None;
+
+    loop {
+        let start = bom_bytes + reader.buffer_position() as usize;
+        let event = reader
+            .read_event()
+            .map_err(|error| xml_validation_error(error.to_string()))?;
+        let end = bom_bytes + reader.buffer_position() as usize;
+        match &event {
+            Event::Text(text) => {
+                validate_xml_characters(text, &mut || Ok(()))?;
+                if text.contains("]]>") || (depth == 0 && !text.bytes().all(is_xml_space)) {
+                    return Err(xml_validation_error("invalid prepared XML text"));
+                }
+                if depth != 0 && !text.is_empty() {
+                    text_run.append(start..end);
+                }
+                continue;
+            }
+            Event::GeneralRef(reference) => {
+                if depth == 0 {
+                    return Err(xml_validation_error(
+                        "XML reference outside the prepared root",
+                    ));
+                }
+                if let Err(message) = resolve_xml_reference_value(reference)
+                    && !reference
+                        .resolve_char_ref()
+                        .is_err_and(|error| replaces_non_scalar(&error))
+                {
+                    return Err(xml_validation_error(message));
+                }
+                text_run.append(start..end);
+                continue;
+            }
+            Event::CData(text) => {
+                if depth == 0 {
+                    return Err(xml_validation_error("CDATA outside the prepared root"));
+                }
+                validate_xml_characters(text, &mut || Ok(()))?;
+                match std::mem::replace(&mut text_run, TextRun::Reported) {
+                    TextRun::None => observe(depth, FragmentEvent::Text(start..end))?,
+                    TextRun::Plain(range) => observe(depth, FragmentEvent::Text(range))?,
+                    TextRun::Reported => {}
+                }
+                continue;
+            }
+            _ => {}
+        }
+
+        if let TextRun::Plain(range) = std::mem::take(&mut text_run) {
+            observe(depth, FragmentEvent::Text(range))?;
+        }
+        let empty = matches!(&event, Event::Empty(_));
+        match event {
+            Event::Start(element) | Event::Empty(element) => {
+                if depth == 0 && root_seen {
+                    return Err(xml_validation_error("more than one prepared XML root"));
+                }
+                root_seen = true;
+                let name_offset = end - element.len() - if empty { 2 } else { 1 };
+                let tag = &xml[name_offset..name_offset + element.len()];
+                let name_len = element.name().as_ref().len();
+                let scope = namespaces.scope_start();
+                let attribute =
+                    read_attributes(tag, name_offset, name_len, attribute_name, &mut namespaces)?;
+                if namespaces.scope_start() != scope {
+                    if empty {
+                        namespaces.restore(scope);
+                    } else {
+                        namespace_scopes.try_reserve(1).map_err(allocation_error)?;
+                        namespace_scopes.push((depth, scope));
+                    }
+                }
+                observe(
+                    depth,
+                    FragmentEvent::Start(StartTag {
+                        local_name: QName(&tag[..name_len]).local_name().into_inner(),
+                        name_end: name_offset + name_len,
+                        end,
+                        empty,
+                        attribute,
+                    }),
+                )?;
+                depth += usize::from(!empty);
+            }
+            Event::End(_) => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| xml_validation_error("unmatched prepared XML end tag"))?;
+                if let Some(&(scope_depth, scope)) = namespace_scopes.last()
+                    && scope_depth == depth
+                {
+                    namespaces.restore(scope);
+                    namespace_scopes.pop();
+                }
+                observe(depth, FragmentEvent::End(start))?;
+            }
+            Event::Comment(comment) => {
+                validate_xml_characters(&comment, &mut || Ok(()))?;
+                observe(depth, FragmentEvent::Other)?;
+            }
+            Event::PI(instruction) => {
+                let mut target = instruction.target().chars();
+                if !target
+                    .next()
+                    .is_some_and(|ch| ch == ':' || is_xml_name_start_char(ch))
+                    || !target.all(is_xml_name_char)
+                    || instruction.target().eq_ignore_ascii_case("xml")
+                {
+                    return Err(xml_validation_error("invalid XML instruction target"));
+                }
+                validate_xml_characters(instruction.content(), &mut || Ok(()))?;
+                observe(depth, FragmentEvent::Other)?;
+            }
+            Event::Eof if root_seen && depth == 0 => return Ok(()),
+            Event::Eof => {
+                return Err(xml_validation_error(
+                    "missing or unclosed prepared XML root",
+                ));
+            }
+            Event::Decl(_) | Event::DocType(_) => {
+                return Err(xml_validation_error(
+                    "declaration in a prepared label fragment",
+                ));
+            }
+            Event::Text(_) | Event::GeneralRef(_) | Event::CData(_) => unreachable!(),
+        }
+    }
+}
+
+fn read_attributes<'xml>(
+    tag: &'xml str,
+    name_offset: usize,
+    name_len: usize,
+    attribute_name: Option<&str>,
+    namespaces: &mut NamespaceScopes<'xml>,
+) -> Result<Option<AttributeSpan<'xml>>> {
+    let name = prepared_qname(&tag[..name_len])?;
+    let scope = namespaces.scope_start();
+    let mut attributes = Vec::new();
+    let mut projected = None;
+    let mut previous_end = name_len;
+    for attribute in Attributes::new(tag, name_len).with_checks(false) {
+        let attribute = attribute.map_err(|error| xml_validation_error(error.to_string()))?;
+        let qualified_name = attribute.key.into_inner();
+        let key = prepared_qname(qualified_name)?;
+        let raw = match &attribute.value {
+            Cow::Borrowed(raw) => *raw,
+            Cow::Owned(_) => return Err(xml_validation_error("missing source attribute span")),
+        };
+        let start = qualified_name.as_ptr() as usize - tag.as_ptr() as usize;
+        let value_end = raw.as_ptr() as usize - tag.as_ptr() as usize + raw.len();
+        if start <= previous_end
+            || !tag[previous_end..start].bytes().all(is_xml_space)
+            || raw.contains('<')
+        {
+            return Err(xml_validation_error("invalid prepared XML attribute"));
+        }
+        previous_end = value_end + 1;
+        let value = normalize_attribute(&attribute)?;
+        validate_xml_characters(&value, &mut || Ok(()))?;
+
+        match key.as_namespace_binding() {
+            Some(PrefixDeclaration::Default) => {
+                if matches!(value.as_ref(), XML_NAMESPACE | XMLNS_NAMESPACE) {
+                    return Err(xml_validation_error(
+                        "reserved URI in the default namespace",
+                    ));
+                }
+            }
+            Some(PrefixDeclaration::Named(prefix)) => {
+                if value == XMLNS_NAMESPACE || (prefix == "xml") != (value == XML_NAMESPACE) {
+                    return Err(xml_validation_error("reserved XML namespace binding"));
+                }
+                if prefix != "xml" {
+                    if namespaces.declared_in_scope(prefix, scope) {
+                        return Err(xml_validation_error("duplicate XML namespace prefix"));
+                    }
+                    namespaces.bind(prefix, value).map_err(allocation_error)?;
+                }
+            }
+            None => {
+                attributes.try_reserve(1).map_err(allocation_error)?;
+                attributes.push(key);
+                if projected.is_none() && attribute_name == Some(key.local_name().into_inner()) {
+                    projected = Some(AttributeSpan {
+                        range: name_offset + start..name_offset + previous_end,
+                        value_end: name_offset + value_end,
+                        value,
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some(prefix) = name.prefix()
+        && (prefix.is_xmlns() || lookup_namespace(namespaces, prefix.into_inner()).is_none())
+    {
+        return Err(xml_validation_error(
+            "invalid prepared XML element namespace",
+        ));
+    }
+    let mut expanded = HashSet::new();
+    for name in attributes {
+        let (local_name, prefix) = name.decompose();
+        let namespace = if let Some(prefix) = prefix {
+            Some(
+                lookup_namespace(namespaces, prefix.into_inner()).ok_or_else(|| {
+                    xml_validation_error("undeclared prepared XML attribute prefix")
+                })?,
+            )
+        } else {
+            None
+        };
+        expanded.try_reserve(1).map_err(allocation_error)?;
+        if !expanded.insert((namespace, local_name.into_inner())) {
+            return Err(xml_validation_error(
+                "duplicate expanded prepared XML attribute name",
+            ));
+        }
+    }
+    Ok(projected)
+}
+
+fn lookup_namespace(namespaces: &NamespaceScopes<'_>, prefix: &str) -> Option<Namespace> {
+    if prefix == "xml" {
+        Some(Namespace::Xml)
+    } else {
+        namespaces.lookup(prefix)
+    }
+}
+
+fn allocation_error(_: TryReserveError) -> Error {
+    xml_validation_error("prepared XML position allocation failed")
+}
+
+fn prepared_qname(raw: &str) -> Result<QName<'_>> {
+    let name = match raw.strip_prefix(':') {
+        Some(local) if !local.contains(':') => local,
+        _ => raw,
+    };
+    validate_xml_qname(name)?;
+    Ok(QName(name))
+}
+
+fn is_xml_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\r' | b'\n' | b'\t')
+}
+
+fn replaces_non_scalar(error: &quick_xml::Error) -> bool {
+    matches!(
+        error,
+        quick_xml::Error::Escape(EscapeError::InvalidCharRef(
+            ParseCharRefError::InvalidCodepoint(_)
+        ))
+    )
+}
+
+fn normalize_attribute<'xml>(attribute: &Attribute<'xml>) -> Result<Cow<'xml, str>> {
+    match attribute.normalized_value_with(XmlVersion::Implicit1_0, 1, resolve_xml_entity) {
+        Ok(value) => Ok(value),
+        Err(error) if replaces_non_scalar(&error) => {
+            let mut input = String::new();
+            input
+                .try_reserve_exact(attribute.value.len())
+                .map_err(allocation_error)?;
+            for chunk in attribute.value.split_inclusive(';') {
+                if let Some((literal, reference)) = chunk
+                    .strip_suffix(';')
+                    .and_then(|body| body.rsplit_once('&'))
+                    && BytesRef::new(reference)
+                        .resolve_char_ref()
+                        .is_err_and(|error| replaces_non_scalar(&error))
+                {
+                    input.push_str(literal);
+                    input.push('\u{fffd}');
+                } else {
+                    input.push_str(chunk);
+                }
+            }
+            Attribute {
+                key: attribute.key,
+                value: Cow::Owned(input),
+            }
+            .normalized_value_with(XmlVersion::Implicit1_0, 1, resolve_xml_entity)
+            .map_err(|error| xml_validation_error(error.to_string()))
+        }
+        Err(error) => Err(xml_validation_error(error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write as _;
+
+    fn assert_positions_match_dom(xml: &str) {
+        let document = roxmltree::Document::parse(xml).unwrap();
+        let mut actual = Vec::new();
+        visit(xml, Some("style"), &mut |depth, event| {
+            match event {
+                FragmentEvent::Start(tag) => actual.push((
+                    depth,
+                    tag.local_name,
+                    None,
+                    tag.attribute.map(|attribute| {
+                        (
+                            attribute.range,
+                            attribute.value_end,
+                            attribute.value.into_owned(),
+                        )
+                    }),
+                )),
+                FragmentEvent::Text(range) => actual.push((depth, "", Some(range), None)),
+                FragmentEvent::Other => actual.push((depth, "", None, None)),
+                FragmentEvent::End(_) => {}
+            }
+            Ok(())
+        })
+        .unwrap();
+        let expected: Vec<_> = document
+            .root_element()
+            .descendants()
+            .map(|node| {
+                let depth = node.ancestors().count() - 2;
+                let attribute = node.attribute_node("style").map(|attribute| {
+                    (
+                        attribute.range(),
+                        attribute.range_value().end,
+                        attribute.value().to_owned(),
+                    )
+                });
+                (
+                    depth,
+                    if node.is_element() {
+                        node.tag_name().name()
+                    } else {
+                        ""
+                    },
+                    node.is_text().then(|| node.range()),
+                    attribute,
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn prepared_fragment_positions_match_the_dom_across_text_and_attributes() {
+        assert_positions_match_dom(concat!(
+            "\u{feff}<g xmlns='urn:outer' xmlns:x='urn:&#x78;'>",
+            "<x:p x:style \t= '\r\né&amp;&#9;' style='other' xmlns:y='urn:y'>",
+            "é&amp;文<![CDATA[tail]]>tail<!--gap-->before<?probe test?>",
+            "<x:span style=''/><span style='&#xD800;&amp;&#1114112;'>&#xD800;</span><![CDATA[]]>after",
+            "</x:p><p xmlns:x=''><x:span x:style='empty namespace'/></p>",
+            "<x:span x:style='restored namespace'/><span :style='local style'/>",
+            "</g>",
+        ));
+    }
+
+    #[test]
+    fn prepared_fragment_wide_tags_preserve_namespace_resolution() {
+        const WIDTH: usize = 512;
+        let uri = format!("urn:metadata:{}", "x".repeat(4_096));
+        let mut tag = format!("<p0:g xmlns:m='{uri}'");
+        for index in 0..WIDTH {
+            write!(
+                tag,
+                " p{index}:style='{index}' m:field{index}='' xmlns:p{index}='urn:prefix:{index}'"
+            )
+            .unwrap();
+        }
+        assert_positions_match_dom(&format!("{tag}/>"));
+        let duplicate = format!("{tag} xmlns:p0='urn:duplicate'/>");
+        assert!(roxmltree::Document::parse(&duplicate).is_err());
+        let error = visit(&duplicate, None, &mut |_, _| Ok(())).unwrap_err();
+        assert!(error.to_string().contains("duplicate XML namespace prefix"));
+    }
+
+    #[test]
+    fn prepared_fragment_interns_normalized_aliases_and_restores_shadowed_bindings() {
+        let uri = format!("urn:metadata:{}", "x".repeat(4_096));
+        let open = format!("<g xmlns:a='{uri}y' xmlns:b='{uri}&#121;'>");
+        let children = concat!(
+            "<p xmlns:a=''><a:span style='none' a:style='empty' b:style='outer'/></p>",
+            "<a:span a:style='short' b:style='outer' xmlns:a='urn:shadow'/>",
+            "<a:span b:style='alias' a:class='restored'/>",
+        );
+        assert_positions_match_dom(&format!("{open}{children}</g>"));
+        let duplicate = format!("{open}{children}<a:span a:style='' b:style=''/></g>");
+        assert!(roxmltree::Document::parse(&duplicate).is_err());
+        let error = visit(&duplicate, Some("style"), &mut |_, _| Ok(())).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("duplicate expanded prepared XML attribute name")
+        );
+    }
+
+    #[test]
+    fn prepared_fragment_propagates_a_position_storage_failure() {
+        let mut visited = 0;
+        let error = visit("<g><p>text</p></g>", None, &mut |depth, _| {
+            visited += 1;
+            if depth == 1 {
+                Vec::<u8>::new().try_reserve(usize::MAX)?;
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(visited, 2);
+        assert!(
+            error
+                .to_string()
+                .contains("prepared XML position allocation failed")
+        );
+    }
+
+    #[test]
+    fn prepared_fragment_admits_the_whole_root_before_publishing_edits() {
+        for xml in [
+            "<g><p>ok</p><p>&unknown;</p></g>",
+            "<g><p style='&nbsp;'>ok</p></g>",
+            "<g><p>ok&</p></g>",
+            "<g><p>ok]]></p></g>",
+            "<g><p>ok&#0;</p></g>",
+            "<g><p style='&#xD800;&nbsp;'/></g>",
+            "<g><p style='&#xFFFE;'/></g>",
+            "<g><p>ok\u{1}</p></g>",
+            "<g><p style='literal<angle'/></g>",
+            "<g><p a='one'b='two'/></g>",
+            "<g><p a='one' a='two'/></g>",
+            "<g><p xmlns:a='urn:x' xmlns:b='urn:&#120;' a:k='' b:k=''/></g>",
+            "<g><p xmlns='http://www.w3.org/XML/1998/namespac&#101;'/></g>",
+            "<g><xmlns:p/></g>",
+            "<g><p xmlns:x='urn:x'/><x:p/></g>",
+            "<g><p></p></g><p/>",
+            "<g><p></g>",
+            "<g><p></p>",
+        ] {
+            assert!(roxmltree::Document::parse(xml).is_err(), "{xml}");
+            assert!(
+                visit(xml, Some("style"), &mut |_, _| Ok(())).is_err(),
+                "{xml}"
+            );
+        }
+    }
+}
