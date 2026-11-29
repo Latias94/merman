@@ -8,7 +8,7 @@ use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCapti
 use merman_theme_contract::v2::{EdgeLabelBackground, Paint};
 
 // The viewport may exclude off-canvas ink, including markers.
-const CUTOUT_FRAME_OUTSET: f64 = 32.0;
+pub(super) const CUTOUT_FRAME_OUTSET: f64 = 32.0;
 
 #[derive(Clone, Copy)]
 pub(super) enum FlowchartCaptionClip {
@@ -40,11 +40,6 @@ fn stroke_outset(ctx: &FlowchartRenderCtx<'_>, key: FlowchartEdgeKey) -> Result<
         let _ = (ctx, key);
         Ok(None)
     }
-}
-
-#[cfg(feature = "native-compact")]
-pub(super) fn frame_outset(ctx: &FlowchartRenderCtx<'_>, key: FlowchartEdgeKey) -> Result<f64> {
-    Ok(CUTOUT_FRAME_OUTSET + stroke_outset(ctx, key)?.unwrap_or_default())
 }
 
 pub(super) fn applies(ctx: &FlowchartRenderCtx<'_>, services: &FlowchartSvgServices<'_>) -> bool {

@@ -349,7 +349,19 @@ struct EdgeSpan {
     dotted: bool,
     start_marker: bool,
     end_marker: bool,
-    cutout: Option<usize>,
+    shaft: Rect,
+    caption: Option<Rect>,
+}
+
+fn command_endpoint(command: &ScenePathCommand) -> Option<[f64; 2]> {
+    match *command {
+        ScenePathCommand::MoveTo(point)
+        | ScenePathCommand::LineTo(point)
+        | ScenePathCommand::QuadTo { end: point, .. }
+        | ScenePathCommand::CubicTo { end: point, .. }
+        | ScenePathCommand::ArcTo { end: point, .. } => Some(point),
+        ScenePathCommand::Close => None,
+    }
 }
 
 fn mirrored_arrow_commands(
@@ -597,10 +609,8 @@ fn render_scene(
     }
     let mut commands = Vec::new();
     let mut ranges = Vec::new();
-    let mut windows = Vec::new();
     let mut captions = Captions::new(!grouped);
     let mut edge_ink: Option<Rect> = None;
-    let use_cutouts = edge_label_cutout::applies(ctx, services);
     meter.charge_emit_work(edges.len())?;
     reserve(&mut ranges, edges.len())?;
     let mut scratch = FlowchartEdgeDataPointsScratch::default();
@@ -722,21 +732,14 @@ fn render_scene(
                 let Some(diameter) = diameter else {
                     continue;
                 };
-                let [left, top] = match command {
-                    Some(
-                        ScenePathCommand::MoveTo(point)
-                        | ScenePathCommand::LineTo(point)
-                        | ScenePathCommand::QuadTo { end: point, .. }
-                        | ScenePathCommand::CubicTo { end: point, .. }
-                        | ScenePathCommand::ArcTo { end: point, .. },
-                    ) => *point,
-                    _ => return Err(invalid("missing Flowchart compact marker position")),
-                };
+                let [left, top] = command
+                    .and_then(command_endpoint)
+                    .ok_or_else(|| invalid("missing Flowchart compact marker position"))?;
                 ink = ink.union(Rect::from_center_size((left, top), (diameter, diameter)));
             }
             edge_ink = Some(edge_ink.map_or(ink, |bounds| bounds.union(ink)));
         }
-        let gap = captions.push(
+        let caption = captions.push(
             ctx,
             hierarchy,
             edge,
@@ -747,31 +750,27 @@ fn render_scene(
         if let Some(offsets) = &mut group_offsets {
             offsets.captions.push(captions.item_count());
         }
-        let cutout = if let Some(gap) = gap.filter(|_| use_cutouts) {
-            element_count = element_count
-                .checked_add(3)
-                .ok_or_else(|| meter.arithmetic_overflow())?;
-            meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
-            let outset = edge_label_cutout::frame_outset(ctx, edge.key)?;
-            let index = windows.len();
-            reserve(&mut windows, 1)?;
-            windows.push(SceneClipWindow {
-                frame: scene_box(shaft.union(gap).inflate(outset, outset)),
-                cutout: scene_box(gap),
-            });
-            Some(index)
-        } else {
-            None
-        };
         ranges.push(EdgeSpan {
             commands: start..commands.len(),
             stroke_width,
             dotted: edge.edge.stroke_kind == FlowEdgeStroke::Dotted,
             start_marker,
             end_marker,
-            cutout,
+            shaft,
+            caption,
         });
     }
+    let windows = if line_color.alpha > 0.0 && edge_label_cutout::applies(ctx, services) {
+        captions::shaft_windows(
+            &ranges,
+            &commands,
+            [start_marker_diameter, end_marker_diameter],
+            meter,
+            &mut element_count,
+        )?
+    } else {
+        Vec::new()
+    };
     meter.checkpoint(OperationPhase::Emit)?;
 
     if let Some(ink) = captions.bounds() {
@@ -802,7 +801,7 @@ fn render_scene(
         .view_box()
         .ok_or_else(|| invalid("Flowchart compact viewport has no viewBox"))?;
     reserve(&mut items, ranges.len())?;
-    for edge in ranges {
+    for (index, edge) in ranges.into_iter().enumerate() {
         let path = ScenePath {
             commands: &commands[edge.commands],
             paint: ScenePaint {
@@ -816,14 +815,20 @@ fn render_scene(
             start_marker: edge.start_marker.then_some(START_MARKER),
             end_marker: edge.end_marker.then_some(END_MARKER),
         };
-        let item = if let Some(index) = edge.cutout {
-            SceneItem::WindowedPath {
-                path,
-                window: &windows[index],
-            }
-        } else {
-            SceneItem::Path(path)
-        };
+        let item =
+            if let Some(window) = windows.get(index).filter(|window| !window.holes.is_empty()) {
+                let outset = edge_label_cutout::CUTOUT_FRAME_OUTSET + edge.stroke_width / 2.0;
+                SceneItem::WindowedPath {
+                    path,
+                    window: SceneClipWindow {
+                        frame: edge.shaft.inflate(outset, outset),
+                        cutouts: &window.holes,
+                        separate_markers: window.separate_markers,
+                    },
+                }
+            } else {
+                SceneItem::Path(path)
+            };
         items.push(item);
     }
     let runs = captions.runs(meter)?;

@@ -360,20 +360,20 @@ fn compact_scene_honors_cumulative_id_projection() {
     );
 }
 
+#[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
 #[test]
-fn compact_scene_escapes_text_runs_and_scopes_a_window_to_its_shaft() {
+fn compact_scene_escapes_text_runs_and_subtracts_overlapping_windows_once() {
     let commands = [
         ScenePathCommand::MoveTo([0.0, 10.0]),
         ScenePathCommand::LineTo([40.0, 10.0]),
     ];
     let window = SceneClipWindow {
-        frame: VIEW_BOX,
-        cutout: SceneBox {
-            x: 10.0,
-            y: 5.0,
-            width: 20.0,
-            height: 20.0,
-        },
+        frame: kurbo::Rect::new(-5.0, -10.0, 95.0, 60.0),
+        cutouts: &[
+            kurbo::Rect::new(10.0, 5.0, 30.0, 25.0),
+            kurbo::Rect::new(20.0, 5.0, 35.0, 25.0),
+        ],
+        separate_markers: true,
     };
     let runs = [
         SceneTextRun {
@@ -393,9 +393,9 @@ fn compact_scene_escapes_text_runs_and_scopes_a_window_to_its_shaft() {
                 commands: &commands,
                 paint: ScenePaint::default(),
                 start_marker: None,
-                end_marker: None,
+                end_marker: Some(SceneMarkerRef(0)),
             },
-            window: &window,
+            window,
         },
         SceneItem::TextRuns(SceneTextRuns {
             runs: &runs,
@@ -417,9 +417,10 @@ fn compact_scene_escapes_text_runs_and_scopes_a_window_to_its_shaft() {
         effects: None,
         items: &items,
     }];
-    let scene = scene(&[], &groups);
     let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
-    let svg = write_svg(&scene, scope(), &meter).unwrap();
+    let svg = with_sequence_paint(|reference| {
+        write_svg(&scene(reference.markers, &groups), scope(), &meter).unwrap()
+    });
     let parsed = roxmltree::Document::parse(&svg).unwrap();
     let group = parsed.root_element().last_element_child().unwrap();
     let clip = group
@@ -430,7 +431,7 @@ fn compact_scene_escapes_text_runs_and_scopes_a_window_to_its_shaft() {
     assert_eq!(clip.attribute("id"), Some("seq-main-scene-window-0-0"));
     assert_eq!(
         clip.first_element_child().unwrap().attribute("d"),
-        Some("M-5 -10H95V60H-5ZM10 5V25H30V5Z"),
+        Some("M-5 -10H95V60H-5ZM10 5V25H35V5Z"),
     );
     let shaft = clip
         .parent_element()
@@ -441,6 +442,16 @@ fn compact_scene_escapes_text_runs_and_scopes_a_window_to_its_shaft() {
         shaft.attribute("clip-path"),
         Some("url(#seq-main-scene-window-0-0)")
     );
+    assert!(shaft.attribute("marker-end").is_none());
+    let marker_carrier = shaft.next_sibling_element().unwrap();
+    assert_eq!(marker_carrier.attribute("d"), shaft.attribute("d"));
+    assert_eq!(marker_carrier.attribute("stroke"), Some("none"));
+    assert_eq!(marker_carrier.attribute("aria-hidden"), Some("true"));
+    assert_eq!(
+        marker_carrier.attribute("marker-end"),
+        Some("url(#seq-main-scene-marker-0)")
+    );
+    assert!(marker_carrier.attribute("clip-path").is_none());
     let text = group.last_element_child().unwrap();
     assert_eq!(text.attribute("textLength"), Some("82.5"));
     assert_eq!(text.attribute("lengthAdjust"), Some("spacingAndGlyphs"));

@@ -1,15 +1,16 @@
 use std::sync::Arc;
 
-use kurbo::Rect;
+use kurbo::{Arc as EllipseArc, BezPath, Point, Rect, SvgArc, Vec2};
 use merman_model::OperationPhase;
 use merman_render_core::{
     LayoutLabel, Result,
     math::contains_delimited_math,
     paint_scene::{
-        SceneColor, SceneItem, ScenePaint, SceneRect, SceneStroke, SceneTextAnchor,
-        SceneTextBaseline, SceneTextRun, SceneTextRuns, SceneTextStyle,
+        SceneColor, SceneItem, ScenePaint, ScenePathCommand, SceneRect, SceneStroke,
+        SceneTextAnchor, SceneTextBaseline, SceneTextRun, SceneTextRuns, SceneTextStyle,
     },
     resources::OperationWorkMeter,
+    svg_output::cutout::{CaptionCutouts, marker_overlaps},
     text::{
         literal_label::FlowchartSvgWidthMode, svg_label::SVG_SOURCE_WORD_LINE_HEIGHT_EM,
         trim_html_collapsible_ascii_whitespace,
@@ -28,9 +29,155 @@ use crate::{
 };
 
 use super::{
-    FlowchartRenderCtx, admit_token, reserve, resolved_color, scene_box, solid_color,
-    text::RetainedRows, unsupported,
+    EdgeSpan, FlowchartRenderCtx, admit_token, canonicalize_number, command_endpoint, reserve,
+    resolved_color, scene_box, solid_color, text::RetainedRows, unsupported,
 };
+
+pub(super) struct ShaftWindow {
+    pub(super) holes: Vec<Rect>,
+    pub(super) separate_markers: bool,
+}
+
+pub(super) fn shaft_windows(
+    edges: &[EdgeSpan],
+    commands: &[ScenePathCommand],
+    marker_diameters: [Option<f64>; 2],
+    work: &OperationWorkMeter,
+    elements: &mut usize,
+) -> Result<Vec<ShaftWindow>> {
+    work.charge_emit_work(edges.len())?;
+    let captions = CaptionCutouts::new(edges.iter().filter_map(|edge| edge.caption), work)?;
+    let mut windows = Vec::new();
+    if captions.is_empty() {
+        return Ok(windows);
+    }
+    reserve(&mut windows, edges.len())?;
+    let mut path = BezPath::new();
+    for edge in edges {
+        let commands = &commands[edge.commands.clone()];
+        work.charge_emit_work(commands.len())?;
+        shaft_geometry(commands, &mut path);
+        let outset = canonicalize_number(edge.stroke_width) / 2.0;
+        let holes = captions.path_holes(&path, outset, work)?;
+        let separate_markers = !holes.is_empty()
+            && [
+                (commands.first(), edge.start_marker),
+                (commands.last(), edge.end_marker),
+            ]
+            .into_iter()
+            .zip(marker_diameters)
+            .any(|((command, enabled), diameter)| {
+                enabled
+                    && command
+                        .and_then(command_endpoint)
+                        .zip(diameter)
+                        .is_some_and(|(end, diameter)| {
+                            marker_overlaps(&holes, svg_point(end), diameter / 2.0 + outset)
+                        })
+            });
+        if !holes.is_empty() {
+            *elements = elements
+                .checked_add(3 + usize::from(separate_markers))
+                .ok_or_else(|| work.arithmetic_overflow())?;
+            work.preflight_svg_element_count(*elements, OperationPhase::Emit)?;
+        }
+        windows.push(ShaftWindow {
+            holes,
+            separate_markers,
+        });
+    }
+    Ok(windows)
+}
+
+fn svg_point(point: [f64; 2]) -> Point {
+    let [x, y] = point.map(canonicalize_number);
+    Point::new(x, y)
+}
+
+fn shaft_geometry(commands: &[ScenePathCommand], path: &mut BezPath) {
+    path.truncate(0);
+    for command in commands {
+        match *command {
+            ScenePathCommand::MoveTo(at) => path.move_to(svg_point(at)),
+            ScenePathCommand::LineTo(end) => path.line_to(svg_point(end)),
+            ScenePathCommand::QuadTo { control, end } => {
+                path.quad_to(svg_point(control), svg_point(end));
+            }
+            ScenePathCommand::CubicTo {
+                control1,
+                control2,
+                end,
+            } => path.curve_to(svg_point(control1), svg_point(control2), svg_point(end)),
+            ScenePathCommand::ArcTo {
+                radii,
+                large_arc,
+                clockwise,
+                end,
+            } => {
+                let [rx, ry] = radii.map(canonicalize_number);
+                let arc = SvgArc {
+                    from: path.current_position().unwrap_or_default(),
+                    to: svg_point(end),
+                    radii: Vec2::new(rx, ry),
+                    x_rotation: 0.0,
+                    large_arc,
+                    sweep: clockwise,
+                };
+                if let Some(arc) = EllipseArc::from_svg_arc(&arc) {
+                    arc.to_cubic_beziers(0.1, |a, b, end| path.curve_to(a, b, end));
+                } else {
+                    path.line_to(arc.to);
+                }
+            }
+            ScenePathCommand::Close => path.close_path(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn crossing_shaft_uses_foreign_caption_windows_and_preserves_its_arrow() {
+    let own = Rect::new(15.0, -5.0, 35.0, 5.0);
+    let other = Rect::new(25.0, -5.0, 45.0, 5.0);
+    let ends = [
+        ([0., 0.], [90., 0.]),
+        ([0., 8.], [90., 8.]),
+        ([30., 20.], [30., 4.]),
+    ];
+    let commands: Vec<_> = ends
+        .into_iter()
+        .flat_map(|(start, end)| {
+            [
+                ScenePathCommand::MoveTo(start),
+                ScenePathCommand::LineTo(end),
+            ]
+        })
+        .collect();
+    let edges: Vec<_> = [Some(own), Some(other), None]
+        .into_iter()
+        .enumerate()
+        .map(|(index, caption)| EdgeSpan {
+            commands: 2 * index..2 * index + 2,
+            stroke_width: 2.0,
+            dotted: false,
+            start_marker: false,
+            end_marker: true,
+            shaft: Rect::from_points(svg_point(ends[index].0), svg_point(ends[index].1)),
+            caption,
+        })
+        .collect();
+    let work =
+        OperationWorkMeter::new(merman_render_core::resources::RenderResourcePolicy::default());
+    let mut elements = 3;
+    let windows =
+        shaft_windows(&edges, &commands, [None, Some(12.0)], &work, &mut elements).unwrap();
+    assert_eq!(windows[0].holes, [own, other]);
+    assert!(!windows[0].separate_markers);
+    assert!(windows[1].holes.is_empty());
+    assert_eq!(windows[2].holes, [own, other]);
+    assert!(windows[2].separate_markers);
+    assert_eq!(elements, 10);
+}
 
 struct Caption {
     rows: RetainedRows,

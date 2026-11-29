@@ -94,6 +94,7 @@ fn shaft_nodes<'a, 'input>(
 ) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
     root.descendants().filter(|node| {
         node.has_tag_name("path")
+            && node.attribute("aria-hidden") != Some("true")
             && (node.attribute("data-edge") == Some("true")
                 || node.parent().is_some_and(|group| {
                     group.has_tag_name("g") && group.attribute("data-scene-role") == Some("edge")
@@ -1382,6 +1383,55 @@ fn compact_flowchart_shoal_cuts_out_a_transparent_caption_with_exact_limits() {
             Err(RenderError::ResourceLimitExceeded(error)) if error.id == name
         ));
     }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn compact_flowchart_shoal_uses_the_automatic_caption_plate_on_transparent_dark_canvas() {
+    use merman::theme::Appearance;
+
+    let source = "flowchart LR\nA[Plan] -->|Review| B[Check]";
+    let request = compact_request()
+        .with_native_theme(ThemeSelection::preset(
+            BuiltinPreset::Monograph,
+            Some(Appearance::Dark),
+        ))
+        .with_background(Color::TRANSPARENT);
+    let svg = render_with_config(SHOAL_CONFIG, source, request).unwrap();
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let root = doc.root_element();
+    let label = root
+        .children()
+        .find(|node| node.attribute("data-scene-role") == Some("edge-label"))
+        .unwrap();
+    let plate = label
+        .children()
+        .find(|node| node.has_tag_name("rect"))
+        .unwrap();
+    let text = label
+        .children()
+        .find(|node| node.has_tag_name("text"))
+        .unwrap();
+    let fill = Color::parse(plate.attribute("fill").unwrap()).unwrap();
+    let ink = Color::parse(text.attribute("fill").unwrap()).unwrap();
+    let opacity: f64 = plate.attribute("fill-opacity").unwrap().parse().unwrap();
+    let radius: f64 = plate.attribute("rx").unwrap().parse().unwrap();
+    assert_eq!(opacity, 0.88);
+    assert!(radius > 0.0 && radius <= 10.0);
+    for host in [Color::rgb(0, 0, 0), Color::rgb(255, 255, 255)] {
+        assert!(ink.contrast(fill.composite(host, opacity)) >= 3.0);
+    }
+    let shaft = shaft_nodes(root).next().unwrap();
+    let clip = shaft.attribute("clip-path").unwrap();
+    let id = clip
+        .strip_prefix("url(#")
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap();
+    assert!(
+        root.descendants()
+            .any(|node| node.has_tag_name("clipPath") && node.attribute("id") == Some(id))
+    );
 }
 
 #[cfg(feature = "layout-elk")]
