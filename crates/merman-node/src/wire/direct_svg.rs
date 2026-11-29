@@ -3,15 +3,14 @@
 use std::sync::LazyLock;
 
 use merman_bindings_core::{
-    BindingEngine, BindingError, BindingOperationRequest, OperationControl, OperationKey,
-    OperationPhase,
+    BindingEngine, BindingError, OperationControl, OperationKey, OperationPhase,
 };
 use serde::Serialize;
 
 use super::{
     OPERATION_OPTIONS_JSON_LABEL, SuccessEnvelope, binding_boundary, caller_options_error,
     decode_operation_request_options, ensure_field, ensure_field_bytes, node_wire_contract,
-    producer_error, response_data_text, scan_bounded_json_text, validate_document_bytes,
+    producer_error, scan_bounded_json_text, validate_document_bytes, validate_response_data_field,
 };
 
 #[derive(Clone, Copy)]
@@ -60,13 +59,10 @@ pub(crate) fn execute_svg_with_admitted_control(
             .map_err(BindingError::cancelled)?;
         let data = match options {
             DirectSvgOptions::Json(_) => {
-                let request =
-                    BindingOperationRequest::new(OperationKey::Svg.id(), source.as_bytes())
-                        .with_control(control);
-                engine.execute_data_with_decoded_options(request, decoded)?
+                engine.execute_svg_text_with_decoded_options(source.as_bytes(), decoded, control)?
             }
             DirectSvgOptions::DiagramId(id) => {
-                engine.execute_svg_data_with_diagram_id(source.as_bytes(), id, control)?
+                engine.execute_svg_text_with_diagram_id(source.as_bytes(), id, control)?
             }
         };
         direct_svg_response(data)
@@ -187,8 +183,8 @@ pub(super) fn validate_direct_svg_framing(
     Ok(())
 }
 
-pub(super) fn direct_svg_response(data: Vec<u8>) -> Result<String, BindingError> {
-    let data = response_data_text(OperationKey::Svg, data)?;
+pub(super) fn direct_svg_response(data: String) -> Result<String, BindingError> {
+    validate_response_data_field(&data)?;
     static EMPTY_ENVELOPE: LazyLock<(usize, Result<(), String>)> = LazyLock::new(|| {
         let envelope = serde_json::to_string(&SuccessEnvelope::new(OperationKey::Svg, "", None))
             .expect("the fixed SVG response envelope is serializable");

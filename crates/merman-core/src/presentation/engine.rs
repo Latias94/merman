@@ -20,15 +20,14 @@ pub(crate) mod parse_pipeline;
 
 type ResolvedSiteConfig =
     std::result::Result<SourcePresentationConfig, theme::ThemeResolutionError>;
-type SiteAppearanceCache = BTreeMap<
-    (&'static str, MermaidThemeId),
-    std::result::Result<Arc<SiteAppearance>, Arc<theme::ThemeResolutionError>>,
->;
+type ResolvedSiteAppearance =
+    std::result::Result<Arc<SiteAppearance>, Arc<theme::ThemeResolutionError>>;
+type SiteAppearanceCache = BTreeMap<(&'static str, MermaidThemeId), ResolvedSiteAppearance>;
 
 #[derive(Clone, Debug)]
 struct SiteConfigInitialization {
     site_config: SourcePresentationConfig,
-    default_effective_config: ResolvedSiteConfig,
+    default_effective_config: ResolvedSiteAppearance,
     materialized_appearances: Arc<Mutex<SiteAppearanceCache>>,
 }
 
@@ -105,10 +104,14 @@ impl SiteConfigInitialization {
     }
 }
 
-fn build_default_effective_config(site_config: &SourcePresentationConfig) -> ResolvedSiteConfig {
+fn build_default_effective_config(
+    site_config: &SourcePresentationConfig,
+) -> ResolvedSiteAppearance {
     let mut effective_config = site_config.clone();
-    theme::apply_theme_defaults(&mut effective_config)?;
-    Ok(effective_config)
+    theme::apply_theme_defaults(&mut effective_config).map_err(Arc::new)?;
+    Ok(Arc::new(SiteAppearance::from_initialized(
+        effective_config.with_shared_sections(),
+    )))
 }
 
 fn merge_site_config_override(
@@ -237,8 +240,9 @@ impl MermaidEngine {
     pub(crate) fn default_effective_config(&self) -> Result<SourcePresentationConfig> {
         self.initialization
             .default_effective_config
-            .clone()
-            .map_err(Error::from)
+            .as_ref()
+            .map(SiteAppearance::fork)
+            .map_err(|error| Error::from(error.as_ref().clone()))
     }
 
     /// Overrides the "today" value used by diagrams that depend on local time (e.g. Gantt).

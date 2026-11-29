@@ -18,7 +18,7 @@ use crate::stylesheet::{FlowchartStylesheetRequest, title_css_class, write_flowc
 mod ids;
 mod ownership;
 pub use ids::{FlowchartDocumentId, FlowchartDocumentScope};
-pub use ownership::{FlowchartDocumentIdRequest, FlowchartDocumentIds};
+pub use ownership::{FlowchartDocumentIdRequest, FlowchartDocumentIdView, FlowchartDocumentIds};
 
 pub struct FlowchartSvgDocumentRequest<'a> {
     pub root_viewport: RootViewportContext<'a>,

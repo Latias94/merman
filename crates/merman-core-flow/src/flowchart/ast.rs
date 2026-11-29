@@ -248,6 +248,7 @@ struct StatementRecord {
 pub(super) struct StatementArena {
     records: Vec<StatementRecord>,
     construction_steps: usize,
+    has_subgraphs: bool,
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
@@ -287,6 +288,10 @@ impl StatementListBuilder {
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 impl StatementArena {
+    pub(super) fn mark_subgraph(&mut self) {
+        self.has_subgraphs = true;
+    }
+
     pub(super) fn checkpoint(
         &mut self,
         control: &merman_model::OperationControl,
@@ -301,6 +306,12 @@ impl StatementArena {
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 impl FlowchartAst {
+    pub(super) fn flat_statement_count(&self) -> Option<usize> {
+        // A failed push aborts parsing and EOF publishes only when every frame is closed.
+        // With no nested bodies, every arena record was linked into this root.
+        (!self.statements.has_subgraphs).then_some(self.statements.records.len())
+    }
+
     pub fn walk(&self) -> impl Iterator<Item = StatementEvent<'_>> + '_ {
         StatementWalk {
             arena: &self.statements,
@@ -382,6 +393,7 @@ mod tests {
             }
             let ast = syntax(&source);
             assert_eq!(ast.statements.records.len(), width);
+            assert_eq!(ast.flat_statement_count(), Some(width));
             assert_eq!(ast.statements.construction_steps, width * 2);
             let ids = ast
                 .walk()
@@ -428,6 +440,7 @@ mod tests {
             ]
         );
         assert_eq!(ast.statements.records.len(), 6);
+        assert_eq!(ast.flat_statement_count(), None);
         assert_eq!(ast.statements.construction_steps, 12);
     }
 

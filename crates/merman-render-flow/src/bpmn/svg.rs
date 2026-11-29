@@ -13,7 +13,7 @@ use merman_render_core::{
     xml::escape_attr_display,
 };
 
-use crate::document::FlowchartDocumentIds;
+use crate::document::FlowchartDocumentIdView;
 
 use super::{BpmnGeometry, BpmnShape, ICON_SIZE};
 
@@ -28,7 +28,7 @@ pub struct BpmnSvgRequest<'a> {
     pub theme_style: &'a str,
     pub icon: Option<&'a str>,
     pub node_id: &'a str,
-    pub document_ids: &'a FlowchartDocumentIds,
+    pub document_ids: FlowchartDocumentIdView<'a>,
     pub icon_registry: Option<&'a IconRegistry>,
     pub config: &'a PresentationConfig,
     pub work_meter: &'a OperationWorkMeter,
@@ -314,7 +314,7 @@ mod tests {
     };
     use quick_xml::{Reader, events::Event};
 
-    use crate::document::FlowchartDocumentIdRequest;
+    use crate::document::{FlowchartDocumentIdRequest, FlowchartDocumentIds};
 
     fn assert_event_rings(svg: &str, expected: usize, stroke_width: &str) {
         let mut reader = Reader::from_str(svg);
@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn bpmn_event_checks_sink_before_a_missing_glyph_scope() {
-        let document_ids = FlowchartDocumentIds::prepare(FlowchartDocumentIdRequest {
+        let id_request = FlowchartDocumentIdRequest {
             diagram_id: SvgId::new("diagram").unwrap(),
             edge_order: &[],
             node_dom_index: &Default::default(),
@@ -530,7 +530,8 @@ mod tests {
             layout_nodes: &[],
             swimlane_nodes: None,
             swimlane_lanes: None,
-        });
+        };
+        let document_ids = FlowchartDocumentIds::prepare(id_request);
         let config = strict_config();
         for shape in [BpmnShape::Intermediate, BpmnShape::Gateway] {
             let policy = RenderResourcePolicy::unbounded_for_trusted_input()
@@ -548,7 +549,7 @@ mod tests {
                 theme_style: "",
                 icon: Some("bpmn:message"),
                 node_id: "absent",
-                document_ids: &document_ids,
+                document_ids: id_request.view(&document_ids),
                 icon_registry: None,
                 config: &config,
                 work_meter: &work_meter,

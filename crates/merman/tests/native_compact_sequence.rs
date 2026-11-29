@@ -258,11 +258,7 @@ fn compact_sequence_projects_visible_title_separately_from_accessibility_metadat
             root.attribute("aria-labelledby"),
             accessible.attribute("id")
         );
-        let annotation = root
-            .children()
-            .filter(roxmltree::Node::is_element)
-            .last()
-            .unwrap();
+        let annotation = root.children().rfind(roxmltree::Node::is_element).unwrap();
         assert_eq!(annotation.attribute("data-scene-role"), Some("annotation"));
         let visible = annotation.first_element_child().unwrap();
         assert!(visible.has_tag_name("text"));

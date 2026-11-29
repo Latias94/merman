@@ -217,20 +217,22 @@ impl<'a> FlowchartRenderCtx<'a> {
         })
     }
 
-    pub fn document_ids(&self) -> &super::document_ids::FlowchartDocumentIds {
-        self.document_ids.get_or_init(|| {
-            super::document_ids::FlowchartDocumentIds::prepare(
-                super::document_ids::FlowchartDocumentIdRequest {
-                    diagram_id: self.diagram_id,
-                    edge_order: &self.edge_order,
-                    node_dom_index: &self.node_dom_index,
-                    subgraph_index_by_id: &self.subgraph_indices_by_id,
-                    layout_nodes: self.layout.nodes,
-                    swimlane_nodes: self.swimlane_layout.map(|layout| layout.nodes),
-                    swimlane_lanes: self.swimlane_layout.map(|layout| layout.lanes),
-                },
-            )
-        })
+    pub fn document_ids(&self) -> super::document_ids::FlowchartDocumentIdView<'_> {
+        use super::document_ids::{FlowchartDocumentIdRequest, FlowchartDocumentIds};
+
+        let request = FlowchartDocumentIdRequest {
+            diagram_id: self.diagram_id,
+            edge_order: &self.edge_order,
+            node_dom_index: &self.node_dom_index,
+            subgraph_index_by_id: &self.subgraph_indices_by_id,
+            layout_nodes: self.layout.nodes,
+            swimlane_nodes: self.swimlane_layout.map(|layout| layout.nodes),
+            swimlane_lanes: self.swimlane_layout.map(|layout| layout.lanes),
+        };
+        let ids = self
+            .document_ids
+            .get_or_init(|| FlowchartDocumentIds::prepare(request));
+        request.view(ids)
     }
 
     pub(in crate::svg) fn subgraph_has_children(&self, id: &str) -> bool {

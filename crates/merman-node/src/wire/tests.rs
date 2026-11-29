@@ -151,18 +151,12 @@ fn direct_svg_response_matches_escaped_envelope_and_field_limits() {
     let mut escaped = String::from("\"\\\t\n\r\u{8}\u{c}\u{1f}é🧪\u{2028}\u{2029}/");
     let initial_wire =
         serde_json::to_string(&SuccessEnvelope::new(operation, &escaped, None)).unwrap();
-    assert_eq!(
-        direct_svg_response(escaped.as_bytes().to_vec()).unwrap(),
-        escaped
-    );
+    assert_eq!(direct_svg_response(escaped.clone()).unwrap(), escaped);
     let max_wire_bytes = contract.documents.response.max_utf8_bytes;
     let remaining = max_wire_bytes - initial_wire.len();
     escaped.push_str(&"\0".repeat(remaining / 6));
     escaped.push_str(&"x".repeat(remaining % 6));
-    assert_eq!(
-        direct_svg_response(escaped.as_bytes().to_vec()).unwrap(),
-        escaped
-    );
+    assert_eq!(direct_svg_response(escaped.clone()).unwrap(), escaped);
     assert_eq!(
         success_data_envelope(operation, escaped.as_bytes().to_vec(), None)
             .unwrap()
@@ -171,7 +165,7 @@ fn direct_svg_response_matches_escaped_envelope_and_field_limits() {
     );
 
     let max_field_bytes = contract.fields.data_utf8_bytes;
-    let exact_field = vec![b'x'; max_field_bytes];
+    let exact_field = "x".repeat(max_field_bytes);
     assert_eq!(
         direct_svg_response(exact_field).unwrap().len(),
         max_field_bytes
@@ -179,17 +173,18 @@ fn direct_svg_response_matches_escaped_envelope_and_field_limits() {
 
     escaped.push('x');
     for (data, expected) in [
-        (escaped.into_bytes(), "wire limit"),
+        (escaped, "wire limit"),
         // This exceeds both ceilings. The decoded field keeps priority.
-        (vec![0; max_field_bytes + 1], "field limit"),
-        (vec![0xff], "non-UTF-8"),
+        ("\0".repeat(max_field_bytes + 1), "field limit"),
     ] {
         let direct = direct_svg_response(data.clone()).unwrap_err();
-        let legacy = success_data_envelope(operation, data, None).unwrap_err();
+        let legacy = success_data_envelope(operation, data.into_bytes(), None).unwrap_err();
         assert_eq!(direct.status(), legacy.status());
         assert_eq!(direct.message(), legacy.message());
         assert!(direct.message().contains(expected), "{direct:?}");
     }
+    let non_utf8 = success_data_envelope(operation, vec![0xff], None).unwrap_err();
+    assert!(non_utf8.message().contains("non-UTF-8"), "{non_utf8:?}");
 }
 
 #[cfg(not(target_arch = "wasm32"))]

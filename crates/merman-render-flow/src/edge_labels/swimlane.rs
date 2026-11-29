@@ -21,7 +21,7 @@ use merman_theme_contract::v2::Color;
 
 use super::FlowchartEdgeLabelText;
 use crate::{
-    document::FlowchartDocumentIds,
+    document::FlowchartDocumentIdView,
     projection::FlowchartRenderEdgeRef,
     style::{
         compiled::FlowchartCompiledStyles, first_label_rect_style,
@@ -44,7 +44,7 @@ pub struct SwimlaneEdgeLabel<'a> {
 
 pub struct SwimlaneEdgeLabelPaint<'a> {
     pub node_id: &'a str,
-    pub document_ids: &'a FlowchartDocumentIds,
+    pub document_ids: FlowchartDocumentIdView<'a>,
     pub position: LayoutPoint,
     pub size: Size,
     pub sampled_backdrop: Option<Color>,
@@ -311,8 +311,10 @@ fn swimlane_svg_edge_label_text_style(
 mod tests {
     use super::*;
     use crate::{
-        class_style::FlowchartClassDefinitions, document::FlowchartDocumentIdRequest,
-        edge_labels::ordinary::flowchart_svg_edge_label_text_style, projection::FlowchartEdgeKey,
+        class_style::FlowchartClassDefinitions,
+        document::{FlowchartDocumentIdRequest, FlowchartDocumentIds},
+        edge_labels::ordinary::flowchart_svg_edge_label_text_style,
+        projection::FlowchartEdgeKey,
         style::FlowchartEdgeStylePlan,
     };
     use merman_model::{families::flowchart::FlowchartModel, presentation::PresentationConfig};
@@ -360,7 +362,7 @@ mod tests {
         .unwrap();
         let text_style = TextStyle::default();
         styles.bind_terminal_typography(&text_style, true).unwrap();
-        let ids = FlowchartDocumentIds::prepare(FlowchartDocumentIdRequest {
+        let id_request = FlowchartDocumentIdRequest {
             diagram_id: SvgId::new("swimlane").unwrap(),
             edge_order: &[edge],
             node_dom_index: &Default::default(),
@@ -377,7 +379,8 @@ mod tests {
             }],
             swimlane_nodes: None,
             swimlane_lanes: None,
-        });
+        };
+        let document_ids = FlowchartDocumentIds::prepare(id_request);
         let measurer = OffsetMeasurer(DeterministicTextMeasurer::default());
         for (label, rows) in [("Caption", 1), ("Caption<br/>Details", 2)] {
             for (canonical, transform) in
@@ -400,7 +403,7 @@ mod tests {
                         &mut svg,
                         SwimlaneEdgeLabelPaint {
                             node_id: "label",
-                            document_ids: &ids,
+                            document_ids: id_request.view(&document_ids),
                             position: LayoutPoint { x: 0.0, y: 0.0 },
                             size: Size::new(80.0, 20.0),
                             sampled_backdrop: None,

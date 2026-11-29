@@ -122,9 +122,7 @@ impl RenderRequestPlan {
                     .render_prepared_svg_data(prepared, request, control)
                     .map_err(|error| classify_render_error(error, self.resource_profile))?,
             };
-            return Ok(crate::operation::BindingOperationOutput::plain(
-                svg.into_bytes(),
-            ));
+            return Ok(crate::operation::BindingOperationOutput::svg(svg, None));
         }
         let RenderOutput::Svg(svg) =
             self.render_input(input, merman::RenderTarget::Svg(request), control)?
@@ -141,8 +139,8 @@ impl RenderRequestPlan {
             None => None,
         };
         let output = crate::operation::BindingOperationOutput::svg(
-            output.into_parts().0.into_bytes(),
-            theme_outcome,
+            output.into_parts().0,
+            Some(theme_outcome),
         )
         .with_layout_adaptation(layout_adaptation);
         #[cfg(feature = "layout-shoal")]

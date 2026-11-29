@@ -10,23 +10,16 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{FlowchartDocumentId, FlowchartDocumentScope};
 use crate::projection::{FlowchartEdgeKey, FlowchartRenderEdgeRef};
 
-#[derive(Debug, Clone, Copy)]
-enum FlowchartNodeDocumentId {
-    Node(usize),
-    Subgraph(usize),
-}
-
-/// Assigns generated IDs to prepared layout and semantic owners.
+/// Stores the document scope and the SVG-specific owner indices.
 #[derive(Debug)]
 pub struct FlowchartDocumentIds {
     scope: FlowchartDocumentScope,
     edge_ids: FxHashSet<FlowchartEdgeKey>,
-    node_ids: FxHashMap<String, FlowchartNodeDocumentId>,
-    cluster_ids: FxHashMap<String, usize>,
     lane_ids: FxHashMap<String, usize>,
     synthetic_label_ids: FxHashMap<String, usize>,
 }
 
+#[derive(Clone, Copy)]
 pub struct FlowchartDocumentIdRequest<'plan, 'data> {
     pub diagram_id: SvgId<'plan>,
     pub edge_order: &'plan [FlowchartRenderEdgeRef<'data>],
@@ -37,32 +30,29 @@ pub struct FlowchartDocumentIdRequest<'plan, 'data> {
     pub swimlane_lanes: Option<&'data [SwimlaneLaneLayout]>,
 }
 
+/// Generated IDs with borrowed node and subgraph ordinals from the SVG context.
+#[derive(Clone, Copy)]
+pub struct FlowchartDocumentIdView<'a> {
+    ids: &'a FlowchartDocumentIds,
+    node_dom_index: &'a FxHashMap<&'a str, usize>,
+    subgraph_index_by_id: &'a FxHashMap<&'a str, usize>,
+}
+
+impl<'plan> FlowchartDocumentIdRequest<'plan, '_> {
+    pub fn view(self, ids: &'plan FlowchartDocumentIds) -> FlowchartDocumentIdView<'plan> {
+        FlowchartDocumentIdView {
+            ids,
+            node_dom_index: self.node_dom_index,
+            subgraph_index_by_id: self.subgraph_index_by_id,
+        }
+    }
+}
+
 impl FlowchartDocumentIds {
     pub fn prepare(request: FlowchartDocumentIdRequest<'_, '_>) -> Self {
         let scope = FlowchartDocumentScope::new(request.diagram_id);
 
         let edge_ids = request.edge_order.iter().map(|edge| edge.key).collect();
-
-        let mut node_ids = FxHashMap::default();
-        node_ids.reserve(request.node_dom_index.len() + request.subgraph_index_by_id.len());
-        for (&raw_id, &dom_index) in request.node_dom_index {
-            node_ids.insert(raw_id.to_owned(), FlowchartNodeDocumentId::Node(dom_index));
-        }
-        for (&raw_id, &subgraph_index) in request.subgraph_index_by_id {
-            // Projected edge endpoints can also register a collapsed subgraph in the node
-            // ordinal map. Its owner remains the subgraph, whose ordinal namespace is separate
-            // from parser-assigned node ordinals (notably Agentflow connectors).
-            node_ids.insert(
-                raw_id.to_owned(),
-                FlowchartNodeDocumentId::Subgraph(subgraph_index),
-            );
-        }
-
-        let cluster_ids = request
-            .subgraph_index_by_id
-            .iter()
-            .map(|(&raw_id, &subgraph_index)| (raw_id.to_owned(), subgraph_index))
-            .collect();
 
         let lane_ids = request
             .swimlane_lanes
@@ -74,90 +64,95 @@ impl FlowchartDocumentIds {
 
         let mut synthetic_label_ids = FxHashMap::default();
         let swimlane_node_count = request.swimlane_nodes.map_or(0, |nodes| nodes.len());
-        synthetic_label_ids.reserve(request.layout_nodes.len() + swimlane_node_count);
-        for (layout_index, node) in request.layout_nodes.iter().enumerate() {
-            if !node_ids.contains_key(node.id.as_str()) {
-                synthetic_label_ids
-                    .entry(node.id.clone())
-                    .or_insert(layout_index);
+        let layout_ids = request.layout_nodes.iter().map(|node| Some(&node.id));
+        let swimlane_label_ids = request
+            .swimlane_nodes
+            .into_iter()
+            .flatten()
+            .map(|node| node.is_edge_label.then_some(&node.id));
+        for (index, id) in layout_ids.chain(swimlane_label_ids).enumerate() {
+            let Some(id) = id else {
+                continue;
+            };
+            if request.node_dom_index.contains_key(id.as_str())
+                || request.subgraph_index_by_id.contains_key(id.as_str())
+            {
+                continue;
             }
-        }
-        let swimlane_offset = request.layout_nodes.len();
-        for (swimlane_index, node) in request.swimlane_nodes.into_iter().flatten().enumerate() {
-            if node.is_edge_label && !node_ids.contains_key(node.id.as_str()) {
-                synthetic_label_ids
-                    .entry(node.id.clone())
-                    .or_insert(swimlane_offset + swimlane_index);
+            if synthetic_label_ids.is_empty() {
+                synthetic_label_ids.reserve(request.layout_nodes.len() + swimlane_node_count);
             }
+            synthetic_label_ids.entry(id.clone()).or_insert(index);
         }
 
         Self {
             scope,
             edge_ids,
-            node_ids,
-            cluster_ids,
             lane_ids,
             synthetic_label_ids,
         }
     }
 
-    pub fn scope(&self) -> &FlowchartDocumentScope {
-        &self.scope
-    }
-
-    pub fn edge(&self, key: FlowchartEdgeKey) -> Option<FlowchartDocumentId<'_>> {
-        self.edge_ids.contains(&key).then(|| {
-            self.scope
-                .edge(key.semantic_index(), key.self_loop_segment_order())
-        })
-    }
-
-    pub fn node(&self, raw_id: &str) -> Option<FlowchartDocumentId<'_>> {
-        self.node_ids.get(raw_id).map(|&owner| match owner {
-            FlowchartNodeDocumentId::Node(ordinal) => self.scope.node(ordinal),
-            FlowchartNodeDocumentId::Subgraph(ordinal) => self.scope.subgraph_node(ordinal),
-        })
-    }
-
-    pub fn cluster(&self, raw_id: &str) -> Option<FlowchartDocumentId<'_>> {
-        self.cluster_ids
-            .get(raw_id)
-            .map(|&ordinal| self.scope.cluster(ordinal))
-    }
-
-    pub fn lane(&self, raw_id: &str) -> Option<FlowchartDocumentId<'_>> {
-        self.lane_ids
-            .get(raw_id)
-            .map(|&ordinal| self.scope.lane(ordinal))
-    }
-
-    pub fn synthetic_label(&self, raw_id: &str) -> Option<FlowchartDocumentId<'_>> {
-        self.synthetic_label_ids
-            .get(raw_id)
-            .map(|&ordinal| self.scope.synthetic_label(ordinal))
-    }
-
-    pub fn icon_scope(&self, raw_node_id: &str) -> Option<String> {
-        // Iconify rewrites fragment ids from this unescaped logical prefix. Materialize only this
-        // one node-local boundary; XML/CSS escaping happens later inside the icon renderer.
-        self.node(raw_node_id).map(|id| format!("{id}-icon"))
-    }
-
     #[cfg(test)]
     fn compact_owner_count(&self) -> usize {
-        self.edge_ids.len()
-            + self.node_ids.len()
-            + self.cluster_ids.len()
-            + self.lane_ids.len()
-            + self.synthetic_label_ids.len()
+        self.edge_ids.len() + self.lane_ids.len() + self.synthetic_label_ids.len()
     }
 
     #[cfg(test)]
     fn compact_owner_payload_bytes(&self) -> usize {
         self.edge_ids.len() * std::mem::size_of::<FlowchartEdgeKey>()
-            + self.node_ids.len() * std::mem::size_of::<(String, FlowchartNodeDocumentId)>()
-            + (self.cluster_ids.len() + self.lane_ids.len() + self.synthetic_label_ids.len())
+            + (self.lane_ids.len() + self.synthetic_label_ids.len())
                 * std::mem::size_of::<(String, usize)>()
+    }
+}
+
+impl<'a> FlowchartDocumentIdView<'a> {
+    pub fn scope(self) -> &'a FlowchartDocumentScope {
+        &self.ids.scope
+    }
+
+    pub fn edge(self, key: FlowchartEdgeKey) -> Option<FlowchartDocumentId<'a>> {
+        self.ids.edge_ids.contains(&key).then(|| {
+            self.ids
+                .scope
+                .edge(key.semantic_index(), key.self_loop_segment_order())
+        })
+    }
+
+    pub fn node(self, raw_id: &str) -> Option<FlowchartDocumentId<'a>> {
+        // A collapsed group can be an edge endpoint with a node ordinal. Its subgraph
+        // ordinal owns the ID so it cannot alias a parser-owned node or connector.
+        if let Some(&ordinal) = self.subgraph_index_by_id.get(raw_id) {
+            return Some(self.ids.scope.subgraph_node(ordinal));
+        }
+        self.node_dom_index
+            .get(raw_id)
+            .map(|&ordinal| self.ids.scope.node(ordinal))
+    }
+
+    pub fn cluster(self, raw_id: &str) -> Option<FlowchartDocumentId<'a>> {
+        self.subgraph_index_by_id
+            .get(raw_id)
+            .map(|&ordinal| self.ids.scope.cluster(ordinal))
+    }
+
+    pub fn lane(self, raw_id: &str) -> Option<FlowchartDocumentId<'a>> {
+        self.ids
+            .lane_ids
+            .get(raw_id)
+            .map(|&ordinal| self.ids.scope.lane(ordinal))
+    }
+
+    pub fn synthetic_label(self, raw_id: &str) -> Option<FlowchartDocumentId<'a>> {
+        self.ids
+            .synthetic_label_ids
+            .get(raw_id)
+            .map(|&ordinal| self.ids.scope.synthetic_label(ordinal))
+    }
+
+    pub fn icon_scope(self, raw_node_id: &str) -> Option<String> {
+        // Iconify needs the unescaped logical prefix. Its renderer handles XML and CSS escaping.
+        self.node(raw_node_id).map(|id| format!("{id}-icon"))
     }
 }
 
@@ -172,7 +167,7 @@ mod tests {
     fn collapsed_subgraph_endpoint_does_not_alias_a_parser_owned_node_ordinal() {
         let node_dom_index = FxHashMap::from_iter([("outer", 0), ("api", 0)]);
         let subgraph_index_by_id = FxHashMap::from_iter([("outer", 0)]);
-        let ids = FlowchartDocumentIds::prepare(FlowchartDocumentIdRequest {
+        let request = FlowchartDocumentIdRequest {
             diagram_id: SvgId::new("agentflow").unwrap(),
             edge_order: &[],
             node_dom_index: &node_dom_index,
@@ -180,7 +175,9 @@ mod tests {
             layout_nodes: &[],
             swimlane_nodes: None,
             swimlane_lanes: None,
-        });
+        };
+        let document_ids = FlowchartDocumentIds::prepare(request);
+        let ids = request.view(&document_ids);
 
         assert_eq!(
             ids.node("outer").unwrap().to_string(),
@@ -190,6 +187,7 @@ mod tests {
             ids.node("api").unwrap().to_string(),
             "agentflow-merman-flowchart-document-node-0"
         );
+        assert!(ids.cluster("api").is_none());
         assert_ne!(
             ids.node("outer").unwrap().to_string(),
             ids.cluster("outer").unwrap().to_string()
@@ -228,7 +226,7 @@ mod tests {
                     is_edge_label,
                 }
             });
-        let ids = FlowchartDocumentIds::prepare(FlowchartDocumentIdRequest {
+        let request = FlowchartDocumentIdRequest {
             diagram_id: SvgId::new("diagram").unwrap(),
             edge_order: &[],
             node_dom_index: &FxHashMap::from_iter([("semantic", 0)]),
@@ -236,7 +234,9 @@ mod tests {
             layout_nodes: &layout_nodes,
             swimlane_nodes: Some(&swimlane_nodes),
             swimlane_lanes: None,
-        });
+        };
+        let document_ids = FlowchartDocumentIds::prepare(request);
+        let ids = request.view(&document_ids);
 
         assert!(ids.synthetic_label("plain").is_none());
         assert!(ids.synthetic_label("semantic").is_none());
@@ -323,7 +323,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        let ids = FlowchartDocumentIds::prepare(FlowchartDocumentIdRequest {
+        let request = FlowchartDocumentIdRequest {
             diagram_id: SvgId::new(&diagram_id).unwrap(),
             edge_order: &edge_order,
             node_dom_index: &node_dom_index,
@@ -331,21 +331,23 @@ mod tests {
             layout_nodes: &layout_nodes,
             swimlane_nodes: None,
             swimlane_lanes: None,
-        });
+        };
+        let document_ids = FlowchartDocumentIds::prepare(request);
+        let ids = request.view(&document_ids);
 
         assert_eq!(
-            ids.compact_owner_count(),
-            EDGE_COUNT + NODE_COUNT + 2 * CLUSTER_COUNT + SYNTHETIC_COUNT
+            document_ids.compact_owner_count(),
+            EDGE_COUNT + SYNTHETIC_COUNT
         );
         assert_eq!(
             ids.scope().as_str().len(),
             diagram_id.len() + DOCUMENT_NAMESPACE.len() + 1
         );
-        let largest_compact_entry = std::mem::size_of::<(String, FlowchartNodeDocumentId)>()
-            .max(std::mem::size_of::<(String, usize)>())
-            .max(std::mem::size_of::<FlowchartEdgeKey>());
+        let largest_compact_entry =
+            std::mem::size_of::<(String, usize)>().max(std::mem::size_of::<FlowchartEdgeKey>());
         assert!(
-            ids.compact_owner_payload_bytes() <= ids.compact_owner_count() * largest_compact_entry,
+            document_ids.compact_owner_payload_bytes()
+                <= document_ids.compact_owner_count() * largest_compact_entry,
             "the inline owner payload is independent of the document namespace length"
         );
         assert_eq!(
@@ -384,7 +386,7 @@ mod tests {
             key,
             edge: &source_edge,
         });
-        let ids = FlowchartDocumentIds::prepare(FlowchartDocumentIdRequest {
+        let request = FlowchartDocumentIdRequest {
             diagram_id: SvgId::new("diagram").unwrap(),
             edge_order: &edge_order,
             node_dom_index: &FxHashMap::default(),
@@ -392,7 +394,9 @@ mod tests {
             layout_nodes: &[],
             swimlane_nodes: None,
             swimlane_lanes: None,
-        });
+        };
+        let document_ids = FlowchartDocumentIds::prepare(request);
+        let ids = request.view(&document_ids);
         let document_ids = edge_order
             .iter()
             .map(|edge| ids.edge(edge.key).unwrap().to_string())
