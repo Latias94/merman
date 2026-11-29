@@ -1,3 +1,8 @@
+use super::hierarchy_work::{
+    hierarchy_arena_plan_work_units, hierarchy_processor_work_units, hierarchy_work_units,
+    local_compound_preprocess_work_units, local_hierarchy_arena_plan_work_units,
+    local_hierarchy_work_units,
+};
 use super::plan::is_source_ported_processor;
 use super::*;
 use crate::graph::{LLabel, LNode, LNodeKind, LPort, Layer, PortSide, PortType};
@@ -11,6 +16,7 @@ use crate::p3order::{
     counting::CrossingsCounter, process_port_sides, sort_port_lists,
     sweep::minimize_crossings_layer_sweep_hierarchical_with_type,
 };
+use crate::work::{checked_mul, checked_sum};
 
 fn kinds(options: &LayeredOptions) -> Vec<ProcessorKind> {
     assemble_processors(options)
