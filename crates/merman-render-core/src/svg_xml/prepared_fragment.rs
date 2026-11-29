@@ -1,7 +1,7 @@
 //! Source positions in complete, renderer-produced label fragments.
 
 use super::{
-    is_xml_name_start_char, resolve_xml_reference_value, validate_xml_characters,
+    is_xml_name_char, is_xml_name_start_char, resolve_xml_reference_value, validate_xml_characters,
     validate_xml_qname, xml_validation_error,
 };
 use crate::xml_namespace::{Namespace, NamespaceScopes, XML_NAMESPACE, XMLNS_NAMESPACE};
@@ -37,6 +37,12 @@ pub enum FragmentEvent<'xml> {
     End(usize),
     Text(Range<usize>),
     Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FragmentPurpose {
+    Prepared,
+    RawXhtml,
 }
 
 #[derive(Default)]
@@ -130,6 +136,18 @@ pub fn visit<'xml>(
         xml,
         attribute_name,
         &mut |depth, event| visit(depth, event).map_err(allocation_error),
+        FragmentPurpose::Prepared,
+        None,
+    )
+}
+
+#[cfg(feature = "markdown-labels")]
+pub(crate) fn admit_raw_xhtml(xml: &str) -> Result<()> {
+    visit_impl(
+        xml,
+        None,
+        &mut |_, _| Ok(()),
+        FragmentPurpose::RawXhtml,
         None,
     )
 }
@@ -147,6 +165,7 @@ pub(crate) fn collect_text<'xml>(
             visit(depth, event);
             Ok(())
         },
+        FragmentPurpose::Prepared,
         Some(&mut decoded),
     )?;
     Ok(decoded.output)
@@ -156,6 +175,7 @@ fn visit_impl<'xml>(
     xml: &'xml str,
     attribute_name: Option<&str>,
     observe: &mut dyn FnMut(usize, FragmentEvent<'xml>) -> Result<()>,
+    purpose: FragmentPurpose,
     mut decoded: Option<&mut DecodedText>,
 ) -> Result<()> {
     let bom_bytes = if xml.starts_with('\u{feff}') { 3 } else { 0 };
@@ -174,8 +194,10 @@ fn visit_impl<'xml>(
             Err(quick_xml::Error::IllFormed(IllFormedError::MismatchedEndTag {
                 expected,
                 found,
-            })) if prepared_qname(&expected)
-                .is_ok_and(|name| prepared_qname(&found).is_ok_and(|other| name == other)) =>
+            })) if purpose == FragmentPurpose::Prepared
+                && prepared_qname(&expected, purpose).is_ok_and(|name| {
+                    prepared_qname(&found, purpose).is_ok_and(|other| name == other)
+                }) =>
             {
                 Event::End(BytesEnd::new(found))
             }
@@ -205,9 +227,10 @@ fn visit_impl<'xml>(
                 let value = match resolve_xml_reference_value(reference) {
                     Ok(value) => value,
                     Err(_)
-                        if reference
-                            .resolve_char_ref()
-                            .is_err_and(|error| replaces_non_scalar(&error)) =>
+                        if purpose == FragmentPurpose::Prepared
+                            && reference
+                                .resolve_char_ref()
+                                .is_err_and(|error| replaces_non_scalar(&error)) =>
                     {
                         '\u{fffd}'
                     }
@@ -255,8 +278,14 @@ fn visit_impl<'xml>(
                 let tag = &xml[name_offset..name_offset + element.len()];
                 let name_len = element.name().as_ref().len();
                 let scope = namespaces.scope_start();
-                let attribute =
-                    read_attributes(tag, name_offset, name_len, attribute_name, &mut namespaces)?;
+                let attribute = read_attributes(
+                    tag,
+                    name_offset,
+                    name_len,
+                    attribute_name,
+                    &mut namespaces,
+                    purpose,
+                )?;
                 if namespaces.scope_start() != scope {
                     if empty {
                         namespaces.restore(scope);
@@ -294,11 +323,15 @@ fn visit_impl<'xml>(
                 observe(depth, FragmentEvent::Other)?;
             }
             Event::PI(instruction) => {
-                validate_prepared_instruction(instruction.as_ref())?;
+                validate_prepared_instruction(instruction.target(), instruction.as_ref(), purpose)?;
                 observe(depth, FragmentEvent::Other)?;
             }
-            Event::Decl(declaration) if depth != 0 => {
-                validate_prepared_instruction(declaration.as_ref())?;
+            Event::Decl(declaration)
+                if purpose == FragmentPurpose::Prepared
+                    && depth != 0
+                    && !declaration.as_ref().starts_with("xml ") =>
+            {
+                validate_prepared_instruction("xml", declaration.as_ref(), purpose)?;
                 observe(depth, FragmentEvent::Other)?;
             }
             Event::Eof if root_seen && depth == 0 => return Ok(()),
@@ -323,16 +356,19 @@ fn read_attributes<'xml>(
     name_len: usize,
     attribute_name: Option<&str>,
     namespaces: &mut NamespaceScopes<'xml>,
+    purpose: FragmentPurpose,
 ) -> Result<Option<AttributeSpan<'xml>>> {
-    let name = prepared_qname(&tag[..name_len])?;
+    let name = prepared_qname(&tag[..name_len], purpose)?;
     let scope = namespaces.scope_start();
     let mut attributes = Vec::new();
     let mut projected = None;
     let mut previous_end = name_len;
+    let mut default_namespace_declared = false;
+    let mut xml_namespace_declared = false;
     for attribute in Attributes::new(tag, name_len).with_checks(false) {
         let attribute = attribute.map_err(|error| xml_validation_error(error.to_string()))?;
         let qualified_name = attribute.key.into_inner();
-        let key = prepared_qname(qualified_name)?;
+        let key = prepared_qname(qualified_name, purpose)?;
         let raw = match &attribute.value {
             Cow::Borrowed(raw) => *raw,
             Cow::Owned(_) => return Err(xml_validation_error("missing source attribute span")),
@@ -346,14 +382,14 @@ fn read_attributes<'xml>(
             return Err(xml_validation_error("invalid prepared XML attribute"));
         }
         previous_end = value_end + 1;
-        let value = normalize_attribute(&attribute)?;
+        let value = normalize_attribute(&attribute, purpose)?;
         validate_xml_characters(&value, &mut || Ok(()))?;
 
-        let declaration = key.as_namespace_binding().or_else(|| {
-            (key.local_name().into_inner() == "xmlns").then_some(PrefixDeclaration::Default)
-        });
-        match declaration {
+        match key.as_namespace_binding() {
             Some(PrefixDeclaration::Default) => {
+                if std::mem::replace(&mut default_namespace_declared, true) {
+                    return Err(xml_validation_error("duplicate XML default namespace"));
+                }
                 if matches!(value.as_ref(), XML_NAMESPACE | XMLNS_NAMESPACE) {
                     return Err(xml_validation_error(
                         "reserved URI in the default namespace",
@@ -361,10 +397,18 @@ fn read_attributes<'xml>(
                 }
             }
             Some(PrefixDeclaration::Named(prefix)) => {
-                if value == XMLNS_NAMESPACE || (prefix == "xml") != (value == XML_NAMESPACE) {
+                if prefix == "xmlns"
+                    || value == XMLNS_NAMESPACE
+                    || (prefix == "xml") != (value == XML_NAMESPACE)
+                    || (purpose == FragmentPurpose::RawXhtml && value.is_empty())
+                {
                     return Err(xml_validation_error("reserved XML namespace binding"));
                 }
-                if prefix != "xml" {
+                if prefix == "xml" {
+                    if std::mem::replace(&mut xml_namespace_declared, true) {
+                        return Err(xml_validation_error("duplicate XML namespace prefix"));
+                    }
+                } else {
                     if namespaces.declared_in_scope(prefix, scope) {
                         return Err(xml_validation_error("duplicate XML namespace prefix"));
                     }
@@ -396,11 +440,19 @@ fn read_attributes<'xml>(
     for name in attributes {
         let (local_name, prefix) = name.decompose();
         let namespace = if let Some(prefix) = prefix {
-            Some(
-                lookup_namespace(namespaces, prefix.into_inner()).ok_or_else(|| {
-                    xml_validation_error("undeclared prepared XML attribute prefix")
-                })?,
-            )
+            match lookup_namespace(namespaces, prefix.into_inner()) {
+                Some(namespace) => Some(namespace),
+                None if purpose == FragmentPurpose::Prepared
+                    && local_name.into_inner() == "xmlns" =>
+                {
+                    continue;
+                }
+                None => {
+                    return Err(xml_validation_error(
+                        "undeclared prepared XML attribute prefix",
+                    ));
+                }
+            }
         } else {
             None
         };
@@ -426,21 +478,23 @@ fn allocation_error(_: TryReserveError) -> Error {
     xml_validation_error("prepared XML position allocation failed")
 }
 
-fn prepared_qname(raw: &str) -> Result<QName<'_>> {
-    let name = match raw.strip_prefix(':') {
-        Some(local) if !local.contains(':') => local,
+fn prepared_qname(raw: &str, purpose: FragmentPurpose) -> Result<QName<'_>> {
+    let name = match (purpose, raw.strip_prefix(':')) {
+        (FragmentPurpose::Prepared, Some(local)) if !local.contains(':') => local,
         _ => raw,
     };
     validate_xml_qname(name)?;
     Ok(QName(name))
 }
 
-fn validate_prepared_instruction(body: &str) -> Result<()> {
-    if body.starts_with("xml ")
-        || !body
-            .chars()
-            .next()
-            .is_some_and(|ch| ch == ':' || is_xml_name_start_char(ch))
+fn validate_prepared_instruction(target: &str, body: &str, purpose: FragmentPurpose) -> Result<()> {
+    let mut name = target.chars();
+    if !name
+        .next()
+        .is_some_and(|ch| ch == ':' || is_xml_name_start_char(ch))
+        || (purpose == FragmentPurpose::RawXhtml
+            && (target.eq_ignore_ascii_case("xml")
+                || !name.all(|ch| ch == ':' || is_xml_name_char(ch))))
     {
         return Err(xml_validation_error("invalid XML instruction target"));
     }
@@ -460,10 +514,13 @@ fn replaces_non_scalar(error: &quick_xml::Error) -> bool {
     )
 }
 
-fn normalize_attribute<'xml>(attribute: &Attribute<'xml>) -> Result<Cow<'xml, str>> {
+fn normalize_attribute<'xml>(
+    attribute: &Attribute<'xml>,
+    purpose: FragmentPurpose,
+) -> Result<Cow<'xml, str>> {
     match attribute.normalized_value_with(XmlVersion::Implicit1_0, 1, resolve_xml_entity) {
         Ok(value) => Ok(value),
-        Err(error) if replaces_non_scalar(&error) => {
+        Err(error) if purpose == FragmentPurpose::Prepared && replaces_non_scalar(&error) => {
             let mut input = String::new();
             input
                 .try_reserve_exact(attribute.value.len())
@@ -646,6 +703,30 @@ mod tests {
             assert!(
                 visit(xml, Some("style"), &mut |_, _| Ok(())).is_err(),
                 "{xml}"
+            );
+        }
+    }
+
+    #[test]
+    fn prepared_fragment_distinguishes_namespace_declarations_from_attributes() {
+        let source = "<g xmlns='urn:outer' xmlns:m='urn:metadata' m:xmlns='urn:value'/>";
+        visit(source, Some("xmlns"), &mut |_, event| {
+            let FragmentEvent::Start(tag) = event else {
+                panic!("expected the empty root");
+            };
+            assert_eq!(tag.attribute.unwrap().value, "urn:value");
+            Ok(())
+        })
+        .unwrap();
+
+        for invalid in [
+            "<g xmlns='urn:a' xmlns='urn:b'/>",
+            "<g xmlns:xmlns='urn:value'/>",
+            "<g xmlns:xml='http://www.w3.org/XML/1998/namespace' xmlns:xml='http://www.w3.org/XML/1998/namespace'/>",
+        ] {
+            assert!(
+                visit(invalid, None, &mut |_, _| Ok(())).is_err(),
+                "{invalid}"
             );
         }
     }

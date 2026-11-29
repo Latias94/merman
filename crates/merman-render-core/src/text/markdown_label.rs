@@ -521,7 +521,7 @@ fn mermaid_markdown_to_label_fragment(
         // XHTML byte-for-byte, and recover HTML only after the complete projection so tags
         // spanning blocks remain connected. Code and escaped HTML are already literal text.
         let wrapped = format!(r#"<div xmlns="http://www.w3.org/1999/xhtml">{out}</div>"#);
-        if prepared_fragment::visit(&wrapped, None, &mut |_, _| Ok(())).is_err() {
+        if prepared_fragment::admit_raw_xhtml(&wrapped).is_err() {
             return merman_markup::sanitize::html_fragment_to_xhtml(&out).unwrap_or_else(|| {
                 // A rejected conversion remains visible as literal projection text.
                 let mut literal = String::with_capacity(out.len());
@@ -797,7 +797,6 @@ mod tests {
         for raw in [
             "<div data-theme='custom'><br/><span>é&amp; B</span></div>",
             "<div><x:span xmlns:x='urn:&#120;'><![CDATA[A<&]]></x:span></div>",
-            "<div><?xml\tprobe?><:span ignored:xmlns='urn:local'>x</span></div>",
             "<div><br><img src='icon.png' alt='A &amp; B'></div>",
             "<div><span data-a='one'data-b='two'>x</span></div>",
             "<div><span xmlns:x='urn:x' xmlns:y='urn:&#120;' x:a='' y:a=''>x</span></div>",
@@ -819,6 +818,27 @@ mod tests {
                 expected,
                 "{raw:?}"
             );
+        }
+    }
+
+    #[test]
+    fn xhtml_raw_blocks_recover_invalid_namespace_declarations_and_prologs() {
+        for raw in [
+            "<div><?xml\tprobe?><:span ignored:xmlns='urn:local'>Label text</span></div>",
+            "<div><span :style='color:red'>Label text</span></div>",
+            "<div><span ignored:xmlns='urn:local'>Label text</span></div>",
+            "<div xmlns:p=''>Label text</div>",
+            "<div xmlns='urn:a' xmlns='urn:b'>Label text</div>",
+            "<div xmlns:xmlns='urn:value'>Label text</div>",
+            "<div xmlns:xml='http://www.w3.org/XML/1998/namespace' xmlns:xml='http://www.w3.org/XML/1998/namespace'>Label text</div>",
+        ] {
+            let fragment = mermaid_markdown_to_xhtml_label_fragment(raw, true);
+            assert_ne!(fragment, raw);
+            let wrapped = format!(r#"<div xmlns="http://www.w3.org/1999/xhtml">{fragment}</div>"#);
+            let document = roxmltree::Document::parse(&wrapped).expect("well-formed recovery");
+            assert!(document.descendants().any(|node| node.is_text()
+                && node.text().is_some_and(|text| text.contains("Label text"))));
+            prepared_fragment::admit_raw_xhtml(&wrapped).unwrap();
         }
     }
 

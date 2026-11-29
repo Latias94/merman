@@ -5,6 +5,7 @@ pub(crate) mod inline_projection;
 
 use crate::{Error, Result};
 use quick_xml::XmlVersion;
+use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::{BytesDecl, BytesRef, BytesStart, Event};
 use quick_xml::name::{NamespaceResolver, ResolveResult};
 use quick_xml::reader::NsReader;
@@ -308,7 +309,8 @@ fn validate_well_formed_element<V: SvgXmlVisitor>(
                 "the character < is not allowed in an XML attribute value",
             ));
         }
-        let normalized = attribute.normalized_value(XmlVersion::Implicit1_0);
+        let normalized =
+            attribute.normalized_value_with(XmlVersion::Implicit1_0, 1, resolve_xml_entity);
         checkpoint()?;
         let value = normalized.map_err(|error| {
             xml_validation_error(format!("invalid XML attribute value: {error}"))

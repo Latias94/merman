@@ -3,17 +3,17 @@ use super::{
     validate_xml_qname,
 };
 use crate::xml::is_xml_1_0_char;
+use crate::xml_namespace::{XML_NAMESPACE, XMLNS_NAMESPACE};
 use quick_xml::XmlVersion;
+use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::attributes::Attributes;
 use quick_xml::events::{BytesRef, Event};
+use quick_xml::name::{PrefixDeclaration, QName};
 use quick_xml::reader::Reader;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::ops::Range;
-
-const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
-const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 
 type Namespace = NonZeroUsize;
 type XmlResult<T> = Result<T, String>;
@@ -215,7 +215,7 @@ struct Projection<'xml> {
     active_namespaces: HashMap<&'xml str, Namespace>,
     shadowed_namespaces: Vec<(&'xml str, Option<Namespace>)>,
     uri_ids: HashMap<Cow<'xml, str>, Namespace>,
-    declared_namespaces: HashSet<(&'xml str, Namespace)>,
+    declared_namespaces: HashSet<(&'xml str, Option<Namespace>)>,
     pending_attributes: Vec<(&'xml str, &'xml str, Cow<'xml, str>)>,
     seen_attributes: HashSet<(Option<Namespace>, &'xml str)>,
     pending_text: Option<Range<usize>>,
@@ -309,7 +309,7 @@ impl<'xml> Projection<'xml> {
                     }
                     self.record_separator(Some(text))?;
                 }
-                Event::Decl(declaration) if raw.starts_with("<?xml ") => {
+                Event::Decl(declaration) => {
                     if start != bom {
                         return Err("misplaced XML declaration".into());
                     }
@@ -322,9 +322,9 @@ impl<'xml> Projection<'xml> {
                         attribute?;
                     }
                 }
-                Event::PI(_) | Event::Decl(_) => {
-                    if raw.starts_with("<?xml ") {
-                        return Err("misplaced XML declaration".into());
+                Event::PI(instruction) => {
+                    if instruction.target().eq_ignore_ascii_case("xml") {
+                        return Err("reserved XML processing instruction target".into());
                     }
                     let instruction = raw
                         .strip_prefix("<?")
@@ -368,32 +368,33 @@ impl<'xml> Projection<'xml> {
         let qualified = body.get(..name_len).ok_or("invalid XML name range")?;
         validate_xml_qname(qualified).map_err(|error| error.to_string())?;
         let namespace_scope = self.shadowed_namespaces.len();
-        let mut default_seen = false;
         for attribute in separated_attributes(body, name_len) {
             let (key, value) = attribute?;
-            let (prefix, name) = split_name(key);
-            if prefix == "xmlns" {
-                if name == "xmlns"
-                    || value == XMLNS_NAMESPACE
-                    || (name == "xml") != (value == XML_NAMESPACE)
-                {
-                    return Err("invalid reserved XML namespace binding".into());
+            match QName(key).as_namespace_binding() {
+                Some(PrefixDeclaration::Named(prefix)) => {
+                    if prefix == "xmlns"
+                        || value.is_empty()
+                        || value == XMLNS_NAMESPACE
+                        || (prefix == "xml") != (value == XML_NAMESPACE)
+                    {
+                        return Err("invalid XML namespace prefix binding".into());
+                    }
+                    if prefix != "xml" {
+                        let namespace = self.declare_namespace(prefix, value)?;
+                        self.bind(prefix, namespace);
+                    }
                 }
-                if name != "xml" {
-                    let namespace = self.declare_namespace(name, value)?;
-                    self.bind(name, namespace);
-                }
-            } else if name == "xmlns" {
-                if matches!(value.as_ref(), XML_NAMESPACE | XMLNS_NAMESPACE) {
-                    return Err("invalid reserved XML default namespace".into());
-                }
-                let namespace = self.declare_namespace("", value)?;
-                if !default_seen {
+                Some(PrefixDeclaration::Default) => {
+                    if matches!(value.as_ref(), XML_NAMESPACE | XMLNS_NAMESPACE) {
+                        return Err("invalid reserved XML default namespace".into());
+                    }
+                    let namespace = self.declare_namespace("", value)?;
                     self.bind("", namespace);
-                    default_seen = true;
                 }
-            } else {
-                self.pending_attributes.push((prefix, name, value));
+                None => {
+                    let (prefix, name) = split_name(key);
+                    self.pending_attributes.push((prefix, name, value));
+                }
             }
         }
 
@@ -489,8 +490,8 @@ impl<'xml> Projection<'xml> {
         &mut self,
         prefix: &'xml str,
         uri: Cow<'xml, str>,
-    ) -> XmlResult<Namespace> {
-        let namespace = intern(&mut self.uri_ids, uri);
+    ) -> XmlResult<Option<Namespace>> {
+        let namespace = (!uri.is_empty()).then(|| intern(&mut self.uri_ids, uri));
         self.declared_namespaces.insert((prefix, namespace));
         if self.declared_namespaces.len() > u16::MAX as usize {
             return Err("more than 2^16 unique namespaces were parsed".into());
@@ -498,8 +499,12 @@ impl<'xml> Projection<'xml> {
         Ok(namespace)
     }
 
-    fn bind(&mut self, prefix: &'xml str, namespace: Namespace) {
-        let previous = self.active_namespaces.insert(prefix, namespace);
+    fn bind(&mut self, prefix: &'xml str, namespace: Option<Namespace>) {
+        let previous = if let Some(namespace) = namespace {
+            self.active_namespaces.insert(prefix, namespace)
+        } else {
+            self.active_namespaces.remove(prefix)
+        };
         self.shadowed_namespaces.push((prefix, previous));
     }
 
@@ -513,7 +518,13 @@ impl<'xml> Projection<'xml> {
         }
     }
 
-    fn resolve(&self, prefix: &str) -> XmlResult<Option<Namespace>> {
+    fn resolve(&mut self, prefix: &str) -> XmlResult<Option<Namespace>> {
+        if prefix == "xml" {
+            return Ok(Some(intern(
+                &mut self.uri_ids,
+                Cow::Borrowed(XML_NAMESPACE),
+            )));
+        }
         let namespace = self.active_namespaces.get(prefix).copied();
         if prefix.is_empty() || namespace.is_some() {
             Ok(namespace)
@@ -640,11 +651,12 @@ fn separated_attributes(
         if raw.contains('<') {
             return Err("unexpected < in an XML attribute value".into());
         }
-        let value = match attribute.normalized_value(XmlVersion::Implicit1_0) {
-            Ok(Cow::Borrowed(_)) => Cow::Borrowed(raw),
-            Ok(Cow::Owned(value)) => Cow::Owned(value),
-            Err(error) => return Err(error.to_string()),
-        };
+        let value =
+            match attribute.normalized_value_with(XmlVersion::Implicit1_0, 1, resolve_xml_entity) {
+                Ok(Cow::Borrowed(_)) => Cow::Borrowed(raw),
+                Ok(Cow::Owned(value)) => Cow::Owned(value),
+                Err(error) => return Err(error.to_string()),
+            };
         if !value.chars().all(is_xml_1_0_char) {
             return Err("invalid XML attribute character".into());
         }
@@ -723,6 +735,52 @@ mod tests {
             .as_deref(),
             Some("attributes must have unique normalized expanded names")
         );
+    }
+
+    #[test]
+    fn namespace_projection_distinguishes_attributes_undeclarations_and_builtin_prefixes() {
+        let source = concat!(
+            "<svg xmlns='urn:outer' xmlns:m='urn:metadata'>",
+            "<g m:xmlns='urn:value'/><g xmlns=''><g/></g>",
+            "<xml:tag xml:lang='en'/><g/></svg>",
+        );
+        let view = InlineXml::read(source, false).unwrap();
+        let elements = view.elements().collect::<Vec<_>>();
+        assert_eq!(elements[1].namespace(), Some("urn:outer"));
+        assert_eq!(
+            elements[1].attribute(Some("urn:metadata"), "xmlns"),
+            Some("urn:value")
+        );
+        assert_eq!(elements[2].namespace(), None);
+        assert_eq!(elements[3].namespace(), None);
+        assert_eq!(elements[4].namespace(), Some(XML_NAMESPACE));
+        assert_eq!(
+            elements[4].attribute(Some(XML_NAMESPACE), "lang"),
+            Some("en")
+        );
+        assert_eq!(elements[5].namespace(), Some("urn:outer"));
+
+        for invalid in [
+            "<svg><g m:xmlns='urn:value'/></svg>",
+            "<svg xmlns:m=''/>",
+            "<svg xmlns:xmlns='urn:value'/>",
+        ] {
+            assert!(InlineXml::read(invalid, false).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn xml_prolog_and_attribute_references_use_only_xml_grammar() {
+        let view = InlineXml::read("<?xml\tversion='1.0'?>\n<svg id='a&amp;b'/>", false).unwrap();
+        assert_eq!(view.root().attribute(None, "id"), Some("a&b"));
+        for invalid in [
+            "<?xml\tversion='1.1'?><svg/>",
+            "<svg><?xml\tversion='1.0'?></svg>",
+            "<svg><?XML version='1.0'?></svg>",
+            "<svg id='&nbsp;'/>",
+        ] {
+            assert!(InlineXml::read(invalid, false).is_err(), "{invalid}");
+        }
     }
 
     #[test]
