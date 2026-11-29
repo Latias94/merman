@@ -394,14 +394,76 @@ fn hierarchical_sweep_saves_currently_best_snapshot_not_current_order() {
     sweep.set_currently_best_node_orders(&graph);
     sweep.infos[0].current_node_order[0] = vec![1, 0];
 
-    sweep.save_all_node_orders_of_changed_graphs(&graph);
+    sweep.save_all_node_orders_of_changed_graphs(&BarycenterSweepAllowance::Prepaid);
 
+    assert!(sweep.infos[0].currently_best_node_and_port_order.is_some());
     assert_eq!(
         sweep.infos[0]
             .best_node_and_port_order
             .as_ref()
             .map(|copy| copy.node_order.as_slice()),
         Some([vec![0, 1]].as_slice())
+    );
+}
+
+#[test]
+fn single_graph_sweep_moves_successive_winners_and_preserves_best_on_loss() {
+    let mut graph = LGraph::new("root", LayeredOptions::default());
+    for (index, id) in ["A", "B"].into_iter().enumerate() {
+        graph.layerless_nodes.push(LNode::new(id, 10.0, 10.0, None));
+        graph.set_node_layer(index, 0);
+    }
+    let reorder = ReorderNodePortsWorkContext::new(&graph).unwrap();
+    let mut sweep = HierarchySweep::new(&mut graph, CrossMinType::Barycenter);
+    sweep.save_all_node_orders_of_changed_graphs(&BarycenterSweepAllowance::Deferred {
+        scan: 0,
+        reorder: &reorder,
+    });
+    assert!(
+        sweep.infos[0]
+            .get_best_sweep(CrossMinType::Barycenter)
+            .is_none()
+    );
+
+    let computed = BarycenterSweepAllowance::Computed {
+        first_layer: 0,
+        sweep: 0,
+    };
+    sweep.changed.insert(0);
+    for order in [[0, 1], [1, 0]] {
+        sweep.infos[0].current_node_order[0].copy_from_slice(&order);
+        sweep.set_currently_best_node_orders(&graph);
+        let captured = sweep.infos[0]
+            .currently_best_node_and_port_order
+            .as_ref()
+            .unwrap();
+        let storage = captured.node_order[0].as_ptr();
+
+        sweep.save_all_node_orders_of_changed_graphs(&computed);
+
+        let info = &sweep.infos[0];
+        let best = info.get_best_sweep(CrossMinType::Barycenter).unwrap();
+        assert!(info.currently_best_node_and_port_order.is_none());
+        assert_eq!(best.node_order[0], order);
+        assert_eq!(best.node_order[0].as_ptr(), storage);
+    }
+
+    // A losing attempt captures another order without promoting it.
+    sweep.infos[0].current_node_order[0].copy_from_slice(&[0, 1]);
+    sweep.set_currently_best_node_orders(&graph);
+    let info = &sweep.infos[0];
+    assert_eq!(
+        info.currently_best_node_and_port_order
+            .as_ref()
+            .unwrap()
+            .node_order[0],
+        [0, 1]
+    );
+    assert_eq!(
+        info.get_best_sweep(CrossMinType::Barycenter)
+            .unwrap()
+            .node_order[0],
+        [1, 0]
     );
 }
 

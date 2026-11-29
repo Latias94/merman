@@ -599,7 +599,7 @@ impl HierarchySweep {
             if improved_best {
                 best_crossings = crossings;
                 work.charge(work.snapshot)?;
-                self.save_all_node_orders_of_changed_graphs(root);
+                self.save_all_node_orders_of_changed_graphs(&work.allowance);
                 if best_crossings == 0.0 {
                     break;
                 }
@@ -1196,11 +1196,23 @@ impl HierarchySweep {
         }
     }
 
-    fn save_all_node_orders_of_changed_graphs(&mut self, _root: &LGraph) {
+    fn save_all_node_orders_of_changed_graphs(&mut self, allowance: &BarycenterSweepAllowance<'_>) {
         let changed = self.changed.iter().copied().collect::<Vec<_>>();
         for index in changed {
-            if let Some(copy) = self.infos[index].currently_best_node_and_port_order.clone() {
-                self.infos[index].set_best_node_and_port_order(copy);
+            let info = &mut self.infos[index];
+            // The controlled single graph restores from the promoted slot. Its next
+            // completed attempt captures a fresh current snapshot before promotion.
+            let snapshot = match allowance {
+                BarycenterSweepAllowance::Prepaid => {
+                    info.currently_best_node_and_port_order.clone()
+                }
+                BarycenterSweepAllowance::Deferred { .. }
+                | BarycenterSweepAllowance::Computed { .. } => {
+                    info.currently_best_node_and_port_order.take()
+                }
+            };
+            if let Some(snapshot) = snapshot {
+                info.set_best_node_and_port_order(snapshot);
             }
         }
     }
