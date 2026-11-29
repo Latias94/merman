@@ -1,6 +1,6 @@
 use super::{
     ClassDiagramModel, ClassPreparedLabels, ClassRenderConfig, class_namespace_label,
-    measured::measure_for_shoal,
+    measured::{ShoalMeasurement, measure_for_shoal},
 };
 use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance};
 use crate::graph_layout::ir::Endpoint;
@@ -26,7 +26,7 @@ pub(crate) fn layout(
 ) -> Result<(ClassDiagramLayout, ClassPreparedLabels, CanonicalRoutes)> {
     let settings = render.layout_settings();
     let theme = execution.native_family_theme();
-    let (measured, labels) = measure_for_shoal(
+    let (mut measured, labels) = measure_for_shoal(
         model,
         config,
         execution.text_measurer(),
@@ -35,30 +35,32 @@ pub(crate) fn layout(
         theme.map(|theme| theme.form.edge_style),
         work,
     )?;
-    let graph = &measured.graph;
-    let solve = |edge_ports, work: &mut OperationLayoutWorkControl| {
-        placement::solve(
-            graph,
-            measured.node_ids.iter().copied(),
-            measured.group_ids.iter().copied(),
-            Some(execution),
-            placement::Constraints {
-                edge_ports,
-                adaptive_centered_titles: true,
-                ..Default::default()
-            },
-            work,
-        )
-    };
-    let (mut solved, mut placement) = solve(&[], work)?;
-    let edge_ports = ports::parallel_ports(graph, &measured.profiles, &solved, work)?;
-    if !edge_ports.is_empty() {
-        (solved, placement) = solve(&edge_ports, work)?;
-    }
+    let solve =
+        |measured: &ShoalMeasurement<'_>, edge_ports, work: &mut OperationLayoutWorkControl| {
+            placement::solve(
+                &measured.graph,
+                measured.node_ids.iter().copied(),
+                measured.group_ids.iter().copied(),
+                Some(execution),
+                placement::Constraints {
+                    edge_ports,
+                    adaptive_centered_titles: true,
+                    ..Default::default()
+                },
+                work,
+            )
+        };
     let rough = crate::config::config_diagram_look(config).is_hand_drawn()
         || theme.is_some_and(|theme| theme.form.edge_style == EdgeStyle::Sketch);
     let shaft_outset = theme.map_or(0.5, |theme| theme.form.connector_width / 2.0)
         + if rough { 0.75 } else { 0.0 };
+    let (mut solved, mut placement) = solve(&measured, &[], work)?;
+    let mut edge_ports = ports::parallel_ports(&measured.graph, &measured.profiles, &solved, work)?;
+    ports::reserve_terminal_faces(&mut measured, &solved, shaft_outset, &mut edge_ports, work)?;
+    if !edge_ports.is_empty() {
+        (solved, placement) = solve(&measured, &edge_ports, work)?;
+    }
+    let graph = &measured.graph;
     terminals::seat(graph, &mut solved, shaft_outset, work)?;
     let mut routes = CanonicalRoutes::from_solved(
         graph,

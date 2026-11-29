@@ -1,8 +1,9 @@
+use super::ShoalMeasurement;
 use crate::Result;
 use crate::graph_layout::contour::ShapePortProfile;
 use crate::graph_layout::ir::{Axis, Endpoint, MeasuredGraph, RoutePoint, Side, SolvedGraph};
 use crate::layout_work::OperationLayoutWorkControl;
-use merman_layout_shoal::PortSideHint;
+use merman_layout_shoal::{LayoutError, PortSideHint, Spacing};
 use rustc_hash::FxHashMap;
 
 type PortHints = (PortSideHint, PortSideHint);
@@ -109,10 +110,7 @@ pub(super) fn parallel_ports(
         if (0..2).any(|end| spans[end] <= last.ports[end] - first.ports[end]) {
             continue;
         }
-        if hints.is_empty() {
-            work.charge_adapter(solved.edges.len())?;
-            hints.resize(solved.edges.len(), (PortSideHint::Auto, PortSideHint::Auto));
-        }
+        initialize_hints(&mut hints, solved.edges.len(), work)?;
         for (slot, member) in members.iter().enumerate() {
             let fraction = slot as f64 / steps - 0.5;
             let [a, b] = [0, 1].map(|end| PortSideHint::FixedOffset {
@@ -123,6 +121,181 @@ pub(super) fn parallel_ports(
         }
     }
     Ok(hints)
+}
+
+struct TerminalContact {
+    endpoint: Endpoint,
+    side: Side,
+    edge: usize,
+    start: bool,
+    cross: f64,
+    peer_cross: f64,
+    label_width: Option<f64>,
+    marker_half: f64,
+}
+
+impl TerminalContact {
+    fn face(&self) -> (bool, u32, usize) {
+        let (group, id) = match self.endpoint {
+            Endpoint::Node(id) => (false, id),
+            Endpoint::Group(id) => (true, id),
+        };
+        (group, id, self.side as usize)
+    }
+
+    fn pitch(&self, next: &Self, shaft_outset: f64, spacing: Spacing) -> f64 {
+        let gutter = |label: Option<f64>, peer_marker: f64| {
+            label.map_or(0.0, |width| {
+                width + shaft_outset + peer_marker.max(shaft_outset) + 2.0
+            })
+        };
+        spacing
+            .min_port_pitch
+            .max(self.marker_half + next.marker_half + 2.0)
+            .max(gutter(self.label_width, next.marker_half))
+            .max(gutter(next.label_width, self.marker_half))
+    }
+}
+
+/// Reuse the solver's contact order, giving coalesced contacts the order of their remote ends.
+/// A second solve receives the enlarged faces and ordered ports before laying out the routes.
+/// The original terminal dimensions remain on the edges for the solver's rank gap budget.
+pub(super) fn reserve_terminal_faces(
+    measured: &mut ShoalMeasurement<'_>,
+    solved: &SolvedGraph,
+    shaft_outset: f64,
+    hints: &mut Vec<PortHints>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<()> {
+    let edges = &measured.graph.edges;
+    work.charge_adapter(edges.len())?;
+    if edges.len() < 2
+        || !edges
+            .iter()
+            .any(|edge| edge.start_label.is_some() || edge.end_label.is_some())
+    {
+        return Ok(());
+    }
+    let capacity = work.checked_mul(edges.len(), 2)?;
+    work.charge_adapter(capacity)?;
+    let mut contacts = Vec::new();
+    contacts
+        .try_reserve_exact(capacity)
+        .map_err(|_| work.map_shoal_error(LayoutError::AllocationLimit))?;
+    for (edge, (spec, physical)) in edges.iter().zip(&solved.edges).enumerate() {
+        work.charge_adapter(0)?;
+        let [first, .., last] = physical.points.as_slice() else {
+            continue;
+        };
+        for (start, endpoint, authored, side, tip, remote, label, marker) in [
+            (
+                true,
+                physical.source,
+                spec.source,
+                physical.ports.0,
+                *first,
+                *last,
+                spec.start_label,
+                spec.start_marker,
+            ),
+            (
+                false,
+                physical.target,
+                spec.target,
+                physical.ports.1,
+                *last,
+                *first,
+                spec.end_label,
+                spec.end_marker,
+            ),
+        ] {
+            if endpoint == authored {
+                contacts.push(TerminalContact {
+                    endpoint,
+                    side,
+                    edge,
+                    start,
+                    cross: across(side, tip),
+                    peer_cross: across(side, remote),
+                    label_width: label.map(|label| match side.axis() {
+                        Axis::Horizontal => label.height,
+                        Axis::Vertical => label.width,
+                    }),
+                    marker_half: marker.width / 2.0,
+                });
+            }
+        }
+    }
+    let count = contacts.len();
+    work.charge_adapter(work.checked_mul(count, count.max(1).ilog2() as usize + 1)?)?;
+    contacts.sort_unstable_by(|a, b| {
+        a.face()
+            .cmp(&b.face())
+            .then(a.cross.total_cmp(&b.cross))
+            .then(a.peer_cross.total_cmp(&b.peer_cross))
+            .then(a.edge.cmp(&b.edge))
+            .then(a.start.cmp(&b.start))
+    });
+    let spacing = Spacing::default();
+    for face in contacts.chunk_by(|a, b| a.face() == b.face()) {
+        work.charge_adapter(work.checked_mul(face.len(), 5)?)?;
+        if face.len() < 2 || !face.iter().any(|contact| contact.label_width.is_some()) {
+            continue;
+        }
+        // Loop lobes have a separate face allocator and already reserve their own terminal room.
+        if face.iter().any(|contact| {
+            let edge = &solved.edges[contact.edge];
+            edge.source == edge.target
+        }) {
+            continue;
+        }
+        let pitch = |pair: &[TerminalContact]| pair[0].pitch(&pair[1], shaft_outset, spacing);
+        if face
+            .windows(2)
+            .all(|pair| pair[1].cross - pair[0].cross + 1e-6 >= pitch(pair))
+        {
+            continue;
+        }
+        let span: f64 = face.windows(2).map(pitch).sum();
+        if !span.is_finite() {
+            return Err(work.record_arithmetic_overflow().into());
+        }
+        let first = &face[0];
+        measured.reserve_face(first.endpoint, first.side, span);
+        initialize_hints(hints, solved.edges.len(), work)?;
+        let mut offset = -span / 2.0;
+        for (index, contact) in face.iter().enumerate() {
+            let hint = PortSideHint::FixedOffset {
+                side: contact.side,
+                offset,
+            };
+            let pair = &mut hints[contact.edge];
+            if contact.start {
+                pair.0 = hint;
+            } else {
+                pair.1 = hint;
+            }
+            if let Some(next) = face.get(index + 1) {
+                offset += contact.pitch(next, shaft_outset, spacing);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn initialize_hints(
+    hints: &mut Vec<PortHints>,
+    count: usize,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<()> {
+    if hints.is_empty() {
+        work.charge_adapter(count)?;
+        hints
+            .try_reserve_exact(count)
+            .map_err(|_| work.map_shoal_error(LayoutError::AllocationLimit))?;
+        hints.resize(count, (PortSideHint::Auto, PortSideHint::Auto));
+    }
+    Ok(())
 }
 
 fn across(side: Side, point: RoutePoint) -> f64 {

@@ -12,6 +12,7 @@ const MAX_TERMINAL_DISTANCE: f64 = 56.0;
 #[derive(Clone, Copy)]
 enum Obstacle {
     Box(Rect),
+    Frame(Rect),
     Terminal((usize, bool), Rect),
     Shaft(usize, Line),
 }
@@ -19,7 +20,7 @@ enum Obstacle {
 impl Obstacle {
     fn bounds(self) -> Rect {
         match self {
-            Self::Box(rect) | Self::Terminal(_, rect) => rect,
+            Self::Box(rect) | Self::Frame(rect) | Self::Terminal(_, rect) => rect,
             Self::Shaft(_, line) => line.bounding_box(),
         }
     }
@@ -39,7 +40,10 @@ pub(super) fn seat(
     {
         return Ok(());
     }
-    work.charge_adapter(work.checked_add(solved.nodes.len(), solved.groups.len())?)?;
+    work.charge_adapter(work.checked_add(
+        solved.nodes.len(),
+        work.checked_mul(solved.groups.len(), 2)?,
+    )?)?;
     let mut obstacles = Vec::new();
     obstacles.extend(solved.nodes.iter().map(|node| {
         Obstacle::Box(Rect::new(
@@ -49,12 +53,19 @@ pub(super) fn seat(
             node.y + node.height,
         ))
     }));
-    obstacles.extend(solved.groups.iter().filter_map(|group| {
-        group
-            .title
-            .as_ref()
-            .map(|label| Obstacle::Box(label_rect(label)))
-    }));
+    for group in &solved.groups {
+        work.charge_adapter(0)?;
+        let rect = group.rect;
+        obstacles.push(Obstacle::Frame(Rect::new(
+            rect.x,
+            rect.y,
+            rect.x + rect.width,
+            rect.y + rect.height,
+        )));
+        if let Some(title) = &group.title {
+            obstacles.push(Obstacle::Box(label_rect(title)));
+        }
+    }
     for (index, (edge, spec)) in solved.edges.iter().zip(&graph.edges).enumerate() {
         work.charge_adapter(work.checked_add(edge.points.len(), 5)?)?;
         if let Some(label) = &edge.label {
@@ -422,6 +433,9 @@ impl Seating {
                         && terminal_ink.intersect(ink).area() > 0.0
                 }
                 Obstacle::Box(ink) => rect.intersect(ink).area() > 0.0,
+                Obstacle::Frame(frame) => {
+                    terminal_ink.intersect(frame).area() > 0.0 && !frame.contains_rect(terminal_ink)
+                }
             };
             Ok(if blocked { Break(()) } else { Continue(true) })
         })?;
