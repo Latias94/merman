@@ -251,57 +251,20 @@ fn measure<'a>(
     for &wrapper in note_groups.values() {
         work.charge_adapter(0)?;
         // State encodes `left of` as note -> owner and `right of` as owner -> note.
-        graph.groups[wrapper as usize].direction = Some(Direction::Right);
-    }
-    let mut profiles = Vec::with_capacity(leaves.len());
-    let mut terminal_nodes = Vec::new();
-    let (face, perpendicular) = match graph.direction {
-        Direction::Down | Direction::Up => (Side::Top, Side::Left),
-        Direction::Right | Direction::Left => (Side::Left, Side::Top),
-    };
-    for &(seq, node) in &leaves {
-        work.charge_adapter(0)?;
-        let semantic_parent = parent(node, node.parent_id.as_deref())?;
-        let parent = note_groups
-            .get(node.id.as_str())
-            .copied()
-            .or(semantic_parent);
-        let (width, height) = if matches!(node.shape.as_str(), "fork" | "join") {
-            let semantic_parent = semantic_parent.and_then(|group| {
-                if groups[group as usize].node.shape == "noteGroup" {
-                    graph.groups[group as usize].parent
-                } else {
-                    Some(group)
-                }
-            });
-            let direction = semantic_parent.map_or(graph.direction, |group| {
-                group_directions[group as usize].unwrap_or(graph.direction)
-            });
-            state_fork_join_painted_dimensions(direction)
-        } else {
-            state_node_dimensions(node, &settings, style_plan, measurer, sidecar)?
-        };
-        let size = Size { width, height };
-        let profile = port_profile(node, size, style_plan);
-        if node.shape == "stateEnd" {
-            work.charge_adapter(1)?;
-            terminal_nodes.try_reserve(1).map_err(|_| {
-                work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
-            })?;
-            terminal_nodes.push(graph.nodes.len());
-        }
-        graph.nodes.push(MeasuredNode {
-            size,
-            contour: shoal_contour(&profile, size),
-            seq,
-            parent,
-            port_span: Some(profile.port_span(face)),
-            perpendicular_port_span: Some(profile.port_span(perpendicular)),
-            anchor_y: profile.anchor_y(),
+        let wrapper = &mut graph.groups[wrapper as usize];
+        let outer = wrapper.parent.map_or(graph.direction, |parent| {
+            group_directions[parent as usize].unwrap_or(graph.direction)
         });
-        profiles.push(profile);
+        wrapper.direction = Some(
+            if compatibility.native_edge_style().is_some()
+                && matches!(outer, Direction::Right | Direction::Left)
+            {
+                Direction::Down
+            } else {
+                Direction::Right
+            },
+        );
     }
-
     let endpoint = |id, edge_id| {
         endpoints
             .get(canonical(id))
@@ -315,6 +278,17 @@ fn measure<'a>(
     } else {
         0.0
     };
+    work.charge_adapter(leaves.len())?;
+    let mut bar_degrees = if leaves.iter().any(|(_, node)| is_concurrency_bar(node)) {
+        let mut degrees = Vec::new();
+        degrees
+            .try_reserve_exact(leaves.len())
+            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+        degrees.resize(leaves.len(), [0_u8; 2]);
+        degrees
+    } else {
+        Vec::new()
+    };
     let mut edges = Vec::with_capacity(model.edges.len());
     for edge in &model.edges {
         work.charge_adapter(0)?;
@@ -326,6 +300,21 @@ fn measure<'a>(
         }
         let source = endpoint(&edge.start, &edge.id)?;
         let target = endpoint(&edge.end, &edge.id)?;
+        if source != target && !bar_degrees.is_empty() {
+            for (end, terminal) in [source, target].into_iter().enumerate() {
+                if let Endpoint::Node(node) = terminal
+                    && is_concurrency_bar(leaves[node as usize].1)
+                {
+                    let other = if end == 0 { target } else { source };
+                    if matches!(other, Endpoint::Node(peer) if leaves[peer as usize].1.shape == "note")
+                    {
+                        continue;
+                    }
+                    let degree = &mut bar_degrees[node as usize][end];
+                    *degree = degree.saturating_add(1);
+                }
+            }
+        }
         let label = edge.label.trim();
         let label = (!label.is_empty()).then(|| {
             let (width, height) = edge_label_metrics(
@@ -356,6 +345,63 @@ fn measure<'a>(
         });
         edges.push(edge);
     }
+    let mut profiles = Vec::with_capacity(leaves.len());
+    let mut terminal_nodes = Vec::new();
+    let (face, perpendicular) = match graph.direction {
+        Direction::Down | Direction::Up => (Side::Top, Side::Left),
+        Direction::Right | Direction::Left => (Side::Left, Side::Top),
+    };
+    for (slot, &(seq, node)) in leaves.iter().enumerate() {
+        work.charge_adapter(0)?;
+        let semantic_parent = parent(node, node.parent_id.as_deref())?;
+        let parent = note_groups
+            .get(node.id.as_str())
+            .copied()
+            .or(semantic_parent);
+        let (width, height) = if is_concurrency_bar(node) {
+            let semantic_parent = semantic_parent.and_then(|group| {
+                if groups[group as usize].node.shape == "noteGroup" {
+                    graph.groups[group as usize].parent
+                } else {
+                    Some(group)
+                }
+            });
+            let direction = semantic_parent.map_or(graph.direction, |group| {
+                group_directions[group as usize].unwrap_or(graph.direction)
+            });
+            let [outgoing, incoming] = bar_degrees[slot];
+            let degree = outgoing.max(incoming);
+            let (width, height) = state_fork_join_painted_dimensions(direction);
+            let span = (40.0 * f64::from(degree) + 16.0).min(320.0);
+            if width > height {
+                (width.max(span), height)
+            } else {
+                (width, height.max(span))
+            }
+        } else {
+            state_node_dimensions(node, &settings, style_plan, measurer, sidecar)?
+        };
+        let size = Size { width, height };
+        let profile = port_profile(node, size, style_plan);
+        if node.shape == "stateEnd" {
+            work.charge_adapter(1)?;
+            terminal_nodes.try_reserve(1).map_err(|_| {
+                work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+            })?;
+            terminal_nodes.push(graph.nodes.len());
+        }
+        graph.nodes.push(MeasuredNode {
+            size,
+            contour: shoal_contour(&profile, size),
+            seq,
+            parent,
+            port_span: Some(profile.port_span(face)),
+            perpendicular_port_span: Some(profile.port_span(perpendicular)),
+            anchor_y: profile.anchor_y(),
+        });
+        profiles.push(profile);
+    }
+
     work.charge_adapter(0)?;
     Ok(MeasuredState {
         graph,
@@ -365,6 +411,10 @@ fn measure<'a>(
         profiles,
         terminal_nodes,
     })
+}
+
+fn is_concurrency_bar(node: &StateNode) -> bool {
+    matches!(node.shape.as_str(), "fork" | "join")
 }
 
 fn restore_concurrent_directions(

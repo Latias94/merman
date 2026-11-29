@@ -79,6 +79,80 @@ fn agentflow_explicit_shoal_selection_respects_build_and_session_capability() {
     );
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn native_shoal_decisions_measure_and_paint_their_natural_label() {
+    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    for (kind, body, layout_key) in [
+        #[cfg(feature = "diagram-flowchart")]
+        (
+            "flowchart",
+            "flowchart LR\nA{OK?} --> B[Next]",
+            "FlowchartV2",
+        ),
+        #[cfg(feature = "diagram-agentflow")]
+        (
+            "agentflow",
+            "agentflow LR\nA[OK?]@{ shape: decision } --> B[Next]",
+            "AgentflowDiagram",
+        ),
+    ] {
+        for html in [false, true] {
+            let render = |minimum| {
+                let source = format!(
+                    "---\nconfig:\n  layout: shoal\n  htmlLabels: {html}\n  {kind}:\n    minNodeWidth: {minimum}\n---\n{body}"
+                );
+                let parsed = parse(&source);
+                let session = RenderEnvironment::deterministic()
+                    .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+                    .unwrap();
+                let artifact =
+                    family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+                let layout = artifact.layout_json().unwrap();
+                let nodes = layout["layout"][layout_key]["nodes"].as_array().unwrap();
+                let size = |id| {
+                    let node = nodes.iter().find(|node| node["id"] == id).unwrap();
+                    [
+                        node["width"].as_f64().unwrap(),
+                        node["height"].as_f64().unwrap(),
+                    ]
+                };
+                let svg = artifact
+                    .render_svg(&Default::default(), &Default::default())
+                    .unwrap();
+                let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+                let decision = doc
+                    .descendants()
+                    .find(|node| node.attribute("data-id") == Some("A"))
+                    .unwrap();
+                assert!(
+                    decision
+                        .descendants()
+                        .any(|node| node.text() == Some("OK?"))
+                );
+                let label_width = decision
+                    .descendants()
+                    .find(|node| node.has_tag_name("foreignObject"))
+                    .map(|label| label.attribute("width").unwrap().parse::<f64>().unwrap());
+                (size("A"), size("B"), label_width)
+            };
+            let (small, box_without_minimum, label_without_minimum) = render(0);
+            let (decision, process, label) = render(120);
+            assert_eq!(decision, small, "{kind}, html={html}");
+            assert!((decision[0] / decision[1] - 1.6).abs() < 1e-6);
+            assert!(process[0] > box_without_minimum[0]);
+            assert_eq!(label, label_without_minimum, "{kind}, html={html}");
+            if html {
+                assert!(label.unwrap() < decision[0]);
+            }
+        }
+    }
+}
+
 #[cfg(feature = "diagram-flowchart")]
 #[test]
 fn fit_width_admission_follows_the_selected_flowchart_backend() {
