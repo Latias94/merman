@@ -1,4 +1,6 @@
-use super::{ErLayoutSettings, ErPreparedLabels, ErPreparedLayout, ErSubgraph, er_marker_id};
+use super::{
+    ErLayoutSettings, ErPreparedLabels, ErPreparedLayout, ErRoutes, ErSubgraph, er_marker_id,
+};
 use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance, theme_routing_style};
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
@@ -138,7 +140,7 @@ pub(super) fn layout(
     canonical_routes.placement = placement;
     Ok(ErPreparedLayout {
         layout: project(model, input, solved, group_order, prepared_labels, work)?,
-        route_contract: crate::graph_layout::RouteContract::canonical_graph(canonical_routes),
+        routes: ErRoutes::Canonical(Box::new(canonical_routes)),
     })
 }
 

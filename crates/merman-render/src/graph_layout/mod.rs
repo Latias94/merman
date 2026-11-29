@@ -81,7 +81,6 @@ pub(crate) use merman_render_flow::graph::{AxisRoutes, RouteTopology};
 #[cfg(any(
     feature = "diagram-agentflow",
     feature = "diagram-class",
-    feature = "diagram-er",
     feature = "diagram-flowchart",
     all(feature = "diagram-requirement", feature = "layout-shoal"),
     feature = "diagram-swimlane"
@@ -108,14 +107,11 @@ pub(crate) enum RouteContract {
         )
     ))]
     Layered(std::sync::Arc<merman_render_flow::layered::FlowLayeredRoutes>),
-    #[cfg(all(feature = "diagram-er", feature = "layout-layered"))]
-    ErLayered(std::sync::Arc<merman_render_graph::er::ErLayeredPaint>),
     #[cfg(all(
         feature = "layout-elk",
         any(
             feature = "diagram-agentflow",
             feature = "diagram-class",
-            feature = "diagram-er",
             feature = "diagram-flowchart",
             feature = "diagram-swimlane"
         )
@@ -125,7 +121,6 @@ pub(crate) enum RouteContract {
         feature = "layout-grid",
         any(
             feature = "diagram-class",
-            feature = "diagram-er",
             feature = "diagram-flowchart",
             feature = "diagram-swimlane",
             feature = "diagram-agentflow"
@@ -135,8 +130,7 @@ pub(crate) enum RouteContract {
     #[cfg(any(
         feature = "diagram-flowchart",
         feature = "diagram-swimlane",
-        feature = "diagram-agentflow",
-        feature = "diagram-er"
+        feature = "diagram-agentflow"
     ))]
     Swimlane,
     /// Axes indexed by semantic occurrence, including holes for hidden edges.
@@ -151,11 +145,7 @@ pub(crate) enum RouteContract {
     CanonicalAxis(std::sync::Arc<AxisRoutes>),
     #[cfg(all(
         feature = "layout-shoal",
-        any(
-            feature = "diagram-class",
-            feature = "diagram-er",
-            feature = "diagram-requirement"
-        )
+        any(feature = "diagram-class", feature = "diagram-requirement")
     ))]
     CanonicalGraph(std::sync::Arc<canonical::CanonicalRoutes>),
 }
@@ -163,7 +153,6 @@ pub(crate) enum RouteContract {
 #[cfg(any(
     feature = "diagram-agentflow",
     feature = "diagram-class",
-    feature = "diagram-er",
     feature = "diagram-flowchart",
     all(feature = "diagram-requirement", feature = "layout-shoal"),
     feature = "diagram-swimlane"
@@ -172,7 +161,6 @@ impl RouteContract {
     #[cfg(any(
         feature = "diagram-agentflow",
         feature = "diagram-class",
-        feature = "diagram-er",
         feature = "diagram-flowchart",
         feature = "diagram-swimlane"
     ))]

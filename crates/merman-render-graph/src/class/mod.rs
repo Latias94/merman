@@ -56,7 +56,9 @@ pub use model::{
 pub use node_binding::ClassNodeVisualPlan;
 #[cfg(feature = "layout-shoal")]
 pub use svg::{ClassCanonicalEdge, ClassCanonicalRoutes, class_canonical_marker};
-pub use svg::{ClassSvgContext, render_class_diagram_svg_model_with_config};
+pub use svg::{
+    ClassRoutePlan, ClassSvgContext, ClassSvgRoute, render_class_diagram_svg_model_with_config,
+};
 mod theme;
 use theme::ClassCssThemeBinding;
 pub use theme::{ClassRelationThemePlan, ClassTextThemePlan};

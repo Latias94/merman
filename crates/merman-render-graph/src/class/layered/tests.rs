@@ -19,8 +19,8 @@ use serde_json::json;
 
 use super::*;
 use crate::class::{
-    ClassNodeVisualPlan, ClassRelationThemePlan, ClassSvgContext, ClassTextThemePlan,
-    class_layout_work_units, render_class_diagram_svg_model_with_config,
+    ClassNodeVisualPlan, ClassRelationThemePlan, ClassRoutePlan, ClassSvgContext, ClassSvgRoute,
+    ClassTextThemePlan, class_layout_work_units, render_class_diagram_svg_model_with_config,
 };
 
 const COMPOUND: &str = "\
@@ -129,11 +129,7 @@ fn render(
             math_renderer: None,
             timing: RenderTiming::disabled(),
             hand_drawn_seed: RoughRandomness::new(RoughJsSeed::new(1.0), RoughMathRandom::new(1)),
-            elk_parity: false,
-            #[cfg(feature = "layout-grid")]
-            grid: None,
-            #[cfg(feature = "layout-shoal")]
-            canonical_routes: None,
+            route: ClassSvgRoute::Prepared(&ClassRoutePlan::Parity),
         },
     )?
     .into_string_for(DiagramFamilyId::CLASS)

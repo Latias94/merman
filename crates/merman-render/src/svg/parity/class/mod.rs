@@ -6,7 +6,7 @@ use merman_model::{families::class::ClassDiagram, presentation::PresentationConf
 use merman_render_core::{root_svg::RootedSvg, text::TextMeasurer};
 use merman_render_graph::class::{
     self, ClassNodeVisualPlan, ClassPreparedLabels, ClassRelationThemePlan, ClassRenderConfig,
-    ClassSvgContext, ClassTextThemePlan,
+    ClassRoutePlan, ClassSvgContext, ClassSvgRoute, ClassTextThemePlan,
 };
 
 #[cfg(feature = "layout-shoal")]
@@ -60,6 +60,17 @@ pub(super) fn render_class_diagram_svg_model_with_config(
         paint,
         rough_stroke: merman_render_core::rough_svg::constrained_rough_edge_path,
     });
+    let route_plan = match route_contract {
+        #[cfg(feature = "layout-grid")]
+        RouteContract::Grid(paint) => ClassRoutePlan::Grid(*paint),
+        _ if route_contract.is_elk_parity() => ClassRoutePlan::Elk,
+        _ => ClassRoutePlan::Parity,
+    };
+    let route = ClassSvgRoute::Prepared(&route_plan);
+    #[cfg(feature = "layout-shoal")]
+    let route = canonical_routes
+        .as_ref()
+        .map_or(route, ClassSvgRoute::Canonical);
     let context = ClassSvgContext {
         diagram_id,
         viewport: options.root_viewport(DiagramFamilyId::CLASS, diagram_id),
@@ -72,14 +83,7 @@ pub(super) fn render_class_diagram_svg_model_with_config(
                 .unwrap_or(options.seed() as f64),
             "render.class.roughjs",
         ),
-        elk_parity: route_contract.is_elk_parity(),
-        #[cfg(feature = "layout-grid")]
-        grid: match route_contract {
-            RouteContract::Grid(paint) => Some(*paint),
-            _ => None,
-        },
-        #[cfg(feature = "layout-shoal")]
-        canonical_routes: canonical_routes.as_ref(),
+        route,
     };
     class::render_class_diagram_svg_model_with_config(
         layout,

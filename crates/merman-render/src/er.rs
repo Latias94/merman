@@ -1,3 +1,5 @@
+#[cfg(feature = "layout-shoal")]
+use crate::graph_layout::canonical::CanonicalRoutes;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::ErDiagramLayout;
 use crate::resources::OperationWorkMeter;
@@ -23,7 +25,7 @@ pub(crate) use merman_render_graph::er::{
     ErSwimlanePaintLayout,
 };
 use merman_render_graph::er::{
-    ErPreparedRelationshipLabel, er_layout_bounds, er_subgraph_title_metrics,
+    ErPreparedRelationshipLabel, ErRoutePlan, er_layout_bounds, er_subgraph_title_metrics,
     er_swimlane_title_metrics,
 };
 
@@ -71,7 +73,24 @@ pub(crate) fn prepare_er_labels(
 
 pub(crate) struct ErPreparedLayout {
     pub(crate) layout: ErDiagramLayout,
-    pub(crate) route_contract: crate::graph_layout::RouteContract,
+    pub(crate) routes: ErRoutes,
+}
+
+#[derive(Debug)]
+pub(crate) enum ErRoutes {
+    Prepared(ErRoutePlan),
+    #[cfg(feature = "layout-shoal")]
+    Canonical(Box<CanonicalRoutes>),
+}
+
+#[cfg(feature = "layout-shoal")]
+impl ErRoutes {
+    pub(crate) fn placement(&self) -> Option<&crate::layout_frame::GraphPlacement> {
+        match self {
+            Self::Prepared(_) => None,
+            Self::Canonical(routes) => Some(&routes.placement),
+        }
+    }
 }
 
 /// Lays out an ER model with the family's resolved layout and typography settings.
@@ -90,8 +109,6 @@ pub(crate) fn layout_er_diagram_typed(
     work_meter: Arc<OperationWorkMeter>,
     #[cfg(feature = "layout-layered")] allow_dagre_retry: bool,
 ) -> Result<ErPreparedLayout> {
-    use crate::graph_layout::RouteContract;
-
     let mut work_control = OperationLayoutWorkControl::new(Arc::clone(&work_meter));
     let adapter_work = er_layout_adapter_work(model, &work_control)?;
     work_control.charge_adapter(adapter_work)?;
@@ -122,9 +139,9 @@ pub(crate) fn layout_er_diagram_typed(
                 work_meter,
                 false,
             )?;
-            retry.route_contract = RouteContract::ErLayered(Arc::new(
+            retry.routes = ErRoutes::Prepared(ErRoutePlan::Layered(Arc::new(
                 merman_render_graph::er::ErLayeredPaint::dagre_fallback(),
-            ));
+            )));
             return Ok(retry);
         }
     }
@@ -156,7 +173,7 @@ pub(crate) fn layout_er_diagram_typed(
                 bounds: layout.bounds,
                 prepared_labels,
             },
-            route_contract: RouteContract::Grid(layout.paint),
+            routes: ErRoutes::Prepared(ErRoutePlan::Grid(layout.paint)),
         });
     }
     let prepared_labels = Arc::new(ErPreparedLabels::prepare_for_layout(
@@ -189,7 +206,7 @@ pub(crate) fn layout_er_diagram_typed(
                     bounds: layout.bounds,
                     prepared_labels,
                 },
-                route_contract: RouteContract::DagreParity,
+                routes: ErRoutes::Prepared(ErRoutePlan::Dagre),
             })
         }
         #[cfg(feature = "layout-shoal")]
@@ -212,7 +229,7 @@ pub(crate) fn layout_er_diagram_typed(
         )
         .map(|layout| ErPreparedLayout {
             layout,
-            route_contract: RouteContract::Swimlane,
+            routes: ErRoutes::Prepared(ErRoutePlan::Swimlane),
         }),
         #[cfg(feature = "layout-elk")]
         GraphLayoutBackend::Elk(algorithm) => {
@@ -237,7 +254,7 @@ pub(crate) fn layout_er_diagram_typed(
                     bounds: layout.bounds,
                     prepared_labels,
                 },
-                route_contract: RouteContract::ElkParity,
+                routes: ErRoutes::Prepared(ErRoutePlan::Elk),
             })
         }
         _ => Err(backend.unavailable_for("er")),
@@ -360,7 +377,7 @@ mod tests {
         let policy = RenderResourcePolicy::unbounded_for_trusted_input();
         let meter = Arc::new(OperationWorkMeter::new(policy));
         let layout = prepare(&standard, Arc::clone(&meter)).expect("Shoal ER layout");
-        assert!(layout.route_contract.canonical_routes().is_some());
+        assert!(matches!(layout.routes, super::ErRoutes::Canonical(_)));
         let required = meter.used();
         drop(layout);
 

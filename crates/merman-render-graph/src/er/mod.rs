@@ -30,7 +30,8 @@ pub use elk::{ErElkLayout, layout as layout_elk};
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 use geometry::calc_label_position;
 pub use geometry::{
-    ErSvgGeometry, ErSvgLayoutView, ErSvgRouteKind, er_layout_bounds, er_rel_idx_from_edge_id,
+    ErRoutePlan, ErSvgGeometry, ErSvgLayoutView, ErSvgRouteKind, er_layout_bounds,
+    er_rel_idx_from_edge_id,
 };
 #[cfg(feature = "layout-grid")]
 pub use grid::{ErGridLayout, layout as layout_grid};
@@ -55,7 +56,7 @@ pub use stylesheet::{
 };
 #[cfg(feature = "layout-shoal")]
 pub use svg::{ErCanonicalEdge, ErCanonicalEdgePainter};
-pub use svg::{ErPreparedSvgLayout, ErSvgContext, render_er_diagram_svg_model};
+pub use svg::{ErPreparedSvgLayout, ErSvgContext, ErSvgRoute, render_er_diagram_svg_model};
 pub use swimlane::ErSwimlanePaintLayout;
 pub use theme::ErEntityThemePlan;
 pub use typography_admission::unsupported_html_style;

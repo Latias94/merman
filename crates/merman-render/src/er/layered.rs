@@ -1,5 +1,4 @@
 use super::*;
-use crate::graph_layout::RouteContract;
 use merman_model::{OperationPhase, families::er::ErDiagramModel};
 use merman_render_core::config::ConfigLookup;
 use merman_render_graph::er::{ErLayeredError, ErLayeredLabels, layout_layered};
@@ -26,7 +25,7 @@ pub(super) fn prepare(
                 bounds: layout.bounds,
                 prepared_labels: labels.into_labels(),
             },
-            route_contract: RouteContract::ErLayered(Arc::new(layout.paint)),
+            routes: ErRoutes::Prepared(ErRoutePlan::Layered(Arc::new(layout.paint))),
         })
     })();
     work.checkpoint(OperationPhase::Layout)?;
@@ -122,7 +121,10 @@ mod tests {
         };
         let retry = caps(retry_work);
         let output = execute(GraphLayoutBackend::Layered, &retry, true).unwrap();
-        assert!(matches!(output.route_contract, RouteContract::ErLayered(_)));
+        assert!(matches!(
+            output.routes,
+            ErRoutes::Prepared(ErRoutePlan::Layered(_))
+        ));
         assert_eq!(retry.used(), retry_work);
         assert_eq!(
             retry.prepared_text_retained_bytes(),

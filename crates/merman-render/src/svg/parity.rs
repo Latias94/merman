@@ -1158,7 +1158,7 @@ fn render_builtin_family_artifact_raw(
         #[cfg(feature = "diagram-er")]
         BuiltinFamilyArtifact::Er(artifact) => er::render_er_diagram_svg_model(
             artifact.pair().layout(),
-            artifact.route_contract(),
+            artifact.routes(),
             artifact.pair().semantic(),
             artifact.entity_theme(),
             effective_config,

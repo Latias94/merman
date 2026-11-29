@@ -46,7 +46,22 @@ pub struct ClassCanonicalRoutes<'a> {
     pub rough_stroke: ClassCanonicalRoughStroke,
 }
 
-/// Facade-owned root, timing, random key, and optional canonical geometry.
+#[derive(Clone, Copy)]
+pub enum ClassRoutePlan {
+    Parity,
+    Elk,
+    #[cfg(feature = "layout-grid")]
+    Grid(merman_render_core::graph_layout::mermaid_grid::GridPaint),
+}
+
+#[derive(Clone, Copy)]
+pub enum ClassSvgRoute<'a> {
+    Prepared(&'a ClassRoutePlan),
+    #[cfg(feature = "layout-shoal")]
+    Canonical(&'a ClassCanonicalRoutes<'a>),
+}
+
+/// Facade-owned root, timing, random key, and selected layout route.
 pub struct ClassSvgContext<'a> {
     pub diagram_id: SvgDiagramId<'a>,
     pub viewport: root_svg::RootViewportContext<'a>,
@@ -54,11 +69,7 @@ pub struct ClassSvgContext<'a> {
     pub math_renderer: Option<&'a (dyn merman_render_core::math::MathRenderer + Send + Sync)>,
     pub timing: RenderTiming,
     pub hand_drawn_seed: RoughRandomness,
-    pub elk_parity: bool,
-    #[cfg(feature = "layout-grid")]
-    pub grid: Option<merman_render_core::graph_layout::mermaid_grid::GridPaint>,
-    #[cfg(feature = "layout-shoal")]
-    pub canonical_routes: Option<&'a ClassCanonicalRoutes<'a>>,
+    pub route: ClassSvgRoute<'a>,
 }
 
 #[allow(
@@ -95,22 +106,28 @@ pub fn render_class_diagram_svg_model_with_config(
     let hand_drawn_seed = options.hand_drawn_seed;
     let settings = render_config;
     #[cfg(feature = "layout-shoal")]
-    let canonical_routes = options.canonical_routes;
+    let canonical_routes = match options.route {
+        ClassSvgRoute::Canonical(routes) => Some(routes),
+        ClassSvgRoute::Prepared(_) => None,
+    };
     #[cfg(feature = "layout-shoal")]
     let uses_canonical_routes = canonical_routes.is_some();
     #[cfg(not(feature = "layout-shoal"))]
     let uses_canonical_routes = false;
-    let elk_parity = options.elk_parity;
+    let elk_parity = matches!(options.route, ClassSvgRoute::Prepared(ClassRoutePlan::Elk));
     #[cfg(feature = "layout-grid")]
-    let grid = options.grid.map(|mut paint| {
+    let grid = if let ClassSvgRoute::Prepared(ClassRoutePlan::Grid(settings)) = options.route {
+        let mut paint = *settings;
         if !mermaid_config.explicit_config_owns_path("grid.curve")
             && matches!(relation_theme.native_edge_curve(), Some("step" | "linear"))
         {
             // The native straight/orthogonal/sketch forms can use the Grid shaft vertices.
             paint.curve = "linear";
         }
-        paint
-    });
+        Some(paint)
+    } else {
+        None
+    };
     #[cfg(feature = "layout-grid")]
     let uses_grid = grid.is_some();
     #[cfg(not(feature = "layout-grid"))]

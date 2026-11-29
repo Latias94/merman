@@ -1314,6 +1314,17 @@ impl FeatureGraph {
             ("merman", Vec::new(), "facade-base"),
             ("merman", vec!["svg".to_string()], "facade-svg"),
             (
+                "merman-render",
+                vec![
+                    "diagram-class".to_string(),
+                    "diagram-er".to_string(),
+                    "diagram-state".to_string(),
+                    "merman-render-graph/layout-grid".to_string(),
+                    "merman-render-graph/layout-layered".to_string(),
+                ],
+                "graph-layout-provider-unification",
+            ),
+            (
                 "merman-render-flow",
                 vec!["layout-swimlane".to_string()],
                 "swimlane-measured-layout",

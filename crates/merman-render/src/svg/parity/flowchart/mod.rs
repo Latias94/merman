@@ -63,8 +63,6 @@ fn svg_layout(layout: &FlowchartLayout) -> FlowchartSvgLayout<'_> {
         RouteContract::LayeredDagreFallback => FlowchartSvgRoute::LayeredDagreFallback,
         #[cfg(feature = "layout-layered")]
         RouteContract::Layered(routes) => FlowchartSvgRoute::Layered(routes),
-        #[cfg(all(feature = "diagram-er", feature = "layout-layered"))]
-        RouteContract::ErLayered(_) => FlowchartSvgRoute::Legacy,
         #[cfg(feature = "layout-elk")]
         RouteContract::ElkParity => FlowchartSvgRoute::ElkParity,
         #[cfg(feature = "layout-grid")]
@@ -74,11 +72,7 @@ fn svg_layout(layout: &FlowchartLayout) -> FlowchartSvgLayout<'_> {
         RouteContract::CanonicalAxis(routes) => FlowchartSvgRoute::CanonicalAxis(routes),
         #[cfg(all(
             feature = "layout-shoal",
-            any(
-                feature = "diagram-class",
-                feature = "diagram-er",
-                feature = "diagram-requirement"
-            )
+            any(feature = "diagram-class", feature = "diagram-requirement")
         ))]
         RouteContract::CanonicalGraph(_) => FlowchartSvgRoute::Legacy,
     };

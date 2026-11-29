@@ -952,13 +952,13 @@ pub(crate) type MindmapFamilyArtifact<'parsed> = FamilyPair<
 pub(crate) struct ErFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::er::ErDiagramModel, ErDiagramLayout>,
     entity_theme: crate::er::ErEntityThemePlan,
-    route_contract: crate::graph_layout::RouteContract,
+    routes: crate::er::ErRoutes,
 }
 
 #[cfg(feature = "diagram-er")]
 impl<'parsed> ErFamilyArtifact<'parsed> {
-    pub(crate) const fn route_contract(&self) -> &crate::graph_layout::RouteContract {
-        &self.route_contract
+    pub(crate) const fn routes(&self) -> &crate::er::ErRoutes {
+        &self.routes
     }
 
     pub(crate) const fn pair(
@@ -2216,10 +2216,7 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
             #[cfg(all(feature = "layout-shoal", feature = "diagram-state"))]
             BuiltinFamilyArtifact::State(artifact) => artifact.routes().placement(),
             #[cfg(all(feature = "layout-shoal", feature = "diagram-er"))]
-            BuiltinFamilyArtifact::Er(artifact) => artifact
-                .route_contract()
-                .canonical_routes()
-                .map(|routes| &routes.placement),
+            BuiltinFamilyArtifact::Er(artifact) => artifact.routes().placement(),
             #[cfg(all(feature = "layout-shoal", feature = "diagram-requirement"))]
             BuiltinFamilyArtifact::Requirement(artifact) => artifact
                 .pair

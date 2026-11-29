@@ -816,10 +816,7 @@ fn prepare_er_family<'parsed>(
         native.as_ref(),
         relationship_html_labels,
     );
-    let crate::er::ErPreparedLayout {
-        layout,
-        route_contract,
-    } = crate::er::layout_er_diagram_typed(
+    let crate::er::ErPreparedLayout { layout, routes } = crate::er::layout_er_diagram_typed(
         model,
         meta.effective_config.as_config(),
         backend,
@@ -847,7 +844,7 @@ fn prepare_er_family<'parsed>(
     Ok(BuiltinFamilyArtifact::Er(Box::new(ErFamilyArtifact {
         pair: FamilyPair::new(model, layout),
         entity_theme,
-        route_contract,
+        routes,
     })))
 }
 
