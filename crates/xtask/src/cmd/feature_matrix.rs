@@ -1337,9 +1337,14 @@ impl FeatureGraph {
                 "graph-shoal-provider-unification",
             ),
             (
-                "merman-render-flow",
+                "merman-render-core",
                 vec!["layout-swimlane".to_string()],
                 "swimlane-measured-layout",
+            ),
+            (
+                "merman-render-flow",
+                vec!["layout-swimlane".to_string()],
+                "swimlane-flow-adapter",
             ),
             ("merman-lsp", Vec::new(), "lsp-library"),
             ("merman-lsp", vec!["stdio".to_string()], "lsp-stdio"),

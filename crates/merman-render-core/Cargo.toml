@@ -34,6 +34,7 @@ layout-elk = ["resources", "dep:merman-layout-elk"]
 layout-grid = ["graph-layout", "resources", "dep:serde_json"]
 layout-shoal = ["route-paint", "dep:merman-layout-shoal"]
 layout-layered = ["graph-layout", "resources"]
+layout-swimlane = ["config", "resources", "dep:indexmap"]
 markdown-labels = ["html", "xhtml-labels", "dep:pulldown-cmark"]
 math = [
     "math-labels", "dep:kurbo", "dep:quick-xml", "dep:roxmltree",
@@ -79,6 +80,7 @@ data-url = { workspace = true, optional = true }
 dugong = { workspace = true, optional = true }
 euclid = { workspace = true, optional = true }
 imagesize = { workspace = true, optional = true }
+indexmap = { workspace = true, optional = true }
 kurbo = { workspace = true, optional = true }
 memchr = { workspace = true, optional = true }
 manatee = { workspace = true, optional = true }

@@ -109,6 +109,9 @@ pub mod svg_validation;
 #[cfg(feature = "svg-parse")]
 #[doc(hidden)]
 pub mod svg_xml;
+#[cfg(feature = "layout-swimlane")]
+#[doc(hidden)]
+pub mod swimlane;
 #[cfg(feature = "css-style")]
 #[doc(hidden)]
 pub mod text;

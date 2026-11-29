@@ -2764,6 +2764,7 @@ dependencies = [
  "dugong",
  "euclid",
  "imagesize 0.14.0",
+ "indexmap",
  "kurbo 0.13.1",
  "manatee",
  "memchr",

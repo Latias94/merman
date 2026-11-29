@@ -1,14 +1,13 @@
 //! Source-to-layout lifecycle for Flow Swimlane diagrams.
 
 use super::{
-    admit_layout_work,
+    SwimlaneLayoutParts,
     config::SwimlaneConfig,
     prepare::{
         DefaultLaneIdPolicy, FlowSwimlanePreparation, measure_zero_width_lane_titles,
         prepare_working_layout,
     },
-    projection::{SwimlaneLayoutParts, project_layout},
-    solve_legacy_flow, source_layout_work_units,
+    solve_legacy_flow,
     working::WorkingLayout,
 };
 use crate::{
@@ -25,7 +24,11 @@ use merman_model::{
     presentation::PresentationConfig,
 };
 use merman_render_core::{
-    Error, Result, math::MathRenderer, resources::OperationWorkMeter, text::TextMeasurer,
+    Error, Result,
+    math::MathRenderer,
+    resources::OperationWorkMeter,
+    swimlane::{admit_layout_work, project_layout, source_layout_work_units},
+    text::TextMeasurer,
 };
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::EdgeStyle;
