@@ -100,6 +100,107 @@ fn xychart_svg_path_points(path: roxmltree::Node<'_, '_>) -> Vec<(f64, f64)> {
 }
 
 #[test]
+fn xychart_short_series_do_not_emit_nonfinite_geometry() {
+    for orientation in ["", " horizontal"] {
+        let source = format!(
+            "xychart{orientation}\nx-axis [A, B, C]\ny-axis 0 --> 20\nline [12,18]\nbar [4,8]\n"
+        );
+        let svg = render_xychart_svg_from_text(&source);
+        assert!(!svg.contains("NaN"));
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let path = xychart_plot_group(&doc, "line-plot-0")
+            .first_element_child()
+            .unwrap();
+        assert_eq!(xychart_svg_path_points(path).len(), 2);
+        let bar = xychart_plot_group(&doc, "bar-plot-1")
+            .last_element_child()
+            .unwrap();
+        let (value_axis_extent, value_axis_origin) = if orientation.is_empty() {
+            ("height", "y")
+        } else {
+            ("width", "x")
+        };
+        assert_eq!(bar.attribute(value_axis_extent), Some("0"));
+        assert!(bar.attribute(value_axis_origin).is_none());
+    }
+}
+
+#[test]
+fn xychart_bars_clip_at_both_plot_boundaries() {
+    for (orientation, horizontal) in [("", false), (" horizontal", true)] {
+        let source =
+            format!("xychart{orientation}\nx-axis [A,B,C]\ny-axis 10 --> 20\nbar [0,15,25]\n");
+        let layout = layout_xychart_from_text(&source);
+        let bars = layout
+            .drawables
+            .iter()
+            .find_map(|data| match data {
+                XyChartDrawableElem::Rect { group_texts, data }
+                    if group_texts == &["plot", "bar-plot-0"] =>
+                {
+                    Some(data)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(bars.len(), 3);
+        let extents: Vec<_> = bars
+            .iter()
+            .map(|bar| if horizontal { bar.width } else { bar.height })
+            .collect();
+        assert_eq!(extents[0], 0.0);
+        assert!(extents[2] > extents[1] && extents[1] > 0.0);
+        for bar in bars {
+            assert!(bar.x >= 0.0 && bar.y >= 0.0 && bar.width >= 0.0 && bar.height >= 0.0);
+            assert!(bar.x + bar.width <= layout.width + 1e-6);
+            assert!(bar.y + bar.height <= layout.height + 1e-6);
+        }
+    }
+}
+
+#[test]
+fn xychart_native_bar_groups_share_category_space_and_keep_series_labels() {
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    for (orientation, category_axis) in [("", "x"), (" horizontal", "y")] {
+        let source = format!(
+            "---\nconfig: {{xyChart: {{showDataLabel: true}}}}\n---\nxychart{orientation}\nx-axis [A,B]\ny-axis 0 --> 10\nline [3,4]\nbar [5,6]\nbar [7,8]\n"
+        );
+        let svg = render_native_xychart_svg(&source, theme.clone());
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let bars = |group| {
+            xychart_plot_group(&doc, group)
+                .children()
+                .filter(|node| node.has_tag_name("rect"))
+                .collect::<Vec<_>>()
+        };
+        let (first, second) = (bars("bar-plot-1"), bars("bar-plot-2"));
+        let extent = if category_axis == "x" {
+            "width"
+        } else {
+            "height"
+        };
+        for (first, second) in first.into_iter().zip(second) {
+            let value = |node: roxmltree::Node<'_, '_>, attr| {
+                node.attribute(attr).unwrap().parse::<f64>().unwrap()
+            };
+            assert!(
+                value(first, category_axis) + value(first, extent) < value(second, category_axis)
+            );
+        }
+        for (series, expected) in [("bar-plot-1", ["5", "6"]), ("bar-plot-2", ["7", "8"])] {
+            let actual = xychart_plot_group(&doc, series)
+                .children()
+                .filter(|node| node.has_tag_name("text"))
+                .filter_map(|node| node.text())
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected);
+        }
+    }
+}
+
+#[test]
 fn xychart_numeric_axis_and_bar_labels_use_javascript_number_text() {
     for (token, expected) in [
         ("0.000001", "0.000001"),

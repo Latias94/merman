@@ -83,7 +83,7 @@ pub(crate) struct RadarCssBinding {
     pub(crate) error_text_color: String,
     pub(crate) title_color: String,
     pub(crate) axis_color: String,
-    pub(crate) native_axis_label_color: Option<String>,
+    pub(crate) axis_label_color: Option<String>,
     pub(crate) axis_stroke_width: f64,
     pub(crate) axis_label_font_size: RadarRoleFontSize,
     pub(crate) graticule_color: String,
@@ -147,7 +147,7 @@ impl RadarCssBinding {
             axis_color: Self::configured_axis_color(config)
                 .map_or("#333333", |(color, _)| color)
                 .to_owned(),
-            native_axis_label_color: None,
+            axis_label_color: None,
             axis_stroke_width: scoped_number("axisStrokeWidth", 2.0),
             axis_label_font_size: RadarRoleFontSize::configured(config, "axisLabelFontSize", 12.0),
             graticule_color: scoped_string("graticuleColor", "#DEDEDE"),
