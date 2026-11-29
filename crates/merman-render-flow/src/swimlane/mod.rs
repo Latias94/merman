@@ -10,6 +10,8 @@ pub mod lanes;
 mod prepare;
 mod projection;
 mod routing;
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+mod source;
 mod sugiyama;
 #[cfg(test)]
 mod tests;
@@ -18,11 +20,15 @@ pub mod working;
 
 pub use flat::{MeasuredNode, layout_compound, layout_flat};
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub use prepare::{
-    DefaultLaneIdPolicy, FlowSwimlanePreparation, measure_zero_width_lane_titles,
-    normalize_direction, prepare_working_layout, synthetic_node,
-};
-pub use projection::{SwimlaneLayoutParts, project_layout};
+pub use prepare::{normalize_direction, synthetic_node};
+pub use projection::SwimlaneLayoutParts;
+#[cfg(all(
+    feature = "layout-shoal",
+    any(feature = "diagram-flowchart", feature = "diagram-swimlane")
+))]
+pub use source::{CanonicalFlowSwimlaneInput, layout_canonical_flow_swimlane};
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+pub use source::{FlowSwimlaneLayout, FlowSwimlaneLayoutRequest, layout_flow_swimlane};
 
 use merman_render_core::{Result, resources::OperationWorkMeter};
 use std::{cmp::Ordering, sync::Arc};
@@ -89,14 +95,14 @@ fn solve_measured(
     Ok(())
 }
 
-pub fn source_layout_work_units(nodes: usize, edges: usize) -> usize {
+fn source_layout_work_units(nodes: usize, edges: usize) -> usize {
     // Source-item passes include projection and occurrence-identity preparation.
     nodes
         .saturating_mul(4)
         .saturating_add(edges.saturating_mul(5))
 }
 
-pub fn admit_layout_work(
+fn admit_layout_work(
     work_meter: &OperationWorkMeter,
     source_work: usize,
     visible_edges: usize,

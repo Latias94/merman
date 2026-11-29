@@ -2,7 +2,7 @@
 
 use super::config::{DEFAULT_LANE_ID, DEFAULT_LANE_PADDING, SwimlaneConfig};
 use super::working::{WorkingEdge, WorkingLayout, WorkingNode, WorkingNodeKind};
-use super::{SwimlaneLayoutParts, project_layout, solve};
+use super::{SwimlaneLayoutParts, projection::project_layout, solve};
 use indexmap::IndexMap;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::resources::OperationWorkMeter;
