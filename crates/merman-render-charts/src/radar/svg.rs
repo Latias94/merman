@@ -17,6 +17,7 @@ use merman_render_core::{
 use super::{
     RadarAxisLayout, RadarDiagramLayout, RadarStyle,
     config::use_max_width,
+    layout::{AXIS_LABEL_GAP, LEGEND_SWATCH_SIZE, LEGEND_TEXT_OFFSET},
     theme::{RadarSeriesPaintPlan, RadarTypographyThemePlan},
 };
 
@@ -55,6 +56,7 @@ fn write_radar_css<I>(
     diagram_id: I,
     typography: &RadarTypographyThemePlan,
     series_paint: &RadarSeriesPaintPlan,
+    series_count: usize,
 ) -> Result<()>
 where
     I: SvgDiagramIdValue,
@@ -100,7 +102,7 @@ where
         theme.axis_label_font_size.css(),
         theme.axis_color
     );
-    if let Some(color) = &theme.native_axis_label_color {
+    if let Some(color) = &theme.axis_label_color {
         let _ = write!(
             out,
             "#{diagram_id} .radarAxisLabel{{color:{color};fill:{color};}}"
@@ -132,8 +134,7 @@ where
     }
     out.checkpoint()?;
 
-    for (i, c) in series_paint.colors().iter().enumerate() {
-        let fill = series_paint.fill_css(i);
+    for (i, (c, fill)) in series_paint.paints(series_count).enumerate() {
         let _ = write!(
             out,
             r#"#{} .radarCurve-{}{{color:{};fill:{};fill-opacity:{};stroke:{};stroke-width:{};}}#{} .radarLegendBox-{}{{fill:{};fill-opacity:{};stroke:{};}}"#,
@@ -173,14 +174,13 @@ fn write_radar_axes(out: &mut impl SvgOutput, axes: &[RadarAxisLayout]) -> Resul
         } else {
             "central"
         };
-        let label_padding = 4.0;
         let _ = write!(
             out,
             r#"<line x1="0" y1="0" x2="{x2}" y2="{y2}" class="radarAxisLine"/><text x="{x}" y="{y}" text-anchor="{text_anchor}" dominant-baseline="{dominant_baseline}" class="radarAxisLabel">{label}</text>"#,
             x2 = fmt(axis.line_x2),
             y2 = fmt(axis.line_y2),
-            x = fmt(axis.label_x + label_padding * cos_a),
-            y = fmt(axis.label_y + label_padding * sin_a),
+            x = fmt(axis.label_x + AXIS_LABEL_GAP * cos_a),
+            y = fmt(axis.label_y + AXIS_LABEL_GAP * sin_a),
             label = escape_xml(&axis.label)
         );
         out.checkpoint()?;
@@ -262,11 +262,17 @@ pub fn render_radar_svg(
 
     out.push_str("<style>");
     out.checkpoint()?;
+    let series_count = model.curves.len();
+    let additional_rules = series_paint.additional_classic_rules(series_count);
+    if additional_rules != 0 {
+        context.work_meter.charge_emit_work(additional_rules)?;
+    }
     write_radar_css(
         &mut XmlTextOutput::new(&mut out),
         diagram_id,
         typography,
         series_paint,
+        series_count,
     )?;
     out.push_str("</style><g/>");
     out.checkpoint()?;
@@ -332,7 +338,7 @@ pub fn render_radar_svg(
         let _ = write!(
             &mut out,
             r#"<rect width="{size}" height="{size}" class="radarLegendBox-{idx}"/>"#,
-            size = fmt(12.0),
+            size = fmt(LEGEND_SWATCH_SIZE),
             idx = item.class_index
         );
         out.checkpoint()?;
@@ -344,7 +350,7 @@ pub fn render_radar_svg(
         let _ = write!(
             &mut out,
             r#"<text x="{x}" y="{y}" class="radarLegendText">{text}</text>"#,
-            x = fmt(16.0),
+            x = fmt(LEGEND_TEXT_OFFSET),
             y = fmt(0.0),
             text = escape_xml(label)
         );
@@ -398,6 +404,7 @@ mod tests {
             "radar",
             &typography,
             &RadarSeriesPaintPlan::baseline(config, &FALLBACK_C_SCALE),
+            0,
         )
         .expect("String-backed Radar CSS writer");
         css

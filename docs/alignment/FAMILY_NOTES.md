@@ -844,9 +844,16 @@ Numeric tokens convert directly to binary64 in every option and curve slot, with
 intermediate integer range. The final authored ticks assignment wins before the upper limit is
 applied. Canonical models retain nonfinite values; compatibility JSON projects them as null.
 
+A finite domain with equal minimum and maximum places every curve point at the origin. With
+finite bounds, the renderer rescales the ratio when intermediate multiplication or subtraction
+overflows, keeping the curve drawable at the same relative radii. The selected upstream renderer
+can emit non-finite coordinates for both cases. Authored non-finite numbers retain the existing
+numeric compatibility behavior.
+
 Owners: [layout](../../crates/merman-render-charts/src/radar/layout.rs),
 [theme preparation](../../crates/merman-render-charts/src/radar/theme.rs), and
-[SVG tests](../../crates/merman-render/tests/radar_svg_test.rs).
+[SVG tests](../../crates/merman-render/tests/radar_svg_test.rs) including the
+[numeric contract](../../crates/merman-render/tests/radar_numeric_parity_test.rs).
 
 ## Railroad
 
@@ -1070,6 +1077,12 @@ each category to build the unique coordinate domain, as D3 does; canonical categ
 and repeated tick occurrences remain intact. Repeated categories therefore share a position without
 compressing later unique categories. XY Chart always emits a responsive SVG in the selected upstream
 renderer, including when `xyChart.useMaxWidth` is false.
+
+Missing band samples end a line run or occupy an unpainted bar slot with a zero extent. The
+Mermaid DOM gate treats two upstream XY Chart fixtures' `NaN` bar extents as the same unpainted
+slots. This applies to the upstream SVG only, in non-strict modes, for a bare bar rect with its value
+axis origin absent and a finite category position and span. Native themes put multiple bar series
+in separate slots within each category band. The classic theme retains the upstream overlay.
 
 Numeric ranges and plot lists apply ECMAScript whitespace consistently through parsing and
 original-source diagnostics: BOM is permitted padding, while NEL cannot be discarded to make an

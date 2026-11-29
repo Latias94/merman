@@ -3,6 +3,9 @@ use merman_model::presentation::PresentationConfig;
 use merman_render_core::config::{
     config_css_number_or_string, config_f64_css_px, config_font_family_css,
 };
+use merman_render_core::{
+    mermaid_style::resolve_explicit_css_absolute_font_size_px, text::TextStyle,
+};
 use merman_theme_contract::v2::FamilyTheme;
 
 use super::{css_binding::RadarCssBinding, native_theme::RadarNativeStyle};
@@ -47,6 +50,18 @@ pub(super) struct RadarTypographyThemePlan {
 }
 
 impl RadarTypographyThemePlan {
+    pub(super) fn classic(config: &serde_json::Value) -> Self {
+        Self {
+            css_binding: RadarCssBinding::resolve_styles(config),
+            native: None,
+            font_family_css: config_font_family_css(config),
+            font_size_css: RadarCssBinding::font_size_css_or_default(config_css_number_or_string(
+                config,
+                &["themeVariables", "fontSize"],
+            )),
+        }
+    }
+
     pub(super) fn resolve(theme: Option<&FamilyTheme>, config: &PresentationConfig) -> Self {
         let configured_size =
             config_css_number_or_string(config.as_value(), &["themeVariables", "fontSize"]);
@@ -63,6 +78,9 @@ impl RadarTypographyThemePlan {
             _ => RadarCssBinding::font_size_css_or_default(configured_size),
         };
         let mut css_binding = RadarCssBinding::resolve_styles(config.as_value());
+        if config.explicit_config_owns_path("radar.axisColor") {
+            css_binding.axis_label_color = Some(css_binding.axis_color.clone());
+        }
         let native = theme
             .map(|theme| RadarNativeStyle::bind(theme, config, &font_size_css, &mut css_binding));
         let font_family_css = native
@@ -103,6 +121,20 @@ impl RadarTypographyThemePlan {
 
     pub(super) fn font_size_css(&self) -> &str {
         &self.font_size_css
+    }
+
+    pub(super) fn text_style(&self, size_css: &str) -> TextStyle {
+        TextStyle {
+            font_family: Some(self.font_family_css.clone()),
+            font_size: resolve_explicit_css_absolute_font_size_px(size_css)
+                .or_else(|| resolve_explicit_css_absolute_font_size_px(&self.font_size_css))
+                .unwrap_or(16.0),
+            font_weight: self
+                .native
+                .as_ref()
+                .map(|native| native.label_weight.to_string()),
+            font_style: None,
+        }
     }
 }
 
@@ -161,16 +193,25 @@ impl RadarSeriesPaintPlan {
         }
     }
 
-    pub(super) fn colors(&self) -> &[String] {
-        self.native_palette
-            .as_ref()
-            .map_or(self.colors.as_slice(), |palette| palette.ink.as_ref())
+    pub(super) fn additional_classic_rules(&self, series_count: usize) -> usize {
+        if self.native_palette.is_some() {
+            0
+        } else {
+            series_count.saturating_sub(self.colors.len())
+        }
     }
 
-    pub(super) fn fill_css(&self, index: usize) -> &str {
-        self.native_palette
-            .as_ref()
-            .map_or(self.colors.as_slice(), |palette| palette.fill.as_ref())[index]
-            .as_str()
+    pub(super) fn paints(&self, series_count: usize) -> impl Iterator<Item = (&str, &str)> {
+        let count = self.native_palette.as_ref().map_or_else(
+            || self.colors.len().max(series_count),
+            |palette| palette.ink.len(),
+        );
+        (0..count).map(|index| match &self.native_palette {
+            Some(palette) => (palette.ink[index].as_str(), palette.fill[index].as_str()),
+            None => {
+                let color = self.colors[index % self.colors.len()].as_str();
+                (color, color)
+            }
+        })
     }
 }
