@@ -303,13 +303,17 @@ fn response_data_text(operation: OperationKey, data: Vec<u8>) -> Result<String, 
             "Node static-SVG candidate received non-UTF-8 output for `{operation_id}`: {error}"
         ))
     })?;
+    validate_response_data_field(&data)?;
+    Ok(data)
+}
+
+fn validate_response_data_field(data: &str) -> Result<(), BindingError> {
     ensure_field(
-        &data,
+        data,
         "response data",
         node_wire_contract().fields.data_utf8_bytes,
     )
-    .map_err(producer_error)?;
-    Ok(data)
+    .map_err(producer_error)
 }
 
 fn try_error_envelope(error: &BindingError) -> Result<String, String> {
