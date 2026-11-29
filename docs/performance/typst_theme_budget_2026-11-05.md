@@ -323,3 +323,17 @@ produced the same nine expected diagnostics.
 The function-names subsection accounted for 9,414,086 raw bytes (39.79%). It is
 removed by the publish strip step, so that figure does not measure its effect
 on compressed publication sizes. The measurements above do not change the budgets.
+
+## Renderer ownership closeout, 2026-11-29
+
+The Linux `typst-package` job built the publish artifact at
+`b836e4c0ede00236b9218bc7dc1a5453e3bdb646`. The exact dependency closure and
+all four size checks passed. Typst 0.15.1 compiled 25 fixtures and returned the
+nine expected diagnostics. [PR 399 Typst job](https://github.com/Latias94/merman/actions/runs/46253119709/job/141315724563)
+
+| Metric | Linux measurement | Ceiling |
+| --- | ---: | ---: |
+| Raw | 23,612,594 | 24,000,000 |
+| Stripped | 11,663,202 | 11,956,000 |
+| Gzip | 4,546,380 | 4,645,000 |
+| Brotli | 3,310,965 | 3,384,000 |
