@@ -75,7 +75,13 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
 
 - **Layered Core**: Flowchart, State, Class, ER, Requirement, Usecase.
 - **Grid Core**: Architecture (4-way port integer grid placement + group packing + Shoal orthogonal channel routing, replacing post-Sugiyama alignment patches).
-- **Lane Core**: Swimlane (single-corner cross-lane handoffs, lane-edge feedback corridors, and tight empty-rank spacing).
+- **Lane Core**: Swimlane keeps global ranks and port order while solving horizontal blocks and
+  spacing within each lane. Cross-lane handoffs prefer a single corner and can use a lane-edge
+  bypass when both elbows are blocked. Proper shaft crossings and shared terminal tracks are
+  eligible. Label boxes and foreign marker footprints remain hard obstacles. A bounded redraw can
+  release virtual waypoints from accepted handoffs. It commits only if every deferred handoff is
+  routed again and the frame fits the baseline extent. Empty flow-depth bands close against the
+  final routes, captions, and terminal runways.
 - **Card-Grid Core**: C4 (compact in-boundary card grid with straight-first and elbow-detour routing).
 
 ### 5. Complexity Control, Budget Consistency, Performance, and DDLT v3 Gates

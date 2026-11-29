@@ -1,8 +1,6 @@
 //! Place all visible lane contents on one set of flat ranks.
 
-use super::{
-    Expanded, bus, expand_component, extras, hub, order, pack, position, refine, routing, validate,
-};
+use super::{Expanded, bus, expand, extras, hub, order, pack, position, refine, routing, validate};
 use crate::work::{LayoutResult, Work, filled, reserved};
 use crate::{Axis, Graph, LayoutError, LayoutOutput, LayoutStats, Options, Size, WorkError};
 
@@ -144,7 +142,7 @@ pub(crate) fn run(
     g: &mut Expanded,
     items: &[usize],
     columns: &[Column],
-    order: &ColumnOrder,
+    (order, deferred): (&ColumnOrder, &[bool]),
     work: &mut Work<'_>,
 ) -> LayoutResult<(LayoutOutput, Vec<[f64; 2]>)> {
     debug_assert_eq!(items.len(), graph.nodes.len());
@@ -175,11 +173,20 @@ pub(crate) fn run(
         ));
     };
     let options = &options;
-    let orientation = expand_component(&c, graph, options, work, g)?;
+    let ranking = expand::Ranking::new(&c, options, work)?;
+    expand::build(&c, &ranking, graph, options, (&[], deferred), work, g)?;
+    let orientation = ranking.orientation;
     g.exterior_lanes.clear();
     let owners = expanded_owners(g, items, order, work)?;
     let topological_crossings = order::constrained_lanes(g, &c, &owners, options, work)?;
-    let mut x = position::assign(g, &c, Some(&orientation), graph, options, work)?;
+    let mut x = position::assign_scoped(
+        g,
+        &c,
+        Some(&orientation),
+        (graph, options),
+        Some((&owners, columns.len())),
+        work,
+    )?;
     for (v, (&x, &lane)) in x.iter().zip(&owners).enumerate() {
         work.visit(1)?;
         let (before, after) = position::extents(g, &c, options, v as u32);
@@ -232,7 +239,12 @@ pub(crate) fn run(
         scc_cyclic_count: orientation.cyclic_sccs,
         reversed_edges: orientation.reversed.iter().filter(|&&r| r).count(),
         dummy_nodes: g.rank.len() - c.nodes.len(),
-        direct_fallback_edges: g.direct.iter().filter(|&&direct| direct).count(),
+        direct_fallback_edges: g
+            .direct
+            .iter()
+            .zip(&c.links)
+            .filter(|&(&direct, link)| direct && !expand::is_deferred(deferred, link.edge))
+            .count(),
         topological_crossings,
         ..Default::default()
     };
@@ -299,7 +311,7 @@ mod tests {
             &mut Expanded::default(),
             &items,
             &columns,
-            &order,
+            (&order, &[]),
             &mut work,
         )
         .unwrap();
