@@ -22,6 +22,51 @@ pub struct ErDiagramModel {
     pub subgraphs: Vec<ErSubgraph>,
 }
 
+/// Source occurrences that disambiguate scopes when entity names also name subgraphs.
+#[derive(Debug, Clone, Default)]
+pub struct ErRenderTopology {
+    /// Indexed by declaration order in `ErDiagramModel::entities`.
+    pub declared_entities: Vec<bool>,
+    /// Source membership of each subgraph occurrence, in `ErDiagramModel::subgraphs` order.
+    pub group_members: Vec<Vec<ErGroupMember>>,
+    /// Completed subgraphs named by each authored relationship at the time of its declaration.
+    pub relationship_groups: Vec<[Option<usize>; 2]>,
+}
+
+impl ErRenderTopology {
+    #[cfg(feature = "presentation-data")]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.group_members.iter().fold(
+            self.declared_entities
+                .capacity()
+                .saturating_add(
+                    self.group_members
+                        .capacity()
+                        .saturating_mul(size_of::<Vec<ErGroupMember>>()),
+                )
+                .saturating_add(
+                    self.relationship_groups
+                        .capacity()
+                        .saturating_mul(size_of::<[Option<usize>; 2]>()),
+                ),
+            |bytes, members| {
+                bytes.saturating_add(
+                    members
+                        .capacity()
+                        .saturating_mul(size_of::<ErGroupMember>()),
+                )
+            },
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ErGroupMember {
+    Entity(usize),
+    Subgraph(usize),
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ErAttribute {
     #[serde(rename = "type")]

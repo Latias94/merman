@@ -923,6 +923,8 @@ pub(crate) type MindmapFamilyArtifact<'parsed> = FamilyPair<
 #[cfg(feature = "diagram-er")]
 pub(crate) struct ErFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::er::ErDiagramModel, ErDiagramLayout>,
+    #[cfg(feature = "layout-shoal")]
+    render_model: Option<diagrams::er::ErDiagramModel>,
     entity_theme: crate::er::ErEntityThemePlan,
     routes: crate::er::ErRoutes,
 }
@@ -941,6 +943,14 @@ impl<'parsed> ErFamilyArtifact<'parsed> {
 
     pub(crate) const fn entity_theme(&self) -> &crate::er::ErEntityThemePlan {
         &self.entity_theme
+    }
+
+    pub(crate) fn render_model(&self) -> &diagrams::er::ErDiagramModel {
+        #[cfg(feature = "layout-shoal")]
+        if let Some(model) = &self.render_model {
+            return model;
+        }
+        self.pair.semantic()
     }
 }
 
