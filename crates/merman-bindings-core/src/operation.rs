@@ -349,8 +349,25 @@ impl BindingOperationResult {
 
 #[derive(Debug)]
 pub(crate) struct BindingOperationOutput {
-    data: Vec<u8>,
+    data: BindingOperationData,
     details: BindingOperationDetails,
+}
+
+#[derive(Debug)]
+enum BindingOperationData {
+    Bytes(Vec<u8>),
+    #[cfg(feature = "svg")]
+    Svg(String),
+}
+
+impl BindingOperationData {
+    fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            #[cfg(feature = "svg")]
+            Self::Svg(svg) => svg.into_bytes(),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -370,6 +387,16 @@ struct BindingOperationExecution {
 impl BindingOperationExecution {
     fn into_data(self) -> Vec<u8> {
         self.output.into_data()
+    }
+
+    #[cfg(feature = "svg")]
+    fn into_svg_text(self) -> Result<String, BindingError> {
+        match self.output.data {
+            BindingOperationData::Svg(svg) => Ok(svg),
+            BindingOperationData::Bytes(_) => Err(BindingError::internal(
+                "SVG execution did not produce SVG text",
+            )),
+        }
     }
 
     fn into_result(
@@ -721,22 +748,22 @@ impl BindingOperationOutput {
     }
 
     pub(crate) fn into_data(self) -> Vec<u8> {
-        self.data
+        self.data.into_bytes()
     }
 
     pub(crate) fn plain(data: Vec<u8>) -> Self {
         Self {
-            data,
+            data: BindingOperationData::Bytes(data),
             details: BindingOperationDetails::default(),
         }
     }
 
     #[cfg(feature = "svg")]
-    pub(crate) fn svg(data: Vec<u8>, theme_outcome: Value) -> Self {
+    pub(crate) fn svg(data: String, theme_outcome: Option<Value>) -> Self {
         Self {
-            data,
+            data: BindingOperationData::Svg(data),
             details: BindingOperationDetails {
-                theme_outcome: Some(theme_outcome),
+                theme_outcome,
                 ..Default::default()
             },
         }
@@ -749,7 +776,7 @@ impl BindingOperationOutput {
         }
         let plan = BindingOutputPlan::Ascii(Box::new(BindingAsciiOutputPlan::from_output(&output)));
         Self {
-            data: output.into_bytes(),
+            data: BindingOperationData::Bytes(output.into_bytes()),
             details: BindingOperationDetails {
                 output_plan: Some(plan),
                 ..Default::default()
@@ -764,7 +791,7 @@ impl BindingOperationOutput {
         theme_outcome: Value,
     ) -> Self {
         Self {
-            data,
+            data: BindingOperationData::Bytes(data),
             details: BindingOperationDetails {
                 output_plan: Some(BindingOutputPlan::Raster(BindingRasterOutputPlan {
                     requested_width_px: plan.requested_width_px,
@@ -788,7 +815,7 @@ impl BindingOperationOutput {
         theme_outcome: Value,
     ) -> Self {
         Self {
-            data,
+            data: BindingOperationData::Bytes(data),
             details: BindingOperationDetails {
                 output_plan: Some(BindingOutputPlan::PdfFilterImages(
                     BindingPdfFilterImageOutputPlan {
@@ -1053,7 +1080,7 @@ impl ValidatedArtifactContract {
             control,
             include_theme_outcome,
         )?;
-        Ok((output.data, output.details.theme_outcome))
+        Ok((output.data.into_bytes(), output.details.theme_outcome))
     }
 
     /// Executes only SVG rendering, without result metadata or the general operation dispatcher.
@@ -1148,6 +1175,21 @@ impl BindingEngine {
             .map(BindingOperationExecution::into_data)
     }
 
+    /// Executes data-only SVG as owned text using options already decoded by the transport.
+    #[cfg(feature = "svg")]
+    #[doc(hidden)]
+    pub fn execute_svg_text_with_decoded_options<'a>(
+        &self,
+        source: &'a [u8],
+        options: Option<DecodedOperationOptions<'a>>,
+        control: OperationControl,
+    ) -> Result<String, BindingError> {
+        let request =
+            BindingOperationRequest::new(OperationKey::Svg.id(), source).with_control(control);
+        self.execute_request(request, options, false)
+            .and_then(BindingOperationExecution::into_svg_text)
+    }
+
     /// Executes data-only SVG with a request-local ID from a typed transport.
     #[cfg(feature = "svg")]
     #[doc(hidden)]
@@ -1157,12 +1199,25 @@ impl BindingEngine {
         diagram_id: &str,
         control: OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
+        self.execute_svg_text_with_diagram_id(source, diagram_id, control)
+            .map(String::into_bytes)
+    }
+
+    /// Executes data-only SVG as owned text with a request-local ID from a typed transport.
+    #[cfg(feature = "svg")]
+    #[doc(hidden)]
+    pub fn execute_svg_text_with_diagram_id(
+        &self,
+        source: &[u8],
+        diagram_id: &str,
+        control: OperationControl,
+    ) -> Result<String, BindingError> {
         let request =
             BindingOperationRequest::new(OperationKey::Svg.id(), source).with_control(control);
         self.execute_request_with_options(request, false, |operation| {
             self.prepare_svg_diagram_id(operation, diagram_id)
         })
-        .map(BindingOperationExecution::into_data)
+        .and_then(BindingOperationExecution::into_svg_text)
     }
 
     fn execute_request<'a>(
@@ -1294,6 +1349,7 @@ pub(crate) fn operation_result(
     output: BindingOperationOutput,
 ) -> Result<BindingOperationResult, BindingError> {
     let BindingOperationOutput { data, details } = output;
+    let data = data.into_bytes();
     let byte_length = u64::try_from(data.len()).map_err(|_| {
         BindingError::internal("operation result byte length exceeds unsigned 64-bit range")
     })?;

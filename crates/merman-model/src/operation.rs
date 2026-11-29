@@ -470,6 +470,22 @@ impl OperationControl {
             .successful_checkpoints_before_cancellation
             .store(successful_checkpoints as u64, Ordering::Relaxed);
     }
+
+    /// Reports whether test support is counting individual checkpoints.
+    #[doc(hidden)]
+    pub fn has_scheduled_cancellation(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.state
+                .successful_checkpoints_before_cancellation
+                .load(Ordering::Relaxed)
+                != u64::MAX
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            false
+        }
+    }
 }
 
 #[cfg(any(

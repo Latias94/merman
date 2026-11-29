@@ -1329,7 +1329,10 @@ impl FeatureGraph {
                 vec![
                     "diagram-architecture".to_string(),
                     "diagram-c4".to_string(),
+                    "diagram-class".to_string(),
+                    "diagram-er".to_string(),
                     "diagram-requirement".to_string(),
+                    "diagram-state".to_string(),
                     "diagram-usecase".to_string(),
                     "layout-cytoscape".to_string(),
                     "merman-render-graph/layout-shoal".to_string(),

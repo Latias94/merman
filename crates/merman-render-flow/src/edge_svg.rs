@@ -615,7 +615,7 @@ mod tests {
             .parity;
         let neo_edge_mask = neo_mask(16.0, &edge, false);
         let key = FlowchartEdgeKey::self_loop_segment(12, 2);
-        let document_ids = FlowchartDocumentIds::prepare(FlowchartDocumentIdRequest {
+        let id_request = FlowchartDocumentIdRequest {
             diagram_id: SvgId::new("diagram").unwrap(),
             edge_order: &[FlowchartRenderEdgeRef { key, edge: &edge }],
             node_dom_index: &FxHashMap::default(),
@@ -623,9 +623,10 @@ mod tests {
             layout_nodes: &[],
             swimlane_nodes: None,
             swimlane_lanes: None,
-        });
+        };
+        let document_ids = FlowchartDocumentIds::prepare(id_request);
         let emission = FlowchartEdgeSvgEmission {
-            edge_dom_id: document_ids.edge(key).unwrap(),
+            edge_dom_id: id_request.view(&document_ids).edge(key).unwrap(),
             edge: &edge,
             d: "M0,0L16,0",
             data_points_b64: "W3sieCI6MH1d",

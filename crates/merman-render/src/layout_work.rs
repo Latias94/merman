@@ -1,3 +1,4 @@
+#[cfg(any(feature = "layout-elk", feature = "layout-shoal"))]
 pub(crate) use merman_render_core::layout_work::OperationLayoutWorkControl;
 
 /// Attributes the solver call, excluding the adapter's input and output projections.

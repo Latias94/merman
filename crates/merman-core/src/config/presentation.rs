@@ -29,6 +29,7 @@ pub(crate) struct SiteAppearance {
     inputs: MermaidConfig,
     authored_paths: Arc<BTreeSet<Arc<str>>>,
     frozen: OnceLock<PresentationConfig>,
+    inherited: bool,
 }
 
 impl SiteAppearance {
@@ -38,6 +39,14 @@ impl SiteAppearance {
             inputs: config.inputs,
             authored_paths: config.authored_paths,
             frozen: OnceLock::new(),
+            inherited: false,
+        }
+    }
+
+    pub(crate) fn from_initialized(config: SourcePresentationConfig) -> Self {
+        Self {
+            inherited: true,
+            ..Self::new(config)
         }
     }
 
@@ -168,7 +177,13 @@ impl SourcePresentationConfig {
                 && Arc::ptr_eq(&self.authored_paths, &site.authored_paths)
                 && *policy == source_config_construction_policy()
         });
-        if let Some(frozen) = site.as_ref().and_then(|site| site.frozen.get()) {
+        if let Some(site) = &site
+            && let Some(frozen) = site.frozen.get()
+            && (!site.inherited || !control.has_scheduled_cancellation())
+        {
+            if site.inherited {
+                control.checkpoint()?;
+            }
             return Ok(Ok(frozen.clone()));
         }
         #[cfg(test)]
@@ -485,6 +500,14 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(site.frozen.get().is_some());
+
+        let scheduled = OperationControl::new();
+        scheduled.cancel_after_checkpoints(1);
+        assert!(
+            site.fork()
+                .into_presentation_config_controlled(&source_policy, &scheduled)
+                .is_ok_and(|result| result.is_ok())
+        );
 
         let limited = InputResourcePolicy::default()
             .with_limit(InputResourceLimitId::MaxModelItems, 3)

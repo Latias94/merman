@@ -6,6 +6,8 @@ use merman_model::families::flowchart::FlowDroppedSubgraphMember;
 use merman_model::{OperationControl, OperationControlResult};
 use std::collections::{HashMap, HashSet};
 
+const EVENT_CHECKPOINT_INTERVAL: usize = 128;
+
 #[derive(Debug, Clone)]
 enum StatementItem {
     Id(String),
@@ -42,9 +44,17 @@ impl SubgraphBuilder {
         ast: &FlowchartAst,
         control: &OperationControl,
     ) -> OperationControlResult<()> {
+        if let Some(statement_count) = ast.flat_statement_count() {
+            // Preserve the cadence for root Enter events and the final checkpoint.
+            for _ in (0..statement_count).step_by(EVENT_CHECKPOINT_INTERVAL) {
+                control.checkpoint()?;
+            }
+            return control.checkpoint();
+        }
+
         let mut stack: Vec<Vec<StatementItem>> = Vec::new();
         for (visited, event) in ast.walk().enumerate() {
-            if visited.is_multiple_of(128) {
+            if visited.is_multiple_of(EVENT_CHECKPOINT_INTERVAL) {
                 control.checkpoint()?;
             }
             match event {
@@ -260,6 +270,34 @@ pub(super) fn subgraphs_exist(subgraphs: &[FlowSubGraph], node_id: &str) -> bool
 mod tests {
     use super::super::tests::parse_ast;
     use super::*;
+
+    #[test]
+    fn subgraph_free_pass_replays_periodic_and_final_checkpoints() {
+        use merman_model::{CancelReason, OperationCancelled, OperationPhase};
+
+        let cancelled = OperationCancelled {
+            phase: OperationPhase::Semantic,
+            reason: CancelReason::Requested,
+        };
+        for (statements, checkpoints) in [(0, 1), (1, 2), (128, 2), (129, 3), (256, 3), (257, 4)] {
+            let ast = parse_ast(&format!("flowchart TB\n{}", "A\n".repeat(statements)));
+            assert_eq!(ast.flat_statement_count(), Some(statements));
+            for budget in 0..=checkpoints {
+                let control = OperationControl::new().for_phase(OperationPhase::Semantic);
+                control.cancel_after_checkpoints(budget);
+                let mut builder = SubgraphBuilder::new(false, None);
+                let expected = if budget < checkpoints {
+                    Err(cancelled)
+                } else {
+                    Ok(())
+                };
+                assert_eq!(builder.visit_statements(&ast, &control), expected);
+                assert_eq!(control.checkpoint(), Err(cancelled));
+                assert!(builder.subgraphs.is_empty());
+                assert!(builder.declaration_owners.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn flowchart_claimed_members_equal_completed_canonical_membership() {
