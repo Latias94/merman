@@ -24,11 +24,15 @@ use crate::{
     theme::{FlowchartNativeStyle, FlowchartPreparedTheme},
 };
 
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+mod native_palette;
 mod palette;
 
 #[cfg(test)]
 mod document_tests;
 
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+pub use native_palette::lower_flowchart_palette_selectors;
 pub use palette::ContainerPalette;
 
 pub const TITLE_FONT_SIZE_PX: f64 = 18.0;

@@ -275,12 +275,26 @@ pub(super) fn write_flowchart_container_css(
                 }
             }
         } else {
-            // Flowchart also colors the background rectangle inside an SVG cluster label.
+            // Preserve the Mermaid stylesheet and cascade in browser-facing Flowchart SVG.
+            let lane = |fragments: &mut String, suffix: &str| {
+                append_container_fragment(
+                    fragments,
+                    format_args!(
+                        "{prefix}.swimlane.cluster .swimlane-title{suffix},{prefix}.swimlane.cluster .swimlane-body{suffix}"
+                    ),
+                )
+            };
+            let lane_outline = lane(&mut fragments, " path:nth-of-type(2)");
             let _ = write!(
                 out,
-                "{prefix}.cluster rect{{stroke:{border};{fill}}}{prefix}.cluster path{{stroke:{border};{fill}}}",
+                "{prefix}.cluster:not(.swimlane) rect{{stroke:{border};{fill}}}{prefix}.cluster:not(.swimlane) path{{stroke:{border};{fill}}}{prefix}.swimlane.cluster rect.swimlane-title,{prefix}.swimlane.cluster rect.swimlane-body{{stroke:{border};{fill}}}{}{{stroke:{border};}}",
+                &fragments[lane_outline],
                 fill = &fragments[fill.clone()],
             );
+            if let Some(background) = background {
+                let lane_fill = lane(&mut fragments, " path:first-of-type");
+                let _ = write!(out, "{}{{stroke:{background};}}", &fragments[lane_fill]);
+            }
         }
         let group = collapsed(&mut fragments, ".collapsed-group");
         let group_path = collapsed(&mut fragments, ".collapsed-group path");

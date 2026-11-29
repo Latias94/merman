@@ -86,7 +86,7 @@ fn flowchart_container_palette_follows_preorder_across_collapsed_and_reordered_r
             .unwrap();
         assert!(
             css.contains(
-                r##"[data-color-id="color-2"].cluster rect{stroke:#334455;fill:#ddeeff;}"##
+                r##"[data-color-id="color-2"].cluster:not(.swimlane) rect{stroke:#334455;fill:#ddeeff;}"##
             )
         );
         assert!(!css.contains(r#"data-color-id="color-3""#));
@@ -101,7 +101,7 @@ fn flowchart_container_palette_follows_preorder_across_collapsed_and_reordered_r
         );
         assert!(
             css.contains(
-                r##"[data-color-id="color-0"].cluster rect{stroke:#112233;fill:#ddeeff;}"##
+                r##"[data-color-id="color-0"].cluster:not(.swimlane) rect{stroke:#112233;fill:#ddeeff;}"##
             )
         );
     }
