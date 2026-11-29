@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{FlowchartHierarchyPlan, FlowchartRootOffsets};
 
-use super::{FlowchartRenderCtx, FlowchartSvgRoute, invalid, reserve, unsupported};
+use super::{FlowchartRenderCtx, invalid, reserve, unsupported};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct RootPlacement {
@@ -84,11 +84,13 @@ impl<'a> ProjectionOrder<'a> {
             };
             meter.checkpoint(OperationPhase::Emit)?;
             let placement = frame.placement;
-            let is_subgraph = ctx.subgraphs_by_id.contains_key(id);
-            let cluster_placeholder = is_subgraph
-                && (flat_dom || ctx.subgraph_has_children(id))
-                && !ctx.is_subgraph_collapsed(id);
-            if cluster_placeholder {
+            if ctx.subgraphs_by_id.contains_key(id) {
+                if ctx.is_subgraph_collapsed(id) {
+                    return Err(unsupported(meter, "flowchart-collapsed-cluster"));
+                }
+                if !flat_dom && !ctx.subgraph_has_children(id) {
+                    return Err(unsupported(meter, "flowchart-empty-cluster"));
+                }
                 if !zero_offsets && ctx.recursive_clusters.contains(id) {
                     let offsets = hierarchy
                         .root_offsets(id)
@@ -104,14 +106,6 @@ impl<'a> ProjectionOrder<'a> {
                     )?;
                 }
                 continue;
-            }
-            if is_subgraph && matches!(ctx.layout.route_contract, FlowchartSvgRoute::DagreParity) {
-                let reason = if ctx.is_subgraph_collapsed(id) {
-                    "flowchart-collapsed-cluster"
-                } else {
-                    "flowchart-empty-cluster"
-                };
-                return Err(unsupported(meter, reason));
             }
             if !ctx.layout_nodes_by_id.contains_key(id) {
                 return Err(unsupported(meter, "flowchart-nested-or-hidden-geometry"));

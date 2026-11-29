@@ -812,7 +812,6 @@ fn compact_flowchart_keeps_the_native_label_weight() {
     assert_eq!(label.attribute("font-weight"), Some("600"));
 }
 
-#[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
 fn assert_compact_unsupported(result: Result<String, RenderError>, expected: &str) {
     let error = result.unwrap_err();
     let RenderError::Svg(merman_render::Error::UnsupportedSvgOutputProfile { profile, reason }) =
@@ -824,28 +823,44 @@ fn assert_compact_unsupported(result: Result<String, RenderError>, expected: &st
     assert_eq!(reason, expected);
 }
 
+#[test]
+fn compact_flowchart_refuses_collapsed_subgraphs_for_each_layout() {
+    let body =
+        "flowchart LR\nsubgraph Hidden[Hidden]\nA[Plan]\nend\nHidden@{view: collapsed}\nB[Ship]";
+    for config in [
+        #[cfg(feature = "layout-dagre")]
+        FLOWCHART_CONFIG,
+        #[cfg(feature = "layout-elk")]
+        ELK_CONFIG,
+        #[cfg(feature = "layout-shoal")]
+        SHOAL_CONFIG,
+    ] {
+        let parity = render_with_config(config, body, SvgRequest::default()).unwrap();
+        let parity = roxmltree::Document::parse(&parity).unwrap();
+        assert!(
+            parity.descendants().any(|node| {
+                node.attribute("data-et") == Some("node")
+                    && node.attribute("data-id") == Some("Hidden")
+            }),
+            "missing collapsed node for {config}"
+        );
+        assert_compact_unsupported(
+            render_with_config(config, body, compact_request()),
+            "flowchart-collapsed-cluster",
+        );
+    }
+}
+
 #[cfg(feature = "layout-dagre")]
 #[test]
-fn compact_flowchart_dagre_refuses_collapsed_and_empty_subgraphs() {
-    for (group, body, reason) in [
-        (
-            "Hidden",
-            "flowchart LR\nsubgraph Hidden[Hidden]\nA[Plan]\nend\nHidden@{view: collapsed}\nB[Ship]",
-            "flowchart-collapsed-cluster",
-        ),
-        (
-            "Empty",
-            "flowchart LR\nsubgraph Empty[Empty]\nend\nB[Ship]",
-            "flowchart-empty-cluster",
-        ),
-    ] {
-        let parity = render(body, SvgRequest::default()).unwrap();
-        let parity = roxmltree::Document::parse(&parity).unwrap();
-        assert!(parity.descendants().any(|node| {
-            node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some(group)
-        }));
-        assert_compact_unsupported(render(body, compact_request()), reason);
-    }
+fn compact_flowchart_dagre_refuses_empty_subgraphs() {
+    let body = "flowchart LR\nsubgraph Empty[Empty]\nend\nB[Ship]";
+    let parity = render(body, SvgRequest::default()).unwrap();
+    let parity = roxmltree::Document::parse(&parity).unwrap();
+    assert!(parity.descendants().any(|node| {
+        node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some("Empty")
+    }));
+    assert_compact_unsupported(render(body, compact_request()), "flowchart-empty-cluster");
 }
 
 #[cfg(feature = "layout-dagre")]
