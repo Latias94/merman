@@ -835,6 +835,85 @@ fn blocked_facing_ports_find_an_orthogonal_channel_around_the_middle_node() {
 }
 
 #[test]
+fn placed_facing_peers_align_a_fanin_and_its_downstream_spine() {
+    for (source, target, other_axis) in [
+        (Side::Right, Side::Left, Axis::Vertical),
+        (Side::Left, Side::Right, Axis::Vertical),
+        (Side::Bottom, Side::Top, Axis::Horizontal),
+        (Side::Top, Side::Bottom, Axis::Horizontal),
+    ] {
+        let graph = Graph {
+            nodes: (0..5).map(|id| node(id, None)).collect(),
+            edges: vec![
+                edge(0, 3, source, target),
+                edge(1, 3, source, target),
+                edge(2, 3, source, target),
+                edge(3, 4, source, target),
+            ],
+            ..Default::default()
+        };
+        let alignments = [0, 1].map(|id| Alignment {
+            first: NodeId(id),
+            next: NodeId(id + 1),
+            axis: other_axis,
+        });
+        let output = solve(&graph, &alignments);
+        let across = |rect: Rect| match other_axis {
+            Axis::Horizontal => rect.center().x,
+            Axis::Vertical => rect.center().y,
+        };
+        let coordinates: Vec<_> = output.nodes.iter().copied().map(across).collect();
+        assert!(coordinates[..3].windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(coordinates[1], coordinates[3], "{source:?} {coordinates:?}");
+        assert_eq!(coordinates[3], coordinates[4], "{source:?} {coordinates:?}");
+    }
+}
+
+#[test]
+fn natural_grid_reserves_an_inline_caption_between_facing_services() {
+    for (source, target) in [(Side::Right, Side::Left), (Side::Bottom, Side::Top)] {
+        let horizontal = source == Side::Right;
+        let size = if horizontal {
+            Size {
+                width: 260.0,
+                height: 18.0,
+            }
+        } else {
+            Size {
+                width: 70.0,
+                height: 180.0,
+            }
+        };
+        let mut route = edge(0, 1, source, target);
+        route.label = Some(size);
+        route.start_marker = crate::MarkerMetrics {
+            length: 12.0,
+            width: 9.0,
+        };
+        route.end_marker = crate::MarkerMetrics {
+            length: 18.0,
+            width: 9.0,
+        };
+        let graph = Graph {
+            nodes: vec![node(0, None), node(1, None)],
+            edges: vec![route],
+            ..Default::default()
+        };
+        let result = solve(&graph, &[]);
+        let label = Bounds::centered(result.edges[0].label_center.unwrap(), size);
+        let start = result.nodes[0];
+        let end = result.nodes[1];
+        let (start, end, label) = if horizontal {
+            (start.x + start.width, end.x, label.x)
+        } else {
+            (start.y + start.height, end.y, label.y)
+        };
+        assert!(label[0] >= start + 12.0, "{source:?} {start} {label:?}");
+        assert!(label[1] <= end - 18.0, "{source:?} {end} {label:?}");
+    }
+}
+
+#[test]
 fn capped_visibility_routes_through_the_measured_grid_gutters() {
     let mut nodes: Vec<_> = (0..9).map(|i| node(i, None)).collect();
     nodes[3].size.width = 20.0;
