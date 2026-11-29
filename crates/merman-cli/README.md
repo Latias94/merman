@@ -274,8 +274,9 @@ combined character map tables exceeded the scan budget. Supply the diagram's fon
 `--font-file`, or select `--font-system platform` on a build that offers it.
 
 The font data budget covers explicit font files (including files from `--font-dir`)
-and selected system font data combined. On macOS, `trusted-native` with system
-font discovery enabled defaults to 384 MiB to accommodate CJK and emoji fallback.
+and selected system font data combined. On macOS, `trusted-native` and
+`unbounded-for-trusted-input` with system font discovery enabled default to 384 MiB
+to accommodate CJK and emoji fallback.
 Other configurations, including `constrained`, default to 256 MiB.
 Use `--font-max-bytes <SIZE>` to replace that default with a positive integer in
 bytes, KiB, MiB, or GiB.
