@@ -8,7 +8,7 @@ use merman_render_core::{
 
 use super::{FlowchartEdgeDataPoints, FlowchartEdgeSvgEmission, FlowchartNeoEdgeMaskPlan};
 use crate::{
-    document::{FlowchartDocumentId, FlowchartDocumentIds},
+    document::{FlowchartDocumentId, FlowchartDocumentIdView},
     markers::{FlowchartMarkerEmissionPlan, FlowchartMarkerSurface},
     projection::FlowchartRenderEdgeRef,
     style::{
@@ -47,7 +47,7 @@ pub struct FlowchartEdgeSvgScratch {
 
 /// Document-local paint inputs from the same render and work meter.
 pub struct FlowchartEdgeSvgContext<'a> {
-    pub document_ids: &'a FlowchartDocumentIds,
+    pub document_ids: FlowchartDocumentIdView<'a>,
     pub marker_plan: &'a FlowchartMarkerEmissionPlan<'a>,
     pub style_plan: &'a FlowchartEdgeStylePlan,
     pub compatibility: &'a FlowchartCompatibilityBinding,

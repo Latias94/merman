@@ -28,7 +28,7 @@ use merman_render_core::{
 
 use super::{FlowchartClusterShape, swimlane_terminal_geometry, write_swimlane_shell};
 use crate::{
-    document::FlowchartDocumentIds,
+    document::FlowchartDocumentIdView,
     graph::FlowchartClusterPass,
     lane_title::zero_width_lane_title_rows,
     layout_config::FLOWCHART_FIXED_LABEL_WRAP_WIDTH,
@@ -48,7 +48,7 @@ pub struct SwimlaneClusterSvg<'a> {
     pub subgraph: Option<&'a FlowSubgraph>,
     pub subgraph_index: Option<usize>,
     pub model: &'a FlowchartRenderModelRef<'a>,
-    pub document_ids: &'a FlowchartDocumentIds,
+    pub document_ids: FlowchartDocumentIdView<'a>,
     pub palette: &'a ContainerPalette<'a>,
     pub diagram_type: &'a str,
     pub direction: SwimlaneDirection,
