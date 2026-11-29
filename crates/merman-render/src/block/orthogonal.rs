@@ -135,6 +135,70 @@ impl Wall {
     }
 }
 
+#[derive(Clone, Copy)]
+struct WallSearch<'a> {
+    walls: &'a [Wall],
+    indexed: Option<&'a Bvh<Wall>>,
+}
+
+impl<'a> WallSearch<'a> {
+    fn scan(walls: &'a [Wall]) -> Self {
+        Self {
+            walls,
+            indexed: None,
+        }
+    }
+
+    fn build(walls: &[Wall], work: &mut OperationLayoutWorkControl) -> Result<Bvh<Wall>> {
+        work.charge_adapter(walls.len())?;
+        Bvh::build_controlled(walls.to_vec(), |wall| rect_bounds(wall.rect), work)
+            .map_err(|error| work.map_shoal_error(error))
+    }
+
+    fn with_index(walls: &'a [Wall], index: &'a Bvh<Wall>) -> Self {
+        // The tree indexes the unchanged prefix. Terminal selection can append fallback
+        // footprints between requests without rebuilding the shared obstacles.
+        Self {
+            walls,
+            indexed: Some(index),
+        }
+    }
+
+    fn clear(
+        self,
+        region: Rect,
+        outset: f64,
+        mut blocks: impl FnMut(&Wall) -> bool,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<bool> {
+        let prefix = if let Some(index) = self.indexed {
+            let hit = index.visit(|entry| -> Result<_> {
+                work.charge_adapter(1)?;
+                Ok(match entry {
+                    BvhEntry::Node(Bounds {
+                        x: [x0, x1],
+                        y: [y0, y1],
+                    }) => {
+                        let halo = Rect::new(x0, y0, x1, y1).inflate(outset, outset);
+                        ControlFlow::Continue(intersects(region, halo))
+                    }
+                    BvhEntry::Item(wall) if blocks(wall) => ControlFlow::Break(()),
+                    BvhEntry::Item(_) => ControlFlow::Continue(true),
+                })
+            })?;
+            if hit.is_break() {
+                return Ok(false);
+            }
+            index.into_iter().len()
+        } else {
+            0
+        };
+        let tail = &self.walls[prefix..];
+        work.charge_adapter(tail.len())?;
+        Ok(!tail.iter().any(blocks))
+    }
+}
+
 struct Terminal {
     contact: RoutePoint,
     side: Side,
@@ -286,36 +350,40 @@ impl Terminal {
 
     fn clear(
         &self,
-        walls: &[Wall],
+        walls: WallSearch<'_>,
         node: u32,
         margin: f64,
         lead_pitch: f64,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
-        work.charge_adapter(walls.len())?;
         let lead = self.lead_bounds();
         let marker = self.marker_bounds();
-        Ok(walls.iter().all(|wall| {
-            // Inflation alone can cover a zero-padding port. The entire measured text
-            // box must lie behind the actual outline contact to clear that owner's lead.
-            if wall.owner == ObstacleOwner::Node(node) || wall.text_behind(node, self) {
-                return true;
-            }
-            let blocked = wall.rect.inflate(margin, margin);
-            let close_parallel = matches!(wall.owner, ObstacleOwner::EdgeLabel(_))
-                && match self.side.axis() {
-                    Axis::Horizontal if wall.rect.height() == 0.0 => {
-                        intersects(lead, wall.rect.inflate(0.0, lead_pitch))
-                    }
-                    Axis::Vertical if wall.rect.width() == 0.0 => {
-                        intersects(lead, wall.rect.inflate(lead_pitch, 0.0))
-                    }
-                    _ => false,
-                };
-            !close_parallel
-                && !intersects(lead, blocked)
-                && marker.is_none_or(|marker| !intersects(marker, blocked))
-        }))
+        walls.clear(
+            marker.map_or(lead, |marker| lead.union(marker)),
+            margin.max(lead_pitch),
+            |wall| {
+                // Inflation alone can cover a zero-padding port. The entire measured text
+                // box must lie behind the actual outline contact to clear that owner's lead.
+                if wall.owner == ObstacleOwner::Node(node) || wall.text_behind(node, self) {
+                    return false;
+                }
+                let blocked = wall.rect.inflate(margin, margin);
+                let close_parallel = matches!(wall.owner, ObstacleOwner::EdgeLabel(_))
+                    && match self.side.axis() {
+                        Axis::Horizontal if wall.rect.height() == 0.0 => {
+                            intersects(lead, wall.rect.inflate(0.0, lead_pitch))
+                        }
+                        Axis::Vertical if wall.rect.width() == 0.0 => {
+                            intersects(lead, wall.rect.inflate(lead_pitch, 0.0))
+                        }
+                        _ => false,
+                    };
+                close_parallel
+                    || intersects(lead, blocked)
+                    || marker.is_some_and(|marker| intersects(marker, blocked))
+            },
+            work,
+        )
     }
 }
 
@@ -359,18 +427,24 @@ impl LabelPass {
 
     fn clear(
         self,
-        walls: &[Wall],
+        walls: WallSearch<'_>,
         edge: usize,
         margin: f64,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
-        work.charge_adapter(walls.len())?;
         let bridge = self.bridge();
-        Ok(bridge.is_finite()
-            && walls.iter().all(|wall| {
-                wall.owner == ObstacleOwner::EdgeLabel(edge)
-                    || !intersects(bridge, wall.rect.inflate(margin, margin))
-            }))
+        if !bridge.is_finite() {
+            return Ok(false);
+        }
+        walls.clear(
+            bridge,
+            margin,
+            |wall| {
+                wall.owner != ObstacleOwner::EdgeLabel(edge)
+                    && intersects(bridge, wall.rect.inflate(margin, margin))
+            },
+            work,
+        )
     }
 
     fn bridge(self) -> Rect {
@@ -404,7 +478,7 @@ impl Request {
 
     fn clear(
         &self,
-        walls: &[Wall],
+        walls: WallSearch<'_>,
         reserved: &Reservations,
         margin: f64,
         work: &mut OperationLayoutWorkControl,
@@ -726,7 +800,7 @@ fn backtracking_ends((a, a_side): Anchor, (b, b_side): Anchor) -> usize {
 fn has_clear_elbow(
     (a, a_side): Anchor,
     (b, b_side): Anchor,
-    walls: &[Wall],
+    walls: WallSearch<'_>,
     margin: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<bool> {
@@ -735,12 +809,16 @@ fn has_clear_elbow(
         if (elbow - a).dot(normal(a_side)) < 0.0 || (elbow - b).dot(normal(b_side)) < 0.0 {
             continue;
         }
-        work.charge_adapter(walls.len())?;
         let legs = [Rect::from_points(a, elbow), Rect::from_points(elbow, b)];
-        if walls.iter().all(|wall| {
-            let halo = wall.rect.inflate(margin, margin);
-            legs.iter().all(|&leg| !intersects(leg, halo))
-        }) {
+        if walls.clear(
+            legs[0].union(legs[1]),
+            margin,
+            |wall| {
+                let halo = wall.rect.inflate(margin, margin);
+                legs.iter().any(|&leg| intersects(leg, halo))
+            },
+            work,
+        )? {
             return Ok(true);
         }
     }
@@ -878,7 +956,7 @@ fn spread_face_terminals(
     requests: &mut [Request],
     shapes: &[BlockShapeGeometry],
     bounds: &[Rect],
-    walls: &[Wall],
+    walls: WallSearch<'_>,
     margin: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
@@ -1144,13 +1222,7 @@ fn solve_batch(
         if requests.is_empty() {
             break;
         }
-        work.charge_adapter(work.checked_add(walls.len(), work.checked_mul(requests.len(), 2)?)?)?;
-        let obstacles: Vec<_> = walls
-            .iter()
-            .copied()
-            .chain(requests.iter().flat_map(Request::marker_walls).flatten())
-            .map(|wall| wall.obstacle(node_outset))
-            .collect();
+        let obstacles = span_obstacles(walls, &requests, node_outset, work)?;
         let spans: Vec<_> = requests.iter().flat_map(Request::spans).collect();
         work.charge_adapter(solved.len())?;
         let tracks: Vec<_> = solved
@@ -1195,6 +1267,51 @@ fn solve_batch(
         }
     }
     Ok(())
+}
+
+fn span_obstacles(
+    walls: &[Wall],
+    requests: &[Request],
+    node_outset: f64,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<Vec<Obstacle>> {
+    let count = work.checked_add(walls.len(), work.checked_mul(requests.len(), 2)?)?;
+    work.charge_adapter(work.checked_add(count, walls.len())?)?;
+    let bounds_of = |r: Obstacle| rect_bounds(Rect::new(r.x, r.y, r.x + r.width, r.y + r.height));
+    let bodies: HashMap<_, _> = walls
+        .iter()
+        .filter_map(|wall| match wall.owner {
+            ObstacleOwner::Node(node) => Some((node, bounds_of(wall.obstacle(node_outset)))),
+            _ => None,
+        })
+        .collect();
+    let mut seen = HashSet::with_capacity(count);
+    let mut obstacles = Vec::with_capacity(count);
+    for wall in walls
+        .iter()
+        .copied()
+        .chain(requests.iter().flat_map(Request::marker_walls).flatten())
+    {
+        let obstacle = wall.obstacle(node_outset);
+        let bounds = bounds_of(obstacle);
+        // A node and an enclosed caption give the same exclusion region as the node alone.
+        // Both receive the same halo in the span router. Terminal and paint checks still use
+        // the separate caption wall so a lead on its own body cannot run through the text.
+        if let ObstacleOwner::GroupTitle(node) = wall.owner
+            && let Some(body) = bodies.get(&node)
+            && body.x[0] <= bounds.x[0]
+            && bounds.x[1] <= body.x[1]
+            && body.y[0] <= bounds.y[0]
+            && bounds.y[1] <= body.y[1]
+        {
+            continue;
+        }
+        if seen.insert([obstacle.x, obstacle.y, obstacle.width, obstacle.height].map(f64::to_bits))
+        {
+            obstacles.push(obstacle);
+        }
+    }
+    Ok(obstacles)
 }
 
 pub(super) fn prepare(
@@ -1356,7 +1473,7 @@ pub(super) fn prepare(
     )?;
     let choose_request = |placement: EdgePlacement,
                           label: Option<&LayoutLabel>,
-                          walls: &[Wall],
+                          walls: WallSearch<'_>,
                           reserved: Option<&Reservations>,
                           repairing: bool,
                           work: &mut OperationLayoutWorkControl|
@@ -1427,8 +1544,9 @@ pub(super) fn prepare(
             let inset = (half_width + margin).max(minimum_pitch(margin) / 2.0);
             let pitch = (2.0 * half_width + margin).max(minimum_pitch(margin));
             let title = if reserved.is_some() || inward {
-                work.charge_adapter(walls.len())?;
+                work.charge_adapter(walls.walls.len())?;
                 walls
+                    .walls
                     .iter()
                     .find(|wall| wall.owner == ObstacleOwner::GroupTitle(node))
                     .map(|wall| wall.rect.inflate(margin, margin))
@@ -1558,13 +1676,21 @@ pub(super) fn prepare(
             }
         }))
     };
+    let fixed_index = WallSearch::build(&walls, &mut work)?;
     let mut requests = Vec::new();
     let mut candidate = vec![false; model.edges.len()];
     for &placement in &placements {
         work.charge_adapter(1)?;
         if !placement.is_loop()
             && solved[placement.occurrence].is_none()
-            && let Some(request) = choose_request(placement, None, &walls, None, false, &mut work)?
+            && let Some(request) = choose_request(
+                placement,
+                None,
+                WallSearch::with_index(&walls, &fixed_index),
+                None,
+                false,
+                &mut work,
+            )?
         {
             candidate[placement.occurrence] = true;
             requests.push(request);
@@ -1582,14 +1708,19 @@ pub(super) fn prepare(
         &mut requests,
         &layout.shape_geometries,
         &bounds,
-        &seating_walls,
+        WallSearch::with_index(&seating_walls, &fixed_index),
         margin,
         &mut work,
     )?;
     let mut admitted = Vec::new();
     let mut rejected = Vec::new();
     for request in requests {
-        if request.clear(&seating_walls, &reserved, margin, &mut work)? {
+        if request.clear(
+            WallSearch::with_index(&seating_walls, &fixed_index),
+            &reserved,
+            margin,
+            &mut work,
+        )? {
             reserved.reserve(&request, margin, &mut work)?;
             admitted.push(request);
         } else {
@@ -1600,7 +1731,7 @@ pub(super) fn prepare(
         if let Some(request) = choose_request(
             original.placement,
             None,
-            &seating_walls,
+            WallSearch::with_index(&seating_walls, &fixed_index),
             Some(&reserved),
             false,
             &mut work,
@@ -1762,10 +1893,11 @@ pub(super) fn prepare(
                 })
             });
         let label = caption.as_ref().or(edge.label.as_ref());
+        let repair_index = WallSearch::build(&repair_walls, &mut work)?;
         if let Some(request) = choose_request(
             placement,
             label,
-            &repair_walls,
+            WallSearch::with_index(&repair_walls, &repair_index),
             Some(&reserved),
             true,
             &mut work,

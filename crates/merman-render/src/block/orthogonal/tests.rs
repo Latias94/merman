@@ -7,6 +7,43 @@ use merman_model::{OperationControl, OperationPhase, presentation::RenderSemanti
 use merman_render_core::text::DeterministicTextMeasurer;
 use merman_theme_contract::v2::{Appearance, BuiltinPreset, FamilyTheme, ThemeCompiler};
 
+#[test]
+fn wall_search_checks_halos_and_appended_fallbacks() {
+    let meter = Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    ));
+    let mut work = OperationLayoutWorkControl::new(meter);
+    let mut walls = (0..20)
+        .map(|ordinal| {
+            let x = 10.0 + f64::from(ordinal) * 20.0;
+            Wall {
+                rect: Rect::new(x, 0.0, x + 5.0, 5.0),
+                owner: ObstacleOwner::EdgeLabel(ordinal as usize),
+            }
+        })
+        .collect::<Vec<_>>();
+    let index = WallSearch::build(&walls, &mut work).unwrap();
+    let region = Rect::new(1.0, 1.0, 8.0, 4.0);
+    let clear = |walls: &[Wall], margin: f64, work: &mut OperationLayoutWorkControl| {
+        WallSearch::with_index(walls, &index)
+            .clear(
+                region,
+                margin,
+                |wall| intersects(region, wall.rect.inflate(margin, margin)),
+                work,
+            )
+            .unwrap()
+    };
+    assert!(clear(&walls, 1.0, &mut work));
+    assert!(!clear(&walls, 3.0, &mut work));
+
+    walls.push(Wall {
+        rect: Rect::new(3.0, 2.0, 4.0, 3.0),
+        owner: ObstacleOwner::EdgeLabel(21),
+    });
+    assert!(!clear(&walls, 1.0, &mut work));
+}
+
 fn placed(
     source: &str,
 ) -> (
@@ -608,7 +645,11 @@ fn terminal_may_leave_only_its_own_text_behind_the_contact_plane() {
             rect: Rect::new(-3.0, -12.0, right, 12.0),
             owner: ObstacleOwner::GroupTitle(owner),
         }];
-        assert_eq!(end.clear(&walls, 0, 2.0, 0.0, &mut work).unwrap(), clear);
+        assert_eq!(
+            end.clear(WallSearch::scan(&walls), 0, 2.0, 0.0, &mut work)
+                .unwrap(),
+            clear
+        );
     }
 }
 

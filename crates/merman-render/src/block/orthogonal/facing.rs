@@ -1,9 +1,9 @@
 use super::{
     BlockDiagramLayout, BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary, BlockShapeGeometry,
     EdgePlacement, LabelPass, LayoutLabel, OperationLayoutWorkControl, Rect, Request, Reservations,
-    Result, RoutePoint, Side, SolvedRequest, Spacing, Terminal, Wall, clear_pair, contact_work,
-    containment, edge_marker_geometry, intersects, knot_point, label_box, minimum_pitch,
-    route_paint,
+    Result, RoutePoint, Side, SolvedRequest, Spacing, Terminal, Wall, WallSearch, clear_pair,
+    contact_work, containment, edge_marker_geometry, intersects, knot_point, label_box,
+    minimum_pitch, route_paint,
 };
 use merman_render_core::route_paint::ObstacleOwner;
 use std::collections::HashMap;
@@ -270,8 +270,9 @@ impl Facing {
             if !clear_pair(&ends[0], &ends[1], margin) {
                 continue;
             }
-            if !ends[0].clear(walls, nodes[0], margin, 0.0, work)?
-                || !ends[1].clear(walls, nodes[1], margin, 0.0, work)?
+            let wall_search = WallSearch::scan(walls);
+            if !ends[0].clear(wall_search, nodes[0], margin, 0.0, work)?
+                || !ends[1].clear(wall_search, nodes[1], margin, 0.0, work)?
                 || !reserved.clear(&ends[0], nodes[0], margin, work)?
                 || !reserved.clear(&ends[1], nodes[1], margin, work)?
             {
