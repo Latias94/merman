@@ -47,10 +47,15 @@ MAX_BYTES = 16 * 1024 * 1024
 MAX_ELEMENTS = 100_000
 MAX_DEPTH = 128
 MAX_ISSUES = 5_000
+MAX_DIAGNOSTIC_CHARS = 256
+MAX_DIAGNOSTIC_ELEMENTS = 16
 SHAPES = {"path", "rect", "circle", "ellipse", "polygon", "polyline"}
 EDGE_CLASSES = {"flowchart-link", "relation", "relationship", "relationshipLine", "transition", "edge", "c4-rel"}
 CASING = {"edge-casing", "c4-relation-outline"}
+MARKER_ATTRIBUTES = ("marker-start", "marker-mid", "marker-end")
+MARKER_OWNER = "data-merman-marker-for"
 THEME_PLATE = "merman-edge-label-background"
+THEME_DEPTH = "data-merman-theme-depth"
 LABEL_GROUPS = {"edgeLabel", "edgeTerminals", "relationshipLabelBox"}
 NODES = {"node", "rough-node", "architecture-junction", "architecture-service"}
 DEFINITION_TAGS = {"defs", "clipPath", "mask", "marker", "pattern", "symbol", "filter", "style"}
@@ -260,10 +265,16 @@ def empty_counts():
     return {"errors": 0, "warnings": 0, "by_rule": dict.fromkeys(CHECKS, 0)}
 
 
+def diagnostic_text(text, limit=MAX_DIAGNOSTIC_CHARS):
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
 class Report:
     def __init__(self, path):
         self.path = str(path)
         self.diagram = None
+        self.visible_shafts = None
+        self.failure = None
         self.issues = []
         self.counts = empty_counts()
         self.observations = {check: Observation() for check in RULE_FOR}
@@ -272,19 +283,31 @@ class Report:
         self.observations[check].evaluated += count
 
     def skip(self, check, reason, count=1):
-        self.observations[check].reasons[reason] += count
+        self.observations[check].reasons[diagnostic_text(reason)] += count
 
     def add(self, rule, code, message, *elements, severity="error", **measurements):
-        if len(self.issues) >= MAX_ISSUES and code != "AUDIT_LIMIT":
+        if len(self.issues) >= MAX_ISSUES and self.failure is None:
             raise geo.WorkLimit("SVG diagnostic limit exceeded")
-        self.issues.append({"rule": rule, "code": code, "severity": severity, "message": message,
-                            "elements": list(elements), "measurements": measurements})
+        names = [diagnostic_text(name) for name in elements[:MAX_DIAGNOSTIC_ELEMENTS]]
+        issue = {"rule": rule, "code": code, "severity": severity, "message": diagnostic_text(message),
+                 "elements": names, "measurements": measurements}
+        if len(elements) > len(names):
+            issue["omitted_elements"] = len(elements) - len(names)
+        self.issues.append(issue)
         self.counts[f"{severity}s"] += 1
         self.counts["by_rule"][rule] += 1
 
+    def stop(self, code, message, reason):
+        self.failure = {"code": code, "message": diagnostic_text(message)}
+        self.add("A00", code, self.failure["message"])
+        for check in RULE_FOR.keys() - {"svg_input"}:
+            self.skip(check, reason)
+
     def finish(self):
         self.issues.sort(key=lambda issue: (issue["rule"], issue["code"], issue["elements"]))
-        return {"path": self.path, "diagram": self.diagram, "issues": self.issues,
+        diagram = None if self.diagram is None else diagnostic_text(self.diagram)
+        return {"path": self.path, "diagram": diagram, "visible_shafts": self.visible_shafts,
+                "failure": self.failure, "issues": self.issues,
                 "counts": self.counts, "coverage": coverage_report(self.observations)}
 
 
@@ -373,7 +396,7 @@ class Edge:
     width: float | None
     dash_gap: float | None
     endpoints: tuple[str, str] | None
-    box: geo.Box | None
+    box: geo.Box
 
 
 def rect_box(element):
@@ -426,6 +449,10 @@ def is_edge(element):
              bool(classes & EDGE_CLASSES)))
 
 
+def marker_references(item):
+    return dict.fromkeys(item.paint[attr] for attr in MARKER_ATTRIBUTES if item.paint[attr] != "none")
+
+
 def url_id(value):
     match = LOCAL_URL.fullmatch(value.strip())
     return match[2] if match else None
@@ -453,23 +480,25 @@ class Scene:
         self.shapes = {}
         self.edges = []
         self.missed_edges = []
+        self.marker_owners = {}
+        self.marker_carriers = []
         self.labels = []
         self.label_plates = []
         self.nodes = []
         self.shadows = []
+        self.has_node_depth = False
         self.has_titles = False
         elements = []
-        stack = [(root, 0, False)]
+        stack = [(root, False)]
         while stack:
-            element, depth, marker = stack.pop()
+            element, marker = stack.pop()
             elements.append(element)
-            if len(elements) > MAX_ELEMENTS or depth > MAX_DEPTH:
-                raise geo.WorkLimit("SVG element count or nesting limit exceeded")
             marker = marker or (is_svg(element) and local_name(element) == "marker")
             self.read_attributes(element, marker)
-            stack.extend((child, depth + 1, marker) for child in reversed(element))
+            stack.extend((child, marker) for child in reversed(element))
         self.styles = RendererPaint(root, elements, self.work)
         self.walk()
+        self.check_marker_carriers()
 
     def read_attributes(self, element, marker):
         name = element.get("data-id") or element.get("id") or local_name(element)
@@ -483,6 +512,7 @@ class Scene:
                 self.report.add("A08", "MALFORMED_STYLE", "Malformed inline CSS declaration", name)
         if not is_svg(element):
             return
+        self.has_node_depth |= element.get(THEME_DEPTH) == "node"
         for prop in ("fill", "stroke"):
             value = element.get(prop, "").strip()
             if not value:
@@ -614,21 +644,31 @@ class Scene:
             self.label_plates.append(item)
         if classes & {"cluster-label", "architecture-group-label"} or element.get("data-merman-title-struck"):
             self.has_titles = True
-        if is_edge(element) and tag in {"path", "line", "polyline"}:
+        owner_id = element.get(MARKER_OWNER)
+        if owner_id is None and tag in {"path", "line", "polyline"} and is_edge(element):
             self.read_edge(item)
+        elif tag == "path" and (
+            owner_id is not None
+            or (element.get("aria-hidden") == "true" and element.get("fill") == element.get("stroke") == "none")
+        ):
+            # The shared cutout writer emits this path shape for unlinked markers as well.
+            if references := marker_references(item):
+                self.marker_carriers.append((owner_id, references))
         if item.label:
             self.read_label(item)
         elif item.node:
             self.read_node_part(item)
-        if tag in SHAPES and element.get("data-merman-theme-depth") != "layer":
-            if any(ancestor.get("data-merman-theme-depth") == "node" for ancestor in (*item.ancestors, element)):
+        if tag in SHAPES and element.get(THEME_DEPTH) != "layer":
+            if any(ancestor.get(THEME_DEPTH) == "node" for ancestor in (*item.ancestors, element)):
                 self.shadows.append(item)
 
     def read_edge(self, item):
         element = item.element
         try:
             width = length(item.paint["stroke-width"])
-            self.check_markers(item, width)
+            if element.get("id"):
+                self.marker_owners[element] = item, width
+            self.check_markers(item, width, marker_references(item))
             stroke = known_product(paint_alpha(item.paint["stroke"]), opacity(item.paint["stroke-opacity"]), item.opacity)
             if stroke == 0 or width == 0:
                 return
@@ -637,9 +677,15 @@ class Scene:
                 return
             subpaths = [path for path in geo.parse_path(element.get("d", ""), item.matrix, self.work) if path]
             paths = geo.polylines(subpaths)
-            if not paths or not any(a != b for path in paths for a, b in pairwise(path)):
-                self.report.add("A00", "DEGENERATE_EDGE", "Edge path has no drawable shaft length", item.name)
             chains = geo.visible_chains(paths, item.clips, self.work)
+            if not chains:
+                if item.clips and any(math.dist(a, b) > geo.EPSILON for path in paths for a, b in pairwise(path)):
+                    code, reason = "FULLY_CLIPPED_EDGE", "Edge shaft is entirely clipped"
+                else:
+                    code, reason = "DEGENERATE_EDGE", "Edge path has no drawable shaft length"
+                self.report.add("A00", code, reason, item.name)
+                self.missed_edges.append(reason)
+                return
             endpoints = element.get("data-source"), element.get("data-target")
             scale = max_linear_scale(item.matrix)
             if item.local.get("vector-effect", "none") != "none":
@@ -647,17 +693,25 @@ class Scene:
                 scale = 1
             animated = item.classes & {"edge-animation-slow", "edge-animation-fast"}
             gap = dash_gap(item.paint["stroke-dasharray"], scale) if not animated and not element.get("pathLength") else None
-            box = geo.bounds(p for chain in chains for p in chain) if chains else None
+            box = geo.bounds(p for chain in chains for p in chain)
             self.edges.append(Edge(item, subpaths, chains, width, gap, endpoints if all(endpoints) else None, box))
         except geo.GeometryError as error:
             self.report.add("A00", "INVALID_EDGE_GEOMETRY", str(error), item.name)
             self.missed_edges.append("Invalid SVG edge geometry")
 
-    def check_markers(self, item, width):
-        references = dict.fromkeys(item.paint[attr] for attr in ("marker-start", "marker-mid", "marker-end"))
-        for reference in references:
-            if reference == "none":
+    def check_marker_carriers(self):
+        for owner_id, references in self.marker_carriers:
+            targets = self.ids.get(owner_id, ())
+            owner = self.marker_owners.get(targets[0]) if len(targets) == 1 else None
+            if owner is None:
+                self.report.skip("thick_markers", "Standalone marker shaft DOM id is missing or unresolved",
+                                 len(references))
                 continue
+            item, width = owner
+            self.check_markers(item, width, references, shaft_id=owner_id)
+
+    def check_markers(self, item, width, references, *, shaft_id=None):
+        for reference in references:
             identifier = url_id(reference)
             targets = self.ids.get(identifier, ())
             if identifier is None or len(targets) != 1 or local_name(targets[0]) != "marker":
@@ -674,7 +728,8 @@ class Scene:
             ratio = marker_width / width
             if not 1.35 <= ratio <= 6.0:
                 self.report.add("A08", "MARKER_WIDTH_RATIO", "Marker width / stroke width is outside [1.35, 6.0]",
-                                item.name, identifier, ratio=round(ratio, 3), marker_width=marker_width, stroke_width=width)
+                                shaft_id or item.name, identifier, ratio=round(ratio, 3),
+                                marker_width=marker_width, stroke_width=width)
 
     def read_label(self, item):
         label = item.label
@@ -783,6 +838,12 @@ class Track:
     positions: tuple
     offsets: tuple
     width: float
+    min_offset: float = field(init=False)
+    max_offset: float = field(init=False)
+
+    def __post_init__(self):
+        self.min_offset = min(self.offsets)
+        self.max_offset = max(self.offsets)
 
     def offset_at(self, coordinate):
         i = max(0, min(len(self.positions) - 2, bisect_right(self.positions, coordinate) - 1))
@@ -823,7 +884,7 @@ def track_exclusions(a, b, has_nodes):
         terminals = [p for edge in (first, second) for p in draw_endpoints(edge)]
     for point in terminals:
         coordinate, offset = point[a.axis], point[a.axis ^ 1]
-        distance = min(max(min(track.offsets) - offset, offset - max(track.offsets), 0) for track in (a, b))
+        distance = min(max(track.min_offset - offset, offset - track.max_offset, 0) for track in (a, b))
         if distance < 18:
             radius = math.sqrt(18 ** 2 - distance ** 2)
             yield coordinate - radius, coordinate + radius
@@ -865,14 +926,24 @@ def check_tracks(scene):
     tested, found = set(), set()
     eligible = []
     for edge in scene.edges:
-        if not edge.chains:
-            continue
         if edge.width is None:
             report.skip("track_spacing", "Stroke width or vector effect needs computed paint")
         elif edge.dash_gap is None or edge.dash_gap >= 12:
             report.skip("track_spacing", "Long or unresolved dash gaps can remove the track")
         else:
             eligible.append(edge)
+
+    names = Counter(edge.item.name for edge in eligible)
+
+    def track_name(item):
+        name = item.name
+        if names[name] == 1 and len(name) <= MAX_DIAGNOSTIC_CHARS:
+            return name
+        suffix = f" [{item.order}]"
+        if dom_id := item.element.get("id"):
+            suffix += f" ({diagnostic_text(dom_id, 64)})"
+        return diagnostic_text(name, MAX_DIAGNOSTIC_CHARS - len(suffix)) + suffix
+
     for axis in (0, 1):
         tracks = []
         for edge in eligible:
@@ -885,19 +956,19 @@ def check_tracks(scene):
         if not tracks:
             continue
         tested.update(track.edge for track in tracks)
-        tracks.sort(key=lambda track: min(track.offsets))
+        tracks.sort(key=lambda track: track.min_offset)
         largest_width = max(track.width for track in tracks)
         for i, a in enumerate(tracks):
             for j in range(i + 1, len(tracks)):
                 work.charge()
                 b = tracks[j]
-                perpendicular = min(b.offsets) - max(a.offsets)
+                perpendicular = b.min_offset - a.max_offset
                 if perpendicular >= max((a.width + largest_width) / 2 + 3, 6):
                     break
                 first, second = a.edge.item, b.edge.item
-                if first is second or first.name == second.name:
+                if first is second:
                     continue
-                pair = tuple(sorted((first.name, second.name)))
+                pair = tuple(sorted((first.order, second.order)))
                 required = max((a.width + b.width) / 2 + 3, 6)
                 start = max(a.positions[0], b.positions[0])
                 end = min(a.positions[-1], b.positions[-1])
@@ -912,10 +983,11 @@ def check_tracks(scene):
                 if overlap >= 12:
                     midpoint = sum(witness) / 2
                     gap = abs(a.offset_at(midpoint) - b.offset_at(midpoint))
+                    elements = sorted((track_name(first), track_name(second)))
                     report.add("A01", "PARALLEL_TRACKS", "Parallel shafts have insufficient centerline separation",
-                               *pair, gap=round(gap, 3), required_gap=round(required, 3), overlap=round(overlap, 3))
+                               *elements, gap=round(gap, 3), required_gap=round(required, 3), overlap=round(overlap, 3))
                     found.add(pair)
-    if len({edge.item.name for edge in tested}) > 1:
+    if len(tested) > 1:
         report.measured("track_spacing", len(tested))
         if scene.nodes and any(not edge.endpoints for edge in tested):
             report.skip("track_spacing", "Endpoint identities unavailable; only track interiors were compared")
@@ -936,8 +1008,6 @@ def fully_visible(points, clips, work):
 def check_corners(scene):
     sharp, rounded = set(), set()
     for edge in scene.edges:
-        if not edge.chains:
-            continue
         look = edge.item.element.get("data-look")
         if (look == "handDrawn" and scene.report.diagram != "block") or len(edge.subpaths) != 1:
             scene.report.skip("corner_grammar", "Rough or compound shaft has no single corner sequence")
@@ -1026,8 +1096,6 @@ def self_intersects(edge, work):
 def check_route_shape(scene):
     report = scene.report
     for edge in scene.edges:
-        if not edge.chains:
-            continue
         if len(edge.subpaths) > 1:
             for check in ("backtrack", "hairpin", "self_intersection"):
                 report.skip(check, "Compound shaft may contain independent paint strokes")
@@ -1195,7 +1263,7 @@ def check_labels(scene):
             if label.clip_proxy and label.owner == edge.item.element.get("data-id"):
                 report.skip("edge_through_label", "Host clip provides the only caption bounds")
                 continue
-            if not edge.box or not geo.boxes_touch(interior, edge.box):
+            if not geo.boxes_touch(interior, edge.box):
                 report.measured("edge_through_label")
                 continue
             covers = []
@@ -1253,7 +1321,7 @@ def check_node_crossings(scene, bodies):
         outline = geo.union_bounds(fill.box for fill in fills)
         for edge in scene.edges:
             work.charge()
-            if not edge.box or not geo.boxes_touch(edge.box, outline):
+            if not geo.boxes_touch(edge.box, outline):
                 continue
             if not edge.endpoints:
                 report.skip("edge_through_node", "Edge endpoints do not identify non-host nodes")
@@ -1341,14 +1409,15 @@ def check_shadows(scene, bodies):
     extents = {node: geo.union_bounds(shape.box for _, shape in parts if shape and shape.box)
                for node, parts in bodies.items() if any(shape and shape.box for _, shape in parts)}
     unmatched = False
+    has_visible_silhouette = False
     for item in scene.shadows:
         alpha = known_product(paint_alpha(item.paint["fill"]), opacity(item.paint["fill-opacity"]), item.opacity)
         if alpha == 0:
             continue
-        shape = scene.shape(item)
-        if alpha is None or not shape or not shape.box:
+        if alpha is None or item.clips or not (shape := scene.shape(item)) or not shape.box:
             unmatched = True
             continue
+        has_visible_silhouette = True
         if item.node in bodies:
             with_shadow.add(item.node)
             continue
@@ -1366,6 +1435,10 @@ def check_shadows(scene, bodies):
             with_shadow.add(matches[0])
         else:
             unmatched = True
+    if scene.has_node_depth and not has_visible_silhouette:
+        scene.report.skip("node_shadow", "Declared node depth has no verifiable visible silhouette")
+        if not with_shadow:
+            return
     if not with_shadow and not unmatched:
         return
     for node in bodies:
@@ -1471,16 +1544,80 @@ def run_checks(scene):
     check_unavailable(scene)
 
 
-def all_unavailable(report, reason):
-    for check in RULE_FOR.keys() - {"svg_input"}:
-        report.skip(check, reason)
+class BoundedSvgTree(ET.TreeBuilder):
+    def __init__(self):
+        super().__init__()
+        self.elements = 0
+        self.depth = -1
+
+    def start(self, tag, attrs):
+        self.elements += 1
+        self.depth += 1
+        if self.elements > MAX_ELEMENTS or self.depth > MAX_DEPTH:
+            raise geo.WorkLimit("SVG element count or nesting limit exceeded")
+        return super().start(tag, attrs)
+
+    def end(self, tag):
+        self.depth -= 1
+        return super().end(tag)
 
 
 def input_error(path, code, message):
     report = Report(path)
     report.measured("svg_input")
-    report.add("A00", code, message)
-    all_unavailable(report, "SVG input could not be audited")
+    reason = "Audit stopped at a resource limit" if code == "AUDIT_LIMIT" else "SVG input could not be audited"
+    report.stop(code, message, reason)
+    return report.finish()
+
+
+def read_svg(path):
+    """Read and parse a bounded SVG, returning the root and its original bytes."""
+    if not path.is_file():
+        raise OSError("Input is not a regular SVG file")
+    with path.open("rb") as svg:
+        data = svg.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise geo.WorkLimit("SVG input exceeds the byte limit")
+    text = data.decode("utf-8-sig")
+    if re.search(r"<!DOCTYPE\b|<!ENTITY\b", text):
+        raise ET.ParseError("SVG audit inputs must omit XML document type declarations")
+    root = ET.fromstring(text, parser=ET.XMLParser(target=BoundedSvgTree()))
+    if local_name(root) != "svg" or not is_svg(root):
+        raise ET.ParseError("Document root is not an SVG element")
+    return root, data
+
+
+def visible_shafts_in_view_box(scene, view_box):
+    x, y, width, height = view_box
+    right, bottom = x + width, y + height
+    box = x, y, right, bottom
+    viewport = ((geo.Fill((geo.rectangle(box),)),),)
+    count = 0
+    for edge in scene.edges:
+        left, top, edge_right, edge_bottom = edge.box
+        if x <= left and y <= top and edge_right <= right and edge_bottom <= bottom:
+            count += 1
+        elif geo.boxes_touch(edge.box, box) and geo.visible_chains(edge.chains, viewport, scene.work):
+            count += 1
+    return count
+
+
+def audit_tree(path, root, *, view_box=None, check_geometry=True):
+    """Audit a parsed SVG, requiring a visible shaft if a matrix viewBox is supplied."""
+    report = Report(path)
+    report.diagram = root.get("aria-roledescription")
+    report.measured("svg_input")
+    try:
+        scene = Scene(root, report)
+        report.visible_shafts = len(scene.edges) if view_box is None else visible_shafts_in_view_box(scene, view_box)
+        if view_box is not None and not report.visible_shafts:
+            report.add("A00", "NO_VISIBLE_SHAFTS", "Stress SVG has no visible edge shafts in the root viewBox")
+        if check_geometry:
+            run_checks(scene)
+    except geo.WorkLimit as error:
+        report.stop("AUDIT_LIMIT", str(error), "Audit stopped at a resource limit")
+    except geo.GeometryError as error:
+        report.stop("INVALID_GEOMETRY", str(error), "Audit could not resolve SVG geometry")
     return report.finish()
 
 
@@ -1488,35 +1625,14 @@ def audit_svg(path):
     """Return a JSON-serializable report with findings, counts and per-check coverage."""
     path = Path(path)
     try:
-        if not path.is_file():
-            return input_error(path, "INPUT_ERROR", "Input is not a regular SVG file")
-        with path.open("rb") as svg:
-            data = svg.read(MAX_BYTES + 1)
-        if len(data) > MAX_BYTES:
-            return input_error(path, "AUDIT_LIMIT", "SVG input exceeds the byte limit")
-        text = data.decode("utf-8-sig")
+        root, _ = read_svg(path)
+    except geo.WorkLimit as error:
+        return input_error(path, "AUDIT_LIMIT", str(error))
     except (OSError, UnicodeError) as error:
         return input_error(path, "INPUT_ERROR", str(error))
-    if re.search(r"<!DOCTYPE\b|<!ENTITY\b", text):
-        return input_error(path, "INVALID_SVG", "SVG audit inputs must omit XML document type declarations")
-    try:
-        root = ET.fromstring(text)
     except ET.ParseError as error:
         return input_error(path, "INVALID_SVG", str(error))
-    if local_name(root) != "svg" or not is_svg(root):
-        return input_error(path, "INVALID_SVG", "Document root is not an SVG element")
-    report = Report(path)
-    report.diagram = root.get("aria-roledescription")
-    report.measured("svg_input")
-    try:
-        run_checks(Scene(root, report))
-    except geo.WorkLimit as error:
-        report.add("A00", "AUDIT_LIMIT", str(error))
-        all_unavailable(report, "Audit stopped at a resource limit")
-    except geo.GeometryError as error:
-        report.add("A00", "INVALID_GEOMETRY", str(error))
-        all_unavailable(report, "Audit could not resolve SVG geometry")
-    return report.finish()
+    return audit_tree(path, root)
 
 
 def summarize_reports(reports):
@@ -1590,6 +1706,8 @@ def main(argv=None):
             except (OSError, RuntimeError) as error:
                 print(f"Cannot write JSON report: {error}", file=sys.stderr)
                 return 2
+    if any(report["failure"] and report["failure"]["code"] == "AUDIT_LIMIT" for report in reports):
+        return 2
     return int(counts["errors"] > 0)
 
 

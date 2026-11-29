@@ -7,14 +7,14 @@ output.
 
 ## Run the matrix
 
-From the repository root, use the saved Round 6 release executable when reproducing that baseline.
-Pass the candidate executable path when auditing another revision. Give each run a fresh output
+Build the release executable from the revision you want to audit. Give each run a fresh output
 directory under ignored `target/` or outside the repository.
 
 ```sh
+cargo build --locked --release -p merman-cli --features layout-shoal
 python3 -B tools/audit/run_shoal_stress_matrix.py \
-  --cli target/audit-shoal-round-six/merman-cli-final \
-  --out-dir target/shoal-audit/round-six \
+  --cli target/release/merman-cli \
+  --out-dir target/shoal-audit/current \
   --png
 ```
 
@@ -60,8 +60,8 @@ For a single SVG, run the audit tool directly. [Audit CLI](../../tools/audit/sho
 
 ```sh
 python3 -B tools/audit/shoal_aesthetic_audit.py \
-  target/shoal-audit/round-six/svg/native/S61.svg \
-  --json-out target/shoal-audit/round-six/S61-audit.json
+  target/shoal-audit/current/svg/native/S61.svg \
+  --json-out target/shoal-audit/current/S61-audit.json
 ```
 
 | Matrix exit code | Meaning |
@@ -73,3 +73,24 @@ python3 -B tools/audit/shoal_aesthetic_audit.py \
 The matrix continues through per-row failures and writes the full report. Treat unsupported and
 unknown audit coverage as evidence gaps, including on a run with zero audit errors.
 Keep raw reports and images in the run directory when sharing or comparing a baseline.
+
+## Run the renderer witnesses
+
+The SVG audit reads painted shafts, outlines, label plates and clips. Semantic checks that need
+endpoint ownership, declared ports, rank history or a measured node size live in the layout and
+renderer tests. Test those contracts alongside the dual-font matrix, particularly when a report
+shows partial or unmeasured coverage.
+
+```sh
+cargo nextest run --locked -p merman-layout-shoal
+cargo nextest run --locked -p merman-render --features all-diagrams,layout-shoal,layout-dagre,layout-elk
+python3 -B -m unittest discover -s tools/audit
+```
+
+The renderer witnesses exercise painted track spacing, corner grammar, caption coverage,
+backtracking, marker widths and shadow silhouettes. They also check compound title avoidance,
+minimum visible loop length, themed caption contrast, declaration-order cycle breaking, and
+Architecture spine order. The SVG report marks these checks as unmeasured when the drawing lacks
+the corresponding endpoint, theme, or topology information. The CI hygiene job runs the audit
+tool's unit tests. Use the native-font replay to verify text metrics and viewports on a particular
+host.

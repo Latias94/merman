@@ -1,11 +1,16 @@
+import builtins
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from xml.sax.saxutils import quoteattr
 
+from tools.audit import shoal_aesthetic_audit as aesthetic
 from tools.audit.shoal_aesthetic_audit import audit_svg, summarize_reports
 
 
@@ -67,6 +72,42 @@ class AuditTest(unittest.TestCase):
         disjoint = clip("M0 -1 H11 V5 H0 Z M89 -1 H100 V5 H89 Z")
         self.assertNotIn("PARALLEL_TRACKS", self.codes(
             disjoint + one + edge("two", "M0 2 H100", 'clip-path="url(#cl)"')))
+
+    def test_parallel_tracks_distinguish_occurrences_with_the_same_data_id(self):
+        dom_ids = ("edge-a", "edge-b", "edge-c")
+        report = self.audit("".join(
+            edge("shared", f"M0 {y} H80", f'id="{dom_id}"')
+            for y, dom_id in zip((0, 2, 4), dom_ids)
+        ))
+        issues = [issue for issue in report["issues"] if issue["code"] == "PARALLEL_TRACKS"]
+        pairs = [{dom_id for dom_id in dom_ids if any(dom_id in name for name in issue["elements"])}
+                 for issue in issues]
+        self.assertCountEqual(pairs, [{"edge-a", "edge-b"}, {"edge-a", "edge-c"}, {"edge-b", "edge-c"}])
+        self.assertEqual(report["coverage"]["A01"]["checks"]["track_spacing"]["evaluated"], 3)
+
+    def test_track_pairs_do_not_rescan_long_offset_sequences(self):
+        segments = 1000
+        long_track = edge("long", "M0 0" + " h2" * segments)
+        peers = "".join(edge(f"peer-{i}", f"M{2020 + i * 20} 1h16") for i in range(20))
+        offsets_read = 0
+
+        def count_offsets(extreme):
+            def measured(*args, **kwargs):
+                nonlocal offsets_read
+                if len(args) == 1 and isinstance(args[0], tuple) and len(args[0]) >= segments:
+                    offsets_read += len(args[0])
+                return extreme(*args, **kwargs)
+
+            return measured
+
+        with (
+            patch.object(aesthetic, "min", count_offsets(builtins.min), create=True),
+            patch.object(aesthetic, "max", count_offsets(builtins.max), create=True),
+        ):
+            report = self.audit(long_track + peers)
+        self.assertEqual(report["counts"]["errors"], 0)
+        self.assertEqual(report["coverage"]["A01"]["checks"]["track_spacing"]["evaluated"], 21)
+        self.assertLessEqual(offsets_read, 4 * (segments + 1))
 
     def test_long_dash_gaps_do_not_create_a_parallel_track_witness(self):
         report = self.audit(edge("one", "M0 0 H100") + edge(
@@ -216,6 +257,50 @@ class AuditTest(unittest.TestCase):
         good = '<g style=\'font-family: "rgb(A;B)"; fill:rgb(239, 68, 68); filter:url("data:x;y")\'/>'
         self.assertNotIn("MALFORMED_STYLE", self.codes(good))
 
+    def test_standalone_markers_use_the_width_of_the_shaft_dom_id(self):
+        marker = '<marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="42"/>'
+        thin = edge("shared", "M0 160 H100", 'id="thin-shaft" style="stroke-width:10px"')
+        wide = edge("shared", "M0 20 H100",
+                    'id="wide-shaft" style="stroke-width:64px" clip-path="url(#cl)"')
+        carrier = ('<path d="M0 20 H100" fill="none" stroke="none" aria-hidden="true" '
+                   'marker-end="url(#arrow)" data-merman-marker-for="wide-shaft"/>')
+        svg = clip(FRAME + HOLE) + carrier + thin + wide
+        report = self.audit(marker + svg)
+        issue, = [issue for issue in report["issues"] if issue["code"] == "MARKER_WIDTH_RATIO"]
+        self.assertEqual(issue["elements"], ["wide-shaft", "arrow"])
+        self.assertEqual(issue["measurements"], {"ratio": 0.656, "marker_width": 42, "stroke_width": 64})
+        self.assertEqual(report["visible_shafts"], 2)
+        covered = report["coverage"]["A08"]["checks"]["thick_markers"]
+        self.assertEqual((covered["status"], covered["evaluated"]), ("measured", 1))
+
+        control = self.audit(marker.replace('markerWidth="42"', 'markerWidth="90"') + svg)
+        self.assertEqual(control["counts"]["by_rule"]["A08"], 0)
+        self.assertEqual(control["coverage"]["A08"]["checks"]["thick_markers"]["evaluated"], 1)
+
+    def test_standalone_markers_without_a_unique_shaft_have_unknown_coverage(self):
+        marker = '<marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="42"/>'
+        shaft = edge("semantic-id", "M0 20 H100", 'id="shaft" stroke-width="64"')
+        for owner, duplicate in (("", ""), ('data-merman-marker-for="semantic-id"', ""),
+                                 ('data-merman-marker-for="shaft"', '<g id="shaft"/>')):
+            with self.subTest(owner=owner, duplicate=duplicate):
+                carrier = ('<path d="M0 20 H100" fill="none" stroke="none" aria-hidden="true" '
+                           f'marker-end="url(#arrow)" {owner}/>')
+                report = self.audit(marker + shaft + duplicate + carrier)
+                self.assertEqual(report["counts"]["by_rule"]["A08"], 0)
+                covered = report["coverage"]["A08"]["checks"]["thick_markers"]
+                self.assertEqual((covered["status"], covered["skipped"]), ("unmeasured", 1))
+
+    def test_hidden_standalone_markers_are_not_audited(self):
+        marker = '<marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="42"/>'
+        for style in ("opacity:0", "visibility:hidden", "display:none"):
+            with self.subTest(style=style):
+                shaft = edge("edge", "M0 20 H100", f'id="shaft" stroke-width="64" style="{style}"')
+                carrier = ('<path d="M0 20 H100" fill="none" stroke="none" aria-hidden="true" '
+                           f'marker-end="url(#arrow)" data-merman-marker-for="shaft" style="{style}"/>')
+                report = self.audit(marker + shaft + carrier)
+                self.assertEqual(report["counts"]["by_rule"]["A08"], 0)
+                self.assertEqual(report["coverage"]["A08"]["checks"]["thick_markers"]["status"], "not_applicable")
+
     def test_visible_hatching_uses_all_backing_paths(self):
         backing = ('<path class="merman-rough-backing" d="M0 0 H20 V20 H0 Z"/>'
                    '<path class="merman-rough-backing" d="M20 0 H40 V20 H20 Z"/>')
@@ -237,6 +322,22 @@ class AuditTest(unittest.TestCase):
         self.assertNotIn("MISSING_NODE_SHADOW", self.codes(first + second))
         issues = self.audit(shadow + first + second)["issues"]
         self.assertEqual([issue["elements"] for issue in issues if issue["code"] == "MISSING_NODE_SHADOW"], [["second"]])
+
+    def test_invisible_node_depth_is_recorded_as_a_coverage_gap(self):
+        node = '<g class="node"><rect width="30" height="20"/></g>'
+        shadow = ('<g data-merman-theme-depth="node" transform="translate(3 2)">'
+                  '<path d="M0 0 H30 V20 H0 Z" fill="black" fill-opacity=".2"/></g>')
+        for attributes in ('display="none"', 'visibility="hidden"', 'opacity="0"',
+                           'clip-path="url(#cl)"'):
+            with self.subTest(attributes=attributes):
+                body = clip("M50 50 H60 V60 H50 Z") + f'<g {attributes}>{shadow}</g>' + node
+                report = self.audit(body)
+                self.assertEqual(report["counts"]["by_rule"]["A09"], 0)
+                coverage = report["coverage"]["A09"]["checks"]["node_shadow"]
+                self.assertEqual(coverage["status"], "unmeasured")
+                self.assertGreater(coverage["skipped"], 0)
+        report = self.audit(shadow.replace('fill-opacity=".2"', 'fill-opacity="0"') + node)
+        self.assertEqual(report["coverage"]["A09"]["status"], "unmeasured")
 
     def test_shadow_does_not_require_state_pseudostates_and_usecase_actors(self):
         main = ('<g class="node statediagram-state" id="first"><rect width="30" height="20"/>'
@@ -270,6 +371,64 @@ class AuditTest(unittest.TestCase):
                             + edge("good", "M0 20 H100") + label())
         self.assertEqual(report["counts"]["by_rule"]["A00"], 2)
         self.assertEqual(report["counts"]["by_rule"]["A03"], 1)
+
+    def test_fully_clipped_shafts_do_not_count_as_measured_label_clearance(self):
+        body = clip("M0 0 H10 V10 H0 Z") + label()
+        shaft = edge("clipped", "M0 20 H100", 'clip-path="url(#cl)"')
+        report = self.audit(body + shaft)
+        self.assertEqual(report["visible_shafts"], 0)
+        self.assertEqual({issue["code"] for issue in report["issues"]}, {"FULLY_CLIPPED_EDGE"})
+        crossing = report["coverage"]["A03"]["checks"]["edge_through_label"]
+        self.assertEqual((crossing["status"], crossing["evaluated"], crossing["skipped"]), ("unmeasured", 0, 1))
+
+        mixed = self.audit(body + shaft + edge("visible", "M0 20 H100"))
+        self.assertEqual(mixed["visible_shafts"], 1)
+        self.assertEqual({issue["code"] for issue in mixed["issues"]}, {"FULLY_CLIPPED_EDGE", "EDGE_THROUGH_LABEL"})
+        self.assertEqual(mixed["coverage"]["A03"]["checks"]["edge_through_label"]["status"], "partial")
+        self.assertEqual(self.audit("")["counts"]["errors"], 0)
+
+    def test_bounds_xml_tree_size_and_depth(self):
+        for limit, maximum, body in (("MAX_ELEMENTS", 2, "<g/><g/>"), ("MAX_DEPTH", 1, "<g><g/></g>")):
+            with self.subTest(limit=limit), patch.object(aesthetic, limit, maximum):
+                report = self.audit(body)
+                self.assertEqual(report["failure"]["code"], "AUDIT_LIMIT")
+                self.assertEqual(report["coverage"]["A01"]["status"], "unmeasured")
+
+    def test_bounds_repeated_long_report_identifiers(self):
+        shafts = "".join(edge(f"edge-{i}", "M33 20 H41") for i in range(8))
+        report = self.audit(shafts + label(name="caption-" + "x" * 2048))
+        hits = [issue for issue in report["issues"] if issue["code"] == "EDGE_THROUGH_LABEL"]
+        self.assertEqual(len(hits), 8)
+        for issue in hits:
+            identifier = issue["elements"][1]
+            self.assertTrue(identifier.startswith("caption-"))
+            self.assertLessEqual(len(identifier), 256)
+
+    def test_bounds_grouped_issue_elements_and_keeps_the_total(self):
+        sharp = "".join(edge(f"sharp-{i:02}", f"M{i * 100} 0 h40 v40") for i in range(20))
+        rounded = edge("rounded", "M2000 0 H2040 Q2060 0 2060 20 V40")
+        report = self.audit(sharp + rounded)
+        issue, = [issue for issue in report["issues"] if issue["code"] == "MIXED_CORNERS"]
+        self.assertEqual(len(issue["elements"]), 16)
+        self.assertEqual(issue["omitted_elements"], 5)
+        self.assertEqual(issue["measurements"], {"sharp_edges": 20, "rounded_edges": 1})
+
+    def test_cli_returns_incomplete_status_for_geometry_work_limit(self):
+        limited = self.write(edge("limited", "M0 0" + " h2" * 64), "limited.svg")
+        control = self.write(edge("control", "M0 0 H100"), "control.svg")
+        stdout = io.StringIO()
+        work = aesthetic.geo.Work
+        with (
+            patch.object(aesthetic.geo, "Work", side_effect=lambda: work(remaining=16)),
+            redirect_stdout(stdout),
+            redirect_stderr(io.StringIO()),
+        ):
+            exit_code = aesthetic.main([str(limited), str(control), "--json-out", "-"])
+        self.assertEqual(exit_code, 2)
+        exhausted, completed = json.loads(stdout.getvalue())["reports"]
+        self.assertEqual(exhausted["failure"]["code"], "AUDIT_LIMIT")
+        self.assertEqual(completed["visible_shafts"], 1)
+        self.assertIsNone(completed["failure"])
 
     def test_cli_directory_json_and_exit_codes(self):
         pass_path = self.write(edge("edge", "M0 0 H100"), "pass.svg")
