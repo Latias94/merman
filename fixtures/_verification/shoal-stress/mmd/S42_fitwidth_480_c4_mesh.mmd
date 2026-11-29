@@ -1,0 +1,31 @@
+---
+config:
+  layout: shoal
+---
+C4Container
+  title Fit-Width 480px C4 Mesh
+  UpdateLayoutConfig($c4ShapeInRow="4")
+  System_Boundary(b1, "Frontend & Edge") {
+    Container(web, "Web App", "React", "Browser SPA")
+    Container(mob, "Mobile App", "Swift", "iOS client")
+    Container(bff, "API Gateway", "Envoy", "Routing and TLS")
+  }
+  System_Boundary(b2, "Core Services") {
+    Container(ord, "Order Engine", "Rust", "State machine")
+    Container(pay, "Payment Hub", "Go", "PSP routing")
+    Container(inv, "Inventory", "Rust", "Stock reservation")
+  }
+  System_Boundary(b3, "Data Tier") {
+    ContainerDb(pg, "Ledger DB", "Postgres", "ACID ledger")
+    ContainerDb(rd, "Cache", "Redis", "Hot sessions")
+    ContainerQueue(kf, "Kafka", "Kafka", "Domain events")
+  }
+  Rel(web, bff, "Calls GraphQL API with JWT bearer auth", "HTTPS")
+  Rel(mob, bff, "Streams telemetry and order updates", "gRPC")
+  Rel(bff, ord, "Dispatches verified checkout commands", "gRPC/mTLS")
+  Rel(ord, pay, "Authorizes and captures card funds", "gRPC")
+  Rel(ord, inv, "Reserves SKU allocation atomically", "gRPC")
+  Rel(ord, pg, "Persists immutable double-entry rows", "SQL/TLS")
+  Rel(pay, kf, "Publishes settlement completion events", "Kafka")
+  Rel(bff, rd, "Checks sliding-window rate limits", "RESP3")
+  Rel(kf, ord, "Triggers async reconciliation callbacks", "Kafka")

@@ -1,0 +1,26 @@
+---
+config:
+  layout: shoal
+  htmlLabels: true
+  class: { htmlLabels: true }
+---
+classDiagram
+  direction LR
+  class Order {
+    +UUID id
+  }
+  class LineItem {
+    +int qty
+  }
+  class Invoice {
+    +Money total
+  }
+  class Payment {
+    +String ref
+  }
+  Order "1" --> "1..* (ordered)" LineItem
+  Order "1" --> "0..1" Invoice
+  Order "0..*" ..> "1" Payment
+  LineItem "1..*" --> "1" Invoice
+  Invoice "1" *-- "1..*" Payment
+  Payment "0..*" --> "1" Order

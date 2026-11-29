@@ -1,0 +1,28 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+swimlane-beta RL
+  subgraph P1["Customer & Intake Portal"]
+    A1[Submit Claim] --> A2[Upload Docs]
+  end
+  subgraph P2["Automated Triage & Fraud Engine"]
+    subgraph P2Sub["ML Scoring Pipeline"]
+      B1[Extract OCR] --> B2{Fraud Risk?}
+    end
+    B2 -->|clean| B3[Auto Approve]
+  end
+  subgraph P3["Claims Adjuster Operations"]
+    C1[Manual Review] --> C2{Valid?}
+  end
+  subgraph P4["Treasury Payout Settlement"]
+    D1[Disburse Funds] --> D2[Notify Customer]
+  end
+  A2 -->|submit| B1
+  B2 -->|suspect| C1
+  C2 -->|need info| A2
+  C2 -->|approved| D1
+  B3 -->|fast pay| D1
+  D2 -.->|dispute| C1
+  D2 -.->|reopen| A1

@@ -1,0 +1,31 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: true
+---
+agentflow-beta TB
+  connector User["<b>User</b><br/>IDE"]
+  connector Git["<b>Git</b><br/>Repo"]
+  flow Main["Coordinator Agent"]
+    Plan["Plan <i>Tasks</i>"]@{ shape: input }
+    flow ToolPool["Parallel Tools"]
+      Search["Code Search"]@{ shape: tool }
+      Lint["Static Lint"]@{ shape: tool }
+      flow SubFix["Auto Fixer"]@{ view: collapsed }
+        F1["Patch"]@{ shape: task }
+        F2["Verify"]@{ shape: decision }
+        F1 --> F2
+      end
+    end
+    Gate["Ship?"]@{ shape: decision }
+    Plan --> Search
+    Plan --> Lint
+    Search --> Gate
+    Lint --> Gate
+    Gate -- retry --> SubFix
+    SubFix -- loop --> Plan
+  end
+  User --> Plan
+  Gate -- push --> Git
+  Git -- status --> User

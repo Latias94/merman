@@ -1,0 +1,22 @@
+---
+config:
+  layout: shoal
+  htmlLabels: true
+  usecase: { htmlLabels: true }
+---
+usecase-beta
+  direction TB
+  actor Cust("<b>Customer</b><br/>Mobile")
+  actor Ops("<b>Ops Admin</b>")
+  systemBoundary Platform("Payment Platform")@{type:package}
+    UC1("Create <b>Order</b>")
+    UC2("Authorize <i>Card</i>")
+    UC3("Issue Receipt")
+    UC4("Audit Ledger")
+  end
+  Cust --> UC1
+  UC1 ..> : include UC2
+  UC2 ..> : include UC3
+  UC3 ..> : extend UC4
+  Ops --> UC4
+  Ops --> UC2

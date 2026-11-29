@@ -1,0 +1,18 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: true
+  usecase: { htmlLabels: true }
+---
+usecase-beta
+  direction TB
+  actor User("<b>End User</b><br/><i>OAuth &amp; MFA</i>")
+  systemBoundary Outer("Cloud Suite")@{type:package}
+    UC1("Run <b>Query</b> &lt;script&gt;alert(1)&lt;/script&gt;")
+    UC2("Export <i>CSV</i>")
+    UC3("Verify Audit")
+  end
+  User --> UC1
+  UC1 ..> : include UC2
+  UC2 ..> : extend UC3

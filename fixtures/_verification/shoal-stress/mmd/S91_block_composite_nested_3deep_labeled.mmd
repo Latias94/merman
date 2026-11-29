@@ -1,0 +1,22 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+---
+block-beta
+  columns 3
+  block:Outer:2
+    columns 2
+    block:Inner:2
+      columns 2
+      A(("In")) B{"Gate"}
+    end
+    C(["Run"]) D[("Store")]
+  end
+  E((("Out")))
+  A -- "start" --> B
+  B -- "ok" --> C
+  B -- "retry" --> A
+  C -- "save" --> D
+  D -- "emit" --> E
+  A -- "audit" --> E

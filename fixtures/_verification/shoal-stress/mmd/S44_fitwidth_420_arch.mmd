@@ -1,0 +1,23 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+architecture-beta
+  group prod(cloud)[Production Cloud]
+    group edge(server)[Edge Layer] in prod
+      service cdn(internet)[CDN] in edge
+      service gw(server)[Gateway] in edge
+    group core(server)[Core Mesh] in prod
+      service auth(server)[Auth] in core
+      service api(server)[Orders] in core
+      junction j1 in core
+    group store(database)[Storage] in prod
+      service db(database)[Postgres] in store
+      service cache(disk)[Redis] in store
+  cdn:R -[HTTPS]-> L:gw
+  gw:R -[mTLS]-> L:j1
+  j1:T -[JWT]-> B:auth
+  j1:R -[gRPC]-> L:api
+  api:B -[SQL]-> T:db
+  auth:R -[RESP3]-> L:cache

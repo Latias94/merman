@@ -1,0 +1,15 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart LR
+  subgraph G1["Edge Tier"]
+    A[Ingress Proxy] -->|auth| B[JWT Verifier]
+    B -->|ok| C{Rate Limit?}
+  end
+  subgraph G2["Backend"]
+    C -->|pass| D[Order API]
+    C -.->|429| E[Throttle Sink]
+    D ==>|write| F[(Ledger DB)]
+  end

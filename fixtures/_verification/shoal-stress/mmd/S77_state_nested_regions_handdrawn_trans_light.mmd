@@ -1,0 +1,22 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: false
+---
+stateDiagram-v2
+  [*] --> Active
+  state Active {
+    [*] --> Primary
+    Primary --> Standby : failover
+    Standby --> Primary : recover
+    --
+    [*] --> Metrics
+    Metrics --> Alerting : spike
+    Alerting --> Metrics : calm
+  }
+  state Check <<choice>>
+  Active --> Check : shutdown
+  Check --> [*] : clean
+  Check --> Active : retry
+  note right of Active : Dual regions in handDrawn transparent

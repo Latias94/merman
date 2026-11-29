@@ -1,0 +1,19 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: false
+---
+flowchart LR
+  N0[Origin] -->|named orange| N1[Hop 1]
+  N1 -->|3-hex #f90| N2[Hop 2]
+  N2 -->|6-hex cyan| N3[Hop 3]
+  N3 -->|8-hex alpha| N4[Hop 4]
+  N4 -->|rgb red 6px| N5[Hop 5]
+  N5 -->|thick 10px| N6[End]
+  linkStyle 0 stroke:orange,stroke-width:3px
+  linkStyle 1 stroke:#f90,stroke-width:3px
+  linkStyle 2 stroke:#06b6d4,stroke-width:4px
+  linkStyle 3 stroke:#f59e0b80,stroke-width:4px
+  linkStyle 4 stroke:rgb(239, 68, 68),stroke-width:6px
+  linkStyle 5 stroke:#10b981,stroke-width:10px

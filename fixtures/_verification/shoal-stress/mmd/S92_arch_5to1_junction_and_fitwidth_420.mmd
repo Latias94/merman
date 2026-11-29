@@ -1,0 +1,29 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+architecture-beta
+  group app(cloud)[App Fleet]
+  service s1(server)[Svc 1] in app
+  service s2(server)[Svc 2] in app
+  service s3(server)[Svc 3] in app
+  service s4(server)[Svc 4] in app
+  service s5(server)[Svc 5] in app
+  junction j1 in app
+
+  group data(database)[Data Cluster]
+  service d1(database)[Primary] in data
+  service d2(database)[Replica] in data
+
+  s1:B -- T:s2
+  s2:B -- T:s3
+  s3:B -- T:s4
+  s4:B -- T:s5
+  s1:R -[c1]-> L:j1
+  s2:R -[c2]-> L:j1
+  s3:R -[c3]-> L:j1
+  s4:R -[c4]-> L:j1
+  s5:R -[c5]-> L:j1
+  j1:R -[mux]-> L:d1
+  d1:R -[wal]-> L:d2

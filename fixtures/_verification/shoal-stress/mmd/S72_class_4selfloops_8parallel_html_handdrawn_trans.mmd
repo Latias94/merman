@@ -1,0 +1,25 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: true
+  class: { htmlLabels: true }
+---
+classDiagram
+  direction LR
+  class Engine {
+    +Map~String, List~Task~~ queue
+    +run() Result~Unit~
+  }
+  class Worker {
+    +UUID id
+    +poll() Option~Job~
+  }
+  Engine "1" --> "0..*" Worker : dispatch
+  Engine "1" ..> "1..*" Worker : heartbeat
+  Engine "1" *-- "1..8" Worker : owns
+  Worker "0..*" --> "1" Engine : report
+  Engine --> Engine : self_tick
+  Engine --> Engine : self_gc
+  Engine --> Engine : self_snapshot
+  Engine --> Engine : self_recover

@@ -1,0 +1,23 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart TB
+  Hub[Central Router Hub]
+  Hub -->|outer L1| L1[Far Left Leaf One]
+  Hub -->|outer L2| L2[Mid Left Leaf Two]
+  Hub -->|beside L3| L3[Inner Left Three]
+  Hub -->|inner L4| L4[Core Left Four]
+  Hub -->|inner R1| R1[Core Right Five]
+  Hub -->|beside R2| R2[Inner Right Six]
+  Hub -->|outer R3| R3[Mid Right Seven]
+  Hub -->|outer R4| R4[Far Right Eight]
+  L1 --> Sink[Unified Collector]
+  L2 --> Sink
+  L3 --> Sink
+  L4 --> Sink
+  R1 --> Sink
+  R2 --> Sink
+  R3 --> Sink
+  R4 --> Sink

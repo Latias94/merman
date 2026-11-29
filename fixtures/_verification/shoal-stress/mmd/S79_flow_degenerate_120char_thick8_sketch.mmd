@@ -1,0 +1,12 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart LR
+  A[X] --> B["https://ultra-long-unbroken-single-token-endpoint.internal.prod.cluster.local/v4/tenants/0193a8f0/settlements/reconcile?strict=true"]
+  B ==>|thick8| C[Y]
+  A ~~~ B
+  A ~~~ B
+  A ~~~ B
+  linkStyle 1 stroke:#10b981,stroke-width:8px

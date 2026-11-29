@@ -1,0 +1,21 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart TD
+  L1[L1] --> R4[R4]
+  L2[L2] --> R3[R3]
+  L3[L3] --> R2[R2]
+  L4[L4] --> R1[R1]
+  L1 --> R3
+  L2 --> R4
+  L3 --> R1
+  L4 --> R2
+  L4 ~~~ M1[Spacer 1]
+  M1 ~~~ M2[Spacer 2]
+  M2 ~~~ F1[Far Left]
+  R4 ~~~ B1[Bot Spacer 1]
+  B1 ~~~ B2[Bot Spacer 2]
+  B2 ~~~ F2[Far Right]
+  F1 -->|lone shelf| F2

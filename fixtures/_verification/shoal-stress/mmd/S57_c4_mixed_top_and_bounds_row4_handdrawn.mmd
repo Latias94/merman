@@ -1,0 +1,32 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+---
+C4Container
+  title Mixed Top-Level Shapes + Boundaries (c4ShapeInRow=4, c4BoundaryInRow=1)
+  UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
+  Person(p1, "Customer", "End user")
+  Person(p2, "Admin", "Operator")
+  System_Ext(ext1, "Stripe", "Card processor")
+  System_Ext(ext2, "Twilio", "SMS gateway")
+  System_Boundary(b1, "Core Platform") {
+    Container(api, "API", "Rust", "Main API")
+    Container(wrk, "Worker", "Rust", "Async jobs")
+    ContainerDb(db, "Postgres", "PG 16", "Ledger")
+    ContainerQueue(q, "NATS", "NATS", "Queue")
+  }
+  System_Boundary(b2, "Analytics") {
+    Container(etl, "ETL", "Python", "Ingestor")
+    ContainerDb(dw, "ClickHouse", "CH", "OLAP")
+  }
+  Rel(p1, api, "Places orders", "HTTPS")
+  Rel(p2, api, "Audits ledger", "HTTPS")
+  BiRel(api, ext1, "Authorizes & settles", "HTTPS")
+  Rel(wrk, ext2, "Sends OTP", "HTTPS")
+  Rel(api, q, "Enqueues", "NATS")
+  Rel(q, wrk, "Consumes", "NATS")
+  Rel(api, db, "Writes", "SQL")
+  Rel(wrk, db, "Updates", "SQL")
+  Rel(db, etl, "CDC stream", "WAL")
+  Rel(etl, dw, "Bulk loads", "HTTP")

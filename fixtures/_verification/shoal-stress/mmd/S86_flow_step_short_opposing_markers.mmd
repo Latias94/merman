@@ -1,0 +1,17 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+  flowchart:
+    rankSpacing: 16
+    nodeSpacing: 22
+    curve: stepAfter
+---
+flowchart TB
+  A[Top Left] <-->|tight A| D[Bot Left]
+  A o--o|cross 1| E[Bot Mid]
+  B[Top Mid] x--x|cross 2| D
+  B <==> E
+  B <-->|skew| F[Bot Right]
+  C[Top Right] <--> F
+  C o--o|pair| F

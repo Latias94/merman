@@ -1,0 +1,16 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+  flowchart:
+    rankSpacing: 18
+    nodeSpacing: 24
+---
+flowchart TD
+  A[Top Left] <--> B[Bot Left]
+  A o--o C[Bot Mid]
+  D[Top Mid] x--x B
+  D <==> C
+  E[Top Right] <--> F[Bot Right]
+  E o--o|tight| F
+  D <-->|cross| F

@@ -1,0 +1,43 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: false
+---
+classDiagram
+  direction TB
+  namespace Core {
+    class Entity {
+      <<abstract>>
+      +UUID id
+      +Instant createdAt
+    }
+    class Auditable {
+      <<interface>>
+      +auditLog() List~Event~
+    }
+    class Cacheable {
+      <<interface>>
+      +cacheKey() String
+    }
+  }
+  namespace Runtime {
+    class Account {
+      -Decimal balance
+      +transfer(Account, Decimal) Result~Receipt~
+    }
+    class Ledger {
+      +Map~UUID, List~Entry~~ entries
+      +reconcile() Boolean
+    }
+  }
+  Entity <|-- Account : extends
+  Auditable <|.. Account : implements
+  Cacheable <|.. Account : implements
+  Account "1" --> "0..*" Account : parent
+  Account "1" ..> "0..*" Account : delegates
+  Account "1" o-- "1" Account : fallback
+  Account "1" *-- "1..*" Ledger : owns
+  Account "1" --> "0..*" Ledger : posts
+  Ledger "1" ..> "1" Account : validates
+  Ledger "1" --> "1" Account : notifies

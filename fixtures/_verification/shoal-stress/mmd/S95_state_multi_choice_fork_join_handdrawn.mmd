@@ -1,0 +1,33 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: false
+---
+stateDiagram-v2
+  [*] --> Boot
+  state Boot {
+    [*] --> Init
+    Init --> Check
+    state check_choice <<choice>>
+    Check --> check_choice
+    check_choice --> Ready : healthy
+    check_choice --> Retry : transient
+    Retry --> check_choice : recheck
+    check_choice --> Failed : fatal
+  }
+  state fork_state <<fork>>
+  state join_state <<join>>
+  Boot --> fork_state : start
+  fork_state --> WorkerA
+  fork_state --> WorkerB
+  WorkerA --> join_state
+  WorkerB --> join_state
+  state route_choice <<choice>>
+  join_state --> route_choice
+  route_choice --> Done : ok
+  route_choice --> Boot : rollback
+  route_choice --> Escalate : alert
+  Done --> [*]
+  Escalate --> [*]
+  note right of Boot : Nested choice + fork/join in handDrawn

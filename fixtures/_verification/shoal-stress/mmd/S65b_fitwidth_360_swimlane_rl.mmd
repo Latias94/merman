@@ -1,0 +1,19 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+swimlane-beta RL
+  subgraph P1["Intake"]
+    A1[Open Ticket] --> A2[Triage]
+  end
+  subgraph P2["Support"]
+    B1{Escalated?} --> B2[Resolve]
+  end
+  subgraph P3["Engineering"]
+    C1[Hotfix] --> C2[Deploy]
+  end
+  A2 -->|route| B1
+  B1 -->|yes| C1
+  C2 -->|verify| B2
+  B2 -.->|reopen| A2

@@ -1,0 +1,28 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+architecture-beta
+  service ext_user(internet)[External Client]
+  service ext_psp(cloud)[External PSP]
+  group dc(cloud)[Data Center]
+    group web(server)[Web Tier] in dc
+      service lb(server)[Load Balancer] in web
+      service app1(server)[App Node 1] in web
+      service app2(server)[App Node 2] in web
+      junction jw in web
+    group data(database)[Data Tier] in dc
+      service pg(database)[Primary DB] in data
+      service redis(disk)[Redis Cache] in data
+      junction jd in data
+  ext_user:R -[HTTPS]-> L:lb
+  lb:R -[HTTP/2]-> L:jw
+  jw:T -[req]-> B:app1
+  jw:B -[req]-> T:app2
+  app1:R <-[mTLS]-> L:jd
+  app2:R -[SQL]-> L:jd
+  jd:T -[write]-> B:pg
+  jd:B -[cache]-> T:redis
+  ext_user:B -[direct cache probe]-> L:redis
+  app1:T -[charge API]-> B:ext_psp

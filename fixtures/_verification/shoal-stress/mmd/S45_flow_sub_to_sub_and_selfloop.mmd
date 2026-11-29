@@ -1,0 +1,21 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart TB
+  subgraph SubA["Cluster Alpha"]
+    A1[Alpha One] --> A2[Alpha Two]
+  end
+  subgraph SubB["Cluster Beta"]
+    B1[Beta One] --> B2[Beta Two]
+  end
+  subgraph SubC["Cluster Gamma"]
+    C1[Gamma Leaf]
+  end
+  SubA -->|sync forward| SubB
+  SubB -.->|feedback ack| SubA
+  SubA -->|cluster self-heal| SubA
+  SubA -->|direct inner| B2
+  A2 -->|to outer group| SubC
+  SubB ==>|archive| SubC

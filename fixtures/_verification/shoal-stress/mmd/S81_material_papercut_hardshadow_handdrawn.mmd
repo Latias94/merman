@@ -1,0 +1,14 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: false
+---
+flowchart TD
+  subgraph Edge["Paper-Cut Elevation"]
+    A([Client]) -->|HTTPS| B{WAF}
+    B -->|allow| C[API]
+    B -.->|block| D[(Log)]
+  end
+  C ==>|commit| E[(Ledger)]
+  E -.->|notify| A

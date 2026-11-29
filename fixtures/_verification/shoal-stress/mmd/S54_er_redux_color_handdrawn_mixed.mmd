@@ -1,0 +1,30 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  theme: redux-color
+  htmlLabels: true
+  er: { htmlLabels: true }
+---
+erDiagram
+  direction TB
+  TENANT {
+    uuid id PK
+    string slug UK
+  }
+  USER {
+    uuid id PK
+    uuid tenant_id FK
+    string email
+  }
+  ROLE
+  PERMISSION
+  AUDIT_LOG {
+    bigint seq PK
+    uuid actor_id FK
+  }
+  TENANT ||--o{ USER : owns
+  USER }o--o{ ROLE : assigned
+  ROLE }o--|{ PERMISSION : grants
+  USER ||..o{ AUDIT_LOG : emits
+  AUDIT_LOG }o..|| TENANT : back_to_tenant

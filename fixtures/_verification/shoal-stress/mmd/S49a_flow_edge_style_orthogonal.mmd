@@ -1,0 +1,21 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart TD
+  subgraph Top["Control Plane"]
+    A[Scheduler] -->|dispatch| B{Healthy?}
+    B -->|yes| C[Executor 1]
+    B -->|fallback| D[Executor 2]
+  end
+  subgraph Bottom["Data Plane"]
+    E[(Primary)]
+    F[(Replica)]
+    C -->|write| E
+    D -->|write| E
+    C -.->|read| F
+    D -.->|read| F
+    E ==>|WAL| F
+    F -.->|lag alert| A
+  end

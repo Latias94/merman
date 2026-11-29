@@ -1,0 +1,15 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: true
+  flowchart: { htmlLabels: true }
+---
+flowchart LR
+  A["<b>Gateway</b><br/><i>TLS 1.3</i> termination"] ==>|"<b>fast</b><br/>&lt;5ms"| B{"<i>Policy</i><br/>Check?"}
+  B -->|"allow <b>200</b>"| C[("<b>Primary DB</b><br/>PostgreSQL 16")]
+  B -.->|"deny <i>403</i>"| D(["<b>Audit Sink</b><br/>WORM archive"])
+  C -->|"replicate"| D
+  style A fill:#1e3a5f,stroke:#60a5fa,stroke-width:3px,color:#f8fafc
+  linkStyle 0 stroke:#f59e0b,stroke-width:5px
+  linkStyle 2 stroke:#ef4444,stroke-width:2px,stroke-dasharray:4 4

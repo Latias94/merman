@@ -1,0 +1,423 @@
+"""Geometry for the SVG audit, in root SVG user units."""
+
+from dataclasses import dataclass
+from itertools import pairwise
+import math
+import re
+
+
+Point = tuple[float, float]
+Box = tuple[float, float, float, float]
+Matrix = tuple[float, float, float, float, float, float]
+IDENTITY: Matrix = (1, 0, 0, 1, 0, 0)
+NUMBER = re.compile(r"[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
+TRANSFORM = re.compile(r"([A-Za-z]+)\s*\(([^()]*)\)")
+EPSILON = 1e-7
+FLATNESS = 0.08
+
+
+class GeometryError(ValueError):
+    pass
+
+
+class WorkLimit(RuntimeError):
+    pass
+
+
+@dataclass
+class Work:
+    remaining: int = 3_000_000
+
+    def charge(self, amount=1):
+        self.remaining -= amount
+        if self.remaining < 0:
+            raise WorkLimit("SVG geometry work limit exceeded")
+
+
+def finite(value):
+    if not math.isfinite(value) or abs(value) > 1e9:
+        raise GeometryError("Non-finite or out-of-range SVG coordinate")
+    return value
+
+
+def difference(a, b):
+    return a[0] - b[0], a[1] - b[1]
+
+
+def dot(a, b):
+    return a[0] * b[0] + a[1] * b[1]
+
+
+def cross(a, b):
+    return a[0] * b[1] - a[1] * b[0]
+
+
+def lerp(a, b, t):
+    return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+
+
+def bounds(points):
+    iterator = iter(points)
+    left, top = next(iterator)
+    right, bottom = left, top
+    for x, y in iterator:
+        left, top = min(left, x), min(top, y)
+        right, bottom = max(right, x), max(bottom, y)
+    return left, top, right, bottom
+
+
+def union_bounds(boxes):
+    left, top, right, bottom = zip(*boxes)
+    return min(left), min(top), max(right), max(bottom)
+
+
+def boxes_touch(a, b):
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
+def rectangle(box):
+    left, top, right, bottom = box
+    return ((left, top), (right, top), (right, bottom), (left, bottom))
+
+
+def vector(matrix, point):
+    a, b, c, d, _, _ = matrix
+    x, y = point
+    return a * x + c * y, b * x + d * y
+
+
+def transform_point(matrix, point):
+    x, y = vector(matrix, point)
+    return finite(x + matrix[4]), finite(y + matrix[5])
+
+
+def compose(outer, inner):
+    return (*vector(outer, inner[:2]), *vector(outer, inner[2:4]),
+            *transform_point(outer, inner[4:]))
+
+
+class Scanner:
+    def __init__(self, text):
+        self.text = text
+        self.pos = 0
+
+    def peek(self):
+        while self.pos < len(self.text) and self.text[self.pos] in " \t\n\r,":
+            self.pos += 1
+        return self.text[self.pos:self.pos + 1]
+
+    def number(self):
+        self.peek()
+        match = NUMBER.match(self.text, self.pos)
+        if not match:
+            raise GeometryError(f"Expected a number at offset {self.pos}")
+        self.pos = match.end()
+        return finite(float(match[0]))
+
+    def flag(self):
+        flag = self.peek()
+        if flag not in ("0", "1"):
+            raise GeometryError(f"Expected an arc flag at offset {self.pos}")
+        self.pos += 1
+        return flag == "1"
+
+
+def numbers(text):
+    scanner = Scanner(text)
+    values = []
+    while scanner.peek():
+        values.append(scanner.number())
+    return values
+
+
+def parse_transform(text):
+    scanner = Scanner(text)
+    matrix = IDENTITY
+    while scanner.peek():
+        match = TRANSFORM.match(text, scanner.pos)
+        if not match:
+            raise GeometryError(f"Invalid SVG transform at offset {scanner.pos}")
+        scanner.pos = match.end()
+        name, args = match.groups()
+        values = numbers(args)
+        if name == "matrix" and len(values) == 6:
+            factor = tuple(values)
+        elif name == "translate" and len(values) in (1, 2):
+            tx, ty = (values + [0])[:2]
+            factor = (1, 0, 0, 1, tx, ty)
+        elif name == "scale" and len(values) in (1, 2):
+            sx, sy = (values + values)[:2]
+            factor = (sx, 0, 0, sy, 0, 0)
+        elif name == "rotate" and len(values) in (1, 3):
+            angle = math.radians(values[0])
+            cos, sin = math.cos(angle), math.sin(angle)
+            cx, cy = (values[1:] + [0, 0])[:2]
+            factor = (cos, sin, -sin, cos, cx - cx * cos + cy * sin, cy - cx * sin - cy * cos)
+        elif name in ("skewX", "skewY") and len(values) == 1:
+            tangent = finite(math.tan(math.radians(values[0])))
+            factor = (1, tangent, 0, 1, 0, 0) if name == "skewY" else (1, 0, tangent, 1, 0, 0)
+        else:
+            raise GeometryError(f"Invalid SVG transform {name}")
+        matrix = tuple(finite(value) for value in compose(matrix, factor))
+    return matrix
+
+
+def distance_to_segment(point, a, b):
+    direction = difference(b, a)
+    squared_length = dot(direction, direction)
+    if squared_length == 0:
+        return math.dist(point, a)
+    t = max(0, min(1, dot(difference(point, a), direction) / squared_length))
+    return math.dist(point, lerp(a, b, t))
+
+
+@dataclass(frozen=True)
+class Curve:
+    points: tuple[Point, ...]
+    start_direction: Point
+    end_direction: Point
+    curved: bool = False
+
+
+def bezier(controls, matrix, work):
+    points = tuple(transform_point(matrix, point) for point in controls)
+    start, end = points[0], points[-1]
+    incoming = next((difference(p, start) for p in points[1:] if p != start), (0, 0))
+    outgoing = next((difference(end, p) for p in reversed(points[:-1]) if p != end), (0, 0))
+    if len(points) == 2:
+        return Curve(points, incoming, outgoing)
+
+    polyline = [start]
+
+    def subdivide(polygon, depth):
+        work.charge()
+        a, b = polygon[0], polygon[-1]
+        if all(distance_to_segment(p, a, b) <= FLATNESS for p in polygon[1:-1]):
+            polyline.append(b)
+            return
+        if depth == 24:
+            raise WorkLimit("SVG curve subdivision limit exceeded")
+        left, right = [a], [b]
+        while len(polygon) > 1:
+            polygon = [lerp(p, q, 0.5) for p, q in pairwise(polygon)]
+            left.append(polygon[0])
+            right.append(polygon[-1])
+        subdivide(left, depth + 1)
+        subdivide(right[::-1], depth + 1)
+
+    subdivide(points, 0)
+    return Curve(tuple(polyline), incoming, outgoing, True)
+
+
+def elliptical_arc(start, end, radii, rotation, large, sweep, matrix, work):
+    """Convert SVG endpoint parameters to an ellipse and sample it in world space."""
+    rx, ry = map(abs, radii)
+    if not rx or not ry or start == end:
+        return bezier((start, end), matrix, work)
+    angle = math.radians(rotation)
+    cos, sin = math.cos(angle), math.sin(angle)
+    dx, dy = ((p - q) / 2 for p, q in zip(start, end))
+    x, y = cos * dx + sin * dy, -sin * dx + cos * dy
+    scale = math.hypot(x / rx, y / ry)
+    if not math.isfinite(scale) or scale <= 1e-15:
+        if scale <= 1e-15 and math.dist(start, end) < EPSILON:
+            return bezier((start, end), matrix, work)
+        raise GeometryError("Arc radii cannot be resolved")
+    if scale > 1:
+        rx, ry = finite(rx * scale), finite(ry * scale)
+        scale = 1
+    sign = -1 if large == sweep else 1
+    factor = sign * math.sqrt(max(0, 1 - scale * scale)) / scale
+    cx, cy = factor * (y / ry) * rx, -factor * (x / rx) * ry
+    theta = math.atan2((y - cy) / ry, (x - cx) / rx)
+    finish = math.atan2((-y - cy) / ry, (-x - cx) / rx)
+    delta = (finish - theta) % (2 * math.pi)
+    if not sweep:
+        delta -= 2 * math.pi
+    mx, my = lerp(start, end, 0.5)
+    center = transform_point(matrix, (mx + cos * cx - sin * cy, my + sin * cx + cos * cy))
+    u = vector(matrix, (rx * cos, rx * sin))
+    v = vector(matrix, (-ry * sin, ry * cos))
+
+    # The bound on the ellipse's second derivative bounds chord error after transforms.
+    acceleration = math.hypot(*u) + math.hypot(*v)
+    steps = max(2, math.ceil(abs(delta) * math.sqrt(acceleration / (8 * FLATNESS))))
+    if steps > 10_000:
+        raise WorkLimit("SVG arc sampling limit exceeded")
+    work.charge(steps)
+    points = [transform_point(matrix, start)]
+    for i in range(1, steps):
+        t = theta + delta * i / steps
+        points.append(tuple(finite(c + p * math.cos(t) + q * math.sin(t))
+                            for c, p, q in zip(center, u, v)))
+    points.append(transform_point(matrix, end))
+
+    def tangent(t):
+        direction = 1 if sweep else -1
+        return tuple(direction * (-p * math.sin(t) + q * math.cos(t)) for p, q in zip(u, v))
+
+    return Curve(tuple(points), tangent(theta), tangent(theta + delta), True)
+
+
+def parse_path(data, matrix, work):
+    """Return one list of command curves per SVG subpath."""
+    scanner = Scanner(data)
+    subpaths = []
+    current = origin = (0, 0)
+    cmd = previous = ""
+    control = None
+
+    def point():
+        x, y = scanner.number(), scanner.number()
+        if cmd.islower():
+            return finite(current[0] + x), finite(current[1] + y)
+        return x, y
+
+    while token := scanner.peek():
+        work.charge()
+        if token.isascii() and token.isalpha():
+            cmd = token
+            scanner.pos += 1
+        kind = cmd.upper()
+        if kind == "M":
+            current = origin = point()
+            subpaths.append([])
+            cmd = "l" if cmd.islower() else "L"
+        elif not subpaths:
+            raise GeometryError("A nonempty SVG path must begin with moveto")
+        elif kind == "Z":
+            subpaths[-1].append(bezier((current, origin), matrix, work))
+            current = origin
+            cmd = ""
+        elif kind == "A":
+            radii = (scanner.number(), scanner.number())
+            rotation = scanner.number()
+            large, sweep = scanner.flag(), scanner.flag()
+            end = point()
+            subpaths[-1].append(elliptical_arc(current, end, radii, rotation, large, sweep, matrix, work))
+            current = end
+        elif kind in ("L", "H", "V", "C", "S", "Q", "T"):
+            controls = [current]
+            if kind in ("C", "Q"):
+                controls.append(point())
+            elif kind in ("S", "T"):
+                smooth = previous in (("C", "S") if kind == "S" else ("Q", "T"))
+                controls.append(lerp(control, current, 2) if smooth else current)
+            if kind in ("C", "S"):
+                controls.append(point())
+            if kind in ("H", "V"):
+                axis = 0 if kind == "H" else 1
+                end = list(current)
+                end[axis] = finite(scanner.number() + (current[axis] if cmd.islower() else 0))
+                controls.append(tuple(end))
+            else:
+                controls.append(point())
+            subpaths[-1].append(bezier(controls, matrix, work))
+            control, current = controls[-2:]
+        else:
+            raise GeometryError(f"Invalid SVG path command at offset {scanner.pos}")
+        previous = kind
+    return subpaths
+
+
+def polylines(subpaths):
+    return [tuple([curves[0].points[0]] + [point for curve in curves for point in curve.points[1:]])
+            for curves in subpaths if curves]
+
+
+def line_intersection(a, b, c, d):
+    """Parameters on two finite segments, excluding collinear contacts."""
+    u, v = difference(b, a), difference(d, c)
+    denominator = cross(u, v)
+    if abs(denominator) <= EPSILON * math.hypot(*u) * math.hypot(*v):
+        return None
+    separation = difference(c, a)
+    s, t = cross(separation, v) / denominator, cross(separation, u) / denominator
+    if -EPSILON <= s <= 1 + EPSILON and -EPSILON <= t <= 1 + EPSILON:
+        return max(0, min(1, s)), max(0, min(1, t))
+    return None
+
+
+class Fill:
+    """One SVG fill with one winding rule, including implicitly closed subpaths."""
+
+    def __init__(self, contours, rule="nonzero"):
+        self.contours = tuple(tuple(points) for points in contours if len(points) >= 3)
+        self.evenodd = rule == "evenodd"
+        self.box = bounds(p for contour in self.contours for p in contour) if self.contours else None
+        self.sides = tuple((a, b, bounds((a, b))) for contour in self.contours
+                           for a, b in pairwise((*contour, contour[0])) if a != b)
+
+    def contains(self, point, work, boundary=True):
+        x, y = point
+        if self.box is None or not (self.box[0] <= x <= self.box[2] and self.box[1] <= y <= self.box[3]):
+            return False
+        work.charge(len(self.sides))
+        if any(box[0] <= x <= box[2] and box[1] <= y <= box[3] and distance_to_segment(point, a, b) <= EPSILON
+               for a, b, box in self.sides):
+            # Tiled cutouts may share an internal seam where both sides are outside.
+            step = 4 * EPSILON
+            tests = (self.winding_at(x + dx, y + dy, work) for dx in (-step, step) for dy in (-step, step))
+            return any(tests) if boundary else all(tests)
+        return self.winding_at(x, y, work)
+
+    def winding_at(self, x, y, work):
+        work.charge(len(self.sides))
+        winding = 0
+        for a, b, _ in self.sides:
+            if (a[1] > y) != (b[1] > y) and x < lerp(a, b, (y - a[1]) / (b[1] - a[1]))[0]:
+                winding += 1 if b[1] > a[1] else -1
+        return winding % 2 != 0 if self.evenodd else winding != 0
+
+
+def line_in_region(a, b, fills, work, *, inside=True, boundary=True):
+    """Intersect a line with the union of filled shapes, or subtract that union."""
+    box = bounds((a, b))
+    work.charge(len(fills))
+    shapes = [fill for fill in fills if fill.box is not None and boxes_touch(box, fill.box)]
+    if not shapes:
+        return [] if inside else [(a, b)]
+    cuts = {0.0, 1.0}
+    for fill in shapes:
+        work.charge(len(fill.sides))
+        for p, q, side_box in fill.sides:
+            if not boxes_touch(box, side_box):
+                continue
+            hit = line_intersection(a, b, p, q)
+            if hit is not None:
+                cuts.add(hit[0])
+            elif distance_to_segment(p, a, b) <= EPSILON or distance_to_segment(q, a, b) <= EPSILON:
+                axis = 0 if abs(b[0] - a[0]) >= abs(b[1] - a[1]) else 1
+                if abs(b[axis] - a[axis]) > EPSILON:
+                    for point in (p, q):
+                        cuts.add(max(0, min(1, (point[axis] - a[axis]) / (b[axis] - a[axis]))))
+    result = []
+    for start, end in pairwise(sorted(cuts)):
+        middle = lerp(a, b, (start + end) / 2)
+        present = any(fill.contains(middle, work, boundary) for fill in shapes)
+        if present == inside:
+            result.append((lerp(a, b, start), lerp(a, b, end)))
+    return result
+
+
+def visible_chains(paths, clips, work):
+    visible = []
+    for path in paths:
+        chain = None
+        for start, end in pairwise(path):
+            if math.dist(start, end) <= EPSILON:
+                continue
+            pieces = [(start, end)]
+            for region in clips:
+                pieces = [piece for a, b in pieces for piece in line_in_region(a, b, region, work)]
+            for a, b in pieces:
+                if math.dist(a, b) <= EPSILON:
+                    continue
+                if chain is None or math.dist(chain[-1], a) > EPSILON:
+                    chain = [a, b]
+                    visible.append(chain)
+                else:
+                    chain.append(b)
+            if chain is not None and math.dist(chain[-1], end) > EPSILON:
+                chain = None
+    return visible
