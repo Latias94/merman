@@ -391,9 +391,22 @@ impl<'a> EdgeMarkers<'a> {
         if !enabled {
             return Ok(None);
         }
+        let fallback = if start { START_MARKER } else { END_MARKER };
         let Some(color) = adapted else {
-            return Ok(Some(if start { START_MARKER } else { END_MARKER }));
+            return Ok(Some(fallback));
         };
+        let base = self
+            .definitions
+            .get(fallback.0)
+            .ok_or_else(|| invalid("missing compact edge marker"))?;
+        let scene_color = solid_color(color);
+        if base
+            .paint
+            .stroke
+            .is_some_and(|stroke| stroke.color == scene_color)
+        {
+            return Ok(Some(fallback));
+        }
         let key = (color.channels(), start);
         if let Some(&marker) = self.colors.get(&key) {
             return Ok(Some(marker));
@@ -405,7 +418,7 @@ impl<'a> EdgeMarkers<'a> {
         let definitions = self.definitions.to_mut();
         reserve(definitions, 1)?;
         definitions.push(compact_point_marker(
-            solid_color(color),
+            scene_color,
             start,
             self.style,
             self.commands[usize::from(start)],
@@ -1105,6 +1118,24 @@ mod tests {
         route_paint::{CurveTerminals, RouteCommandError, RoutePaintRequest, RouteStyle},
         route_types::{Axis, RoutePoint, Side},
     };
+
+    #[test]
+    fn shoal_compact_reuses_the_default_marker_for_a_matching_surface_layer() {
+        let default = Color::rgb(12, 34, 56);
+        let light = Color::rgb(255, 255, 255);
+        let defaults = [false, true].map(|start| {
+            compact_point_marker(solid_color(default), start, MarkerStyle::Classic, None)
+        });
+        let mut markers = EdgeMarkers::new(MarkerStyle::Classic, [None; 2], &defaults);
+        let mut marker = |start, paint| markers.reference(true, start, paint).unwrap().unwrap().0;
+        for start in [false, true] {
+            assert_eq!(marker(start, None), usize::from(start));
+            assert_eq!(marker(start, Some(default)), usize::from(start));
+            assert_eq!(marker(start, Some(light)), 2 + usize::from(start));
+            assert_eq!(marker(start, Some(light)), 2 + usize::from(start));
+        }
+        assert_eq!(markers.definitions.len(), 4);
+    }
 
     #[test]
     fn shoal_compact_command_sink_keeps_the_admitted_work_prefix_and_phase() {
