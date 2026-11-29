@@ -19,7 +19,7 @@ impl OperationConfigBuilder {
         control: &OperationControl,
     ) -> OperationControlResult<Result<Self>> {
         let effective = match engine.default_effective_config() {
-            Ok(config) => config.with_shared_sections(),
+            Ok(config) => config,
             Err(error) => return Ok(Err(error)),
         };
         let source = if overrides.is_empty_object() {

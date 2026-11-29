@@ -4,6 +4,53 @@ use super::*;
 
 #[cfg(feature = "diagram-info")]
 #[test]
+fn unchanged_inherited_appearance_reuses_the_frozen_config() {
+    use crate::presentation::SourcePresentationConfig;
+
+    let engine = MermaidEngine::new().with_exact_site_config(Some(
+        SourcePresentationConfig::from_value(serde_json::json!({ "fontFamily": "Inter" })),
+    ));
+    let parse = |source| {
+        crate::config::measure_config_work(|| {
+            engine
+                .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+                .unwrap()
+                .unwrap()
+                .into_parts()
+                .0
+                .effective_config
+        })
+    };
+
+    let (cold, cold_work) = parse("info\nshowInfo\n");
+    let (warm, warm_work) = parse("info\nshowInfo\n");
+    assert_eq!(
+        cold_work.authored_path_validations,
+        cold.explicit_config_paths().len()
+    );
+    assert!(cold_work.authored_path_validations > 0);
+    assert_eq!(warm_work.authored_path_validations, 0);
+    assert_eq!(warm, cold);
+
+    // The same value can still add source ownership and require validation.
+    let (authored, authored_work) = parse("---\nconfig:\n  look: classic\n---\ninfo\nshowInfo\n");
+    assert_eq!(authored.get("look"), warm.get("look"));
+    assert!(authored.explicit_config_owns_path("look"));
+    assert!(!warm.explicit_config_owns_path("look"));
+    assert!(authored_work.authored_path_validations > 0);
+
+    let scheduled = OperationControl::new().for_phase(OperationPhase::Semantic);
+    scheduled.cancel_after_checkpoints(2);
+    let policy = crate::config::presentation::source_config_construction_policy();
+    let result = engine
+        .default_effective_config()
+        .unwrap()
+        .into_presentation_config_controlled(&policy, &scheduled);
+    assert!(matches!(result, Err(error) if error.phase == OperationPhase::Semantic));
+}
+
+#[cfg(feature = "diagram-info")]
+#[test]
 fn source_defaults_freeze_without_charging_low_model_admission_limits() {
     use merman_model::resources::{
         InputResourceLimitId, InputResourcePolicy, ModelComplexity, ResourceProfile,
