@@ -39,40 +39,50 @@ pub struct ClassSyntax {
 impl ClassSyntax {
     /// Lexes once, normalizing adjacent names before grammar and editor use.
     pub fn lex(code: &str, control: &OperationControl) -> OperationControlResult<Self> {
-        let events = collect_lexical_events(&mut Lexer::new(code), control)?;
-        let mut combined: Vec<ClassLexicalEvent> = Vec::with_capacity(events.len());
+        let mut events = collect_lexical_events(&mut Lexer::new(code), control)?;
+        // The processed range contains the normalized prefix followed by emptied names.
+        let mut normalized_len = 0;
         let mut can_prefix_name = false;
         let mut in_annotation = false;
-        for (index, event) in events.into_iter().enumerate() {
+        for index in 0..events.len() {
             if index.is_multiple_of(128) {
                 control.checkpoint()?;
             }
+            let (processed, unread) = events.split_at_mut(index);
+            let event = &mut unread[0];
             let next_can_prefix = !in_annotation
-                && match &event {
+                && match &*event {
                     Ok((start, Tok::Name(_), end)) => !code[*start..*end].contains(['`', '~']),
                     _ => false,
                 };
-            match &event {
+            match &*event {
                 Ok((_, Tok::AnnotationStart, _)) => in_annotation = true,
                 Ok((_, Tok::AnnotationStop | Tok::Newline, _)) => in_annotation = false,
                 _ => {}
             }
             // Only alphaNumToken can prefix another className. A quoted or generic name
             // completes the production; annotations retain their single terminal as well.
-            match (combined.last_mut(), event) {
+            match (processed[..normalized_len].last_mut(), event) {
                 (
                     Some(Ok((_, Tok::Name(previous), previous_end))),
                     Ok((_, Tok::Name(next), end)),
                 ) if can_prefix_name => {
+                    let next = std::mem::take(next);
                     previous.push_str(&next);
-                    *previous_end = end;
+                    *previous_end = *end;
                 }
-                (_, event) => combined.push(event),
+                _ => {
+                    if normalized_len != index {
+                        events.swap(normalized_len, index);
+                    }
+                    normalized_len += 1;
+                }
             }
             can_prefix_name = next_can_prefix;
         }
+        events.truncate(normalized_len);
         control.checkpoint()?;
-        Ok(Self { events: combined })
+        Ok(Self { events })
     }
 
     /// Borrows the normalized events for editor projection before grammar validation.
