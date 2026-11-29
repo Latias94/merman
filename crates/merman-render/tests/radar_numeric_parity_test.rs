@@ -66,9 +66,7 @@ fn radar_finite_layout_numbers_keep_their_float_wire_shape() {
     assert_eq!(restored.points[0].x.to_bits(), (-0.0_f64).to_bits());
 }
 
-// Mermaid 12.3.0 (2086904e), radar/renderer.ts: Math.max retains Infinity;
-// relativeRadius clips, multiplies, then divides; template strings preserve
-// NaN/Infinity in polygon points and closedRoundCurve control points.
+// The selected renderer retains explicitly non-finite source numbers in its geometry.
 #[test]
 fn radar_infinite_max_keeps_finite_entries_at_zero_radius() {
     let overflow = "9".repeat(309);
@@ -95,28 +93,47 @@ fn radar_infinite_max_keeps_finite_entries_at_zero_radius() {
 }
 
 #[test]
-fn radar_infinite_min_and_equal_range_keep_nan_geometry() {
-    for body in [
-        format!("min {}\nmax 3\ncurve c{{1,2,3}}", "9".repeat(309)),
-        "min 3\nmax 3\ncurve c{1,2,3}".to_string(),
-    ] {
+fn radar_infinite_min_preserves_upstream_nonfinite_entries() {
+    let body = format!("min {}\nmax 3\ncurve c{{1,2,3}}", "9".repeat(309));
+    for graticule in ["circle", "polygon"] {
+        let (layout, svg) = render(&source(&body, graticule));
+        assert!(
+            layout.curves[0]
+                .points
+                .iter()
+                .all(|point| point.x.is_nan() && point.y.is_nan())
+        );
+        if graticule == "polygon" {
+            assert_eq!(curve_attribute(&svg, "points"), "NaN,NaN NaN,NaN NaN,NaN");
+        } else {
+            assert_eq!(
+                curve_attribute(&svg, "d"),
+                concat!(
+                    "MNaN,NaN CNaN,NaN NaN,NaN NaN,NaN",
+                    " CNaN,NaN NaN,NaN NaN,NaN CNaN,NaN NaN,NaN NaN,NaN Z",
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn radar_equal_finite_bounds_place_the_curve_at_the_origin() {
+    for body in ["min 3\nmax 3\ncurve c{1,2,3}", "curve c{0,0,0}"] {
         for graticule in ["circle", "polygon"] {
-            let (layout, svg) = render(&source(&body, graticule));
+            let (layout, svg) = render(&source(body, graticule));
             assert!(
                 layout.curves[0]
                     .points
                     .iter()
-                    .all(|point| point.x.is_nan() && point.y.is_nan())
+                    .all(|point| point.x == 0.0 && point.y == 0.0)
             );
             if graticule == "polygon" {
-                assert_eq!(curve_attribute(&svg, "points"), "NaN,NaN NaN,NaN NaN,NaN");
+                assert_eq!(curve_attribute(&svg, "points"), "0,0 0,0 0,0");
             } else {
                 assert_eq!(
                     curve_attribute(&svg, "d"),
-                    concat!(
-                        "MNaN,NaN CNaN,NaN NaN,NaN NaN,NaN",
-                        " CNaN,NaN NaN,NaN NaN,NaN CNaN,NaN NaN,NaN NaN,NaN Z",
-                    )
+                    "M0,0 C0,0 0,0 0,0 C0,0 0,0 0,0 C0,0 0,0 0,0 Z"
                 );
             }
         }
@@ -173,7 +190,7 @@ fn radar_infinite_numeric_and_reference_entries_keep_inferred_max() {
 }
 
 #[test]
-fn radar_finite_multiply_overflow_is_preserved_in_points_and_path() {
+fn radar_finite_scale_stays_drawable_when_the_product_overflows() {
     let huge = format!("1{}", "0".repeat(308));
     for graticule in ["circle", "polygon"] {
         let (layout, svg) = render(&source(
@@ -181,15 +198,19 @@ fn radar_finite_multiply_overflow_is_preserved_in_points_and_path() {
             graticule,
         ));
         let points = &layout.curves[0].points;
-        assert_eq!(points[0].x, f64::INFINITY);
-        assert_eq!(points[0].y, f64::NEG_INFINITY);
+        assert!(points.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+        assert!(points[0].x.abs() < 1e-10);
+        assert_eq!(points[0].y, -layout.radius);
         assert!(points[1].x.is_finite() && points[1].x > 0.0);
         assert!(points[1].y.is_finite() && points[1].y > 0.0);
-        if graticule == "polygon" {
-            assert!(curve_attribute(&svg, "points").starts_with("Infinity,-Infinity "));
+        let attribute = if graticule == "polygon" {
+            "points"
         } else {
-            assert!(curve_attribute(&svg, "d").starts_with("MInfinity,-Infinity C"));
-        }
+            "d"
+        };
+        let geometry = curve_attribute(&svg, attribute);
+        assert!(geometry.contains(",-300 "));
+        assert!(!geometry.contains("NaN") && !geometry.contains("Infinity"));
     }
 }
 

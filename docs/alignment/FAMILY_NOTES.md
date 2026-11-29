@@ -844,9 +844,16 @@ Numeric tokens convert directly to binary64 in every option and curve slot, with
 intermediate integer range. The final authored ticks assignment wins before the upper limit is
 applied. Canonical models retain nonfinite values; compatibility JSON projects them as null.
 
+A finite domain with equal minimum and maximum places every curve point at the origin. With
+finite bounds, the renderer rescales the ratio when intermediate multiplication or subtraction
+overflows, keeping the curve drawable at the same relative radii. The selected upstream renderer
+can emit non-finite coordinates for both cases. Authored non-finite numbers retain the existing
+numeric compatibility behavior.
+
 Owners: [layout](../../crates/merman-render-charts/src/radar/layout.rs),
 [theme preparation](../../crates/merman-render-charts/src/radar/theme.rs), and
-[SVG tests](../../crates/merman-render/tests/radar_svg_test.rs).
+[SVG tests](../../crates/merman-render/tests/radar_svg_test.rs) including the
+[numeric contract](../../crates/merman-render/tests/radar_numeric_parity_test.rs).
 
 ## Railroad
 
