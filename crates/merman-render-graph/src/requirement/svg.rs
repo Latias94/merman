@@ -1216,7 +1216,7 @@ pub fn render_requirement_diagram_svg_model(
     let legacy_edge_ids = if uses_canonical_routes {
         HashSet::new()
     } else {
-        options.work_meter.charge(prepared_edges.len())?;
+        options.work_meter.charge_emit_work(prepared_edges.len())?;
         prepared_edges
             .values()
             .map(|edge| edge.rendered_id.as_str())
