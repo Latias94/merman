@@ -124,10 +124,11 @@ let svg = Renderer::new().render_svg_with(
     `elk.lineHops: false`. The producer reuses clipped, straight edges from two-point ELK sections.
   - With `layout-shoal`, select `layout: shoal` and use `linear`, `basis`, or `rounded` for the
     curve. The compact writer consumes the canonical shaft commands, including cubic segments,
-    rounded corners, and marker setback. Both SVG profiles subtract the union of intersecting
-    caption boxes from each shaft and preserve arrowheads at the cutout boundary. On a transparent
-    Theme v2 canvas, automatic captions use the resolved surface tone at 88% opacity with corner
-    radii up to 10 px. Shoal uses resolved rectangle radii when reserving parallel contacts.
+    rounded corners, and marker setback. The profiles share the Shoal surface contrast plan for
+    shafts and arrowheads that pass through subgraphs. Both subtract the union of intersecting
+    caption boxes from each shaft and preserve arrowheads at the cutout boundary. On a translucent
+    or transparent Theme v2 canvas, automatic captions use the resolved surface tone at 88% opacity
+    with corner radii up to 10 px. Shoal uses resolved rectangle radii when reserving parallel contacts.
     Compact still rejects a contour that would move a prepared port's point of contact.
 - Both producers support Theme v2 arrow styles for their admitted edges and hard shadow layers
   on rectangular nodes. Flowchart also paints hard shadows for stadium, diamond, and circle
