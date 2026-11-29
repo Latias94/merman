@@ -5,6 +5,12 @@ use crate::markers::FlowchartMarkerSurface as SurfaceInk;
 use crate::projection::FlowchartEdgeKey;
 use kurbo::RoundedRect;
 
+#[cfg(all(
+    feature = "diagram-flowchart",
+    feature = "layout-shoal",
+    feature = "native-compact"
+))]
+pub(super) use shoal::FillRoute;
 #[cfg(feature = "layout-shoal")]
 pub(super) use shoal::{EdgeInk, segment_enters_surface, spatial_bounds};
 
@@ -22,6 +28,15 @@ impl FlowchartEdgeFillPlan {
 
     pub(super) fn layers(&self, key: FlowchartEdgeKey) -> &[SurfaceInk] {
         self.layers.get(&key).map_or(&[], Vec::as_slice)
+    }
+
+    #[cfg(all(
+        feature = "diagram-flowchart",
+        feature = "layout-shoal",
+        feature = "native-compact"
+    ))]
+    pub(super) fn clips(&self) -> &[Option<RoundedRect>] {
+        &self.clips
     }
 
     pub(crate) fn write_clip_id(
@@ -83,6 +98,7 @@ impl FlowchartEdgeFillPlan {
 mod shoal {
     use super::*;
     use kurbo::{BezPath, Line, ParamCurve, ParamCurveExtrema, PathSeg, Point, Rect, Shape, Vec2};
+    use merman_model::OperationPhase;
     use merman_model::css_color::{RgbaChannels, hsl_to_rgb, rgb_to_hsl};
     use merman_model::families::flowchart::FlowEdgeVisibility;
     use merman_render_core::graph_layout::spatial::{Bounds as SpatialBounds, Bvh, BvhEntry};
@@ -113,6 +129,13 @@ mod shoal {
         offset: Vec2,
         bounds: Rect,
         half_width: f64,
+        phase: OperationPhase,
+    }
+
+    pub(in crate::svg) struct FillRoute {
+        pub shaft: BezPath,
+        pub tips: [Option<Point>; 2],
+        pub layout_offset: Vec2,
     }
 
     impl OccludingSurfaceStack {
@@ -123,7 +146,7 @@ mod shoal {
         ) -> Result<Self> {
             let mut backdrop = FxHashMap::default();
             let clusters = hierarchy.root(None)?.clusters();
-            ctx.work_meter.charge(clusters.len())?;
+            ctx.work_meter.charge_work(clusters.len(), ctx.work_phase)?;
             let mut surfaces = Vec::new();
             for cluster in clusters {
                 ctx.checkpoint_emit()?;
@@ -202,7 +225,7 @@ mod shoal {
             let visits = count
                 .checked_mul(count.checked_ilog2().unwrap_or(0) as usize + 1)
                 .ok_or_else(|| ctx.work_meter.arithmetic_overflow())?;
-            ctx.work_meter.charge(visits)?;
+            ctx.work_meter.charge_work(visits, ctx.work_phase)?;
             let index = Bvh::build(surfaces, |surface| spatial_bounds(surface.frame.rect()))
                 .map_err(|error| Error::InvalidModel {
                     message: format!("could not index Shoal surface paint: {error}"),
@@ -222,7 +245,7 @@ mod shoal {
         ) -> Result<()> {
             hits.clear();
             let _ = self.index.visit(|entry| -> Result<_> {
-                ctx.work_meter.charge(1)?;
+                ctx.work_meter.charge_work(1, ctx.work_phase)?;
                 Ok(match entry {
                     BvhEntry::Node(node) => Continue(ink.bounds.overlaps(bounds_rect(node))),
                     BvhEntry::Item(surface) => {
@@ -233,9 +256,10 @@ mod shoal {
                     }
                 })
             })?;
-            ctx.work_meter.charge(
+            ctx.work_meter.charge_work(
                 hits.len()
                     .saturating_mul(hits.len().checked_ilog2().unwrap_or(0) as usize + 1),
+                ctx.work_phase,
             )?;
             hits.sort_unstable_by_key(|a| a.order);
             if let Some(first) = hits.iter().rposition(|surface| {
@@ -259,7 +283,7 @@ mod shoal {
             }
             let query = frame.rect().intersect(ink.bounds);
             let hit = self.index.visit(|entry| -> Result<_> {
-                work.charge(1)?;
+                work.charge_work(1, ink.phase)?;
                 Ok(match entry {
                     BvhEntry::Node(node) => Continue(query.overlaps(bounds_rect(node))),
                     BvhEntry::Item(surface) => {
@@ -307,6 +331,34 @@ mod shoal {
             cache: &FxHashMap<FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
             services: &FlowchartSvgServices<'_>,
         ) -> Result<Self> {
+            Self::prepare_with_routes(ctx, hierarchy, services, |_, key| {
+                let Some(cached) = cache.get(&key) else {
+                    return Ok(None);
+                };
+                let d = cached
+                    .geom
+                    .emitted_d_for_label
+                    .as_deref()
+                    .unwrap_or(&cached.geom.d);
+                ctx.work_meter
+                    .charge_work(d.len().div_ceil(16), ctx.work_phase)?;
+                let shaft = BezPath::from_svg(d).map_err(|error| Error::InvalidModel {
+                    message: format!("could not read painted Shoal edge path: {error}"),
+                })?;
+                Ok(Some(FillRoute {
+                    shaft,
+                    tips: edge_tips(&cached.geom),
+                    layout_offset: Vec2::new(cached.origin_x - ctx.tx, cached.origin_y - ctx.ty),
+                }))
+            })
+        }
+
+        pub(in crate::svg) fn prepare_with_routes(
+            ctx: &FlowchartRenderCtx<'_>,
+            hierarchy: &FlowchartHierarchyPlan<'_>,
+            services: &FlowchartSvgServices<'_>,
+            mut route: impl FnMut(usize, FlowchartEdgeKey) -> Result<Option<FillRoute>>,
+        ) -> Result<Self> {
             let mut plan = Self::default();
             if !Self::applies(ctx) {
                 return Ok(plan);
@@ -324,9 +376,9 @@ mod shoal {
                 .chain(surfaces.canvas)
                 .any(|fill| default_ink.contrast(fill) < EDGE_CONTRAST);
             let hand_drawn = ctx.compatibility.look.is_hand_drawn();
-            for &edge in hierarchy.ordered_edges() {
+            for (index, &edge) in hierarchy.ordered_edges().iter().enumerate() {
                 ctx.checkpoint_emit()?;
-                ctx.work_meter.charge(1)?;
+                ctx.work_meter.charge_work(1, ctx.work_phase)?;
                 let style = ctx.edge_style_plan.edge_for(edge.key)?;
                 if edge.visibility == FlowEdgeVisibility::Invisible
                     || !style.has_simple_edge_paint()
@@ -351,25 +403,27 @@ mod shoal {
                 else {
                     continue;
                 };
-                let Some(cached) = cache.get(&edge.key) else {
+                let Some(FillRoute {
+                    shaft,
+                    tips,
+                    layout_offset,
+                }) = route(index, edge.key)?
+                else {
                     continue;
                 };
-                let d = cached
-                    .geom
-                    .emitted_d_for_label
-                    .as_deref()
-                    .unwrap_or(&cached.geom.d);
-                ctx.work_meter.charge(d.len().div_ceil(16))?;
-                let shaft = BezPath::from_svg(d).map_err(|error| Error::InvalidModel {
-                    message: format!("could not read painted Shoal edge path: {error}"),
-                })?;
-                let offset = Vec2::new(cached.origin_x - ctx.tx, cached.origin_y - ctx.ty);
                 let markers = ctx.edge_style_plan.marker_metrics_for(
                     edge.key,
                     edge.edge,
                     ctx.compatibility.look.is_neo(),
                 )?;
-                let ink = EdgeInk::new(&shaft, markers, &cached.geom, offset, half_width);
+                let ink = EdgeInk::from_tips(
+                    &shaft,
+                    markers,
+                    tips,
+                    layout_offset,
+                    half_width,
+                    ctx.work_phase,
+                );
                 surfaces.touches(&ink, &mut hits, ctx)?;
                 let background = hits
                     .first()
@@ -384,7 +438,7 @@ mod shoal {
                 let mut layers = Vec::new();
                 recolored.clear();
                 for surface in &hits {
-                    ctx.work_meter.charge(1)?;
+                    ctx.work_meter.charge_work(1, ctx.work_phase)?;
                     let Some(fill) = surface.fill else { continue };
                     let color = surface_ink(fill);
                     if color != base {
@@ -401,7 +455,7 @@ mod shoal {
                         plan.clips.resize(surfaces.count, None);
                     }
                     // Canonical routes share the non-recursive root's coordinate system.
-                    let frame = surface.frame.rect() - offset;
+                    let frame = surface.frame.rect() - layout_offset;
                     plan.clips[surface.order] = Some(frame.to_rounded_rect(surface.frame.radii()));
                     layers.push(SurfaceInk {
                         clip: surface.order,
@@ -474,7 +528,8 @@ mod shoal {
         mut fill: Option<Color>,
         rect_style: &str,
     ) -> Result<Option<(Option<Color>, f64)>> {
-        ctx.work_meter.charge(rect_style.len().div_ceil(64) + 1)?;
+        ctx.work_meter
+            .charge_work(rect_style.len().div_ceil(64) + 1, ctx.work_phase)?;
         let mut opacity = Some(1.0);
         let mut fill_opacity = Some(1.0);
         let mut proven_frame = true;
@@ -511,6 +566,11 @@ mod shoal {
         .all(|point| frame.contains(point))
     }
 
+    fn edge_tips(geom: &FlowchartEdgePathGeom) -> [Option<Point>; 2] {
+        [geom.data_points.first(), geom.data_points.last()]
+            .map(|point| point.map(|point| Point::new(point.x, point.y)))
+    }
+
     impl<'a> EdgeInk<'a> {
         pub(in crate::svg) fn new(
             shaft: &'a BezPath,
@@ -522,38 +582,57 @@ mod shoal {
             offset: Vec2,
             half_width: f64,
         ) -> Self {
+            Self::from_tips(
+                shaft,
+                (start, end),
+                edge_tips(geom),
+                offset,
+                half_width,
+                OperationPhase::Layout,
+            )
+        }
+
+        fn from_tips(
+            shaft: &'a BezPath,
+            (start, end): (
+                merman_render_core::route_types::Marker,
+                merman_render_core::route_types::Marker,
+            ),
+            tips: [Option<Point>; 2],
+            offset: Vec2,
+            half_width: f64,
+            phase: OperationPhase,
+        ) -> Self {
             let mut segments = shaft.segments();
             let first = segments.next();
             let last = segments.last().or(first);
-            let markers = [
-                (start, geom.data_points.first(), first, true),
-                (end, geom.data_points.last(), last, false),
-            ]
-            .map(|(marker, tip, segment, from_start)| {
-                if marker.depth == 0.0 || marker.width == 0.0 {
-                    return None;
-                }
-                let segment = segment?;
-                let tip = tip.map(|p| Point::new(p.x, p.y))?;
-                let cubic = segment.to_cubic();
-                let (terminal, controls) = if from_start {
-                    (cubic.p0, [cubic.p1, cubic.p2, cubic.p3])
-                } else {
-                    (cubic.p3, [cubic.p2, cubic.p1, cubic.p0])
-                };
-                let tangent = controls
-                    .into_iter()
-                    .find(|&point| point != terminal)
-                    .map_or(Vec2::ZERO, |point| point - terminal);
-                let reach = marker.trim + marker.depth;
-                let length = tangent.hypot();
-                if length == 0.0 {
-                    return Some(Rect::from_points(tip, tip).inflate(reach, reach));
-                }
-                let outward = tangent / length;
-                let wing = Vec2::new(outward.y.abs(), outward.x.abs()) * (marker.width / 2.0);
-                Some(Rect::from_points(tip, tip + outward * reach).inflate(wing.x, wing.y))
-            });
+            let markers = [(start, tips[0], first, true), (end, tips[1], last, false)].map(
+                |(marker, tip, segment, from_start)| {
+                    if marker.depth == 0.0 || marker.width == 0.0 {
+                        return None;
+                    }
+                    let segment = segment?;
+                    let tip = tip?;
+                    let cubic = segment.to_cubic();
+                    let (terminal, controls) = if from_start {
+                        (cubic.p0, [cubic.p1, cubic.p2, cubic.p3])
+                    } else {
+                        (cubic.p3, [cubic.p2, cubic.p1, cubic.p0])
+                    };
+                    let tangent = controls
+                        .into_iter()
+                        .find(|&point| point != terminal)
+                        .map_or(Vec2::ZERO, |point| point - terminal);
+                    let reach = marker.trim + marker.depth;
+                    let length = tangent.hypot();
+                    if length == 0.0 {
+                        return Some(Rect::from_points(tip, tip).inflate(reach, reach));
+                    }
+                    let outward = tangent / length;
+                    let wing = Vec2::new(outward.y.abs(), outward.x.abs()) * (marker.width / 2.0);
+                    Some(Rect::from_points(tip, tip + outward * reach).inflate(wing.x, wing.y))
+                },
+            );
             let mut bounds = shaft.bounding_box().inflate(half_width, half_width);
             for marker in markers.iter().flatten() {
                 bounds = bounds.union(*marker);
@@ -564,6 +643,7 @@ mod shoal {
                 offset,
                 bounds: bounds + offset,
                 half_width,
+                phase,
             }
         }
 
@@ -598,7 +678,7 @@ mod shoal {
                 0.0
             });
             for segment in self.shaft.segments() {
-                if segment_enters_surface(segment, frame, 0, work)? {
+                if segment_enters_surface(segment, frame, 0, work, self.phase)? {
                     return Ok(true);
                 }
             }
@@ -625,7 +705,7 @@ mod shoal {
             depth: u8,
             work: &merman_render_core::resources::OperationWorkMeter,
         ) -> Result<bool> {
-            work.charge(1)?;
+            work.charge_work(1, self.phase)?;
             if frames.iter().all(|frame| contains_rect(*frame, rect)) {
                 return self.touches(rect.to_rounded_rect(0.0), work);
             }
@@ -681,8 +761,9 @@ mod shoal {
         frame: RoundedRect,
         depth: u8,
         work: &merman_render_core::resources::OperationWorkMeter,
+        phase: OperationPhase,
     ) -> Result<bool> {
-        work.charge(1)?;
+        work.charge_work(1, phase)?;
         let bounds = ParamCurveExtrema::bounding_box(&segment);
         if !bounds.is_finite() {
             return Ok(true);
@@ -728,8 +809,8 @@ mod shoal {
             return Ok(true);
         }
         let (left, right) = segment.subdivide();
-        Ok(segment_enters_surface(left, frame, depth + 1, work)?
-            || segment_enters_surface(right, frame, depth + 1, work)?)
+        Ok(segment_enters_surface(left, frame, depth + 1, work, phase)?
+            || segment_enters_surface(right, frame, depth + 1, work, phase)?)
     }
 
     #[cfg(test)]
@@ -750,14 +831,23 @@ mod shoal {
                 (Rect::new(9.0, -0.1, 11.0, 0.1), 0.0, false),
             ] {
                 assert_eq!(
-                    segment_enters_surface(curve, rect.to_rounded_rect(radius), 0, &work).unwrap(),
+                    segment_enters_surface(
+                        curve,
+                        rect.to_rounded_rect(radius),
+                        0,
+                        &work,
+                        OperationPhase::Layout
+                    )
+                    .unwrap(),
                     expected,
                     "rect {rect:?} with radius {radius}"
                 );
             }
             let corner = PathSeg::Line(Line::new((0.0, 3.0), (3.0, 0.0)));
             let rounded = Rect::new(0.0, 0.0, 40.0, 40.0).to_rounded_rect(10.0);
-            assert!(!segment_enters_surface(corner, rounded, 0, &work).unwrap());
+            assert!(
+                !segment_enters_surface(corner, rounded, 0, &work, OperationPhase::Layout).unwrap()
+            );
         }
 
         #[test]
@@ -772,6 +862,7 @@ mod shoal {
                 offset: Vec2::ZERO,
                 bounds: Rect::new(-0.5, -0.5, 20.5, 20.5),
                 half_width: 0.5,
+                phase: OperationPhase::Layout,
             };
             let first = Rect::new(0.0, -1.0, 15.0, 15.0).to_rounded_rect(0.0);
             let second = Rect::new(10.0, 5.0, 22.0, 18.0).to_rounded_rect(0.0);

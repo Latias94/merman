@@ -1,6 +1,6 @@
 //! NativeCompact projection of prepared Flowchart paint.
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use kurbo::{Rect, Vec2};
 use merman_markup::theme_color::ThemeColor;
@@ -16,9 +16,10 @@ use merman_render_core::{
     Error, Result,
     number_format::canonicalize_number,
     paint_scene::{
-        self, PaintScene, SceneBox, SceneClipWindow, SceneColor, SceneFontFamily, SceneItem,
-        SceneMarkerRef, SceneMetadata, ScenePaint, ScenePath, ScenePathCommand, SceneRole,
-        SceneStroke, SceneTextStyle, SceneViewport,
+        self, PaintScene, SceneBox, SceneClipWindow, SceneColor, SceneEdgeLayer, SceneEdgeLayers,
+        SceneFontFamily, SceneItem, SceneMarker, SceneMarkerRef, SceneMetadata, ScenePaint,
+        ScenePath, ScenePathCommand, SceneRole, SceneStroke, SceneSurfaceClip, SceneTextStyle,
+        SceneViewport,
     },
     resources::OperationWorkMeter,
     root_svg,
@@ -27,6 +28,7 @@ use merman_render_core::{
     theme_svg::{elevation::HardShadows, marker::arrow_commands},
 };
 use merman_theme_contract::v2::{Color, Elevation, MarkerStyle, Paint, Texture};
+use rustc_hash::FxHashMap;
 
 use crate::{
     graph::FlowchartHierarchyPlan,
@@ -41,15 +43,19 @@ use super::paint::prepare_dagre_linear_edge_route;
 use super::{
     FlowchartSvgModelRequest, FlowchartSvgRoute, FlowchartSvgServices,
     defs::compact_point_marker,
+    edge_fill::FlowchartEdgeFillPlan,
     edge_label_cutout,
     paint::with_flowchart_paint_context_in_phase,
     types::{FlowchartEdgeDataPointsScratch, FlowchartRenderCtx},
     viewbox::{FlowchartRenderedBoundsRequest, prepare_flowchart_rendered_bounds},
 };
+#[cfg(feature = "layout-shoal")]
+use super::{
+    edge_fill::FillRoute, edge_geom::paint_canonical_edge_commands,
+    paint::charged_edge_route_request,
+};
 #[cfg(feature = "layout-elk")]
 use super::{edge_geom::elk_straight_painted_route, paint::prepare_elk_clipped_routes};
-#[cfg(feature = "layout-shoal")]
-use super::{edge_geom::paint_canonical_edge_commands, paint::charged_edge_route_request};
 
 mod captions;
 mod clusters;
@@ -343,12 +349,81 @@ fn contain_painted_bounds(mut view: root_svg::DiagramBounds, ink: Rect) -> root_
 
 struct EdgeSpan {
     commands: Range<usize>,
+    #[cfg(feature = "layout-shoal")]
+    tips: [Option<kurbo::Point>; 2],
     stroke_width: f64,
     dotted: bool,
     start_marker: bool,
     end_marker: bool,
     shaft: Rect,
     caption: Option<Rect>,
+}
+
+struct EdgeMarkers<'a> {
+    style: MarkerStyle,
+    commands: [Option<&'a [ScenePathCommand]>; 2],
+    definitions: Cow<'a, [SceneMarker<'a>]>,
+    colors: FxHashMap<([u8; 4], bool), SceneMarkerRef>,
+}
+
+impl<'a> EdgeMarkers<'a> {
+    fn new(
+        style: MarkerStyle,
+        commands: [Option<&'a [ScenePathCommand]>; 2],
+        defaults: &'a [SceneMarker<'a>],
+    ) -> Self {
+        Self {
+            style,
+            commands,
+            definitions: Cow::Borrowed(defaults),
+            colors: FxHashMap::default(),
+        }
+    }
+
+    fn reference(
+        &mut self,
+        enabled: bool,
+        start: bool,
+        adapted: Option<Color>,
+    ) -> Result<Option<SceneMarkerRef>> {
+        if !enabled {
+            return Ok(None);
+        }
+        let fallback = if start { START_MARKER } else { END_MARKER };
+        let Some(color) = adapted else {
+            return Ok(Some(fallback));
+        };
+        let base = self
+            .definitions
+            .get(fallback.0)
+            .ok_or_else(|| invalid("missing compact edge marker"))?;
+        let scene_color = solid_color(color);
+        if base
+            .paint
+            .stroke
+            .is_some_and(|stroke| stroke.color == scene_color)
+        {
+            return Ok(Some(fallback));
+        }
+        let key = (color.channels(), start);
+        if let Some(&marker) = self.colors.get(&key) {
+            return Ok(Some(marker));
+        }
+        let marker = SceneMarkerRef(self.definitions.len());
+        self.colors
+            .try_reserve(1)
+            .map_err(|_| invalid("compact edge marker capacity"))?;
+        let definitions = self.definitions.to_mut();
+        reserve(definitions, 1)?;
+        definitions.push(compact_point_marker(
+            scene_color,
+            start,
+            self.style,
+            self.commands[usize::from(start)],
+        ));
+        self.colors.insert(key, marker);
+        Ok(Some(marker))
+    }
 }
 
 fn command_endpoint(command: &ScenePathCommand) -> Option<[f64; 2]> {
@@ -625,6 +700,8 @@ fn render_scene(
     };
     for &edge in ordered_edges {
         let start = commands.len();
+        #[cfg(feature = "layout-shoal")]
+        let tips;
         let (translation, world_y) = if let Some(order) = &order {
             let placement = order.placement(hierarchy.edge_root(edge.key)?)?;
             (
@@ -649,12 +726,20 @@ fn render_scene(
         let (route_bounds, mut label) = match ctx.layout.route_contract {
             #[cfg(feature = "layout-dagre")]
             FlowchartSvgRoute::DagreParity => {
+                #[cfg(feature = "layout-shoal")]
+                {
+                    tips = [None; 2];
+                }
                 let route = prepare_dagre_linear_edge_route(ctx, edge, hierarchy, &mut scratch)?
                     .ok_or_else(|| unsupported(meter, "flowchart-linear-painted-route"))?;
                 append_linear_route(route, &mut commands, meter, translation)?
             }
             #[cfg(feature = "layout-elk")]
             FlowchartSvgRoute::ElkParity => {
+                #[cfg(feature = "layout-shoal")]
+                {
+                    tips = [None; 2];
+                }
                 let route = elk_routes
                     .as_mut()
                     .and_then(Iterator::next)
@@ -669,7 +754,7 @@ fn render_scene(
             FlowchartSvgRoute::CanonicalAxis(axis) => {
                 let (request, offsets) = charged_edge_route_request(ctx, edge, hierarchy)?;
                 nodes::admit_shoal_rectangle_contacts(ctx, axis, edge.key)?;
-                let bounds = paint_canonical_edge_commands(
+                let geometry = paint_canonical_edge_commands(
                     request,
                     axis,
                     &mut scratch,
@@ -680,6 +765,7 @@ fn render_scene(
                 if commands.len() - start < 2 {
                     return Err(unsupported(meter, "flowchart-shoal-painted-route"));
                 }
+                tips = geometry.tips.map(|tip| tip.map(|tip| tip + translation));
                 let label = ctx
                     .layout_edge(edge.key)
                     .and_then(|edge| edge.label())
@@ -689,7 +775,7 @@ fn render_scene(
                         label.y += ctx.ty - offsets.origin_y;
                         label
                     });
-                (bounds, label)
+                (geometry.bounds, label)
             }
             _ => return Err(invalid("unadmitted Flowchart compact route contract")),
         };
@@ -749,6 +835,8 @@ fn render_scene(
         }
         ranges.push(EdgeSpan {
             commands: start..commands.len(),
+            #[cfg(feature = "layout-shoal")]
+            tips,
             stroke_width,
             dotted: edge.edge.stroke_kind == FlowEdgeStroke::Dotted,
             start_marker,
@@ -768,6 +856,35 @@ fn render_scene(
     } else {
         Vec::new()
     };
+    #[cfg(feature = "layout-shoal")]
+    let fills =
+        FlowchartEdgeFillPlan::prepare_with_routes(ctx, hierarchy, services, |index, _| {
+            let edge = &ranges[index];
+            let commands = &commands[edge.commands.clone()];
+            meter.charge_emit_work(commands.len())?;
+            let mut shaft = kurbo::BezPath::new();
+            captions::shaft_geometry(commands, &mut shaft);
+            Ok(Some(FillRoute {
+                shaft,
+                tips: edge.tips,
+                layout_offset: Vec2::new(-ctx.tx, -ctx.ty),
+            }))
+        })?;
+    #[cfg(not(feature = "layout-shoal"))]
+    let fills = FlowchartEdgeFillPlan::default();
+    #[cfg(feature = "layout-shoal")]
+    let clips: Vec<_> = fills
+        .clips()
+        .iter()
+        .map(|frame| {
+            frame.map(|frame| SceneSurfaceClip {
+                bounds: scene_box(frame.rect()),
+                radius: frame.radii().top_left,
+            })
+        })
+        .collect();
+    #[cfg(not(feature = "layout-shoal"))]
+    let clips: Vec<Option<SceneSurfaceClip>> = Vec::new();
     meter.checkpoint(OperationPhase::Emit)?;
 
     if let Some(ink) = captions.bounds() {
@@ -797,37 +914,100 @@ fn render_scene(
         )?
         .view_box()
         .ok_or_else(|| invalid("Flowchart compact viewport has no viewBox"))?;
+
+    let marker_style = ctx
+        .native
+        .map_or(MarkerStyle::Classic, |native| native.form.marker_style);
+    let end_commands = arrow_commands(marker_style);
+    let start_commands = end_commands
+        .filter(|_| marker_count == 2)
+        .map(|commands| mirrored_arrow_commands(commands, start_viewport.view_box[0], meter))
+        .transpose()?;
+    let defaults = [
+        compact_point_marker(line_color, false, marker_style, end_commands),
+        compact_point_marker(line_color, true, marker_style, start_commands.as_deref()),
+    ];
+    let mut markers = EdgeMarkers::new(
+        marker_style,
+        [end_commands, start_commands.as_deref()],
+        &defaults[..marker_count],
+    );
+    let mut overlays = Vec::new();
+    if !clips.is_empty() {
+        reserve(&mut overlays, ranges.len())?;
+        let clips = clips
+            .iter()
+            .flatten()
+            .count()
+            .checked_mul(2)
+            .and_then(|count| count.checked_add(usize::from(marker_count == 0)))
+            .ok_or_else(|| meter.arithmetic_overflow())?;
+        element_count = element_count
+            .checked_add(clips)
+            .ok_or_else(|| meter.arithmetic_overflow())?;
+    }
     reserve(&mut items, ranges.len())?;
     for (index, edge) in ranges.into_iter().enumerate() {
+        let key = ordered_edges[index].key;
+        let base = fills.ink(key);
         let path = ScenePath {
             commands: &commands[edge.commands],
             paint: ScenePaint {
                 fill: None,
                 stroke: Some(SceneStroke {
-                    color: line_color,
+                    color: base.map_or(line_color, solid_color),
                     width: edge.stroke_width,
                     dash: edge.dotted.then_some(DOTTED_DASH),
                 }),
             },
-            start_marker: edge.start_marker.then_some(START_MARKER),
-            end_marker: edge.end_marker.then_some(END_MARKER),
+            start_marker: markers.reference(edge.start_marker, true, base)?,
+            end_marker: markers.reference(edge.end_marker, false, base)?,
         };
-        let item =
-            if let Some(window) = windows.get(index).filter(|window| !window.holes.is_empty()) {
-                let outset = edge_label_cutout::CUTOUT_FRAME_OUTSET + edge.stroke_width / 2.0;
-                SceneItem::WindowedPath {
-                    path,
-                    window: SceneClipWindow {
-                        frame: edge.shaft.inflate(outset, outset),
-                        cutouts: &window.holes,
-                        separate_markers: window.separate_markers,
-                    },
-                }
-            } else {
-                SceneItem::Path(path)
-            };
+        let window = windows.get(index).filter(|window| !window.holes.is_empty());
+        if !clips.is_empty() {
+            let mut layers = Vec::new();
+            let colors = fills.layers(key);
+            reserve(&mut layers, colors.len())?;
+            for layer in colors {
+                layers.push(SceneEdgeLayer {
+                    clip: layer.clip,
+                    color: solid_color(layer.color),
+                    start_marker: markers.reference(edge.start_marker, true, Some(layer.color))?,
+                    end_marker: markers.reference(edge.end_marker, false, Some(layer.color))?,
+                });
+            }
+            let elements_per_layer =
+                2 + usize::from(window.is_some_and(|window| window.separate_markers));
+            let extra = layers
+                .len()
+                .checked_mul(elements_per_layer)
+                .ok_or_else(|| meter.arithmetic_overflow())?;
+            element_count = element_count
+                .checked_add(extra)
+                .ok_or_else(|| meter.arithmetic_overflow())?;
+            overlays.push(layers);
+        }
+        let item = if let Some(window) = window {
+            let outset = edge_label_cutout::CUTOUT_FRAME_OUTSET + edge.stroke_width / 2.0;
+            SceneItem::WindowedPath {
+                path,
+                window: SceneClipWindow {
+                    frame: edge.shaft.inflate(outset, outset),
+                    cutouts: &window.holes,
+                    separate_markers: window.separate_markers,
+                },
+            }
+        } else {
+            SceneItem::Path(path)
+        };
         items.push(item);
     }
+    let extra_markers = (markers.definitions.len() - marker_count)
+        .checked_mul(2)
+        .ok_or_else(|| meter.arithmetic_overflow())?;
+    element_count = element_count
+        .checked_add(extra_markers)
+        .ok_or_else(|| meter.arithmetic_overflow())?;
     let runs = captions.runs(meter)?;
     let caption_items = captions.items(&runs, text_style, meter)?;
     let title_runs = clusters.runs(meter)?;
@@ -876,18 +1056,6 @@ fn render_scene(
             .ok_or_else(|| meter.arithmetic_overflow())?;
         meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
     }
-    let marker_style = ctx
-        .native
-        .map_or(MarkerStyle::Classic, |native| native.form.marker_style);
-    let end_commands = arrow_commands(marker_style);
-    let start_commands = end_commands
-        .filter(|_| marker_count == 2)
-        .map(|commands| mirrored_arrow_commands(commands, start_viewport.view_box[0], meter))
-        .transpose()?;
-    let markers = [
-        compact_point_marker(line_color, false, marker_style, end_commands),
-        compact_point_marker(line_color, true, marker_style, start_commands.as_deref()),
-    ];
     let scene = PaintScene {
         viewport: SceneViewport {
             view_box: SceneBox {
@@ -901,10 +1069,19 @@ fn render_scene(
             canvas,
         },
         metadata: SceneMetadata::default(),
-        markers: &markers[..marker_count],
+        markers: &markers.definitions,
         groups,
     };
-    paint_scene::write_svg(&scene, ctx.diagram_id, meter)
+    let overlay_paths: Vec<_> = overlays.iter().map(Vec::as_slice).collect();
+    paint_scene::write_svg_with_edge_layers(
+        &scene,
+        ctx.diagram_id,
+        meter,
+        SceneEdgeLayers {
+            clips: &clips,
+            paths: &overlay_paths,
+        },
+    )
 }
 
 /// Render an admitted Flowchart with the native compact SVG profile.
@@ -938,6 +1115,24 @@ mod tests {
         route_paint::{CurveTerminals, RouteCommandError, RoutePaintRequest, RouteStyle},
         route_types::{Axis, RoutePoint, Side},
     };
+
+    #[test]
+    fn shoal_compact_reuses_the_default_marker_for_a_matching_surface_layer() {
+        let default = Color::rgb(12, 34, 56);
+        let light = Color::rgb(255, 255, 255);
+        let defaults = [false, true].map(|start| {
+            compact_point_marker(solid_color(default), start, MarkerStyle::Classic, None)
+        });
+        let mut markers = EdgeMarkers::new(MarkerStyle::Classic, [None; 2], &defaults);
+        let mut marker = |start, paint| markers.reference(true, start, paint).unwrap().unwrap().0;
+        for start in [false, true] {
+            assert_eq!(marker(start, None), usize::from(start));
+            assert_eq!(marker(start, Some(default)), usize::from(start));
+            assert_eq!(marker(start, Some(light)), 2 + usize::from(start));
+            assert_eq!(marker(start, Some(light)), 2 + usize::from(start));
+        }
+        assert_eq!(markers.definitions.len(), 4);
+    }
 
     #[test]
     fn shoal_compact_command_sink_keeps_the_admitted_work_prefix_and_phase() {

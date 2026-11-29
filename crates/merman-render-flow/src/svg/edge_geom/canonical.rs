@@ -371,13 +371,23 @@ pub(super) fn paint(
     feature = "layout-shoal",
     feature = "native-compact"
 ))]
+pub(in crate::svg) struct CompactRouteGeometry {
+    pub bounds: merman_render_core::Bounds,
+    pub tips: [Option<kurbo::Point>; 2],
+}
+
+#[cfg(all(
+    feature = "diagram-flowchart",
+    feature = "layout-shoal",
+    feature = "native-compact"
+))]
 pub(in crate::svg) fn paint_commands<T>(
     request: FlowchartEdgePathGeomRequest<'_>,
     axis: &AxisRoutes,
     scratch: &mut FlowchartEdgeDataPointsScratch,
     commands: &mut Vec<T>,
     mut write: impl FnMut(route_paint::RouteCommand, &mut Vec<T>) -> Result<()>,
-) -> Result<Option<merman_render_core::Bounds>> {
+) -> Result<Option<CompactRouteGeometry>> {
     let Some(prepared) = prepare(
         request,
         axis,
@@ -387,6 +397,9 @@ pub(in crate::svg) fn paint_commands<T>(
     else {
         return Ok(None);
     };
+    let points = prepared.route.points;
+    let tips = [points.first(), points.last()]
+        .map(|point| point.map(|point| kurbo::Point::new(point.x, point.y)));
     let bounds = prepared
         .route
         .paint_solved_commands(&mut scratch.canonical_paint, commands, &mut write)
@@ -396,5 +409,5 @@ pub(in crate::svg) fn paint_commands<T>(
             }
             route_paint::RouteCommandError::Sink(error) => error,
         })?;
-    Ok(Some(bounds))
+    Ok(Some(CompactRouteGeometry { bounds, tips }))
 }

@@ -258,50 +258,82 @@ struct Placement<'a> {
 }
 
 impl Placement<'_> {
-    fn fan_caption_gaps(
+    fn caption_gaps(
         &self,
         graph: &Graph,
         metrics: Metrics,
         options: &Options,
+        compact: bool,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Vec<CaptionGap>> {
-        let mut gaps = Vec::new();
+    ) -> LayoutResult<[Vec<CaptionGap>; 2]> {
+        let mut gaps = [Vec::new(), Vec::new()];
         for link in self.hierarchy.scopes.iter().flat_map(|scope| &scope.links) {
             work.visit(1)?;
             let Some(edge) = link.edge else { continue };
-            let [a, b] = link.items;
-            let neighbors = match link.sides {
-                [Side::Right, Side::Left] => [a, b],
-                [Side::Left, Side::Right] => [b, a],
-                _ => continue,
+            let edge = &graph.edges[edge];
+            let Some(label) = edge.label else { continue };
+            let Some(axis) = link.facing_axis() else {
+                continue;
             };
-            let [left, right] = neighbors;
-            if link.ends != link.items
-                || a >= self.hierarchy.node_count
-                || b >= self.hierarchy.node_count
-                || self.blocks[left].end(0) > self.blocks[right].at[0]
-                || self.blocks[a].at[1] != self.blocks[b].at[1]
-                || !link
-                    .items
-                    .into_iter()
-                    .zip(link.sides)
-                    .any(|(item, side)| self.incidence[item].fan_faces & (1 << side as usize) != 0)
-            {
+            let axis = usize::from(axis == Axis::Vertical);
+            let [a, b] = link.items;
+            let cross = 1 - axis;
+            let neighbors = if normal(link.sides[0]).1 > 0 {
+                [a, b]
+            } else {
+                [b, a]
+            };
+            let [near, far] = neighbors;
+            if self.blocks[near].end(axis) > self.blocks[far].at[axis] {
                 continue;
             }
-            let Some(label) = graph.edges[edge].label else {
-                continue;
+            let tracks = if compact {
+                if axis != 0
+                    || link.ends != link.items
+                    || a >= self.hierarchy.node_count
+                    || b >= self.hierarchy.node_count
+                    || !link.items.into_iter().zip(link.sides).any(|(item, side)| {
+                        self.incidence[item].fan_faces & (1 << side as usize) != 0
+                    })
+                {
+                    continue;
+                }
+                [self.blocks[a].at[cross], self.blocks[b].at[cross]]
+            } else {
+                [
+                    self.blocks[a].at[cross]
+                        + anchor(link.ends[0], a, cross, &self.blocks, self.hierarchy, work)?,
+                    self.blocks[b].at[cross]
+                        + anchor(link.ends[1], b, cross, &self.blocks, self.hierarchy, work)?,
+                ]
             };
-            // Leave the straight spoke's caption in front of the turns of the offset
-            // spokes. The last slot ends before the common marker runway.
-            let minimum = metrics.fan_caption_run(label.width)
-                + 2.0 * options.spacing.min_port_pitch.max(8.0)
-                + metrics.marker
-                + metrics.separation;
+            if tracks[0] != tracks[1] {
+                continue;
+            }
+            let minimum = if compact {
+                // Reserve the straight fan caption before the offset spokes' turns.
+                metrics.fan_caption_run(label.width)
+                    + 2.0 * options.spacing.min_port_pitch.max(8.0)
+                    + metrics.marker
+                    + metrics.separation
+            } else {
+                let pitch = metrics.separation.max(metrics.label_clearance());
+                let [start, end] = edge.marker_runways();
+                size_on(label, axis) + start + end + 2.0 * pitch
+            };
             if !minimum.is_finite() {
                 return Err(PRECISION);
             }
-            push(&mut gaps, CaptionGap { neighbors, minimum })?;
+            let track_axis = if compact {
+                TrackAxis::CompactColumns(&[])
+            } else if axis == 0 {
+                TrackAxis::Columns(&[])
+            } else {
+                TrackAxis::Rows(&[])
+            };
+            if minimum > gap_on(metrics, options, track_axis) {
+                push(&mut gaps[axis], CaptionGap { neighbors, minimum })?;
+            }
         }
         Ok(gaps)
     }
@@ -376,11 +408,13 @@ impl Placement<'_> {
     fn follow(
         &mut self,
         from: usize,
-        link: Link,
+        origin: usize,
+        links: &[Link],
         fold: Fold,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         work.visit(1)?;
+        let link = links[origin];
         let a = usize::from(link.items[0] != from);
         let b = 1 - a;
         let to = link.items[b];
@@ -428,6 +462,8 @@ impl Placement<'_> {
             }
         }
         if !stacked && source_axis == target_axis && sa != sb && link.edge.is_some() {
+            there.at[cross] =
+                self.facing_alignment(to, (origin, there.at[cross]), cross, links, work)?;
             let positive = self.occupied.stride(there, cross, 1, &self.blocks, work)?;
             let offset = if positive == 0 {
                 0
@@ -447,6 +483,63 @@ impl Placement<'_> {
                     .stride(there, axis, sign, &self.blocks, work)?;
         }
         self.put(to, there, work)
+    }
+
+    fn facing_alignment(
+        &self,
+        item: usize,
+        (origin, preferred): (usize, i64),
+        cross: usize,
+        links: &[Link],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<i64> {
+        let incident = &self.incidence[item].links;
+        if incident.len() < 2 {
+            return Ok(preferred);
+        }
+        let from = links[origin];
+        let origin_local = usize::from(from.items[0] != item);
+        let local_side = from.sides[origin_local];
+        let peer_side = from.sides[1 - origin_local];
+        let mut coordinates = Vec::new();
+        for &index in incident {
+            work.visit(1)?;
+            if index == origin {
+                continue;
+            }
+            let link = links[index];
+            let local = usize::from(link.items[0] != item);
+            let remote = 1 - local;
+            let peer = link.items[remote];
+            if link.edge.is_none()
+                || !self.placed[peer]
+                || link.sides[local] != local_side
+                || link.sides[remote] != peer_side
+            {
+                continue;
+            }
+            let anchor_on = |end, owner, work: &mut Work<'_>| {
+                anchor(
+                    link.ends[end],
+                    owner,
+                    cross,
+                    &self.blocks,
+                    self.hierarchy,
+                    work,
+                )
+            };
+            let desired = self.blocks[peer].at[cross] + anchor_on(remote, peer, work)?
+                - anchor_on(local, item, work)?;
+            push(&mut coordinates, desired)?;
+        }
+        if coordinates.is_empty() {
+            return Ok(preferred);
+        }
+        push(&mut coordinates, preferred)?;
+        // Use the lower median so even fan-ins land on a real grid track.
+        work.charge_sort(coordinates.len())?;
+        coordinates.sort_unstable();
+        Ok(coordinates[(coordinates.len() - 1) / 2])
     }
 
     fn put(&mut self, item: usize, block: Block, work: &mut Work<'_>) -> LayoutResult<()> {
@@ -507,7 +600,7 @@ impl Placement<'_> {
             let Some((item, link)) = pending.iter_mut().find_map(VecDeque::pop_front) else {
                 return Ok(());
             };
-            self.follow(item, scope.links[link], fold, work)?;
+            self.follow(item, link, &scope.links, fold, work)?;
         }
     }
 
@@ -631,9 +724,19 @@ struct CaptionGap {
 
 #[derive(Clone, Copy)]
 enum TrackAxis<'a> {
-    Columns,
+    Columns(&'a [CaptionGap]),
     CompactColumns(&'a [CaptionGap]),
-    Rows,
+    Rows(&'a [CaptionGap]),
+}
+
+impl<'a> TrackAxis<'a> {
+    fn captions(self) -> &'a [CaptionGap] {
+        match self {
+            Self::Columns(captions) | Self::CompactColumns(captions) | Self::Rows(captions) => {
+                captions
+            }
+        }
+    }
 }
 
 fn size_on(size: Size, axis: usize) -> f64 {
@@ -643,8 +746,8 @@ fn size_on(size: Size, axis: usize) -> f64 {
 fn gap_on(metrics: Metrics, options: &Options, axis: TrackAxis<'_>) -> f64 {
     let requested = match axis {
         TrackAxis::CompactColumns(_) => 0.0,
-        TrackAxis::Columns => options.spacing.rank,
-        TrackAxis::Rows => options.spacing.node,
+        TrackAxis::Columns(_) => options.spacing.rank,
+        TrackAxis::Rows(_) => options.spacing.node,
     };
     requested.max(metrics.margin() + metrics.separation)
 }
@@ -716,11 +819,9 @@ fn compact_columns(
     covered: &[[usize; 2]],
     insets: &[[f64; 2]],
     tracks: &mut [Track],
-    (margin, gap, captions): (f64, f64, &[CaptionGap]),
+    (margin, gap, incoming): (f64, f64, &mut [Vec<(usize, f64)>]),
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<f64>> {
-    work.charge(tracks.len())?;
-    let mut incoming = filled(tracks.len(), Vec::<(usize, f64)>::new())?;
     let nodes = hierarchy.node_count;
     let pad =
         |index: usize, side: usize| index.checked_sub(nodes).map_or(0.0, |id| insets[id][side]);
@@ -745,14 +846,6 @@ fn compact_columns(
             },
             work,
         )?;
-    }
-    for request in captions {
-        work.visit(1)?;
-        let [left, right] = request.neighbors;
-        let (end, start) = (covered[left][1], covered[right][0]);
-        if end < start && request.minimum > gap {
-            push(&mut incoming[start], (end, request.minimum))?;
-        }
     }
     let mut cursor = margin;
     let mut gutters = reserved(tracks.len() + 1)?;
@@ -792,7 +885,7 @@ fn tracks(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<Tracks> {
-    let axis = usize::from(matches!(track_axis, TrackAxis::Rows));
+    let axis = usize::from(matches!(track_axis, TrackAxis::Rows(_)));
     let count = blocks.len();
     let endpoints = count.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?;
     work.charge(endpoints)?;
@@ -896,23 +989,51 @@ fn tracks(
         }
     }
     let margin = metrics.margin();
-    let gutters = if let TrackAxis::CompactColumns(captions) = track_axis {
+    let captions = track_axis.captions();
+    let mut incoming = if compact || !captions.is_empty() {
+        work.charge(tracks.len())?;
+        filled(tracks.len(), Vec::<(usize, f64)>::new())?
+    } else {
+        Vec::new()
+    };
+    let inset = |item: usize, side: usize| {
+        item.checked_sub(hierarchy.node_count)
+            .map_or(0.0, |id| insets[id][side])
+    };
+    for request in captions {
+        work.visit(1)?;
+        let [near, far] = request.neighbors;
+        let (end, start) = (covered[near][1], covered[far][0]);
+        if end < start {
+            let minimum = request.minimum + inset(near, 1) + inset(far, 0);
+            push(&mut incoming[start], (end, minimum))?;
+        }
+    }
+    let gutters = if compact {
         compact_columns(
             hierarchy,
             blocks,
             &covered,
             &insets,
             &mut tracks,
-            (margin, gap, captions),
+            (margin, gap, &mut incoming),
             work,
         )?
     } else {
         let mut cursor = margin;
         let mut gutters = reserved(tracks.len().saturating_add(1))?;
         gutters.push(cursor / 2.0);
-        for track in &mut tracks {
+        for index in 0..tracks.len() {
             work.visit(1)?;
-            track.start = cursor + track.before;
+            let mut start = cursor + tracks[index].before;
+            if let Some(sources) = incoming.get(index) {
+                work.visit(sources.len())?;
+                for &(source, clearance) in sources {
+                    start = start.max(tracks[source].start + tracks[source].size + clearance);
+                }
+            }
+            let track = &mut tracks[index];
+            track.start = start;
             let end = track.start + track.size + track.after;
             gutters.push(end + gap / 2.0);
             cursor = end + gap;
@@ -964,6 +1085,7 @@ pub(super) struct PlacedGrid {
     blocks: Vec<Block>,
     node_ranks: Vec<u32>,
     xs: Tracks,
+    row_captions: Vec<CaptionGap>,
 }
 
 #[derive(Clone, Copy)]
@@ -1003,7 +1125,7 @@ fn measure_placement(
             if compact {
                 TrackAxis::CompactColumns(&[])
             } else {
-                TrackAxis::Columns
+                TrackAxis::Columns(&[])
             },
         );
         Some((max_width, max_node, gap))
@@ -1021,11 +1143,12 @@ fn measure_placement(
         });
         placement.scope(scope, limit, fit.map_or(Fold::None, |fit| fit.fold), work)?;
     }
-    let captions = if compact {
-        placement.fan_caption_gaps(graph, metrics, options, work)?
-    } else {
-        Vec::new()
-    };
+    let [column_captions, row_captions] =
+        if compact || matches!(options.width_policy, WidthPolicy::Natural) {
+            placement.caption_gaps(graph, metrics, options, compact, work)?
+        } else {
+            [Vec::new(), Vec::new()]
+        };
     let mut blocks = placement.blocks;
     let mut node_ranks = Vec::new();
     if options.capture_node_ranks {
@@ -1052,9 +1175,9 @@ fn measure_placement(
     }
     let xs = tracks(
         if compact {
-            TrackAxis::CompactColumns(&captions)
+            TrackAxis::CompactColumns(&column_captions)
         } else {
-            TrackAxis::Columns
+            TrackAxis::Columns(&column_captions)
         },
         graph,
         hierarchy,
@@ -1067,6 +1190,7 @@ fn measure_placement(
         blocks,
         node_ranks,
         xs,
+        row_captions,
     })
 }
 
@@ -1148,6 +1272,7 @@ pub(super) fn fit(
                 blocks: Vec::new(),
                 node_ranks: Vec::new(),
                 xs: Tracks::default(),
+                row_captions: Vec::new(),
             },
             work,
         );
@@ -1255,6 +1380,7 @@ pub(super) fn materialize(
         blocks,
         node_ranks,
         xs,
+        row_captions,
     } = placed;
     let mut drawing = LayoutOutput {
         direction: graph.direction,
@@ -1265,7 +1391,7 @@ pub(super) fn materialize(
         return Ok((drawing, Default::default()));
     }
     let ys = tracks(
-        TrackAxis::Rows,
+        TrackAxis::Rows(row_captions),
         graph,
         hierarchy,
         blocks,
