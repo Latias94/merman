@@ -161,9 +161,10 @@ mod tests {
             .unwrap();
         let mut work = OperationLayoutWorkControl::new(std::sync::Arc::clone(session.work_meter()));
         let source = graph(&[(0, 1), (2, 3), (0, 1)]);
-        let prior = Components::new(&source, IDS.into_iter(), &mut work).unwrap();
+        let prior = Components::new(&source, &[], IDS.into_iter(), &mut work).unwrap();
         let reordered = Components::new(
             &graph(&[(2, 3), (0, 1), (0, 1)]),
+            &[],
             IDS.into_iter(),
             &mut work,
         )
@@ -230,7 +231,7 @@ mod tests {
             (&[(0, 1)][..], [true, true, false, false]),
             (&[(0, 1), (2, 3), (1, 3)][..], [false; 4]),
         ] {
-            let current = Components::new(&graph(edges), IDS.into_iter(), &mut work).unwrap();
+            let current = Components::new(&graph(edges), &[], IDS.into_iter(), &mut work).unwrap();
             assert_eq!(
                 current
                     .matches(IDS.into_iter(), &previous, &mut work)
@@ -239,7 +240,7 @@ mod tests {
             );
         }
         let changed =
-            Components::new(&graph(&[(0, 1), (2, 3)]), IDS.into_iter(), &mut work).unwrap();
+            Components::new(&graph(&[(0, 1), (2, 3)]), &[], IDS.into_iter(), &mut work).unwrap();
         for (index, id) in IDS.into_iter().enumerate() {
             assert_eq!(
                 changed.signature(index)

@@ -69,11 +69,9 @@ pub(crate) fn layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
                     0.0,
                 );
                 shoal::solve(
-                    input.working,
-                    &input.render_model,
-                    input.visible_edges,
+                    input,
                     effective_config,
-                    (input.config, route_style.routing_style()),
+                    route_style.routing_style(),
                     execution,
                     (svg_label_sidecar, edge_style_plan),
                 )

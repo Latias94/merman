@@ -48,6 +48,26 @@ fn at(knot: crate::RoutePoint) -> Point {
 }
 
 #[test]
+fn grid_admission_rejects_layered_rank_constraints() {
+    let graph = Graph {
+        nodes: vec![node(0, None), node(1, None)],
+        rank_constraints: vec![crate::RankConstraint::new(
+            NodeId(0).into(),
+            NodeId(1).into(),
+            1,
+        )],
+        ..Default::default()
+    };
+    let options = Options::default();
+    for result in [
+        layout_with_control(&graph, &[], &options, &mut NoopWorkControl),
+        crate::card_grid::layout_with_control(&graph, &options, &mut NoopWorkControl),
+    ] {
+        assert!(matches!(result, Err(LayoutError::Unsupported(_))));
+    }
+}
+
+#[test]
 fn four_faces_form_a_grid_and_keep_straight_routes() {
     let graph = Graph {
         direction: Direction::Right,

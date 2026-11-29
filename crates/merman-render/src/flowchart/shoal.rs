@@ -1,4 +1,4 @@
-//! Project visible Flowchart and Agentflow occurrences into Shoal's measured graph.
+//! Project Flowchart and Agentflow occurrences into Shoal geometry and rank constraints.
 
 mod groups;
 
@@ -19,13 +19,15 @@ use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, FlowchartLayout, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint};
 use crate::{Error, LayoutAdaptation, LayoutExecution, Result};
+use merman_layout_shoal::RankConstraint;
 use merman_model::families::flowchart::{
     FlowEdgeStroke, FlowEdgeVisibility, FlowNode, FlowchartModel, FlowchartRenderContext,
 };
 use merman_model::presentation::PresentationConfig;
+use merman_render_core::graph_layout::shoal::project_endpoint;
 use merman_render_flow::edge_labels::HTML_EDGE_LABEL_INSET_PX;
 use merman_render_flow::node_geometry::contour as flow_contour;
-use merman_render_flow::projection::ProjectedFlowchartEdge;
+use merman_render_flow::projection::{FlowchartEdgeKey, ProjectedFlowchartEdge};
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
@@ -107,6 +109,7 @@ pub(crate) fn layout(
             Some(execution),
             placement::Constraints {
                 flow_relative_nodes: &bindings.flow_relative_nodes,
+                rank_constraints: &bindings.rank_constraints,
                 allow_turn: true,
                 ..Default::default()
             },
@@ -131,12 +134,14 @@ pub(crate) fn layout(
     )
 }
 
-/// Node order matches the measured graph. Edge keys retain the semantic occurrence even when
-/// projection hides an edge or distinct occurrences share a public ID.
+/// Nodes and edge keys follow measured occurrence order. The keys carry the original semantic
+/// indices through collapse and rank-constraint admission, including edges with shared public IDs.
 struct FlowchartBindings {
     nodes: Vec<LayoutNode>,
     profiles: Vec<ShapePortProfile>,
     groups: Vec<usize>,
+    edge_keys: Vec<FlowchartEdgeKey>,
+    rank_constraints: Vec<RankConstraint>,
     flow_relative_nodes: Vec<(usize, Axis)>,
 }
 
@@ -211,7 +216,7 @@ fn measure(
         inherit_crossed_group_direction: true,
         nodes: Vec::with_capacity(view.nodes.len()),
         groups: Vec::new(),
-        edges: Vec::with_capacity(view.edges.len()),
+        edges: Vec::new(),
     };
     let mut endpoints = FxHashMap::with_capacity_and_hasher(
         work.checked_add(view.nodes.len(), view.subgraphs.len())?,
@@ -222,6 +227,8 @@ fn measure(
         nodes: Vec::with_capacity(view.nodes.len()),
         profiles: Vec::with_capacity(view.nodes.len()),
         groups: groups.declarations,
+        edge_keys: Vec::new(),
+        rank_constraints: Vec::new(),
         flow_relative_nodes: Vec::new(),
     };
     let mut parallel_faces = Vec::with_capacity(view.nodes.len());
@@ -280,7 +287,7 @@ fn measure(
                 rectangle_radii,
             )?
         };
-        if fit_width && shape == super::FlowchartShape::ForkJoin {
+        if shape == super::FlowchartShape::ForkJoin {
             let axis = match dir {
                 Direction::Down | Direction::Up => Axis::Vertical,
                 Direction::Left | Direction::Right => Axis::Horizontal,
@@ -351,7 +358,6 @@ fn measure(
     } else {
         0.0
     };
-    let mut painted_edges = Vec::with_capacity(view.edges.len());
     for (key, projected) in view.projected_edges() {
         let endpoint = |id: &str| {
             endpoints
@@ -366,17 +372,25 @@ fn measure(
         };
         work.charge_adapter(1)?;
         let edge = projected.semantic;
+        let source = endpoint(projected.from)?;
+        let target = endpoint(projected.to)?;
+        let min_rank_span = index(edge.length.max(1), work)?;
+        if edge.visibility == FlowEdgeVisibility::Invisible {
+            bindings.rank_constraints.push(RankConstraint::new(
+                project_endpoint(source),
+                project_endpoint(target),
+                min_rank_span,
+            ));
+            continue;
+        }
         let label = measurement.edge_label(edge, key)?;
         let markers = edge_styles.marker_metrics_for(key, edge, look_is_neo)?;
         let (start_marker, end_marker) = edge_styles.reserve_marker_stroke(key, markers)?;
-        let visible = edge.visibility == FlowEdgeVisibility::Visible;
-        painted_edges.push(visible);
         graph.edges.push(MeasuredEdge {
-            source: endpoint(projected.from)?,
-            target: endpoint(projected.to)?,
-            min_rank_span: u32::try_from(edge.length.max(1))
-                .map_err(|_| work.record_arithmetic_overflow())?,
-            weight: if visible && edge.stroke_kind == FlowEdgeStroke::Dotted {
+            source,
+            target,
+            min_rank_span,
+            weight: if edge.stroke_kind == FlowEdgeStroke::Dotted {
                 0.5
             } else {
                 1.0
@@ -390,14 +404,9 @@ fn measure(
             start_marker,
             end_marker,
         });
+        bindings.edge_keys.push(key);
     }
-    bindings.reserve_node_faces(
-        &mut graph,
-        &parallel_faces,
-        painted_edges.into_iter(),
-        fit_width,
-        work,
-    )?;
+    bindings.reserve_node_faces(&mut graph, &parallel_faces, fit_width, work)?;
 
     Ok((graph, bindings))
 }
@@ -407,7 +416,6 @@ impl FlowchartBindings {
         &mut self,
         graph: &mut MeasuredGraph,
         faces: &[Option<BundleFace<'_>>],
-        painted_edges: impl Iterator<Item = bool>,
         fit_width: bool,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<()> {
@@ -425,10 +433,7 @@ impl FlowchartBindings {
             .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
         let mut has_bundle = false;
         let mut stadium_ports = Vec::new();
-        for (edge, visible) in graph.edges.iter().zip(painted_edges) {
-            if !visible {
-                continue;
-            }
+        for edge in &graph.edges {
             if edge.source != edge.target {
                 for (role, (endpoint, marker)) in [
                     (edge.source, edge.start_marker),
@@ -637,6 +642,15 @@ impl FlowchartBindings {
         prepare_for_svg: bool,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<FlowchartLayout> {
+        let edge_count = solved.edges.len();
+        if self.edge_keys.len() != edge_count {
+            return Err(Error::InvalidModel {
+                message: format!(
+                    "Shoal returned {edge_count} routes for {} Flowchart edge occurrences",
+                    self.edge_keys.len(),
+                ),
+            });
+        }
         work.charge_adapter(self.flow_relative_nodes.len())?;
         for &(index, _) in &self.flow_relative_nodes {
             let rect = solved.nodes[index];
@@ -656,13 +670,11 @@ impl FlowchartBindings {
             groups::project(&self.groups, solved.groups, model, &measurement.settings);
         work.charge_adapter(model.edges.len())?;
         let mut routes = vec![None; model.edges.len()];
-        let edge_count = solved.edges.len();
         work.charge_adapter(edge_count)?;
-        let mut owners = Vec::with_capacity(edge_count);
         let mut svg_edges = prepare_for_svg.then(|| Vec::with_capacity(edge_count));
         let mut edges = Vec::with_capacity(if prepare_for_svg { 0 } else { edge_count });
         let mut label_count = 0;
-        for ((key, projected), route) in model.projected_edges().zip(solved.edges) {
+        for (&key, route) in self.edge_keys.iter().zip(solved.edges) {
             work.charge_adapter(route.points.len())?;
             label_count += usize::from(route.label.is_some());
             let (points, knots) = route
@@ -683,9 +695,12 @@ impl FlowchartBindings {
                     label: route.label,
                 });
             } else {
-                edges.push(layout_edge(projected, points, route.label));
+                edges.push(layout_edge(
+                    project_owned_edge(model, key)?,
+                    points,
+                    route.label,
+                ));
             }
-            owners.push(key);
         }
         let bounds = (!self.nodes.is_empty() || !clusters.is_empty()).then_some(Bounds {
             min_x: 0.0,
@@ -696,7 +711,7 @@ impl FlowchartBindings {
         let mut border_stitches = solved.border_stitches;
         work.charge_adapter(border_stitches.len())?;
         for stitch in &mut border_stitches {
-            stitch.edge = owners[stitch.edge].semantic_index();
+            stitch.edge = self.edge_keys[stitch.edge].semantic_index();
         }
         let mut dom_node_order_by_root = HashMap::new();
         if !model.subgraphs.is_empty() {
@@ -708,7 +723,7 @@ impl FlowchartBindings {
         admit_paint_clearance(
             self.nodes.len(),
             clusters.len(),
-            owners.len(),
+            edge_count,
             label_count,
             work,
         )?;
@@ -716,7 +731,7 @@ impl FlowchartBindings {
             nodes: self.nodes,
             edges,
             clusters,
-            edge_owners: FlowchartEdgeOwners::new(owners),
+            edge_owners: FlowchartEdgeOwners::new(self.edge_keys),
             bounds,
             dom_node_order_by_root,
             uses_elk_adapter_dom: false,
@@ -760,6 +775,19 @@ fn layout_edge(
     }
 }
 
+fn project_owned_edge(
+    model: FlowchartRenderModelRef<'_>,
+    key: FlowchartEdgeKey,
+) -> Result<ProjectedFlowchartEdge<'_>> {
+    super::project_flowchart_edge(
+        &model.semantic.edges[key.semantic_index()],
+        model.render_context,
+    )
+    .ok_or_else(|| Error::InvalidModel {
+        message: format!("Flowchart layout contains hidden edge occurrence {key:?}"),
+    })
+}
+
 pub(crate) fn materialize_edges(
     model: FlowchartRenderModelRef<'_>,
     owners: &FlowchartEdgeOwners,
@@ -770,17 +798,8 @@ pub(crate) fn materialize_edges(
         .iter()
         .zip(geometry)
         .map(|(key, geometry)| {
-            let edge = &model.edges[key.semantic_index()];
-            let projected =
-                super::project_flowchart_edge(edge, model.render_context).ok_or_else(|| {
-                    Error::InvalidModel {
-                        message: format!(
-                            "Flowchart layout contains hidden edge occurrence {key:?}"
-                        ),
-                    }
-                })?;
             Ok(layout_edge(
-                projected,
+                project_owned_edge(model, key)?,
                 geometry.points.clone(),
                 geometry.label.clone(),
             ))

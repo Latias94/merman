@@ -1,11 +1,14 @@
 use super::Components;
-use crate::graph_layout::ir::{Endpoint, MeasuredGraph};
+use crate::graph_layout::ir::MeasuredGraph;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::{Error, Result};
+use merman_layout_shoal::{Endpoint, RankConstraint};
+use merman_render_core::graph_layout::shoal::project_endpoint;
 
 impl Components {
     pub(in crate::graph_layout::placement) fn new<'id>(
         graph: &MeasuredGraph,
+        rank_constraints: &[RankConstraint],
         ids: impl ExactSizeIterator<Item = &'id str>,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<Self> {
@@ -24,19 +27,40 @@ impl Components {
         let mut incident = vec![0u64; count];
         let mut components = identities.clone();
         let endpoint = |endpoint| match endpoint {
-            Endpoint::Node(node) if (node as usize) < count => Ok(node as usize),
+            Endpoint::Node(node) if (node.0 as usize) < count => Ok(node.0 as usize),
             _ => Err(Error::InvalidModel {
                 message: "Invalid flat Shoal frame endpoint".into(),
             }),
         };
-        for edge in &graph.edges {
+        let physical = graph.edges.iter().map(|edge| {
+            (
+                project_endpoint(edge.source),
+                project_endpoint(edge.target),
+                None,
+            )
+        });
+        let rank_only = rank_constraints.iter().map(|constraint| {
+            (
+                constraint.source,
+                constraint.target,
+                Some(constraint.min_rank_span),
+            )
+        });
+        for (source, target, span) in physical.chain(rank_only) {
             work.charge_adapter(1)?;
-            let from = endpoint(edge.source)?;
-            let to = endpoint(edge.target)?;
+            let from = endpoint(source)?;
+            let to = endpoint(target)?;
+            let (outgoing, incoming) = match span {
+                Some(_) if from == to => continue,
+                Some(span) => {
+                    let span = u64::from(span.max(1));
+                    (0x33df_f461_b06a_c91b ^ span, 0x6837_0562_0481_4429 ^ span)
+                }
+                None => (0x868d_c31d_c2e9_79ce, 0x4948_2e0f_3e33_4ea1),
+            };
             // Addition retains multiplicity and is invariant to declaration order.
-            incident[from] =
-                incident[from].wrapping_add(mix(identities[to] ^ 0x868d_c31d_c2e9_79ce));
-            incident[to] = incident[to].wrapping_add(mix(identities[from] ^ 0x4948_2e0f_3e33_4ea1));
+            incident[from] = incident[from].wrapping_add(mix(identities[to] ^ outgoing));
+            incident[to] = incident[to].wrapping_add(mix(identities[from] ^ incoming));
             let mut a = root(&mut owners, from);
             let mut b = root(&mut owners, to);
             if a != b {

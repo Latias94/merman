@@ -335,6 +335,11 @@ impl Hierarchy {
     }
 
     pub(crate) fn new(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<Self> {
+        if !graph.rank_constraints.is_empty() {
+            return Err(LayoutError::Unsupported(
+                "layered rank constraints on a grid",
+            ));
+        }
         let root = graph.groups.len();
         let node_count = graph.nodes.len();
         for count in [root, node_count, graph.edges.len()] {

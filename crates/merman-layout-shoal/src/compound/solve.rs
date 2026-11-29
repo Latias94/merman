@@ -290,6 +290,11 @@ fn measure(
         edges: reserved(level.legs.len())?,
         ..Graph::default()
     };
+    if !level.constraints.is_empty() {
+        work.charge(level.constraints.len())?;
+        graph.rank_constraints = reserved(level.constraints.len())?;
+        graph.rank_constraints.extend_from_slice(&level.constraints);
+    }
     for (slot, &item) in level.items.iter().enumerate() {
         work.visit(1)?;
         let mut node = match item {
