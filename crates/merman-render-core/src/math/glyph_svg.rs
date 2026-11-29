@@ -134,6 +134,8 @@ pub(super) struct RenderedFormula {
     pub(super) svg: String,
     pub(super) width_em: f64,
     pub(super) height_em: f64,
+    #[cfg(feature = "styled-html-labels")]
+    pub(super) viewport_top_em: f64,
 }
 
 #[cfg(feature = "math")]
@@ -289,6 +291,8 @@ fn fit_resolved_ink(
         ),
         width_em,
         height_em,
+        #[cfg(feature = "styled-html-labels")]
+        viewport_top_em: y,
     })
 }
 
