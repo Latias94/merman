@@ -1,12 +1,22 @@
 use merman_model::OperationPhase;
 use merman_model::families::radar::RadarDiagramModel;
-use merman_render_core::{Bounds, LayoutPoint, Result, resources::OperationWorkMeter};
+use merman_render_core::{
+    Bounds, LayoutPoint, Result,
+    resources::OperationWorkMeter,
+    text::{DeterministicTextMeasurer, TextMeasurer},
+};
 
 use super::config::RadarLayoutSettings;
 use super::model::{
     RadarAxisLayout, RadarCurveLayout, RadarDiagramLayout, RadarGraticuleShapeLayout,
     RadarLegendItemLayout,
 };
+use super::theme::RadarTypographyThemePlan;
+
+pub(super) const AXIS_LABEL_GAP: f64 = 4.0;
+pub(super) const LEGEND_SWATCH_SIZE: f64 = 12.0;
+pub(super) const LEGEND_TEXT_OFFSET: f64 = 16.0;
+const LEGEND_ROW_PITCH: f64 = 20.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RadarLayoutWork {
@@ -95,13 +105,23 @@ fn fmt_number(v: f64) -> String {
 }
 
 fn relative_radius(value: f64, min: f64, max: f64, radius: f64) -> f64 {
-    // radar/renderer.ts clips before subtracting, multiplies before dividing,
-    // and lets Math.min/Math.max propagate NaN.
+    // Preserve Mermaid's operation order for ordinary scales.
     if value.is_nan() || min.is_nan() || max.is_nan() {
         return f64::NAN;
     }
     let clipped = value.max(min).min(max);
-    (radius * (clipped - min)) / (max - min)
+    let span = max - min;
+    if span == 0.0 {
+        return 0.0;
+    }
+    let scaled = radius * (clipped - min);
+    if !min.is_finite() || !max.is_finite() || (span.is_finite() && scaled.is_finite()) {
+        scaled / span
+    } else if span.is_finite() {
+        radius * ((clipped - min) / span)
+    } else {
+        radius * ((clipped / 2.0 - min / 2.0) / (max / 2.0 - min / 2.0))
+    }
 }
 
 fn polar_xy(radius: f64, angle: f64) -> LayoutPoint {
@@ -154,6 +174,23 @@ fn closed_round_curve_path(points: &[LayoutPoint], tension: f64) -> String {
 
 /// Lays out a Radar model under the cumulative work meter owned by the render operation.
 pub fn layout_radar_diagram_typed_with_work_meter(
+    model: &RadarDiagramModel,
+    effective_config: &serde_json::Value,
+    work_meter: &OperationWorkMeter,
+) -> Result<RadarDiagramLayout> {
+    let mut layout = layout_radar_geometry(model, effective_config, work_meter)?;
+    if !layout.legend_items.is_empty() {
+        fit_radar_legend(
+            &mut layout,
+            &RadarTypographyThemePlan::classic(effective_config),
+            &DeterministicTextMeasurer::default(),
+            work_meter,
+        )?;
+    }
+    Ok(layout)
+}
+
+pub(super) fn layout_radar_geometry(
     model: &RadarDiagramModel,
     effective_config: &serde_json::Value,
     work_meter: &OperationWorkMeter,
@@ -293,14 +330,13 @@ pub fn layout_radar_diagram_typed_with_work_meter(
     if model.options.show_legend {
         let base_x = ((width / 2.0 + margin_right) * 3.0) / 4.0;
         let base_y = (-(height / 2.0 + margin_top) * 3.0) / 4.0;
-        let step_y = 20.0;
         for (i, c) in model.curves.iter().enumerate() {
             work_meter.checkpoint(OperationPhase::Layout)?;
             legend_items.push(RadarLegendItemLayout {
                 label: c.label.clone(),
                 class_index: i as i64,
                 x: base_x,
-                y: base_y + (i as f64) * step_y,
+                y: base_y + (i as f64) * LEGEND_ROW_PITCH,
             });
         }
     }
@@ -326,9 +362,120 @@ pub fn layout_radar_diagram_typed_with_work_meter(
     })
 }
 
+pub(super) fn fit_radar_legend(
+    layout: &mut RadarDiagramLayout,
+    typography: &RadarTypographyThemePlan,
+    measurer: &dyn TextMeasurer,
+    meter: &OperationWorkMeter,
+) -> Result<()> {
+    let (Some(first), Some(last)) = (layout.legend_items.first(), layout.legend_items.last())
+    else {
+        return Ok(());
+    };
+    let (x, y) = (first.x, first.y);
+    let (center_x, center_y) = (layout.center_x, layout.center_y);
+    let theme = typography.css_binding();
+    let half_stroke = theme.axis_stroke_width.max(0.0) / 2.0;
+    let left = (x - half_stroke).max(0.0);
+    let top = y - half_stroke;
+    let bottom = last.y + LEGEND_SWATCH_SIZE + half_stroke;
+    meter.charge(layout.axes.len())?;
+    let hits_spoke = layout.axes.iter().any(|axis| {
+        if axis.line_x2 <= left {
+            return false;
+        }
+        let entry_y = axis.line_y2 * (left / axis.line_x2);
+        let end_y = axis.line_y2;
+        entry_y.min(end_y) <= bottom && entry_y.max(end_y) >= top
+    });
+    let needs_room = hits_spoke
+        || center_x + x < 0.0
+        || center_x + x + LEGEND_TEXT_OFFSET >= layout.svg_width
+        || center_y + y < 0.0
+        || center_y + bottom > layout.svg_height;
+    // Mermaid's classic SVG permits glyphs to overhang the root when their anchors fit.
+    if !needs_room && typography.native_text_style().is_none() {
+        return Ok(());
+    }
+
+    let legend_style = typography.text_style(theme.legend_font_size.css());
+    let mut ink_width = LEGEND_SWATCH_SIZE;
+    let mut ink_top: f64 = 0.0;
+    let mut ink_bottom = LEGEND_SWATCH_SIZE;
+    for item in &layout.legend_items {
+        meter.charge(item.label.len().max(1))?;
+        let metrics = measurer.measure(&item.label, &legend_style);
+        let offset = measurer
+            .measure_svg_raw_text_hanging_bbox_y_offset_px(&item.label, &legend_style)
+            .filter(|value| value.is_finite())
+            .unwrap_or(-legend_style.font_size / 4.0);
+        ink_top = ink_top.min(offset);
+        ink_bottom = ink_bottom.max(offset + metrics.height);
+        ink_width = ink_width.max(LEGEND_TEXT_OFFSET + metrics.width);
+    }
+    let row_pitch = LEGEND_ROW_PITCH.max(ink_bottom - ink_top + AXIS_LABEL_GAP);
+    if !needs_room
+        && row_pitch == LEGEND_ROW_PITCH
+        && center_x + x + ink_width <= layout.svg_width
+        && center_y + y + ink_top >= 0.0
+        && center_y + last.y + ink_bottom <= layout.svg_height
+    {
+        return Ok(());
+    }
+
+    let mut plot_right = layout.radius;
+    if typography.show_grid() {
+        for shape in &layout.graticules {
+            meter.charge(shape.points.len().max(1))?;
+            if let Some(radius) = shape.r {
+                plot_right = plot_right.max(radius);
+            } else {
+                for point in &shape.points {
+                    plot_right = plot_right.max(point.x);
+                }
+            }
+        }
+    }
+    let axis_style = typography.text_style(theme.axis_label_font_size.css());
+    for axis in &layout.axes {
+        meter.charge(axis.label.len().max(1))?;
+        let cosine = axis.angle.cos();
+        let label_right = if cosine < -0.01 {
+            0.0
+        } else {
+            let width = measurer.measure_svg_raw_text_bbox_width_px(&axis.label, &axis_style);
+            if cosine > 0.01 { width } else { width / 2.0 }
+        };
+        plot_right = plot_right
+            .max(axis.line_x2 + half_stroke)
+            .max(axis.label_x + AXIS_LABEL_GAP * cosine + label_right);
+    }
+    let x = x.max(plot_right + LEGEND_TEXT_OFFSET);
+    let y = y.max(-center_y - ink_top + AXIS_LABEL_GAP);
+    meter.charge(layout.legend_items.len())?;
+    for (index, item) in layout.legend_items.iter_mut().enumerate() {
+        item.x = x;
+        item.y = y + index as f64 * row_pitch;
+    }
+    layout.svg_width = layout
+        .svg_width
+        .max(center_x + x + ink_width + AXIS_LABEL_GAP);
+    let last_y = y + (layout.legend_items.len() - 1) as f64 * row_pitch;
+    layout.svg_height = layout
+        .svg_height
+        .max(center_y + last_y + ink_bottom + AXIS_LABEL_GAP);
+    if let Some(bounds) = &mut layout.bounds {
+        bounds.max_x = layout.svg_width;
+        bounds.max_y = layout.svg_height;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{RadarDiagramLayout, RadarTicks, layout_radar_diagram_typed_with_work_meter};
+    use super::{
+        RadarDiagramLayout, RadarTicks, layout_radar_diagram_typed_with_work_meter, relative_radius,
+    };
     use merman_model::families::radar::{RadarAxis, RadarCurve, RadarDiagramModel, RadarOptions};
     use merman_model::{OperationControl, OperationPhase};
     use merman_render_core::{
@@ -444,6 +591,28 @@ mod tests {
     }
 
     #[test]
+    fn radar_zero_span_uses_the_origin_and_finite_extremes_keep_their_scale() {
+        for graticule in ["circle", "polygon"] {
+            for (entries, min, max) in [([0, 0, 0], 0.0, None), ([5, 6, 7], 5.0, Some(5.0))] {
+                let mut model = radar_model_with_entries(&[&entries]);
+                model.options.graticule = graticule.to_owned();
+                model.options.min = min;
+                model.options.max = max;
+                let layout = layout_radar_diagram_typed(&model, &json!({})).unwrap();
+                assert!(
+                    layout.curves[0]
+                        .points
+                        .iter()
+                        .all(|p| p.x == 0.0 && p.y == 0.0)
+                );
+                assert!(!layout.curves[0].path_d.contains("NaN"));
+            }
+        }
+        assert_eq!(relative_radius(1e308, 0.0, 1e308, 300.0), 300.0);
+        assert_eq!(relative_radius(0.0, -1e308, 1e308, 300.0), 150.0);
+    }
+
+    #[test]
     fn radar_programmatic_nonfinite_numbers_propagate_through_layout() {
         for (entry, min, max) in [
             (f64::NAN, 0.0, None),
@@ -509,9 +678,9 @@ mod tests {
     fn radar_work_budget_counts_fractional_graticules_and_only_drawable_curve_geometry() {
         for (graticule, show_legend, expected_work) in [
             ("circle", false, 22),
-            ("circle", true, 25),
+            ("circle", true, 28),
             ("polygon", false, 31),
-            ("polygon", true, 34),
+            ("polygon", true, 37),
         ] {
             let mut model = radar_model_with_entries(&[&[100, 1], &[1, 2, 3], &[1, 2, 3, 200]]);
             model.options.graticule = graticule.to_owned();

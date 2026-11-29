@@ -44,6 +44,7 @@ struct DomSignatureKey {
 
 pub(crate) struct ParsedSvgDom<'input> {
     document: roxmltree::Document<'input>,
+    upstream: bool,
     signatures: BTreeMap<DomSignatureKey, SvgDomNode>,
 }
 
@@ -188,8 +189,16 @@ impl<'input> ParsedSvgDom<'input> {
         }
         Ok(Self {
             document,
+            upstream: false,
             signatures: BTreeMap::new(),
         })
+    }
+
+    #[cfg(any(test, feature = "render-parity"))]
+    pub(crate) fn parse_upstream_normalized(svg: &'input str) -> Result<Self, String> {
+        let mut parsed = Self::parse_normalized(svg)?;
+        parsed.upstream = true;
+        Ok(parsed)
     }
 
     #[cfg(feature = "render-parity")]
@@ -248,6 +257,7 @@ impl<'input> ParsedSvgDom<'input> {
                     key.normalize_browser_text_wrapping,
                     eventmodeling_root_fill.as_deref(),
                     document_may_have_start_or_mid_markers(document),
+                    self.upstream,
                 );
                 if key.normalize_browser_text_wrapping {
                     normalize_browser_text_wrapping(
@@ -1957,6 +1967,7 @@ fn build_node(
     preserve_browser_text_rows: bool,
     eventmodeling_root_fill: Option<&str>,
     preserve_path_vertices: bool,
+    upstream: bool,
 ) -> SvgDomNode {
     let mut attrs: BTreeMap<String, String> = BTreeMap::new();
 
@@ -2237,6 +2248,56 @@ fn build_node(
             has_plot && has_bar_plot
         }
 
+        fn is_xychart_missing_bar_extent(rect: roxmltree::Node<'_, '_>, extent: &str) -> bool {
+            let (origin, across, span) = match extent {
+                "height" => ("y", "x", "width"),
+                "width" => ("x", "y", "height"),
+                _ => return false,
+            };
+            let finite = |attr| {
+                rect.attribute(attr)
+                    .and_then(|value| value.parse::<f64>().ok())
+                    .is_some_and(f64::is_finite)
+            };
+            if !rect.has_tag_name("rect")
+                || rect.attribute(origin).is_some()
+                || !finite(across)
+                || !finite(span)
+                || rect.has_children()
+                || rect.attributes().any(|attr| {
+                    !matches!(
+                        attr.name(),
+                        "x" | "y" | "width" | "height" | "fill" | "stroke" | "stroke-width"
+                    )
+                })
+            {
+                return false;
+            }
+            let Some(series) = rect.parent_element().filter(|node| node.has_tag_name("g")) else {
+                return false;
+            };
+            if series
+                .attribute("class")
+                .and_then(|class| class.strip_prefix("bar-plot-"))
+                .is_none_or(|slot| slot.is_empty() || !slot.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return false;
+            }
+            series.parent_element().is_some_and(|plot| {
+                plot.has_tag_name("g")
+                    && plot.attribute("class") == Some("plot")
+                    && plot.parent_element().is_some_and(|main| {
+                        main.has_tag_name("g")
+                            && main.attribute("class") == Some("main")
+                            && main.parent_element().is_some_and(|root| {
+                                root == root.document().root_element()
+                                    && root.has_tag_name("svg")
+                                    && root.attribute("aria-roledescription") == Some("xychart")
+                            })
+                    })
+            })
+        }
+
         let c4_shape_id = if mode != DomMode::Strict {
             c4_disambiguated_shape_id(n)
         } else {
@@ -2251,6 +2312,15 @@ fn build_node(
             }
             .to_string();
 
+            if mode != DomMode::Strict
+                && (val == "0" || (upstream && val == "NaN"))
+                && is_xychart_missing_bar_extent(n, &key)
+            {
+                // Mermaid leaves an unpaintable rect for an absent band sample.
+                // Compare it with the renderer's same slot using a valid zero extent.
+                attrs.insert(key, "0".to_owned());
+                continue;
+            }
             if is_flowchart_step_animation(n) {
                 if key == "begin" {
                     if mode != DomMode::Strict {
@@ -2588,6 +2658,7 @@ fn build_node(
                         preserve_browser_text_rows,
                         eventmodeling_root_fill,
                         preserve_path_vertices,
+                        upstream,
                     ));
                 } else if c.is_text()
                     && let Some(t) = c.text().and_then(normalize_text_node_text)
@@ -2610,6 +2681,7 @@ fn build_node(
                     preserve_browser_text_rows,
                     eventmodeling_root_fill,
                     preserve_path_vertices,
+                    upstream,
                 ));
             }
         }
@@ -2623,6 +2695,7 @@ fn build_node(
                 preserve_browser_text_rows,
                 eventmodeling_root_fill,
                 preserve_path_vertices,
+                upstream,
             ));
         }
         if preserve_browser_text_rows
@@ -5053,6 +5126,51 @@ mod tests {
             arrow.attrs.get("transform").map(|s| s.as_str()),
             Some("<geom>")
         );
+    }
+
+    #[test]
+    fn xychart_accepts_only_the_upstream_empty_bar_sentinel() {
+        let wrap = |rect: &str, series: &str| {
+            format!(
+                r#"<svg aria-roledescription="xychart"><g class="main"><g class="plot"><g class="{series}">{rect}</g></g></g></svg>"#
+            )
+        };
+        for (other, extent) in [
+            (r#"x="10" width="40""#, "height"),
+            (r#"y="10" height="40""#, "width"),
+        ] {
+            let chart = |value, series| {
+                wrap(
+                    &format!(r##"<rect {other} {extent}="{value}" fill="#000"/>"##),
+                    series,
+                )
+            };
+            let legacy = chart("NaN", "bar-plot-0");
+            let valid = chart("0", "bar-plot-0");
+            let nonempty = chart("12", "bar-plot-0");
+            let invalid_series = chart("NaN", "other");
+            let invalid_series_zero = chart("0", "other");
+            for mode in [DomMode::Structure, DomMode::Parity, DomMode::ParityRoot] {
+                let mut expected = ParsedSvgDom::parse_upstream_normalized(&legacy).unwrap();
+                let mut invalid = ParsedSvgDom::parse_upstream_normalized(&invalid_series).unwrap();
+                let profile = DomComparisonProfile::from_mode(mode);
+                let expected = expected.signature_for_comparison(profile, 3);
+                let local = |svg| dom_signature_for_comparison(svg, profile, 3).unwrap();
+                assert_eq!(*expected, local(&valid));
+                assert_ne!(*expected, local(&legacy));
+                assert_ne!(*expected, local(&nonempty));
+                assert_ne!(
+                    *invalid.signature_for_comparison(profile, 3),
+                    local(&invalid_series_zero)
+                );
+            }
+            let strict = DomComparisonProfile::from_mode(DomMode::Strict);
+            let mut expected = ParsedSvgDom::parse_upstream_normalized(&legacy).unwrap();
+            assert_ne!(
+                *expected.signature_for_comparison(strict, 3),
+                dom_signature_for_comparison(&valid, strict, 3).unwrap(),
+            );
+        }
     }
 
     #[test]

@@ -1,7 +1,9 @@
 use merman_model::families::packet::PacketDiagramModel;
 use merman_render_core::{
     Bounds, Result,
-    number_format::canonical_number as fmt,
+    entities::decode_mermaid_entities_for_render_text,
+    mermaid_style::{CssFontSizeContext, resolve_mermaid_font_size_px},
+    number_format::{canonical_number as fmt, canonicalize_number},
     resources::OperationWorkMeter,
     root_svg::{
         DiagramBounds, RootChrome, RootViewportContext, RootViewportSpec, RootedSvg,
@@ -12,10 +14,12 @@ use merman_render_core::{
         write_mermaid_base_css_prefix,
     },
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
-    xml::escape_xml,
+    xml::{escape_attr_into, escape_xml, escape_xml_raw_into},
 };
 
-use super::{PacketDiagramLayout, PacketStyle, config::PacketBitOrder, terminal_title};
+use super::{
+    PacketBlockLayout, PacketDiagramLayout, PacketStyle, config::PacketBitOrder, terminal_title,
+};
 
 /// Emits the complete Packet SVG, before host canvas and terminal SVG admission.
 pub fn render_packet_svg(
@@ -170,6 +174,11 @@ fn write_svg_contents(
     out.push_str(r#"<g/>"#);
     out.checkpoint()?;
 
+    let label_font_size = resolve_mermaid_font_size_px(
+        &style.css_binding.label_font_size,
+        CssFontSizeContext::uniform(style.root_font_size_px),
+    )
+    .unwrap_or(style.root_font_size_px);
     for word in &layout.words {
         out.push_str("<g>");
         out.checkpoint()?;
@@ -179,16 +188,10 @@ fn write_svg_contents(
                 r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" class="packetBlock"/>"#,
                 x = fmt(b.x),
                 y = fmt(b.y),
-                w = fmt(b.width),
+                w = positive_svg_length(b.width),
                 h = fmt(b.height)
             );
-            let _ = write!(
-                out,
-                r#"<text x="{x}" y="{y}" class="packetLabel" dominant-baseline="middle" text-anchor="middle">{text}</text>"#,
-                x = fmt(b.x + b.width / 2.0),
-                y = fmt(b.y + b.height / 2.0),
-                text = escape_xml(&b.label)
-            );
+            write_packet_label(out, b, label_font_size)?;
 
             if !layout.show_bits {
                 out.checkpoint()?;
@@ -252,6 +255,109 @@ fn write_svg_contents(
         }
     }
     out.checkpoint()
+}
+
+fn write_packet_label(
+    out: &mut impl SvgOutput,
+    block: &PacketBlockLayout,
+    font_size: f64,
+) -> Result<()> {
+    out.observe_scanned_work(block.label.len())?;
+    let label = decode_mermaid_entities_for_render_text(&block.label);
+    let fitted = fit_packet_label(&label, block.width, font_size);
+    let (x, y) = if fitted.is_some() {
+        // The field viewport keeps glyph overhang inside the block even with a fallback font.
+        let _ = write!(
+            out,
+            r#"<svg x="{}" y="{}" width="{}" height="{}" overflow="hidden">"#,
+            fmt(block.x),
+            fmt(block.y),
+            positive_svg_length(block.width),
+            fmt(block.height),
+        );
+        (block.width / 2.0, block.height / 2.0)
+    } else {
+        (block.x + block.width / 2.0, block.y + block.height / 2.0)
+    };
+    let _ = write!(
+        out,
+        r#"<text x="{}" y="{}" class="packetLabel" dominant-baseline="middle" text-anchor="middle""#,
+        fmt(x),
+        fmt(y),
+    );
+    if let Some(fitted) = &fitted {
+        let _ = write!(
+            out,
+            r#" textLength="{}" lengthAdjust="spacingAndGlyphs""#,
+            positive_svg_length(fitted.length),
+        );
+        out.push_str(r#" role="img" aria-label=""#);
+        escape_attr_into(out, &label);
+        out.push('"');
+    }
+    out.push('>');
+    if let Some(fitted) = &fitted {
+        escape_xml_raw_into(out, fitted.prefix);
+        out.push('…');
+    } else {
+        escape_xml_raw_into(out, &label);
+    }
+    out.push_str("</text>");
+    if fitted.is_some() {
+        out.push_str("</svg>");
+    }
+    out.checkpoint()
+}
+
+struct FittedPacketLabel<'a> {
+    length: f64,
+    prefix: &'a str,
+}
+
+fn fit_packet_label(label: &str, width: f64, font_size: f64) -> Option<FittedPacketLabel<'_>> {
+    let estimate = label.chars().map(label_character_advance_em).sum::<f64>() * font_size;
+    let inset = (width / 4.0).min(1.0);
+    let available = width - 2.0 * inset;
+    // Keep Mermaid's short field labels. Abbreviate when a label would need more than
+    // twofold compression to fit the field and contains enough text to abbreviate.
+    if estimate <= 2.0 * available || label.chars().take(4).count() < 4 {
+        return None;
+    }
+
+    // Reserve an ellipsis and abbreviate when fitting the full text would more than halve it.
+    let mut length = font_size;
+    let mut end = 0;
+    for (index, ch) in label.char_indices() {
+        let advance = label_character_advance_em(ch) * font_size;
+        if length + advance > available {
+            break;
+        }
+        length += advance;
+        end = index + ch.len_utf8();
+    }
+    Some(FittedPacketLabel {
+        length: length.min(available),
+        prefix: label[..end].trim_end(),
+    })
+}
+
+// Packet has no host font metrics. The estimate chooses which labels need SVG fitting.
+fn label_character_advance_em(ch: char) -> f64 {
+    match ch {
+        ' ' | '\t' | '\n' | '\r' | 'i' | 'l' | 'I' | 'j' | '.' | ',' | ':' | ';' | '!' | '|' => {
+            0.32
+        }
+        'M' | 'W' | 'm' | 'w' | '@' | '%' => 0.95,
+        'A'..='Z' => 0.7,
+        _ if ch.is_ascii() => 0.6,
+        _ => 1.0,
+    }
+}
+
+fn positive_svg_length(value: f64) -> f64 {
+    let rounded = canonicalize_number(value);
+    // Preserve positive fractional extents even below the formatter's zero tolerance.
+    if rounded == 0.0 { value } else { rounded }
 }
 
 #[cfg(test)]

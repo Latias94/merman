@@ -38,7 +38,7 @@ impl RadarNativeStyle {
         if !scoped("axisColor") {
             binding.axis_color = roles.stroke_border.first_color().to_string();
         }
-        binding.native_axis_label_color = Some(if scoped("axisColor") {
+        binding.axis_label_color = Some(if scoped("axisColor") {
             binding.axis_color.clone()
         } else if owns_fill("textColor") {
             binding.text_color.clone()
