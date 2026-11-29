@@ -35,7 +35,9 @@ and applies terminal SVG policies.
 The `diagram-state` feature owns State presentation binding, label measurement, and
 complete SVG emission. `merman-render` selects the layout backend, supplies its route
 geometry and the operation context, and applies terminal SVG policies. `layout-dagre` and
-`layout-elk` enable the respective State adapters.
+`layout-elk` enable the respective State adapters. The Dagre adapter owns typed transition
+identities, self-loop segments, and cluster endpoints. The debug graph still returns
+the original edge metadata fields.
 
 The `diagram-usecase` feature owns Usecase style binding, label preparation, Dagre and ELK
 layout, and complete SVG emission. `merman-render` selects the layout backend, supplies

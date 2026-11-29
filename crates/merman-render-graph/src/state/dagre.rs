@@ -20,6 +20,7 @@ use merman_render_core::{
     Bounds, Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result,
 };
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 struct PreparedGraph {
@@ -88,8 +89,9 @@ struct LayoutFragments {
     edge_segments: Vec<EdgeSegment>,
 }
 
-struct StateDagreInput {
+struct StateDagreInput<'model> {
     graph: Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    edge_metadata: StateDagreEdgeMetadataTable<'model>,
     rankdir: RankDir,
     hidden_prefixes: HiddenPrefixMatcher,
     dagre_id_by_semantic_id: HashMap<String, String>,
@@ -99,26 +101,55 @@ struct StateDagreInput {
     wrapping_width: f64,
 }
 
-fn get_extras_string(
-    extras: &std::collections::BTreeMap<String, Value>,
-    key: &str,
-) -> Option<String> {
-    extras
-        .get(key)
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
+#[derive(Clone)]
+struct StateDagreEdgeMetadata<'model> {
+    original_id: Cow<'model, str>,
+    original_from: &'model str,
+    original_to: &'model str,
+    logical_self_loop_id: Option<&'model str>,
+    segment: u8,
+    from_cluster: Option<String>,
+    to_cluster: Option<String>,
 }
 
-fn set_extras_string(
-    extras: &mut std::collections::BTreeMap<String, Value>,
-    key: &str,
-    value: &str,
-) {
-    extras.insert(key.to_string(), Value::String(value.to_string()));
-}
+#[derive(Default)]
+struct StateDagreEdgeMetadataTable<'model>(Vec<StateDagreEdgeMetadata<'model>>);
 
-fn set_extras_i32(extras: &mut std::collections::BTreeMap<String, Value>, key: &str, value: i32) {
-    extras.insert(key.to_string(), Value::Number(value.into()));
+impl<'model> StateDagreEdgeMetadataTable<'model> {
+    fn attach(
+        &mut self,
+        label: &mut EdgeLabel,
+        metadata: StateDagreEdgeMetadata<'model>,
+        work_control: Option<&OperationLayoutWorkControl>,
+    ) -> Result<()> {
+        let Ok(index) = u32::try_from(self.0.len()) else {
+            if let Some(work_control) = work_control {
+                work_control.checkpoint()?;
+                return Err(work_control.record_arithmetic_overflow().into());
+            }
+            return Err(Error::InvalidModel {
+                message: "State Dagre edge owner index overflowed".to_string(),
+            });
+        };
+        if self.0.try_reserve(1).is_err() {
+            if let Some(work_control) = work_control {
+                work_control.checkpoint()?;
+            }
+            return Err(Error::LayoutAllocationFailed { backend: "dagre" });
+        }
+        self.0.push(metadata);
+        label.owner_index = Some(index);
+        Ok(())
+    }
+
+    fn get(&self, owner_index: Option<u32>) -> Result<&StateDagreEdgeMetadata<'model>> {
+        owner_index
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| self.0.get(index))
+            .ok_or_else(|| Error::InvalidModel {
+                message: "missing State Dagre edge metadata".to_string(),
+            })
+    }
 }
 
 fn extract_descendants(
@@ -274,11 +305,12 @@ fn state_find_safe_anchor_node<W: StatePreparationWorkControl>(
     Ok(None)
 }
 
-fn prepare_graph<W: StatePreparationWorkControl>(
+fn prepare_graph(
     graph: Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    edge_metadata: &mut StateDagreEdgeMetadataTable<'_>,
     cluster_dir: &impl Fn(&str) -> Option<RankDir>,
     root_cluster_id: Option<String>,
-    work_control: &mut W,
+    work_control: &mut OperationLayoutWorkControl,
 ) -> Result<PreparedGraph> {
     let mut root = PreparedGraph {
         graph,
@@ -289,7 +321,8 @@ fn prepare_graph<W: StatePreparationWorkControl>(
     let mut stack: Vec<Vec<String>> = vec![Vec::new()];
     while let Some(path) = stack.pop() {
         let prepared = prepared_graph_at_path_mut(&mut root, &path)?;
-        let mut child_ids = prepare_graph_one_level(prepared, cluster_dir, work_control)?;
+        let mut child_ids =
+            prepare_graph_one_level(prepared, edge_metadata, cluster_dir, work_control)?;
         child_ids.reverse();
         for child_id in child_ids {
             let mut child_path = path.clone();
@@ -317,10 +350,11 @@ fn prepared_graph_at_path_mut<'a>(
     Ok(current)
 }
 
-fn prepare_graph_one_level<W: StatePreparationWorkControl>(
+fn prepare_graph_one_level(
     prepared: &mut PreparedGraph,
+    edge_metadata: &mut StateDagreEdgeMetadataTable<'_>,
     cluster_dir: &impl Fn(&str) -> Option<RankDir>,
-    work_control: &mut W,
+    work_control: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<String>> {
     let graph = &mut prepared.graph;
     let cluster_ids: Vec<String> = graph
@@ -436,17 +470,16 @@ fn prepare_graph_one_level<W: StatePreparationWorkControl>(
             w = a.clone();
         }
 
-        let Some(old_label) = graph.edge_by_key(&key).cloned() else {
+        let Some(mut new_label) = graph.edge_by_key(&key).cloned() else {
             continue;
         };
         let _ = graph.remove_edge_key(&key);
 
-        let mut new_label = old_label;
-        if let Some(fc) = from_cluster.as_deref() {
-            set_extras_string(&mut new_label.extras, "fromCluster", fc);
-        }
-        if let Some(tc) = to_cluster.as_deref() {
-            set_extras_string(&mut new_label.extras, "toCluster", tc);
+        if from_cluster.is_some() || to_cluster.is_some() {
+            let mut metadata = edge_metadata.get(new_label.owner_index)?.clone();
+            metadata.from_cluster = from_cluster.or(metadata.from_cluster);
+            metadata.to_cluster = to_cluster.or(metadata.to_cluster);
+            edge_metadata.attach(&mut new_label, metadata, Some(work_control))?;
         }
         graph.set_edge_named(v, w, key.name.clone(), Some(new_label));
     }
@@ -696,6 +729,7 @@ fn inject_root_cluster_node(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>, roo
 
 fn layout_prepared(
     prepared: &mut PreparedGraph,
+    edge_metadata: &StateDagreEdgeMetadataTable<'_>,
     work_control: &mut OperationLayoutWorkControl,
 ) -> Result<(LayoutFragments, Rect)> {
     let mut stack: Vec<(Vec<String>, bool)> = vec![(Vec::new(), false)];
@@ -721,7 +755,8 @@ fn layout_prepared(
             }
 
             let node = prepared_graph_at_path_mut(prepared, &path)?;
-            let result = layout_prepared_node(node, extracted_fragments, work_control)?;
+            let result =
+                layout_prepared_node(node, edge_metadata, extracted_fragments, work_control)?;
             completed.insert(path, result);
             continue;
         }
@@ -743,6 +778,7 @@ fn layout_prepared(
 
 fn layout_prepared_node(
     prepared: &mut PreparedGraph,
+    edge_metadata: &StateDagreEdgeMetadataTable<'_>,
     extracted_fragments: HashMap<String, (LayoutFragments, Rect)>,
     work_control: &mut OperationLayoutWorkControl,
 ) -> Result<(LayoutFragments, Rect)> {
@@ -803,19 +839,7 @@ fn layout_prepared_node(
         let Some(e) = prepared.graph.edge_by_key(&key) else {
             continue;
         };
-        let extras = &*e.extras;
-        let original_id = get_extras_string(extras, "originalId").unwrap_or_else(|| {
-            key.name
-                .clone()
-                .unwrap_or_else(|| format!("edge:{}:{}", key.v, key.w))
-        });
-        let logical_self_loop_id = get_extras_string(extras, "selfLoopId");
-        let segment = extras.get("segment").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-        let original_from =
-            get_extras_string(extras, "originalFrom").unwrap_or_else(|| key.v.clone());
-        let original_to = get_extras_string(extras, "originalTo").unwrap_or_else(|| key.w.clone());
-        let from_cluster = get_extras_string(extras, "fromCluster");
-        let to_cluster = get_extras_string(extras, "toCluster");
+        let metadata = edge_metadata.get(e.owner_index)?;
 
         // Mermaid's dagre wrapper emits "edgeLabel" placeholder groups even when the visible
         // label is empty. Dagre still assigns an `(x, y)` label position for those edges, and the
@@ -840,13 +864,13 @@ fn layout_prepared_node(
             .collect::<Vec<_>>();
 
         fragments.edge_segments.push(EdgeSegment {
-            original_id,
-            logical_self_loop_id,
-            segment,
-            original_from,
-            original_to,
-            from_cluster,
-            to_cluster,
+            original_id: metadata.original_id.to_string(),
+            logical_self_loop_id: metadata.logical_self_loop_id.map(str::to_owned),
+            segment: i32::from(metadata.segment),
+            original_from: metadata.original_from.to_owned(),
+            original_to: metadata.original_to.to_owned(),
+            from_cluster: metadata.from_cluster.clone(),
+            to_cluster: metadata.to_cluster.clone(),
             points,
             label,
         });
@@ -1158,14 +1182,14 @@ fn dagre_id_for_node(n: &StateNode) -> String {
     }
 }
 
-fn build_state_diagram_dagre_input(
-    model: &StateDiagramModel,
+fn build_state_diagram_dagre_input<'model>(
+    model: &'model StateDiagramModel,
     effective_config: &Value,
     style_plan: &super::StateStylePlan,
     measurer: &dyn TextMeasurer,
     label_sidecar: Option<&super::StateLabelSidecarBuilder>,
     mut work_control: Option<&mut OperationLayoutWorkControl>,
-) -> Result<StateDagreInput> {
+) -> Result<StateDagreInput<'model>> {
     // Mermaid accepts some historical "floating note" syntaxes in the parser but does not render them.
     // Keep them in the semantic model/snapshots, but exclude them from layout so they do not shift
     // visible nodes/edges (and therefore do not affect root viewBox/max-width parity).
@@ -1323,6 +1347,7 @@ fn build_state_diagram_dagre_input(
 
     // Add edges. For self-loops, split into 3 edges with 2 tiny dummy nodes (Mermaid wrapper
     // behavior).
+    let mut edge_metadata = StateDagreEdgeMetadataTable::default();
     for e in &model.edges {
         if hidden_prefixes.is_hidden(e.id.as_str())
             || hidden_prefixes.is_hidden(e.start.as_str())
@@ -1348,13 +1373,25 @@ fn build_state_diagram_dagre_input(
             weight: 1.0,
             ..Default::default()
         };
-        let extras = &mut *base.extras;
-        set_extras_string(extras, "originalId", &e.id);
-        set_extras_string(extras, "originalFrom", &e.start);
-        set_extras_string(extras, "originalTo", &e.end);
-        set_extras_i32(extras, "segment", 0);
+        let mut bind_metadata =
+            |label: &mut EdgeLabel, original_id, segment, logical_self_loop_id| {
+                edge_metadata.attach(
+                    label,
+                    StateDagreEdgeMetadata {
+                        original_id,
+                        original_from: &e.start,
+                        original_to: &e.end,
+                        logical_self_loop_id,
+                        segment,
+                        from_cluster: None,
+                        to_cluster: None,
+                    },
+                    work_control.as_deref(),
+                )
+            };
 
         if e.start != e.end {
+            bind_metadata(&mut base, Cow::Borrowed(e.id.as_str()), 0, None)?;
             let start_id = dagre_id_by_semantic_id
                 .get(&e.start)
                 .cloned()
@@ -1416,23 +1453,19 @@ fn build_state_diagram_dagre_input(
             }
         }
 
+        let loop_id = Some(e.id.as_str());
         let mut edge1 = base.clone();
         edge1.width = 0.0;
         edge1.height = 0.0;
-        set_extras_string(&mut edge1.extras, "originalId", &id1);
-        set_extras_string(&mut edge1.extras, "selfLoopId", &e.id);
+        bind_metadata(&mut edge1, Cow::Owned(id1), 0, loop_id)?;
 
         let mut edge_mid = base.clone();
-        set_extras_i32(&mut edge_mid.extras, "segment", 1);
-        set_extras_string(&mut edge_mid.extras, "originalId", &idm);
-        set_extras_string(&mut edge_mid.extras, "selfLoopId", &e.id);
+        bind_metadata(&mut edge_mid, Cow::Owned(idm), 1, loop_id)?;
 
         let mut edge2 = base;
         edge2.width = 0.0;
         edge2.height = 0.0;
-        set_extras_i32(&mut edge2.extras, "segment", 2);
-        set_extras_string(&mut edge2.extras, "originalId", &id2);
-        set_extras_string(&mut edge2.extras, "selfLoopId", &e.id);
+        bind_metadata(&mut edge2, Cow::Owned(id2), 2, loop_id)?;
 
         // Mermaid uses different edge *names* (graphlib multigraph keys) from the edge `.id`
         // property for cyclic-special helper edges. This impacts edge iteration order and can
@@ -1482,6 +1515,7 @@ fn build_state_diagram_dagre_input(
 
     Ok(StateDagreInput {
         graph,
+        edge_metadata,
         rankdir: diagram_dir,
         hidden_prefixes,
         dagre_id_by_semantic_id,
@@ -1505,6 +1539,7 @@ pub fn layout(
     validate_state_parent_cycles(model)?;
     let StateDagreInput {
         graph,
+        mut edge_metadata,
         rankdir,
         hidden_prefixes,
         dagre_id_by_semantic_id,
@@ -1522,8 +1557,8 @@ pub fn layout(
     )?;
 
     let cluster_dir = |id: &str| dir_by_dagre_id.get(id).copied().flatten();
-    let mut prepared = prepare_graph(graph, &cluster_dir, None, work_control)?;
-    let (fragments, _layout_bounds) = layout_prepared(&mut prepared, work_control)?;
+    let mut prepared = prepare_graph(graph, &mut edge_metadata, &cluster_dir, None, work_control)?;
+    let (fragments, _layout_bounds) = layout_prepared(&mut prepared, &edge_metadata, work_control)?;
 
     let semantic_ids: HashSet<&str> = model
         .nodes
@@ -1850,10 +1885,38 @@ pub fn debug_build_state_diagram_dagre_graph(
     style_plan: &super::StateStylePlan,
     measurer: &dyn TextMeasurer,
 ) -> Result<Graph<NodeLabel, EdgeLabel, GraphLabel>> {
-    Ok(
-        build_state_diagram_dagre_input(model, effective_config, style_plan, measurer, None, None)?
-            .graph,
-    )
+    let StateDagreInput {
+        mut graph,
+        edge_metadata,
+        ..
+    } = build_state_diagram_dagre_input(model, effective_config, style_plan, measurer, None, None)?;
+    for key in graph.edge_keys() {
+        let Some(label) = graph.edge_mut_by_key(&key) else {
+            continue;
+        };
+        let metadata = edge_metadata.get(label.owner_index.take())?;
+        let extras = &mut *label.extras;
+        extras.insert(
+            "originalId".to_string(),
+            Value::from(metadata.original_id.as_ref()),
+        );
+        extras.insert(
+            "originalFrom".to_string(),
+            Value::from(metadata.original_from),
+        );
+        extras.insert("originalTo".to_string(), Value::from(metadata.original_to));
+        extras.insert("segment".to_string(), Value::from(metadata.segment));
+        if let Some(id) = metadata.logical_self_loop_id {
+            extras.insert("selfLoopId".to_string(), Value::from(id));
+        }
+        if let Some(cluster) = metadata.from_cluster.as_deref() {
+            extras.insert("fromCluster".to_string(), Value::from(cluster));
+        }
+        if let Some(cluster) = metadata.to_cluster.as_deref() {
+            extras.insert("toCluster".to_string(), Value::from(cluster));
+        }
+    }
+    Ok(graph)
 }
 
 #[cfg(test)]
@@ -1861,7 +1924,9 @@ mod tests {
     use super::*;
     use merman_core::{MermaidEngine, ParseOptions};
     use merman_model::presentation::RenderSemanticModel;
+    use merman_render_core::resources::{OperationWorkMeter, RenderResourcePolicy};
     use merman_render_core::text::DeterministicTextMeasurer;
+    use std::sync::Arc;
 
     #[test]
     fn state_dagre_input_interleaves_child_parent_insertion_like_mermaid() {
@@ -1925,6 +1990,70 @@ mod tests {
             graph_index(region_id) < graph_index(divider2_id),
             "the implicitly inserted parent must participate in upstream insertion-order ties"
         );
+    }
+
+    #[test]
+    fn state_dagre_rebinding_an_extracted_edge_keeps_the_copied_owner_unchanged() {
+        let source = "stateDiagram-v2\nstate Outer {\n  state Inner {\n    A\n  }\n  B\n}\nA --> B\nInner --> B\n";
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::default())
+            .expect("parse State source")
+            .expect("detect State source")
+            .into_presentation();
+        let RenderSemanticModel::State(model) = parsed.model() else {
+            panic!("expected State render model");
+        };
+        let config = parsed.metadata().effective_config.as_value();
+        let style_plan = super::super::StateStylePlan::resolve_classic(model, config, true);
+        let StateDagreInput {
+            mut graph,
+            mut edge_metadata,
+            dagre_id_by_semantic_id,
+            ..
+        } = build_state_diagram_dagre_input(
+            model,
+            config,
+            &style_plan,
+            &DeterministicTextMeasurer::default(),
+            None,
+            None,
+        )
+        .expect("build State Dagre input");
+        let [outer, inner, leaf, target] =
+            ["Outer", "Inner", "A", "B"].map(|id| dagre_id_by_semantic_id[id].as_str());
+        let transition = model
+            .edges
+            .iter()
+            .find(|edge| edge.start == "Inner")
+            .unwrap();
+        let name = Some(transition.id.as_str());
+        let copied_label = graph.edge(inner, target, name).unwrap().clone();
+        let mut work_control = OperationLayoutWorkControl::new(Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::constrained(),
+        )));
+        let extracted = extract_cluster_graph(outer, &mut graph, &mut work_control).unwrap();
+        assert_eq!(
+            extracted.edge(inner, target, name).unwrap().owner_index,
+            copied_label.owner_index
+        );
+        let prepared = prepare_graph(
+            extracted,
+            &mut edge_metadata,
+            &|_| None,
+            None,
+            &mut work_control,
+        )
+        .unwrap();
+        let rebound = prepared.graph.edge(leaf, target, name).unwrap();
+
+        assert_ne!(rebound.owner_index, copied_label.owner_index);
+        assert!(rebound.extras.is_empty());
+        let previous = edge_metadata.get(copied_label.owner_index).unwrap();
+        let current = edge_metadata.get(rebound.owner_index).unwrap();
+        assert_eq!(previous.from_cluster, None);
+        assert_eq!(current.from_cluster.as_deref(), Some(inner));
+        assert_eq!(current.original_id.as_ref(), transition.id.as_str());
+        assert_eq!((current.original_from, current.original_to), ("Inner", "B"));
     }
 
     fn self_loop_segment(original_id: &str, segment: i32) -> EdgeSegment {
