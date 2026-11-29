@@ -16,6 +16,88 @@ use merman_render::theme::{NativeTheme, ThemeCompiler};
 use std::sync::{Arc, Mutex};
 
 #[test]
+fn c4_paints_an_authored_global_boundary_without_changing_the_root_scope() {
+    let body = r#"C4Context
+System(caller, "Caller")
+Boundary(global, "Named global") {
+  System(service, "Contained service")
+}
+Rel(caller, global, "Calls")
+"#;
+    let frontmatter = if cfg!(feature = "layout-shoal") {
+        &["", "---\nconfig: {layout: shoal}\n---\n"][..]
+    } else {
+        &[""][..]
+    };
+    for prefix in frontmatter {
+        let source = format!("{prefix}{body}");
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact =
+            family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session).unwrap();
+        let layout: C4DiagramLayout =
+            serde_json::from_value(artifact.layout_json().unwrap()["layout"]["C4Diagram"].clone())
+                .unwrap();
+        let root = layout
+            .boundaries
+            .iter()
+            .find(|boundary| boundary.parent_boundary.is_empty())
+            .unwrap();
+        let boundary = layout
+            .boundaries
+            .iter()
+            .find(|boundary| boundary.alias == "global")
+            .unwrap();
+        assert_eq!(boundary.parent_boundary, root.alias);
+        assert_eq!(layout.shapes[0].parent_boundary, root.alias);
+        assert_eq!(layout.shapes[1].parent_boundary, boundary.alias);
+        assert_eq!(
+            (layout.rels[0].from.as_str(), layout.rels[0].to.as_str()),
+            ("caller", "global")
+        );
+
+        let rendered = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+        assert_eq!(
+            document
+                .descendants()
+                .filter(|node| node.has_tag_name("rect")
+                    && node.attribute("stroke-dasharray") == Some("7.0,7.0"))
+                .count(),
+            1
+        );
+        assert!(
+            document
+                .descendants()
+                .any(|node| node.is_text() && node.text() == Some("Named global"))
+        );
+        if !prefix.is_empty() {
+            assert_eq!(
+                document
+                    .descendants()
+                    .filter(|node| node.attribute("data-et") == Some("cluster")
+                        && node.attribute("data-id") == Some("global"))
+                    .count(),
+                1
+            );
+        }
+        let mut ids = std::collections::HashSet::new();
+        assert!(
+            document
+                .descendants()
+                .filter_map(|node| node.attribute("id"))
+                .all(|id| ids.insert(id))
+        );
+    }
+}
+
+#[test]
 fn native_theme_v2_c4_uses_categorical_fills_and_preserves_authored_paint() {
     let source = r##"C4Component
 Person(user, "User")

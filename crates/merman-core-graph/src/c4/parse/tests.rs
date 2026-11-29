@@ -284,6 +284,45 @@ System(root_after, "Root After")
 }
 
 #[test]
+fn authored_global_boundary_does_not_claim_the_implicit_root() {
+    let (model, errors) = recovered_model_and_errors(
+        r##"C4Context
+System("merman-c4-root", "Caller")
+Boundary(global, "Named global") {
+  System(service, "Service")
+  Boundary(nested, "Nested") {
+    System(inner, "Inner")
+  }
+}
+System(after, "After")
+UpdateElementStyle(global, $bgColor="#abcdef")
+Rel(after, global, "Enters")
+"##,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    let [root, authored, nested] = model.boundaries.as_slice() else {
+        panic!("expected the root and two authored boundaries");
+    };
+    assert_eq!(model.root_boundary(), Some(root));
+    assert_ne!(root.alias, "global");
+    assert_ne!(root.alias, "merman-c4-root");
+    assert_eq!(authored.alias, "global");
+    assert_eq!(authored.parent_boundary, root.alias);
+    assert_eq!(authored.bg_color.as_deref(), Some("#abcdef"));
+    assert_eq!(nested.parent_boundary, "global");
+    let parents: Vec<_> = model
+        .shapes
+        .iter()
+        .map(|shape| shape.parent_boundary.as_str())
+        .collect();
+    assert_eq!(
+        parents,
+        [root.alias.as_str(), "global", "nested", root.alias.as_str()]
+    );
+    assert_eq!(model.rels[0].to_alias, "global");
+}
+
+#[test]
 fn c4_non_boundary_macro_with_brace_is_excluded_from_replay() {
     let source = r#"C4Context
 Person(p, "P") {

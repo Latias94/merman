@@ -81,17 +81,17 @@ fn c4_paint_order(layout: &C4DiagramLayout) -> Result<Vec<C4PaintItem>> {
             .push(index);
     }
 
-    let mut global_boundaries = layout
+    let mut roots = layout
         .boundaries
         .iter()
         .enumerate()
-        .filter_map(|(index, boundary)| (boundary.alias == "global").then_some(index));
-    let Some(global_boundary) = global_boundaries.next() else {
+        .filter_map(|(index, boundary)| boundary.parent_boundary.is_empty().then_some(index));
+    let Some(root) = roots.next() else {
         return Err(Error::InvalidModel {
             message: "c4: expected the implicit global boundary while painting".to_string(),
         });
     };
-    if global_boundaries.next().is_some() {
+    if roots.next().is_some() {
         return Err(Error::InvalidModel {
             message: "c4: expected exactly one implicit global boundary while painting".to_string(),
         });
@@ -100,7 +100,7 @@ fn c4_paint_order(layout: &C4DiagramLayout) -> Result<Vec<C4PaintItem>> {
     let mut order = Vec::with_capacity(layout.shapes.len() + layout.boundaries.len() - 1);
     let mut painted_shapes = vec![false; layout.shapes.len()];
     let mut visited_boundaries = vec![false; layout.boundaries.len()];
-    let mut stack = vec![C4PaintVisit::EnterBoundary(global_boundary)];
+    let mut stack = vec![C4PaintVisit::EnterBoundary(root)];
 
     while let Some(visit) = stack.pop() {
         match visit {
@@ -115,7 +115,7 @@ fn c4_paint_order(layout: &C4DiagramLayout) -> Result<Vec<C4PaintItem>> {
                 }
 
                 let boundary = &layout.boundaries[index];
-                if boundary.alias != "global" {
+                if index != root {
                     order.push(C4PaintItem::BoundaryBackground(index));
                     stack.push(C4PaintVisit::PaintBoundary(index));
                 }
