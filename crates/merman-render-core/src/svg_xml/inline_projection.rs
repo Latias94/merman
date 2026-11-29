@@ -1,6 +1,6 @@
 use super::{
-    is_xml_name_start_char, resolve_xml_reference_value, validate_xml_declaration,
-    validate_xml_qname,
+    is_xml_name_char, is_xml_name_start_char, resolve_xml_reference_value,
+    validate_xml_declaration, validate_xml_qname,
 };
 use crate::xml::is_xml_1_0_char;
 use crate::xml_namespace::{XML_NAMESPACE, XMLNS_NAMESPACE};
@@ -323,16 +323,16 @@ impl<'xml> Projection<'xml> {
                     }
                 }
                 Event::PI(instruction) => {
-                    if instruction.target().eq_ignore_ascii_case("xml") {
+                    let target = instruction.target();
+                    if target.eq_ignore_ascii_case("xml") {
                         return Err("reserved XML processing instruction target".into());
                     }
-                    let instruction = raw
-                        .strip_prefix("<?")
-                        .and_then(|raw| raw.strip_suffix("?>"))
-                        .ok_or("invalid XML processing instruction range")?;
-                    if !instruction.chars().next().is_some_and(|character| {
-                        character == ':' || is_xml_name_start_char(character)
-                    }) || !instruction.chars().all(is_xml_1_0_char)
+                    let mut target_chars = target.chars();
+                    if !target_chars
+                        .next()
+                        .is_some_and(|ch| ch == ':' || is_xml_name_start_char(ch))
+                        || !target_chars.all(|ch| ch == ':' || is_xml_name_char(ch))
+                        || !instruction.content().chars().all(is_xml_1_0_char)
                     {
                         return Err("invalid XML processing instruction".into());
                     }
@@ -780,6 +780,52 @@ mod tests {
             "<svg id='&nbsp;'/>",
         ] {
             assert!(InlineXml::read(invalid, false).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn processing_instructions_accept_xml_names_and_opaque_data() {
+        for instruction in [
+            "<?p?>",
+            "<?:?>",
+            "<?:part::end?>",
+            "<?\u{10000}\u{540d}9-.\u{b7}\u{301}\u{203f}?>",
+            "<?xml-stylesheet\ttype='text/css' href='style.css'?>",
+            "<?p\r\n<not-markup &unknown; \"?>",
+        ] {
+            let source = format!("<svg>{instruction}</svg>");
+            assert!(InlineXml::read(&source, false).is_ok(), "{instruction:?}");
+        }
+    }
+
+    #[test]
+    fn processing_instructions_reject_invalid_names_and_data() {
+        for instruction in [
+            "<??>",
+            "<?\ttarget?>",
+            "<?1target?>",
+            "<?\u{301}target?>",
+            "<?target/name?>",
+            "<?target=data?>",
+            "<?target\u{a0}data?>",
+            "<?target\u{f0000}?>",
+            "<?target \u{1}?>",
+        ] {
+            let source = format!("<svg>{instruction}</svg>");
+            assert_eq!(
+                InlineXml::read(&source, false).err().as_deref(),
+                Some("invalid XML processing instruction"),
+                "{instruction:?}"
+            );
+        }
+
+        for instruction in ["<?XML?>", "<?xMl\tdata?>"] {
+            let source = format!("<svg>{instruction}</svg>");
+            assert_eq!(
+                InlineXml::read(&source, false).err().as_deref(),
+                Some("reserved XML processing instruction target"),
+                "{instruction:?}"
+            );
         }
     }
 
