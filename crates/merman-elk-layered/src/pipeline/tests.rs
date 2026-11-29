@@ -1,11 +1,14 @@
 use super::hierarchy_work::{
-    hierarchy_arena_plan_work_units, hierarchy_processor_work_units, hierarchy_work_units,
+    charge_compound_preprocess_work, charge_hierarchy_arena_plan_work,
+    hierarchy_arena_plan_work_units, hierarchy_processor_work_units,
+    hierarchy_processor_work_units_with_preflight, hierarchy_work_units,
     local_compound_preprocess_work_units, local_hierarchy_arena_plan_work_units,
     local_hierarchy_work_units,
 };
-use super::plan::is_source_ported_processor;
+use super::plan::{is_source_ported_processor, validate_ported_graph_processors};
 use super::*;
-use crate::graph::{LLabel, LNode, LNodeKind, LPort, Layer, PortSide, PortType};
+use crate::compound::preprocess_source_ported_compound_graph;
+use crate::graph::{LLabel, LNode, LNodeKind, LPoint, LPort, Layer, PortSide, PortType};
 use crate::importer::{ElkInputEdge, ElkInputGraph, ElkInputLabel, ElkInputNode, import_graph};
 use crate::options::{
     CrossingMinimizationStrategy, CycleBreakingStrategy, EdgeRouting, ElkDirection, FixedAlignment,
@@ -87,14 +90,14 @@ fn p3_options() -> LayeredOptions {
 }
 
 #[derive(Debug, Clone)]
-struct BudgetWorkControl {
-    remaining: usize,
-    charged: usize,
+pub(super) struct BudgetWorkControl {
+    pub(super) remaining: usize,
+    pub(super) charged: usize,
     checks: Vec<usize>,
 }
 
 impl BudgetWorkControl {
-    fn new(remaining: usize) -> Self {
+    pub(super) fn new(remaining: usize) -> Self {
         Self {
             remaining,
             charged: 0,
@@ -302,7 +305,7 @@ fn one_edge_collector_graph(source_id: &str) -> LGraph {
     .unwrap()
 }
 
-fn deep_compound_chain(graph_count: usize) -> LGraph {
+pub(super) fn deep_compound_chain(graph_count: usize) -> LGraph {
     assert!(graph_count > 0);
     let options = LayeredOptions {
         hierarchy_handling: crate::options::HierarchyHandling::IncludeChildren,
@@ -327,7 +330,7 @@ fn deep_compound_chain(graph_count: usize) -> LGraph {
     *nested.expect("a positive graph count creates the root graph")
 }
 
-fn branched_compound_graph() -> LGraph {
+pub(super) fn branched_compound_graph() -> LGraph {
     let options = LayeredOptions {
         hierarchy_handling: crate::options::HierarchyHandling::IncludeChildren,
         greedy_switch_type: GreedySwitchType::Off,
@@ -1489,48 +1492,6 @@ fn compound_arena_plan_work_curve_is_linear_in_depth() {
 }
 
 #[test]
-fn compound_arena_stores_one_parent_and_reusable_slot_per_graph() {
-    for graph_count in [8usize, 16, 32, 64, 128] {
-        let graph = deep_compound_chain(graph_count);
-        let arena = CompoundGraphArena::new(&graph);
-        let parent_links = arena
-            .entries
-            .iter()
-            .filter(|entry| entry.parent.is_some())
-            .count();
-
-        assert_eq!(arena.entries.len(), graph_count);
-        assert_eq!(arena.algorithms.len(), graph_count);
-        assert_eq!(arena.graph_slots.len(), graph_count);
-        assert!(arena.graph_slots.iter().all(Option::is_none));
-        assert_eq!(parent_links, graph_count - 1);
-    }
-}
-
-#[test]
-fn compound_arena_preserves_official_reverse_discovery_order() {
-    let root = branched_compound_graph();
-    let arena = CompoundGraphArena::new(&root);
-    let graph_ids = arena
-        .algorithms
-        .iter()
-        .rev()
-        .map(|algorithm| algorithm.execution.graph_id.as_str())
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        graph_ids,
-        [
-            "first-grandchild",
-            "second-grandchild",
-            "second-child",
-            "first-child",
-            "root",
-        ]
-    );
-}
-
-#[test]
 fn public_compound_execution_reports_official_reverse_discovery_order() {
     let mut root = branched_compound_graph();
     let executions = execute_ported_compound_processors_until_processor(
@@ -1556,174 +1517,6 @@ fn public_compound_execution_reports_official_reverse_discovery_order() {
 }
 
 #[test]
-fn compound_round_reattaches_the_hierarchy_when_a_child_processor_fails() {
-    let options = LayeredOptions::default();
-    let child = LGraph::new("child", options.clone());
-    let mut holder = LNode::new("holder", 1.0, 1.0, None);
-    holder.nested_graph = Some(Box::new(child));
-    let mut root = LGraph::new("root", options);
-    root.layerless_nodes.push(holder);
-    let mut arena = CompoundGraphArena::new(&root);
-    let child_index = arena
-        .algorithms
-        .iter()
-        .position(|algorithm| algorithm.execution.graph_id == "child")
-        .unwrap();
-    arena.algorithms[child_index].processors = vec![ProcessorSlot {
-        phase: None,
-        kind: ProcessorKind::CommentPreprocessor,
-    }];
-    let mut work_control = NoopWorkControl;
-
-    assert_eq!(
-        execute_compound_graph_round(
-            &mut root,
-            &arena.entries,
-            &mut arena.graph_slots,
-            &mut arena.algorithms,
-            None,
-            &mut work_control,
-        ),
-        Err(PipelineError::UnsupportedProcessor {
-            kind: ProcessorKind::CommentPreprocessor,
-        })
-    );
-    assert_eq!(
-        root.layerless_nodes[0]
-            .nested_graph
-            .as_deref()
-            .map(|graph| graph.id.as_str()),
-        Some("child")
-    );
-    assert!(arena.graph_slots.iter().all(Option::is_none));
-}
-
-#[test]
-fn compound_round_reattaches_the_complete_hierarchy_when_work_control_panics() {
-    struct PanicOnCharge;
-
-    impl WorkControl for PanicOnCharge {
-        fn check(&mut self, _units: usize) -> Result<(), WorkError> {
-            Ok(())
-        }
-
-        fn charge(&mut self, _units: usize) -> Result<(), WorkError> {
-            panic!("injected work-control panic")
-        }
-    }
-
-    let mut root = deep_compound_chain(3);
-    let mut arena = CompoundGraphArena::new(&root);
-    for algorithm in &mut arena.algorithms {
-        algorithm.processors.clear();
-    }
-    let grandchild_index = arena
-        .algorithms
-        .iter()
-        .position(|algorithm| algorithm.execution.graph_id == "graph-2")
-        .unwrap();
-    arena.algorithms[grandchild_index].processors = vec![ProcessorSlot {
-        phase: None,
-        kind: ProcessorKind::DirectionPreprocessor,
-    }];
-    let mut work_control = PanicOnCharge;
-
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = execute_compound_graph_round(
-            &mut root,
-            &arena.entries,
-            &mut arena.graph_slots,
-            &mut arena.algorithms,
-            None,
-            &mut work_control,
-        );
-    }));
-
-    assert!(result.is_err());
-    let child = root.layerless_nodes[0]
-        .nested_graph
-        .as_deref()
-        .expect("the first detached graph must be restored during unwind");
-    assert_eq!(child.id, "graph-1");
-    let grandchild = child.layerless_nodes[0]
-        .nested_graph
-        .as_deref()
-        .expect("the deepest detached graph must be restored during unwind");
-    assert_eq!(grandchild.id, "graph-2");
-    assert!(arena.graph_slots.iter().all(Option::is_none));
-}
-
-#[test]
-fn compound_round_restores_already_detached_graphs_when_detachment_panics() {
-    let mut root = deep_compound_chain(3);
-    let mut arena = CompoundGraphArena::new(&root);
-    let grandchild_index = arena
-        .algorithms
-        .iter()
-        .position(|algorithm| algorithm.execution.graph_id == "graph-2")
-        .unwrap();
-    arena.entries[grandchild_index]
-        .parent
-        .as_mut()
-        .expect("the grandchild must have an arena parent")
-        .node = usize::MAX;
-    let mut work_control = NoopWorkControl;
-
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = execute_compound_graph_round(
-            &mut root,
-            &arena.entries,
-            &mut arena.graph_slots,
-            &mut arena.algorithms,
-            None,
-            &mut work_control,
-        );
-    }));
-
-    assert!(result.is_err());
-    let child = root.layerless_nodes[0]
-        .nested_graph
-        .as_deref()
-        .expect("the graph detached before the panic must be restored");
-    assert_eq!(child.id, "graph-1");
-    assert_eq!(
-        child.layerless_nodes[0]
-            .nested_graph
-            .as_deref()
-            .map(|graph| graph.id.as_str()),
-        Some("graph-2")
-    );
-    assert!(arena.graph_slots.iter().all(Option::is_none));
-}
-
-#[test]
-fn compound_round_reuses_the_arena_graph_slots() {
-    let mut root = deep_compound_chain(8);
-    let mut arena = CompoundGraphArena::new(&root);
-    for algorithm in &mut arena.algorithms {
-        algorithm.processors.clear();
-    }
-    let slots_ptr = arena.graph_slots.as_ptr();
-    let slots_capacity = arena.graph_slots.capacity();
-    let mut work_control = NoopWorkControl;
-
-    for _ in 0..2 {
-        execute_compound_graph_round(
-            &mut root,
-            &arena.entries,
-            &mut arena.graph_slots,
-            &mut arena.algorithms,
-            None,
-            &mut work_control,
-        )
-        .unwrap();
-        assert!(arena.graph_slots.iter().all(Option::is_none));
-        assert_eq!(arena.graph_slots.as_ptr(), slots_ptr);
-        assert_eq!(arena.graph_slots.capacity(), slots_capacity);
-    }
-}
-
-#[test]
 fn compound_arena_plan_work_curve_accounts_for_flat_node_scans() {
     for node_count in [8usize, 16, 32, 64, 128] {
         let mut graph = LGraph::new("root", LayeredOptions::default());
@@ -1738,36 +1531,6 @@ fn compound_arena_plan_work_curve_accounts_for_flat_node_scans() {
             node_count + 4
         );
     }
-}
-
-#[test]
-fn compound_arena_plan_rejects_before_materializing_the_index() {
-    let mut graph = deep_compound_chain(32);
-    let required = hierarchy_arena_plan_work_units(&graph).unwrap();
-
-    let mut below = BudgetWorkControl::new(required - 1);
-    assert!(matches!(
-        build_compound_graph_arena_with_work_control(&mut graph, &mut below),
-        Err(PipelineError::Work(WorkError::Interrupted))
-    ));
-    assert_eq!(below.charged, 0);
-    assert_eq!(below.remaining, required - 1);
-
-    let mut exact = BudgetWorkControl::new(required);
-    let exact_arena = build_compound_graph_arena_with_work_control(&mut graph, &mut exact).unwrap();
-    assert_eq!(exact_arena.entries.len(), 32);
-    assert_eq!(exact_arena.graph_slots.len(), 32);
-    assert!(exact_arena.graph_slots.iter().all(Option::is_none));
-    assert_eq!(exact.charged, required);
-    assert_eq!(exact.remaining, 0);
-
-    let mut above = BudgetWorkControl::new(required + 1);
-    let above_arena = build_compound_graph_arena_with_work_control(&mut graph, &mut above).unwrap();
-    assert_eq!(above_arena.entries, exact_arena.entries);
-    assert_eq!(above_arena.algorithms, exact_arena.algorithms);
-    assert_eq!(above_arena.graph_slots.len(), exact_arena.graph_slots.len());
-    assert_eq!(above.charged, required);
-    assert_eq!(above.remaining, 1);
 }
 
 #[test]
