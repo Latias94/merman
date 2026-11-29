@@ -417,11 +417,15 @@ pub(super) struct PreparedNodes<'a> {
     nodes: Vec<NodePaint>,
     rows: Vec<SceneText<'a>>,
     depth_surfaces: usize,
+    non_solid_emphasis: bool,
 }
 
 impl<'a> PreparedNodes<'a> {
-    pub(super) fn new(count: usize) -> Result<Self> {
-        let mut prepared = Self::default();
+    pub(super) fn new(count: usize, non_solid_emphasis: bool) -> Result<Self> {
+        let mut prepared = Self {
+            non_solid_emphasis,
+            ..Self::default()
+        };
         reserve(&mut prepared.nodes, count)?;
         reserve(&mut prepared.rows, count)?;
         Ok(prepared)
@@ -498,6 +502,15 @@ impl<'a> PreparedNodes<'a> {
             .prepared_nodes
             .node(id)
             .ok_or_else(|| invalid("missing Flowchart terminal node style"))?;
+        if self.non_solid_emphasis
+            && matches!(
+                shape,
+                FlowchartShape::Stadium | FlowchartShape::Circle | FlowchartShape::Diamond
+            )
+            && !terminal.selection.theme_style().is_empty()
+        {
+            return Err(unsupported(meter, "flowchart-native-material"));
+        }
         let height = layout
             .label_height
             .filter(|height| height.is_finite() && *height > 0.0)
@@ -683,6 +696,27 @@ mod tests {
             center(),
             Side::Right,
             &at(15.0),
+        ));
+    }
+
+    #[test]
+    fn compact_shoal_keeps_the_fixed_port_when_both_outlines_miss() {
+        let solved = ShapePortProfile::rectangle(100.0, 60.0);
+        let painted = ShapePortProfile::rounded_rectangle(100.0, 60.0, 20.0, 20.0);
+        assert_ne!(solved.outline(), painted.outline());
+        let center = LayoutPoint { x: 75.0, y: 80.0 };
+        let point = LayoutPoint { x: 125.0, y: 111.0 };
+        let port = RoutePoint::new(point.x, point.y, Axis::Horizontal);
+        for profile in [&solved, &painted] {
+            assert!(profile.try_contact(&center, Side::Right, port).is_none());
+            assert_eq!(profile.contact(&center, Side::Right, port), port);
+        }
+        assert!(same_rectangle_contact(
+            &solved,
+            20.0,
+            center,
+            Side::Right,
+            &point,
         ));
     }
 }

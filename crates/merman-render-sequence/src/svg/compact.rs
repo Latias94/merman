@@ -689,7 +689,7 @@ fn project_number_badge(
     number: f64,
     center: [f64; 2],
     fill: SceneColor,
-) -> Result<()> {
+) -> Result<Bounds> {
     if font.is_none() {
         let typography = prepared.typography();
         let message = typography.message();
@@ -714,14 +714,15 @@ fn project_number_badge(
         )?);
     }
     let label = Label::retain(Cow::Owned(format_sequence_number(number)), projected.meter)?;
-    projected.item(Item::Circle(SceneCircle {
+    let circle = SceneCircle {
         center,
         radius: css::SEQUENCE_NUMBER_PAINT_RADIUS,
         paint: ScenePaint {
             fill: Some(fill),
             stroke: None,
         },
-    }))?;
+    };
+    projected.item(Item::Circle(circle))?;
     projected.item(Item::Text {
         label,
         role: TextRole::SequenceNumber,
@@ -729,7 +730,10 @@ fn project_number_badge(
         dy: 0.0,
         anchor: SceneTextAnchor::Middle,
         baseline: SceneTextBaseline::Alphabetic,
-    })
+    })?;
+    let [center_x, center_y] = circle.center.map(canonicalize_number);
+    let diameter = 2.0 * circle.radius;
+    Ok(Bounds::from_center(center_x, center_y, diameter, diameter))
 }
 
 fn allow_message(message: &SequenceMessage, meter: &OperationWorkMeter) -> Result<()> {
@@ -1093,7 +1097,7 @@ fn prepare_sequence_compact<'a>(
     let always_number = config.get_bool("sequence.showSequenceNumbers") == Some(true);
     let mut numbering = (always_number || message_admission.has_visible_autonumber)
         .then(|| SequenceNumbering::new(always_number, settings.activation_width));
-    let mut loop_paint = SequenceMessagePaintPlan::default();
+    let mut compact_message_paint = SequenceMessagePaintPlan::default();
     for (index, message) in model.messages.iter().enumerate() {
         checks.checkpoint_loop(index)?;
         let Some(semantics) = message.signal_semantics() else {
@@ -1201,7 +1205,7 @@ fn prepare_sequence_compact<'a>(
                 let emitted = points.map(|(axis_x, axis_y)| {
                     (canonicalize_number(axis_x), canonicalize_number(axis_y))
                 });
-                loop_paint.include_shaft(emitted, shaft.width, semantics);
+                compact_message_paint.include_shaft(emitted, shaft.width, semantics);
             }
         } else {
             projected.line([from.x, from.y], [to.x, to.y], shaft, markers)?;
@@ -1212,7 +1216,7 @@ fn prepare_sequence_compact<'a>(
                 let center_x = numbering
                     .marker_x(&nodes, message, from.x, to.x)
                     .unwrap_or(from.x);
-                project_number_badge(
+                let badge_bounds = project_number_badge(
                     &mut projected,
                     &mut fonts[TextRole::SequenceNumber as usize],
                     prepared,
@@ -1220,15 +1224,7 @@ fn prepare_sequence_compact<'a>(
                     [center_x, from.y],
                     signal_color,
                 )?;
-                if is_self {
-                    let diameter = 2.0 * css::SEQUENCE_NUMBER_PAINT_RADIUS;
-                    loop_paint.include_bounds(Bounds::from_center(
-                        canonicalize_number(center_x),
-                        canonicalize_number(from.y),
-                        diameter,
-                        diameter,
-                    ));
-                }
+                compact_message_paint.include_bounds(badge_bounds);
             }
         }
         projected.group(SceneRole::Edge, start)?;
@@ -1277,7 +1273,7 @@ fn prepare_sequence_compact<'a>(
         native_width.map(f64::from).unwrap_or(0.0) / 2.0,
         &[
             message_bounds.as_ref(),
-            loop_paint.bounds.as_ref(),
+            compact_message_paint.bounds.as_ref(),
             note_bounds.as_ref(),
             activation_bounds.as_ref(),
             lifeline_bounds.as_ref(),

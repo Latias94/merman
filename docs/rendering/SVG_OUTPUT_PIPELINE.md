@@ -112,8 +112,8 @@ let svg = Renderer::new().render_svg_with(
   Plain node labels may wrap between whole words. Literal edge labels use the prepared anchor,
   text rows, and background paint. Markdown edge labels and math still require parity output.
   Expanded subgraphs use the prepared frames, plain titles, and layout-root paint order.
-  Collapsed subgraphs, authored subgraph styles, and titles that need a route-overlap halo
-  still require parity output.
+  Collapsed subgraphs, empty Dagre subgraphs, authored subgraph styles, and titles that need
+  a route-overlap halo still require parity output.
   Normal, dotted, and thick shafts support no arrowhead, a point at the end, or a point at each
   end. Other endpoint styles and authored edge paint still require parity output.
   Stadiums use a smooth capsule from the family's measured dimensions rather than the parity
@@ -132,7 +132,9 @@ let svg = Renderer::new().render_svg_with(
   on rectangular nodes. Flowchart also paints hard shadows for stadium, diamond, and circle
   nodes using the same contours as their foregrounds. Cylinders and hexagons have no shadow
   silhouette in this family. A fully transparent canvas suppresses theme canvas textures. A
-  visible textured canvas or a blurred elevation still requires the parity producer.
+  visible textured canvas or a blurred elevation still requires the parity producer. Flowchart
+  also rejects non-solid Theme v2 fills for subgraphs and emphasis shapes when those fills would
+  be used.
 
 The compact writer emits native SVG without Mermaid compatibility styles or `<foreignObject>`
 labels. Unsupported families, constructs, or transforms return an explicit error. The profile is

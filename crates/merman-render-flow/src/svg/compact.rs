@@ -14,6 +14,7 @@ use merman_render_core::route_paint::RouteCommand;
 use merman_render_core::{Bounds, LayoutLabel};
 use merman_render_core::{
     Error, Result,
+    number_format::canonicalize_number,
     paint_scene::{
         self, PaintScene, SceneBox, SceneClipWindow, SceneColor, SceneFontFamily, SceneItem,
         SceneMarkerRef, SceneMetadata, ScenePaint, ScenePath, ScenePathCommand, SceneRole,
@@ -515,8 +516,16 @@ fn render_scene(
             .rotation_radius()
     });
 
+    let native_roles = services.native_family_theme.map(|theme| &theme.roles);
+    if cluster_count != 0
+        && native_roles.is_some_and(|roles| !matches!(roles.surface_container, Paint::Solid(_)))
+    {
+        return Err(unsupported(meter, "flowchart-native-material"));
+    }
+    let non_solid_emphasis =
+        native_roles.is_some_and(|roles| !matches!(roles.surface_emphasis, Paint::Solid(_)));
     let mut clusters = Clusters::new(cluster_count)?;
-    let mut prepared_nodes = PreparedNodes::new(node_count)?;
+    let mut prepared_nodes = PreparedNodes::new(node_count, non_solid_emphasis)?;
     if let Some((order, offsets)) = order.as_ref().zip(group_offsets.as_mut()) {
         for &(cluster, world_y) in &order.clusters {
             clusters.push(
@@ -700,12 +709,9 @@ fn render_scene(
             route_bounds.max_y,
         ) + translation;
         bounds = bounds.union(shaft);
-        if line_color.alpha > 0.0 && (thick || start_marker || end_marker) {
-            let mut ink = shaft;
-            if thick {
-                let outset = stroke_width / 2.0 * SVG_DEFAULT_MITER_LIMIT;
-                ink = ink.inflate(outset, outset);
-            }
+        if line_color.alpha > 0.0 {
+            let miter_outset = canonicalize_number(stroke_width) / 2.0 * SVG_DEFAULT_MITER_LIMIT;
+            let mut ink = shaft.inflate(miter_outset, miter_outset);
             for (command, diameter) in [
                 (
                     commands.get(start),

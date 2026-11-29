@@ -452,6 +452,76 @@ fn compact_sequence_badges_keep_parity_counter_positions_and_paint() {
 
 #[cfg(feature = "native-compact")]
 #[test]
+fn compact_sequence_fits_non_self_autonumber_badges_with_zero_margins() {
+    use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+
+    const SOURCE: &str = "\
+---
+config:
+  look: classic
+  theme: default
+  sequence:
+    width: 12
+    wrapPadding: 0
+    diagramMarginX: 0
+    diagramMarginY: 0
+    mirrorActors: false
+---
+sequenceDiagram
+    participant A
+    participant B
+    autonumber 9
+    A->>B: X
+    B-->>A: Y
+";
+    let output = standalone(SOURCE, compact_request()).unwrap();
+    let document = roxmltree::Document::parse(output.svg()).unwrap();
+    let root = document.root_element();
+    let [left, top, width, height]: [f64; 4] = root
+        .attribute("viewBox")
+        .unwrap()
+        .split_ascii_whitespace()
+        .map(|value| value.parse().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let badges = root
+        .descendants()
+        .filter(|node| node.has_tag_name("circle"))
+        .collect::<Vec<_>>();
+    assert_eq!(badges.len(), 2);
+    for badge in badges {
+        let [center_x, center_y, radius] =
+            ["cx", "cy", "r"].map(|key| badge.attribute(key).unwrap().parse::<f64>().unwrap());
+        assert!(center_x - radius >= left && center_x + radius <= left + width);
+        assert!(center_y - radius >= top && center_y + radius <= top + height);
+    }
+
+    let elements = root
+        .descendants()
+        .filter(roxmltree::Node::is_element)
+        .count();
+    let with_element_cap = |maximum| {
+        let mut request = compact_request();
+        request.environment = request.environment.with_resource_policy(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxSvgElements, maximum)
+                .unwrap(),
+        );
+        standalone(SOURCE, request)
+    };
+    assert_eq!(with_element_cap(elements).unwrap().svg(), output.svg());
+    assert!(matches!(
+        with_element_cap(elements - 1),
+        Err(RenderError::ResourceLimitExceeded(limit))
+            if limit.id == "max_svg_elements"
+                && limit.maximum == (elements - 1) as u64
+                && limit.actual == elements as u64
+    ));
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
 fn compact_sequence_has_visible_svg_and_locally_scoped_markers() {
     for diagram_id in ["compact-client", "compact-server"] {
         let mut request = compact_request();
@@ -728,6 +798,8 @@ fn compact_sequence_paints_rects_and_native_frames_beneath_the_actors() {
 #[cfg(feature = "native-compact")]
 #[test]
 fn compact_sequence_rejects_unresolved_rect_paint_without_falling_back() {
+    use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+
     let source = FRAMED_RECTS.replace("#213243", "currentColor");
     assert!(
         standalone(&source, SvgRequest::default())
@@ -735,10 +807,16 @@ fn compact_sequence_rejects_unresolved_rect_paint_without_falling_back() {
             .svg()
             .contains(r#"fill="currentColor""#)
     );
-    let error = standalone(&source, compact_request())
-        .map(|_| ())
-        .unwrap_err();
-    assert_eq!(compact_unsupported(error), "unresolved-paint");
+    let mut limited = compact_request();
+    limited.environment = limited.environment.with_resource_policy(
+        RenderResourcePolicy::interactive()
+            .with_limit(ResourceLimitId::MaxSvgElements, 1)
+            .unwrap(),
+    );
+    for request in [compact_request(), limited] {
+        let error = standalone(&source, request).map(|_| ()).unwrap_err();
+        assert_eq!(compact_unsupported(error), "unresolved-paint");
+    }
 }
 
 #[cfg(feature = "native-compact")]

@@ -296,6 +296,58 @@ fn compact_flowchart_edge_strokes_keep_both_arrowheads_in_a_tight_viewport() {
 
 #[cfg(feature = "layout-dagre")]
 #[test]
+fn compact_flowchart_edge_strokes_keep_markerless_miter_ink_in_the_viewport() {
+    let config = FLOWCHART_CONFIG.replace(
+        "  flowchart:",
+        "  themeVariables:\n    fontSize: 1px\n  flowchart:\n    padding: \"0\"",
+    );
+    for (operator, dash) in [("---", None), ("-.-", Some("2 2"))] {
+        let body = format!("flowchart LR\nA {operator} B\nA {operator} B\nA {operator} B");
+        let parity = render_with_config(&config, &body, SvgRequest::default()).unwrap();
+        let compact = render_with_config(&config, &body, compact_request()).unwrap();
+        let parity = roxmltree::Document::parse(&parity).unwrap();
+        let compact = roxmltree::Document::parse(&compact).unwrap();
+        let root = compact.root_element();
+        let paths = shafts(root);
+        assert_eq!(paths.len(), 3);
+        assert_eq!(paths, shafts(parity.root_element()));
+        let (shaft, points) = shaft_nodes(root)
+            .zip(paths)
+            .min_by(|(_, left), (_, right)| left[3].total_cmp(&right[3]))
+            .unwrap();
+        assert_eq!(shaft.attribute("stroke-dasharray"), dash);
+        for attribute in [
+            "marker-start",
+            "marker-end",
+            "stroke-linejoin",
+            "stroke-linecap",
+        ] {
+            assert_eq!(shaft.attribute(attribute), None);
+        }
+        let [start_x, start_y, bend_x, bend_y, end_x, end_y] = points[..] else {
+            panic!("expected a two-segment shaft, got {points:?}");
+        };
+        let run = bend_x - start_x;
+        let rise = start_y - bend_y;
+        assert!(run > 0.0 && rise > 0.0);
+        assert_eq!(start_y, end_y);
+        assert!((end_x - bend_x - run).abs() < 1e-6);
+        let first_length = run.hypot(rise);
+        if dash.is_some() {
+            let phase = first_length.rem_euclid(4.0);
+            assert!(phase > 0.0 && phase < 2.0);
+        }
+        let miter_ratio = first_length / run;
+        assert!(miter_ratio > 1.0 && miter_ratio < 4.0);
+        let stroke_width: f64 = shaft.attribute("stroke-width").unwrap().parse().unwrap();
+        let ink_top = bend_y - stroke_width / 2.0 * miter_ratio;
+        let [_, top, _, _] = paint::view_box(root);
+        assert!(top <= ink_top + 1e-6, "{operator}: {top} clips {ink_top}");
+    }
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
 fn compact_flowchart_edge_strokes_keep_the_exact_marker_element_boundary() {
     for (operator, marker_elements) in [("---", 0), ("-->", 3), ("<-->", 5)] {
         let body = format!("flowchart LR\nA[Plan] {operator} B[Ship]");
@@ -770,6 +822,75 @@ fn assert_compact_unsupported(result: Result<String, RenderError>, expected: &st
     };
     assert_eq!(profile, SvgOutputProfile::NativeCompact);
     assert_eq!(reason, expected);
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn compact_flowchart_dagre_refuses_collapsed_and_empty_subgraphs() {
+    for (group, body, reason) in [
+        (
+            "Hidden",
+            "flowchart LR\nsubgraph Hidden[Hidden]\nA[Plan]\nend\nHidden@{view: collapsed}\nB[Ship]",
+            "flowchart-collapsed-cluster",
+        ),
+        (
+            "Empty",
+            "flowchart LR\nsubgraph Empty[Empty]\nend\nB[Ship]",
+            "flowchart-empty-cluster",
+        ),
+    ] {
+        let parity = render(body, SvgRequest::default()).unwrap();
+        let parity = roxmltree::Document::parse(&parity).unwrap();
+        assert!(parity.descendants().any(|node| {
+            node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some(group)
+        }));
+        assert_compact_unsupported(render(body, compact_request()), reason);
+    }
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn compact_flowchart_refuses_reachable_native_gradients() {
+    let examples: [(&str, &[&str]); 2] = [
+        (
+            "surface.container",
+            &["flowchart LR\nsubgraph Group[Review section]\nA[Plan] --> B[Ship]\nend"],
+        ),
+        (
+            "surface.emphasis",
+            &[
+                "flowchart LR\nA([Plan])",
+                "flowchart LR\nA((Plan))",
+                "flowchart LR\nA{Plan}",
+            ],
+        ),
+    ];
+    for (role, examples) in examples {
+        let themed = |paint: serde_json::Value| {
+            let document = serde_json::json!({
+                "schema_version": 2,
+                "extends": "monograph",
+                "roles": { (role): paint },
+            });
+            let theme = ThemeCompiler::new()
+                .compile_json(&serde_json::to_vec(&document).unwrap(), None)
+                .unwrap();
+            compact_request().with_native_theme(ThemeSelection::compiled(theme))
+        };
+        let gradient = themed(serde_json::json!({
+            "kind": "linear_gradient",
+            "stops": [
+                { "offset": 0.0, "color": "#E7EFF7" },
+                { "offset": 1.0, "color": "#C3D5E7" },
+            ],
+        }));
+        render("flowchart LR\nA[Plan] --> B[Ship]", gradient.clone()).unwrap();
+        let solid = themed(serde_json::json!("#E7EFF7"));
+        for &body in examples {
+            render(body, solid.clone()).unwrap();
+            assert_compact_unsupported(render(body, gradient.clone()), "flowchart-native-material");
+        }
+    }
 }
 
 #[cfg(feature = "layout-dagre")]

@@ -1081,7 +1081,9 @@ A->>A: Following
     });
 
     let meter = Arc::new(OperationWorkMeter::new_with_control(
-        budget,
+        budget
+            .with_limit(ResourceLimitId::MaxSvgElements, 1)
+            .unwrap(),
         measurer.control.clone(),
     ));
     with_measured_pair(SOURCE, meter, None, None, &measurer, |request, policy| {
