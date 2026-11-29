@@ -67,6 +67,16 @@ use std::sync::Mutex;
 /// - side-effect free (no global mutations),
 /// - non-panicking (return `None` to decline handling).
 pub trait MathRenderer: std::fmt::Debug {
+    #[doc(hidden)]
+    fn prepare_renderer_owned_label(
+        &self,
+        _request: PrepareMathLabelRequest<'_>,
+        _work: &std::sync::Arc<crate::resources::OperationWorkMeter>,
+    ) -> Result<Option<std::sync::Arc<PreparedMathLabel>>, crate::resources::OperationWorkError>
+    {
+        Ok(None)
+    }
+
     /// Attempts to render math fragments within an HTML label string.
     ///
     /// If the renderer declines to handle the input, it should return `None`.
@@ -496,6 +506,20 @@ impl RatexMathRenderer {
 
 #[cfg(feature = "math")]
 impl MathRenderer for RatexMathRenderer {
+    fn prepare_renderer_owned_label(
+        &self,
+        request: PrepareMathLabelRequest<'_>,
+        work: &std::sync::Arc<crate::resources::OperationWorkMeter>,
+    ) -> Result<Option<std::sync::Arc<PreparedMathLabel>>, crate::resources::OperationWorkError>
+    {
+        Ok(
+            match ConfiguredMathBackend::CompiledRatex.prepare(request, work)? {
+                MathPreparationOutcome::Prepared(label) => Some(label),
+                MathPreparationOutcome::Unavailable(_) => None,
+            },
+        )
+    }
+
     fn render_html_label(&self, text: &str, _config: &PresentationConfig) -> Option<String> {
         if !text.contains("$$") {
             return None;

@@ -1409,6 +1409,8 @@ impl BuiltinFamilyArtifact<'_> {
             }
             #[cfg(feature = "diagram-sequence")]
             Self::Sequence(artifact) => artifact.layout.math_sidecar().prepared_math_evidence(),
+            #[cfg(feature = "diagram-usecase")]
+            Self::Usecase(artifact) => artifact.layout().math_evidence.clone(),
             _ => PreparedMathEvidenceLease::default(),
         }
     }

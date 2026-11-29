@@ -8,7 +8,9 @@ use merman_core::presentation::SourcePresentationConfig;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::LayoutOptions;
 use merman_render::environment::RenderEnvironment;
-use merman_render::family;
+use merman_render::family::{self, RenderedFamilySvg};
+#[cfg(feature = "diagram-usecase")]
+use merman_render::svg::SvgPipeline;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use serde_json::json;
 
@@ -16,7 +18,7 @@ const FORMULAS: &str = r"$$\frac{1}{2}$$$$\textcolor{black}{\sum_{k=1}^{n} k}$$"
 const FONT_SIZE: f64 = 20.0;
 const FOREGROUND: &str = "#ddeeff";
 
-fn render(source: &str, layout: &str) -> String {
+fn render(source: &str, layout: &str) -> RenderedFamilySvg {
     let parsed = MermaidEngine::new()
         .with_site_config(SourcePresentationConfig::from_value(json!({
             "layout": layout,
@@ -40,8 +42,6 @@ fn render(source: &str, layout: &str) -> String {
         .unwrap()
         .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
         .unwrap()
-        .svg()
-        .to_owned()
 }
 
 fn containing_label<'a, 'input>(node: roxmltree::Node<'a, 'input>) -> roxmltree::Node<'a, 'input> {
@@ -50,9 +50,10 @@ fn containing_label<'a, 'input>(node: roxmltree::Node<'a, 'input>) -> roxmltree:
         .unwrap()
 }
 
-fn assert_math_label(source: &str, layout: &str) {
-    let svg = render(source, layout);
-    let document = roxmltree::Document::parse(&svg).unwrap();
+fn assert_math_label(source: &str, layout: &str, ink: &str) {
+    let rendered = render(source, layout);
+    let svg = rendered.svg();
+    let document = roxmltree::Document::parse(svg).unwrap();
     let formulas: Vec<_> = document
         .descendants()
         .filter(|node| node.has_tag_name("svg") && node.parent_element().is_some())
@@ -91,7 +92,7 @@ fn assert_math_label(source: &str, layout: &str) {
         svg.contains(&format!(".edgeLabel{{color:{FOREGROUND}")),
         "{layout}"
     );
-    for (formula, expected) in formulas.into_iter().zip(["currentColor", "rgba(0,0,0,1)"]) {
+    for (formula, expected) in formulas.into_iter().zip([ink, "rgba(0,0,0,1)"]) {
         let mut painted = 0;
         for element in formula.descendants().filter(|node| node.is_element()) {
             for property in ["fill", "stroke"] {
@@ -115,16 +116,56 @@ fn assert_math_label(source: &str, layout: &str) {
 #[test]
 fn class_relationship_math_matches_the_dark_label_font_and_foreground() {
     let source = format!("classDiagram\nclass A\nclass B\nA --> B : {FORMULAS}\n");
-    assert_math_label(&source, "dagre");
+    assert_math_label(&source, "dagre", "currentColor");
     #[cfg(feature = "layout-elk")]
-    assert_math_label(&source, "elk");
+    assert_math_label(&source, "elk", "currentColor");
 }
 
 #[cfg(feature = "diagram-usecase")]
 #[test]
 fn usecase_relationship_math_matches_the_dark_label_font_and_foreground() {
     let source = format!("usecase-beta\nA -- \"{FORMULAS}\" --> B\n");
-    assert_math_label(&source, "dagre");
+    assert_math_label(&source, "dagre", "rgba(221,238,255,1)");
     #[cfg(feature = "layout-elk")]
-    assert_math_label(&source, "elk");
+    assert_math_label(&source, "elk", "rgba(221,238,255,1)");
+}
+
+#[cfg(feature = "diagram-usecase")]
+#[test]
+fn usecase_foreign_object_math_has_a_native_projection_with_both_formulas() {
+    let source = format!("usecase-beta\nA -- \"{FORMULAS}\" --> B\n");
+    let rendered = render(&source, "dagre");
+    let svg = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+    let document = roxmltree::Document::parse(svg.svg().as_str()).unwrap();
+    let use_node = document
+        .descendants()
+        .find(|node| {
+            node.has_tag_name("use")
+                && node.attribute("class") == Some("merman-prepared-math-native")
+        })
+        .unwrap();
+    let target_id = use_node
+        .attribute("href")
+        .unwrap()
+        .strip_prefix('#')
+        .unwrap();
+    let definition = document
+        .descendants()
+        .find(|node| node.attribute("id") == Some(target_id))
+        .unwrap();
+    let formulas: Vec<_> = definition
+        .descendants()
+        .filter(|node| node.has_tag_name("svg"))
+        .collect();
+    assert_eq!(formulas.len(), 2);
+    assert!(
+        formulas
+            .iter()
+            .all(|formula| formula.descendants().any(|node| node.has_tag_name("path")))
+    );
+    assert!(
+        !document
+            .descendants()
+            .any(|node| node.has_tag_name("foreignObject"))
+    );
 }

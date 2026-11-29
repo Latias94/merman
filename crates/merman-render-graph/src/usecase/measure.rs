@@ -3,7 +3,6 @@ use merman_model::families::usecase::{
     UsecaseArrowType, UsecaseJsonInfinity, UsecaseJsonNode, UsecaseNodeKind,
     UsecaseRelationshipType,
 };
-use merman_render_core::Error;
 #[cfg(feature = "layout-layered")]
 use merman_render_core::text::literal_label::{
     FlowchartSvgLabelSource, FlowchartSvgWidthMode, flowchart_non_markdown_svg_plain_text,
@@ -14,25 +13,52 @@ use merman_render_core::text::{
     inline_html::{MermaidMarkdownWordType, svg_markdown_word_style},
     measure_wrapped_markdown_with_inline_styles, measure_xhtml_label_fragment_with_terminal_fonts,
 };
-use std::collections::HashSet;
+use merman_render_core::{
+    Error,
+    math::{PrepareMathLabelRequest, PreparedMathLabel, PreparedMathOccurrenceId},
+};
+use std::{cell::Cell, collections::HashSet};
+
+#[derive(Debug)]
+enum UsecaseHtmlContent {
+    Plain(String),
+    Formula(Arc<PreparedMathLabel>),
+}
 
 #[derive(Debug)]
 pub(crate) struct UsecasePreparedHtmlLabel {
-    pub(crate) xhtml: String,
+    content: UsecaseHtmlContent,
     _retained_text: merman_render_core::resources::PreparedTextRetainedReservation,
 }
 
 impl UsecasePreparedHtmlLabel {
-    fn new(xhtml: String, work: &OperationLayoutWorkControl) -> Result<Arc<Self>> {
-        let bytes = xhtml
-            .capacity()
+    fn new(content: UsecaseHtmlContent, work: &OperationLayoutWorkControl) -> Result<Arc<Self>> {
+        let content_bytes = match &content {
+            UsecaseHtmlContent::Plain(xhtml) => xhtml.capacity(),
+            UsecaseHtmlContent::Formula(formula) => formula.retained_bytes(),
+        };
+        let bytes = content_bytes
             .saturating_add(std::mem::size_of::<Self>())
             .saturating_add(2 * std::mem::size_of::<usize>());
         let retained_text = work.reserve_prepared_text_retained_bytes(bytes)?;
         Ok(Arc::new(Self {
-            xhtml,
+            content,
             _retained_text: retained_text,
         }))
+    }
+
+    pub(crate) fn xhtml(&self) -> &str {
+        match &self.content {
+            UsecaseHtmlContent::Plain(xhtml) => xhtml,
+            UsecaseHtmlContent::Formula(formula) => formula.browser_xhtml(),
+        }
+    }
+
+    pub(crate) fn formula(&self) -> Option<&Arc<PreparedMathLabel>> {
+        match &self.content {
+            UsecaseHtmlContent::Formula(label) => Some(label),
+            UsecaseHtmlContent::Plain(_) => None,
+        }
     }
 }
 
@@ -231,6 +257,8 @@ struct LabelContext<'a> {
     config: &'a merman_model::presentation::PresentationConfig,
     measurer: &'a dyn TextMeasurer,
     math_renderer: Option<&'a (dyn merman_render_core::math::MathRenderer + Send + Sync)>,
+    formula_occurrences: (&'static str, &'a Cell<usize>),
+    foreground: &'a str,
     styles: &'a indexmap::IndexMap<String, String>,
     root_font_size: f64,
     layered: bool,
@@ -311,14 +339,59 @@ fn label(
     }
     let source = label_source(text, label_type, context.authored_html);
     let source = source.as_ref();
+    // The generated NBSP terminal has no automatic space breaks. Authored <br/> remains
+    // structural XHTML and is still measured as separate rows with no width constraint.
+    let measurement_width = if html
+        && label_type == UsecaseLabelType::Markdown
+        && merman_render_core::config::config_bool(context.config.as_value(), &["markdownAutoWrap"])
+            == Some(false)
+    {
+        None
+    } else {
+        max_width
+    };
     let math_renderer = context
         .math_renderer
         .filter(|_| merman_render_core::math::contains_delimited_math(source));
-    let html_content = if html {
+    let prepared = if let Some(renderer) = math_renderer.filter(|_| html) {
+        let (role, counter) = context.formula_occurrences;
+        let index = counter.get();
+        counter.set(work.checked_add(index, 1)?);
+        let occurrence = PreparedMathOccurrenceId::indexed(
+            merman_model::family::DiagramFamilyId::USECASE,
+            role,
+            index,
+        );
+        let foreground = context
+            .styles
+            .get("color")
+            .map(|color| color.trim_end_matches("!important").trim())
+            .unwrap_or(context.foreground);
+        work.prepare_renderer_owned_math_label(
+            renderer,
+            PrepareMathLabelRequest::flowchart(
+                source,
+                context.config,
+                &terminal_style,
+                foreground,
+                measurement_width,
+                mode,
+            )
+            .with_text_measurer(context.measurer)
+            .with_occurrence_id(&occurrence),
+        )?
+    } else {
+        None
+    };
+    let html_content = if let Some(formula) = &prepared {
+        Some(UsecaseHtmlContent::Formula(Arc::clone(formula)))
+    } else if html {
         let math =
             merman_render_core::math::render_math_html_label(source, context.config, math_renderer);
-        Some(match (math, label_type) {
-            (Some(content), _) => content,
+        Some(UsecaseHtmlContent::Plain(match (math, label_type) {
+            (Some(content), _) => {
+                merman_render_core::math::mark_math_html_native_unavailable(content)
+            }
             (None, UsecaseLabelType::Text) if context.authored_html => {
                 html_text_label_fragment(source, &mut |units| work.charge_adapter(units))?
             }
@@ -333,20 +406,9 @@ fn label(
                     .unwrap_or(true),
                 )
             }
-        })
+        }))
     } else {
         None
-    };
-    // The generated NBSP terminal has no automatic space breaks. Authored <br/> remains
-    // structural XHTML and is still measured as separate rows with no width constraint.
-    let measurement_width = if html
-        && label_type == UsecaseLabelType::Markdown
-        && merman_render_core::config::config_bool(context.config.as_value(), &["markdownAutoWrap"])
-            == Some(false)
-    {
-        None
-    } else {
-        max_width
     };
     #[cfg(feature = "layout-layered")]
     let (layered_svg, layered_metrics) = if context.layered
@@ -367,7 +429,9 @@ fn label(
     };
     #[cfg(not(feature = "layout-layered"))]
     let layered_metrics: Option<TextMetrics> = None;
-    let mut metrics = if let Some(metrics) = layered_metrics {
+    let mut metrics = if let Some(formula) = prepared {
+        formula.metrics()
+    } else if let Some(metrics) = layered_metrics {
         metrics
     } else {
         merman_render_core::math::math_label_metrics_for_layout(
@@ -382,7 +446,7 @@ fn label(
             },
         )
         .unwrap_or_else(|| {
-            if let Some(content) = html_content.as_deref() {
+            if let Some(UsecaseHtmlContent::Plain(content)) = html_content.as_ref() {
                 measure_xhtml_label_fragment_with_terminal_fonts(
                     context.measurer,
                     content,
@@ -628,6 +692,7 @@ pub(super) fn prepare_layered_boundary_labels(
         css_binding.root_font.font_size
     };
     let boundaries = nodes.iter_mut().filter(|plan| plan.is_boundary);
+    let formula_counter = Cell::new(0);
     for (plan, boundary) in boundaries.zip(&model.boundaries) {
         work.charge_adapter(plan.source_label.len().max(1))?;
         let css = styles(model, &boundary.classes, &boundary.styles);
@@ -644,6 +709,8 @@ pub(super) fn prepare_layered_boundary_labels(
                 config,
                 measurer,
                 math_renderer,
+                formula_occurrences: ("layered-boundary", &formula_counter),
+                foreground: css_binding.title.css(),
                 styles: &css,
                 root_font_size,
                 layered: true,
@@ -669,6 +736,8 @@ fn measure_pass(
         math_renderer,
     } = inputs;
     let config = full_config.as_value();
+    let formula_counter = Cell::new(0);
+    let formula_occurrences = ("label", &formula_counter);
     let sanitize =
         |text: &str| merman_markup::sanitize::sanitize_text(text, full_config.as_config());
     let source_text = |text, kind| sanitize_source_label(text, kind, full_config);
@@ -734,6 +803,12 @@ fn measure_pass(
                 config: full_config,
                 measurer,
                 math_renderer,
+                formula_occurrences,
+                foreground: if actor {
+                    css_binding.actor_text.css()
+                } else {
+                    css_binding.text.css()
+                },
                 styles: &css,
                 root_font_size,
                 layered,
@@ -873,6 +948,8 @@ fn measure_pass(
             config: full_config,
             measurer,
             math_renderer,
+            formula_occurrences,
+            foreground: css_binding.note_text.css(),
             styles: &css,
             root_font_size,
             layered,
@@ -914,6 +991,8 @@ fn measure_pass(
             config: full_config,
             measurer,
             math_renderer,
+            formula_occurrences,
+            foreground: css_binding.text.css(),
             styles: &css,
             root_font_size,
             layered,
@@ -1003,6 +1082,8 @@ fn measure_pass(
             config: full_config,
             measurer,
             math_renderer,
+            formula_occurrences,
+            foreground: css_binding.title.css(),
             styles: &css,
             root_font_size,
             layered,
@@ -1080,6 +1161,8 @@ fn measure_pass(
             config: full_config,
             measurer,
             math_renderer,
+            formula_occurrences,
+            foreground: css_binding.text.css(),
             styles: &css,
             root_font_size,
             layered,

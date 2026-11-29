@@ -328,7 +328,7 @@ fn write_label(
         );
     }
     if html {
-        let content = plan.html.as_ref().map_or("", |label| label.xhtml.as_str());
+        let content = plan.html.as_ref().map_or("", |label| label.xhtml());
         let measured_without_soft_wrap = allow_html_overflow
             && plan.label_type == UsecaseLabelType::Text
             && plan
