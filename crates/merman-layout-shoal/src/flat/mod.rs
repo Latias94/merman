@@ -22,7 +22,10 @@ mod validate;
 
 use crate::scratch::capacity_bytes;
 use crate::work::{LayoutResult, Work, filled};
-use crate::{Axis, Direction, Graph, LayoutError, NodeSpec, Options, Size, WorkError};
+use crate::{
+    Axis, Direction, Graph, LayoutError, NodeSpec, Options, RankConstraint, Size, WorkError,
+};
+use std::borrow::Cow;
 
 pub(crate) use extras::route_corridor as corridor;
 
@@ -48,6 +51,25 @@ impl Link {
             from: self.to,
             to: self.from,
             ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Constraint {
+    from: u32,
+    to: u32,
+    span: u32,
+}
+
+impl Constraint {
+    fn rank_link(self, declaration: u32) -> Link {
+        Link {
+            from: self.from,
+            to: self.to,
+            edge: declaration,
+            span: self.span,
+            weight: 1.0,
         }
     }
 }
@@ -161,6 +183,7 @@ pub(crate) struct Expanded {
     separated_proxies: Vec<(u32, u32)>,
     pred: Csr,
     succ: Csr,
+    constraint_succ: Csr,
     order_scratch: order::OrderScratch,
     position_scratch: position::PositionScratch,
     refine_scratch: refine::RefineScratch,
@@ -182,6 +205,7 @@ struct Component {
     ids: Vec<u32>,
     nodes: Vec<NodeSpec>,
     links: Vec<Link>,
+    constraints: Vec<Constraint>,
     loops: Vec<Loop>,
     margin_left: Vec<f64>,
     margin_right: Vec<f64>,
@@ -327,6 +351,7 @@ impl Expanded {
             + bytes(&self.separated_proxies)
             + csr(&self.pred)
             + csr(&self.succ)
+            + csr(&self.constraint_succ)
             + self.order_scratch.retained_bytes()
             + self.position_scratch.retained_bytes()
             + self.refine_scratch.retained_bytes()
@@ -342,9 +367,9 @@ fn expand_component(
     work: &mut Work<'_>,
     expanded: &mut Expanded,
 ) -> LayoutResult<acyclic::Orientation> {
-    let orientation = boundary::orient(&c.nodes, &c.links, c.boundaries, options, work)?;
-    expand::build(c, &orientation, graph, options, &[], work, expanded)?;
-    Ok(orientation)
+    let ranking = expand::Ranking::new(c, options, work)?;
+    expand::build(c, &ranking, graph, options, &[], work, expanded)?;
+    Ok(ranking.orientation)
 }
 
 fn prepare_component(
@@ -433,18 +458,20 @@ pub(crate) fn compound_order(
     Ok((x, crossings))
 }
 
-pub(crate) fn rank_spans(
+/// Signed logical spans in physical edge order, including zero for physical self-loops.
+pub(crate) fn rank_spans_with_constraints(
     nodes: &[NodeSpec],
     edges: &[(usize, usize)],
+    constraints: &[RankConstraint],
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<i64>> {
     u32::try_from(nodes.len()).map_err(|_| WorkError::ArithmeticOverflow)?;
-    u32::try_from(edges.len()).map_err(|_| WorkError::ArithmeticOverflow)?;
+    let total = validate::rank_link_count(edges.len(), constraints.len())?;
     work.charge(nodes.len())?;
     let boundaries = nodes.iter().any(|n| n.boundary.is_some());
-    work.charge(edges.len())?;
-    let mut links = crate::work::reserved(edges.len())?;
+    work.charge(total)?;
+    let mut links = crate::work::reserved(total)?;
     for (edge, &(from, to)) in edges.iter().enumerate() {
         work.visit(1)?;
         if from >= nodes.len() || to >= nodes.len() {
@@ -460,8 +487,23 @@ pub(crate) fn rank_spans(
             });
         }
     }
+    let physical = links.len();
+    for (i, constraint) in constraints.iter().enumerate() {
+        work.visit(1)?;
+        let (from, to) = validate::constraint_endpoints(constraint, nodes.len())?;
+        if from != to {
+            links.push(
+                Constraint {
+                    from,
+                    to,
+                    span: constraint.min_rank_span,
+                }
+                .rank_link((edges.len() + i) as u32),
+            );
+        }
+    }
     let direction = boundary::orient(nodes, &links, boundaries, options, work)?;
-    let arcs = expand::oriented(&links, &direction.reversed, work)?;
+    let arcs = expand::oriented(Cow::Borrowed(&links), &direction.reversed, work)?;
     let ranks = rank::assign(
         nodes.len(),
         &arcs,
@@ -472,7 +514,7 @@ pub(crate) fn rank_spans(
     )?;
     work.charge(edges.len())?;
     let mut spans = filled(edges.len(), 0)?;
-    for link in &links {
+    for link in &links[..physical] {
         work.visit(1)?;
         let from = ranks[link.from as usize];
         let to = ranks[link.to as usize];
@@ -695,15 +737,16 @@ fn solve_component(
 ) -> LayoutResult<(component_cache::LocalLayout, bool)> {
     let editor_choice = work.editor_choice;
     let mut restored_labels = Vec::new();
-    let orientation = boundary::orient(&c.nodes, &c.links, c.boundaries, &local, work)?;
+    let ranking = expand::Ranking::new(c, &local, work)?;
+    let orientation = &ranking.orientation;
     let reversed = orientation
         .reversed
         .iter()
         .filter(|&&flipped| flipped)
         .count();
     loop {
-        expand::build(c, &orientation, graph, &local, &restored_labels, work, g)?;
-        let crossings = order_component(g, c, &orientation, graph, &local, work)?;
+        expand::build(c, &ranking, graph, &local, &restored_labels, work, g)?;
+        let crossings = order_component(g, c, orientation, graph, &local, work)?;
         let dummies = g.rank.len() - c.nodes.len();
         let fallbacks = g.direct.iter().filter(|&&direct| direct).count();
         let ranks = if options.capture_node_ranks {
@@ -714,7 +757,9 @@ fn solve_component(
         } else {
             Vec::new()
         };
-        let candidate = if let Some(max_width) = mode.fold_at {
+        let candidate = if let Some(max_width) = mode.fold_at
+            && c.constraints.is_empty()
+        {
             fan::fold(g, c, graph, &local, max_width, work)?
         } else {
             None
@@ -730,7 +775,7 @@ fn solve_component(
             ),
             None => {
                 let (drawing, label_gaps) =
-                    draw_with_label_gaps(g, c, &orientation, graph, options, work)?;
+                    draw_with_label_gaps(g, c, orientation, graph, options, work)?;
                 (drawing, label_gaps, dummies, fallbacks, reversed)
             }
         };
@@ -764,7 +809,7 @@ fn solve_component(
                 }
             }
         }
-        if options.compact_ranks && !folded_component {
+        if options.compact_ranks && !folded_component && c.constraints.is_empty() {
             routing::compact_ranks(&mut drawing, c, g, graph, options, work)?;
         }
         if !folded_component && g.routing_scratch.needs_label_clearance {

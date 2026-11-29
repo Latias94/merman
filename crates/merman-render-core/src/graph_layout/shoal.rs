@@ -21,6 +21,8 @@ pub struct NodeHint {
 pub struct Constraints<'a> {
     pub flow_relative_nodes: &'a [(usize, Axis)],
     pub edge_ports: &'a [(shoal::PortSideHint, shoal::PortSideHint)],
+    /// Rank-only relations in the measured graph's node and group index space.
+    pub rank_constraints: &'a [shoal::RankConstraint],
     pub lane_order: &'a [u32],
     pub lane_boundaries: &'a [u32],
     pub capture_ranks: bool,
@@ -46,7 +48,8 @@ fn marker_metrics(marker: Marker) -> shoal::MarkerMetrics {
     }
 }
 
-fn endpoint(endpoint: Endpoint) -> shoal::Endpoint {
+/// Projects a measured endpoint while preserving its node or group index.
+pub fn project_endpoint(endpoint: Endpoint) -> shoal::Endpoint {
     match endpoint {
         Endpoint::Node(index) => shoal::Endpoint::Node(shoal::NodeId(index)),
         Endpoint::Group(index) => shoal::Endpoint::Group(shoal::GroupId(index)),
@@ -133,6 +136,13 @@ pub fn project_input(
         spec.title_position = group.title_position;
         Ok(spec)
     })?;
+    if !placement.constraints.rank_constraints.is_empty() {
+        graph.rank_constraints = project_rows(
+            placement.constraints.rank_constraints.iter().copied(),
+            work,
+            Ok,
+        )?;
+    }
     if !placement.constraints.lane_order.is_empty() {
         graph.lane_order = project_rows(placement.constraints.lane_order.iter(), work, |&id| {
             Ok(shoal::GroupId(id))
@@ -155,7 +165,8 @@ pub fn project_input(
         });
     }
     graph.edges = project_rows(measured.edges.iter().enumerate(), work, |(index, edge)| {
-        let mut spec = shoal::EdgeSpec::new(endpoint(edge.source), endpoint(edge.target));
+        let mut spec =
+            shoal::EdgeSpec::new(project_endpoint(edge.source), project_endpoint(edge.target));
         spec.min_rank_span = edge.min_rank_span;
         spec.weight = edge.weight;
         spec.label = edge.label;

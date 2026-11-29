@@ -3,6 +3,27 @@ use crate::Endpoint;
 use crate::validate;
 use crate::work::{push, reserved};
 
+pub(super) fn rank_link_count(physical: usize, constraints: usize) -> LayoutResult<usize> {
+    let count = physical
+        .checked_add(constraints)
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    u32::try_from(count).map_err(|_| WorkError::ArithmeticOverflow)?;
+    Ok(count)
+}
+
+pub(super) fn constraint_endpoints(
+    constraint: &RankConstraint,
+    nodes: usize,
+) -> LayoutResult<(u32, u32)> {
+    let node = |endpoint| match endpoint {
+        Endpoint::Node(id) if (id.0 as usize) < nodes => Ok(id.0),
+        _ => Err(LayoutError::InvalidInput(
+            "rank constraint endpoint is outside its node array",
+        )),
+    };
+    Ok((node(constraint.source)?, node(constraint.target)?))
+}
+
 #[cfg(test)]
 pub(super) fn components(
     graph: &Graph,
@@ -30,9 +51,9 @@ pub(super) fn partition(
     work.check()?;
     let n = graph.nodes.len();
     let m = graph.edges.len();
-    if n > u32::MAX as usize || m > u32::MAX as usize {
-        return Err(WorkError::ArithmeticOverflow.into());
-    }
+    let constraints_len = graph.rank_constraints.len();
+    u32::try_from(n).map_err(|_| WorkError::ArithmeticOverflow)?;
+    let relations = rank_link_count(m, constraints_len)?;
     if !graph.groups.is_empty() {
         return Err(LayoutError::Unsupported("subgraphs"));
     }
@@ -67,13 +88,22 @@ pub(super) fn partition(
         validate::port(node.size, port)?;
         Ok(id.0)
     };
-    work.charge(m)?;
-    let mut endpoints = reserved(m)?;
+    // Admit both the weak-component endpoints and the local copies of rank constraints.
+    work.charge(
+        relations
+            .checked_add(constraints_len)
+            .ok_or(WorkError::ArithmeticOverflow)?,
+    )?;
+    let mut endpoints = reserved(relations)?;
     for edge in &graph.edges {
         let u = endpoint(edge.source, edge.source_port)?;
         let v = endpoint(edge.target, edge.target_port)?;
         validate::edge(edge)?;
         endpoints.push((u, v));
+    }
+    for constraint in &graph.rank_constraints {
+        work.visit(1)?;
+        endpoints.push(constraint_endpoints(constraint, n)?);
     }
     let whole = all_nodes || boundaries || pinned;
     let adjacency = if whole {
@@ -138,7 +168,8 @@ pub(super) fn partition(
         }
     }
     let mut loop_count = filled(n, 0usize)?;
-    for (e, &(a, b)) in endpoints.iter().enumerate() {
+    let (edge_ends, rank_ends) = endpoints.split_at(m);
+    for (e, &(a, b)) in edge_ends.iter().enumerate() {
         let c = &mut components[owner[a as usize] as usize];
         let spec = &graph.edges[e];
         let from = local[a as usize];
@@ -183,6 +214,20 @@ pub(super) fn partition(
                 reach,
             },
         )?;
+    }
+    for (&(a, b), constraint) in rank_ends.iter().zip(&graph.rank_constraints) {
+        work.visit(1)?;
+        if a != b {
+            let component = &mut components[owner[a as usize] as usize];
+            push(
+                &mut component.constraints,
+                Constraint {
+                    from: local[a as usize],
+                    to: local[b as usize],
+                    span: constraint.min_rank_span,
+                },
+            )?;
+        }
     }
     work.charge_sort(components.len())?;
     components.sort_unstable_by_key(|c| (c.nodes[0].seq, c.ids[0]));

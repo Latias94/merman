@@ -417,7 +417,11 @@ impl Prepared {
         let hierarchy = &topology.hierarchy;
         let refine_ports = hierarchy.lanes.is_none()
             && (2..=options.caps.max_ordered_compound_ports).contains(&hierarchy.borders.len())
-            && graph.edges.len() <= options.caps.max_ordered_compound_edges;
+            && graph
+                .edges
+                .len()
+                .saturating_add(graph.rank_constraints.len())
+                <= options.caps.max_ordered_compound_edges;
         let (ordered, ordered_by_editor) = if refine_ports {
             work.capture_editor_choice(|work| {
                 pre_order::ordered(

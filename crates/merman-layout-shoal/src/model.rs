@@ -535,6 +535,25 @@ impl EdgeSpec {
     }
 }
 
+/// A layout dependency with no painted edge, contact, or route footprint.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RankConstraint {
+    pub source: Endpoint,
+    pub target: Endpoint,
+    pub min_rank_span: u32,
+}
+
+impl RankConstraint {
+    pub fn new(source: Endpoint, target: Endpoint, min_rank_span: u32) -> Self {
+        Self {
+            source,
+            target,
+            min_rank_span,
+        }
+    }
+}
+
 /// Each dense handle indexes its corresponding array. Parallel edges have distinct handles.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -543,6 +562,8 @@ pub struct Graph {
     pub nodes: Vec<NodeSpec>,
     pub groups: Vec<GroupSpec>,
     pub edges: Vec<EdgeSpec>,
+    /// Participate in layered rank and initial order. They have no `EdgeId` or output geometry.
+    pub rank_constraints: Vec<RankConstraint>,
     /// Root groups that form swimlanes, in physical left-to-right or top-to-bottom order.
     /// Each root group must appear exactly once and every node must belong to a lane through
     /// its parent chain. Callers can assign loose items to a synthetic root group in this list.

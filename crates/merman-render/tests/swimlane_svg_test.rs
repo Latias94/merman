@@ -134,6 +134,60 @@ fn explicit_shoal_swimlane_retains_the_family_and_checks_capability() {
 }
 
 #[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_swimlane_keeps_invisible_cross_lane_links_as_rank_constraints() {
+    let source = r#"---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+swimlane-beta TB
+  subgraph intake[Intake]
+    A[Capture]
+    C[Notify]
+  end
+  subgraph review[Review]
+    B[Validate]
+  end
+  A ~~~ B
+  B delivery@-->|Send receipt| C
+  linkStyle 1 stroke:#2879a6
+"#;
+    let (svg, layout, _) = render_constrained_shoal_swimlane(source, &LayoutOptions::default());
+    let find = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+    let (a, b, c) = (find("A"), find("B"), find("C"));
+    assert!(a.layer < b.layer && b.layer < c.layer);
+    assert!(a.y < b.y && b.y < c.y);
+    let [edge] = layout.edges.as_slice() else {
+        panic!("expected one physical edge, got {:?}", layout.edges);
+    };
+    assert_eq!(
+        (edge.id.as_str(), edge.from.as_str(), edge.to.as_str()),
+        ("delivery", "B", "C")
+    );
+    assert!(edge.points.len() >= 2 && edge.label_node_id.is_some());
+
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let path = semantic_element(&doc, "delivery", "edge");
+    assert!(path.attribute("marker-end").is_some());
+    assert!(
+        path.attribute("style")
+            .unwrap_or_default()
+            .contains("#2879a6")
+    );
+    assert_eq!(
+        text_content(semantic_element(&doc, "delivery", "edge-label")),
+        "Send receipt"
+    );
+    assert_eq!(
+        doc.descendants()
+            .filter(|node| node.attribute("data-et") == Some("edge"))
+            .count(),
+        1
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
 fn render_constrained_shoal_swimlane(
     source: &str,
     options: &LayoutOptions,

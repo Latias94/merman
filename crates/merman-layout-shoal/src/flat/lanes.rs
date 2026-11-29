@@ -261,7 +261,54 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NoopWorkControl;
+    use crate::{EdgeSpec, NodeId, NodeSpec, NoopWorkControl, RankConstraint};
+
+    #[test]
+    fn rank_constraints_span_columns_without_allocating_lane_routes() {
+        let graph = Graph {
+            nodes: (0..3)
+                .map(|seq| {
+                    NodeSpec::new(
+                        Size {
+                            width: 24.0,
+                            height: 16.0,
+                        },
+                        seq,
+                    )
+                })
+                .collect(),
+            edges: vec![EdgeSpec::new(NodeId(1).into(), NodeId(2).into())],
+            rank_constraints: vec![RankConstraint::new(NodeId(0).into(), NodeId(1).into(), 1)],
+            ..Graph::default()
+        };
+        let columns = [Column {
+            min_width: 60.0,
+            padding: [10.0, 10.0],
+        }; 2];
+        let items = [1, 0, 0];
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let order = ColumnOrder::new(&columns, &items, &mut work).unwrap();
+        let options = Options {
+            capture_node_ranks: true,
+            ..Options::default()
+        };
+        let (drawing, _) = run(
+            &graph,
+            &options,
+            &mut Expanded::default(),
+            &items,
+            &columns,
+            &order,
+            &mut work,
+        )
+        .unwrap();
+        assert_eq!(drawing.node_ranks, [0, 1, 2]);
+        assert!(drawing.nodes[1].x < drawing.nodes[0].x);
+        assert_eq!(drawing.edges.len(), 1);
+        assert_eq!(drawing.stats.dummy_nodes, 0);
+        assert_eq!(drawing.stats.direct_fallback_edges, 0);
+    }
 
     #[test]
     fn empty_columns_can_share_a_boundary_without_hiding_precision_loss() {

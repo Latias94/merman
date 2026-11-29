@@ -3,8 +3,8 @@
 use super::prepare::{normalize_direction, synthetic_node};
 use super::working::{WorkingLayout, WorkingNode, WorkingNodeKind};
 use crate::flowchart::{
-    FlowchartRenderModelRef, FlowchartShape, FlowchartSvgLabelOwner,
-    FlowchartSvgLabelSidecarBuilder, resolve_flowchart_shape,
+    FlowchartShape, FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder,
+    resolve_flowchart_shape,
 };
 use crate::graph_layout::axis_clearance::AxisClearance;
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
@@ -19,11 +19,13 @@ use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{LayoutNode, LayoutPoint, SwimlaneDirection, SwimlaneTitleRect};
 use crate::{Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result};
+use merman_layout_shoal::RankConstraint;
 use merman_model::presentation::PresentationConfig;
+use merman_render_core::graph_layout::shoal::project_endpoint;
 use merman_render_core::route_types::Marker;
 use merman_render_flow::node_geometry::contour as flow_contour;
 use merman_render_flow::projection::{FlowchartEdgeKey, ProjectedFlowchartEdge};
-use merman_render_flow::swimlane::config::SwimlaneConfig;
+use merman_render_flow::swimlane::CanonicalFlowSwimlaneInput;
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
@@ -40,6 +42,7 @@ struct Bindings {
     group_slots: Vec<usize>,
     profiles: Vec<ShapePortProfile>,
     markers: Vec<(Marker, Marker)>,
+    rank_constraints: Vec<RankConstraint>,
 }
 
 type PaintInputs<'a> = (
@@ -76,24 +79,20 @@ fn invalid_endpoint(id: &str) -> Error {
 }
 
 pub(super) fn solve(
-    working: &mut WorkingLayout,
-    view: &FlowchartRenderModelRef<'_>,
-    visible_edges: &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
+    input: CanonicalFlowSwimlaneInput<'_, '_>,
     effective_config: &PresentationConfig,
-    (config, routing): (SwimlaneConfig, RoutingStyle),
+    routing: RoutingStyle,
     execution: &LayoutExecution<'_>,
     paint: PaintInputs<'_>,
 ) -> Result<SwimlaneShoal> {
     let mut work = OperationLayoutWorkControl::new(execution.work_meter());
-    let (graph, columns, bindings) = measure(
+    let (graph, columns, bindings) = measure(&input, effective_config, routing, paint, &mut work)?;
+    let CanonicalFlowSwimlaneInput {
         working,
-        view,
+        render_model: view,
         visible_edges,
-        effective_config,
-        (config, routing),
-        paint,
-        &mut work,
-    )?;
+        ..
+    } = input;
     let ids = |&slot: &usize| working.nodes[slot].id.as_str();
     let edge_ports = columns.edge_ports(&graph, &mut work)?;
     let pool_width = if execution.adaptation == LayoutAdaptation::FitWidth {
@@ -126,6 +125,7 @@ pub(super) fn solve(
             lane_order: &columns.order,
             lane_boundaries: &columns.boundaries,
             edge_ports: &edge_ports,
+            rank_constraints: &bindings.rank_constraints,
             capture_ranks: true,
             // Pool header minima were apportioned to the child columns on the authored axis.
             allow_turn: !columns.has_expanded_shells(),
@@ -154,14 +154,16 @@ fn is_lane_shell(node: &WorkingNode) -> bool {
 }
 
 fn measure(
-    working: &WorkingLayout,
-    view: &FlowchartRenderModelRef<'_>,
-    visible_edges: &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
+    input: &CanonicalFlowSwimlaneInput<'_, '_>,
     effective_config: &PresentationConfig,
-    (config, routing): (SwimlaneConfig, RoutingStyle),
+    routing: RoutingStyle,
     (labels, edge_styles): PaintInputs<'_>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(MeasuredGraph, columns::Columns, Bindings)> {
+    let working = &*input.working;
+    let view = &input.render_model;
+    let visible_edges = input.visible_edges;
+    let config = input.config;
     work.charge_adapter(working.nodes.len())?;
     let flow = direction(working.direction);
     let horizontal = matches!(flow, Direction::Left | Direction::Right);
@@ -344,15 +346,28 @@ fn measure(
         profiles.push(profile);
     }
     columns.reserve_shell_titles(&mut graph, work)?;
+    let endpoint = |id: &str| {
+        endpoints
+            .get(id)
+            .copied()
+            .ok_or_else(|| invalid_endpoint(id))
+    };
+    work.charge_adapter(input.rank_edges.len())?;
+    let mut rank_constraints = Vec::new();
+    rank_constraints
+        .try_reserve_exact(input.rank_edges.len())
+        .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+    for (_, edge) in input.rank_edges {
+        work.charge_adapter(0)?;
+        rank_constraints.push(RankConstraint::new(
+            project_endpoint(endpoint(edge.from)?),
+            project_endpoint(endpoint(edge.to)?),
+            index(edge.semantic.length.max(1), work)?,
+        ));
+    }
     let mut markers = Vec::with_capacity(visible_edges.len());
     for ((key, edge), binding) in visible_edges.iter().zip(&working.original_edges) {
         work.charge_adapter(1)?;
-        let endpoint = |id: &str| {
-            endpoints
-                .get(id)
-                .copied()
-                .ok_or_else(|| invalid_endpoint(id))
-        };
         let label = binding.label_node_id.as_ref().map(|id| &working.nodes[id]);
         let paint = edge_styles.marker_metrics_for(*key, edge.semantic, neo)?;
         markers.push(paint);
@@ -381,6 +396,7 @@ fn measure(
             group_slots,
             profiles,
             markers,
+            rank_constraints,
         },
     ))
 }
@@ -434,6 +450,7 @@ impl Bindings {
             group_slots,
             profiles,
             markers,
+            ..
         } = self;
         let turned = direction(working.direction) != solved.direction;
         working.direction = swimlane_direction(solved.direction);

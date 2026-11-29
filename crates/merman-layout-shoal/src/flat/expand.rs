@@ -3,7 +3,9 @@
 mod proxy;
 
 use super::acyclic::Orientation;
-use super::{BoundaryRank, Component, Expanded, Kind, Link, canonical_size, label_place, rank};
+use super::{
+    BoundaryRank, Component, Expanded, Kind, Link, boundary, canonical_size, label_place, rank,
+};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{Graph, LayoutError, Options, PortSideHint, Size, WorkError};
 use std::borrow::Cow;
@@ -32,20 +34,96 @@ fn rows(vec: &mut Vec<Vec<u32>>, len: usize) -> LayoutResult<()> {
 }
 
 pub(super) fn oriented<'a>(
-    links: &'a [Link],
+    links: Cow<'a, [Link]>,
     rev: &[bool],
     work: &mut Work<'_>,
 ) -> LayoutResult<Cow<'a, [Link]>> {
     work.charge(links.len())?;
     if !rev.contains(&true) {
-        return Ok(Cow::Borrowed(links));
+        return Ok(links);
     }
-    let mut arcs = reserved(links.len())?;
-    for (&link, &back) in links.iter().zip(rev) {
-        work.visit(1)?;
-        arcs.push(if back { link.flipped() } else { link });
-    }
+    let arcs = match links {
+        Cow::Borrowed(links) => {
+            let mut arcs = reserved(links.len())?;
+            for (&link, &back) in links.iter().zip(rev) {
+                work.visit(1)?;
+                arcs.push(if back { link.flipped() } else { link });
+            }
+            arcs
+        }
+        Cow::Owned(mut arcs) => {
+            for (arc, &back) in arcs.iter_mut().zip(rev) {
+                work.visit(1)?;
+                if back {
+                    *arc = arc.flipped();
+                }
+            }
+            arcs
+        }
+    };
     Ok(Cow::Owned(arcs))
+}
+
+pub(super) struct Ranking<'a> {
+    pub(super) orientation: Orientation,
+    arcs: Cow<'a, [Link]>,
+    raw: Vec<u64>,
+}
+
+impl<'a> Ranking<'a> {
+    pub(super) fn new(
+        c: &'a Component,
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        let links = if c.constraints.is_empty() {
+            Cow::Borrowed(c.links.as_slice())
+        } else {
+            let len = add(c.links.len(), c.constraints.len())?;
+            work.charge(len)?;
+            let mut links = reserved(len)?;
+            links.extend_from_slice(&c.links);
+            // Constraint declarations follow physical occurrences in cycle tie-breaking.
+            let first = c.links.last().map_or(0, |link| link.edge + 1);
+            for (i, &constraint) in c.constraints.iter().enumerate() {
+                work.visit(1)?;
+                links.push(constraint.rank_link(first + i as u32));
+            }
+            Cow::Owned(links)
+        };
+        let orientation = boundary::orient(&c.nodes, &links, c.boundaries, options, work)?;
+        Self::assign(c, links, orientation, options, work)
+    }
+
+    fn assign(
+        c: &Component,
+        links: Cow<'a, [Link]>,
+        mut orientation: Orientation,
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        let n = c.nodes.len();
+        count(n)?;
+        count(links.len())?;
+        if orientation.topo.len() != n || orientation.reversed.len() != links.len() {
+            return Err(LayoutError::InvalidInput("incomplete edge orientation"));
+        }
+        let arcs = oriented(links, &orientation.reversed, work)?;
+        let raw = rank::assign(
+            n,
+            &arcs,
+            &orientation.topo,
+            options.rank_policy,
+            c.boundaries.then_some(c.nodes.as_slice()),
+            work,
+        )?;
+        orientation.reversed.truncate(c.links.len());
+        Ok(Self {
+            orientation,
+            arcs,
+            raw,
+        })
+    }
 }
 
 /// Insert one shared obstacle tier only in a gap between consecutive occupied node ranks.
@@ -338,7 +416,7 @@ fn offset(direction: crate::Direction, port: PortSideHint) -> f64 {
 
 pub(super) fn build(
     component: &Component,
-    orientation: &Orientation,
+    ranking: &Ranking<'_>,
     graph: &Graph,
     options: &Options,
     restored_labels: &[u32],
@@ -346,23 +424,21 @@ pub(super) fn build(
     g: &mut Expanded,
 ) -> LayoutResult<()> {
     let nodes = component.nodes.as_slice();
-    let links = component.links.as_slice();
+    let orientation = &ranking.orientation;
     let n = nodes.len();
-    let m = links.len();
-    count(n)?;
-    count(m)?;
-    if orientation.topo.len() != n || orientation.reversed.len() != m {
-        return Err(LayoutError::InvalidInput("incomplete edge orientation"));
+    let m = component.links.len();
+    let (arcs, constraints) = ranking.arcs.split_at(m);
+    if constraints.is_empty() {
+        g.constraint_succ.start.clear();
+        g.constraint_succ.entries.clear();
+    } else {
+        g.constraint_succ
+            .rebuild(n, constraints.iter().map(|link| link.from), work)?;
+        for target in &mut g.constraint_succ.entries {
+            work.visit(1)?;
+            *target = constraints[*target as usize].to;
+        }
     }
-    let arcs = oriented(links, &orientation.reversed, work)?;
-    let raw = rank::assign(
-        n,
-        &arcs,
-        &orientation.topo,
-        options.rank_policy,
-        component.boundaries.then_some(nodes),
-        work,
-    )?;
     let proxies = component.group_proxies.then_some(proxy::ProxyPorts {
         nodes,
         reversed: &orientation.reversed,
@@ -374,8 +450,8 @@ pub(super) fn build(
         && !component.pinned
         && !component.group_proxies;
     let mut real = sublayers(
-        &raw,
-        &arcs,
+        &ranking.raw,
+        arcs,
         graph,
         proxies,
         inline.then_some(label_place::GapPolicy {
@@ -388,7 +464,7 @@ pub(super) fn build(
         g,
         work,
     )?;
-    let (dummies, segments) = dummy_budget(&arcs, g, options.caps.max_dummies, work)?;
+    let (dummies, segments) = dummy_budget(arcs, g, options.caps.max_dummies, work)?;
     work.visit(g.inline_labels.len())?;
     g.inline_labels.retain(|label| !g.direct[label.edge]);
     let vertices = add(n, dummies)?;
@@ -406,7 +482,7 @@ pub(super) fn build(
         dummies,
     )?;
     work.charge(add(add(vertex_units, segment_units)?, edge_units)?)?;
-    prepare_layers(&arcs, &mut real, g, work)?;
+    prepare_layers(arcs, &mut real, g, work)?;
     g.rank
         .try_reserve_exact(dummies)
         .map_err(|_| LayoutError::AllocationLimit)?;
@@ -526,7 +602,13 @@ mod tests {
             links: links.to_vec(),
             ..Default::default()
         };
-        super::build(&c, orientation, graph, options, &[], work, g)
+        let orientation = Orientation {
+            topo: orientation.topo.clone(),
+            reversed: orientation.reversed.clone(),
+            cyclic_sccs: orientation.cyclic_sccs,
+        };
+        let ranking = Ranking::assign(&c, Cow::Borrowed(&c.links), orientation, options, work)?;
+        super::build(&c, &ranking, graph, options, &[], work, g)
     }
 
     fn shape(w: f64, h: f64) -> Size {

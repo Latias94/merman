@@ -20,7 +20,7 @@ use crate::{
     svg_label::FlowchartSvgLabelSidecarBuilder,
 };
 use merman_model::{
-    families::flowchart::{FlowchartModel, FlowchartRenderContext},
+    families::flowchart::{FlowEdgeVisibility, FlowchartModel, FlowchartRenderContext},
     presentation::PresentationConfig,
 };
 use merman_render_core::{
@@ -69,6 +69,8 @@ pub struct CanonicalFlowSwimlaneInput<'layout, 'source> {
     pub working: &'layout mut WorkingLayout,
     pub render_model: FlowchartRenderModelRef<'source>,
     pub visible_edges: &'layout [(FlowchartEdgeKey, ProjectedFlowchartEdge<'source>)],
+    /// Invisible relationships that participate only in rank and ordering.
+    pub rank_edges: &'layout [(FlowchartEdgeKey, ProjectedFlowchartEdge<'source>)],
     pub config: SwimlaneConfig,
     pub default_curve: &'source str,
 }
@@ -84,6 +86,7 @@ pub fn layout_canonical_flow_swimlane<'source, Routes>(
         working: &mut prepared.working,
         render_model: prepared.render_model,
         visible_edges: &prepared.visible_edges,
+        rank_edges: &prepared.rank_edges,
         config: prepared.config,
         default_curve: prepared.default_curve,
     })?;
@@ -103,6 +106,8 @@ struct PreparedFlowSwimlane<'a> {
     #[cfg(feature = "layout-shoal")]
     render_model: FlowchartRenderModelRef<'a>,
     visible_edges: Vec<(FlowchartEdgeKey, ProjectedFlowchartEdge<'a>)>,
+    #[cfg(feature = "layout-shoal")]
+    rank_edges: Vec<(FlowchartEdgeKey, ProjectedFlowchartEdge<'a>)>,
     transport_plan: FlowchartEdgeTransportPlan<'a>,
     default_curve: &'a str,
     canonical: bool,
@@ -132,7 +137,10 @@ impl<'a> PreparedFlowSwimlane<'a> {
         } else {
             render_model
         };
-        let visible_edges = render_model.projected_edges().collect::<Vec<_>>();
+        let (visible_edges, rank_edges): (Vec<_>, Vec<_>) =
+            render_model.projected_edges().partition(|(_, edge)| {
+                !canonical || edge.semantic.visibility != FlowEdgeVisibility::Invisible
+            });
         if canonical {
             work_meter.charge(source_work)?;
         } else {
@@ -178,6 +186,7 @@ impl<'a> PreparedFlowSwimlane<'a> {
         let working = prepare_working_layout(
             &render_model,
             (&visible_edges, &transport_plan),
+            &rank_edges,
             FlowSwimlanePreparation {
                 effective_config,
                 work_meter,
@@ -198,6 +207,8 @@ impl<'a> PreparedFlowSwimlane<'a> {
             #[cfg(feature = "layout-shoal")]
             render_model,
             visible_edges,
+            #[cfg(feature = "layout-shoal")]
+            rank_edges,
             transport_plan,
             default_curve,
             canonical,

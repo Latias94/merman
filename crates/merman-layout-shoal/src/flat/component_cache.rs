@@ -1,6 +1,6 @@
 //! Bounded snapshots of accepted, unpacked editor components.
 
-use super::{Component, Drawing};
+use super::{Component, Constraint, Drawing};
 use crate::scratch::capacity_bytes;
 use crate::work::{LayoutResult, Work, reserved};
 use crate::{
@@ -62,7 +62,9 @@ impl ComponentCache {
             && !component.boundaries
             && !component.pinned
             && !component.group_proxies
-            && (!component.links.is_empty() || !component.loops.is_empty())
+            && (!component.links.is_empty()
+                || !component.loops.is_empty()
+                || !component.constraints.is_empty())
     }
 
     pub(super) fn reuse(
@@ -199,6 +201,7 @@ struct Entry {
     options: Options,
     nodes: Vec<Node>,
     edges: Vec<Edge>,
+    constraints: Vec<Constraint>,
     stats: LayoutStats,
     editor_choice: bool,
     bytes: usize,
@@ -232,9 +235,11 @@ impl Entry {
     ) -> LayoutResult<Option<Self>> {
         let n = c.nodes.len();
         let m = local.drawing.edges.len();
+        let constraints_len = c.constraints.len();
         let mut bytes = n
             .saturating_mul(size_of::<Node>())
-            .saturating_add(m.saturating_mul(size_of::<Edge>()));
+            .saturating_add(m.saturating_mul(size_of::<Edge>()))
+            .saturating_add(constraints_len.saturating_mul(size_of::<Constraint>()));
         if bytes > limit {
             return Ok(None);
         }
@@ -253,6 +258,7 @@ impl Entry {
 
         work.charge(
             n.checked_add(m)
+                .and_then(|len| len.checked_add(constraints_len))
                 .ok_or(crate::WorkError::ArithmeticOverflow)?,
         )?;
         let mut nodes = reserved(n)?;
@@ -287,8 +293,13 @@ impl Entry {
         if edges.len() != m || m != c.links.len() + c.loops.len() {
             return Ok(None);
         }
+        let mut constraints = reserved(constraints_len)?;
+        for &constraint in &c.constraints {
+            work.visit(1)?;
+            constraints.push(constraint);
+        }
         let bytes = edges.iter().fold(
-            capacity_bytes(&nodes) + capacity_bytes(&edges),
+            capacity_bytes(&nodes) + capacity_bytes(&edges) + capacity_bytes(&constraints),
             |bytes, edge| bytes.saturating_add(capacity_bytes(&edge.geometry.points)),
         );
         Ok(Some(Self {
@@ -301,6 +312,7 @@ impl Entry {
             options: cache_options(options),
             nodes,
             edges,
+            constraints,
             stats: local.stats,
             editor_choice: local.editor_choice,
             bytes,
@@ -348,8 +360,15 @@ impl Entry {
         if self.direction != graph.direction
             || self.options != options_key
             || spacing_bits(self.options) != spacing_bits(options_key)
+            || self.constraints.len() != c.constraints.len()
         {
             return Ok(None);
+        }
+        for (current, old) in c.constraints.iter().zip(&self.constraints) {
+            work.visit(1)?;
+            if current != old {
+                return Ok(None);
+            }
         }
         for (i, (node, old)) in c.nodes.iter().zip(&self.nodes).enumerate() {
             work.visit(1)?;
@@ -500,8 +519,8 @@ fn copy_edge(edge: &EdgeGeometry, work: &mut Work<'_>) -> LayoutResult<EdgeGeome
 mod tests {
     use super::*;
     use crate::{
-        LayoutScratch, NoopWorkControl, OrderHint, PositionHint, WorkControl, WorkError, layout,
-        layout_with_control,
+        LayoutScratch, NoopWorkControl, OrderHint, PositionHint, RankConstraint, WorkControl,
+        WorkError, layout, layout_with_control,
     };
 
     #[derive(Default)]
@@ -625,6 +644,10 @@ mod tests {
             Direction::Left,
         ] {
             let mut graph = measured_graph(direction);
+            graph.edges.remove(0);
+            graph.rank_constraints = [(0, 1), (2, 4)]
+                .map(|(from, to)| RankConstraint::new(NodeId(from).into(), NodeId(to).into(), 1))
+                .to_vec();
             let options = options();
             let mut scratch = LayoutScratch::default();
             let before =
@@ -647,13 +670,17 @@ mod tests {
                     0,
                 ),
             );
+            let shift = |endpoint| match endpoint {
+                crate::Endpoint::Node(NodeId(id)) => NodeId(id + 1).into(),
+                crate::Endpoint::Group(_) => unreachable!(),
+            };
             for spec in &mut graph.edges {
-                let shift = |endpoint| match endpoint {
-                    crate::Endpoint::Node(NodeId(id)) => NodeId(id + 1).into(),
-                    crate::Endpoint::Group(_) => unreachable!(),
-                };
                 spec.source = shift(spec.source);
                 spec.target = shift(spec.target);
+            }
+            for constraint in &mut graph.rank_constraints {
+                constraint.source = shift(constraint.source);
+                constraint.target = shift(constraint.target);
             }
             graph.edges.insert(0, edge(0, 0));
             graph.nodes[2].size.width += 25.;
@@ -677,6 +704,9 @@ mod tests {
     #[test]
     fn cache_requires_every_witness_and_exact_local_specification() {
         let mut graph = measured_graph(Direction::Down);
+        graph.rank_constraints = [(2, 3), (3, 4)]
+            .map(|(from, to)| RankConstraint::new(NodeId(from).into(), NodeId(to).into(), 1))
+            .to_vec();
         let options = options();
         let mut scratch = LayoutScratch::default();
         let before =
@@ -717,6 +747,17 @@ mod tests {
             |g: &mut Graph| g.nodes[3].split_incoming_ports = true,
             |g: &mut Graph| g.edges[1].label.as_mut().unwrap().height += 1.,
             |g: &mut Graph| g.edges.swap(1, 2),
+            |g: &mut Graph| g.rank_constraints[0].min_rank_span += 1,
+            |g: &mut Graph| g.rank_constraints.swap(0, 1),
+            |g: &mut Graph| g.rank_constraints.push(g.rank_constraints[0]),
+            |g: &mut Graph| {
+                g.rank_constraints.pop();
+            },
+            |g: &mut Graph| {
+                let constraint = g.rank_constraints.pop().unwrap();
+                g.edges
+                    .push(EdgeSpec::new(constraint.source, constraint.target));
+            },
         ] {
             let mut changed = graph.clone();
             change(&mut changed);
@@ -728,6 +769,11 @@ mod tests {
         let mut explicitly_replayed = options;
         explicitly_replayed.capture_node_ranks = false;
         assert!(entry_matches(&graph, explicitly_replayed, &mut scratch));
+
+        graph.rank_constraints[0].min_rank_span += 1;
+        let edited =
+            layout_with_control(&graph, &options, &mut scratch, &mut NoopWorkControl).unwrap();
+        assert_eq!(edited, layout(&graph, &options).unwrap());
     }
 
     #[test]

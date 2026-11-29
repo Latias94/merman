@@ -2,7 +2,7 @@ use crate::validate;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Direction, Endpoint, Graph, GroupId, GroupSpec, LayoutError, NodeId, NodeSpec, Options,
-    PortSideHint, WorkError,
+    PortSideHint, RankConstraint, WorkError,
 };
 
 #[derive(Debug)]
@@ -98,6 +98,7 @@ pub(super) struct Level {
     pub(super) items: Vec<Endpoint>,
     pub(super) legs: Vec<Leg>,
     pub(super) ports: Vec<usize>,
+    pub(super) constraints: Vec<RankConstraint>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -585,6 +586,13 @@ impl End {
             tree.depth[self.owner] - tree.depth[level]
         }
     }
+
+    fn item_at(self, level: usize, tree: &Tree, work: &mut Work<'_>) -> LayoutResult<Endpoint> {
+        if self.owner == level {
+            return Ok(self.item);
+        }
+        Ok(GroupId(tree.child_below(level, self.owner, work)? as u32).into())
+    }
 }
 
 struct EdgePath {
@@ -646,7 +654,12 @@ pub(super) fn build(
 ) -> LayoutResult<Hierarchy> {
     work.check()?;
     validate::options(options)?;
-    for len in [graph.nodes.len(), graph.groups.len(), graph.edges.len()] {
+    for len in [
+        graph.nodes.len(),
+        graph.groups.len(),
+        graph.edges.len(),
+        graph.rank_constraints.len(),
+    ] {
         u32::try_from(len).map_err(|_| WorkError::ArithmeticOverflow)?;
     }
     graph
@@ -733,6 +746,37 @@ pub(super) fn build(
         )?);
         path.steps[incoming..].reverse();
         hierarchy.paths.push(path.steps);
+    }
+    for spec in &graph.rank_constraints {
+        work.visit(1)?;
+        validate_endpoint(graph, spec.source, PortSideHint::Auto)?;
+        validate_endpoint(graph, spec.target, PortSideHint::Auto)?;
+        if spec.source == spec.target
+            || hierarchy.lane_shell(graph, spec.source).is_some()
+            || hierarchy.lane_shell(graph, spec.target).is_some()
+        {
+            continue;
+        }
+        // A group is an item in its parent's rank grid. If the other endpoint is inside it,
+        // both resolve to the same proxy and impose no rank separation within the group.
+        let source = End::new(spec.source, graph, &tree, &hierarchy);
+        let target = End::new(spec.target, graph, &tree, &hierarchy);
+        let level = tree.common(source.owner, target.owner, work)?;
+        let a = source.item_at(level, &tree, work)?;
+        let b = target.item_at(level, &tree, work)?;
+        if a != b {
+            let local_node = |item| {
+                u32::try_from(hierarchy.item_slot(item))
+                    .map(|id| Endpoint::Node(NodeId(id)))
+                    .map_err(|_| WorkError::ArithmeticOverflow)
+            };
+            let from = local_node(a)?;
+            let to = local_node(b)?;
+            push(
+                &mut hierarchy.levels[level].constraints,
+                RankConstraint::new(from, to, spec.min_rank_span),
+            )?;
+        }
     }
     for &group in hierarchy.order[1..].iter().rev() {
         work.visit(1)?;
