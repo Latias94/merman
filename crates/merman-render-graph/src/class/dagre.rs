@@ -61,7 +61,15 @@ pub fn layout(
     let namespace_padding = settings.namespace_padding;
     let title_margin_top = settings.title_margin_top;
     let title_margin_bottom = settings.title_margin_bottom;
-    let mut prepared = prepare_graph(Box::new(project_graph(graph)))?;
+    let mut terminal_metrics = Vec::new();
+    let projected = project_graph(
+        graph,
+        TerminalMetadataTarget::Layout {
+            metrics: &mut terminal_metrics,
+            work: work_control,
+        },
+    )?;
+    let mut prepared = prepare_graph(Box::new(projected))?;
     let mut render_roots = Vec::new();
     let (mut fragments, _) = layout_prepared(
         &mut prepared,
@@ -81,10 +89,16 @@ pub fn layout(
         })
         .collect();
 
-    for (edge, terminal_meta) in &mut fragments.edges {
-        let Some(meta) = terminal_meta.as_ref() else {
+    for (edge, terminal_index) in &mut fragments.edges {
+        let Some(index) = *terminal_index else {
             continue;
         };
+        let meta = usize::try_from(index)
+            .ok()
+            .and_then(|index| terminal_metrics.get(index))
+            .ok_or_else(|| Error::InvalidModel {
+                message: format!("missing Class Dagre terminal metrics for edge {}", edge.id),
+            })?;
         let points = if let (Some(from), Some(to)) = (
             node_rect_by_id.get(edge.from.as_str()).copied(),
             node_rect_by_id.get(edge.to.as_str()).copied(),
@@ -193,10 +207,93 @@ pub fn debug_build_graph(
         measure_interface_label,
         None,
     )?;
-    Ok(project_graph(measured.graph))
+    project_graph(measured.graph, TerminalMetadataTarget::Debug)
 }
 
-fn project_graph(measured: MeasuredGraph) -> ClassLayoutGraph {
+enum TerminalMetadataTarget<'a> {
+    Layout {
+        metrics: &'a mut Vec<EdgeTerminalMetrics>,
+        work: &'a OperationLayoutWorkControl,
+    },
+    Debug,
+}
+
+impl TerminalMetadataTarget<'_> {
+    fn attach(&mut self, label: &mut EdgeLabel, mut meta: EdgeTerminalMetrics) -> Result<()> {
+        match self {
+            Self::Layout { metrics, work } => {
+                for slot in [
+                    &mut meta.start_left,
+                    &mut meta.start_right,
+                    &mut meta.end_left,
+                    &mut meta.end_right,
+                ] {
+                    *slot = slot.filter(|(width, height)| {
+                        width.is_finite() && *width > 0.0 && height.is_finite() && *height > 0.0
+                    });
+                }
+                if [
+                    meta.start_left,
+                    meta.start_right,
+                    meta.end_left,
+                    meta.end_right,
+                ]
+                .iter()
+                .all(Option::is_none)
+                {
+                    return Ok(());
+                }
+                if !meta.start_marker.is_finite() {
+                    meta.start_marker = 0.0;
+                }
+                if !meta.end_marker.is_finite() {
+                    meta.end_marker = 0.0;
+                }
+
+                let Ok(index) = u32::try_from(metrics.len()) else {
+                    work.checkpoint()?;
+                    return Err(work.record_arithmetic_overflow().into());
+                };
+                if metrics.try_reserve(1).is_err() {
+                    work.checkpoint()?;
+                    return Err(Error::LayoutAllocationFailed { backend: "dagre" });
+                }
+                metrics.push(meta);
+                label.owner_index = Some(index);
+            }
+            Self::Debug => write_debug_terminal_metrics(label, meta),
+        }
+        Ok(())
+    }
+}
+
+fn write_debug_terminal_metrics(label: &mut EdgeLabel, meta: EdgeTerminalMetrics) {
+    let extras = &mut *label.extras;
+    for (key, metrics) in [
+        ("startLeft", meta.start_left),
+        ("startRight", meta.start_right),
+        ("endLeft", meta.end_left),
+        ("endRight", meta.end_right),
+    ] {
+        if let Some((width, height)) = metrics {
+            let dimensions = [
+                ("width".to_owned(), Value::from(width)),
+                ("height".to_owned(), Value::from(height)),
+            ];
+            extras.insert(
+                key.to_owned(),
+                Value::Object(dimensions.into_iter().collect()),
+            );
+        }
+    }
+    extras.insert("startMarker".to_string(), meta.start_marker.into());
+    extras.insert("endMarker".to_string(), meta.end_marker.into());
+}
+
+fn project_graph(
+    measured: MeasuredGraph,
+    mut terminal_metadata: TerminalMetadataTarget<'_>,
+) -> Result<ClassLayoutGraph> {
     let rankdir = dagre_rankdir(measured.direction);
 
     let mut graph = Graph::new(GraphOptions {
@@ -237,31 +334,12 @@ fn project_graph(measured: MeasuredGraph) -> ClassLayoutGraph {
             weight: 1.0,
             ..Default::default()
         };
-        if let Some(meta) = &edge.terminals {
-            let extras = &mut *label.extras;
-            for (key, metrics) in [
-                ("startLeft", meta.start_left),
-                ("startRight", meta.start_right),
-                ("endLeft", meta.end_left),
-                ("endRight", meta.end_right),
-            ] {
-                if let Some((width, height)) = metrics {
-                    let dimensions = [
-                        ("width".to_owned(), Value::from(width)),
-                        ("height".to_owned(), Value::from(height)),
-                    ];
-                    extras.insert(
-                        key.to_owned(),
-                        Value::Object(dimensions.into_iter().collect()),
-                    );
-                }
-            }
-            extras.insert("startMarker".to_string(), meta.start_marker.into());
-            extras.insert("endMarker".to_string(), meta.end_marker.into());
+        if let Some(meta) = edge.terminals {
+            terminal_metadata.attach(&mut label, meta)?;
         }
         graph.set_edge_named(source, target, Some(id), Some(label));
     }
-    graph
+    Ok(graph)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -660,43 +738,9 @@ fn extract_cluster_graph(
     Ok((sub, moved_set))
 }
 
-fn edge_terminal_metrics_from_extras(e: &EdgeLabel) -> EdgeTerminalMetrics {
-    let extras = &*e.extras;
-    let get_pair = |key: &str| -> Option<(f64, f64)> {
-        let obj = extras.get(key)?;
-        let w = obj.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let h = obj.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        if w > 0.0 && h > 0.0 {
-            Some((w, h))
-        } else {
-            None
-        }
-    };
-    let start_marker = extras
-        .get("startMarker")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    let end_marker = extras
-        .get("endMarker")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    EdgeTerminalMetrics {
-        start_left: get_pair("startLeft"),
-        start_right: get_pair("startRight"),
-        end_left: get_pair("endLeft"),
-        end_right: get_pair("endRight"),
-        start_marker,
-        end_marker,
-        #[cfg(feature = "layout-elk")]
-        start_arrow_type: None,
-        #[cfg(feature = "layout-elk")]
-        end_arrow_type: None,
-    }
-}
-
 struct LayoutFragments {
     nodes: IndexMap<String, LayoutNode>,
-    edges: Vec<(LayoutEdge, Option<EdgeTerminalMetrics>)>,
+    edges: Vec<(LayoutEdge, Option<u32>)>,
     render_root_id: ClassRenderRootId,
 }
 
@@ -970,14 +1014,7 @@ fn layout_prepared_node(
             stroke_dasharray: None,
         };
 
-        let terminals = edge_terminal_metrics_from_extras(e);
-        let has_terminals = terminals.start_left.is_some()
-            || terminals.start_right.is_some()
-            || terminals.end_left.is_some()
-            || terminals.end_right.is_some();
-        let terminal_meta = if has_terminals { Some(terminals) } else { None };
-
-        fragments.edges.push((edge, terminal_meta));
+        fragments.edges.push((edge, e.owner_index));
     }
 
     let mut child_roots = extracted_fragments

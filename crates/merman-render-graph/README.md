@@ -12,7 +12,9 @@ footprints for routing and viewport geometry.
 
 The `diagram-class` feature owns Class style binding, label preparation, and complete SVG
 emission. The facade selects the layout backend and supplies measured geometry and canonical
-routes. `layout-dagre` and `layout-elk` enable the respective Class adapters.
+routes. `layout-dagre` and `layout-elk` enable the respective Class adapters. For Dagre, the
+renderer owns the typed terminal-label measurements and the solver carries only their index.
+The debug graph still exposes terminal measurements through its original metadata fields.
 
 The `diagram-c4` feature owns C4 style and text preparation, grid layout, and complete SVG
 emission. The facade supplies routed geometry when the operation selects Shoal.
