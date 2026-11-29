@@ -245,6 +245,7 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
     }
     let flowchart_edge_trace = services.edge_trace;
     let mut palette = super::agentflow::ContainerPalette::new(effective_config);
+    palette.has_swimlane_shells = swimlane_layout.is_some();
     if prepared_theme.native.is_some() {
         palette = palette.without_theme_colors();
     }

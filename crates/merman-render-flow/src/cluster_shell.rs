@@ -32,6 +32,10 @@ const ROUGHNESS: f32 = 0.7;
 const FILL_WEIGHT: f32 = 3.0;
 const HACHURE_GAP: f32 = 1.5;
 
+pub(crate) const ROUGH_CLUSTER_CLASS: &str = "merman-rough-cluster";
+pub(crate) const ROUGH_CONTAINER_OUTLINE_CLASS: &str = "merman-rough-container-outline";
+pub(crate) const ROUGH_CONTAINER_HACHURE_CLASS: &str = "merman-rough-container-hachure";
+
 /// Resolved colors and admitted source declarations for a container shell.
 #[derive(Clone, Copy)]
 pub struct ClusterShellPaint<'a> {
@@ -61,6 +65,7 @@ pub struct ClusterHandDrawn<'a> {
     pub stroke_width: Option<&'a str>,
     pub stroke_dasharray: Option<&'a str>,
     pub solid_backing: bool,
+    paletted: bool,
     pub work_meter: &'a OperationWorkMeter,
     pub randomness: &'a RoughRandomness,
 }
@@ -74,6 +79,12 @@ impl ClusterHandDrawn<'_> {
 
     fn dash(&self) -> &str {
         self.stroke_dasharray.unwrap_or("0 0")
+    }
+
+    fn write_palette_class(&self, out: &mut impl SvgOutput, role: &str) {
+        if self.paletted {
+            let _ = write!(out, r#" class="{role}""#);
+        }
     }
 
     fn outline_path(&self, path: &str) -> Option<String> {
@@ -171,7 +182,7 @@ fn write_cluster_shell(
                 });
                 let _ = write!(
                     out,
-                    r#"<path class="merman-rough-container-outline" d="{}" fill="none" stroke="{}" stroke-width="{}"{}/>"#,
+                    r#"<path class="{ROUGH_CONTAINER_OUTLINE_CLASS}" d="{}" fill="none" stroke="{}" stroke-width="{}"{}/>"#,
                     escape_attr_display(&path),
                     escape_attr_display(paint.stroke),
                     number(stroke_width),
@@ -275,7 +286,9 @@ fn write_flowchart_shell(
             rough.work_meter,
             rough.randomness,
         ) {
-            out.push_str("<g>");
+            out.push_str("<g");
+            rough.write_palette_class(out, ROUGH_CLUSTER_CLASS);
+            out.push('>');
             if rough.solid_backing {
                 // The fill is the surface used by the contrast pass before emission.
                 let _ = write!(
@@ -397,9 +410,11 @@ fn write_swimlane_rect(
                 write_backing_style(out, paint.style);
             } else if let Some(fill) = fill {
                 let background_style = rough_background_style(paint.style);
+                out.push_str("<path");
+                rough.write_palette_class(out, ROUGH_CONTAINER_HACHURE_CLASS);
                 let _ = write!(
                     out,
-                    r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0"{} />"#,
+                    r#" d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0"{} />"#,
                     escape_attr_display(&fill_d),
                     escape_attr_display(fill),
                     number(FILL_WEIGHT as f64),
@@ -407,9 +422,11 @@ fn write_swimlane_rect(
                 );
             }
             let border_style = rough_border_style(paint.style);
+            out.push_str("<path");
+            rough.write_palette_class(out, ROUGH_CONTAINER_OUTLINE_CLASS);
             let _ = write!(
                 out,
-                r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}"{} /></g>"#,
+                r#" d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}"{} /></g>"#,
                 escape_attr_display(&stroke_d),
                 escape_attr_display(paint.stroke),
                 number(stroke_width as f64),

@@ -117,7 +117,7 @@ fn explicit_grid_swimlane_keeps_its_family_with_flow_geometry_and_source_css() {
         .unwrap()
         .text()
         .unwrap();
-    assert!(css.contains(".swimlane.cluster:not([data-color-id]) rect"));
+    assert!(css.contains(".swimlane.cluster rect{stroke:"));
     assert!(css.contains(r#"[data-look="neo"].cluster rect{filter:none;}"#));
     assert!(css.contains(".highlight"));
     assert!(
