@@ -840,7 +840,7 @@ mod tests {
             &measurement,
             config,
             &edge_styles,
-            None,
+            &theme,
             false,
             &mut work,
         )
