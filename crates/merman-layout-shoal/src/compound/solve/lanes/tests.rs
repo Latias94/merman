@@ -94,6 +94,56 @@ fn handoffs_keep_the_ranked_route_when_both_corners_enter_nodes() {
     clear_nodes(route, &drawing);
 }
 
+#[test]
+fn blocked_cross_lane_elbows_use_an_available_shell_rail() {
+    let mut graph = swimlane(&[0, 0, 1, 1], &[(0, 1), (2, 3), (0, 3)]);
+    for group in &mut graph.groups {
+        group.padding = crate::Insets {
+            left: 48.0,
+            right: 48.0,
+            top: 48.0,
+            bottom: 48.0,
+        };
+    }
+    for direction in DIRECTIONS {
+        graph.direction = direction;
+        let drawing = layout(&graph, &orthogonal()).unwrap();
+        let route = &drawing.edges[2];
+        assert_eq!(route.points.len(), 4, "{direction:?}: {route:?}");
+        assert_eq!(route.ports.0.axis(), route.ports.1.axis());
+        assert_ne!(route.ports.0.axis(), direction.axis());
+        clear_nodes(route, &drawing);
+    }
+}
+
+#[test]
+fn accepted_long_handoffs_release_ranked_waypoints() {
+    use crate::RankConstraint;
+
+    let mut graph = swimlane(&[0, 0, 0, 1], &[(0, 1), (1, 2), (0, 3)]);
+    graph
+        .rank_constraints
+        .push(RankConstraint::new(NodeId(2).into(), NodeId(3).into(), 1));
+    graph.edges[2].label = Some(Size {
+        width: 24.0,
+        height: 12.0,
+    });
+    let mut options = orthogonal();
+    let ranked = layout(&graph, &options).unwrap();
+    options.compact_ranks = true;
+    let compact = layout(&graph, &options).unwrap();
+    assert!(
+        compact.stats.dummy_nodes < ranked.stats.dummy_nodes,
+        "{ranked:?}\n{compact:?}"
+    );
+    assert_eq!(compact.node_ranks, ranked.node_ranks);
+    assert!(compact.bounds.width <= ranked.bounds.width);
+    assert!(compact.edges[2].label_center.is_some());
+    for route in &compact.edges {
+        clear_nodes(route, &compact);
+    }
+}
+
 fn claims_swimlane() -> (Graph, Options) {
     // Measured boxes from the TB claims diagram with native font measurement.
     let mut graph = swimlane(

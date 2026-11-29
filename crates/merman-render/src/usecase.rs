@@ -21,6 +21,7 @@ mod shoal;
 #[derive(Debug)]
 pub(crate) struct UsecasePreparedArtifact {
     pub(crate) prepared: UsecasePrepared,
+    pub(crate) math_evidence: crate::math::PreparedMathEvidenceLease,
     #[cfg(feature = "layout-shoal")]
     canonical: Option<UsecaseCanonicalArtifact>,
 }
@@ -82,8 +83,10 @@ pub(crate) fn prepare_usecase_diagram(
             preparation.prepare_canonical(|model, config, measured, work| {
                 shoal::layout(model, config, measured, Some(execution), work)
             })?;
+        let math_evidence = prepared_math(&prepared, execution)?;
         return Ok(UsecasePreparedArtifact {
             prepared,
+            math_evidence,
             canonical: Some(UsecaseCanonicalArtifact {
                 routes: Box::new(routes),
                 labels,
@@ -96,11 +99,24 @@ pub(crate) fn prepare_usecase_diagram(
         execution.family_id().as_str(),
         crate::layout_backend::rootless_layout_providers(Some(session)),
     )?;
+    let math_evidence = prepared_math(&prepared, execution)?;
     Ok(UsecasePreparedArtifact {
         prepared,
+        math_evidence,
         #[cfg(feature = "layout-shoal")]
         canonical: None,
     })
+}
+
+fn prepared_math(
+    prepared: &UsecasePrepared,
+    execution: &LayoutExecution<'_>,
+) -> Result<crate::math::PreparedMathEvidenceLease> {
+    if execution.math_renderer().is_some() {
+        prepared.prepared_math_evidence(&execution.work_meter())
+    } else {
+        Ok(crate::math::PreparedMathEvidenceLease::default())
+    }
 }
 
 #[cfg(all(test, feature = "layout-dagre"))]

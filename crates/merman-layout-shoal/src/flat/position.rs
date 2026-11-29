@@ -447,6 +447,35 @@ struct Neighbours {
     succ: Csr,
 }
 
+fn retain_lane_neighbours(
+    Csr { start, entries }: &mut Csr,
+    peers: &[u32],
+    lanes: &[usize],
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let mut len = 0;
+    for (v, &lane) in lanes.iter().enumerate() {
+        work.visit(1)?;
+        for index in start[v] as usize..start[v + 1] as usize {
+            work.visit(1)?;
+            let entry = entries[index];
+            if lanes[peers[entry as usize] as usize] == lane {
+                entries[len] = entry;
+                len += 1;
+            }
+        }
+        start[v] = len as u32;
+    }
+    start.copy_within(..lanes.len(), 1);
+    start[0] = 0;
+    entries.truncate(len);
+    Ok(())
+}
+
+fn same_lane(lanes: Option<&[usize]>, a: u32, b: u32) -> bool {
+    lanes.is_none_or(|owners| owners[a as usize] == owners[b as usize])
+}
+
 fn inner(g: &Expanded, v: u32) -> Option<u32> {
     if !g.kind[v as usize].interior() {
         return None;
@@ -531,6 +560,7 @@ struct Conflicts {
 fn find_conflicts(
     g: &Expanded,
     pos: &[u32],
+    lanes: Option<&[usize]>,
     Conflicts {
         blocked,
         anchors,
@@ -541,7 +571,12 @@ fn find_conflicts(
     work.charge(g.from.len())?;
     clear_reserve(blocked, g.from.len())?;
     blocked.resize(g.from.len(), false);
-    for row in g.layers.iter().skip(1) {
+    for row in g
+        .layers
+        .iter()
+        .skip(1)
+        .flat_map(|row| row.chunk_by(|&a, &b| same_lane(lanes, a, b)))
+    {
         anchors.clear();
         let mut crossed = false;
         // A non-inner edge crosses an inner to its left if its upper endpoint lies to
@@ -551,7 +586,7 @@ fn find_conflicts(
             for i in 0..row.len() {
                 work.visit(1)?;
                 let v = row[if reverse { row.len() - 1 - i } else { i }];
-                if let Some(e) = inner(g, v) {
+                if let Some(e) = inner(g, v).filter(|&e| same_lane(lanes, v, g.from[e as usize])) {
                     let up = pos[g.from[e as usize] as usize];
                     if !reverse {
                         crossed |= boundary.is_some_and(|before| before > up);
@@ -563,6 +598,9 @@ fn find_conflicts(
                 } else if let Some(limit) = boundary {
                     for &e in g.pred.at(v) {
                         work.visit(1)?;
+                        if !same_lane(lanes, v, g.from[e as usize]) {
+                            continue;
+                        }
                         let up = pos[g.from[e as usize] as usize];
                         if if reverse { up > limit } else { up < limit } {
                             blocked[e as usize] = true;
@@ -581,7 +619,7 @@ fn find_conflicts(
 #[cfg(test)]
 fn conflicts(g: &Expanded, pos: &[u32], work: &mut Work<'_>) -> LayoutResult<Vec<bool>> {
     let mut scratch = Conflicts::default();
-    find_conflicts(g, pos, &mut scratch, work)?;
+    find_conflicts(g, pos, None, &mut scratch, work)?;
     Ok(scratch.blocked)
 }
 
@@ -592,6 +630,7 @@ struct Sweep<'a> {
     peer: &'a [u32],
     own_offset: &'a [f64],
     peer_offset: &'a [f64],
+    lanes: Option<&'a [usize]>,
 }
 
 #[derive(Debug, Default)]
@@ -618,9 +657,16 @@ impl Sweep<'_> {
         for i in 0..layers.len() {
             let row = &layers[if top_down { i } else { layers.len() - 1 - i }];
             let mut previous = None;
+            let mut previous_vertex = None;
             for j in 0..row.len() {
                 work.visit(1)?;
                 let v = row[if right { row.len() - 1 - j } else { j }];
+                if let Some(previous_vertex) = previous_vertex
+                    && !same_lane(self.lanes, previous_vertex, v)
+                {
+                    previous = None;
+                }
+                previous_vertex = Some(v);
                 let list = self.lists.at(v);
                 if list.is_empty() {
                     continue;
@@ -669,7 +715,7 @@ fn compact_into(
     g: &Expanded,
     ext: &[(f64, f64)],
     blocks: &Blocks,
-    right: bool,
+    (right, lanes): (bool, Option<&[usize]>),
     Compaction {
         edges,
         degree,
@@ -689,6 +735,9 @@ fn compact_into(
     for row in &g.layers {
         for pair in row.windows(2) {
             work.visit(1)?;
+            if !same_lane(lanes, pair[0], pair[1]) {
+                continue;
+            }
             let (l, r) = (pair[0] as usize, pair[1] as usize);
             let (a, b) = if right { (r, l) } else { (l, r) };
             let gap = finite(ext[l].1 + ext[r].0 + sign * (blocks.shift[a] - blocks.shift[b]))?;
@@ -769,7 +818,7 @@ fn compact(
         g,
         ext,
         blocks,
-        right,
+        (right, None),
         &mut Compaction::default(),
         &mut result,
         work,
@@ -794,6 +843,7 @@ pub(super) struct PositionScratch {
     blocks: Blocks,
     compaction: Compaction,
     alternatives: [Vec<f64>; 3],
+    lane_extents: Vec<[(f64, f64); 4]>,
 }
 
 impl PositionScratch {
@@ -823,6 +873,7 @@ impl PositionScratch {
             + capacity_bytes(&self.compaction.topo)
             + capacity_bytes(&self.compaction.xs)
             + self.alternatives.iter().map(capacity_bytes).sum::<usize>()
+            + capacity_bytes(&self.lane_extents)
     }
 }
 
@@ -834,12 +885,23 @@ pub(super) fn assign(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<f64>> {
+    assign_scoped(g, c, spread_ends, (graph, options), None, work)
+}
+
+pub(super) fn assign_scoped(
+    g: &mut Expanded,
+    c: &Component,
+    spread_ends: Option<&Orientation>,
+    graph_options: (&Graph, &Options),
+    lanes: Option<(&[usize], usize)>,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<f64>> {
     work.check()?;
     if g.rank.is_empty() {
         return Ok(Vec::new());
     }
     let mut scratch = std::mem::take(&mut g.position_scratch);
-    let result = assign_with_scratch(g, c, spread_ends, graph, options, &mut scratch, work);
+    let result = assign_with_scratch(g, c, spread_ends, graph_options, lanes, &mut scratch, work);
     // Keep both allocations for the next solve. Offsets become visible only after balance succeeds.
     if result.is_ok() && spread_ends.is_some() {
         std::mem::swap(&mut g.source_offset, &mut scratch.ports.source);
@@ -854,8 +916,8 @@ fn assign_with_scratch(
     g: &Expanded,
     c: &Component,
     spread_ends: Option<&Orientation>,
-    graph: &Graph,
-    options: &Options,
+    (graph, options): (&Graph, &Options),
+    lane_layout: Option<(&[usize], usize)>,
     PositionScratch {
         pos,
         ext,
@@ -865,6 +927,7 @@ fn assign_with_scratch(
         blocks,
         compaction,
         alternatives: [second, third, fourth],
+        lane_extents,
     }: &mut PositionScratch,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<f64>> {
@@ -874,12 +937,15 @@ fn assign_with_scratch(
     pos.resize(n, 0);
     clear_reserve(ext, n)?;
     ext.resize(n, (0.0, 0.0));
+    let lanes = lane_layout.map(|(owners, _)| owners);
     for row in &g.layers {
-        for (index, &v) in row.iter().enumerate() {
-            work.visit(1)?;
-            pos[v as usize] = index as u32;
-            let (left, right) = extents(g, c, options, v);
-            ext[v as usize] = (finite(left)?, finite(right)?);
+        for run in row.chunk_by(|&a, &b| same_lane(lanes, a, b)) {
+            for (index, &v) in run.iter().enumerate() {
+                work.visit(1)?;
+                pos[v as usize] = index as u32;
+                let (left, right) = extents(g, c, options, v);
+                ext[v as usize] = (finite(left)?, finite(right)?);
+            }
         }
     }
     by_peer(g, &g.pred, &g.succ, &g.to, &mut lists.pred, work)?;
@@ -891,12 +957,24 @@ fn assign_with_scratch(
     } else {
         (&g.source_offset, &g.target_offset)
     };
-    find_conflicts(g, pos, conflicts, work)?;
+    if let Some(owners) = lanes {
+        retain_lane_neighbours(&mut lists.pred, &g.from, owners, work)?;
+        retain_lane_neighbours(&mut lists.succ, &g.to, owners, work)?;
+    }
+    find_conflicts(g, pos, lanes, conflicts, work)?;
     let mut result = Vec::new();
     let mut layouts = [&mut result, second, third, fourth];
-    let mut bounds = [(0.0, 0.0); 4];
-    let mut narrow = 0;
-    let mut best = f64::INFINITY;
+    let count = lane_layout.map_or(1, |(_, count)| count);
+    let empty = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut global = [[empty; 4]];
+    let bounds = if lanes.is_some() {
+        work.charge(count)?;
+        clear_reserve(lane_extents, count)?;
+        lane_extents.resize(count, [empty; 4]);
+        lane_extents.as_mut_slice()
+    } else {
+        &mut global
+    };
     for (k, layout) in layouts.iter_mut().enumerate() {
         let top_down = k < 2;
         let right = k % 2 != 0;
@@ -912,10 +990,10 @@ fn assign_with_scratch(
             peer,
             own_offset: own,
             peer_offset: other,
+            lanes,
         };
         sweep.align(&g.layers, top_down, right, blocks, work)?;
-        compact_into(g, ext, blocks, right, compaction, layout, work)?;
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        compact_into(g, ext, blocks, (right, lanes), compaction, layout, work)?;
         for (v, &x) in layout.iter().enumerate() {
             work.visit(1)?;
             let half = g.width[v] * 0.5;
@@ -924,26 +1002,38 @@ fn assign_with_scratch(
             } else {
                 (0.0, 0.0)
             };
-            lo = lo.min(finite(x - (half + left))?);
-            hi = hi.max(finite(x + (half + right))?);
-        }
-        bounds[k] = (lo, hi);
-        let width = finite(hi - lo)?;
-        if width < best {
-            best = width;
-            narrow = k;
+            let (lo, hi) = &mut bounds[lanes.map_or(0, |owners| owners[v])][k];
+            *lo = lo.min(finite(x - (half + left))?);
+            *hi = hi.max(finite(x + (half + right))?);
         }
     }
-    let delta: [f64; 4] = std::array::from_fn(|k| {
-        if k % 2 == 0 {
-            bounds[narrow].0 - bounds[k].0
-        } else {
-            bounds[narrow].1 - bounds[k].1
+    for bounds in bounds.iter_mut() {
+        work.visit(1)?;
+        if bounds[0] == empty {
+            continue;
         }
-    });
+        let mut narrow = 0;
+        let mut best = f64::INFINITY;
+        for (k, &(lo, hi)) in bounds.iter().enumerate() {
+            let width = finite(hi - lo)?;
+            if width < best {
+                narrow = k;
+                best = width;
+            }
+        }
+        let reference = bounds[narrow];
+        for (k, (lo, hi)) in bounds.iter_mut().enumerate() {
+            *lo = if k % 2 == 0 {
+                reference.0 - *lo
+            } else {
+                reference.1 - *hi
+            };
+        }
+    }
     for v in 0..n {
         work.visit(1)?;
-        let candidates = std::array::from_fn(|k| layouts[k][v] + delta[k]);
+        let delta = &bounds[lanes.map_or(0, |owners| owners[v])];
+        let candidates = std::array::from_fn(|k| layouts[k][v] + delta[k].0);
         if !candidates.iter().all(|x| x.is_finite()) {
             return Err(LayoutError::InvalidInput(
                 "horizontal balance exceeds finite precision",

@@ -83,7 +83,13 @@ pub fn project_prepared_math_with_checkpoints(
     }
     if !matches!(
         family_id,
-        Some(DiagramFamilyId::FLOWCHART | DiagramFamilyId::SWIMLANE | DiagramFamilyId::SEQUENCE)
+        Some(
+            DiagramFamilyId::FLOWCHART
+                | DiagramFamilyId::SWIMLANE
+                | DiagramFamilyId::SEQUENCE
+                | DiagramFamilyId::USECASE
+                | DiagramFamilyId::CLASS
+        )
     ) {
         return Err(projection_error(
             "prepared math requires renderer-owned family metadata",

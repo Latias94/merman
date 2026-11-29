@@ -114,6 +114,7 @@ fn render(
         relation_theme: ClassRelationThemePlan::resolve(None, config, None),
         typography_theme: typography,
         node_visual_plan: ClassNodeVisualPlan::resolve(model, work)?,
+        math_evidence: Default::default(),
     };
     let diagram_id = SvgId::new("class-layered").unwrap();
     render_class_diagram_svg_model_with_config(

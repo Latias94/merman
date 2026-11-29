@@ -92,13 +92,7 @@ fn layout_tree_view_diagram_typed(
 
     let min_x = -ctx.cfg.line_thickness / 2.0;
     align_tree_view_descriptions(&mut ctx);
-    let highlighted_node_count = ctx
-        .nodes
-        .iter()
-        .filter(|node| is_tree_view_highlight_class(node.css_class.as_deref()))
-        .count();
-    let total_width =
-        ctx.total_width.max(1.0) + highlighted_node_count as f64 * TREE_VIEW_HIGHLIGHT_WIDTH_GROWTH;
+    let total_width = ctx.total_width.max(1.0) + highlight_allowance(&ctx.nodes, theme);
     let total_height = ctx.total_height.max(1.0);
     let bounds = if theme.includes_guide_outset() {
         widened_tree_view_line_paint_bounds(
@@ -128,6 +122,20 @@ fn layout_tree_view_diagram_typed(
         nodes: ctx.nodes,
         lines: ctx.lines,
     })
+}
+
+fn highlight_allowance(nodes: &[TreeViewNodeLayout], theme: &TreeViewCssBinding) -> f64 {
+    let highlighted = || {
+        nodes
+            .iter()
+            .filter(|node| is_tree_view_highlight_class(node.css_class.as_deref()))
+    };
+    let extensions = if theme.native.is_some() {
+        usize::from(highlighted().next().is_some())
+    } else {
+        highlighted().count()
+    };
+    extensions as f64 * TREE_VIEW_HIGHLIGHT_WIDTH_GROWTH
 }
 
 fn widened_tree_view_line_paint_bounds(
