@@ -229,13 +229,6 @@ pub(super) fn write_flowchart_container_css(
 ) -> Result<()> {
     let look = palette.look;
     let backgrounds = (!palette.backgrounds.is_empty()).then_some(palette.backgrounds);
-    let rough_shell = fmt::from_fn(|out| {
-        if palette.has_swimlane_shells {
-            write!(out, "g.{ROUGH_CLUSTER_CLASS}")
-        } else {
-            out.write_str("g")
-        }
-    });
     let slots = slots.into_iter();
     let remaining_slots = slots.len().saturating_sub(1);
     let mut prefix = String::new();
@@ -262,21 +255,17 @@ pub(super) fn write_flowchart_container_css(
                 format_args!("{prefix}.node {suffix},{prefix}.rough-node {suffix}"),
             )
         };
-        let _ = write!(
-            out,
-            "{prefix}.cluster > rect{{stroke:{border};{fill}}}{prefix}.swimlane.cluster rect.swimlane-title,{prefix}.swimlane.cluster rect.swimlane-body{{stroke:{border};{fill}}}",
-            fill = &fragments[fill.clone()],
-        );
-        if look == "handDrawn" {
+        if palette.has_swimlane_shells {
             let _ = write!(
                 out,
-                "{prefix}.cluster > {rough_shell} > rect,{prefix}.cluster > {rough_shell} > path{{stroke:{border};{fill}}}",
+                "{prefix}.cluster > rect{{stroke:{border};{fill}}}{prefix}.swimlane.cluster rect.swimlane-title,{prefix}.swimlane.cluster rect.swimlane-body{{stroke:{border};{fill}}}",
                 fill = &fragments[fill.clone()],
             );
-            if palette.has_swimlane_shells {
+            if look == "handDrawn" {
                 let _ = write!(
                     out,
-                    "{prefix}.swimlane.cluster > g > .{ROUGH_CONTAINER_OUTLINE_CLASS}{{stroke:{border};}}"
+                    "{prefix}.cluster > g.{ROUGH_CLUSTER_CLASS} > rect,{prefix}.cluster > g.{ROUGH_CLUSTER_CLASS} > path{{stroke:{border};{fill}}}{prefix}.swimlane.cluster > g > .{ROUGH_CONTAINER_OUTLINE_CLASS}{{stroke:{border};}}",
+                    fill = &fragments[fill.clone()],
                 );
                 if let Some(background) = background {
                     let _ = write!(
@@ -285,6 +274,13 @@ pub(super) fn write_flowchart_container_css(
                     );
                 }
             }
+        } else {
+            // Flowchart also colors the background rectangle inside an SVG cluster label.
+            let _ = write!(
+                out,
+                "{prefix}.cluster rect{{stroke:{border};{fill}}}{prefix}.cluster path{{stroke:{border};{fill}}}",
+                fill = &fragments[fill.clone()],
+            );
         }
         let group = collapsed(&mut fragments, ".collapsed-group");
         let group_path = collapsed(&mut fragments, ".collapsed-group path");

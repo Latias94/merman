@@ -84,9 +84,11 @@ fn flowchart_container_palette_follows_preorder_across_collapsed_and_reordered_r
             .find(|node| node.has_tag_name("style"))
             .and_then(|node| node.text())
             .unwrap();
-        assert!(css.contains(
-            r##"[data-color-id="color-2"].cluster > rect{stroke:#334455;fill:#ddeeff;}"##
-        ));
+        assert!(
+            css.contains(
+                r##"[data-color-id="color-2"].cluster rect{stroke:#334455;fill:#ddeeff;}"##
+            )
+        );
         assert!(!css.contains(r#"data-color-id="color-3""#));
         let root_end = css.find("#merman p{margin:0;}").unwrap();
         let palette_start = css
@@ -97,9 +99,11 @@ fn flowchart_container_palette_follows_preorder_across_collapsed_and_reordered_r
             root_end < palette_start && palette_start < label_start,
             "container palette belongs at the family stylesheet boundary"
         );
-        assert!(css.contains(
-            r##"[data-color-id="color-0"].cluster > rect{stroke:#112233;fill:#ddeeff;}"##
-        ));
+        assert!(
+            css.contains(
+                r##"[data-color-id="color-0"].cluster rect{stroke:#112233;fill:#ddeeff;}"##
+            )
+        );
     }
 }
 
