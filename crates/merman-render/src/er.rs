@@ -153,9 +153,7 @@ mod tests {
                 .unwrap(),
         ));
         meter.charge(1).unwrap();
-        let error = prepare(&standard, &meter)
-            .err()
-            .expect("layout also counts prior work");
+        let error = prepare(&standard, &meter).expect_err("layout also counts prior work");
         assert!(matches!(
             error,
             crate::Error::ResourceLimitExceeded(ref error)
@@ -178,8 +176,7 @@ mod tests {
             control.clone(),
         ));
         let error = prepare(&CancellingTitle(control), &meter)
-            .err()
-            .expect("cancelling during title measurement aborts the layout");
+            .expect_err("cancelling during title measurement aborts the layout");
         assert!(matches!(error, crate::Error::Cancelled(_)));
         assert!(meter.prepared_text_retained_bytes_peak() > 0);
         assert_eq!(meter.prepared_text_retained_bytes(), 0);
