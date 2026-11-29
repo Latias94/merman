@@ -1436,6 +1436,121 @@ fn compact_flowchart_shoal_uses_the_automatic_caption_plate_on_transparent_dark_
     );
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_auto_caption_reserves_a_shaft_window_on_a_translucent_canvas() {
+    let source = "flowchart LR\nA[Plan] -->|Review| B[Check]";
+    for profile in [
+        SvgOutputProfile::MermaidV12Parity,
+        SvgOutputProfile::NativeCompact,
+    ] {
+        for alpha in [128, 255] {
+            let background = Color::rgba(241, 238, 226, alpha);
+            let request = SvgRequest::default()
+                .with_output_profile(profile)
+                .with_native_theme(ThemeSelection::preset(BuiltinPreset::Monograph, None))
+                .with_background(background);
+            let svg = render_with_config(SHOAL_CONFIG, source, request).unwrap();
+            let doc = roxmltree::Document::parse(&svg).unwrap();
+            let root = doc.root_element();
+            let shaft = shaft_nodes(root).next().unwrap();
+            let expected_window = alpha < u8::MAX;
+            let clip = shaft
+                .attribute("clip-path")
+                .and_then(|reference| reference.strip_prefix("url(#"))
+                .and_then(|reference| reference.strip_suffix(')'));
+            assert_eq!(clip.is_some(), expected_window, "{profile:?} {alpha}");
+            if let Some(id) = clip {
+                assert!(root.descendants().any(|node| {
+                    node.has_tag_name("clipPath")
+                        && node.attribute("id") == Some(id)
+                        && node.first_element_child().unwrap().attribute("clip-rule")
+                            == Some("evenodd")
+                }));
+            }
+            assert!(
+                root.descendants().any(|node| {
+                    node.has_tag_name("rect")
+                        && node.attribute("fill") == Some("#F1EEE2")
+                        && node.attribute("fill-opacity") == expected_window.then_some("0.88")
+                        && node.attribute("rx").is_some()
+                }),
+                "{profile:?} {alpha}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn compact_shoal_uses_surface_ink_for_shafts_and_markers() {
+    let source = "flowchart LR\nsubgraph S[Dark bay]\nA[In] --> B[Out]\nend\nX[Start] --> A\nY[Left] --> Z[Right]";
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br##"{"schema_version":2,"extends":"studio","roles":{"canvas":"#FFFFFF","surface.container":"#111827","stroke.connector":"#18202B"},"form":{"elevation":"flat","marker_style":"filled"}}"##,
+            None,
+        )
+        .unwrap();
+    let svg = render_with_config(
+        SHOAL_CONFIG,
+        source,
+        compact_request().with_native_theme(ThemeSelection::compiled(theme)),
+    )
+    .unwrap();
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let root = doc.root_element();
+    let paths: Vec<_> = shaft_nodes(root).collect();
+    assert_eq!(paths.len(), 3);
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|path| path.attribute("stroke") == Some("#FFFFFF"))
+            .count(),
+        1
+    );
+    for &path in &paths {
+        let ink = path.attribute("stroke").unwrap();
+        let glyph = referenced_marker(root, path, "marker-end")
+            .unwrap()
+            .first_element_child()
+            .unwrap();
+        assert_eq!(glyph.attribute("fill"), Some(ink));
+        assert_eq!(glyph.attribute("stroke"), Some(ink));
+    }
+    let crossing = paths
+        .iter()
+        .find_map(|path| {
+            let group = path.next_sibling_element()?;
+            let reference = group.attribute("clip-path")?;
+            let id = reference
+                .strip_prefix("url(#compact-flow-scene-surface-")?
+                .strip_suffix(')')?;
+            Some((*path, group, format!("compact-flow-scene-surface-{id}")))
+        })
+        .expect("expected a clipped copy of the crossing shaft");
+    let (base, group, clip) = crossing;
+    let layer = group.first_element_child().unwrap();
+    assert_eq!(base.attribute("stroke"), Some("#18202B"));
+    assert_eq!(layer.attribute("d"), base.attribute("d"));
+    assert_eq!(layer.attribute("stroke"), Some("#FFFFFF"));
+    assert!(
+        root.descendants().any(
+            |node| node.has_tag_name("clipPath") && node.attribute("id") == Some(clip.as_str())
+        )
+    );
+    let glyph = referenced_marker(root, layer, "marker-end")
+        .unwrap()
+        .first_element_child()
+        .unwrap();
+    assert_eq!(glyph.attribute("fill"), Some("#FFFFFF"));
+    assert_eq!(
+        root.descendants()
+            .filter(|node| node.has_tag_name("marker"))
+            .count(),
+        2
+    );
+}
+
 #[cfg(feature = "layout-elk")]
 #[test]
 fn compact_flowchart_elk_route_work_ceiling_records_emit() {

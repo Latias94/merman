@@ -929,26 +929,23 @@ pub(super) struct CompiledRatexFormula {
 }
 
 #[cfg(feature = "math")]
-pub(super) fn measure_compiled_ratex_formula(
-    latex: &str,
-    color: ratex_types::Color,
-) -> Option<(f64, f64)> {
-    let formula = render_compiled_ratex_formula(latex, color)?;
+pub(super) fn measure_compiled_ratex_formula(latex: &str) -> Option<(f64, f64)> {
+    let formula = render_compiled_ratex_formula(latex, Some(ratex_types::Color::BLACK))?;
     Some((formula.width_em, formula.height_em))
 }
 
 #[cfg(feature = "math")]
 pub(super) fn render_compiled_ratex_formula(
     latex: &str,
-    color: ratex_types::Color,
+    foreground: Option<ratex_types::Color>,
 ) -> Option<CompiledRatexFormula> {
     let ast = ratex_parser::parse(latex).ok()?;
     let layout_options = ratex_layout::LayoutOptions::default()
         .with_style(ratex_types::MathStyle::Display)
-        .with_color(color);
+        .with_color(foreground.unwrap_or(super::glyph_svg::INHERITED_FOREGROUND));
     let layout_box = ratex_layout::layout(&ast, &layout_options);
     let display_list = ratex_layout::to_display_list(&layout_box);
-    let rendered = super::glyph_svg::render(&display_list, layout_box.width)?;
+    let rendered = super::glyph_svg::render(&display_list, layout_box.width, foreground.is_none())?;
     Some(CompiledRatexFormula {
         svg: rendered.svg,
         width_em: rendered.width_em,
@@ -1016,7 +1013,7 @@ fn prepare_compiled_ratex_pure_html_label(
         match line {
             ClassifiedPureMathLine::Formula(formula) => {
                 charge_formula_work(Some(work_meter), &formula)?;
-                let Some(rendered) = render_compiled_ratex_formula(&formula, color) else {
+                let Some(rendered) = render_compiled_ratex_formula(&formula, Some(color)) else {
                     return Ok(None);
                 };
                 let line_width_px = rendered.width_em * font_size_px;
@@ -1146,12 +1143,48 @@ fn measure_compiled_mixed_prose(
     text_measurer: &dyn TextMeasurer,
     text: &str,
     flowchart_max_width_px: Option<f64>,
-) -> TextMetrics {
+    work_meter: &OperationWorkMeter,
+) -> Result<Option<TextMetrics>, OperationWorkError> {
     let (max_width_px, wrap_mode) = match request.shell {
         MathLabelShell::Flowchart => (flowchart_max_width_px, WrapMode::HtmlLike),
         MathLabelShell::Sequence => (None, WrapMode::SvgLikeSingleRun),
     };
-    text_measurer.measure_wrapped(text, request.style, max_width_px, wrap_mode)
+    if !super::contains_html_prose(text) {
+        return Ok(Some(text_measurer.measure_wrapped(
+            text,
+            request.style,
+            max_width_px,
+            wrap_mode,
+        )));
+    }
+    let parse_work = Cell::new(0);
+    let retained_prefix = prepared_math_retained_prefix(request);
+    let max_bytes = work_meter
+        .remaining_prepared_text_retained_bytes()
+        .map_or(usize::MAX, |remaining| {
+            remaining.saturating_sub(retained_prefix)
+        });
+    let sink = HtmlSanitizeSink::new(max_bytes, work_meter, &parse_work, OperationPhase::Layout);
+    let xhtml = match merman_markup::sanitize::sanitize_xhtml_with_sink(
+        text,
+        request.config.as_config(),
+        &sink,
+    ) {
+        Ok(xhtml) => Some(xhtml),
+        Err(SanitizeFailure::Output(error)) => {
+            resolve_output_error(error, retained_prefix, work_meter)?
+        }
+        Err(_) => None,
+    };
+    Ok(xhtml.map(|xhtml| {
+        super::measure_sanitized_math_prose(
+            text_measurer,
+            &xhtml,
+            request.style,
+            max_width_px,
+            wrap_mode,
+        )
+    }))
 }
 
 #[cfg(feature = "math")]
@@ -1184,8 +1217,16 @@ fn prepare_compiled_ratex_mixed_html_label(
                     ClassifiedMathSegment::Formula(_) => None,
                 })
                 .collect::<String>();
-            let metrics =
-                measure_compiled_mixed_prose(request, text_measurer, &text, request.max_width_px);
+            let Some(metrics) = measure_compiled_mixed_prose(
+                request,
+                text_measurer,
+                &text,
+                request.max_width_px,
+                work_meter,
+            )?
+            else {
+                return Ok(None);
+            };
             if !valid_metrics(&metrics) {
                 return Ok(None);
             }
@@ -1218,8 +1259,16 @@ fn prepare_compiled_ratex_mixed_html_label(
             match segment {
                 ClassifiedMathSegment::Text(text) => {
                     if !text.is_empty() {
-                        let metrics =
-                            measure_compiled_mixed_prose(request, text_measurer, &text, None);
+                        let Some(metrics) = measure_compiled_mixed_prose(
+                            request,
+                            text_measurer,
+                            &text,
+                            None,
+                            work_meter,
+                        )?
+                        else {
+                            return Ok(None);
+                        };
                         if !valid_metrics(&metrics) {
                             return Ok(None);
                         }
@@ -1235,7 +1284,8 @@ fn prepare_compiled_ratex_mixed_html_label(
                 }
                 ClassifiedMathSegment::Formula(formula) => {
                     charge_formula_work(Some(work_meter), &formula)?;
-                    let Some(rendered) = render_compiled_ratex_formula(&formula, color) else {
+                    let Some(rendered) = render_compiled_ratex_formula(&formula, Some(color))
+                    else {
                         return Ok(None);
                     };
                     line_width_px += rendered.width_em * font_size_px;
@@ -1607,6 +1657,69 @@ mod tests {
         assert!(!artifact.browser_xhtml().contains("$$"));
         assert!(artifact.browser_xhtml().contains("color:#334155"));
         assert!(artifact.browser_xhtml().contains("rgba(255,0,0,1)"));
+    }
+
+    #[cfg(feature = "math")]
+    #[test]
+    fn compiled_mixed_labels_measure_visible_html_prose() {
+        let backend = ConfiguredMathBackend::compiled_ratex();
+        let config = test_presentation_config(serde_json::json!({ "securityLevel": "strict" }));
+        let style = TextStyle::default();
+        let measurer = crate::text::DeterministicTextMeasurer::default();
+        for shell in [MathLabelShell::Flowchart, MathLabelShell::Sequence] {
+            let prepare = |text| {
+                let request = match shell {
+                    MathLabelShell::Flowchart => PrepareMathLabelRequest::flowchart(
+                        text,
+                        &config,
+                        &style,
+                        "#334155",
+                        None,
+                        WrapMode::HtmlLike,
+                    ),
+                    MathLabelShell::Sequence => {
+                        PrepareMathLabelRequest::sequence(text, &config, &style, "#334155")
+                    }
+                };
+                backend
+                    .prepare(request.with_text_measurer(&measurer), &meter())
+                    .unwrap()
+            };
+            for (reference, html, emitted) in [
+                (
+                    "A < B $$x$$",
+                    "<span>A &lt; B</span> $$x$$",
+                    "<span>A &lt; B</span>",
+                ),
+                (
+                    "<b>A &lt; B</b> $$x$$",
+                    r#"<span style="font-weight:bold">A &lt; B</span> $$x$$"#,
+                    r#"<span style="font-weight:bold">A &lt; B</span>"#,
+                ),
+                (
+                    "$$x$$<br>Next & finish",
+                    "$$x$$<br><span>Next &amp; finish</span>",
+                    "<span>Next &amp; finish</span>",
+                ),
+            ] {
+                let reference = prepare(reference);
+                let html = prepare(html);
+                let reference = reference.prepared().unwrap();
+                let html = html.prepared().unwrap();
+                assert!(html.browser_xhtml().contains(emitted));
+                assert_eq!(html.metrics().line_count, reference.metrics().line_count);
+                assert_eq!(
+                    html.metrics().width,
+                    reference.metrics().width,
+                    "{shell:?} {emitted}"
+                );
+                assert_eq!(
+                    html.metrics().height,
+                    reference.metrics().height,
+                    "{shell:?} {emitted}"
+                );
+            }
+        }
     }
 
     #[cfg(feature = "math")]

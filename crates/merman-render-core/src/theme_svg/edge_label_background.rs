@@ -47,7 +47,7 @@ pub fn adaptive_text_ink(backdrop: Color, default_ink: Color) -> Option<&'static
 
 const PILL_BORDER_WIDTH: f64 = 0.75;
 
-/// The automatic Shoal caption backing on a fully transparent canvas.
+/// The automatic Shoal caption backing on a nonopaque canvas.
 #[derive(Clone, Copy, Debug)]
 pub struct TransparentCanvasCaption {
     fill: Color,
@@ -88,7 +88,7 @@ impl TransparentCanvasCaption {
         surface: Color,
         theme_surface: Color,
     ) -> Option<Self> {
-        if mode != EdgeLabelBackground::Auto || canvas.channels()[3] != 0 {
+        if mode != EdgeLabelBackground::Auto || canvas.channels()[3] == u8::MAX {
             return None;
         }
         let [r, g, b, _] = theme_surface.channels();
@@ -292,9 +292,18 @@ mod tests {
             dark,
         )
         .unwrap();
+        let translucent = Color::rgba(241, 238, 226, 128);
+        let on_translucent_canvas = TransparentCanvasCaption::resolve(
+            EdgeLabelBackground::Auto,
+            translucent,
+            translucent,
+            dark,
+        )
+        .unwrap();
         for (plate, width, rx, fill) in [
             (exposed, 6.0, "7", "#171F33"),
             (exposed.with_surface(light), 50.0, "10", "#F1EEE2"),
+            (on_translucent_canvas, 50.0, "10", "#F1EEE2"),
         ] {
             let bounds = Rect::new(0.0, 0.0, width, 62.0);
             assert_eq!(
@@ -313,7 +322,6 @@ mod tests {
         }
         for (mode, canvas) in [
             (EdgeLabelBackground::Auto, light),
-            (EdgeLabelBackground::Auto, Color::rgba(23, 31, 51, 128)),
             (EdgeLabelBackground::Canvas, Color::TRANSPARENT),
             (EdgeLabelBackground::Pill, Color::TRANSPARENT),
             (EdgeLabelBackground::Transparent, Color::TRANSPARENT),
