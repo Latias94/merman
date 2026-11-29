@@ -1387,9 +1387,13 @@ impl BarycenterHeuristic {
             || order[free_layer_index]
                 .first()
                 .is_some_and(|node| graph.layerless_nodes[*node].kind == LNodeKind::ExternalPort);
-        let mut nodes = order[free_layer_index].clone();
-        self.minimize_layer(graph, &mut nodes, pre_ordered, false, forward);
-        order[free_layer_index] = nodes;
+        self.minimize_layer(
+            graph,
+            &mut order[free_layer_index],
+            pre_ordered,
+            false,
+            forward,
+        );
     }
 
     fn minimize_layer(

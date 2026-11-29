@@ -33,13 +33,22 @@ mod relations;
 pub mod sweep;
 
 pub(crate) fn initialize_crossing_minimization_port_ids(graph: &mut LGraph) {
-    clear_crossing_minimization_port_ids(graph);
-    let order = graph
-        .layers
-        .iter()
-        .map(|layer| layer.nodes.clone())
-        .collect::<Vec<_>>();
-    assign_crossing_minimization_port_ids(graph, &order);
+    for node in &mut graph.layerless_nodes {
+        for port in &mut node.ports {
+            port.crossing_minimization_id = None;
+        }
+    }
+
+    let mut next_port_id = 0;
+    for &node in graph.layers.iter().flat_map(|layer| &layer.nodes) {
+        let Some(node) = graph.layerless_nodes.get_mut(node) else {
+            continue;
+        };
+        for port in &mut node.ports {
+            port.crossing_minimization_id = Some(next_port_id);
+            next_port_id += 1;
+        }
+    }
 }
 
 pub(crate) fn initialize_crossing_minimization_port_ids_hierarchy(graph: &mut LGraph) {
@@ -56,29 +65,6 @@ pub(crate) fn initialize_crossing_minimization_port_ids_hierarchy(graph: &mut LG
             nodes = parent;
         } else {
             break;
-        }
-    }
-}
-
-fn clear_crossing_minimization_port_ids(graph: &mut LGraph) {
-    for node in &mut graph.layerless_nodes {
-        for port in &mut node.ports {
-            port.crossing_minimization_id = None;
-        }
-    }
-}
-
-fn assign_crossing_minimization_port_ids(graph: &mut LGraph, order: &[Vec<usize>]) {
-    let mut next_port_id = 0usize;
-    for layer in order {
-        for node in layer {
-            let Some(node_data) = graph.layerless_nodes.get_mut(*node) else {
-                continue;
-            };
-            for port in &mut node_data.ports {
-                port.crossing_minimization_id = Some(next_port_id);
-                next_port_id += 1;
-            }
         }
     }
 }
