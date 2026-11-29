@@ -54,7 +54,7 @@ pub fn write_actor_man_glyph<S: SvgOutput>(
     } else {
         actor_height
     };
-    let placement_class = if footer { "actor-bottom" } else { "actor-top" };
+    let placement = if footer { "bottom" } else { "top" };
     let group_class = if actor_type == "entity" {
         "actor"
     } else {
@@ -62,7 +62,7 @@ pub fn write_actor_man_glyph<S: SvgOutput>(
     };
     let _ = write!(
         out,
-        r#"<g class="{group_class} {placement_class}" name="{}""#,
+        r#"<g class="{group_class} actor-{placement}" name="{}""#,
         escape_attr(actor_id)
     );
     let translate_y = if bands.is_none() {
@@ -123,7 +123,8 @@ pub fn write_actor_man_glyph<S: SvgOutput>(
             let gx = |offset: f64| cx + offset * scale;
             let _ = write!(
                 out,
-                r#"<line id="actor-man-torso{idx}" x1="{cx_text}" y1="{torso_top}" x2="{cx_text}" y2="{torso_bottom}"/><line id="actor-man-arms{idx}" x1="{left}" y1="{arms}" x2="{right}" y2="{arms}"/><line x1="{left}" y1="{feet}" x2="{cx_text}" y2="{torso_bottom}"/><line x1="{cx_text}" y1="{torso_bottom}" x2="{right_leg}" y2="{feet}"/><circle cx="{cx_text}" cy="{head}" r="{radius}" width="{width}" height="{height}"/>"#,
+                r#"<line id="{diagram_id}-actor-man-torso{idx}-{placement}" x1="{cx_text}" y1="{torso_top}" x2="{cx_text}" y2="{torso_bottom}"/><line id="{diagram_id}-actor-man-arms{idx}-{placement}" x1="{left}" y1="{arms}" x2="{right}" y2="{arms}"/><line x1="{left}" y1="{feet}" x2="{cx_text}" y2="{torso_bottom}"/><line x1="{cx_text}" y1="{torso_bottom}" x2="{right_leg}" y2="{feet}"/><circle cx="{cx_text}" cy="{head}" r="{radius}" width="{width}" height="{height}"/>"#,
+                diagram_id = escape_attr_display(diagram_id),
                 torso_top = fmt(gy(25.0)),
                 torso_bottom = fmt(gy(45.0)),
                 left = fmt(gx(-18.0)),
@@ -140,7 +141,8 @@ pub fn write_actor_man_glyph<S: SvgOutput>(
         "boundary" => {
             let _ = write!(
                 out,
-                r#"<line id="actor-man-torso{idx}" x1="{left}" y1="{cy}" x2="{right}" y2="{cy}"/><line id="actor-man-arms{idx}" x1="{left}" y1="{top}" x2="{left}" y2="{bottom}"/><circle cx="{cx_text}" cy="{cy}" r="22"/>"#,
+                r#"<line id="{diagram_id}-actor-man-torso{idx}-{placement}" x1="{left}" y1="{cy}" x2="{right}" y2="{cy}"/><line id="{diagram_id}-actor-man-arms{idx}-{placement}" x1="{left}" y1="{top}" x2="{left}" y2="{bottom}"/><circle cx="{cx_text}" cy="{cy}" r="22"/>"#,
+                diagram_id = escape_attr_display(diagram_id),
                 left = fmt(cx - 55.0),
                 right = fmt(cx - 15.0),
                 cy = fmt(cy),
@@ -149,8 +151,9 @@ pub fn write_actor_man_glyph<S: SvgOutput>(
             );
         }
         "control" => {
-            let marker_id = scoped_svg_id(diagram_id, "filled-head-control");
-            let marker_url = scoped_svg_url(diagram_id, "filled-head-control");
+            let local_id = format!("filled-head-control-{idx}-{placement}");
+            let marker_id = scoped_svg_id(diagram_id, &local_id);
+            let marker_url = scoped_svg_url(diagram_id, &local_id);
             let _ = write!(
                 out,
                 r#"<defs><marker id="{marker_id}" refX="11" refY="5.8" markerWidth="20" markerHeight="28" orient="172.5" stroke-width="1.2"><path d="M 14.4 5.6 L 7.2 10.4 L 8.8 5.6 L 7.2 0.8 Z"/></marker></defs><circle cx="{cx_text}" cy="{cy}" r="22""#,
@@ -218,6 +221,7 @@ pub const LIFELINE_STROKE_WIDTH_PX: f64 = 0.5;
 
 pub fn write_actor_man_lifeline(
     out: &mut impl SvgOutput,
+    diagram_id: SvgId<'_>,
     idx: usize,
     cx: f64,
     y1: f64,
@@ -227,7 +231,8 @@ pub fn write_actor_man_lifeline(
     let actor_id = escape_attr(actor_id);
     let _ = write!(
         out,
-        r##"<g><line id="actor{idx}" x1="{cx}" y1="{y1}" x2="{cx}" y2="{y2}" class="actor-line 200" stroke-width="{stroke_width}px" stroke="#999" name="{actor_id}" data-et="life-line" data-id="{actor_id}"/></g>"##,
+        r##"<g><line id="{diagram_id}-actor{idx}" x1="{cx}" y1="{y1}" x2="{cx}" y2="{y2}" class="actor-line 200" stroke-width="{stroke_width}px" stroke="#999" name="{actor_id}" data-et="life-line" data-id="{actor_id}"/></g>"##,
+        diagram_id = escape_attr_display(diagram_id),
         idx = idx,
         cx = fmt(cx),
         y1 = fmt(y1),

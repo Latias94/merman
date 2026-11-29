@@ -181,7 +181,8 @@ impl ActorLabelContext<'_> {
         };
         let _ = write!(
             out,
-            r##"<line id="actor{idx}" x1="{cx}" y1="{y1}" x2="{cx}" y2="{y2}" class="actor-line 200" stroke-width="{stroke_width}px" stroke="#999" name="{actor_id}" data-et="life-line" data-id="{actor_id}"/><g id="root-{idx}"{root_class} data-et="participant" data-type="{actor_type}" data-id="{actor_id}"{look_attr}"##,
+            r##"<line id="{diagram_id}-actor{idx}" x1="{cx}" y1="{y1}" x2="{cx}" y2="{y2}" class="actor-line 200" stroke-width="{stroke_width}px" stroke="#999" name="{actor_id}" data-et="life-line" data-id="{actor_id}"/><g id="{diagram_id}-root-{idx}"{root_class} data-et="participant" data-type="{actor_type}" data-id="{actor_id}"{look_attr}"##,
+            diagram_id = escape_attr_display(self.diagram_id),
             idx = idx,
             cx = fmt(cx),
             y1 = fmt(y1),

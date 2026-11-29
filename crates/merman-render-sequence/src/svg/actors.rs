@@ -199,7 +199,7 @@ pub(super) fn render_sequence_top_actors_and_lifelines(
         }
         match actor_type {
             actor_type if is_actor_man_variant(actor_type) => {
-                write_actor_man_lifeline(out, idx, top.x, y1, y2, actor_id);
+                write_actor_man_lifeline(out, ctx.diagram_id, idx, top.x, y1, y2, actor_id);
                 out.checkpoint()?;
             }
             "collections" => {
