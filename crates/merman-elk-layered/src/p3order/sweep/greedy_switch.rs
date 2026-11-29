@@ -3,7 +3,6 @@
 //! Source references:
 //! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/intermediate/greedyswitch/GreedySwitchHeuristic.java
 //! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/intermediate/greedyswitch/SwitchDecider.java
-//! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/intermediate/greedyswitch/CrossingMatrixFiller.java
 //! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/intermediate/greedyswitch/BetweenLayerEdgeTwoNodeCrossingsCounter.java
 //! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/intermediate/greedyswitch/NorthSouthEdgeNeighbouringNodeCrossingsCounter.java
 
@@ -13,12 +12,6 @@ use crate::graph::{LGraph, LNodeKind, PortRef, PortSide};
 use crate::p3order::counting::{BinaryIndexedTree, ports_in_north_south_east_west_order};
 
 use super::{CrossMinType, connected_edges, first_index, is_north_south_node, other_end_of_edge};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CrossingCountSide {
-    West,
-    East,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Adjacency {
@@ -145,78 +138,30 @@ impl BetweenLayerEdgeTwoNodeCrossingsCounter {
         Self::default()
     }
 
-    fn count_eastern_edge_crossings(
+    fn count_crossings_in_both_orders(
         &mut self,
         graph: &LGraph,
         current_node_order: &[Vec<usize>],
         free_layer_index: usize,
         upper_node: usize,
         lower_node: usize,
-    ) {
+        sides: &[PortSide],
+    ) -> (usize, usize) {
         self.reset_crossing_count();
         if upper_node == lower_node {
-            return;
+            return (0, 0);
         }
-        self.add_crossings(
-            graph,
-            current_node_order,
-            free_layer_index,
-            upper_node,
-            lower_node,
-            PortSide::East,
-        );
-    }
-
-    fn count_western_edge_crossings(
-        &mut self,
-        graph: &LGraph,
-        current_node_order: &[Vec<usize>],
-        free_layer_index: usize,
-        upper_node: usize,
-        lower_node: usize,
-    ) {
-        self.reset_crossing_count();
-        if upper_node == lower_node {
-            return;
+        for &side in sides {
+            self.add_crossings(
+                graph,
+                current_node_order,
+                free_layer_index,
+                upper_node,
+                lower_node,
+                side,
+            );
         }
-        self.add_crossings(
-            graph,
-            current_node_order,
-            free_layer_index,
-            upper_node,
-            lower_node,
-            PortSide::West,
-        );
-    }
-
-    fn count_both_side_crossings(
-        &mut self,
-        graph: &LGraph,
-        current_node_order: &[Vec<usize>],
-        free_layer_index: usize,
-        upper_node: usize,
-        lower_node: usize,
-    ) {
-        self.reset_crossing_count();
-        if upper_node == lower_node {
-            return;
-        }
-        self.add_crossings(
-            graph,
-            current_node_order,
-            free_layer_index,
-            upper_node,
-            lower_node,
-            PortSide::West,
-        );
-        self.add_crossings(
-            graph,
-            current_node_order,
-            free_layer_index,
-            upper_node,
-            lower_node,
-            PortSide::East,
-        );
+        (self.upper_lower_crossings, self.lower_upper_crossings)
     }
 
     fn reset_crossing_count(&mut self) {
@@ -293,112 +238,6 @@ impl BetweenLayerEdgeTwoNodeCrossingsCounter {
                 lower_adjacencies.remove_first();
             }
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CrossingMatrixFiller {
-    is_crossing_matrix_filled: Vec<Vec<bool>>,
-    crossing_matrix: Vec<Vec<usize>>,
-    in_between_layer_crossing_counter: BetweenLayerEdgeTwoNodeCrossingsCounter,
-    direction: CrossingCountSide,
-    one_sided: bool,
-}
-
-impl CrossingMatrixFiller {
-    fn new(
-        free_layer_len: usize,
-        greedy_switch_type: CrossMinType,
-        direction: CrossingCountSide,
-    ) -> Self {
-        Self {
-            is_crossing_matrix_filled: vec![vec![false; free_layer_len]; free_layer_len],
-            crossing_matrix: vec![vec![0; free_layer_len]; free_layer_len],
-            in_between_layer_crossing_counter: BetweenLayerEdgeTwoNodeCrossingsCounter::new(),
-            direction,
-            one_sided: greedy_switch_type == CrossMinType::OneSidedGreedySwitch,
-        }
-    }
-
-    fn get_crossing_matrix_entry(
-        &mut self,
-        graph: &LGraph,
-        current_node_order: &[Vec<usize>],
-        free_layer_index: usize,
-        layer_positions: &HashMap<usize, usize>,
-        upper_node: usize,
-        lower_node: usize,
-    ) -> usize {
-        let Some(upper_position) = layer_positions.get(&upper_node).copied() else {
-            return 0;
-        };
-        let Some(lower_position) = layer_positions.get(&lower_node).copied() else {
-            return 0;
-        };
-
-        if !self.is_crossing_matrix_filled[upper_position][lower_position] {
-            self.fill_crossing_matrix(
-                graph,
-                current_node_order,
-                free_layer_index,
-                upper_position,
-                lower_position,
-                upper_node,
-                lower_node,
-            );
-            self.is_crossing_matrix_filled[upper_position][lower_position] = true;
-            self.is_crossing_matrix_filled[lower_position][upper_position] = true;
-        }
-        self.crossing_matrix[upper_position][lower_position]
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn fill_crossing_matrix(
-        &mut self,
-        graph: &LGraph,
-        current_node_order: &[Vec<usize>],
-        free_layer_index: usize,
-        upper_position: usize,
-        lower_position: usize,
-        upper_node: usize,
-        lower_node: usize,
-    ) {
-        if self.one_sided {
-            match self.direction {
-                CrossingCountSide::East => self
-                    .in_between_layer_crossing_counter
-                    .count_eastern_edge_crossings(
-                        graph,
-                        current_node_order,
-                        free_layer_index,
-                        upper_node,
-                        lower_node,
-                    ),
-                CrossingCountSide::West => self
-                    .in_between_layer_crossing_counter
-                    .count_western_edge_crossings(
-                        graph,
-                        current_node_order,
-                        free_layer_index,
-                        upper_node,
-                        lower_node,
-                    ),
-            }
-        } else {
-            self.in_between_layer_crossing_counter
-                .count_both_side_crossings(
-                    graph,
-                    current_node_order,
-                    free_layer_index,
-                    upper_node,
-                    lower_node,
-                );
-        }
-
-        self.crossing_matrix[upper_position][lower_position] =
-            self.in_between_layer_crossing_counter.upper_lower_crossings;
-        self.crossing_matrix[lower_position][upper_position] =
-            self.in_between_layer_crossing_counter.lower_upper_crossings;
     }
 }
 
@@ -605,8 +444,9 @@ impl NorthSouthEdgeNeighbouringNodeCrossingsCounter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SwitchDecider {
     free_layer_index: usize,
-    one_sided: bool,
-    crossing_matrix_filler: CrossingMatrixFiller,
+    between_layer_sides: &'static [PortSide],
+    reuse_between_layer_adjacencies: bool,
+    between_layer_counter: BetweenLayerEdgeTwoNodeCrossingsCounter,
     left_in_layer_counter: InLayerCrossingCounter,
     right_in_layer_counter: InLayerCrossingCounter,
     north_south_counter: NorthSouthEdgeNeighbouringNodeCrossingsCounter,
@@ -617,40 +457,35 @@ impl SwitchDecider {
         graph: &LGraph,
         current_node_order: &[Vec<usize>],
         free_layer_index: usize,
-        crossing_matrix_filler: CrossingMatrixFiller,
-        one_sided: bool,
+        between_layer_sides: &'static [PortSide],
     ) -> Self {
         let free_layer = &current_node_order[free_layer_index];
+        // A misplaced node can read the free row as its physical neighbor.
+        let reuse_between_layer_adjacencies = free_layer.iter().all(|&node| {
+            graph
+                .layerless_nodes
+                .get(node)
+                .is_some_and(|node| node.layer_index == Some(free_layer_index))
+        });
         Self {
             free_layer_index,
-            one_sided,
-            crossing_matrix_filler,
+            between_layer_sides,
+            reuse_between_layer_adjacencies,
+            between_layer_counter: BetweenLayerEdgeTwoNodeCrossingsCounter::new(),
             left_in_layer_counter: InLayerCrossingCounter::new(graph, free_layer, PortSide::West),
             right_in_layer_counter: InLayerCrossingCounter::new(graph, free_layer, PortSide::East),
             north_south_counter: NorthSouthEdgeNeighbouringNodeCrossingsCounter::new(),
         }
     }
 
-    fn notify_of_switch(
-        &mut self,
-        graph: &LGraph,
-        current_node_order: &[Vec<usize>],
-        upper_node: usize,
-        lower_node: usize,
-    ) {
+    fn notify_of_switch(&mut self, graph: &LGraph, upper_node: usize, lower_node: usize) {
         self.left_in_layer_counter
             .switch_nodes(graph, upper_node, lower_node);
         self.right_in_layer_counter
             .switch_nodes(graph, upper_node, lower_node);
-        self.crossing_matrix_filler = CrossingMatrixFiller::new(
-            current_node_order[self.free_layer_index].len(),
-            if self.one_sided {
-                CrossMinType::OneSidedGreedySwitch
-            } else {
-                CrossMinType::TwoSidedGreedySwitch
-            },
-            self.crossing_matrix_filler.direction,
-        );
+        if !self.reuse_between_layer_adjacencies {
+            self.between_layer_counter = BetweenLayerEdgeTwoNodeCrossingsCounter::new();
+        }
     }
 
     fn does_switch_reduce_crossings(
@@ -672,7 +507,6 @@ impl SwitchDecider {
         let free_layer = &current_node_order[self.free_layer_index];
         let upper_node = free_layer[upper_node_index];
         let lower_node = free_layer[lower_node_index];
-        let layer_positions = layer_position_map(free_layer);
 
         let left_in_layer = self
             .left_in_layer_counter
@@ -683,24 +517,20 @@ impl SwitchDecider {
         self.north_south_counter
             .count_crossings(graph, upper_node, lower_node);
 
-        let upper_lower_crossings = self.crossing_matrix_filler.get_crossing_matrix_entry(
+        let between_layers = self.between_layer_counter.count_crossings_in_both_orders(
             graph,
             current_node_order,
             self.free_layer_index,
-            &layer_positions,
             upper_node,
             lower_node,
-        ) + left_in_layer.0
+            self.between_layer_sides,
+        );
+        let upper_lower_crossings = between_layers.0
+            + left_in_layer.0
             + right_in_layer.0
             + self.north_south_counter.upper_lower_crossings;
-        let lower_upper_crossings = self.crossing_matrix_filler.get_crossing_matrix_entry(
-            graph,
-            current_node_order,
-            self.free_layer_index,
-            &layer_positions,
-            lower_node,
-            upper_node,
-        ) + left_in_layer.1
+        let lower_upper_crossings = between_layers.1
+            + left_in_layer.1
             + right_in_layer.1
             + self.north_south_counter.lower_upper_crossings;
 
@@ -759,20 +589,13 @@ impl GreedySwitchHeuristic {
         forward: bool,
         repeat_until_stable: bool,
     ) -> bool {
-        let side = if forward {
-            CrossingCountSide::West
-        } else {
-            CrossingCountSide::East
+        let between_layer_sides: &'static [PortSide] = match (self.greedy_switch_type, forward) {
+            (CrossMinType::OneSidedGreedySwitch, true) => &[PortSide::West],
+            (CrossMinType::OneSidedGreedySwitch, false) => &[PortSide::East],
+            _ => &[PortSide::West, PortSide::East],
         };
-        let filler =
-            CrossingMatrixFiller::new(order[free_layer_index].len(), self.greedy_switch_type, side);
-        let mut switch_decider = SwitchDecider::new(
-            graph,
-            order,
-            free_layer_index,
-            filler,
-            self.greedy_switch_type == CrossMinType::OneSidedGreedySwitch,
-        );
+        let mut switch_decider =
+            SwitchDecider::new(graph, order, free_layer_index, between_layer_sides);
 
         if repeat_until_stable {
             self.continue_switching_until_no_improvement_in_layer(
@@ -823,7 +646,7 @@ impl GreedySwitchHeuristic {
             ) {
                 let upper_node = order[layer_index][upper_node_index];
                 let lower_node = order[layer_index][lower_node_index];
-                switch_decider.notify_of_switch(graph, order, upper_node, lower_node);
+                switch_decider.notify_of_switch(graph, upper_node, lower_node);
                 order[layer_index].swap(upper_node_index, lower_node_index);
                 continue_switching = true;
             }
@@ -933,15 +756,6 @@ fn adjacent_port_of_side(graph: &LGraph, edge: usize, side: PortSide) -> PortRef
 
 fn is_below(first_port: usize, second_port: usize) -> bool {
     first_port > second_port
-}
-
-fn layer_position_map(layer: &[usize]) -> HashMap<usize, usize> {
-    layer
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(position, node)| (node, position))
-        .collect()
 }
 
 fn ports_for_counter_side(

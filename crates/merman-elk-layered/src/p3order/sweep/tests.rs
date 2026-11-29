@@ -1703,3 +1703,43 @@ fn one_sided_greedy_switch_reduces_between_layer_crossings() {
     assert_eq!(before, 1);
     assert_eq!(after, 0);
 }
+
+#[test]
+fn greedy_switch_rebuilds_adjacency_for_an_owner_in_a_foreign_row() {
+    let mut graph = import_graph(&ElkInputGraph {
+        id: "foreign-row".into(),
+        options: LayeredOptions::default(),
+        nodes: ["P", "Q", "A", "B", "M", "D"]
+            .into_iter()
+            .map(node)
+            .collect(),
+        edges: vec![
+            edge("q-a", "Q", "A"),
+            edge("p-b", "P", "B"),
+            edge("a-m", "A", "M"),
+            edge("b-d", "B", "D"),
+        ],
+    })
+    .unwrap();
+    for (index, rank) in [0, 0, 1, 1, 1, 2].into_iter().enumerate() {
+        graph.set_node_layer(index, rank);
+        for port in &mut graph.layerless_nodes[index].ports {
+            port.set_side(match port.port_type {
+                PortType::Input => PortSide::West,
+                PortType::Output => PortSide::East,
+            });
+        }
+    }
+    // M uses row 1 as its west neighbor even though it also appears in that row.
+    graph.layerless_nodes[4].layer_index = Some(2);
+    let mut order: Vec<_> = graph
+        .layers
+        .iter()
+        .map(|layer| layer.nodes.clone())
+        .collect();
+    let mut heuristic = GreedySwitchHeuristic::new(CrossMinType::OneSidedGreedySwitch);
+
+    assert!(heuristic.minimize_crossings(&graph, &mut order, 1, true));
+    // The A/M comparison ties after the first swap changes the west position M reads.
+    assert_eq!(order[1], [3, 2, 4]);
+}
