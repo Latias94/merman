@@ -24,6 +24,7 @@ const TRANSPORT_TARGETS: &[(&str, &str)] = &[
 ];
 const HOST_TRANSPORT_PACKAGES: &[&str] = &["merman-ffi", "merman-uniffi"];
 const EMPTY_DEFAULT_PACKAGES: &[&str] = &[
+    "dugong-graphlib",
     "merman-analysis",
     "merman-android-jni",
     "merman-ascii",
@@ -484,7 +485,7 @@ const DEPENDENCY_FEATURE_CONTRACTS: &[DependencyFeatureContract] = &[
     },
     DependencyFeatureContract {
         package: "dugong",
-        dependency: "serde_json",
+        dependency: "dugong-graphlib",
         expected_features: &[],
         expected_uses_default_features: None,
     },

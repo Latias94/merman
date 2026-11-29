@@ -23,8 +23,18 @@ fn json_preserves_graph_options() {
         ..Default::default()
     });
 
-    let directed =
-        read::<(), (), ()>(&write(&directed).expect("serialize graph")).expect("deserialize graph");
+    let written = write(&directed).expect("write graph");
+    let wire = serde_json::to_value(written).expect("encode graph JSON");
+    assert_eq!(
+        wire,
+        json!({
+            "options": { "multigraph": false, "compound": false, "directed": true },
+            "nodes": [],
+            "edges": [],
+        })
+    );
+    let decoded = serde_json::from_value(wire).expect("decode graph JSON");
+    let directed = read::<(), (), ()>(&decoded).expect("read graph");
     let undirected = read::<(), (), ()>(&write(&undirected).expect("serialize graph"))
         .expect("deserialize graph");
     let multigraph = read::<(), (), ()>(&write(&multigraph).expect("serialize graph"))

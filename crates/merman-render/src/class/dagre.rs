@@ -7,10 +7,9 @@ use crate::layout_work::OperationLayoutWorkControl;
 use crate::math::MathRenderer;
 use crate::model::ClassDiagramLayout;
 use crate::text::TextMeasurer;
-use dugong::graphlib::Graph;
-use dugong::{EdgeLabel, GraphLabel, NodeLabel};
 use merman_model::presentation::PresentationConfig;
 use merman_render_graph::class::dagre;
+use merman_render_graph::dagre_debug::DagreDebugGraph;
 
 #[cfg(test)]
 mod tests;
@@ -42,6 +41,6 @@ pub fn debug_build_class_diagram_dagre_graph(
     model: &ClassDiagramModel,
     effective_config: &PresentationConfig,
     measurer: &dyn TextMeasurer,
-) -> Result<Graph<NodeLabel, EdgeLabel, GraphLabel>> {
+) -> Result<DagreDebugGraph> {
     dagre::debug_build_graph(model, effective_config, measurer, FAMILY_CREATE_TEXT_LAYOUT)
 }

@@ -12,8 +12,19 @@ readme = "README.md"
 keywords = ["graph", "dagre", "graphlib"]
 categories = ["data-structures"]
 
+[package.metadata.docs.rs]
+features = ["json"]
+
+[features]
+default = []
+json = ["dep:serde", "dep:serde_json"]
+
 [dependencies]
 hashbrown.workspace = true
 rustc-hash.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[[test]]
+name = "json_test"
+required-features = ["json"]

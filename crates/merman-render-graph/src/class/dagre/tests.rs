@@ -1,7 +1,7 @@
 use super::super::measured::{MeasuredEdge, MeasuredGraph, MeasuredNode};
 use super::{
-    ClassLayoutGraph, EdgeTerminalMetrics, OperationLayoutWorkControl, TerminalMetadataTarget,
-    class_cluster_candidates, layout_prepared, prepare_graph, project_graph,
+    ClassLayoutGraph, EdgeTerminalMetrics, OperationLayoutWorkControl, class_cluster_candidates,
+    layout_prepared, prepare_graph, project_debug_graph, project_layout_graph,
 };
 use dugong::graphlib::{Graph, GraphOptions};
 use dugong::{EdgeLabel, GraphLabel, NodeLabel};
@@ -39,7 +39,7 @@ fn forward_namespace_parents_do_not_reorder_declared_children() {
         },
     );
 
-    let graph = project_graph(measured, TerminalMetadataTarget::Debug).unwrap();
+    let graph = project_debug_graph(measured).unwrap();
     assert_eq!(graph.node_ids(), ["Child", "Parent", "Sibling", "Root"]);
     assert_eq!(graph.children("Root"), ["Sibling", "Parent"]);
     assert_eq!(graph.parent("Child"), Some("Parent"));
@@ -91,7 +91,7 @@ fn class_dagre_preserves_typed_terminals_through_extraction_and_keeps_debug_extr
         );
         measured
     };
-    let debug = project_graph(input(), TerminalMetadataTarget::Debug).unwrap();
+    let debug = project_debug_graph(input()).unwrap();
     let diagnostic = debug.edge("Start", "End", Some("relation")).unwrap();
     assert_eq!(diagnostic.owner_index, None);
     assert_eq!(diagnostic.extras["startLeft"]["width"].as_f64(), Some(12.0));
@@ -102,16 +102,8 @@ fn class_dagre_preserves_typed_terminals_through_extraction_and_keeps_debug_extr
         RenderResourcePolicy::unbounded_for_trusted_input(),
     )));
     let mut metrics = Vec::new();
-    let layout = project_graph(
-        input(),
-        TerminalMetadataTarget::Layout {
-            metrics: &mut metrics,
-            work: &work,
-        },
-    )
-    .unwrap();
+    let layout = project_layout_graph(input(), &mut metrics, &work).unwrap();
     let edge = layout.edge("Start", "End", Some("relation")).unwrap();
-    assert!(edge.extras.is_empty());
     assert_eq!(edge.owner_index, Some(0));
     assert_eq!(metrics.len(), 1);
     assert_eq!(metrics[0].start_left, Some((12.0, 8.0)));

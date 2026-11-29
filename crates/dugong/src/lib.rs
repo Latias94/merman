@@ -6,12 +6,10 @@ pub use dugong_graphlib as graphlib;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub mod data;
-
 mod model;
 pub use model::{
-    BorderSide, CompoundNodeLabel, DummyEdge, DummyKind, EdgeExtras, EdgeLabel, GraphLabel,
-    LabelPos, NodeLabel, OriginalEdge, Point, RankDir,
+    BorderSide, CompoundNodeLabel, DummyEdge, DummyKind, EdgeLabel, GraphLabel, LabelPos,
+    NodeLabel, OriginalEdge, Point, RankDir,
 };
 
 mod error;

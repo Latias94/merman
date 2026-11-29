@@ -6,6 +6,7 @@ use super::layout_input::{
 };
 use super::measure::{edge_label_metrics, state_node_dimensions, title_label_metrics};
 use super::{StateDiagramLayout, StateNode, state_value_to_label_text};
+use crate::dagre_debug::{DagreDebugEdgeLabel, DagreDebugGraph};
 use dugong::graphlib::{Graph, GraphOptions};
 use dugong::{EdgeLabel, GraphLabel, LabelPos, NodeLabel, RankDir};
 use euclid::Size2D;
@@ -152,8 +153,8 @@ impl<'model> StateDagreEdgeMetadataTable<'model> {
     }
 }
 
-fn extract_descendants(
-    graph: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
+fn extract_descendants<Edge: Default + 'static>(
+    graph: &Graph<NodeLabel, Edge, GraphLabel>,
     id: &str,
     out: &mut Vec<String>,
 ) {
@@ -554,11 +555,11 @@ fn prepare_graph_one_level(
     Ok(child_ids)
 }
 
-fn extract_cluster_graph<W: StatePreparationWorkControl>(
+fn extract_cluster_graph<Edge: Clone + Default + 'static, W: StatePreparationWorkControl>(
     cluster_id: &str,
-    graph: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    graph: &mut Graph<NodeLabel, Edge, GraphLabel>,
     work_control: &mut W,
-) -> Result<Graph<NodeLabel, EdgeLabel, GraphLabel>> {
+) -> Result<Graph<NodeLabel, Edge, GraphLabel>> {
     if graph.children(cluster_id).is_empty() {
         return Err(Error::InvalidModel {
             message: format!("cluster has no children: {cluster_id}"),
@@ -578,7 +579,7 @@ fn extract_cluster_graph<W: StatePreparationWorkControl>(
     extract_descendants(graph, cluster_id, &mut descendants);
     let descendants_set: HashSet<String> = descendants.iter().cloned().collect();
 
-    let mut sub = Graph::<NodeLabel, EdgeLabel, GraphLabel>::new(GraphOptions {
+    let mut sub = Graph::<NodeLabel, Edge, GraphLabel>::new(GraphOptions {
         directed: true,
         multigraph: true,
         compound: true,
@@ -697,9 +698,9 @@ fn extract_cluster_graph<W: StatePreparationWorkControl>(
 /// Debug-only helper: extracts a cluster subgraph the same way `prepare_graph(...)` does.
 #[doc(hidden)]
 pub fn debug_extract_state_diagram_cluster_graph(
-    graph: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    graph: &mut DagreDebugGraph,
     cluster_id: &str,
-) -> Result<Graph<NodeLabel, EdgeLabel, GraphLabel>> {
+) -> Result<DagreDebugGraph> {
     let mut work_control = NoopStatePreparationWorkControl;
     extract_cluster_graph(cluster_id, graph, &mut work_control)
 }
@@ -1884,28 +1885,26 @@ pub fn debug_build_state_diagram_dagre_graph(
     effective_config: &Value,
     style_plan: &super::StateStylePlan,
     measurer: &dyn TextMeasurer,
-) -> Result<Graph<NodeLabel, EdgeLabel, GraphLabel>> {
+) -> Result<DagreDebugGraph> {
     let StateDagreInput {
-        mut graph,
+        graph,
         edge_metadata,
         ..
     } = build_state_diagram_dagre_input(model, effective_config, style_plan, measurer, None, None)?;
-    for key in graph.edge_keys() {
-        let Some(label) = graph.edge_mut_by_key(&key) else {
-            continue;
-        };
-        let metadata = edge_metadata.get(label.owner_index.take())?;
-        let extras = &mut *label.extras;
-        extras.insert(
-            "originalId".to_string(),
-            Value::from(metadata.original_id.as_ref()),
-        );
-        extras.insert(
-            "originalFrom".to_string(),
-            Value::from(metadata.original_from),
-        );
-        extras.insert("originalTo".to_string(), Value::from(metadata.original_to));
-        extras.insert("segment".to_string(), Value::from(metadata.segment));
+    graph.try_map_edge_labels(|mut layout| {
+        let metadata = edge_metadata.get(layout.owner_index.take())?;
+        let mut extras = BTreeMap::from([
+            (
+                "originalId".to_string(),
+                Value::from(metadata.original_id.as_ref()),
+            ),
+            (
+                "originalFrom".to_string(),
+                Value::from(metadata.original_from),
+            ),
+            ("originalTo".to_string(), Value::from(metadata.original_to)),
+            ("segment".to_string(), Value::from(metadata.segment)),
+        ]);
         if let Some(id) = metadata.logical_self_loop_id {
             extras.insert("selfLoopId".to_string(), Value::from(id));
         }
@@ -1915,8 +1914,11 @@ pub fn debug_build_state_diagram_dagre_graph(
         if let Some(cluster) = metadata.to_cluster.as_deref() {
             extras.insert("toCluster".to_string(), Value::from(cluster));
         }
-    }
-    Ok(graph)
+        Ok(DagreDebugEdgeLabel {
+            layout,
+            extras: extras.into(),
+        })
+    })
 }
 
 #[cfg(test)]
@@ -1993,6 +1995,71 @@ mod tests {
     }
 
     #[test]
+    fn state_dagre_debug_preserves_route_identity_through_ordered_extraction() {
+        let source =
+            "stateDiagram-v2\nstate Group {\n  A --> B\n  B --> B: loop\n}\nOutside --> A\n";
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::default())
+            .expect("parse State source")
+            .expect("detect State source")
+            .into_presentation();
+        let RenderSemanticModel::State(model) = parsed.model() else {
+            panic!("expected State render model");
+        };
+        let [inside, self_loop, outside] = model.edges.as_slice() else {
+            panic!("expected three transitions");
+        };
+        let config = parsed.metadata().effective_config.as_value();
+        let style_plan = super::super::StateStylePlan::resolve_classic(model, config, true);
+        let mut graph = debug_build_state_diagram_dagre_graph(
+            model,
+            config,
+            &style_plan,
+            &DeterministicTextMeasurer::default(),
+        )
+        .unwrap();
+        let keys = graph.edge_keys();
+        assert_eq!(
+            keys.iter()
+                .map(|key| key.name.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                inside.id.as_str(),
+                "B-cyclic-special-0",
+                "B-cyclic-special-1",
+                "B-cyclic-special-2",
+                outside.id.as_str(),
+            ]
+        );
+        let cluster =
+            dagre_id_for_node(model.nodes.iter().find(|node| node.id == "Group").unwrap());
+        let outside_label = graph.edge_by_key(&keys[4]).unwrap().clone();
+        let extracted = debug_extract_state_diagram_cluster_graph(&mut graph, &cluster).unwrap();
+        assert_eq!(extracted.edge_keys().as_slice(), &keys[..4]);
+        assert_eq!(graph.edge_count(), 1);
+        let rebound = graph
+            .edge(&keys[4].v, &cluster, keys[4].name.as_deref())
+            .unwrap();
+        assert_eq!(rebound, &outside_label);
+        assert!(std::sync::Arc::ptr_eq(
+            &rebound.extras,
+            &outside_label.extras
+        ));
+        let middle = extracted.edge_by_key(&keys[2]).unwrap();
+        assert_eq!(middle.owner_index, None);
+        assert_eq!(
+            serde_json::to_value(middle.extras.as_ref()).unwrap(),
+            serde_json::json!({
+                "originalId": "B-cyclic-special-mid",
+                "originalFrom": "B",
+                "originalTo": "B",
+                "segment": 1,
+                "selfLoopId": self_loop.id.as_str(),
+            })
+        );
+    }
+
+    #[test]
     fn state_dagre_rebinding_an_extracted_edge_keeps_the_copied_owner_unchanged() {
         let source = "stateDiagram-v2\nstate Outer {\n  state Inner {\n    A\n  }\n  B\n}\nA --> B\nInner --> B\n";
         let parsed = MermaidEngine::new()
@@ -2047,7 +2114,6 @@ mod tests {
         let rebound = prepared.graph.edge(leaf, target, name).unwrap();
 
         assert_ne!(rebound.owner_index, copied_label.owner_index);
-        assert!(rebound.extras.is_empty());
         let previous = edge_metadata.get(copied_label.owner_index).unwrap();
         let current = edge_metadata.get(rebound.owner_index).unwrap();
         assert_eq!(previous.from_cluster, None);

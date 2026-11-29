@@ -111,6 +111,11 @@ pub fn extract_descendants(
     Ok(out)
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 #[derive(Debug, Clone)]
 struct FlowchartClusterDbEntry {
     anchor_id: String,
@@ -186,6 +191,11 @@ pub fn flowchart_find_non_cluster_child(
     Ok(reserve)
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 fn flowchart_is_node_in_extractable_cluster(
     graph: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
     node_id: &str,
@@ -210,6 +220,11 @@ fn flowchart_is_node_in_extractable_cluster(
     Ok(false)
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 fn flowchart_find_safe_anchor_node(
     graph: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
     cluster_id: &str,
@@ -255,20 +270,11 @@ fn flowchart_find_safe_anchor_node(
     Ok(None)
 }
 
-pub fn adjust_flowchart_clusters_and_edges(
-    graph: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    work_control: &mut OperationLayoutWorkControl,
-) -> Result<std::collections::HashMap<String, bool>> {
-    adjust_flowchart_clusters_and_edges_with(graph, work_control, |label, from, to| {
-        if let Some(from) = from {
-            label.extras.insert("fromCluster".to_string(), from.into());
-        }
-        if let Some(to) = to {
-            label.extras.insert("toCluster".to_string(), to.into());
-        }
-    })
-}
-
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 fn adjust_flowchart_clusters_and_edges_with(
     graph: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
     work_control: &mut OperationLayoutWorkControl,

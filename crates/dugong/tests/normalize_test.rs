@@ -1,7 +1,6 @@
 use dugong::graphlib::{Graph, GraphOptions};
 use dugong::normalize;
 use dugong::{DummyKind, EdgeLabel, GraphLabel, NodeLabel, Point};
-use serde_json::Value;
 
 fn new_graph() -> Graph<NodeLabel, EdgeLabel, GraphLabel> {
     let mut g: Graph<NodeLabel, EdgeLabel, GraphLabel> = Graph::new(GraphOptions {
@@ -276,20 +275,17 @@ fn normalize_undo_restores_previous_edge_labels() {
             ..Default::default()
         },
     );
-    let mut label = EdgeLabel {
+    let label = EdgeLabel {
+        labeloffset: 17.0,
         owner_index: Some(u32::MAX),
         ..Default::default()
     };
-    label
-        .extras
-        .insert("foo".into(), serde_json::json!({ "bar": [5, null] }));
-    label.extras.insert(
-        "mermanEdgeOwnerIndex".into(),
-        Value::from("opaque caller data"),
-    );
     g.set_edge_with_label("a", "b", label.clone());
 
     normalize::run(&mut g);
+    let first_dummy = g.successors("a")[0];
+    assert_eq!(g.edge("a", first_dummy, None).unwrap().owner_index, None);
+
     normalize::undo(&mut g);
 
     assert_eq!(g.edge("a", "b", None), Some(&label));

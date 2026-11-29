@@ -124,28 +124,36 @@ fn acyclic_undo_does_not_change_edges_where_the_original_graph_was_acyclic() {
 fn acyclic_undo_can_restore_previously_reversed_edges() {
     for acyclicer in ["greedy", "dfs", "unknown-should-still-work"] {
         let mut g = new_graph(acyclicer);
-        let mut forward = EdgeLabel {
+        let forward = EdgeLabel {
             minlen: 2,
             weight: 3.0,
-            owner_index: Some(0),
+            owner_index: Some(17),
             ..Default::default()
         };
-        forward
-            .extras
-            .insert("source".into(), serde_json::json!(["a", "b"]));
-        let mut backward = EdgeLabel {
+        let backward = EdgeLabel {
             minlen: 3,
             weight: 4.0,
-            owner_index: Some(1),
+            owner_index: Some(41),
             ..Default::default()
         };
-        backward
-            .extras
-            .insert("source".into(), serde_json::json!(["b", "a"]));
         g.set_edge_named("a", "b", Some("same"), Some(forward.clone()));
         g.set_edge_named("b", "a", Some("same"), Some(backward.clone()));
 
         acyclic::run(&mut g);
+        let reversed = g
+            .edges()
+            .find(|key| g.edge_by_key(key).is_some_and(|label| label.reversed))
+            .unwrap();
+        let original = if reversed.v == "a" {
+            &backward
+        } else {
+            &forward
+        };
+        assert_eq!(
+            g.edge_by_key(reversed).unwrap().owner_index,
+            original.owner_index
+        );
+
         acyclic::undo(&mut g);
         assert_eq!(g.edge("a", "b", Some("same")), Some(&forward));
         assert_eq!(g.edge("b", "a", Some("same")), Some(&backward));

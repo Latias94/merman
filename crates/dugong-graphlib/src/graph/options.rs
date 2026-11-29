@@ -1,8 +1,7 @@
 //! Graph configuration options.
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "json", derive(serde::Serialize, serde::Deserialize))]
 pub struct GraphOptions {
     pub multigraph: bool,
     pub compound: bool,

@@ -1,8 +1,7 @@
 use super::*;
 use crate::dagre::{
-    adjust_flowchart_clusters_and_edges, charge_edge_endpoint_insertions,
-    child_id_snapshot_work_upper_bound, copy_cluster, extract_descendants,
-    flowchart_find_non_cluster_child, remove_node_work_upper_bound,
+    charge_edge_endpoint_insertions, child_id_snapshot_work_upper_bound, copy_cluster,
+    extract_descendants, flowchart_find_non_cluster_child, remove_node_work_upper_bound,
 };
 use merman_model::families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility};
 use merman_model::{CancelReason, OperationControl, OperationPhase};
@@ -42,7 +41,7 @@ fn dagre_adapter_rejects_before_a_tombstoned_edge_snapshot() {
     ));
     let mut work_control = OperationLayoutWorkControl::new(Arc::clone(&meter));
 
-    let error = adjust_flowchart_clusters_and_edges(&mut graph, &mut work_control)
+    let error = adjust_dagre_clusters_and_edges(&mut graph, &mut [], &mut work_control)
         .expect_err("the complete edge snapshot must be admitted before it is cloned");
     let Error::ResourceLimitExceeded(limit) = error else {
         panic!("expected ResourceLimitExceeded");
@@ -57,7 +56,7 @@ fn dagre_adapter_rejects_before_a_tombstoned_edge_snapshot() {
     let Error::ResourceLimitExceeded(sticky) = sticky else {
         panic!("expected sticky ResourceLimitExceeded");
     };
-    assert_eq!(sticky.actual, attempted_after_edge_snapshot);
+    assert_eq!(sticky, limit);
     assert_eq!(meter.used(), before_edge_snapshot);
 }
 
@@ -82,7 +81,7 @@ fn dagre_cluster_scans_charge_removed_edge_slots_on_each_pass() {
             RenderResourcePolicy::unbounded_for_trusted_input(),
         ));
         let mut control = OperationLayoutWorkControl::new(Arc::clone(&meter));
-        let external = adjust_flowchart_clusters_and_edges(&mut graph, &mut control).unwrap();
+        let external = adjust_dagre_clusters_and_edges(&mut graph, &mut [], &mut control).unwrap();
         assert_eq!(external.get("cluster"), Some(&false));
         meter.used()
     }
@@ -189,26 +188,22 @@ fn compound_graph() -> Graph<NodeLabel, EdgeLabel, GraphLabel> {
 fn dagre_cluster_rewrite_keeps_hints_on_the_surviving_occurrences() {
     const OUTGOING: &str = "cluster-cyclic-special-0";
     const INCOMING: &str = "cluster-cyclic-special-2";
-    fn graph_with_collisions() -> Graph<NodeLabel, EdgeLabel, GraphLabel> {
-        let mut graph = compound_graph();
-        graph.set_parent("inside", "cluster");
-        for (from, to, key, ordinal) in [
-            ("cluster", "outside", OUTGOING, 0),
-            ("inside", "outside", OUTGOING, 1),
-            ("cluster", "outside", OUTGOING, 2),
-            ("outside", "cluster", INCOMING, 3),
-        ] {
-            let mut label = EdgeLabel {
-                owner_index: Some(ordinal),
-                ..Default::default()
-            };
-            label.extras.insert(
-                "caller".into(),
-                serde_json::json!({ "occurrence": ordinal }),
-            );
-            graph.set_edge_named(from, to, Some(key), Some(label));
-        }
-        graph
+    const BEFORE_EDGE_SNAPSHOT: usize = 27;
+    const TOTAL_WORK: usize = BEFORE_EDGE_SNAPSHOT + 6;
+
+    let mut graph = compound_graph();
+    graph.set_parent("inside", "cluster");
+    for (from, to, key, ordinal) in [
+        ("cluster", "outside", OUTGOING, 0),
+        ("inside", "outside", OUTGOING, 1),
+        ("cluster", "outside", OUTGOING, 2),
+        ("outside", "cluster", INCOMING, 3),
+    ] {
+        let label = EdgeLabel {
+            owner_index: Some(ordinal),
+            ..Default::default()
+        };
+        graph.set_edge_named(from, to, Some(key), Some(label));
     }
 
     let loop_segment = |owner_index, order| {
@@ -226,51 +221,51 @@ fn dagre_cluster_rewrite_keeps_hints_on_the_surviving_occurrences() {
         DagreEdgeOccurrence::new(6, loop_segment(6, 2)),
     ];
     let policy = RenderResourcePolicy::unbounded_for_trusted_input();
-    let legacy_meter = Arc::new(OperationWorkMeter::new(policy));
-    let mut legacy_work = OperationLayoutWorkControl::new(Arc::clone(&legacy_meter));
-    let mut legacy = graph_with_collisions();
-    let original = legacy
-        .edge_mut("cluster", "outside", Some(OUTGOING))
-        .unwrap();
-    original.extras.insert("fromCluster".into(), "old".into());
-    original
-        .extras
-        .insert("toCluster".into(), "caller-retained".into());
-    let legacy_external =
-        adjust_flowchart_clusters_and_edges(&mut legacy, &mut legacy_work).unwrap();
-    assert_eq!(legacy_external.get("cluster"), Some(&true));
-
-    let used = legacy_meter.used();
-    let typed_meter = Arc::new(OperationWorkMeter::new(
+    let limited_meter = Arc::new(OperationWorkMeter::new(
         policy
-            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, used)
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, TOTAL_WORK - 1)
             .unwrap(),
     ));
-    let mut typed_work = OperationLayoutWorkControl::new(Arc::clone(&typed_meter));
-    let mut typed = graph_with_collisions();
-    let typed_external =
-        adjust_dagre_clusters_and_edges(&mut typed, &mut occurrences, &mut typed_work).unwrap();
-    assert_eq!(typed_external, legacy_external);
-    assert_eq!(typed_meter.used(), used);
+    let mut limited_work = OperationLayoutWorkControl::new(Arc::clone(&limited_meter));
+    let original_keys = graph.edge_keys();
+    let error = adjust_dagre_clusters_and_edges(&mut graph, &mut occurrences, &mut limited_work)
+        .expect_err("the edge snapshot must be paid for before rewriting any occurrence");
+    let Error::ResourceLimitExceeded(limit) = error else {
+        panic!("expected ResourceLimitExceeded");
+    };
+    assert_eq!(limit.limit, "max_layout_work_units");
+    assert_eq!(limit.actual, TOTAL_WORK);
+    assert_eq!(limit.max, TOTAL_WORK - 1);
+    assert_eq!(limited_meter.used(), BEFORE_EDGE_SNAPSHOT);
+    assert_eq!(graph.edge_keys(), original_keys);
+    assert!(occurrences.iter().all(|occurrence| {
+        occurrence.from_cluster.is_none() && occurrence.to_cluster.is_none()
+    }));
+
+    let meter = Arc::new(OperationWorkMeter::new(
+        policy
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, TOTAL_WORK)
+            .unwrap(),
+    ));
+    let mut work_control = OperationLayoutWorkControl::new(Arc::clone(&meter));
+    let external =
+        adjust_dagre_clusters_and_edges(&mut graph, &mut occurrences, &mut work_control).unwrap();
+    assert_eq!(external, HashMap::from([("cluster".to_string(), true)]));
+    assert_eq!(meter.used(), TOTAL_WORK);
     assert!(occurrences[..2].iter().all(|occurrence| {
         occurrence.from_cluster.is_none() && occurrence.to_cluster.is_none()
     }));
 
     let outgoing = EdgeKey::new("inside", "outside", Some(OUTGOING));
     let incoming = EdgeKey::new("outside", "inside", Some(INCOMING));
-    assert_eq!(typed.edge_keys(), [outgoing.clone(), incoming.clone()]);
-    assert_eq!(typed.edge_keys(), legacy.edge_keys());
+    assert_eq!(graph.edge_keys(), [outgoing.clone(), incoming.clone()]);
     for (key, ordinal, order, from, to) in [
         (outgoing, 2, 0, Some("cluster"), None),
         (incoming, 3, 2, None, Some("cluster")),
     ] {
-        let typed_label = typed.edge_by_key(&key).unwrap();
-        let legacy_label = legacy.edge_by_key(&key).unwrap();
-        assert_eq!(dagre_edge_occurrence_index(typed_label), Some(ordinal));
-        assert_eq!(typed_label.owner_index, legacy_label.owner_index);
-        assert_eq!(typed_label.extras.len(), 1);
-        assert_eq!(typed_label.extras["caller"], legacy_label.extras["caller"]);
-        let occurrence = dagre_edge_occurrence(&occurrences, typed_label).unwrap();
+        let label = graph.edge_by_key(&key).unwrap();
+        assert_eq!(dagre_edge_occurrence_index(label), Some(ordinal));
+        let occurrence = dagre_edge_occurrence(&occurrences, label).unwrap();
         assert_eq!(
             occurrence.segment_key(),
             FlowchartLayoutSegmentKey {
@@ -280,25 +275,11 @@ fn dagre_cluster_rewrite_keeps_hints_on_the_surviving_occurrences() {
         );
         assert_eq!(occurrence.from_cluster.as_deref(), from);
         assert_eq!(occurrence.to_cluster.as_deref(), to);
-        assert_eq!(
-            legacy_label
-                .extras
-                .get("fromCluster")
-                .and_then(serde_json::Value::as_str),
-            from
-        );
-        assert_eq!(
-            legacy_label
-                .extras
-                .get("toCluster")
-                .and_then(serde_json::Value::as_str),
-            to.or(Some("caller-retained"))
-        );
     }
 }
 
 #[test]
-fn dagre_cluster_copy_keeps_edge_owner_and_extras() {
+fn dagre_cluster_copy_keeps_edge_owner_and_weight() {
     let mut graph = compound_graph();
     for id in ["root", "a", "b", "outside"] {
         graph.set_node(id, NodeLabel::default());
@@ -313,13 +294,11 @@ fn dagre_cluster_copy_keeps_edge_owner_and_extras() {
     ];
     let mut labels = Vec::new();
     for (from, to, name, _, _, owner_index) in edges {
-        let mut label = EdgeLabel {
+        let label = EdgeLabel {
             owner_index: Some(owner_index),
+            weight: f64::from(owner_index) + 1.0,
             ..Default::default()
         };
-        label
-            .extras
-            .insert("caller".into(), serde_json::json!({ "ends": [from, to] }));
         graph.set_edge_named(from, to, Some(name), Some(label.clone()));
         labels.push(label);
     }

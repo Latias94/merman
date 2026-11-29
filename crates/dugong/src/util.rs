@@ -377,15 +377,3 @@ where
 {
     obj.iter().map(|(k, v)| (k.clone(), f(v, k))).collect()
 }
-
-pub fn map_values_prop(
-    obj: &BTreeMap<String, serde_json::Value>,
-    prop: &str,
-) -> BTreeMap<String, serde_json::Value> {
-    obj.iter()
-        .map(|(k, v)| {
-            let value = v.get(prop).cloned().unwrap_or(serde_json::Value::Null);
-            (k.clone(), value)
-        })
-        .collect()
-}

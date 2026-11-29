@@ -76,7 +76,7 @@ pub(crate) fn verify(args: Vec<String>) -> Result<(), XtaskError> {
         println!("Default gates:");
         println!("  cargo fmt --check");
         println!(
-            "  cargo nextest run --workspace --features merman/compat-json,merman/editor-facts,xtask/render-parity"
+            "  cargo nextest run --workspace --features dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity"
         );
         println!(
             "  cargo test -p merman-core --no-default-features --features diagram-flowchart,diagram-sequence,diagram-state --doc"
@@ -225,9 +225,9 @@ pub(crate) fn verify(args: Vec<String>) -> Result<(), XtaskError> {
 
     println!("\n== cargo nextest ==");
     let test_features = if options.strict {
-        "merman/compat-json,merman/editor-facts,xtask/render-parity,xtask/wasm-host"
+        "dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity,xtask/wasm-host"
     } else {
-        "merman/compat-json,merman/editor-facts,xtask/render-parity"
+        "dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity"
     };
     let mut nextest_cmd = Command::new("cargo");
     nextest_cmd
