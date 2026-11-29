@@ -166,13 +166,7 @@ impl CrossingsCounter {
         side: PortSide,
         top_down: bool,
     ) {
-        let node_iter: Box<dyn Iterator<Item = usize> + '_> = if top_down {
-            Box::new(nodes.iter().copied())
-        } else {
-            Box::new(nodes.iter().rev().copied())
-        };
-
-        for node in node_iter {
+        for node in in_direction(nodes.iter().copied(), top_down) {
             for port in ports_for_side(graph, node, side, top_down) {
                 let position = ports.len();
                 self.port_positions.insert(port, position);
@@ -286,43 +280,51 @@ pub fn ports_in_north_south_east_west_order(
     graph: &LGraph,
     node: usize,
     side: PortSide,
-) -> Vec<PortRef> {
-    let mut ports = graph.layerless_nodes[node]
-        .ports
-        .iter()
-        .enumerate()
-        .filter_map(|(port_index, port)| {
-            (port.side == side).then_some(PortRef {
-                node,
-                port: port_index,
-            })
-        })
-        .collect::<Vec<_>>();
-    if matches!(side, PortSide::South | PortSide::West) {
-        ports.reverse();
-    }
-    ports
+) -> impl Iterator<Item = PortRef> + '_ {
+    let forward = !matches!(side, PortSide::South | PortSide::West);
+    ordered_side_ports(graph, node, side, forward)
 }
 
-fn ports_for_side(graph: &LGraph, node: usize, side: PortSide, top_down: bool) -> Vec<PortRef> {
+fn ports_for_side(
+    graph: &LGraph,
+    node: usize,
+    side: PortSide,
+    top_down: bool,
+) -> impl Iterator<Item = PortRef> + '_ {
+    let forward = (side == PortSide::East && top_down) || (side == PortSide::West && !top_down);
+    ordered_side_ports(graph, node, side, forward)
+}
+
+fn ordered_side_ports(
+    graph: &LGraph,
+    node: usize,
+    side: PortSide,
+    forward: bool,
+) -> impl Iterator<Item = PortRef> + '_ {
     let ports = graph.layerless_nodes[node]
         .ports
         .iter()
         .enumerate()
-        .filter_map(|(port_index, port)| {
+        .filter_map(move |(port_index, port)| {
             (port.side == side).then_some(PortRef {
                 node,
                 port: port_index,
             })
         });
+    in_direction(ports, forward)
+}
 
-    let mut ports = ports.collect::<Vec<_>>();
-    let preserve_order =
-        (side == PortSide::East && top_down) || (side == PortSide::West && !top_down);
-    if !preserve_order {
-        ports.reverse();
-    }
-    ports
+fn in_direction<I: DoubleEndedIterator>(
+    mut iter: I,
+    forward: bool,
+) -> impl Iterator<Item = I::Item> {
+    std::iter::from_fn(move || {
+        if forward {
+            iter.next()
+        } else {
+            iter.next_back()
+        }
+    })
 }
 
 fn is_in_layer_edge(graph: &LGraph, edge: usize) -> bool {
@@ -359,7 +361,7 @@ fn other_end_of(graph: &LGraph, edge: usize, port: PortRef) -> Option<PortRef> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::{LGraph, LNode, LPoint, LayeredEdge, PortType};
+    use crate::graph::{LGraph, LNode, LPoint, LPort, LayeredEdge, PortType};
     use crate::importer::{ElkInputEdge, ElkInputGraph, ElkInputNode, import_graph};
     use crate::options::{ElkDirection, LayeredOptions};
     use crate::p2layers::layer_network_simplex;
@@ -449,6 +451,82 @@ mod tests {
 
         assert_eq!(tree.rank(4), 1);
         assert_eq!(tree.size(), 1);
+    }
+
+    #[test]
+    fn side_port_order_uses_raw_slots_and_requested_direction() {
+        use PortSide::{East, North, South, Undefined, West};
+
+        let mut graph = LGraph::new("root", LayeredOptions::default());
+        let mut node = LNode::new("mixed", 10.0, 10.0, None);
+        for side in [
+            Undefined, West, East, South, North, West, North, South, East, Undefined,
+        ] {
+            let mut port = LPort::new("duplicate", usize::MAX, PortType::Output);
+            port.side = side;
+            port.port_index = Some(-1);
+            node.ports.push(port);
+        }
+        graph.layerless_nodes.push(node);
+
+        let port_ref = |port| PortRef { node: 0, port };
+        for (side, side_order, top_down, bottom_up) in [
+            (Undefined, [0, 9], [9, 0], [9, 0]),
+            (West, [5, 1], [5, 1], [1, 5]),
+            (East, [2, 8], [2, 8], [8, 2]),
+            (South, [7, 3], [7, 3], [7, 3]),
+            (North, [4, 6], [6, 4], [6, 4]),
+        ] {
+            assert!(
+                ports_in_north_south_east_west_order(&graph, 0, side).eq(side_order.map(port_ref)),
+                "{side:?} side order"
+            );
+            assert!(
+                ports_for_side(&graph, 0, side, true).eq(top_down.map(port_ref)),
+                "{side:?} top-down order"
+            );
+            assert!(
+                ports_for_side(&graph, 0, side, false).eq(bottom_up.map(port_ref)),
+                "{side:?} bottom-up order"
+            );
+        }
+    }
+
+    #[test]
+    fn counter_clockwise_positions_preserve_repeated_row_entries() {
+        let mut graph = LGraph::new("root", LayeredOptions::default());
+        graph.layerless_nodes.extend([
+            LNode::new("first", 10.0, 10.0, None),
+            LNode::new("second", 10.0, 10.0, None),
+        ]);
+        for node in [0, 0, 1] {
+            for side in [PortSide::West, PortSide::East] {
+                graph
+                    .add_port(node, PortType::Output, side, LPoint::default())
+                    .unwrap();
+            }
+        }
+
+        let mut counter = CrossingsCounter::new();
+        let row = [0, 0, 1];
+        let ports = counter.init_port_positions_counter_clockwise(&graph, &row, &row);
+
+        let expected = [
+            (0, 1),
+            (0, 3),
+            (0, 1),
+            (0, 3),
+            (1, 1),
+            (1, 0),
+            (0, 0),
+            (0, 2),
+            (0, 0),
+            (0, 2),
+        ]
+        .map(|(node, port)| PortRef { node, port });
+        assert_eq!(ports, expected);
+        assert_eq!(counter.position_of(expected[0]), Some(2));
+        assert_eq!(counter.position_of(expected[6]), Some(8));
     }
 
     #[test]

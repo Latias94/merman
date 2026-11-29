@@ -826,7 +826,6 @@ fn have_north_south_layout_unit_guard(
 
 fn has_edges_on_side(graph: &LGraph, node: usize, side: PortSide) -> bool {
     ports_in_north_south_east_west_order(graph, node, side)
-        .into_iter()
         .any(|port| connected_edges(graph, port).next().is_some())
 }
 
@@ -843,7 +842,6 @@ fn north_south_dummy_is_north_of_normal_node(graph: &LGraph, node: usize) -> boo
 
 fn number_of_north_south_edges(graph: &LGraph, node: usize, side: PortSide) -> usize {
     ports_in_north_south_east_west_order(graph, node, side)
-        .into_iter()
         .filter(|port| connected_edges(graph, *port).next().is_some())
         .count()
 }

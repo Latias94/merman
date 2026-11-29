@@ -1287,13 +1287,10 @@ impl LayerSweepTypeDecider {
                     self.transfer_info_to(current, target);
                 }
 
-                for port in ports_in_north_south_east_west_order(graph, *node, PortSide::North)
-                    .into_iter()
-                    .chain(ports_in_north_south_east_west_order(
-                        graph,
-                        *node,
-                        PortSide::South,
-                    ))
+                for port in
+                    ports_in_north_south_east_west_order(graph, *node, PortSide::North).chain(
+                        ports_in_north_south_east_west_order(graph, *node, PortSide::South),
+                    )
                 {
                     if let Some(dummy) = graph.layerless_nodes[port.node].ports[port.port]
                         .port_dummy
@@ -2309,7 +2306,6 @@ fn fewer_than_two_in_out_parent_ports(parent_node: &LNode) -> bool {
 
 fn has_connected_ports_on_side(graph: &LGraph, node: usize, side: PortSide) -> bool {
     ports_in_north_south_east_west_order(graph, node, side)
-        .into_iter()
         .any(|port| connected_edges(graph, port).next().is_some())
 }
 
