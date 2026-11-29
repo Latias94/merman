@@ -16,15 +16,7 @@ pub(crate) use shoal::SwimlaneShoal;
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use crate::LayoutExecution;
-#[cfg(feature = "diagram-mindmap")]
-use crate::model::{LayoutEdge, LayoutNode};
-#[cfg(feature = "diagram-mindmap")]
-use crate::resources::OperationWorkMeter;
-#[cfg(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-mindmap",
-    feature = "diagram-swimlane"
-))]
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use crate::{Result, model::SwimlaneLayout};
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
@@ -35,41 +27,11 @@ use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
 use merman_render_flow::swimlane::working;
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use merman_render_flow::swimlane::{FlowSwimlaneLayoutRequest, layout_flow_swimlane};
-#[cfg(feature = "diagram-mindmap")]
-use std::sync::Arc;
-#[cfg(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-mindmap",
-    feature = "diagram-swimlane"
-))]
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use {
     merman_model::presentation::PresentationConfig,
     merman_render_flow::swimlane::SwimlaneLayoutParts,
 };
-
-// The facade's Flow selectors own BPMN outlines even when other crates unify Flow features.
-#[cfg(feature = "diagram-mindmap")]
-const USE_BPMN_DRAWN_SIZE: bool = cfg!(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-swimlane"
-));
-
-#[cfg(feature = "diagram-mindmap")]
-pub(crate) fn layout_flat(
-    measured: &[(&LayoutNode, &str)],
-    edges: &[LayoutEdge],
-    config: &PresentationConfig,
-    work_meter: Arc<OperationWorkMeter>,
-) -> Result<SwimlaneLayout> {
-    merman_render_flow::swimlane::layout_flat(
-        measured,
-        edges,
-        config,
-        USE_BPMN_DRAWN_SIZE,
-        work_meter,
-    )
-    .map(assemble_layout)
-}
 
 /// Lays out a Swimlane model under the resource policy owned by the render operation.
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
@@ -133,11 +95,7 @@ pub(crate) fn layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
     Ok(layout)
 }
 
-#[cfg(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-mindmap",
-    feature = "diagram-swimlane"
-))]
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 fn assemble_layout(
     (direction, nodes, lanes, edges, bounds): SwimlaneLayoutParts,
 ) -> SwimlaneLayout {

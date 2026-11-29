@@ -4,12 +4,12 @@ use merman_model::presentation::PresentationConfig;
 use merman_model::{OperationControl, OperationControlResult};
 use merman_render_core::config::config_f64_css_px;
 use merman_render_core::{
-    Bounds, Error, LayoutCluster, LayoutEdge, LayoutNode, LayoutPoint, RenderCapability, Result,
-    SwimlaneLaneLayout, config, html,
+    Bounds, Error, LayoutCluster, LayoutEdge, LayoutNode, RenderCapability, Result, config, html,
     layout_work::OperationLayoutWorkControl,
     math::{self, MathRenderer},
     mermaid_style::native_typography::unsupported_retained_html_style,
     resources::{self, OperationWorkMeter, RenderResourcePolicy},
+    swimlane::OutlineSizeResolver,
     text::{
         self, TextMeasurer, TextStyle, WrapMode, create_text_html::FlowchartLabelMetricsRequest,
         html_label_layout::CreateTextLayoutPolicy,
@@ -83,21 +83,6 @@ pub struct MindmapDiagramLayout {
     pub swimlane_lanes: Vec<LayoutCluster>,
 }
 
-/// Geometry returned by the shared Swimlane loader for already-measured Mindmap nodes.
-pub struct MindmapSwimlaneGeometry {
-    pub nodes: Vec<LayoutNode>,
-    pub edge_points: rustc_hash::FxHashMap<String, Vec<LayoutPoint>>,
-    pub lanes: Vec<SwimlaneLaneLayout>,
-    pub bounds: Option<Bounds>,
-}
-
-pub type MindmapSwimlaneSolver = fn(
-    &[(&LayoutNode, &str)],
-    &[LayoutEdge],
-    &PresentationConfig,
-    Arc<OperationWorkMeter>,
-) -> Result<MindmapSwimlaneGeometry>;
-
 /// The facade selects a Mermaid loader before preparing the family.
 pub enum MindmapLayoutBackend<'a> {
     TidyTree,
@@ -111,7 +96,7 @@ pub enum MindmapLayoutBackend<'a> {
     Dagre,
     #[cfg(feature = "layout-cytoscape")]
     CoseBilkent,
-    Swimlane(MindmapSwimlaneSolver),
+    Swimlane(Option<OutlineSizeResolver>),
     #[cfg(feature = "layout-elk")]
     Elk {
         algorithm: merman_layout_elk::Algorithm,
@@ -812,8 +797,8 @@ fn prepare_mindmap_attempt(
                 layered::layout(model, nodes, &edge_indices, config, &work_meter)?;
             (layout, MindmapEdgeRouting::Layered(paint))
         }
-        MindmapLayoutBackend::Swimlane(solve) => (
-            registered::swimlane(model, nodes, config, work_meter, *solve)?,
+        MindmapLayoutBackend::Swimlane(outline) => (
+            registered::swimlane(model, nodes, config, work_meter, *outline)?,
             MindmapEdgeRouting::Swimlane,
         ),
         #[cfg(feature = "layout-dagre")]

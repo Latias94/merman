@@ -157,3 +157,56 @@ fn mindmap_declined_math_measurement_keeps_markdown_fallback() {
     );
     assert_eq!(child["height"].as_f64(), Some(expected.height + padding));
 }
+
+#[test]
+fn mindmap_swimlane_keeps_its_routes_and_lane_without_an_optional_backend() {
+    let parsed = merman_core::MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(
+            "---\nconfig:\n  layout: swimlane\n  htmlLabels: false\n---\nmindmap\n  Root\n    Plan\n      Check\n    Ship\n",
+            merman_core::ParseOptions::strict(),
+        )
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let session = crate::environment::RenderEnvironment::deterministic()
+        .with_capability_policy(crate::RenderCapabilityPolicy::deny_all())
+        .begin_session()
+        .unwrap();
+    let plan = crate::family::plan_render(&parsed, &session).unwrap();
+    assert!(plan.is_ready());
+    assert!(plan.required_capabilities().is_empty());
+    let artifact =
+        crate::family::prepare(&parsed, &crate::LayoutOptions::default(), session).unwrap();
+    let layout_json = artifact.layout_json().unwrap();
+    let layout: crate::model::MindmapDiagramLayout =
+        serde_json::from_value(layout_json["layout"]["MindmapDiagram"].clone()).unwrap();
+    assert_eq!(layout.nodes.len(), 4);
+    assert_eq!(layout.edges.len(), 3);
+    for edge in &layout.edges {
+        assert!(edge.points.len() >= 2);
+        assert!(
+            edge.points
+                .iter()
+                .all(|point| point.x.is_finite() && point.y.is_finite())
+        );
+    }
+
+    let svg = artifact
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(svg.svg()).unwrap();
+    assert!(document.descendants().any(|node| {
+        node.attribute("data-id") == Some("__swimlane_default__")
+            && node.attribute("class") == Some("cluster swimlane")
+    }));
+    let shafts = document
+        .descendants()
+        .filter(|node| node.has_tag_name("path") && node.attribute("data-edge") == Some("true"))
+        .collect::<Vec<_>>();
+    assert_eq!(shafts.len(), 3);
+    for (shaft, edge) in shafts.into_iter().zip(&layout.edges) {
+        assert_eq!(shaft.attribute("data-id"), Some(edge.id.as_str()));
+        assert!(shaft.attribute("marker-start").is_none());
+        assert!(shaft.attribute("marker-end").is_none());
+    }
+}

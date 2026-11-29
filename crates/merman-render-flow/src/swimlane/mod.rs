@@ -18,49 +18,11 @@ pub use source::{CanonicalFlowSwimlaneInput, layout_canonical_flow_swimlane};
 pub use source::{FlowSwimlaneLayout, FlowSwimlaneLayoutRequest, layout_flow_swimlane};
 
 use crate::bpmn::BpmnShape;
-use merman_model::presentation::PresentationConfig;
-use merman_render_core::{
-    LayoutEdge, LayoutNode, Result,
-    resources::OperationWorkMeter,
-    swimlane::{self as kernel, OutlineSizeResolver},
-};
+use merman_render_core::{Result, resources::OperationWorkMeter, swimlane as kernel};
 use std::sync::Arc;
 
-const BPMN_OUTLINE_SIZE: OutlineSizeResolver =
-    |shape| BpmnShape::resolve(shape).and_then(BpmnShape::fixed_outline_size);
-
-pub fn layout_flat(
-    measured: &[(&LayoutNode, &str)],
-    edges: &[LayoutEdge],
-    config: &PresentationConfig,
-    use_bpmn_drawn_size: bool,
-    work_meter: Arc<OperationWorkMeter>,
-) -> Result<SwimlaneLayoutParts> {
-    kernel::layout_flat(
-        measured,
-        edges,
-        config,
-        use_bpmn_drawn_size.then_some(BPMN_OUTLINE_SIZE),
-        work_meter,
-    )
-}
-
-/// Runs the Mermaid Swimlane passes on an admitted, measured working graph.
-///
-/// The caller supplies lane ids and edge slots in its projected order and performs source
-/// admission before preparation. The solver retains the order of `original_edges`.
-pub fn solve(
-    working: &mut working::WorkingLayout,
-    config: config::SwimlaneConfig,
-    use_bpmn_drawn_size: bool,
-    work_meter: Arc<OperationWorkMeter>,
-) -> Result<()> {
-    kernel::solve(
-        working,
-        config,
-        use_bpmn_drawn_size.then_some(BPMN_OUTLINE_SIZE),
-        work_meter,
-    )
+pub fn bpmn_outline_size(shape: &str) -> Option<(f64, f64)> {
+    BpmnShape::resolve(shape).and_then(BpmnShape::fixed_outline_size)
 }
 
 /// Runs legacy Flow Swimlane layout with its Mermaid 12.4 terminal straightening pass.
@@ -69,20 +31,20 @@ pub fn solve_legacy_flow(
     config: config::SwimlaneConfig,
     work_meter: Arc<OperationWorkMeter>,
 ) -> Result<()> {
-    kernel::solve_legacy_flow(working, config, Some(BPMN_OUTLINE_SIZE), work_meter)
+    kernel::solve_legacy_flow(working, config, Some(bpmn_outline_size), work_meter)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::BPMN_OUTLINE_SIZE;
+    use super::bpmn_outline_size;
 
     #[test]
     fn bpmn_outline_policy_keeps_fixed_and_measured_shapes_distinct() {
-        assert_eq!(BPMN_OUTLINE_SIZE("bpmn-start"), Some((36.0, 36.0)));
-        assert_eq!(BPMN_OUTLINE_SIZE("bpmn-end"), Some((36.0, 36.0)));
-        assert_eq!(BPMN_OUTLINE_SIZE("bpmn-data"), Some((36.0, 50.0)));
-        assert_eq!(BPMN_OUTLINE_SIZE("bpmn-activity"), None);
-        assert_eq!(BPMN_OUTLINE_SIZE("bpmn-annotation"), None);
-        assert_eq!(BPMN_OUTLINE_SIZE("rect"), None);
+        assert_eq!(bpmn_outline_size("bpmn-start"), Some((36.0, 36.0)));
+        assert_eq!(bpmn_outline_size("bpmn-end"), Some((36.0, 36.0)));
+        assert_eq!(bpmn_outline_size("bpmn-data"), Some((36.0, 50.0)));
+        assert_eq!(bpmn_outline_size("bpmn-activity"), None);
+        assert_eq!(bpmn_outline_size("bpmn-annotation"), None);
+        assert_eq!(bpmn_outline_size("rect"), None);
     }
 }
