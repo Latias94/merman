@@ -48,11 +48,11 @@ pub(super) fn render(
 mod canonical {
     use crate::{
         Result,
-        architecture::{ArchitectureShoalGeometry, labels::SvgLine},
+        architecture::{ArchitectureShoalGeometry, ROUTE_CORNER_RADIUS, labels::SvgLine},
         graph_layout::route_paint::RouteStyle,
     };
     use merman_render_core::{
-        LayoutEdge, LayoutLabel, LayoutPoint, resources::OperationWorkMeter,
+        Bounds, LayoutEdge, LayoutLabel, LayoutPoint, resources::OperationWorkMeter,
         route_paint::CanonicalPaintScratch,
     };
     use merman_render_graph::architecture::{
@@ -102,6 +102,14 @@ mod canonical {
             })
         }
 
+        fn group_title_row_widths(&self, ordinal: usize) -> &[f64] {
+            &self.groups[ordinal].title_row_widths
+        }
+
+        fn struck_heading(&self, ordinal: usize) -> Option<Bounds> {
+            self.groups[ordinal].struck_heading.clone()
+        }
+
         fn edge_label(
             &self,
             ordinal: usize,
@@ -127,7 +135,7 @@ mod canonical {
         ) -> Result<ArchitectureCanonicalEdge<'points>> {
             let route_style = match self.route_style {
                 // Bound the bend within the grid's right-angle channels.
-                RouteStyle::Curved => RouteStyle::Rounded(10.0),
+                RouteStyle::Curved => RouteStyle::Rounded(ROUTE_CORNER_RADIUS),
                 style => style,
             };
             let painted = self.routes.paint_with_borrowed_points(

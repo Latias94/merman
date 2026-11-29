@@ -1,5 +1,5 @@
 use super::super::labels::{
-    SvgLine, architecture_svg_text_terminal_bounds, svg_lines_have_visible_text,
+    SvgLine, architecture_svg_text_terminal_bounds_with_rows, svg_lines_have_visible_text,
     svg_service_title_bounds, wrap_svg_words_to_lines,
 };
 use crate::Result;
@@ -35,11 +35,23 @@ impl ArchitectureShoalText {
         measurer: &dyn TextMeasurer,
         style: &TextStyle,
         work: &mut OperationLayoutWorkControl,
-    ) -> Result<Option<Self>> {
-        Self::measure(source, wrap, measurer, style, work, |lines| {
-            svg_lines_have_visible_text(lines, style.font_size)
-                .then(|| architecture_svg_text_terminal_bounds(lines, 0.0, 0.0, measurer, style))
-        })
+    ) -> Result<Option<(Self, Vec<f64>)>> {
+        let mut row_widths = Vec::new();
+        let text = Self::measure(source, wrap, measurer, style, work, |lines| {
+            svg_lines_have_visible_text(lines, style.font_size).then(|| {
+                architecture_svg_text_terminal_bounds_with_rows(
+                    lines,
+                    0.0,
+                    0.0,
+                    measurer,
+                    style,
+                    |width| {
+                        row_widths.push(width);
+                    },
+                )
+            })
+        })?;
+        Ok(text.map(|text| (text, row_widths)))
     }
 
     fn measure(

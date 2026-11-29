@@ -287,6 +287,78 @@ UpdateRelStyle(user, db, $textColor="navy", $lineColor="blue", $offsetX="12", $o
 }
 
 #[test]
+fn c4_shoal_bounds_boundary_text_clear_of_painted_cross_level_routes() {
+    use merman_render_core::svg_output::cutout::path_intersects_rect;
+
+    for (columns, targets, right) in [(2, [1, 1, 1], false), (1, [0, 0, 1], true)] {
+        let [first, second, third] = targets;
+        let source = format!(
+            r#"---
+config:
+  layout: shoal
+---
+C4Container
+UpdateLayoutConfig($c4ShapeInRow="{columns}", $c4BoundaryInRow="1")
+System_Ext(ext0, "Publisher")
+System_Ext(ext1, "Subscriber")
+System_Ext(ext2, "Operator")
+System_Boundary(outer, "Outer system") {{
+  Container_Boundary(inner, "Inner boundary Inner boundary Inner boundary Inner boundary") {{
+    Container(node0, "API")
+    Container(node1, "Worker")
+    Container(node2, "Store")
+  }}
+}}
+Rel_D(ext0, node{first}, "")
+Rel_D(ext1, node{second}, "")
+Rel_D(ext2, node{third}, "")
+"#
+        );
+        let (_, svg) = render(&source, &LayoutOptions::headless_svg_defaults());
+        let doc = Document::parse(svg.svg()).unwrap();
+        let boundary = element(&doc, "cluster", "inner");
+        let heading = boundary
+            .descendants()
+            .find(|node| node.has_tag_name("text"))
+            .unwrap();
+        let inner = boundary.first_element_child().unwrap();
+        let outer = element(&doc, "cluster", "outer")
+            .first_element_child()
+            .unwrap();
+        let edge = element(&doc, "edge", if right { "c4-rel-1" } else { "c4-rel-2" });
+        let knots = points(edge);
+        for frame in [outer, inner] {
+            let (left, y) = (number(frame, "x"), number(frame, "y"));
+            assert!(knots.iter().any(|p| {
+                (p.y - y).abs() < 1e-6 && (left..left + number(frame, "width")).contains(&p.x)
+            }));
+        }
+        let x = number(heading, "x");
+        let frame_center = number(inner, "x") + number(inner, "width") / 2.0;
+        if right {
+            assert!(x > frame_center + 1e-6);
+        } else {
+            assert!((x - frame_center).abs() < 1e-6);
+        }
+        let row = heading.first_element_child().unwrap();
+        let half = number(row, "textLength") / 2.0;
+        assert_eq!(row.attribute("lengthAdjust"), Some("spacingAndGlyphs"));
+        let y = number(heading, "y") + number(row, "dy");
+        let title = Rect::new(x - half, y - 10.0, x + half, y + 10.0);
+        for i in 0..3 {
+            let shaft = element(&doc, "edge", &format!("c4-rel-{i}"));
+            assert!(!path_intersects_rect(
+                &path(shaft),
+                title,
+                number(shaft, "stroke-width") / 2.0
+            ));
+        }
+        assert!(edge.attribute("clip-path").is_none());
+        check_terminal(edge, *knots.last().unwrap(), false, true);
+    }
+}
+
+#[test]
 fn c4_shoal_uses_the_invisible_root_only_for_a_relation_that_names_it() {
     let base = "---\nconfig:\n  layout: shoal\n---\nC4Context\nSystem(a, \"A\")\nRel(global, a, \"From root\")\n";
     for suffix in ["", "System(global, \"Visible alias\")\n"] {

@@ -967,3 +967,125 @@ fn architecture_shoal_studio_keeps_aligned_trunks_straight_without_overshoot() {
         );
     }
 }
+
+#[test]
+fn architecture_shoal_title_rows_stay_clear_of_a_two_level_top_crossing() {
+    let (_, svg) = render(
+        "architecture-beta\n\
+         group top[Wide scope Wide scope Wide scope Wide scope]\n\
+         group mid[Wide scope Wide scope Wide scope Wide scope] in top\n\
+         group low[Wide scope Wide scope Wide scope Wide scope] in mid\n\
+         service s_top(server)[S TOP] in top\n\
+         service s_mid(server)[S MID] in mid\n\
+         service s_low(server)[S LOW] in low\n\
+         service db(database)[DB] in low\n\
+         s_top:B --> T:s_mid\n\
+         s_mid:B --> T:s_low\n\
+         s_low:R --> L:db\n\
+         db:T --> B:s_top\n",
+    );
+    let doc = Document::parse(&svg).unwrap();
+    let crossing = element(&doc, "edge", "edge-3");
+    let route = shaft(crossing);
+    for id in ["mid", "low"] {
+        let frame = rect(element(&doc, "cluster", id));
+        let heading = element(&doc, "cluster-label", id);
+        let at = transform(heading) * Point::ORIGIN;
+        let row = heading
+            .descendants()
+            .find(|node| node.has_tag_name("tspan"))
+            .unwrap();
+        let painted_right = at.x + number(row, "textLength");
+        assert_eq!(row.attribute("lengthAdjust"), Some("spacingAndGlyphs"));
+        let branch = route
+            .iter()
+            .find(|leg| {
+                vertical(**leg)
+                    && leg.p0.y.max(leg.p1.y) > at.y
+                    && leg.p0.y.min(leg.p1.y) <= frame.y0
+            })
+            .expect("painted leg spans the title band and the top border");
+        assert!(frame.x0 < branch.p0.x && branch.p0.x < frame.x1);
+        assert!(painted_right + 1.0 < branch.p0.x);
+        assert!(
+            contacts(crossing)
+                .iter()
+                .any(|p| near(*p, Point::new(branch.p0.x, frame.y0)))
+        );
+    }
+    assert!(crossing.attribute("clip-path").is_none());
+}
+
+#[test]
+fn architecture_shoal_struck_group_title_cuts_only_the_crossing_shaft() {
+    use kurbo::Shape;
+
+    let (_, svg) = render_configured(
+        r#"---
+config:
+  layout: shoal
+  architecture:
+    padding: 0
+    iconSize: 15
+  themeVariables:
+    archEdgeWidth: 12px
+---
+architecture-beta
+group top[Wide scope Wide scope Wide scope Wide scope]
+group mid[Wide scope Wide scope Wide scope Wide scope] in top
+group low[Wide Wide Wide Wide Wide Wide Wide Wide] in mid
+service s_top(server)[S TOP] in top
+service s_mid(server)[S MID] in mid
+service s_low(server)[S LOW] in low
+service db(database)[DB] in low
+s_top:B --> T:s_mid
+s_mid:B --> T:s_low
+s_low:R --> L:db
+db:T --> B:s_top
+"#,
+        None,
+    );
+    let doc = Document::parse(&svg).unwrap();
+    let crossing = element(&doc, "edge", "edge-3");
+    let reference = crossing.attribute("clip-path").expect("struck heading");
+    let id = reference
+        .strip_prefix("url(#")
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap();
+    let clip = doc
+        .descendants()
+        .find(|node| node.has_tag_name("clipPath") && node.attribute("id") == Some(id))
+        .unwrap()
+        .first_element_child()
+        .unwrap();
+    assert_eq!(clip.attribute("clip-rule"), Some("evenodd"));
+    let clip = BezPath::from_svg(clip.attribute("d").unwrap()).unwrap();
+    let heading = element(&doc, "cluster-label", "low");
+    let at = transform(heading) * Point::ORIGIN;
+    let row = heading
+        .descendants()
+        .find(|node| node.has_tag_name("tspan"))
+        .unwrap();
+    let route = shaft(crossing);
+    let inside_heading = route
+        .iter()
+        .filter(|leg| !vertical(**leg))
+        .map(|leg| leg.eval(0.5))
+        .find(|p| (at.x..at.x + number(row, "textLength")).contains(&p.x) && p.y > at.y)
+        .expect("the route turns across the heading below the top border");
+    assert_eq!(clip.winding(inside_heading) % 2, 0);
+    for terminal in [route[0].start(), route.last().unwrap().end()] {
+        assert_ne!(clip.winding(terminal) % 2, 0);
+    }
+    let arrow = crossing.next_sibling_element().unwrap();
+    assert!(arrow.has_tag_name("polygon"));
+    assert!(arrow.attribute("clip-path").is_none());
+    let tip = *contacts(crossing).last().unwrap();
+    check_arrow(arrow, tip, route.last().unwrap().end());
+    assert!(
+        element(&doc, "edge", "edge-1")
+            .attribute("clip-path")
+            .is_none()
+    );
+}

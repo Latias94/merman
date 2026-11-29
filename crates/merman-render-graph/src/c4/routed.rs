@@ -11,8 +11,14 @@ use super::{
 /// The placed C4 facts used by SVG emission when the facade selects Shoal.
 #[derive(Debug)]
 pub struct C4RoutedGeometry {
-    pub boundary_title_x: Vec<Option<f64>>,
+    pub boundary_titles: Vec<Option<C4RoutedBoundaryTitle>>,
     pub relations: Vec<C4RoutedRelation>,
+}
+
+#[derive(Debug)]
+pub struct C4RoutedBoundaryTitle {
+    pub bounds: Rect,
+    pub struck: bool,
 }
 
 #[derive(Debug)]

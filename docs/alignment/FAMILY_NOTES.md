@@ -46,6 +46,10 @@ current corpus. The [input sources](../../fixtures/architecture/) and
 [baseline manifest](../../fixtures/upstream-svgs/architecture/_baseline-manifest.json) own current
 input bytes, inclusion, and provenance; do not recreate an exclusion from the suffix.
 
+Shoal checks group headings against the routed legs through the entire title band. A heading
+moves to a continuous free interval when one fits, and its row widths are carried into SVG.
+If it remains struck, SVG cuts out the shaft at the heading and retains the endpoint markers.
+
 Owners: [parser](../../crates/merman-core-graph/src/architecture.rs),
 [Architecture layout and SVG](../../crates/merman-render-graph/src/architecture/mod.rs),
 [Shoal layout adapter](../../crates/merman-render/src/architecture/shoal.rs),
@@ -82,6 +86,10 @@ have dashed outlines in Shoal and with Theme v2. These modes render relationship
 shared sanitized SVG navigation policy and emit descriptions as SVG titles, including on
 uncaptioned relationships. The classic Mermaid-compatible renderer emits shafts and text as
 siblings, with relationship links and descriptions retained in the semantic model.
+
+Shoal checks the center and both sides of a boundary heading against painted shafts and
+marker bounds. It keeps the center when clear and uses the fewest crossings when every seat
+is occupied. SVG keeps the measured row widths and cuts affected shafts behind struck titles.
 
 Owners: [C4 parser](../../crates/merman-core-graph/src/c4/parse.rs),
 [C4 layout](../../crates/merman-render-graph/src/c4/layout.rs),

@@ -780,6 +780,26 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
         let mut paint_scratch = merman_render_core::route_paint::CanonicalPaintScratch::default();
         #[cfg(feature = "layout-shoal")]
         let (mut points_json, mut points_base64) = (Vec::new(), String::new());
+        #[cfg(feature = "layout-shoal")]
+        let title_cutouts = ctx
+            .shoal
+            .as_ref()
+            .map(|shoal| {
+                let count = shoal.geometry.group_count();
+                checkpoints.work_meter.charge_emit_work(count)?;
+                let titles = (0..count).filter_map(|i| {
+                    shoal
+                        .geometry
+                        .struck_heading(i)
+                        .as_ref()
+                        .map(canonical::ink_rect)
+                });
+                merman_render_core::svg_output::cutout::CaptionCutouts::new(
+                    titles,
+                    checkpoints.work_meter,
+                )
+            })
+            .transpose()?;
         for (edge_idx, edge) in model.edges.iter().enumerate() {
             let legacy = || {
                 let points = edge_points(edge_idx, edge);
@@ -860,20 +880,44 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
 
             out.push_str("<g>");
             #[cfg(feature = "layout-shoal")]
-            let clip_id = label_plan
-                .as_ref()
-                .filter(|label| label.backplate.is_some())
-                .map(|label| {
-                    canonical::write_caption_cutout(
-                        out,
-                        diagram_id,
-                        edge_idx,
-                        &shaft_bounds,
-                        &label.bounds,
+            let clip_id = if let ArchitectureShaft::Shoal(shaft) = &shaft {
+                let caption = label_plan
+                    .as_ref()
+                    .filter(|label| label.backplate.is_some())
+                    .map(|label| canonical::ink_rect(&label.bounds));
+                let mut title_holes = if let Some(titles) = &title_cutouts {
+                    let painted = &shaft.painted.path;
+                    titles.shaft_holes(
+                        &painted.d,
+                        canonical::ink_rect(&painted.bounds),
+                        settings.edge_stroke_outset,
+                        kurbo::Vec2::ZERO,
                         checkpoints.work_meter,
-                    )
-                })
-                .transpose()?;
+                    )?
+                } else {
+                    Vec::new()
+                };
+                let gaps = if title_holes.is_empty() {
+                    caption.as_slice()
+                } else {
+                    title_holes.extend(caption);
+                    &title_holes
+                };
+                (!gaps.is_empty())
+                    .then(|| {
+                        canonical::write_shaft_cutouts(
+                            out,
+                            diagram_id,
+                            edge_idx,
+                            &shaft_bounds,
+                            gaps,
+                            checkpoints.work_meter,
+                        )
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
             shaft.write(
                 out,
                 diagram_id,

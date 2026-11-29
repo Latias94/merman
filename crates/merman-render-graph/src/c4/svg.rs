@@ -30,6 +30,8 @@ use merman_render_core::{
 use merman_theme_contract::v2::EdgeLabelBackground;
 use merman_theme_contract::v2::{Color, EdgeStyle, MarkerStyle};
 
+#[cfg(feature = "layout-shoal")]
+use super::C4RoutedGeometry;
 use super::{
     C4_ELEMENT_TYPES, C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP, C4ConfigView,
     C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape, C4PersonOutline, C4PreparedArtifact,
@@ -37,8 +39,6 @@ use super::{
     c4_relation_markers, c4_relation_offset, c4_text_row_offset, geometry::C4TextRenderPlan,
     typography::C4PreparedFont,
 };
-#[cfg(feature = "layout-shoal")]
-use super::{C4BoundaryLayout, C4RoutedGeometry};
 
 #[cfg(feature = "layout-shoal")]
 mod captions;
@@ -239,6 +239,7 @@ struct C4TspanText<'a> {
     font_weight: &'a str,
     attrs: &'a [(&'a str, &'a str)],
     shoal: bool,
+    row_widths: &'a [f64],
 }
 
 fn c4_write_text_by_tspan(out: &mut impl SvgOutput, text: C4TspanText<'_>) -> Result<()> {
@@ -253,6 +254,7 @@ fn c4_write_text_by_tspan(out: &mut impl SvgOutput, text: C4TspanText<'_>) -> Re
         font_weight,
         attrs,
         shoal,
+        row_widths,
     } = text;
     let x = x + width / 2.0;
 
@@ -286,13 +288,20 @@ fn c4_write_text_by_tspan(out: &mut impl SvgOutput, text: C4TspanText<'_>) -> Re
         }
         let _ = write!(
             out,
-            r#" style="text-anchor: middle; font-size: {}px; font-weight: {}; font-family: {};"><tspan dy="{}"{alignment}>{}</tspan></text>"#,
+            r#" style="text-anchor: middle; font-size: {}px; font-weight: {}; font-family: {};"><tspan dy="{}"{alignment}"#,
             font_size,
             escape_attr_display(font_weight),
             escape_attr_display(font_family),
             dy_s,
-            escape_xml_display(line)
         );
+        if let Some(&width) = row_widths.get(i).filter(|w| w.is_finite() && **w > 0.0) {
+            let _ = write!(
+                out,
+                r#" textLength="{}" lengthAdjust="spacingAndGlyphs""#,
+                fmt(width)
+            );
+        }
+        let _ = write!(out, ">{}</tspan></text>", escape_xml_display(line));
         out.checkpoint()?;
     }
 
@@ -303,24 +312,7 @@ fn c4_boundary_title_background_bounds(
     sections: &[(Option<&C4TextBlockLayout>, &C4PreparedFont, &str)],
     label_origin: Point2D<f64>,
     context: &C4SvgContext<'_>,
-    #[cfg(feature = "layout-shoal")] routed: (&C4BoundaryLayout, &C4TypographyThemePlan),
 ) -> Result<Option<Box2D<f64>>> {
-    #[cfg(feature = "layout-shoal")]
-    if let Some(shoal) = &context.shoal {
-        let (boundary, typography) = routed;
-        return Ok(super::routed_text::boundary_title_footprint(
-            boundary,
-            typography,
-            shoal.text_measurer,
-            |units| Ok(context.work_meter.charge_emit_work(units)?),
-        )?
-        .map(|rect| {
-            Box2D::new(
-                Point2D::new(label_origin.x + rect.x0, label_origin.y + rect.y0),
-                Point2D::new(label_origin.x + rect.x1, label_origin.y + rect.y1),
-            )
-        }));
-    }
     let fallback_measurer = DeterministicTextMeasurer::default();
     let measurer = context
         .legacy_boundary_measurer
@@ -1643,11 +1635,12 @@ pub fn render_c4_diagram_svg_typed(
                     out.checkpoint()?;
                 }
                 #[cfg(feature = "layout-shoal")]
-                let title_left = shoal
-                    .and_then(|shoal| shoal.routes.boundary_title_x.get(index).copied().flatten())
-                    .map_or(b.x, |center| center - b.width / 2.0);
+                let title_ink = shoal
+                    .and_then(|shoal| shoal.routes.boundary_titles.get(index)?.as_ref())
+                    .map(|title| title.bounds);
                 #[cfg(not(feature = "layout-shoal"))]
-                let title_left = b.x;
+                let title_ink: Option<kurbo::Rect> = None;
+                let title_left = title_ink.map_or(b.x, |ink| ink.center().x - b.width / 2.0);
                 let boundary_fonts = typography_theme.boundary_fonts();
                 let sections = [
                     (Some(&b.label), &boundary_fonts.name, "bold"),
@@ -1667,13 +1660,18 @@ pub fn render_c4_diagram_svg_typed(
                 if soften_boundary_surfaces
                     && let Some(fill) =
                         cluster_theme.transparent_title_background(&b.alias, font_color)
-                    && let Some(plate) = c4_boundary_title_background_bounds(
-                        &sections,
-                        Point2D::new(title_left + b.width / 2.0, b.y),
-                        &context,
-                        #[cfg(feature = "layout-shoal")]
-                        (b, typography_theme),
-                    )?
+                    && let Some(plate) = if let Some(ink) = title_ink {
+                        Some(Box2D::new(
+                            Point2D::new(ink.x0, ink.y0),
+                            Point2D::new(ink.x1, ink.y1),
+                        ))
+                    } else {
+                        c4_boundary_title_background_bounds(
+                            &sections,
+                            Point2D::new(title_left + b.width / 2.0, b.y),
+                            &context,
+                        )?
+                    }
                 {
                     let viewport = Box2D::new(
                         Point2D::new(root_bounds.min_x, root_bounds.min_y),
@@ -1720,6 +1718,7 @@ pub fn render_c4_diagram_svg_typed(
                                 .unwrap_or(default_weight),
                             attrs: &[("fill", font_color)],
                             shoal: is_shoal,
+                            row_widths: block.boundary_row_widths(),
                         },
                     )?;
                 }
@@ -1759,7 +1758,21 @@ pub fn render_c4_diagram_svg_typed(
                     let (ink, _) = text_paint.relation_paint(idx)?;
                     routed::caption_box(relation, route, relation_background, ink)
                 });
-            captions::CaptionIndex::new(boxes, context.work_meter)
+            // A title with no clear seat gets the same shaft-only knockout as a caption.
+            // The cutout writer preserves the marker paint separately when it overlaps a hole.
+            let titles = geometry
+                .routes
+                .boundary_titles
+                .iter()
+                .enumerate()
+                .filter_map(|(i, title)| {
+                    let title = title.as_ref().filter(|title| title.struck)?;
+                    let ink = text_paint.boundary_text_color(i)?;
+                    (!merman_render_core::svg_output::cutout::is_transparent_paint(ink))
+                        .then_some(title.bounds)
+                });
+            let holes = boxes.chain(titles);
+            captions::CaptionIndex::new(holes, context.work_meter)
         })
         .transpose()?;
     write_c4_relation_defs(
@@ -1973,6 +1986,7 @@ pub fn render_c4_diagram_svg_typed(
                     font_weight: message_weight,
                     attrs: &[("fill", text_color)],
                     shoal: true,
+                    row_widths: &[],
                 },
             )?;
         }
@@ -1989,6 +2003,7 @@ pub fn render_c4_diagram_svg_typed(
                 font_weight: message_weight,
                 attrs: &[("fill", text_color)],
                 shoal: is_shoal,
+                row_widths: &[],
             },
         )?;
         if let Some(techn) = &rel.techn
@@ -2013,6 +2028,7 @@ pub fn render_c4_diagram_svg_typed(
                     font_weight: message_weight,
                     attrs: &[("fill", text_color), ("font-style", "italic")],
                     shoal: is_shoal,
+                    row_widths: &[],
                 },
             )?;
         }
@@ -2145,6 +2161,7 @@ mod tests {
                 font_weight: "normal",
                 attrs: &[("fill", "#444444")],
                 shoal: false,
+                row_widths: &[],
             },
         )
         .expect_err("the rejecting sink must stop C4 text emission");

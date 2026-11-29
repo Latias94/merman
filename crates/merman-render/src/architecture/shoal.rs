@@ -42,6 +42,8 @@ pub(crate) use measure::ArchitectureShoalText;
 use measure::TEXT_CLEARANCE;
 use routes::ArchitectureRoutes;
 
+pub(crate) const ROUTE_CORNER_RADIUS: f64 = 10.0;
+
 #[derive(Debug)]
 pub(crate) struct ArchitectureShoalGeometry {
     pub(crate) routes: ArchitectureRoutes,
@@ -66,6 +68,8 @@ pub(crate) struct ArchitectureShoalGroup {
     pub(crate) parent: Option<u32>,
     pub(crate) icon_origin: Option<Point>,
     pub(crate) title: Option<ArchitectureShoalTitle>,
+    pub(crate) title_row_widths: Vec<f64>,
+    pub(crate) struck_heading: Option<Bounds>,
 }
 
 #[derive(Debug)]
@@ -136,12 +140,17 @@ impl JunctionShape {
 
 struct Header {
     title: Option<ArchitectureShoalText>,
+    row_widths: Vec<f64>,
     icon_size: Option<f64>,
     size: Option<Size>,
 }
 
 impl Header {
-    fn new(title: Option<ArchitectureShoalText>, icon_size: Option<f64>) -> Self {
+    fn new(title: Option<(ArchitectureShoalText, Vec<f64>)>, icon_size: Option<f64>) -> Self {
+        let (title, row_widths) = title.map_or_else(
+            || (None, Vec::new()),
+            |(title, widths)| (Some(title), widths),
+        );
         let size = (title.is_some() || icon_size.is_some()).then(|| {
             let text = title
                 .as_ref()
@@ -159,16 +168,26 @@ impl Header {
         });
         Self {
             title,
+            row_widths,
             icon_size,
             size,
         }
     }
 
-    fn place(self, group: &SolvedGroup) -> ArchitectureShoalGroup {
+    fn place(self, group: &SolvedGroup, clearance: f64) -> ArchitectureShoalGroup {
         let mut icon_origin = None;
         let mut title = None;
+        let mut struck_heading = None;
         if let Some(heading) = &group.title {
             let left = heading.x - heading.width / 2.0;
+            if group.title_struck {
+                struck_heading = Some(Bounds {
+                    min_x: left - TEXT_CLEARANCE,
+                    max_x: left + heading.width + TEXT_CLEARANCE,
+                    min_y: heading.y - heading.height / 2.0 - clearance,
+                    max_y: heading.y + heading.height / 2.0 + clearance,
+                });
+            }
             icon_origin = self.icon_size.map(|size| Point {
                 x: left,
                 y: heading.y - size / 2.0,
@@ -191,6 +210,8 @@ impl Header {
             parent: group.parent,
             icon_origin,
             title,
+            title_row_widths: self.row_widths,
+            struck_heading,
         }
     }
 }
@@ -713,6 +734,14 @@ pub(crate) fn layout_architecture_shoal(
         route_outset,
         &mut work,
     )?;
+    geometry::seat_group_titles(
+        &graph,
+        &mut solved,
+        (&profiles, group_radius),
+        (label_clearance, route_style),
+        &junction_wires,
+        &mut work,
+    )?;
     let placement = placement::placement_for_solved(
         &graph,
         &solved,
@@ -768,10 +797,14 @@ pub(crate) fn layout_architecture_shoal(
     let mut groups = Vec::with_capacity(g);
     for ((model, header), solved) in model.groups.iter().zip(headers).zip(&solved.groups) {
         work.charge_adapter(model.id.len())?;
-        let group = header.place(solved);
+        let group = header.place(solved, label_clearance);
         if let Some(title) = &group.title {
             retained = work.checked_add(retained, title.text.checked_retained_bytes(&work)?)?;
         }
+        retained = work.checked_add(
+            retained,
+            work.checked_mul(group.title_row_widths.capacity(), size_of::<f64>())?,
+        )?;
         let rect = group.rect;
         layout.nodes.push(LayoutNode {
             id: model.id.clone(),

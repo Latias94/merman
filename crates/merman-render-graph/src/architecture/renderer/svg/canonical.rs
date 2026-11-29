@@ -41,6 +41,12 @@ pub trait ArchitectureCanonicalSvg {
         None
     }
     fn group_title(&self, ordinal: usize) -> Option<ArchitecturePlacedText<'_>>;
+    fn group_title_row_widths(&self, _ordinal: usize) -> &[f64] {
+        &[]
+    }
+    fn struck_heading(&self, _ordinal: usize) -> Option<Bounds> {
+        None
+    }
     fn edge_label(
         &self,
         ordinal: usize,

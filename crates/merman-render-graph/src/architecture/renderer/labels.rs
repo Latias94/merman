@@ -174,6 +174,25 @@ pub fn architecture_svg_text_terminal_bounds(
     measurer: &dyn merman_render_core::text::TextMeasurer,
     style: &merman_render_core::text::TextStyle,
 ) -> Bounds {
+    architecture_svg_text_terminal_bounds_with_rows(
+        lines,
+        anchor_x,
+        anchor_y,
+        measurer,
+        style,
+        |_| {},
+    )
+}
+
+/// Measures the start-anchored text and reports its row widths for canonical title paint.
+pub fn architecture_svg_text_terminal_bounds_with_rows(
+    lines: &[SvgLine],
+    anchor_x: f64,
+    anchor_y: f64,
+    measurer: &dyn merman_render_core::text::TextMeasurer,
+    style: &merman_render_core::text::TextStyle,
+    mut row_width: impl FnMut(f64),
+) -> Bounds {
     if !svg_lines_have_visible_text(lines, style.font_size) {
         return Bounds {
             min_x: anchor_x,
@@ -184,7 +203,9 @@ pub fn architecture_svg_text_terminal_bounds(
     }
     let mut width = 0.0_f64;
     for line in lines {
-        width = width.max(svg_line_formatted_bbox_width_px(line, measurer, style));
+        let row = svg_line_formatted_bbox_width_px(line, measurer, style);
+        row_width(row);
+        width = width.max(row);
     }
 
     let first_line = lines
