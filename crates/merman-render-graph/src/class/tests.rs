@@ -536,25 +536,28 @@ fn class_model_with_namespace_chain(count: usize) -> super::ClassDiagramModel {
 fn class_namespace_hierarchy_accepts_the_shared_depth_boundary() {
     let model = class_model_with_namespace_chain(merman_model::MAX_DIAGRAM_NESTING_DEPTH + 1);
 
-    super::validate_class_namespace_hierarchy(&model)
-        .expect("the shared maximum namespace nesting depth is valid");
+    for shared_ids in [true, false] {
+        super::validate_class_namespace_hierarchy(&model, shared_ids)
+            .expect("the shared maximum namespace nesting depth is valid");
+    }
 }
 
 #[test]
 fn class_namespace_hierarchy_rejects_excessive_depth_without_recursion() {
     let model = class_model_with_namespace_chain(merman_model::MAX_DIAGRAM_NESTING_DEPTH + 2);
 
-    let error = super::validate_class_namespace_hierarchy(&model)
-        .expect_err("namespace nesting beyond the shared limit must be rejected");
-
-    assert_eq!(
-        error.to_string(),
-        format!(
-            "invalid semantic model: class namespace nesting depth exceeds {} at ns{}",
-            merman_model::MAX_DIAGRAM_NESTING_DEPTH,
-            merman_model::MAX_DIAGRAM_NESTING_DEPTH + 1
-        )
-    );
+    for shared_ids in [true, false] {
+        let error = super::validate_class_namespace_hierarchy(&model, shared_ids)
+            .expect_err("namespace nesting beyond the shared limit must be rejected");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "invalid semantic model: class namespace nesting depth exceeds {} at ns{}",
+                merman_model::MAX_DIAGRAM_NESTING_DEPTH,
+                merman_model::MAX_DIAGRAM_NESTING_DEPTH + 1
+            )
+        );
+    }
 }
 
 #[test]
@@ -563,10 +566,11 @@ fn class_namespace_hierarchy_rejects_parent_cycles() {
     model.namespaces["ns0"].parent = Some("ns2".to_string());
     let model = super::ClassDiagramModel::new(model, &merman_model::MermaidConfig::default());
 
-    let error = super::validate_class_namespace_hierarchy(&model)
-        .expect_err("namespace parent cycles must be rejected");
-
-    assert!(error.to_string().contains("namespace parent cycle"));
+    for shared_ids in [true, false] {
+        let error = super::validate_class_namespace_hierarchy(&model, shared_ids)
+            .expect_err("namespace parent cycles must be rejected");
+        assert!(error.to_string().contains("namespace parent cycle"));
+    }
 }
 
 #[test]

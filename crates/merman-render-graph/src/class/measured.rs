@@ -8,8 +8,8 @@ use super::{
     ClassBoxMeasureCtx, ClassDiagramModel, ClassNodeLabelPlan, ClassPreparedLabels,
     ClassPreparedSvgEdgeLabel, ClassRenderConfig, class_box_dimensions,
     class_cardinality_text_style, class_layout_parent, class_namespace_ids_in_decl_order,
-    class_namespace_label, class_requires_math, note_dimensions, plain_label_metrics,
-    prepare_edge_title, validate_class_namespace_hierarchy,
+    class_namespace_label, class_namespace_layout_parent, class_requires_math, note_dimensions,
+    plain_label_metrics, prepare_edge_title, validate_class_namespace_hierarchy,
 };
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk", test))]
 use indexmap::IndexMap;
@@ -55,6 +55,11 @@ pub struct RelationTerminals<'a> {
 }
 
 pub trait MeasurementTarget<'a> {
+    /// Whether a leaf with the same ID as a namespace can overwrite its layout record.
+    fn shares_node_and_namespace_ids(&self) -> bool {
+        true
+    }
+
     #[cfg(feature = "layout-layered")]
     fn uses_layered_labels(&self) -> bool {
         false
@@ -145,7 +150,8 @@ pub fn measure_into<'a>(
     work_control: Option<&OperationLayoutWorkControl>,
     target: &mut impl MeasurementTarget<'a>,
 ) -> Result<MeasuredLabels> {
-    validate_class_namespace_hierarchy(model)?;
+    let shared_ids = target.shares_node_and_namespace_ids();
+    validate_class_namespace_hierarchy(model, shared_ids)?;
     let settings = render_config.layout_settings();
     let wrap_mode_node = settings.wrap_mode_node;
     let wrap_mode_label = settings.wrap_mode_label;
@@ -177,7 +183,7 @@ pub fn measure_into<'a>(
     };
 
     // Mermaid's ClassDB.getData() emits namespaces before classes, notes, and interfaces.
-    for id in class_namespace_ids_in_decl_order(model) {
+    let mut measure_namespace = |id: &'a str| {
         let title = plain_label_metrics(
             class_namespace_label(model, id),
             measurer,
@@ -190,22 +196,26 @@ pub fn measure_into<'a>(
             mermaid_config,
             math_renderer,
         );
-        let parent = class_layout_parent(
-            model,
-            model
-                .namespace(id)
-                .and_then(|ns| ns.namespace.parent.as_deref()),
-        );
-        target.namespace(id, parent, title)?;
+        target.namespace(id, class_namespace_layout_parent(model, id), title)
+    };
+    if shared_ids {
+        for id in class_namespace_ids_in_decl_order(model) {
+            measure_namespace(id)?;
+        }
+    } else {
+        for (id, _) in model.namespaces() {
+            measure_namespace(id)?;
+        }
     }
 
-    for (_, c) in model.classes() {
+    for (key, c) in model.classes() {
         if let Some(work_control) = work_control {
             work_control.checked_add(0, 0)?;
         }
+        let id = if shared_ids { c.node.id.as_str() } else { key };
         let (w, h, label_plan, svg_title) = class_box_dimensions(c.node, &class_box_measure_ctx);
         if let Some(mut label_plan) = label_plan {
-            let id = c.id.clone();
+            let id = id.to_owned();
             if let Some(work_control) = work_control {
                 label_plan.reserve_retained_bytes(id.capacity(), work_control)?;
             }
@@ -215,18 +225,14 @@ pub fn measure_into<'a>(
         }
         if let Some(mut prepared) = svg_title {
             if let Some(work_control) = work_control {
-                prepared.reserve_retained_bytes(&c.id, work_control)?;
+                prepared.reserve_retained_bytes(id, work_control)?;
             }
             labels
                 .prepared_labels
                 .titles_by_id
-                .insert(c.id.clone(), prepared);
+                .insert(id.to_owned(), prepared);
         }
-        target.node(
-            c.node.id.as_str(),
-            class_layout_parent(model, c.parent),
-            (w, h),
-        )?;
+        target.node(id, class_layout_parent(model, c.parent), (w, h))?;
     }
     for note in model.notes() {
         let (w, h, metrics) = note_dimensions(

@@ -8,6 +8,7 @@ use merman_model::families::c4::{
     C4Shape, C4Text, parse_integer_prefix,
 };
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 
 #[derive(Debug, Default)]
 pub(super) struct C4Db {
@@ -16,15 +17,36 @@ pub(super) struct C4Db {
     acc_descr: String,
     wrap_enabled: bool,
 
-    boundaries: Vec<C4Boundary>,
-
-    shapes: Vec<C4Shape>,
+    root: C4Boundary,
+    boundaries: Vec<Scoped<C4Boundary>>,
+    shapes: Vec<Scoped<C4Shape>>,
 
     rels: Vec<C4RelationRecord>,
 
     c4_shape_in_row: f64,
     c4_boundary_in_row: f64,
     pub(super) row_preferences: C4RowPreferences,
+}
+
+/// During replay, `None` is the implicit root and `Some` is an authored boundary alias.
+#[derive(Debug, Default)]
+struct Scoped<T> {
+    value: T,
+    parent: Option<String>,
+}
+
+impl<T: C4Attributes> C4Attributes for Scoped<T> {
+    fn assign(&mut self, key: &str, value: Value) {
+        if key == "parentBoundary" {
+            self.parent = Some(c4_string_argument(value));
+        } else {
+            self.value.assign(key, value);
+        }
+    }
+
+    fn has_text_attribute(&self, key: &str) -> bool {
+        self.value.has_text_attribute(key)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,50 +87,55 @@ impl C4Db {
         // each C4 source object. The renderer's diagram-local `c4.wrap` setting is
         // applied later as the second half of the `object.wrap && conf.wrap` check.
         let wrap_enabled = config.get_bool("wrap").unwrap_or(false);
-        let mut db = Self {
+        Self {
             wrap_enabled,
             c4_shape_in_row: C4LayoutConfig::DEFAULT_CARD_COLUMNS,
             c4_boundary_in_row: C4LayoutConfig::DEFAULT_BOUNDARY_COLUMNS,
-            ..Default::default()
-        };
-        db.add_global_boundary();
-        db
-    }
-
-    fn add_global_boundary(&mut self) {
-        self.boundaries.push(C4Boundary {
-            alias: "global".to_string(),
-            label: C4Text::Wrapped {
-                text: Value::from("global"),
+            root: C4Boundary {
+                alias: "global".to_string(),
+                label: C4Text::Wrapped {
+                    text: Value::from("global"),
+                },
+                ty: Some(C4Text::Wrapped {
+                    text: Value::from("global"),
+                }),
+                ..Default::default()
             },
-            ty: Some(C4Text::Wrapped {
-                text: Value::from("global"),
-            }),
             ..Default::default()
-        });
+        }
     }
 
-    fn ensure_shape(&mut self, alias: &str) -> &mut C4Shape {
-        if let Some(index) = self.shapes.iter().position(|shape| shape.alias == alias) {
+    fn ensure_shape(&mut self, alias: &str) -> &mut Scoped<C4Shape> {
+        if let Some(index) = self
+            .shapes
+            .iter()
+            .position(|shape| shape.value.alias == alias)
+        {
             return &mut self.shapes[index];
         }
-        self.shapes.push(C4Shape {
-            alias: alias.to_string(),
+        self.shapes.push(Scoped {
+            value: C4Shape {
+                alias: alias.to_string(),
+                ..Default::default()
+            },
             ..Default::default()
         });
         self.shapes.last_mut().expect("shape was just inserted")
     }
 
-    fn ensure_boundary(&mut self, alias: &str) -> &mut C4Boundary {
+    fn ensure_boundary(&mut self, alias: &str) -> &mut Scoped<C4Boundary> {
         if let Some(index) = self
             .boundaries
             .iter()
-            .position(|boundary| boundary.alias == alias)
+            .position(|boundary| boundary.value.alias == alias)
         {
             return &mut self.boundaries[index];
         }
-        self.boundaries.push(C4Boundary {
-            alias: alias.to_string(),
+        self.boundaries.push(Scoped {
+            value: C4Boundary {
+                alias: alias.to_string(),
+                ..Default::default()
+            },
             ..Default::default()
         });
         self.boundaries
@@ -152,7 +179,7 @@ impl C4Db {
         &mut self,
         type_c4_shape: &str,
         args: &[C4Arg],
-        parent_boundary: &str,
+        parent_boundary: Option<&str>,
     ) -> C4Result<()> {
         let alias = positional_arg_to_string(args.first())?;
         let label = c4_arg_value_or_empty(args.get(1));
@@ -165,7 +192,7 @@ impl C4Db {
         assign_optional_argument(obj, "tags", args.get(4));
         assign_optional_argument(obj, "link", args.get(5));
         obj.assign("typeC4Shape", wrap_text(json!(type_c4_shape)));
-        obj.assign("parentBoundary", json!(parent_boundary));
+        obj.parent = parent_boundary.map(str::to_owned);
         obj.assign("wrap", json!(wrap_enabled));
         Ok(())
     }
@@ -174,7 +201,7 @@ impl C4Db {
         &mut self,
         type_c4_shape: &str,
         args: &[C4Arg],
-        parent_boundary: &str,
+        parent_boundary: Option<&str>,
     ) -> C4Result<()> {
         let alias = positional_arg_to_string(args.first())?;
         let label = c4_arg_value_or_empty(args.get(1));
@@ -189,7 +216,7 @@ impl C4Db {
         assign_optional_argument(obj, "link", args.get(6));
         obj.assign("wrap", json!(wrap_enabled));
         obj.assign("typeC4Shape", wrap_text(json!(type_c4_shape)));
-        obj.assign("parentBoundary", json!(parent_boundary));
+        obj.parent = parent_boundary.map(str::to_owned);
         Ok(())
     }
 
@@ -197,7 +224,7 @@ impl C4Db {
         &mut self,
         type_c4_shape: &str,
         args: &[C4Arg],
-        parent_boundary: &str,
+        parent_boundary: Option<&str>,
     ) -> C4Result<()> {
         self.add_container(type_c4_shape, args, parent_boundary)
     }
@@ -205,7 +232,7 @@ impl C4Db {
     pub(super) fn add_person_or_system_boundary(
         &mut self,
         args: &[C4Arg],
-        parent_boundary: &str,
+        parent_boundary: Option<&str>,
     ) -> C4Result<String> {
         let alias = positional_arg_to_string(args.first())?;
         let label = c4_arg_value_or_empty(args.get(1));
@@ -218,7 +245,7 @@ impl C4Db {
         assign_optional_argument(obj, "tags", args.get(3));
         assign_optional_argument(obj, "link", args.get(4));
 
-        obj.assign("parentBoundary", json!(parent_boundary));
+        obj.parent = parent_boundary.map(str::to_owned);
         obj.assign("wrap", json!(wrap_enabled));
 
         Ok(alias)
@@ -227,7 +254,7 @@ impl C4Db {
     pub(super) fn add_container_boundary(
         &mut self,
         args: &[C4Arg],
-        parent_boundary: &str,
+        parent_boundary: Option<&str>,
     ) -> C4Result<String> {
         let alias = positional_arg_to_string(args.first())?;
         let label = c4_arg_value_or_empty(args.get(1));
@@ -238,7 +265,7 @@ impl C4Db {
         assign_text_argument(obj, "type", args.get(2), "container");
         assign_optional_argument(obj, "tags", args.get(3));
         assign_optional_argument(obj, "link", args.get(4));
-        obj.assign("parentBoundary", json!(parent_boundary));
+        obj.parent = parent_boundary.map(str::to_owned);
         obj.assign("wrap", json!(wrap_enabled));
 
         Ok(alias)
@@ -248,7 +275,7 @@ impl C4Db {
         &mut self,
         node_type: &str,
         args: &[C4Arg],
-        parent_boundary: &str,
+        parent_boundary: Option<&str>,
     ) -> C4Result<String> {
         let alias = positional_arg_to_string(args.first())?;
         let label = c4_arg_value_or_empty(args.get(1));
@@ -263,7 +290,7 @@ impl C4Db {
         assign_optional_argument(obj, "link", args.get(6));
 
         obj.assign("nodeType", json!(node_type));
-        obj.assign("parentBoundary", json!(parent_boundary));
+        obj.parent = parent_boundary.map(str::to_owned);
         obj.assign("wrap", json!(wrap_enabled));
 
         Ok(alias)
@@ -300,15 +327,17 @@ impl C4Db {
         if let Some(target) = self
             .shapes
             .iter_mut()
-            .find(|element| element.alias == element_name)
+            .find(|element| element.value.alias == element_name)
         {
             apply_element_style_arguments(target, args);
         } else if let Some(target) = self
             .boundaries
             .iter_mut()
-            .find(|element| element.alias == element_name)
+            .find(|element| element.value.alias == element_name)
         {
             apply_element_style_arguments(target, args);
+        } else if self.root.alias == element_name {
+            apply_element_style_arguments(&mut self.root, args);
         }
         Ok(())
     }
@@ -356,6 +385,62 @@ impl C4Db {
     }
 
     pub(super) fn into_model(self) -> C4Result<C4DiagramModel> {
+        let rels = self
+            .rels
+            .into_iter()
+            .map(C4RelationRecord::into_model)
+            .collect::<C4Result<Vec<_>>>()?;
+        let mut root = self.root;
+        let root_collision = self
+            .boundaries
+            .iter()
+            .any(|boundary| boundary.value.alias == root.alias);
+        if root_collision {
+            // Reserve a projection key that cannot capture an authored element or reference.
+            let used: HashSet<&str> = self
+                .boundaries
+                .iter()
+                .flat_map(|boundary| {
+                    [
+                        Some(boundary.value.alias.as_str()),
+                        boundary.parent.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                })
+                .chain(self.shapes.iter().flat_map(|shape| {
+                    [Some(shape.value.alias.as_str()), shape.parent.as_deref()]
+                        .into_iter()
+                        .flatten()
+                }))
+                .chain(rels.iter().flat_map(|relation| {
+                    [relation.from_alias.as_str(), relation.to_alias.as_str()]
+                }))
+                .collect();
+            root.alias = "merman-c4-root".to_string();
+            let mut suffix = 0;
+            while used.contains(root.alias.as_str()) {
+                suffix += 1;
+                root.alias = format!("merman-c4-root-{suffix}");
+            }
+        }
+        root.parent_boundary.clear();
+        let root_alias = root.alias.clone();
+        let parent = |parent: Option<String>| parent.unwrap_or_else(|| root_alias.clone());
+        let shapes = self
+            .shapes
+            .into_iter()
+            .map(|mut shape| {
+                shape.value.parent_boundary = parent(shape.parent);
+                shape.value
+            })
+            .collect();
+        let mut boundaries = Vec::with_capacity(self.boundaries.len().saturating_add(1));
+        boundaries.push(root);
+        for mut boundary in self.boundaries {
+            boundary.value.parent_boundary = parent(boundary.parent);
+            boundaries.push(boundary.value);
+        }
         Ok(C4DiagramModel {
             c4_type: self.c4_type,
             title: (!self.title.is_empty()).then_some(self.title),
@@ -366,13 +451,9 @@ impl C4Db {
                 c4_shape_in_row: self.c4_shape_in_row,
                 c4_boundary_in_row: self.c4_boundary_in_row,
             },
-            shapes: self.shapes,
-            boundaries: self.boundaries,
-            rels: self
-                .rels
-                .into_iter()
-                .map(C4RelationRecord::into_model)
-                .collect::<C4Result<_>>()?,
+            shapes,
+            boundaries,
+            rels,
         })
     }
 }

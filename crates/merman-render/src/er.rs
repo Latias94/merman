@@ -12,6 +12,8 @@ use merman_render_graph::er::{ErPreparation, ErRoutePlan};
 
 #[cfg(feature = "layout-shoal")]
 mod shoal;
+#[cfg(feature = "layout-shoal")]
+pub(crate) mod topology;
 
 #[cfg(any(all(test, feature = "all-diagrams"), feature = "layout-shoal"))]
 pub(crate) use merman_render_graph::er::ErCssBinding;

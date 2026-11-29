@@ -23,6 +23,8 @@ use merman_core_graph::er::{ErSyntax, ErSyntaxDiagnostic};
 use merman_model::families::er::ErDiagramModel;
 #[cfg(all(test, feature = "compat-json"))]
 use merman_model::families::er::ErEntity;
+#[cfg(feature = "presentation")]
+use merman_model::families::er::ErRenderTopology;
 #[cfg(feature = "editor-facts")]
 use merman_model::text::is_ecmascript_whitespace;
 #[cfg(feature = "compat-json")]
@@ -126,6 +128,8 @@ fn er_parse_diagnostic(diagnostic: ErSyntaxDiagnostic) -> ParseDiagnostic {
 
 struct ErSemanticSource {
     model: ErDiagramModel,
+    #[cfg(feature = "presentation")]
+    topology: Option<ErRenderTopology>,
     #[cfg(feature = "editor-facts")]
     editor_facts: Option<EditorSemanticFacts>,
 }
@@ -171,6 +175,7 @@ impl ErSemanticFailure {
 
 fn construct_er_semantic_source(
     code: &str,
+    capture_topology: bool,
     #[cfg(feature = "editor-facts")] editor_demand: EditorFactsDemand,
     control: &OperationControl,
 ) -> OperationControlResult<std::result::Result<ErSemanticSource, Box<ErSemanticFailure>>> {
@@ -180,9 +185,16 @@ fn construct_er_semantic_source(
     let syntax = ErSyntax::lex(code, control)?;
     #[cfg(feature = "editor-facts")]
     let editor_facts = collect_editor_facts(&syntax, code, editor_demand, control)?;
-    match syntax.into_model(control)? {
-        Ok(model) => Ok(Ok(ErSemanticSource {
+    let source = if capture_topology {
+        syntax.into_model_with_render_topology(control)?
+    } else {
+        syntax.into_model(control)?.map(|model| (model, None))
+    };
+    match source {
+        Ok((model, _topology)) => Ok(Ok(ErSemanticSource {
             model,
+            #[cfg(feature = "presentation")]
+            topology: _topology,
             #[cfg(feature = "editor-facts")]
             editor_facts,
         })),
@@ -202,6 +214,7 @@ pub(crate) fn parse_er_semantic_model_controlled(
 ) -> OperationControlResult<SemanticConstruction<ErDiagramModel>> {
     let construction = construct_er_semantic_source(
         code,
+        false,
         #[cfg(feature = "editor-facts")]
         editor_demand,
         control,
@@ -211,6 +224,7 @@ pub(crate) fn parse_er_semantic_model_controlled(
             mut model,
             #[cfg(feature = "editor-facts")]
             editor_facts,
+            ..
         }) => {
             sanitize_common_db_fields(&mut model, &metadata.semantic_config);
             SemanticConstruction {
@@ -244,6 +258,7 @@ fn parse_er_semantic_source(
 ) -> Result<ErSemanticSource> {
     construct_er_semantic_source(
         code,
+        false,
         #[cfg(feature = "editor-facts")]
         EditorFactsDemand::Omit,
         &OperationControl::new(),
@@ -265,9 +280,10 @@ pub(crate) fn parse_er_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
     control: &OperationControl,
-) -> OperationControlResult<Result<ErDiagramModel>> {
+) -> OperationControlResult<Result<(ErDiagramModel, Option<ErRenderTopology>)>> {
     let construction = construct_er_semantic_source(
         code,
+        true,
         #[cfg(feature = "editor-facts")]
         EditorFactsDemand::Omit,
         control,
@@ -279,7 +295,7 @@ pub(crate) fn parse_er_model_for_render_controlled(
         }
     };
     control.checkpoint()?;
-    Ok(Ok(source.model))
+    Ok(Ok((source.model, source.topology)))
 }
 
 #[cfg(feature = "compat-json")]
@@ -295,13 +311,15 @@ pub(crate) fn parse_er_json_and_editor_facts(
     meta: &SourcePresentationMetadata,
     control: &OperationControl,
 ) -> OperationControlResult<crate::family::CombinedSemanticParse> {
-    let construction = construct_er_semantic_source(code, EditorFactsDemand::Capture, control)?;
+    let construction =
+        construct_er_semantic_source(code, false, EditorFactsDemand::Capture, control)?;
     let parsed = crate::family::CombinedSemanticParse::from_construction(
         construction,
         |ErSemanticSource {
              model,
              #[cfg(feature = "editor-facts")]
              editor_facts,
+             ..
          }| {
             (
                 render_model_to_compat_json(&model, meta),
@@ -1489,7 +1507,7 @@ mod semantic_tests {
         };
         #[cfg(feature = "editor-facts")]
         crate::editor::test_work::reset();
-        let model = parse_er_model_for_render_controlled(
+        let (model, topology) = parse_er_model_for_render_controlled(
             "erDiagram\nA\n",
             &metadata,
             &OperationControl::new(),
@@ -1497,6 +1515,7 @@ mod semantic_tests {
         .unwrap()
         .unwrap();
         assert!(!model.entities.is_empty());
+        assert!(topology.is_none());
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
     }

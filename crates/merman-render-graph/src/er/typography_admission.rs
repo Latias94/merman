@@ -1,6 +1,6 @@
 use super::{ErBoxLabel, ErConfigView};
 use crate::label_rect::label_rect_html_source;
-use merman_model::families::er::ErDiagramModel;
+use merman_model::families::er::{ErDiagramModel, ErRenderTopology};
 use merman_model::presentation::PresentationConfig;
 use merman_model::{OperationControl, OperationControlResult, OperationPhase};
 use merman_render_core::{
@@ -20,6 +20,18 @@ pub fn unsupported_html_style(
     grid_available: bool,
     control: &OperationControl,
 ) -> OperationControlResult<Option<String>> {
+    unsupported_html_style_with_topology(model, config, grid_available, None, control)
+}
+
+/// Includes explicitly declared entities retained by a source-aware Shoal projection.
+#[doc(hidden)]
+pub fn unsupported_html_style_with_topology(
+    model: &ErDiagramModel,
+    config: &PresentationConfig,
+    grid_available: bool,
+    topology: Option<&ErRenderTopology>,
+    control: &OperationControl,
+) -> OperationControlResult<Option<String>> {
     let view = ErConfigView::new(config);
     let mut subgraph_ids = HashSet::with_capacity(model.subgraphs.len());
     for group in &model.subgraphs {
@@ -27,10 +39,12 @@ pub fn unsupported_html_style(
         subgraph_ids.insert(group.id.as_str());
     }
     if view.entity_html_label_wrap_mode() == WrapMode::HtmlLike {
-        for (name, entity) in &model.entities {
+        for (ordinal, (name, entity)) in model.entities.iter().enumerate() {
             control.checkpoint()?;
             // ErDB.getData omits an entity whose source name is a subgraph id.
-            if subgraph_ids.contains(name.as_str()) {
+            let explicitly_retained =
+                topology.and_then(|source| source.declared_entities.get(ordinal)) == Some(&true);
+            if subgraph_ids.contains(name.as_str()) && !explicitly_retained {
                 continue;
             }
             if let Some(property) = box_label_style(

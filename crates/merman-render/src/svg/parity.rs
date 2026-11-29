@@ -1130,7 +1130,7 @@ fn render_builtin_family_artifact_raw(
         BuiltinFamilyArtifact::Er(artifact) => er::render_er_diagram_svg_model(
             artifact.pair().layout(),
             artifact.routes(),
-            artifact.pair().semantic(),
+            artifact.render_model(),
             artifact.entity_theme(),
             effective_config,
             title,

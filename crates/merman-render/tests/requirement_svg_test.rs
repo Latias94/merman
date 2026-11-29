@@ -741,16 +741,20 @@ fn requirement_html_inline_sizes_use_terminal_parent_and_css_root_contexts() {
 
 fn same_named_requirement_and_element_source() -> &'static str {
     r#"requirementDiagram
+  classDef elementCard fill:#126789,stroke:#113344
+  classDef requirementCard fill:#abc123,stroke:#665522
+  element shared {
+    type: simulation
+    docref: Element owner
+  }
+  class shared elementCard
   requirement shared {
     id: R-1
     text: Requirement owner
     risk: low
     verifymethod: analysis
   }
-  element shared {
-    type: simulation
-    docref: Element owner
-  }
+  class shared requirementCard
 "#
 }
 
@@ -1065,20 +1069,50 @@ fn requirement_svg_source_faces_override_markdown_but_html_keeps_child_faces() {
 }
 
 #[test]
-fn same_named_requirement_and_element_render_one_default_fill_terminal() {
+fn same_named_requirement_and_element_keep_their_own_rows_and_styles() {
     let rendered = render_requirement_without_theme(same_named_requirement_and_element_source());
     let document =
         roxmltree::Document::parse(rendered.svg()).expect("valid default Requirement SVG");
-    let node_id = "requirement-theme-shared";
-
-    assert_eq!(
-        document
+    let mut ids = std::collections::HashSet::new();
+    for (class, fill, stroke, rows) in [
+        (
+            "requirementCard",
+            "#abc123",
+            "#665522",
+            ["R-1", "Requirement owner", "Analysis"].as_slice(),
+        ),
+        (
+            "elementCard",
+            "#126789",
+            "#113344",
+            ["simulation", "Element owner"].as_slice(),
+        ),
+    ] {
+        let node = document
             .descendants()
-            .filter(|node| node.attribute("id") == Some(node_id))
-            .count(),
-        1
-    );
-    assert_eq!(terminal_fill_for(&document, node_id), "#ECECFF");
+            .find(|node| {
+                node.attribute("class")
+                    .is_some_and(|classes| classes.split_whitespace().any(|value| value == class))
+            })
+            .unwrap_or_else(|| panic!("missing styled card {class}"));
+        let id = node.attribute("id").unwrap();
+        assert!(ids.insert(id));
+        assert_eq!(terminal_fill_for(&document, id), fill);
+        assert!(
+            node.descendants()
+                .any(|node| node.attribute("stroke") == Some(stroke))
+        );
+        let text = node
+            .descendants()
+            .filter(|node| node.is_text())
+            .filter_map(|node| node.text())
+            .collect::<String>();
+        assert!(text.contains("shared"), "{class}: {text}");
+        for row in rows {
+            assert!(text.contains(row), "{class}: {text}");
+        }
+    }
+    assert!(ids.contains("requirement-theme-shared"));
 }
 
 #[test]

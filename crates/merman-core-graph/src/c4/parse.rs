@@ -1404,13 +1404,13 @@ fn apply_c4_semantic_statements(
     struct ReplayFrame<'a> {
         statements: &'a [C4SemanticStatement],
         next_statement: usize,
-        parent_boundary: String,
+        parent_boundary: Option<String>,
     }
 
     let mut frames = vec![ReplayFrame {
         statements,
         next_statement: 0,
-        parent_boundary: "global".to_string(),
+        parent_boundary: None,
     }];
     while let Some(frame) = frames.last_mut() {
         control.checkpoint()?;
@@ -1432,7 +1432,7 @@ fn apply_c4_semantic_statements(
                 if let Err(error) = apply_c4_macro(
                     db,
                     statement,
-                    &parent_boundary,
+                    parent_boundary.as_deref(),
                     #[cfg(feature = "editor-facts")]
                     observe_overwrites.as_deref_mut(),
                 ) {
@@ -1447,7 +1447,7 @@ fn apply_c4_semantic_statements(
                 match apply_c4_macro(
                     db,
                     declaration,
-                    &parent_boundary,
+                    parent_boundary.as_deref(),
                     #[cfg(feature = "editor-facts")]
                     None,
                 ) {
@@ -1455,7 +1455,7 @@ fn apply_c4_semantic_statements(
                         frames.push(ReplayFrame {
                             statements,
                             next_statement: 0,
-                            parent_boundary: alias,
+                            parent_boundary: Some(alias),
                         });
                     }
                     Ok(None) => issues.push(c4_parse_issue(
@@ -1476,7 +1476,7 @@ fn apply_c4_semantic_statements(
 fn apply_c4_macro(
     db: &mut C4Db,
     stmt: &SpannedMacroStmt,
-    parent_boundary: &str,
+    parent_boundary: Option<&str>,
     #[cfg(feature = "editor-facts")] observe_overwrites: Option<&mut Observer<'_>>,
 ) -> C4Result<Option<String>> {
     let name = stmt.name.as_str();

@@ -68,3 +68,5 @@ pub use svg::{ErPreparedSvgLayout, ErSvgContext, ErSvgRoute, render_er_diagram_s
 pub use swimlane::ErSwimlanePaintLayout;
 pub use theme::ErEntityThemePlan;
 pub use typography_admission::unsupported_html_style;
+#[doc(hidden)]
+pub use typography_admission::unsupported_html_style_with_topology;

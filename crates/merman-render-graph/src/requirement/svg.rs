@@ -1,6 +1,6 @@
 //! Complete, bounded Mermaid-compatible Requirement SVG emission.
 
-use super::{RequirementEdgeIdentity, RequirementNativeStyle, requirement_color_indices};
+use super::{RequirementEdgeIdentity, RequirementNativeStyle};
 use base64::Engine as _;
 use merman_model::{OperationPhase, families::requirement::RequirementDiagramModel};
 use merman_render_core::{
@@ -42,8 +42,8 @@ use merman_theme_contract::v2::{EdgeStyle, MarkerStyle};
 use roughr::core::RoughRandomness;
 #[cfg(feature = "layout-shoal")]
 use roughr::core::{OpType, OptionsBuilder};
-use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::{borrow::Cow, collections::HashSet};
 
 mod css;
 
@@ -445,19 +445,7 @@ pub fn render_requirement_diagram_svg_model(
         uses_layered && look == "handDrawn" && edge_style != Some(EdgeStyle::Sketch);
     let look_attr = format!(r#" data-look="{}""#, escape_attr_display(look));
     let border_colors = &binding.border_colors;
-    let color_indices = requirement_color_indices(model);
     let has_diagram_id = !diagram_id.semantic_str().is_empty();
-
-    let req_by_id: std::collections::HashMap<&str, _> = model
-        .requirements
-        .iter()
-        .map(|n| (n.name.as_str(), n))
-        .collect();
-    let el_by_id: std::collections::HashMap<&str, _> = model
-        .elements
-        .iter()
-        .map(|n| (n.name.as_str(), n))
-        .collect();
 
     let font_family = Some(render_settings.font_family.clone());
     let font_size = render_settings.font_size;
@@ -1225,7 +1213,15 @@ pub fn render_requirement_diagram_svg_model(
     out.push_str("</g>");
 
     out.push_str(r#"<g class="nodes">"#);
-    let mut legacy_edge_ids = None;
+    let legacy_edge_ids = if uses_canonical_routes {
+        HashSet::new()
+    } else {
+        options.work_meter.charge_emit_work(prepared_edges.len())?;
+        prepared_edges
+            .values()
+            .map(|edge| edge.rendered_id.as_str())
+            .collect::<HashSet<_>>()
+    };
     for (node_index, n) in layout.nodes.iter().enumerate() {
         let cx = n.x + n.width / 2.0;
         let cy = n.y + n.height / 2.0;
@@ -1235,8 +1231,11 @@ pub fn render_requirement_diagram_svg_model(
                 message: format!("missing prepared Requirement node plan for {}", n.id),
             })?;
         use super::RequirementNodeRenderPlan;
-        let prepared_node = match prepared_node {
-            RequirementNodeRenderPlan::Semantic(plan) => plan,
+        let (source_ordinal, prepared_node) = match prepared_node {
+            RequirementNodeRenderPlan::Semantic {
+                source_ordinal,
+                label,
+            } => (*source_ordinal, label),
             #[cfg(feature = "layout-dagre")]
             RequirementNodeRenderPlan::EdgeLabelAnchor => {
                 let _ = write!(
@@ -1276,37 +1275,31 @@ pub fn render_requirement_diagram_svg_model(
                 message: format!("missing Requirement node label measurement for {}", n.id),
             })?;
 
-        let mut node_classes: Vec<&str> = Vec::new();
-        if let Some(req) = req_by_id.get(n.id.as_str()) {
-            node_classes = req.classes.iter().map(String::as_str).collect();
-        } else if let Some(el) = el_by_id.get(n.id.as_str()) {
-            node_classes = el.classes.iter().map(String::as_str).collect();
-        }
+        let source_requirement = model.requirements.get(source_ordinal);
+        let source_classes = source_requirement
+            .map(|node| &node.classes)
+            .or_else(|| {
+                model
+                    .elements
+                    .get(source_ordinal - model.requirements.len())
+                    .map(|node| &node.classes)
+            })
+            .ok_or_else(|| Error::InvalidModel {
+                message: format!("missing Requirement declaration for {}", n.id),
+            })?;
+        let mut node_classes: Vec<_> = source_classes.iter().map(String::as_str).collect();
         if !node_classes.contains(&"default") {
             node_classes.insert(0, "default");
         }
-        let classes_str = if node_classes.is_empty() {
-            "node default".to_string()
-        } else {
-            format!("node {}", node_classes.join(" "))
-        };
+        let classes_str = format!("node {}", node_classes.join(" "));
         let disambiguated = if !uses_canonical_routes
-            && has_diagram_id
-            && look_defs.defines_local_id(&n.id, true)
+            && ((has_diagram_id && look_defs.defines_local_id(&n.id, true))
+                || legacy_edge_ids.contains(n.id.as_str()))
         {
-            if legacy_edge_ids.is_none() {
-                options.work_meter.charge(prepared_edges.len())?;
-            }
-            let edge_ids = legacy_edge_ids.get_or_insert_with(|| {
-                prepared_edges
-                    .values()
-                    .map(|edge| edge.rendered_id.as_str())
-                    .collect::<std::collections::HashSet<_>>()
-            });
             Some(available_local_svg_id(
                 format!("requirement-node-{node_index}"),
-                prepared_nodes.len().saturating_add(edge_ids.len()),
-                |id| prepared_nodes.contains_key(id) || edge_ids.contains(id),
+                prepared_nodes.len().saturating_add(legacy_edge_ids.len()),
+                |id| prepared_nodes.contains_key(id) || legacy_edge_ids.contains(id),
                 options.work_meter,
             )?)
         } else {
@@ -1321,9 +1314,7 @@ pub fn render_requirement_diagram_svg_model(
             format!(r#" id="{}""#, escape_attr_display(node_id))
         };
         options.work_meter.checkpoint(OperationPhase::Emit)?;
-        let color_id_attr = color_indices
-            .get(n.id.as_str())
-            .and_then(|index| requirement_color_id(border_colors, *index))
+        let color_id_attr = requirement_color_id(border_colors, source_ordinal)
             .map(|color_id| format!(r#" data-color-id="{}""#, escape_attr_display(&color_id)))
             .unwrap_or_default();
         let semantic_id_attr = if uses_canonical_routes || disambiguated.is_some() {
@@ -1346,11 +1337,12 @@ pub fn render_requirement_diagram_svg_model(
             cy = fmt(cy),
         );
 
-        let visual = paint_theme
-            .node_visual(&n.id)
-            .ok_or_else(|| Error::InvalidModel {
-                message: format!("Requirement final node visual is missing {}", n.id),
-            })?;
+        let visual =
+            paint_theme
+                .node_visual(source_ordinal)
+                .ok_or_else(|| Error::InvalidModel {
+                    message: format!("Requirement final node visual is missing {}", n.id),
+                })?;
         let label_styles = &visual.label_styles;
         let label_div_style_prefix = &visual.label_div_style_prefix;
         let svg_text_styles = &visual.svg_text_styles;
@@ -1530,7 +1522,7 @@ pub fn render_requirement_diagram_svg_model(
                         return native.emphasis_ink.as_deref();
                     }
                     if line.source_index == 4 {
-                        let req = req_by_id.get(n.id.as_str())?;
+                        let req = source_requirement?;
                         if !req.risk.trim().is_empty() {
                             return native.risk_ink(&req.risk);
                         }
@@ -1767,9 +1759,7 @@ pub fn render_requirement_diagram_svg_model(
                         Some(candidate)
                     };
                     candidate == diagram_id.semantic_str()
-                        || local_id.is_some_and(|id| {
-                            req_by_id.contains_key(id) || el_by_id.contains_key(id)
-                        })
+                        || local_id.is_some_and(|id| prepared_nodes.contains_key(id))
                 },
                 options.work_meter,
             )?;
@@ -1819,7 +1809,6 @@ pub fn render_requirement_diagram_svg_model(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use merman_model::families::requirement::{RequirementElement, RequirementNode};
     use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
 
     #[cfg(feature = "layout-shoal")]
@@ -1907,44 +1896,7 @@ mod tests {
     }
 
     #[test]
-    fn requirement_redux_css_follows_requirement_then_element_order() {
-        let model = RequirementDiagramModel {
-            requirements: vec![
-                RequirementNode {
-                    name: "requirement-a".to_string(),
-                    node_type: "Requirement".to_string(),
-                    requirement_id: String::new(),
-                    text: String::new(),
-                    risk: String::new(),
-                    verify_method: String::new(),
-                    css_styles: Vec::new(),
-                    classes: Vec::new(),
-                },
-                RequirementNode {
-                    name: "requirement-b".to_string(),
-                    node_type: "Requirement".to_string(),
-                    requirement_id: String::new(),
-                    text: String::new(),
-                    risk: String::new(),
-                    verify_method: String::new(),
-                    css_styles: Vec::new(),
-                    classes: Vec::new(),
-                },
-            ],
-            elements: vec![RequirementElement {
-                name: "element-c".to_string(),
-                element_type: "Element".to_string(),
-                doc_ref: String::new(),
-                css_styles: Vec::new(),
-                classes: Vec::new(),
-            }],
-            acc_title: None,
-            acc_descr: None,
-            direction: String::new(),
-            relationships: Vec::new(),
-            classes: std::collections::BTreeMap::new(),
-        };
-        let indices = super::requirement_color_indices(&model);
+    fn requirement_redux_css_preserves_color_slots_and_rule_order() {
         let borders = vec![
             "#e879f9".to_string(),
             "#2dd4bf".to_string(),
@@ -1955,14 +1907,6 @@ mod tests {
             "#f0fdfa".to_string(),
             "#fff7ed".to_string(),
         ];
-
-        assert_eq!(indices.get("requirement-a"), Some(&0));
-        assert_eq!(indices.get("requirement-b"), Some(&1));
-        assert_eq!(indices.get("element-c"), Some(&2));
-        assert_eq!(
-            super::requirement_color_id(&borders, *indices.get("element-c").unwrap()).as_deref(),
-            Some("color-2")
-        );
 
         let css = super::requirement_color_css("requirement", "classic", &borders, &backgrounds);
         assert!(css.contains(
@@ -1986,18 +1930,7 @@ mod tests {
                 "THEME_COLOR_LIMIT": 3
             }
         });
-        let core_config = crate::requirement::test_config(config.clone());
-        let meter = merman_render_core::resources::OperationWorkMeter::new(
-            merman_render_core::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
-        );
-        let plan = crate::requirement::RequirementPaintThemePlan::resolve(
-            None,
-            &core_config,
-            &model,
-            &meter,
-        )
-        .unwrap();
-        let binding = plan.css();
+        let binding = crate::requirement::RequirementCssBinding::resolve(&config, None, None);
         assert_eq!(
             super::requirement_color_id(&binding.border_colors, 5).as_deref(),
             Some("color-2")
@@ -2007,7 +1940,7 @@ mod tests {
         super::write_requirement_stylesheet(
             &mut merged,
             "requirement-colors",
-            binding,
+            &binding,
             "classic",
             false,
         )

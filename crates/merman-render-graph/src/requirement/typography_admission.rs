@@ -23,21 +23,21 @@ pub fn unsupported_text_style(
 ) -> OperationControlResult<Option<String>> {
     let mut retained_ids = HashSet::new();
     let mut retained_styles = Vec::new();
-    for (name, styles) in model
+    for (is_element, name, styles) in model
         .requirements
         .iter()
         .rev()
-        .map(|node| (node.name.as_str(), node.css_styles.as_slice()))
+        .map(|node| (false, node.name.as_str(), node.css_styles.as_slice()))
         .chain(
             model
                 .elements
                 .iter()
                 .rev()
-                .map(|node| (node.name.as_str(), node.css_styles.as_slice())),
+                .map(|node| (true, node.name.as_str(), node.css_styles.as_slice())),
         )
     {
         control.checkpoint()?;
-        if retained_ids.insert(name) {
+        if retained_ids.insert((is_element, name)) {
             retained_styles.push(styles);
         }
     }
@@ -87,8 +87,7 @@ pub fn unsupported_html_style(
         return Ok(None);
     }
     let mut retained_ids = HashSet::new();
-    // Prepared node plans keep the last node per name; a Requirement takes precedence over
-    // an Element with the same name. Inspect only the rows that reach that final plan.
+    // Prepared node plans keep the last declaration per name within each kind.
     for node in model.requirements.iter().rev() {
         control.checkpoint()?;
         if !retained_ids.insert(node.name.as_str()) {
@@ -100,6 +99,7 @@ pub fn unsupported_html_style(
             }
         }
     }
+    retained_ids.clear();
     for node in model.elements.iter().rev() {
         control.checkpoint()?;
         if !retained_ids.insert(node.name.as_str()) {

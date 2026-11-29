@@ -134,19 +134,6 @@ impl RequirementCssBinding {
     }
 }
 
-pub(crate) fn requirement_color_indices(
-    model: &merman_model::families::requirement::RequirementDiagramModel,
-) -> std::collections::HashMap<String, usize> {
-    model
-        .requirements
-        .iter()
-        .map(|node| node.name.clone())
-        .chain(model.elements.iter().map(|node| node.name.clone()))
-        .enumerate()
-        .map(|(index, name)| (name, index))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

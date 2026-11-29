@@ -145,7 +145,7 @@ impl C4TextPaintPlan {
             .boundaries
             .iter()
             .map(|boundary| {
-                (boundary.alias != "global").then(|| {
+                (!boundary.parent_boundary.is_empty()).then(|| {
                     source_boundaries
                         .get(boundary.alias.as_str())
                         .and_then(|boundary| boundary.font_color.as_deref())
