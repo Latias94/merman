@@ -140,6 +140,11 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   Geometry-only solves skip the statistic when it cannot affect route selection. Orthogonal
   refinement shares projected segments and route bounds, and the visibility router combines
   cached scope events with the current terminal rays.
+- A serial chain of stitched groups orders its forward ports separately from long feedback edges.
+  The forward bundles retain their measured caption sizes in the frame solve, and the returns
+  reserve exterior corridors. Straight stitches share a frame obstacle index. A redraw can
+  reuse a child frame when its inputs and flow-face order agree. Optional redraws and nested
+  comparisons share the caller's work allowance, and editor hints follow the selected geometry.
 - Width fitting uses the same geometric solve as natural layout and relaxes compound seams on the
   selected drawing. Width trials that differ only in spacing share the same compound hierarchy
   and port sides. A change in orientation builds a new hierarchy. The opt-in render environment can
