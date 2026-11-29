@@ -8,7 +8,8 @@ use merman_core::presentation::SourcePresentationConfig;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::LayoutOptions;
 use merman_render::environment::RenderEnvironment;
-use merman_render::family;
+use merman_render::family::{self, RenderedFamilySvg};
+use merman_render::svg::SvgPipeline;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use serde_json::json;
 
@@ -16,7 +17,7 @@ const FORMULAS: &str = r"$$\frac{1}{2}$$$$\textcolor{black}{\sum_{k=1}^{n} k}$$"
 const FONT_SIZE: f64 = 20.0;
 const FOREGROUND: &str = "#ddeeff";
 
-fn render(source: &str, layout: &str) -> String {
+fn render(source: &str, layout: &str) -> RenderedFamilySvg {
     let parsed = MermaidEngine::new()
         .with_site_config(SourcePresentationConfig::from_value(json!({
             "layout": layout,
@@ -40,8 +41,6 @@ fn render(source: &str, layout: &str) -> String {
         .unwrap()
         .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
         .unwrap()
-        .svg()
-        .to_owned()
 }
 
 fn containing_label<'a, 'input>(node: roxmltree::Node<'a, 'input>) -> roxmltree::Node<'a, 'input> {
@@ -50,9 +49,10 @@ fn containing_label<'a, 'input>(node: roxmltree::Node<'a, 'input>) -> roxmltree:
         .unwrap()
 }
 
-fn assert_math_label(source: &str, layout: &str) {
-    let svg = render(source, layout);
-    let document = roxmltree::Document::parse(&svg).unwrap();
+fn assert_math_label(source: &str, layout: &str, ink: &str) {
+    let rendered = render(source, layout);
+    let svg = rendered.svg();
+    let document = roxmltree::Document::parse(svg).unwrap();
     let formulas: Vec<_> = document
         .descendants()
         .filter(|node| node.has_tag_name("svg") && node.parent_element().is_some())
@@ -91,7 +91,7 @@ fn assert_math_label(source: &str, layout: &str) {
         svg.contains(&format!(".edgeLabel{{color:{FOREGROUND}")),
         "{layout}"
     );
-    for (formula, expected) in formulas.into_iter().zip(["currentColor", "rgba(0,0,0,1)"]) {
+    for (formula, expected) in formulas.into_iter().zip([ink, "rgba(0,0,0,1)"]) {
         let mut painted = 0;
         for element in formula.descendants().filter(|node| node.is_element()) {
             for property in ["fill", "stroke"] {
@@ -115,16 +115,95 @@ fn assert_math_label(source: &str, layout: &str) {
 #[test]
 fn class_relationship_math_matches_the_dark_label_font_and_foreground() {
     let source = format!("classDiagram\nclass A\nclass B\nA --> B : {FORMULAS}\n");
-    assert_math_label(&source, "dagre");
+    assert_math_label(&source, "dagre", "rgba(221,238,255,1)");
     #[cfg(feature = "layout-elk")]
-    assert_math_label(&source, "elk");
+    assert_math_label(&source, "elk", "rgba(221,238,255,1)");
+}
+
+#[cfg(feature = "diagram-class")]
+#[test]
+fn class_relationship_math_is_projected_for_native_export() {
+    let source = format!("classDiagram\nclass A\nclass B\nA --> B : {FORMULAS}\n");
+    for layout in graph_layouts() {
+        assert_native_relationship_math(&source, layout);
+    }
+}
+
+fn graph_layouts() -> &'static [&'static str] {
+    &[
+        "dagre",
+        #[cfg(feature = "layout-elk")]
+        "elk",
+        #[cfg(feature = "layout-grid")]
+        "grid",
+        #[cfg(feature = "layout-layered")]
+        "layered",
+        #[cfg(feature = "layout-shoal")]
+        "shoal",
+    ]
 }
 
 #[cfg(feature = "diagram-usecase")]
 #[test]
 fn usecase_relationship_math_matches_the_dark_label_font_and_foreground() {
     let source = format!("usecase-beta\nA -- \"{FORMULAS}\" --> B\n");
-    assert_math_label(&source, "dagre");
+    assert_math_label(&source, "dagre", "rgba(221,238,255,1)");
     #[cfg(feature = "layout-elk")]
-    assert_math_label(&source, "elk");
+    assert_math_label(&source, "elk", "rgba(221,238,255,1)");
+}
+
+#[cfg(feature = "diagram-usecase")]
+#[test]
+fn usecase_foreign_object_math_has_a_native_projection_with_both_formulas() {
+    let source = format!("usecase-beta\nA -- \"{FORMULAS}\" --> B\n");
+    for layout in graph_layouts() {
+        assert_native_relationship_math(&source, layout);
+    }
+}
+
+fn assert_native_relationship_math(source: &str, layout: &str) {
+    let rendered = render(source, layout);
+    let svg = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+    let document = roxmltree::Document::parse(svg.svg().as_str()).unwrap();
+    let mut native = document.descendants().filter(|node| {
+        node.has_tag_name("use") && node.attribute("class") == Some("merman-prepared-math-native")
+    });
+    let target_id = native
+        .next()
+        .unwrap_or_else(|| panic!("missing native math occurrence for {layout}"))
+        .attribute("href")
+        .unwrap()
+        .strip_prefix('#')
+        .unwrap();
+    assert!(native.next().is_none(), "{layout}");
+    let definition = document
+        .descendants()
+        .find(|node| node.attribute("id") == Some(target_id))
+        .unwrap();
+    let formulas: Vec<_> = definition
+        .descendants()
+        .filter(|node| node.has_tag_name("svg"))
+        .collect();
+    assert_eq!(formulas.len(), 2, "{layout}");
+    for (formula, expected) in formulas
+        .into_iter()
+        .zip(["rgba(221,238,255,1)", "rgba(0,0,0,1)"])
+    {
+        assert!(formula.descendants().any(|node| node.has_tag_name("path")));
+        assert!(
+            formula.descendants().any(|node| {
+                ["fill", "stroke"]
+                    .into_iter()
+                    .any(|attribute| node.attribute(attribute) == Some(expected))
+            }),
+            "missing formula paint {expected} for {layout}"
+        );
+    }
+    assert!(
+        !document
+            .descendants()
+            .any(|node| node.has_tag_name("foreignObject")),
+        "{layout}"
+    );
+    assert!(!svg.svg().as_str().contains("NaN"), "{layout}");
 }

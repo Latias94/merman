@@ -14,7 +14,7 @@ pub(super) use refine::crossings;
 #[cfg(test)]
 mod tests;
 
-use crate::flat::Expanded;
+use crate::flat::{Expanded, lanes::OrderCache};
 use crate::work::{LayoutResult, Work, filled, reserved};
 use crate::{
     Endpoint, Graph, LayoutError, LayoutOutput, Options, RoutingStyle, Side, Solved, WidthPolicy,
@@ -22,6 +22,7 @@ use crate::{
 };
 use hierarchy::Hierarchy;
 use solve::Frame;
+use std::cell::RefCell;
 use std::cmp::Ordering;
 
 struct Pass<'a> {
@@ -32,6 +33,7 @@ struct Pass<'a> {
     items: &'a [Option<f64>],
     ports: &'a [Option<f64>],
     ordered_by_editor: bool,
+    lane_order_cache: Option<&'a RefCell<OrderCache>>,
 }
 
 fn item_index(graph: &Graph, item: Endpoint) -> usize {
@@ -125,6 +127,63 @@ impl Frames {
             levels,
             dummy_caps: filled(count, 0)?,
         })
+    }
+
+    fn refine_lanes(
+        &mut self,
+        drawing: &mut Drawing,
+        ctx: &Pass<'_>,
+        solve_work: usize,
+        expanded: &mut Expanded,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let root = ctx.graph.groups.len();
+        let Some(baseline) = self.levels[root].as_ref() else {
+            return Ok(());
+        };
+        if !baseline.can_retire_lane_waypoints() {
+            return Ok(());
+        }
+        let size = baseline.bounds;
+        let dummy_nodes = baseline.stats.dummy_nodes;
+        let mut options = *ctx.options;
+        options.caps.max_dummies = self.dummy_caps[root];
+        options.inline_labels = false;
+        let root_ctx = Pass {
+            options: &options,
+            ..*ctx
+        };
+        let trial = work.compare_with_limit(Some(solve_work), |trial| {
+            let (candidate, editor_choice) = trial.capture_editor_choice(|trial| {
+                solve::redraw_lane_root(&root_ctx, &self.levels, expanded, trial)
+            })?;
+            let Some(candidate) = candidate else {
+                return Ok(None);
+            };
+            if candidate.bounds.width > size.width
+                || candidate.bounds.height > size.height
+                || (candidate.bounds == size && candidate.stats.dummy_nodes >= dummy_nodes)
+            {
+                return Ok(None);
+            }
+            let baseline = self.levels[root].replace(candidate);
+            let output = assemble::drawing(ctx, &self.levels, trial);
+            self.levels[root] = baseline;
+            let output = output?;
+            Ok((output.bounds.width <= drawing.output.bounds.width
+                && output.bounds.height <= drawing.output.bounds.height)
+                .then_some(Drawing {
+                    output,
+                    editor_choice: drawing.editor_choice || editor_choice,
+                    exact_crossings: false,
+                }))
+        });
+        match trial {
+            Ok(Some(Some(candidate))) => *drawing = candidate,
+            Ok(_) | Err(LayoutError::AllocationLimit | LayoutError::InvalidInput(_)) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 
     fn draw(
@@ -337,6 +396,7 @@ pub(super) struct Topology {
     hierarchy: Hierarchy,
     sides: Vec<Side>,
     root_returns: Option<Vec<bool>>,
+    lane_order_cache: RefCell<OrderCache>,
 }
 
 impl Topology {
@@ -347,6 +407,7 @@ impl Topology {
             hierarchy,
             sides,
             root_returns,
+            lane_order_cache: RefCell::default(),
         })
     }
 }
@@ -385,6 +446,7 @@ impl InitialOrder {
             items: &self.no_keys,
             ports: &self.no_hints,
             ordered_by_editor: false,
+            lane_order_cache: Some(&topology.lane_order_cache),
         };
         let first = Pass {
             items: self.ordered.as_ref().map_or(&self.no_keys, |h| &h.items),
@@ -499,6 +561,12 @@ impl Prepared {
             order,
             solve_work,
         } = self;
+        if topology.hierarchy.lanes.is_some() {
+            // A width trial only needs the settled baseline. Redraw the chosen lane frame
+            // once with its child frames still available and reuse them during assembly.
+            let (first, _) = order.passes(graph, options, topology);
+            frames.refine_lanes(&mut drawing, &first, solve_work, expanded, work)?;
+        }
         let measure_optional = !drawing.exact_crossings
             && (refine_frames
                 || (topology.hierarchy.lanes.is_none()

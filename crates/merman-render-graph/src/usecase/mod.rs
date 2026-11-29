@@ -7,7 +7,8 @@ use merman_model::{
 use merman_render_core::{
     Bounds, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result,
     layout_work::OperationLayoutWorkControl,
-    math::MathRenderer,
+    math::{MathRenderer, PreparedMathEvidenceLease},
+    resources::OperationWorkMeter,
     text::{TextMeasurer, TextMetrics, TextStyle},
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
@@ -254,6 +255,99 @@ impl UsecasePrepared {
 
     pub fn layout(&self) -> &UsecaseDiagramLayout {
         &self.layout
+    }
+
+    #[doc(hidden)]
+    pub fn prepared_math_evidence(
+        &self,
+        work: &Arc<OperationWorkMeter>,
+    ) -> Result<PreparedMathEvidenceLease> {
+        use std::collections::{BTreeMap, HashSet};
+
+        let mut occurrences = BTreeMap::new();
+        let mut register = |formula: &Arc<merman_render_core::math::PreparedMathLabel>| {
+            if let Some(expectation) = formula.expectation(1) {
+                let (_, count) = occurrences
+                    .entry(expectation.occurrence_id().clone())
+                    .or_insert_with(|| (Arc::clone(formula), 0usize));
+                *count += 1;
+            }
+        };
+        let mut register_plan = |label: &UsecaseLabelPlan| {
+            if let Some(formula) = label.html.as_ref().and_then(|label| label.formula()) {
+                register(formula);
+            }
+        };
+        work.charge(self.measured.nodes.len())?;
+        for node in self.measured.nodes.iter().filter(|node| !node.dagre_helper) {
+            register_plan(&node.label);
+            if let Some(stereotype) = &node.stereotype {
+                register_plan(stereotype);
+            }
+            if let Some(table) = &node.table {
+                work.charge(table.rows.len())?;
+                for row in &table.rows {
+                    register_plan(&row.key);
+                    register_plan(&row.value);
+                }
+            }
+        }
+        work.charge(self.measured.edges.len())?;
+        let mut edge_formulas = self
+            .measured
+            .edges
+            .iter()
+            .filter_map(|edge| {
+                let label = edge.label.as_ref()?;
+                label.html.as_deref()?.formula()?;
+                Some((&edge.id, label))
+            })
+            .peekable();
+        if edge_formulas.peek().is_some() {
+            work.charge(self.layout.edges.len())?;
+            let visible_edges: HashSet<_> = self
+                .layout
+                .edges
+                .iter()
+                .filter(|edge| edge.label.is_some())
+                .map(|edge| edge.id.as_str())
+                .collect();
+            for (id, label) in edge_formulas {
+                if visible_edges.contains(id.as_str()) {
+                    register_plan(label);
+                }
+            }
+        }
+        #[cfg(feature = "layout-grid")]
+        if let Some(grid) = &self.grid {
+            work.charge(grid.labels.len())?;
+            for formula in grid.labels.iter().filter_map(grid::GridLabel::formula) {
+                register(formula);
+            }
+        }
+        if occurrences.is_empty() {
+            return Ok(PreparedMathEvidenceLease::default());
+        }
+        let mut entries = Vec::with_capacity(occurrences.len());
+        let mut bytes = 0usize;
+        for (_, (formula, count)) in occurrences {
+            work.charge(1)?;
+            if let Some(expectation) = formula.expectation(count) {
+                let projection = formula.native_projection();
+                bytes = bytes
+                    .checked_add(PreparedMathEvidenceLease::retained_entry_bytes(
+                        &expectation,
+                        projection.map(Arc::as_ref),
+                    ))
+                    .ok_or_else(|| work.arithmetic_overflow())?;
+                entries.push((expectation, projection.cloned()));
+            }
+        }
+        let retained = work.reserve_prepared_text_retained_bytes(bytes)?;
+        Ok(PreparedMathEvidenceLease::with_native_projections(
+            entries,
+            vec![retained],
+        ))
     }
 
     #[cfg(all(feature = "layout-layered", feature = "layout-dagre"))]

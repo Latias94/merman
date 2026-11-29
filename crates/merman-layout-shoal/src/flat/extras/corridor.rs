@@ -3,7 +3,7 @@
 use super::*;
 use std::{cmp::Reverse, collections::BinaryHeap, mem::size_of};
 
-pub(super) const NO_CORRIDOR: LayoutError =
+pub(crate) const NO_CORRIDOR: LayoutError =
     LayoutError::InvalidInput("no open orthogonal corridor between ports");
 
 pub(super) fn path(

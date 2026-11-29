@@ -366,12 +366,14 @@ fn measure(
         ));
     }
     let mut markers = Vec::with_capacity(visible_edges.len());
+    let mut widest_shaft = 0.0_f64;
     for ((key, edge), binding) in visible_edges.iter().zip(&working.original_edges) {
         work.charge_adapter(1)?;
         let label = binding.label_node_id.as_ref().map(|id| &working.nodes[id]);
         let paint = edge_styles.marker_metrics_for(*key, edge.semantic, neo)?;
         markers.push(paint);
         let (start_marker, end_marker) = edge_styles.reserve_marker_stroke(*key, paint)?;
+        widest_shaft = widest_shaft.max(edge_styles.stroke_outset_for(*key)?.unwrap_or_default());
         graph.edges.push(MeasuredEdge {
             source: endpoint(edge.from)?,
             target: endpoint(edge.to)?,
@@ -386,6 +388,20 @@ fn measure(
             start_marker,
             end_marker,
         });
+    }
+    // Ordinary strokes fit in the lane router's existing edge clearance. A broad shaft
+    // needs more room around the caption slot before the lane columns are packed.
+    let reserve = (widest_shaft - merman_layout_shoal::Spacing::default().edge * 0.5).max(0.0);
+    if reserve > 0.0 {
+        work.charge_adapter(graph.edges.len())?;
+        for label in graph
+            .edges
+            .iter_mut()
+            .filter_map(|edge| edge.label.as_mut())
+        {
+            label.width += 2.0 * reserve;
+            label.height += 2.0 * reserve;
+        }
     }
     prefer_lane_chains(&graph.nodes, &mut graph.edges, work)?;
     Ok((
@@ -569,7 +585,10 @@ impl Bindings {
                 node.x = label.x;
                 node.y = label.y;
                 obstacles.push((
-                    kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height)),
+                    kurbo::Rect::from_center_size(
+                        (label.x, label.y),
+                        (node.label_width, node.label_height),
+                    ),
                     ObstacleOwner::EdgeLabel(edge),
                 ));
             }
