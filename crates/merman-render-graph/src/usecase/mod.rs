@@ -265,14 +265,7 @@ impl UsecasePrepared {
         use std::collections::{BTreeMap, HashSet};
 
         let mut occurrences = BTreeMap::new();
-        let mut register = |label: &UsecaseLabelPlan| {
-            let Some(formula) = label
-                .html
-                .as_deref()
-                .and_then(measure::UsecasePreparedHtmlLabel::formula)
-            else {
-                return;
-            };
+        let mut register = |formula: &Arc<merman_render_core::math::PreparedMathLabel>| {
             if let Some(expectation) = formula.expectation(1) {
                 let (_, count) = occurrences
                     .entry(expectation.occurrence_id().clone())
@@ -280,17 +273,22 @@ impl UsecasePrepared {
                 *count += 1;
             }
         };
+        let mut register_plan = |label: &UsecaseLabelPlan| {
+            if let Some(formula) = label.html.as_ref().and_then(|label| label.formula()) {
+                register(formula);
+            }
+        };
         work.charge(self.measured.nodes.len())?;
         for node in self.measured.nodes.iter().filter(|node| !node.dagre_helper) {
-            register(&node.label);
+            register_plan(&node.label);
             if let Some(stereotype) = &node.stereotype {
-                register(stereotype);
+                register_plan(stereotype);
             }
             if let Some(table) = &node.table {
                 work.charge(table.rows.len())?;
                 for row in &table.rows {
-                    register(&row.key);
-                    register(&row.value);
+                    register_plan(&row.key);
+                    register_plan(&row.value);
                 }
             }
         }
@@ -316,8 +314,15 @@ impl UsecasePrepared {
                 .collect();
             for (id, label) in edge_formulas {
                 if visible_edges.contains(id.as_str()) {
-                    register(label);
+                    register_plan(label);
                 }
+            }
+        }
+        #[cfg(feature = "layout-grid")]
+        if let Some(grid) = &self.grid {
+            work.charge(grid.labels.len())?;
+            for formula in grid.labels.iter().filter_map(grid::GridLabel::formula) {
+                register(formula);
             }
         }
         if occurrences.is_empty() {

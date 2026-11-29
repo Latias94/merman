@@ -88,6 +88,7 @@ pub fn project_prepared_math_with_checkpoints(
                 | DiagramFamilyId::SWIMLANE
                 | DiagramFamilyId::SEQUENCE
                 | DiagramFamilyId::USECASE
+                | DiagramFamilyId::CLASS
         )
     ) {
         return Err(projection_error(

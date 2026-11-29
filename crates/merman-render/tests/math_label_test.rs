@@ -9,7 +9,6 @@ use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::LayoutOptions;
 use merman_render::environment::RenderEnvironment;
 use merman_render::family::{self, RenderedFamilySvg};
-#[cfg(feature = "diagram-usecase")]
 use merman_render::svg::SvgPipeline;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use serde_json::json;
@@ -116,9 +115,32 @@ fn assert_math_label(source: &str, layout: &str, ink: &str) {
 #[test]
 fn class_relationship_math_matches_the_dark_label_font_and_foreground() {
     let source = format!("classDiagram\nclass A\nclass B\nA --> B : {FORMULAS}\n");
-    assert_math_label(&source, "dagre", "currentColor");
+    assert_math_label(&source, "dagre", "rgba(221,238,255,1)");
     #[cfg(feature = "layout-elk")]
-    assert_math_label(&source, "elk", "currentColor");
+    assert_math_label(&source, "elk", "rgba(221,238,255,1)");
+}
+
+#[cfg(feature = "diagram-class")]
+#[test]
+fn class_relationship_math_is_projected_for_native_export() {
+    let source = format!("classDiagram\nclass A\nclass B\nA --> B : {FORMULAS}\n");
+    for layout in graph_layouts() {
+        assert_native_relationship_math(&source, layout);
+    }
+}
+
+fn graph_layouts() -> &'static [&'static str] {
+    &[
+        "dagre",
+        #[cfg(feature = "layout-elk")]
+        "elk",
+        #[cfg(feature = "layout-grid")]
+        "grid",
+        #[cfg(feature = "layout-layered")]
+        "layered",
+        #[cfg(feature = "layout-shoal")]
+        "shoal",
+    ]
 }
 
 #[cfg(feature = "diagram-usecase")]
@@ -134,21 +156,26 @@ fn usecase_relationship_math_matches_the_dark_label_font_and_foreground() {
 #[test]
 fn usecase_foreign_object_math_has_a_native_projection_with_both_formulas() {
     let source = format!("usecase-beta\nA -- \"{FORMULAS}\" --> B\n");
-    let rendered = render(&source, "dagre");
+    for layout in graph_layouts() {
+        assert_native_relationship_math(&source, layout);
+    }
+}
+
+fn assert_native_relationship_math(source: &str, layout: &str) {
+    let rendered = render(source, layout);
     let svg = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
     let document = roxmltree::Document::parse(svg.svg().as_str()).unwrap();
-    let use_node = document
-        .descendants()
-        .find(|node| {
-            node.has_tag_name("use")
-                && node.attribute("class") == Some("merman-prepared-math-native")
-        })
-        .unwrap();
-    let target_id = use_node
+    let mut native = document.descendants().filter(|node| {
+        node.has_tag_name("use") && node.attribute("class") == Some("merman-prepared-math-native")
+    });
+    let target_id = native
+        .next()
+        .unwrap_or_else(|| panic!("missing native math occurrence for {layout}"))
         .attribute("href")
         .unwrap()
         .strip_prefix('#')
         .unwrap();
+    assert!(native.next().is_none(), "{layout}");
     let definition = document
         .descendants()
         .find(|node| node.attribute("id") == Some(target_id))
@@ -157,15 +184,26 @@ fn usecase_foreign_object_math_has_a_native_projection_with_both_formulas() {
         .descendants()
         .filter(|node| node.has_tag_name("svg"))
         .collect();
-    assert_eq!(formulas.len(), 2);
-    assert!(
-        formulas
-            .iter()
-            .all(|formula| formula.descendants().any(|node| node.has_tag_name("path")))
-    );
+    assert_eq!(formulas.len(), 2, "{layout}");
+    for (formula, expected) in formulas
+        .into_iter()
+        .zip(["rgba(221,238,255,1)", "rgba(0,0,0,1)"])
+    {
+        assert!(formula.descendants().any(|node| node.has_tag_name("path")));
+        assert!(
+            formula.descendants().any(|node| {
+                ["fill", "stroke"]
+                    .into_iter()
+                    .any(|attribute| node.attribute(attribute) == Some(expected))
+            }),
+            "missing formula paint {expected} for {layout}"
+        );
+    }
     assert!(
         !document
             .descendants()
-            .any(|node| node.has_tag_name("foreignObject"))
+            .any(|node| node.has_tag_name("foreignObject")),
+        "{layout}"
     );
+    assert!(!svg.svg().as_str().contains("NaN"), "{layout}");
 }

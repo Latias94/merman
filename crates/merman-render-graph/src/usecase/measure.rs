@@ -20,9 +20,32 @@ use merman_render_core::{
 use std::{cell::Cell, collections::HashSet};
 
 #[derive(Debug)]
-enum UsecaseHtmlContent {
+pub(super) enum UsecaseHtmlContent {
     Plain(String),
     Formula(Arc<PreparedMathLabel>),
+}
+
+impl UsecaseHtmlContent {
+    pub(super) fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Plain(xhtml) => xhtml.capacity(),
+            Self::Formula(formula) => formula.retained_bytes(),
+        }
+    }
+
+    pub(super) fn xhtml(&self) -> &str {
+        match self {
+            Self::Plain(xhtml) => xhtml,
+            Self::Formula(formula) => formula.browser_xhtml(),
+        }
+    }
+
+    pub(super) fn formula(&self) -> Option<&Arc<PreparedMathLabel>> {
+        match self {
+            Self::Formula(label) => Some(label),
+            Self::Plain(_) => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -33,11 +56,8 @@ pub(crate) struct UsecasePreparedHtmlLabel {
 
 impl UsecasePreparedHtmlLabel {
     fn new(content: UsecaseHtmlContent, work: &OperationLayoutWorkControl) -> Result<Arc<Self>> {
-        let content_bytes = match &content {
-            UsecaseHtmlContent::Plain(xhtml) => xhtml.capacity(),
-            UsecaseHtmlContent::Formula(formula) => formula.retained_bytes(),
-        };
-        let bytes = content_bytes
+        let bytes = content
+            .retained_bytes()
             .saturating_add(std::mem::size_of::<Self>())
             .saturating_add(2 * std::mem::size_of::<usize>());
         let retained_text = work.reserve_prepared_text_retained_bytes(bytes)?;
@@ -48,17 +68,11 @@ impl UsecasePreparedHtmlLabel {
     }
 
     pub(crate) fn xhtml(&self) -> &str {
-        match &self.content {
-            UsecaseHtmlContent::Plain(xhtml) => xhtml,
-            UsecaseHtmlContent::Formula(formula) => formula.browser_xhtml(),
-        }
+        self.content.xhtml()
     }
 
     pub(crate) fn formula(&self) -> Option<&Arc<PreparedMathLabel>> {
-        match &self.content {
-            UsecaseHtmlContent::Formula(label) => Some(label),
-            UsecaseHtmlContent::Plain(_) => None,
-        }
+        self.content.formula()
     }
 }
 
@@ -265,6 +279,15 @@ struct LabelContext<'a> {
     authored_html: bool,
 }
 
+impl LabelContext<'_> {
+    fn formula_foreground(&self) -> &str {
+        self.styles
+            .get("color")
+            .map(|color| color.trim_end_matches("!important").trim())
+            .unwrap_or(self.foreground)
+    }
+}
+
 fn measure_plain_label(
     source: &str,
     style: &TextStyle,
@@ -362,18 +385,13 @@ fn label(
             role,
             index,
         );
-        let foreground = context
-            .styles
-            .get("color")
-            .map(|color| color.trim_end_matches("!important").trim())
-            .unwrap_or(context.foreground);
         work.prepare_renderer_owned_math_label(
             renderer,
             PrepareMathLabelRequest::flowchart(
                 source,
                 context.config,
                 &terminal_style,
-                foreground,
+                context.formula_foreground(),
                 measurement_width,
                 mode,
             )
@@ -1222,7 +1240,13 @@ fn measure_pass(
                 .map(|text| {
                     #[cfg(feature = "layout-grid")]
                     if let Some(grid_labels) = grid_labels.as_deref_mut() {
-                        grid_labels.measure(edge_slot, &source_text(text, kind), kind)?;
+                        grid_labels.measure(
+                            edge_slot,
+                            &source_text(text, kind),
+                            kind,
+                            label_context.formula_foreground(),
+                            work,
+                        )?;
                         return Ok(None);
                     }
                     let mut plan = label(

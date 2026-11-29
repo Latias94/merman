@@ -15,7 +15,9 @@ use merman_render_core::{
     },
 };
 
-use super::super::{ClassRenderConfig, class_math_label_metrics, class_plain_html_fragment};
+use super::super::{
+    ClassPreparedMath, ClassRenderConfig, class_math_label_metrics, class_plain_html_fragment,
+};
 
 #[derive(Debug)]
 pub(in crate::class) struct ClassGridLabel {
@@ -49,38 +51,59 @@ pub(in crate::class) fn prepare_label_rect(
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     work: &OperationLayoutWorkControl,
     meter: &OperationWorkMeter,
-) -> Result<ClassGridLabel> {
+) -> Result<(ClassGridLabel, Option<ClassPreparedMath>)> {
     meter.charge(raw_label.len().max(1))?;
     let style = render.text_style();
     let wrapping_width = render.interface_wrapping_width;
     let width = Some(wrapping_width);
+    let mut prepared_math = None;
     // `labelHelper` uses root htmlLabels and flowchart.wrappingWidth. Grid did not copy
     // the old relation's markdown labelType or its edge-label box padding.
     let (metrics, body, bytes) = if render.diagram_use_html_labels {
-        let math = render_math_html_label(raw_label, config, math_renderer)
-            .map(mark_math_html_native_unavailable);
+        prepared_math = ClassPreparedMath::prepare(
+            (id, raw_label),
+            (config, render),
+            measurer,
+            (math_renderer, Some(work)),
+            wrapping_width,
+        )?;
+        let math = prepared_math
+            .is_none()
+            .then(|| {
+                render_math_html_label(raw_label, config, math_renderer)
+                    .map(mark_math_html_native_unavailable)
+            })
+            .flatten();
         let math_metrics = math.as_ref().and_then(|_| {
             class_math_label_metrics(raw_label, measurer, style, width, config, math_renderer)
         });
-        let fragment = math.unwrap_or_else(|| class_plain_html_fragment(raw_label, config));
+        let fragment = if prepared_math.is_some() {
+            String::new()
+        } else {
+            math.unwrap_or_else(|| class_plain_html_fragment(raw_label, config))
+        };
         meter.charge(fragment.len().max(1))?;
-        let metrics = math_metrics.unwrap_or_else(|| {
-            measure_flowchart_html_label(
-                FlowchartLabelMetricsRequest {
-                    measurer,
-                    raw_label,
-                    label_type: "text",
-                    style,
-                    max_width_px: width,
-                    wrap_mode: WrapMode::HtmlLike,
-                    config,
-                    math_renderer,
-                },
-                &fragment,
-                Default::default(),
-                false,
-            )
-        });
+        let metrics = prepared_math
+            .as_ref()
+            .map(|math| math.label.metrics())
+            .or(math_metrics)
+            .unwrap_or_else(|| {
+                measure_flowchart_html_label(
+                    FlowchartLabelMetricsRequest {
+                        measurer,
+                        raw_label,
+                        label_type: "text",
+                        style,
+                        max_width_px: width,
+                        wrap_mode: WrapMode::HtmlLike,
+                        config,
+                        math_renderer,
+                    },
+                    &fragment,
+                    Default::default(),
+                    false,
+                )
+            });
         let bytes = fragment.capacity();
         (
             metrics,
@@ -119,13 +142,16 @@ pub(in crate::class) fn prepare_label_rect(
         .saturating_add(std::mem::size_of::<(String, ClassGridLabel)>())
         .saturating_add(std::mem::size_of::<usize>());
     let reservation = work.reserve_prepared_text_retained_bytes(bytes)?;
-    Ok(ClassGridLabel {
-        // Shape measurement falls back to the invisible 0.1px anchor for empty ink.
-        size: Size {
-            width: metrics.width.max(0.1),
-            height: metrics.height.max(0.1),
+    Ok((
+        ClassGridLabel {
+            // Shape measurement falls back to the invisible 0.1px anchor for empty ink.
+            size: Size {
+                width: metrics.width.max(0.1),
+                height: metrics.height.max(0.1),
+            },
+            body,
+            _reservation: Some(reservation),
         },
-        body,
-        _reservation: Some(reservation),
-    })
+        prepared_math,
+    ))
 }
