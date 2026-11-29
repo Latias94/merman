@@ -10,17 +10,21 @@ use kurbo::{Line, Point, Rect, Shape};
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
 use std::ops::ControlFlow::{Break, Continue};
 
-use super::ErPreparedLabels;
+use super::{ErPreparedLabels, GroupLevel};
 
 const CAPTION_MARKER_GAP: f64 = 12.0;
 const PARALLEL_JITTER_LIMIT: f64 = 3.0;
 
 pub(super) fn reserve_caption_space(
     graph: &mut MeasuredGraph,
-    directions: &[Direction],
+    levels: &[GroupLevel],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     work.charge_adapter(graph.edges.len())?;
+    let owner = |endpoint| match endpoint {
+        Endpoint::Node(id) => graph.nodes[id as usize].parent,
+        Endpoint::Group(id) => graph.groups[id as usize].parent,
+    };
     for edge in &mut graph.edges {
         work.charge_adapter(0)?;
         let Some(label) = &mut edge.label else {
@@ -29,13 +33,22 @@ pub(super) fn reserve_caption_space(
         if edge.source == edge.target || edge.start_marker.depth.max(edge.end_marker.depth) == 0.0 {
             continue;
         }
-        let direction = match (edge.source, edge.target) {
-            (Endpoint::Node(a), Endpoint::Node(b))
-                if graph.nodes[a as usize].parent == graph.nodes[b as usize].parent =>
-            {
-                directions[a as usize]
+        let (mut source, mut target) = (owner(edge.source), owner(edge.target));
+        let direction = loop {
+            let (Some(a), Some(b)) = (source, target) else {
+                break graph.direction;
+            };
+            if a == b {
+                break levels[a as usize].direction;
             }
-            _ => graph.direction,
+            work.charge_adapter(1)?;
+            let (left, right) = (levels[a as usize].depth, levels[b as usize].depth);
+            if left >= right {
+                source = graph.groups[a as usize].parent;
+            }
+            if right >= left {
+                target = graph.groups[b as usize].parent;
+            }
         };
         // The solver seats the padded box against the marker runways. Only the measured
         // label is painted, so the spacing survives even when its anchor is near a port.
@@ -595,9 +608,81 @@ fn label_rect(label: &LayoutLabel) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph_layout::ir::{MeasuredNode, RoutingStyle, Size};
+    use crate::graph_layout::ir::{
+        Marker, MeasuredGroup, MeasuredNode, RoutingStyle, Size, TitlePosition,
+    };
     use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
     use std::sync::Arc;
+
+    #[test]
+    fn er_caption_reservation_follows_the_level_shared_by_its_endpoints() {
+        let edge = |source, target| MeasuredEdge {
+            source,
+            target,
+            min_rank_span: 1,
+            weight: 1.0,
+            label: Some(Size {
+                width: 90.0,
+                height: 20.0,
+            }),
+            start_label: None,
+            end_label: None,
+            start_marker: Marker {
+                depth: 8.0,
+                ..Default::default()
+            },
+            end_marker: Marker::default(),
+        };
+        let mut graph = MeasuredGraph {
+            direction: Direction::Down,
+            routing: RoutingStyle::Orthogonal,
+            node_spacing: 10.0,
+            rank_spacing: 10.0,
+            component_spacing: 10.0,
+            inherit_crossed_group_direction: false,
+            nodes: vec![
+                MeasuredNode::new(Size::default(), 0, Some(2)),
+                MeasuredNode::new(Size::default(), 1, None),
+            ],
+            groups: [
+                (None, Some(Direction::Right)),
+                (Some(0), Some(Direction::Down)),
+                (Some(0), None),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(seq, (parent, direction))| MeasuredGroup {
+                seq: seq as u32,
+                parent,
+                direction,
+                padding: Default::default(),
+                min_size: Size::default(),
+                title: None,
+                title_position: TitlePosition::TopCenter,
+            })
+            .collect(),
+            edges: vec![
+                edge(Endpoint::Group(1), Endpoint::Group(2)),
+                edge(Endpoint::Group(1), Endpoint::Node(0)),
+                edge(Endpoint::Group(1), Endpoint::Node(1)),
+            ],
+        };
+        let mut work = OperationLayoutWorkControl::new(Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::constrained(),
+        )));
+        let levels = super::super::group_levels(&graph, &[0, 1, 2], &mut work).unwrap();
+        reserve_caption_space(&mut graph, &levels, &mut work).unwrap();
+        let boxes: Vec<_> = graph.edges.iter().map(|edge| edge.label.unwrap()).collect();
+        let horizontal = Size {
+            width: 114.0,
+            height: 20.0,
+        };
+        let vertical = Size {
+            width: 90.0,
+            height: 44.0,
+        };
+        assert_eq!(boxes, [horizontal, horizontal, vertical]);
+    }
 
     fn relationship(points: &[(f64, f64)], label: Option<LayoutLabel>) -> SolvedEdge {
         SolvedEdge {
