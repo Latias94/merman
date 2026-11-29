@@ -41,6 +41,8 @@ pub fn layout(
     prepared_labels: &ErPreparedLabels,
     work: &OperationWorkMeter,
 ) -> Result<ErGridLayout> {
+    let aliases =
+        super::ErEndpointAliases::new(model, |units| work.charge(units).map_err(Error::from))?;
     let item_count = model
         .subgraphs
         .len()
@@ -136,10 +138,8 @@ pub fn layout(
     let mut edges = buffer(ids.len())?;
     for (index, (relationship, id)) in model.relationships.iter().zip(&ids).enumerate() {
         work.charge(id.len())?;
-        let (Some(&source), Some(&target)) = (
-            slots.get(relationship.entity_a.as_str()),
-            slots.get(relationship.entity_b.as_str()),
-        ) else {
+        let [Some(&source), Some(&target)] = aliases.ends(relationship).map(|id| slots.get(id))
+        else {
             return Err(Error::InvalidModel {
                 message: format!("GRID_MISSING_ENDPOINT: Missing endpoint for edge \"{id}\""),
             });
@@ -245,8 +245,10 @@ fn project(
 
     for (index, (edge, route)) in edges.iter().zip(routes).enumerate() {
         let relationship = &model.relationships[index];
-        work.charge(relationship.entity_a.len())?;
-        work.charge(relationship.entity_b.len())?;
+        let source = &nodes[edge.source];
+        let target = &nodes[edge.target];
+        work.charge(source.id.len())?;
+        work.charge(target.id.len())?;
         // Account for both materializing the points and the later bounds scan.
         work.charge(route.points.len())?;
         work.charge(route.points.len())?;
@@ -269,12 +271,10 @@ fn project(
                 ));
             }
         };
-        let source = &nodes[edge.source];
-        let target = &nodes[edge.target];
         projected_edges.push(LayoutEdge {
             id: format!("er-rel-{index}"),
-            from: relationship.entity_a.clone(),
-            to: relationship.entity_b.clone(),
+            from: source.id.clone(),
+            to: target.id.clone(),
             from_cluster: source.is_cluster.then(|| source.id.clone()),
             to_cluster: target.is_cluster.then(|| target.id.clone()),
             points,

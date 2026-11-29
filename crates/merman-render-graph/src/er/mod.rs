@@ -6,6 +6,7 @@ mod config;
 mod dagre;
 #[cfg(feature = "layout-elk")]
 mod elk;
+mod endpoints;
 mod geometry;
 #[cfg(feature = "layout-grid")]
 mod grid;
@@ -30,6 +31,8 @@ pub use config::{ErConfigView, ErEntityMeasurementSettings, ErLayoutSettings, Er
 pub use dagre::{ErDagreLayout, layout as layout_dagre};
 #[cfg(feature = "layout-elk")]
 pub use elk::{ErElkLayout, layout as layout_elk};
+#[doc(hidden)]
+pub use endpoints::ErEndpointAliases;
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 use geometry::calc_label_position;
 pub use geometry::{

@@ -592,6 +592,84 @@ fn er_layout_materializes_compound_subgraphs() {
     assert!(layout.edges.iter().any(|edge| edge.to == "Orders"));
 }
 
+#[test]
+fn er_forward_relationships_follow_the_subgraphs_that_shadow_entities() {
+    for (backend, available) in [
+        ("dagre", merman_render::layout_dagre_available()),
+        ("elk", merman_render::layout_elk_available()),
+        ("grid", merman_render::layout_grid_available()),
+        ("layered", merman_render::layout_layered_available()),
+        ("shoal", merman_render::layout_shoal_available()),
+        ("swimlane", true),
+    ] {
+        if !available {
+            continue;
+        }
+        let source = format!(
+            "---\nconfig:\n  layout: {backend}\n  htmlLabels: false\n---\n\
+             erDiagram\nCUSTOMER ||--o{{ Orders : forwards\nBilling ||..o{{ WAREHOUSE : bills\n\
+             subgraph Orders [Order Domain]\n  ORDER\nend\n\
+             subgraph Billing [Billing Domain]\n  subgraph Payments [Payments]\n    PAYMENT\n  end\nend\n\
+             PAYMENT ||..o{{ Orders : tracks\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact = family::prepare(&parsed, &LayoutOptions::default(), session)
+            .unwrap_or_else(|error| panic!("{backend}: {error}"));
+        let projection = artifact.layout_json().unwrap();
+        let layout: ErDiagramLayout =
+            serde_json::from_value(projection["layout"]["ErDiagram"].clone()).unwrap();
+        assert_eq!(layout.edges.len(), 3, "{backend}");
+        for (index, (from, to)) in [
+            ("entity-CUSTOMER-0", "Orders"),
+            ("Billing", "entity-WAREHOUSE-3"),
+            ("entity-PAYMENT-5", "Orders"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let edge = layout
+                .edges
+                .iter()
+                .find(|edge| edge.id == format!("er-rel-{index}"))
+                .unwrap();
+            assert_eq!(
+                (edge.from.as_str(), edge.to.as_str()),
+                (from, to),
+                "{backend}"
+            );
+            assert!(
+                edge.points.len() >= 2 && edge.label.is_some(),
+                "{backend}: {edge:?}"
+            );
+            assert!(
+                edge.start_marker.is_some() && edge.end_marker.is_some(),
+                "{backend}: {edge:?}"
+            );
+        }
+
+        let rendered = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+        assert!(
+            document.descendants().any(|node| node.has_tag_name("path")
+                && node.attribute("data-id") == Some("id_entity-CUSTOMER-0_entity-Orders-1_0")),
+            "{backend}"
+        );
+        assert!(
+            document
+                .descendants()
+                .any(|node| node.text() == Some("forwards")),
+            "{backend}"
+        );
+    }
+}
+
 #[cfg(feature = "layout-elk")]
 #[test]
 fn er_layout_config_selects_source_ported_elk_geometry() {

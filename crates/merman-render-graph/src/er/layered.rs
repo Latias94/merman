@@ -199,6 +199,8 @@ impl<'a> Input<'a> {
         let group_count = model.subgraphs.len();
         let node_count = labels.leaves.len();
         let edge_count = model.relationships.len();
+        let aliases =
+            super::ErEndpointAliases::new(model, |units| work.charge(units).map_err(Error::from))?;
         let total = group_count
             .checked_add(node_count)
             .ok_or_else(|| work.arithmetic_overflow())?;
@@ -275,13 +277,11 @@ impl<'a> Input<'a> {
             leaves.push(entity);
         }
         for (index, relationship) in model.relationships.iter().enumerate() {
-            for id in [&relationship.entity_a, &relationship.entity_b] {
+            let ids = aliases.ends(relationship);
+            for id in ids {
                 work.charge(id.len().max(1))?;
             }
-            let (Some(&source), Some(&target)) = (
-                endpoints.get(relationship.entity_a.as_str()),
-                endpoints.get(relationship.entity_b.as_str()),
-            ) else {
+            let [Some(&source), Some(&target)] = ids.map(|id| endpoints.get(id)) else {
                 first_unrouted.get_or_insert(index);
                 continue;
             };
@@ -459,6 +459,10 @@ impl<'a> Input<'a> {
             nodes.push(layout_node(&entity.id, rect, false, work)?);
         }
         let label_y_offset = (top + bottom) / 2.0;
+        let endpoint_id = |end| match end {
+            Endpoint::Node(node) => self.leaves[node as usize].id.as_str(),
+            Endpoint::Group(group) => self.groups[group as usize].0.id.as_str(),
+        };
         for (occurrence, ((index, size), route)) in self
             .relationships
             .into_iter()
@@ -467,6 +471,8 @@ impl<'a> Input<'a> {
         {
             let relation = &self.model.relationships[index];
             let measured_edge = &self.graph.edges[occurrence];
+            let from = endpoint_id(measured_edge.source);
+            let to = endpoint_id(measured_edge.target);
             let mut points = buffer(route.points.len(), work)?;
             points.extend(route.points.iter().map(|point| LayoutPoint {
                 x: point.x,
@@ -489,13 +495,13 @@ impl<'a> Input<'a> {
             };
             edges.push(LayoutEdge {
                 id: format!("er-rel-{index}"),
-                from: owned(&relation.entity_a, work)?,
-                to: owned(&relation.entity_b, work)?,
+                from: owned(from, work)?,
+                to: owned(to, work)?,
                 from_cluster: matches!(measured_edge.source, Endpoint::Group(_))
-                    .then(|| owned(&relation.entity_a, work))
+                    .then(|| owned(from, work))
                     .transpose()?,
                 to_cluster: matches!(measured_edge.target, Endpoint::Group(_))
-                    .then(|| owned(&relation.entity_b, work))
+                    .then(|| owned(to, work))
                     .transpose()?,
                 points,
                 label,
