@@ -75,7 +75,13 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
 
 - **Layered Core**: Flowchart, State, Class, ER, Requirement, Usecase.
 - **Grid Core**: Architecture (4-way port integer grid placement + group packing + Shoal orthogonal channel routing, replacing post-Sugiyama alignment patches).
-- **Lane Core**: Swimlane (single-corner cross-lane handoffs, lane-edge feedback corridors, and tight empty-rank spacing).
+- **Lane Core**: Swimlane keeps global ranks and port order while solving horizontal blocks and
+  spacing within each lane. Cross-lane handoffs prefer a single corner and can use a lane-edge
+  bypass when both elbows are blocked. Proper shaft crossings and shared terminal tracks are
+  eligible. Label boxes and foreign marker footprints remain hard obstacles. A bounded redraw can
+  release virtual waypoints from accepted handoffs. It commits only if every deferred handoff is
+  routed again and the frame fits the baseline extent. Empty flow-depth bands close against the
+  final routes, captions, and terminal runways.
 - **Card-Grid Core**: C4 (compact in-boundary card grid with straight-first and elbow-detour routing).
 
 ### 5. Complexity Control, Budget Consistency, Performance, and DDLT v3 Gates
@@ -165,6 +171,13 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   their existing footprints. Geometry and full output use the same refinement schedule. Crossing
   counts used only for reporting are measured after selection. Width trials that differ only in
   spacing share the compound hierarchy and port sides. A change in orientation builds a new hierarchy.
+  Small stateless Swimlane roots also reuse their rank order when the reconstructed rank-order
+  inputs match exactly. Column widths, terminal clearances, and routes are solved for each width.
+  A natural Swimlane redraw preserves the relative order of surviving waypoints in each lane
+  when their ranked vertices match the selected placement. The candidate still reroutes and
+  recounts crossings before it can replace the original drawing.
+  When an authored Swimlane shaft exceeds the router's ordinary clearance, its measured stroke
+  reserves extra space around caption slots. The paint projection uses the measured label itself.
   The opt-in render environment can retain up to 64 KiB of empty rank and edge-chain rows across
   independent flat and compound solves.
   Preview frames own their editor state separately.
@@ -181,6 +194,11 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   alignment fits inside the lane padding and preserves adjacent captions, both terminal runways,
   and clearance from retained route segments. Shafts, markers, and captions reserve the same
   edge gap from unrelated nodes, including those moved by an accepted alignment.
+  Cross-lane handoffs allow proper orthogonal crossings and shared terminal trunks. They try a
+  C-shaped boundary corridor when a single bend is blocked. Lane-local placement determines column
+  widths, and feedback rails reserve padding before final geometry. Only the selected frame can
+  redraw without the waypoints of verified long handoffs. It keeps the initial frame if the redraw
+  cannot restore a handoff or grows the drawing. Rank gaps close after the routes and captions settle.
 
 ## Consequences
 

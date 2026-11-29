@@ -1,6 +1,7 @@
 //! Route simple handoffs and same-lane returns against the occupied drawing.
 
 use super::*;
+use crate::flat::lanes::LanePlacement;
 use crate::geom::{Bounds, Bvh, BvhEntry};
 use crate::{MIN_MARKER_LEAD, MarkerMetrics, Spacing};
 use std::ops::ControlFlow;
@@ -35,7 +36,7 @@ impl Lanes<'_> {
     }
 }
 
-fn items(wire: &Wire, graph: &Graph) -> Option<[usize; 2]> {
+pub(super) fn items(wire: &Wire, graph: &Graph) -> Option<[usize; 2]> {
     let [
         End::Item {
             slot: a,
@@ -75,10 +76,10 @@ fn fits_runway(contact: Contact, next: Point, length: f64) -> bool {
 }
 
 pub(super) fn reserve_feedback(
-    drawing: &LayoutOutput,
+    placement: LanePlacement<'_>,
     graph: &Graph,
     wires: &[Wire],
-    (owners, columns): (&[usize], &[[f64; 2]]),
+    owners: &[usize],
     shells: &mut [Shell],
     options: &Options,
     work: &mut Work<'_>,
@@ -94,10 +95,16 @@ pub(super) fn reserve_feedback(
     let mut next_rail = filled(shells.len(), [pitch * 0.5; 2])?;
     let mut alternatives = Vec::new();
     let mut widened = false;
-    let mut routes = drawing.edges.iter();
+    let mut reversed = placement.reversed_edges().peekable();
+    let mut occurrence = 0;
     for (id, wire) in wires.iter().enumerate() {
         work.visit(1)?;
-        if !wire.flat() || !routes.next().expect("flat lane route").reversed_for_ranking {
+        if !wire.flat() {
+            continue;
+        }
+        let current = occurrence;
+        occurrence += 1;
+        if reversed.next_if_eq(&current).is_none() {
             continue;
         }
         let Some([a, b]) = items(wire, graph) else {
@@ -109,9 +116,7 @@ pub(super) fn reserve_feedback(
         }
         let [start, end] = wire.spec.marker_runways();
         let stem = runway(start.max(end), &options.spacing)?;
-        let [low, high] = columns[lane];
-        let [from, to] = [a, b].map(|slot| cross(axes.start, drawing.nodes[slot].center()));
-        let near = usize::from(from.midpoint(to) > low.midpoint(high));
+        let near = usize::from(placement.nearer_after(lane, [a, b]));
         let mut sides = [near, 1 - near].into_iter().filter(|&i| {
             wire.ends
                 .iter()
@@ -167,19 +172,36 @@ enum Owner {
 struct Occupied {
     owner: Owner,
     bounds: Bounds,
+    paint: Paint,
 }
 
 fn add(occupied: &mut Vec<Occupied>, owner: Owner, bounds: Bounds) -> LayoutResult<()> {
+    add_footprint(occupied, owner, bounds, Paint::Box)
+}
+
+fn add_footprint(
+    occupied: &mut Vec<Occupied>,
+    owner: Owner,
+    bounds: Bounds,
+    paint: Paint,
+) -> LayoutResult<()> {
     if !bounds.finite() {
         return Err(WorkError::ArithmeticOverflow.into());
     }
-    push(occupied, Occupied { owner, bounds })
+    push(
+        occupied,
+        Occupied {
+            owner,
+            bounds,
+            paint,
+        },
+    )
 }
 
 fn clear(
     occupied: &Bvh<Occupied>,
     bounds: Bounds,
-    ignore: impl Fn(&Occupied) -> bool,
+    mut ignore: impl FnMut(&Occupied) -> bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
     let visit = occupied.visit(|entry| -> LayoutResult<_> {
@@ -210,6 +232,26 @@ fn clear_ink(
     ignore: impl Fn(Owner) -> bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
+    inspect_ink(
+        occupied,
+        ink,
+        gap,
+        terminals,
+        ignore,
+        |item| !ink.overlaps(item.bounds),
+        work,
+    )
+}
+
+fn inspect_ink(
+    occupied: &Bvh<Occupied>,
+    ink: Bounds,
+    gap: f64,
+    terminals: &[usize],
+    ignore: impl Fn(Owner) -> bool,
+    mut clears_wire: impl FnMut(&Occupied) -> bool,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
     if !ink.finite() {
         return Ok(false);
     }
@@ -226,11 +268,129 @@ fn clear_ink(
                     !ink.overlaps_strictly(item.bounds)
                 }
                 Owner::Body(_) => !guarded.overlaps_strictly(item.bounds),
-                _ => !ink.overlaps(item.bounds),
+                Owner::Header => !ink.overlaps(item.bounds),
+                Owner::Wire(_) => clears_wire(item),
             }
         },
         work,
     )
+}
+
+#[derive(Clone, Copy)]
+struct Shaft {
+    axis: Axis,
+    // The low and high ends can share only the same start or the same finish node.
+    ends: [Option<(usize, usize)>; 2],
+}
+
+#[derive(Clone, Copy)]
+enum Paint {
+    Box,
+    Shaft(Shaft),
+    Marker { end: (usize, usize), at: Point },
+}
+
+impl Paint {
+    fn segment(a: Point, b: Point, nodes: [Option<usize>; 2]) -> Self {
+        Shaft::between(a, b, nodes).map_or(Self::Box, Self::Shaft)
+    }
+}
+
+impl Shaft {
+    fn between(a: Point, b: Point, nodes: [Option<usize>; 2]) -> Option<Self> {
+        let (axis, forward) = if a.y == b.y && a.x != b.x {
+            (Axis::Horizontal, a.x < b.x)
+        } else if a.x == b.x && a.y != b.y {
+            (Axis::Vertical, a.y < b.y)
+        } else {
+            return None;
+        };
+        let mut ends = [
+            nodes[0].map(|slot| (slot, 0)),
+            nodes[1].map(|slot| (slot, 1)),
+        ];
+        if !forward {
+            ends.swap(0, 1);
+        }
+        Some(Self { axis, ends })
+    }
+
+    fn coordinates(self, bounds: Bounds) -> ([f64; 2], f64) {
+        match self.axis {
+            Axis::Horizontal => (bounds.x, bounds.y[0]),
+            Axis::Vertical => (bounds.y, bounds.x[0]),
+        }
+    }
+
+    fn parallel_clear(self, bounds: Bounds, other: Self, occupied: Bounds, gap: f64) -> bool {
+        let ([lo, hi], line) = self.coordinates(bounds);
+        let ([a, b], other_line) = other.coordinates(occupied);
+        if line != other_line {
+            return (line - other_line).abs() >= gap || hi <= a || b <= lo;
+        }
+        hi < a
+            || b < lo
+            || [(lo, a), (hi, b)]
+                .into_iter()
+                .enumerate()
+                .any(|(i, (x, y))| {
+                    x == y && self.ends[i].is_some() && self.ends[i] == other.ends[i]
+                })
+    }
+
+    fn leaves_marker(self, bounds: Bounds, end: (usize, usize), at: Point) -> bool {
+        let ([lo, hi], line) = self.coordinates(bounds);
+        let (parallel, perpendicular) = match self.axis {
+            Axis::Horizontal => (at.x, at.y),
+            Axis::Vertical => (at.y, at.x),
+        };
+        line == perpendicular
+            && ((parallel == lo && self.ends[0] == Some(end))
+                || (parallel == hi && self.ends[1] == Some(end)))
+    }
+}
+
+fn clear_handoff(
+    occupied: &Bvh<Occupied>,
+    (ink, paint): (Bounds, Paint),
+    gap: f64,
+    terminals: &[usize],
+    ignore: impl Fn(Owner) -> bool,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<usize>> {
+    let mut crossings = 0_usize;
+    let clear = inspect_ink(
+        occupied,
+        ink,
+        gap,
+        terminals,
+        ignore,
+        |item| match (paint, item.paint) {
+            (Paint::Shaft(shaft), Paint::Shaft(other)) if shaft.axis == other.axis => {
+                shaft.parallel_clear(ink, other, item.bounds, gap * 0.5)
+            }
+            (Paint::Shaft(_), Paint::Shaft(_)) if ink.overlaps_strictly(item.bounds) => {
+                crossings = crossings.saturating_add(1);
+                true
+            }
+            (Paint::Shaft(shaft), Paint::Marker { end, at }) => {
+                !ink.overlaps(item.bounds) || shaft.leaves_marker(ink, end, at)
+            }
+            (Paint::Marker { end, at }, Paint::Shaft(shaft)) => {
+                !ink.overlaps(item.bounds) || shaft.leaves_marker(item.bounds, end, at)
+            }
+            (
+                Paint::Marker { end, at },
+                Paint::Marker {
+                    end: other,
+                    at: peer,
+                },
+            ) => !ink.overlaps(item.bounds) || (end == other && at == peer && ink == item.bounds),
+            _ => !ink.overlaps(item.bounds),
+        },
+        work,
+    )?;
+    Ok(clear.then_some(crossings))
 }
 
 fn marker(
@@ -259,13 +419,18 @@ fn terminal_marker(graph: &Graph, nodes: &[Rect], wire: &Wire, end: usize) -> Op
     marker(travel(wire, end), metrics, item)
 }
 
+fn continues_axis(a: Point, b: Point, c: Point) -> bool {
+    (a.y == b.y && b.y == c.y && ((a.x < b.x && b.x <= c.x) || (a.x > b.x && b.x >= c.x)))
+        || (a.x == b.x && b.x == c.x && ((a.y < b.y && b.y <= c.y) || (a.y > b.y && b.y >= c.y)))
+}
+
 fn occupied(
     ctx: &Pass<'_>,
     graph: &Graph,
     nodes: &[Rect],
     lanes: &Lanes<'_>,
     frames: &[Option<Frame>],
-    wires: &[Wire],
+    (wires, deferred): (&[Wire], &[bool]),
     work: &mut Work<'_>,
 ) -> LayoutResult<Bvh<Occupied>> {
     let mut occupied = reserved(nodes.len())?;
@@ -300,13 +465,30 @@ fn occupied(
     }
     for (id, wire) in wires.iter().enumerate() {
         work.visit(1)?;
+        if deferred.get(id).copied().unwrap_or(false) {
+            continue;
+        }
         let route = wire.route.as_ref().expect("resolved lane route");
         let owner = Owner::Wire(id);
-        for pair in route.points.windows(2) {
-            work.visit(1)?;
-            let [a, b] = [point(pair[0]), point(pair[1])];
-            if a != b {
-                add(&mut occupied, owner, Bounds::between(a, b))?;
+        let terminals = wire.ends.map(|end| end.node().map(|id| id.0 as usize));
+        if let Some((start, rest)) = route.points.split_first() {
+            let mut a = point(*start);
+            let mut from_port = terminals[0];
+            for (i, &knot) in rest.iter().enumerate() {
+                work.visit(1)?;
+                let b = point(knot);
+                let next = rest.get(i + 1);
+                if a == b || next.is_some_and(|next| continues_axis(a, b, point(*next))) {
+                    continue;
+                }
+                let ends = [from_port.take(), terminals[1].filter(|_| next.is_none())];
+                add_footprint(
+                    &mut occupied,
+                    owner,
+                    Bounds::between(a, b),
+                    Paint::segment(a, b, ends),
+                )?;
+                a = b;
             }
         }
         for (at, size) in [
@@ -318,9 +500,13 @@ fn occupied(
                 add(&mut occupied, owner, Bounds::centered(at, size))?;
             }
         }
-        for end in 0..2 {
+        for (end, terminal) in terminals.into_iter().enumerate() {
             if let Some(bounds) = terminal_marker(graph, nodes, wire, end) {
-                add(&mut occupied, owner, bounds)?;
+                let paint = terminal.map_or(Paint::Box, |slot| Paint::Marker {
+                    end: (slot, end),
+                    at: travel(wire, end).at,
+                });
+                add_footprint(&mut occupied, owner, bounds, paint)?;
             }
         }
     }
@@ -329,18 +515,81 @@ fn occupied(
 
 struct Proposal {
     id: usize,
+    slots: [usize; 2],
     contacts: [Contact; 2],
     points: Vec<RoutePoint>,
     label: Option<Point>,
     ink: [Option<Bounds>; 3],
+    crossings: usize,
+    outer: Option<OuterRail>,
+}
+
+#[derive(Clone, Copy)]
+struct OuterRail {
+    side: usize,
+    boundary: f64,
+}
+
+pub(super) struct Handoffs {
+    pub(super) accepted: Vec<bool>,
+    outside: [Option<f64>; 2],
+}
+
+impl Handoffs {
+    pub(super) fn reserve_rails(&self, lanes: &mut Lanes<'_>) -> LayoutResult<()> {
+        let last = lanes.rects.len().saturating_sub(1);
+        for (side, boundary) in self.outside.into_iter().enumerate() {
+            let Some(boundary) = boundary else { continue };
+            let rect = &mut lanes.rects[if side == 0 { 0 } else { last }].0;
+            let (origin, span) = match lanes.axes.start.axis() {
+                Axis::Vertical => (&mut rect.x, &mut rect.width),
+                Axis::Horizontal => (&mut rect.y, &mut rect.height),
+            };
+            if side == 0 {
+                *span = finite((*origin - boundary) + *span)?;
+                *origin = boundary;
+            } else {
+                *span = finite(boundary - *origin)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Proposal {
     fn bounds(&self) -> impl Iterator<Item = Bounds> + '_ {
+        self.footprints().map(|(bounds, _)| bounds)
+    }
+
+    fn footprints(&self) -> impl Iterator<Item = (Bounds, Paint)> + '_ {
+        let len = self.points.len();
         self.points
             .windows(2)
-            .map(|leg| Bounds::between(point(leg[0]), point(leg[1])))
-            .chain(self.ink.iter().copied().flatten())
+            .enumerate()
+            .map(move |(i, leg)| {
+                let [a, b] = [point(leg[0]), point(leg[1])];
+                let ends = [
+                    (i == 0).then_some(self.slots[0]),
+                    (i + 2 == len).then_some(self.slots[1]),
+                ];
+                (Bounds::between(a, b), Paint::segment(a, b, ends))
+            })
+            .chain(
+                self.ink
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(move |(end, bounds)| {
+                        let paint = if end < 2 {
+                            Paint::Marker {
+                                end: (self.slots[end], end),
+                                at: self.contacts[end].at,
+                            }
+                        } else {
+                            Paint::Box
+                        };
+                        bounds.map(|bounds| (bounds, paint))
+                    }),
+            )
     }
 
     fn apply(self, wire: &mut Wire) {
@@ -350,6 +599,13 @@ impl Proposal {
         route.points = self.points;
         route.label_center = self.label;
         route.corridor_clearance = 0.0;
+    }
+
+    fn length(&self) -> f64 {
+        self.points
+            .windows(2)
+            .map(|leg| (leg[1].x - leg[0].x).abs() + (leg[1].y - leg[0].y).abs())
+            .sum()
     }
 }
 
@@ -440,8 +696,8 @@ impl Scene<'_> {
         id: usize,
         wire: &Wire,
         (slots, rects): ([usize; 2], [Rect; 2]),
-        contacts: [Contact; 2],
-        corners: &[Point],
+        (contacts, corners): ([Contact; 2], &[Point]),
+        allow_crossings: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Proposal>> {
         let [source, target] = contacts;
@@ -467,35 +723,71 @@ impl Scene<'_> {
                 metrics[end],
                 Some((&self.graph.nodes[slot], rects[end])),
             ) {
-                if !clear_ink(
-                    &self.occupied,
-                    footprint,
-                    self.spacing.edge,
-                    &slots,
-                    |owner| owner == Owner::Wire(id) || owner == Owner::Body(slot),
-                    work,
-                )? {
+                let ignore = |owner| owner == Owner::Wire(id) || owner == Owner::Body(slot);
+                let clear = if allow_crossings {
+                    let paint = Paint::Marker {
+                        end: (slot, end),
+                        at: contact.at,
+                    };
+                    clear_handoff(
+                        &self.occupied,
+                        (footprint, paint),
+                        self.spacing.edge,
+                        &slots,
+                        ignore,
+                        work,
+                    )?
+                    .is_some()
+                } else {
+                    clear_ink(
+                        &self.occupied,
+                        footprint,
+                        self.spacing.edge,
+                        &slots,
+                        ignore,
+                        work,
+                    )?
+                };
+                if !clear {
                     return Ok(None);
                 }
                 ink[end] = Some(footprint);
             }
             guards[end] = required;
         }
-        for leg in points.windows(2) {
+        let mut crossings = 0_usize;
+        for (i, leg) in points.windows(2).enumerate() {
             let a = leg[0];
             let b = leg[1];
             let bounds = Bounds::between(a, b);
-            if a == b
-                || bounds.has_area()
-                || !clear_ink(
+            if a == b || bounds.has_area() {
+                return Ok(None);
+            }
+            if allow_crossings {
+                let ends = [
+                    (i == 0).then_some(slots[0]),
+                    (i + 2 == points.len()).then_some(slots[1]),
+                ];
+                let Some(count) = clear_handoff(
                     &self.occupied,
-                    bounds,
+                    (bounds, Paint::segment(a, b, ends)),
                     self.spacing.edge,
                     &slots,
                     |owner| owner == Owner::Wire(id),
                     work,
                 )?
-            {
+                else {
+                    return Ok(None);
+                };
+                crossings = crossings.saturating_add(count);
+            } else if !clear_ink(
+                &self.occupied,
+                bounds,
+                self.spacing.edge,
+                &slots,
+                |owner| owner == Owner::Wire(id),
+                work,
+            )? {
                 return Ok(None);
             }
         }
@@ -529,10 +821,13 @@ impl Scene<'_> {
         }
         Ok(Some(Proposal {
             id,
+            slots,
             contacts,
             points: knots,
             label,
             ink,
+            crossings,
+            outer: None,
         }))
     }
 
@@ -541,7 +836,7 @@ impl Scene<'_> {
         id: usize,
         wire: &Wire,
         slots: [usize; 2],
-        lanes: &Lanes<'_>,
+        (lanes, allow_outer): (&Lanes<'_>, bool),
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Proposal>> {
         let [a, b] = slots.map(|slot| self.nodes[slot].center());
@@ -558,6 +853,7 @@ impl Scene<'_> {
                 Axis::Horizontal => Side::Left,
             }
         };
+        let mut best: Option<Proposal> = None;
         for (leave, enter) in [
             (across, routes::opposite(flow)),
             (flow, routes::opposite(across)),
@@ -583,14 +879,144 @@ impl Scene<'_> {
                 id,
                 wire,
                 (slots, slots.map(|slot| self.nodes[slot])),
-                [source, target],
-                &[turn],
+                ([source, target], &[turn]),
+                true,
                 work,
             )? {
-                return Ok(Some(candidate));
+                if candidate.crossings == 0 {
+                    return Ok(Some(candidate));
+                }
+                if best
+                    .as_ref()
+                    .is_none_or(|other| candidate.crossings < other.crossings)
+                {
+                    best = Some(candidate);
+                }
             }
         }
+        if best.is_some() {
+            return Ok(best);
+        }
+        if let Some(bypass) = self.bypass(id, wire, slots, (lanes, false), work)? {
+            return Ok(Some(bypass));
+        }
+        if allow_outer {
+            return self.bypass(id, wire, slots, (lanes, true), work);
+        }
         Ok(None)
+    }
+
+    fn bypass(
+        &self,
+        id: usize,
+        wire: &Wire,
+        slots: [usize; 2],
+        (lanes, outside): (&Lanes<'_>, bool),
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Proposal>> {
+        let axes = lanes.axes;
+        let rects = slots.map(|slot| self.nodes[slot]);
+        let owners = slots.map(|slot| lanes.owners[slot]);
+        let across_at = |point| cross(axes.start, point);
+        let end_spans = rects.map(|rect| axes.cross.map(|side| across_at(face(rect, side, 0.0))));
+        let inset = self.spacing.edge.max(1.0) * 0.5;
+        let runways = wire.spec.marker_runways();
+        let mut best: Option<((usize, usize), Proposal)> = None;
+        for lane in owners {
+            for (i, (side, inward)) in [(axes.cross[0], 1.0), (axes.cross[1], -1.0)]
+                .into_iter()
+                .enumerate()
+            {
+                work.visit(1)?;
+                let boundary = across_at(face(lanes.rects[lane].0, side, 0.0));
+                let (rail, outer) = if outside {
+                    if lane != if i == 0 { 0 } else { lanes.rects.len() - 1 } {
+                        continue;
+                    }
+                    let mut reach = inward * boundary;
+                    for (end, span) in end_spans.iter().enumerate() {
+                        let required = runway(runways[end], self.spacing)?;
+                        reach = reach.min(inward * span[i] - required);
+                    }
+                    let rail = inward * (reach - inset);
+                    let boundary = rail - inward * inset;
+                    if !boundary.is_finite() {
+                        continue;
+                    }
+                    (rail, Some(OuterRail { side: i, boundary }))
+                } else {
+                    (boundary + inward * inset, None)
+                };
+                let [Some(source_side), Some(target_side)] = end_spans.map(|[lo, hi]| {
+                    if rail < lo {
+                        Some(axes.cross[0])
+                    } else if rail > hi {
+                        Some(axes.cross[1])
+                    } else {
+                        None
+                    }
+                }) else {
+                    continue;
+                };
+                let [Some(source), Some(target)] = [
+                    self.contact(wire, 0, slots[0], source_side),
+                    self.contact(wire, 1, slots[1], target_side),
+                ] else {
+                    continue;
+                };
+                let contacts = [source, target];
+                let corners = contacts.map(|contact| axes.physical(rail, axes.along(contact.at)));
+                let Some(mut candidate) =
+                    self.propose(id, wire, (slots, rects), (contacts, &corners), true, work)?
+                else {
+                    continue;
+                };
+                candidate.outer = outer;
+                let shared = self.shared_contacts(id, slots, contacts, work)?;
+                let score = (
+                    shared.saturating_add(candidate.crossings),
+                    candidate.crossings,
+                );
+                if best.as_ref().is_none_or(|(other_score, other)| {
+                    score
+                        .cmp(other_score)
+                        .then_with(|| candidate.length().total_cmp(&other.length()))
+                        .is_lt()
+                }) {
+                    best = Some((score, candidate));
+                }
+            }
+        }
+        Ok(best.map(|(_, candidate)| candidate))
+    }
+
+    fn shared_contacts(
+        &self,
+        id: usize,
+        slots: [usize; 2],
+        contacts: [Contact; 2],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<usize> {
+        let mut shared = 0_usize;
+        for (end, contact) in contacts.into_iter().enumerate() {
+            let at = Bounds::between(contact.at, contact.at);
+            let _ = self.occupied.visit::<LayoutError>(|entry| {
+                work.visit(1)?;
+                Ok(match entry {
+                    BvhEntry::Node(node) => ControlFlow::Continue(at.overlaps(node)),
+                    BvhEntry::Item(item) => {
+                        if item.owner != Owner::Wire(id)
+                            && let Paint::Shaft(shaft) = item.paint
+                            && shaft.leaves_marker(item.bounds, (slots[end], end), contact.at)
+                        {
+                            shared = shared.saturating_add(1);
+                        }
+                        ControlFlow::<(), bool>::Continue(true)
+                    }
+                })
+            })?;
+        }
+        Ok(shared)
     }
 
     fn feedback(
@@ -618,8 +1044,8 @@ impl Scene<'_> {
                 id,
                 wire,
                 (slots, slots.map(|slot| self.nodes[slot])),
-                [source, target],
-                &corners,
+                ([source, target], &corners),
+                true,
                 work,
             )? {
                 return Ok(Some(candidate));
@@ -635,9 +1061,9 @@ pub(super) fn improve(
     nodes: &[Rect],
     lanes: &Lanes<'_>,
     frames: &[Option<Frame>],
-    wires: &mut [Wire],
+    (wires, deferred, allow_outer): (&mut [Wire], &[bool], bool),
     work: &mut Work<'_>,
-) -> LayoutResult<()> {
+) -> LayoutResult<Handoffs> {
     let mut candidates = Vec::new();
     for (id, wire) in wires.iter().enumerate() {
         work.visit(1)?;
@@ -650,13 +1076,20 @@ pub(super) fn improve(
         }
     }
     if candidates.is_empty() {
-        return Ok(());
+        return Ok(Handoffs {
+            accepted: Vec::new(),
+            outside: [None; 2],
+        });
+    }
+    if !deferred.is_empty() {
+        work.charge_sort(candidates.len())?;
+        candidates.sort_unstable_by_key(|&(id, _, _)| (!deferred[id], id));
     }
     let scene = Scene {
         graph,
         nodes,
         spacing: &ctx.options.spacing,
-        occupied: occupied(ctx, graph, nodes, lanes, frames, wires, work)?,
+        occupied: occupied(ctx, graph, nodes, lanes, frames, (wires, deferred), work)?,
     };
     let mut proposals = reserved(candidates.len())?;
     let mut bounds = Vec::new();
@@ -666,12 +1099,12 @@ pub(super) fn improve(
         let proposal = if feedback {
             scene.feedback(id, wire, slots, lanes, work)?
         } else {
-            scene.handoff(id, wire, slots, lanes, work)?
+            scene.handoff(id, wire, slots, (lanes, allow_outer), work)?
         };
         if let Some(proposal) = proposal {
-            for footprint in proposal.bounds() {
+            for (bounds_, shaft) in proposal.footprints() {
                 work.visit(1)?;
-                add(&mut bounds, Owner::Wire(id), footprint)?;
+                add_footprint(&mut bounds, Owner::Wire(id), bounds_, shaft)?;
             }
             proposals.push(proposal);
         }
@@ -680,15 +1113,20 @@ pub(super) fn improve(
     let index = Bvh::build_with_work(bounds, |item| item.bounds, work)?;
     work.charge(wires.len())?;
     let mut accepted = filled(wires.len(), false)?;
+    let mut outside = [None; 2];
     for proposal in proposals {
         let mut safe = true;
-        for footprint in proposal.bounds() {
-            if !clear(
+        for footprint in proposal.footprints() {
+            if clear_handoff(
                 &index,
                 footprint,
-                |item| matches!(item.owner, Owner::Wire(id) if !accepted[id]),
+                scene.spacing.edge,
+                &[],
+                |owner| matches!(owner, Owner::Wire(id) if !accepted[id]),
                 work,
-            )? {
+            )?
+            .is_none()
+            {
                 safe = false;
                 break;
             }
@@ -696,8 +1134,96 @@ pub(super) fn improve(
         if safe {
             accepted[proposal.id] = true;
             let id = proposal.id;
+            if let Some(rail) = proposal.outer {
+                let outer: &mut Option<f64> = &mut outside[rail.side];
+                *outer = Some(outer.map_or(rail.boundary, |before| {
+                    if rail.side == 0 {
+                        before.min(rail.boundary)
+                    } else {
+                        before.max(rail.boundary)
+                    }
+                }));
+            }
             proposal.apply(&mut wires[id]);
         }
     }
-    Ok(())
+    Ok(Handoffs { accepted, outside })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NoopWorkControl;
+
+    fn point(x: f64, y: f64) -> Point {
+        Point { x, y }
+    }
+
+    #[test]
+    fn handoffs_allow_clean_crossings_but_keep_hard_paint_and_parallel_clearance() {
+        let a = point(10.0, 30.0);
+        let b = point(110.0, 30.0);
+        let horizontal = Bounds::between(a, b);
+        let crosses = |bounds, paint| {
+            let index = Bvh::build(
+                vec![Occupied {
+                    owner: Owner::Wire(1),
+                    bounds,
+                    paint,
+                }],
+                |e| e.bounds,
+            )
+            .unwrap();
+            clear_handoff(
+                &index,
+                (horizontal, Paint::segment(a, b, [Some(0), None])),
+                8.0,
+                &[0, 1],
+                |_| false,
+                &mut Work::new(&mut NoopWorkControl),
+            )
+            .unwrap()
+        };
+        let segment = |a, b, ends| crosses(Bounds::between(a, b), Paint::segment(a, b, ends));
+        assert_eq!(
+            segment(point(60.0, 0.0), point(60.0, 60.0), [None; 2]),
+            Some(1)
+        );
+        assert_eq!(
+            segment(point(60.0, 0.0), point(60.0, 30.0), [None; 2]),
+            None
+        );
+        assert_eq!(
+            segment(point(60.0, 0.0), point(70.0, 60.0), [None; 2]),
+            None
+        );
+        assert_eq!(
+            segment(point(40.0, 32.0), point(90.0, 32.0), [None; 2]),
+            None
+        );
+        assert_eq!(
+            segment(point(40.0, 34.0), point(90.0, 34.0), [None; 2]),
+            Some(0)
+        );
+        assert_eq!(segment(a, point(90.0, 30.0), [Some(0), None]), Some(0));
+        assert_eq!(segment(a, point(90.0, 30.0), [Some(2), None]), None);
+        assert_eq!(segment(point(90.0, 30.0), a, [None, Some(0)]), None);
+        let caption = Bounds::between(point(52.0, 24.0), point(72.0, 36.0));
+        assert_eq!(crosses(caption, Paint::Box), None);
+        assert_eq!(
+            crosses(
+                caption,
+                Paint::Marker {
+                    end: (2, 0),
+                    at: point(52.0, 30.0)
+                }
+            ),
+            None
+        );
+        let shared_marker = Bounds::between(point(10.0, 25.0), point(20.0, 35.0));
+        assert_eq!(
+            crosses(shared_marker, Paint::Marker { end: (0, 0), at: a }),
+            Some(0)
+        );
+    }
 }

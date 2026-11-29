@@ -632,16 +632,7 @@ pub(in crate::svg::render::node) fn compute_node_label_metrics_with_style(
     // The measurement layer owns empty-label semantics. HTML line boxes and icons can have
     // nonzero dimensions without plain text; preserve their measured bounds during painting.
 
-    let min_width = layout_node
-        .filter(|node| !ctx.subgraphs_by_id.contains_key(node.id.as_str()))
-        .and_then(|node| ctx.nodes_by_id.get(node.id.as_str()))
-        .map_or(0.0, |node| {
-            crate::node_geometry::flowchart_node_label_min_width(
-                label_text,
-                node.layout_shape.as_deref(),
-                ctx.config,
-            )
-        });
+    let min_width = layout_node.map_or(0.0, |node| ctx.node_label_min_width(&node.id, label_text));
     metrics.with_label_min_width(label_text, min_width, None)
 }
 
@@ -662,17 +653,7 @@ fn prepared_node_label_metrics(
         true,
         merman_render_core::text::literal_label::FlowchartSvgWidthMode::Bbox,
     )?;
-    let min_width = ctx
-        .nodes_by_id
-        .get(node_id)
-        .filter(|_| !ctx.subgraphs_by_id.contains_key(node_id))
-        .map_or(0.0, |node| {
-            crate::node_geometry::flowchart_node_label_min_width(
-                label_text,
-                node.layout_shape.as_deref(),
-                ctx.config,
-            )
-        });
+    let min_width = ctx.node_label_min_width(node_id, label_text);
     Some(metrics.with_label_min_width(label_text, min_width, None))
 }
 

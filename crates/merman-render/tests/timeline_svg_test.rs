@@ -9,6 +9,7 @@ use merman_render::resources::{
     RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
+use merman_render::theme::{NativeTheme, ThemeCompiler};
 
 fn render_timeline_svg_from_text(text: &str) -> String {
     render_timeline_svg_from_text_with_engine(text, legacy_init_theme_compat_engine())
@@ -48,6 +49,90 @@ fn try_render_timeline_svg_with_resource_policy(
     let rendered =
         artifact.render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())?;
     Ok(rendered.svg().to_owned())
+}
+
+#[test]
+fn timeline_break_tags_emit_clean_task_and_event_lines_in_each_direction() {
+    for direction in ["", " LR", " TD"] {
+        for line_break in ["<br>", "<br/>", "<br />"] {
+            let source = format!(
+                "timeline{direction}\nsection Release\nPrepare{line_break}Ship : Build{line_break}Done\n"
+            );
+            let svg = render_timeline_svg_from_text(&source);
+            let document = roxmltree::Document::parse(&svg).unwrap();
+            for (class, expected) in [
+                ("taskWrapper", ["Prepare", "Ship"]),
+                ("eventWrapper", ["Build", "Done"]),
+            ] {
+                let lines: Vec<_> = document
+                    .descendants()
+                    .find(|node| node.attribute("class") == Some(class))
+                    .unwrap()
+                    .descendants()
+                    .filter(|node| node.has_tag_name("tspan"))
+                    .map(|node| node.text().unwrap_or_default())
+                    .collect();
+                assert_eq!(lines, expected, "{source}");
+            }
+        }
+    }
+}
+
+#[test]
+fn native_timeline_td_spacing_accounts_for_tasks_and_event_stacks() {
+    let source = concat!(
+        "timeline TD\n",
+        "section Preparation\n",
+        "Prepare<br/>Services<br/>Network<br/>Credentials<br/>Access<br/>Fallback : Start\n",
+        "Review : One : Two : Three\n",
+        "section Delivery\n",
+        "Ship\n",
+    );
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let theme = ThemeCompiler::new()
+        .compile_json(br#"{"schema_version":2,"extends":"studio"}"#, None)
+        .unwrap();
+    let environment = RenderEnvironment::deterministic();
+    for (native, session) in [
+        (false, environment.begin_session().unwrap()),
+        (
+            true,
+            environment
+                .begin_session_with_native_theme(NativeTheme::new(theme))
+                .unwrap(),
+        ),
+    ] {
+        let artifact =
+            family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session).unwrap();
+        let projection = artifact.layout_json().unwrap();
+        let layout: merman_render::model::TimelineDiagramLayout =
+            serde_json::from_value(projection["layout"]["TimelineDiagram"].clone()).unwrap();
+        let [preparation, delivery] = layout.sections.as_slice() else {
+            panic!("expected both sections");
+        };
+        let [prepare, review] = preparation.tasks.as_slice() else {
+            panic!("expected both preparation tasks");
+        };
+        assert_eq!(review.events.len(), 3);
+        let last_event = review.events.last().unwrap();
+        let task_gap = review.node.y - (prepare.node.y + prepare.node.height);
+        let section_gap = delivery.node.y - (last_event.y + last_event.height);
+        if native {
+            assert!(prepare.node.height > review.node.height);
+            assert!(last_event.y + last_event.height > review.node.y + review.node.height);
+            assert!((task_gap - 30.0).abs() < 1e-9, "task gap: {task_gap}");
+            assert!(
+                (section_gap - 30.0).abs() < 1e-9,
+                "section gap: {section_gap}"
+            );
+        } else {
+            assert!((section_gap + 30.0).abs() < 1e-9);
+        }
+    }
 }
 
 #[test]

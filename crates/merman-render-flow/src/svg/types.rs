@@ -186,6 +186,22 @@ impl<'a> FlowchartRenderCtx<'a> {
             )
     }
 
+    pub(in crate::svg) fn node_label_min_width(&self, id: &str, text: &str) -> f64 {
+        self.nodes_by_id
+            .get(id)
+            .filter(|_| !self.subgraphs_by_id.contains_key(id))
+            .map_or(0.0, |node| {
+                crate::node_geometry::label_min_width(
+                    text,
+                    node.layout_shape.as_deref(),
+                    self.config,
+                    self.native.is_some()
+                        && self.swimlane_direction.is_none()
+                        && self.layout.route_contract.is_canonical_axis(),
+                )
+            })
+    }
+
     pub(in crate::svg) fn node_rectangle(
         &self,
         id: &str,

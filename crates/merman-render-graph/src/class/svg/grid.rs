@@ -216,7 +216,12 @@ pub(super) fn write_labels(
                     let _ = write!(out, " width: {}px;", fmt(*wrapping_width));
                 }
                 let _ = write!(out, r#""><span style="{LABEL_STYLE}" class="nodeLabel">"#);
-                out.push_str(fragment);
+                out.push_str(
+                    ctx.prepared_labels
+                        .edge_math
+                        .get(&edge.id)
+                        .map_or(fragment.as_str(), |math| math.label.browser_xhtml()),
+                );
                 out.push_str("</span></div></foreignObject>");
             }
         }

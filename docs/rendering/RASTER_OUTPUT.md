@@ -63,6 +63,11 @@ without an available font source it rejects export before host discovery. This r
 separate from the supported RaTeX math-font path. `RasterExportReport` and `PdfExportReport` record
 the actual font source and fallback decisions made while parsing the sealed artifact.
 
+Native export can paint adjacent formulas on the same line in a prepared Flowchart label or a
+Class or Use Case relationship caption. The exported vector glyphs share the label's measured
+box and inherit its foreground. Explicit formula colors are preserved. Flowchart HTML labels
+can mix supported inline text styles and formulas in the same measured and painted run.
+
 Embedded images have a narrower input contract. The native exporters resolve only `data:` URLs;
 they do not read image paths from the filesystem and do not fetch images over the network. The
 default decode limits are 16,777,216 bytes and 16,777,216 intrinsic pixels per image, with
