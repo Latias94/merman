@@ -349,6 +349,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
                 }
                 Tok::KwSubgraph => {
                     let header = self.subgraph_header()?;
+                    self.statements.mark_subgraph();
                     frames.push(SubgraphFrame {
                         header,
                         outer: std::mem::take(&mut body),
