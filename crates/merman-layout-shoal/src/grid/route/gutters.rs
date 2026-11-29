@@ -47,18 +47,34 @@ impl LaneUse {
     }
 
     pub(super) fn vacant(&self, path: &[RoutePoint], work: &mut Work<'_>) -> LayoutResult<bool> {
+        Ok(self.available_crossings(path, false, work)?.is_some())
+    }
+
+    /// Count proper crossings in the same index visit that checks parallel clearance.
+    fn available_crossings(
+        &self,
+        path: &[RoutePoint],
+        score: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<usize>> {
+        let mut crossings = 0;
         for leg in path.windows(2) {
             work.visit(1)?;
             if let Some(segment) = OrthoSegment::between(leg[0], leg[1])
-                && self.occupied(segment, work)?
+                && self.occupied(segment, score.then_some(&mut crossings), work)?
             {
-                return Ok(false);
+                return Ok(None);
             }
         }
-        Ok(true)
+        Ok(Some(crossings))
     }
 
-    fn occupied(&self, segment: OrthoSegment, work: &mut Work<'_>) -> LayoutResult<bool> {
+    fn occupied(
+        &self,
+        segment: OrthoSegment,
+        mut crossings: Option<&mut usize>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
         let mut query = lane_bounds(segment);
         let parallel = match segment.axis {
             Axis::Horizontal => &mut query.y,
@@ -71,10 +87,20 @@ impl LaneUse {
                     Axis::Horizontal => (occupied.x, occupied.y),
                     Axis::Vertical => (occupied.y, occupied.x),
                 };
-                let overlap = segment.max.min(along[1]) - segment.min.max(along[0]);
-                let gap = (across[0] - segment.fixed).abs();
-                Ok(across[0] == across[1]
-                    && (gap == 0.0 && overlap > 0.0 || gap < self.spacing && overlap >= 12.0))
+                if across[0] == across[1] {
+                    let overlap = segment.max.min(along[1]) - segment.min.max(along[0]);
+                    let gap = (across[0] - segment.fixed).abs();
+                    return Ok(gap == 0.0 && overlap > 0.0 || gap < self.spacing && overlap >= 12.0);
+                }
+                if let Some(count) = crossings.as_deref_mut()
+                    && segment.min < along[0]
+                    && along[0] < segment.max
+                    && across[0] < segment.fixed
+                    && segment.fixed < across[1]
+                {
+                    *count += 1;
+                }
+                Ok(false)
             })
     }
 
@@ -110,7 +136,7 @@ impl LaneUse {
                 || joins.into_iter().flatten().any(|(a, b)| {
                     OrthoSegment::between(a, b).is_none_or(|join| join.axis == segment.axis)
                 })
-                || !self.occupied(segment, work)?
+                || !self.occupied(segment, None, work)?
             {
                 continue;
             }
@@ -180,6 +206,170 @@ impl GutterSpan<'_> {
             runways::Blockage::Middle(_)
         ))
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CardSkip {
+    turns: [f64; 2],
+    tracks: [f64; 2],
+    exterior: [bool; 2],
+}
+
+impl CardSkip {
+    pub(super) fn between(
+        [(a, side), (b, other)]: [(Rect, Side); 2],
+        gutters: [&[f64]; 2],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Self>> {
+        let (axis, sign) = normal(side);
+        if side != opposite(other) || gutters[axis].len() < 4 {
+            return Ok(None);
+        }
+        let [a, b] = [a, b].map(|rect| {
+            let bounds = Bounds::of(rect);
+            [bounds.x, bounds.y]
+        });
+        let forward = sign > 0;
+        let [lo, hi] = if forward {
+            [a[axis][1], b[axis][0]]
+        } else {
+            [b[axis][1], a[axis][0]]
+        };
+        let along = gutters[axis];
+        let first = track_index(along, lo, work)?;
+        // Two intervening tracks bound at least one skipped cell.
+        if along.get(first + 1).is_none_or(|&track| track >= hi) {
+            return Ok(None);
+        }
+        let last = track_index(along, hi, work)? - 1;
+        let across = gutters[1 - axis];
+        let [a, b] = [a[1 - axis], b[1 - axis]].map(|[lo, hi]| lo.midpoint(hi));
+        let at = track_index(across, a.min(b), work)?;
+        if at == 0 || across.get(at).is_none_or(|&track| track <= a.max(b)) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            turns: if forward {
+                [along[first], along[last]]
+            } else {
+                [along[last], along[first]]
+            },
+            tracks: [across[at - 1], across[at]],
+            exterior: [at == 1, at + 1 == across.len()],
+        }))
+    }
+
+    pub(super) fn perimeter_direction(self) -> Option<f64> {
+        match self.exterior {
+            [true, false] => Some(-1.0),
+            [false, true] => Some(1.0),
+            _ => None,
+        }
+    }
+
+    pub(super) fn route(
+        self,
+        router: &OrthoRouter,
+        span: GutterSpan<'_>,
+        bounds: Rect,
+        used: &LaneUse,
+        pitch: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Vec<RoutePoint>>> {
+        let [start, end] = span.leads;
+        let sides = [start.1, end.1];
+        let (axis, sign) = normal(start.1);
+        let [a, b] = [start.0, end.0].map(|p| [p.x, p.y]);
+        let across = 1 - axis;
+        let midline = a[across].midpoint(b[across]);
+        let [min, max] = if sign > 0 {
+            self.turns
+        } else {
+            [self.turns[1], self.turns[0]]
+        };
+        // Mixed grids can contribute more than one track to an otherwise open cell gap.
+        if router
+            .channel(
+                OrthoSegment {
+                    axis: start.1.axis(),
+                    fixed: midline,
+                    min,
+                    max,
+                },
+                Some(bounds),
+                work,
+            )?
+            .is_some()
+        {
+            return Ok(None);
+        }
+
+        let step = used.spacing.min(pitch);
+        let shifts = [0.0, -step, step, -2.0 * step, 2.0 * step];
+        let shifts = if step == 0.0 {
+            &shifts[..1]
+        } else {
+            &shifts[..]
+        };
+        for exterior in [true, false] {
+            let mut best: Option<(usize, f64, [RoutePoint; 6])> = None;
+            for (side, base) in self.tracks.into_iter().enumerate() {
+                if self.exterior[side] != exterior {
+                    continue;
+                }
+                // Try the measured track first, then make room for parallel skips using
+                // the same small shifts on the approach turns and the long shaft.
+                let outward = if side == 0 { -1.0 } else { 1.0 };
+                for &shift in shifts {
+                    work.visit(1)?;
+                    let track = base + shift;
+                    if (track - a[across]) * outward <= 0.0 || (track - b[across]) * outward <= 0.0
+                    {
+                        continue;
+                    }
+                    let [from, to] = self.turns.map(|turn| turn + shift);
+                    let (mut p, mut q) = (a, b);
+                    [p[axis], q[axis]] = if sign > 0 {
+                        [from.max(a[axis]), to.min(b[axis])]
+                    } else {
+                        [from.min(a[axis]), to.max(b[axis])]
+                    };
+                    let path = gutter_detour([start.0, end.0], [p, q], across, track);
+                    if simple_candidate(&path, span.contacts)
+                        && clear(router, &path, bounds, sides, work)?
+                        && let Some(crossings) = used.available_crossings(&path, true, work)?
+                        && span.clears_runways(&path, work)?
+                    {
+                        let distance = (track - midline).abs();
+                        if best
+                            .as_ref()
+                            .is_none_or(|&(count, reach, _)| (crossings, distance) < (count, reach))
+                        {
+                            best = Some((crossings, distance, path));
+                        }
+                        break;
+                    }
+                }
+            }
+            if let Some((_, _, path)) = best {
+                return Ok(Some(copy_points(&path)?));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn gutter_detour(
+    [start, end]: [RoutePoint; 2],
+    [from, to]: [[f64; 2]; 2],
+    axis: usize,
+    track: f64,
+) -> [RoutePoint; 6] {
+    let knot = |coords| super::knot(point(coords), Axis::Horizontal);
+    let (mut a, mut b) = (from, to);
+    a[axis] = track;
+    b[axis] = track;
+    [start, knot(from), knot(a), knot(b), knot(to), end]
 }
 
 /// Card placement already supplies clear lanes between its rows and columns. Try a straight
@@ -302,6 +492,11 @@ struct Lines<'a> {
     bounds: [[f64; 2]; 2],
 }
 
+fn track_index(lines: &[f64], at: f64, work: &mut Work<'_>) -> LayoutResult<usize> {
+    work.visit(lines.len().checked_ilog2().unwrap_or_default() as usize + 1)?;
+    Ok(lines.partition_point(|&line| line < at))
+}
+
 impl Lines<'_> {
     fn new(axes: [&[f64]; 2], bounds: Rect) -> Lines<'_> {
         let bounds = Bounds::of(bounds);
@@ -309,12 +504,6 @@ impl Lines<'_> {
             axes,
             bounds: [bounds.x, bounds.y],
         }
-    }
-
-    fn search(&self, axis: usize, at: f64, work: &mut Work<'_>) -> LayoutResult<usize> {
-        let lines = self.axes[axis];
-        work.visit(lines.len().checked_ilog2().unwrap_or_default() as usize + 1)?;
-        Ok(lines.partition_point(|&line| line < at))
     }
 
     fn outward(
@@ -327,7 +516,7 @@ impl Lines<'_> {
         let (axis, sign) = normal(side);
         let v = [at.x, at.y][axis];
         let list = self.axes[axis];
-        let i = self.search(axis, v, work)?;
+        let i = track_index(list, v, work)?;
         let candidate = |offset| {
             let slot = if sign > 0 {
                 i.checked_add(offset)
@@ -354,9 +543,9 @@ impl Lines<'_> {
         shift: f64,
         work: &mut Work<'_>,
     ) -> LayoutResult<[Option<f64>; 4]> {
-        let i = self.search(axis, at, work)?;
         let [lo, hi] = self.bounds[axis];
         let list = self.axes[axis];
+        let i = track_index(list, at, work)?;
         let get = |k| {
             list.get(k)
                 .map(|line| line + shift)
@@ -447,10 +636,7 @@ fn trace_gutter(
                 continue;
             }
             for track in across.into_iter().flatten() {
-                let (mut u, mut v) = (p, q);
-                u[cross] = track;
-                v[cross] = track;
-                let candidate = [start.0, knot(p), knot(u), knot(v), knot(q), end.0];
+                let candidate = gutter_detour([start.0, end.0], [p, q], cross, track);
                 if usable(&candidate, work)? {
                     return Ok(Some(super::copy_points(&candidate)?));
                 }
