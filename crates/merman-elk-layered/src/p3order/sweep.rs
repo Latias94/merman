@@ -171,6 +171,19 @@ impl HierarchyGraphInfo {
             self.best_node_and_port_order.as_ref()
         }
     }
+
+    fn best_sweep_with_port_remap(
+        &self,
+        cross_min_type: CrossMinType,
+    ) -> Option<(&SweepCopy, Option<&FlatPortRemap>)> {
+        let best_sweep = self.get_best_sweep(cross_min_type)?;
+        // The sweep and restoration preserve the owner and arena slot of every indexed site.
+        let remap = self
+            .barycenter_heuristic
+            .as_ref()
+            .and_then(|heuristic| heuristic.port_distributor.flat_port_remap.as_ref());
+        Some((best_sweep, remap))
+    }
 }
 
 struct HierarchySweep {
@@ -1171,16 +1184,11 @@ impl HierarchySweep {
     fn transfer_node_and_port_orders_to_graph(&self, root: &mut LGraph) -> bool {
         let mut changed = false;
         for info in &self.infos {
-            let Some(best_sweep) = info.get_best_sweep(self.cross_min_type) else {
+            let Some((best_sweep, remap)) = info.best_sweep_with_port_remap(self.cross_min_type)
+            else {
                 continue;
             };
             let graph = graph_mut_at_path(root, &info.path);
-            // The single-graph sweep preserves the owner and arena slot of every indexed site.
-            // Restoring layer order and port constraints preserves them as well.
-            let remap = info
-                .barycenter_heuristic
-                .as_ref()
-                .and_then(|heuristic| heuristic.port_distributor.flat_port_remap.as_ref());
             changed |= best_sweep.transfer_with_port_remap(graph, true, remap);
         }
         changed
@@ -1720,22 +1728,23 @@ pub(crate) fn minimize_single_graph_hierarchical_barycenter_with_work_control(
     initialize_crossing_minimization_port_ids_hierarchy(graph);
     let mut sweep = HierarchySweep::new(graph, CrossMinType::Barycenter);
     sweep.compare_different_randomized_layouts(graph, 0, &mut work)?;
+    let transfer = sweep.infos[0].best_sweep_with_port_remap(sweep.cross_min_type);
     let mut transfer_work = snapshot;
-    if let Some(best) = sweep.infos[0].get_best_sweep(CrossMinType::Barycenter) {
+    if let Some((best, remap)) = transfer {
         for (nodes, port_orders) in best.node_order.iter().zip(&best.port_orders) {
             for (&node, keys) in nodes.iter().zip(port_orders) {
-                transfer_work = checked_sum([
-                    transfer_work,
-                    super::port_order_lookup_work_units(graph, node, keys)?,
-                    reorder.node_work(graph, node)?,
-                ])?;
+                let lookup_work = super::port_order_lookup_work_units(graph, node, keys)?;
+                let reorder_work = match remap {
+                    Some(remap) => remap.node_work(graph, node, &reorder),
+                    None => reorder.node_work(graph, node),
+                }?;
+                transfer_work = checked_sum([transfer_work, lookup_work, reorder_work])?;
             }
         }
     }
-    // Keep the existing transfer admission for both reference walks.
     work.charge(transfer_work)?;
     graph.random = sweep.barycenter_random(0);
-    Ok(sweep.transfer_node_and_port_orders_to_graph(graph))
+    Ok(transfer.is_some_and(|(best, remap)| best.transfer_with_port_remap(graph, true, remap)))
 }
 
 #[cfg(test)]
