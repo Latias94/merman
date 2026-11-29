@@ -419,6 +419,11 @@ fn terminal_marker(graph: &Graph, nodes: &[Rect], wire: &Wire, end: usize) -> Op
     marker(travel(wire, end), metrics, item)
 }
 
+fn continues_axis(a: Point, b: Point, c: Point) -> bool {
+    (a.y == b.y && b.y == c.y && ((a.x < b.x && b.x <= c.x) || (a.x > b.x && b.x >= c.x)))
+        || (a.x == b.x && b.x == c.x && ((a.y < b.y && b.y <= c.y) || (a.y > b.y && b.y >= c.y)))
+}
+
 fn occupied(
     ctx: &Pass<'_>,
     graph: &Graph,
@@ -466,21 +471,24 @@ fn occupied(
         let route = wire.route.as_ref().expect("resolved lane route");
         let owner = Owner::Wire(id);
         let terminals = wire.ends.map(|end| end.node().map(|id| id.0 as usize));
-        let len = route.points.len();
-        for (i, pair) in route.points.windows(2).enumerate() {
-            work.visit(1)?;
-            let [a, b] = [point(pair[0]), point(pair[1])];
-            if a != b {
-                let ends = [
-                    terminals[0].filter(|_| i == 0),
-                    terminals[1].filter(|_| i + 2 == len),
-                ];
+        if let Some((start, rest)) = route.points.split_first() {
+            let mut a = point(*start);
+            let mut from_port = terminals[0];
+            for (i, &knot) in rest.iter().enumerate() {
+                work.visit(1)?;
+                let b = point(knot);
+                let next = rest.get(i + 1);
+                if a == b || next.is_some_and(|next| continues_axis(a, b, point(*next))) {
+                    continue;
+                }
+                let ends = [from_port.take(), terminals[1].filter(|_| next.is_none())];
                 add_footprint(
                     &mut occupied,
                     owner,
                     Bounds::between(a, b),
                     Paint::segment(a, b, ends),
                 )?;
+                a = b;
             }
         }
         for (at, size) in [
