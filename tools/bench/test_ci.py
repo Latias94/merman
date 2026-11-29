@@ -173,8 +173,10 @@ class LayoutCalibrationProcessContractsTest(unittest.TestCase):
             root = Path(directory)
             started = root / "grandchild-started"
             orphan = root / "grandchild-survived"
+            child_commit = 64 * 1024 * 1024
             grandchild = (
                 "import time; from pathlib import Path; "
+                f"memory = bytearray({child_commit}); memory[-1] = 1; "
                 f"Path({str(started)!r}).write_text('started'); "
                 "time.sleep(1.0); "
                 f"Path({str(orphan)!r}).write_text('orphan'); "
@@ -195,6 +197,7 @@ class LayoutCalibrationProcessContractsTest(unittest.TestCase):
             self.assertEqual(result["returncode"], 0)
             self.assertFalse(result["timed_out"])
             self.assertTrue(started.is_file(), "grandchild never started")
+            self.assertGreaterEqual(result["peak_job_commit_bytes"], child_commit)
             time.sleep(1.2)
             self.assertFalse(orphan.exists(), "grandchild survived successful completion")
 
