@@ -31,7 +31,7 @@ mod work;
 
 pub use model::*;
 pub use options::*;
-pub use ortho::{OrthogonalSpan, route_fixed_spans, route_orthogonal_spans};
+pub use ortho::{OrthogonalSpan, route_fixed_spans, route_orthogonal_spans, route_separated_spans};
 pub use scratch::LayoutScratch;
 pub use work::{LayoutError, NoopWorkControl, WorkControl, WorkError};
 
@@ -97,6 +97,34 @@ impl LayoutDetail {
     }
 }
 
+struct Solved {
+    output: LayoutOutput,
+    exact_crossings: bool,
+}
+
+impl Solved {
+    fn flat(output: LayoutOutput) -> Self {
+        Self {
+            output,
+            exact_crossings: true,
+        }
+    }
+
+    fn measure_crossings(
+        &mut self,
+        graph: &Graph,
+        routing: RoutingStyle,
+        work: &mut work::Work<'_>,
+    ) -> work::LayoutResult<()> {
+        if !self.exact_crossings {
+            self.output.stats.routed_crossings =
+                compound::crossings(graph, &self.output, routing, work)?;
+            self.exact_crossings = true;
+        }
+        Ok(())
+    }
+}
+
 fn layout_impl(
     graph: &Graph,
     options: &Options,
@@ -114,7 +142,9 @@ fn layout_impl(
         frame.begin_components();
     }
     let mut keep_components = reuse_components && options.capture_node_ranks;
-    let (output, width_trial) = match options.width_policy {
+    let report_compound_crossings = (!graph.groups.is_empty() || !graph.lane_order.is_empty())
+        && !(options.routing == RoutingStyle::Orthogonal && options.global_orthogonal);
+    let (solved, width_trial) = match options.width_policy {
         WidthPolicy::Natural => (
             solve(graph, options, frame.expanded, detail, &mut work)?,
             None,
@@ -125,8 +155,9 @@ fn layout_impl(
             (drawing, Some(trial))
         }
     };
-    let mut output = if work.editor_choice
-        && (output.stats.topological_crossings != 0 || output.stats.routed_crossings != 0)
+    let mut solved = if work.editor_choice
+        && (solved.output.stats.topological_crossings != 0
+            || solved.output.stats.routed_crossings != 0)
     {
         if reuse_components {
             frame.pause_components();
@@ -139,7 +170,7 @@ fn layout_impl(
                 node.position_hint = None;
                 node.current_incident_signature = None;
             }
-            match width_trial {
+            let mut drawing = match width_trial {
                 Some(trial) => trial.replay(&mut reference, frame.expanded, work),
                 None => solve(
                     &reference,
@@ -149,37 +180,46 @@ fn layout_impl(
                     work,
                 )
                 .map(Some),
+            }?;
+            if report_compound_crossings && let Some(drawing) = &mut drawing {
+                drawing.measure_crossings(&reference, options.routing, work)?;
             }
+            Ok(drawing)
         });
         match comparison {
             Ok(Some(Some(reference)))
-                if improves_crossings(&reference.stats, &output.stats)
+                if improves_crossings(&reference.output.stats, &solved.output.stats)
                     && match options.width_policy {
                         WidthPolicy::Natural => true,
                         WidthPolicy::FitWidth { max_width, .. } => {
-                            reference.bounds.width <= max_width.max(output.bounds.width)
+                            reference.output.bounds.width
+                                <= max_width.max(solved.output.bounds.width)
                         }
                     } =>
             {
                 keep_components = false;
                 reference
             }
-            Ok(_) | Err(LayoutError::InvalidInput(_)) => output,
+            Ok(_) | Err(LayoutError::InvalidInput(_)) => solved,
             Err(error) => return Err(error),
         }
     } else {
-        output
+        solved
     };
     if let Some(trial) = width_trial.filter(|_| !graph.lane_order.is_empty()) {
-        trial.refine_lanes(graph, &mut output, &mut work)?;
+        trial.refine_lanes(graph, &mut solved.output, &mut work)?;
     } else {
-        orthogonal::refine(graph, &mut output, options, &mut work)?;
+        orthogonal::refine(graph, &mut solved.output, options, &mut work)?;
+    }
+    if detail == LayoutDetail::Full && report_compound_crossings {
+        // Reporting a statistic must not change which optional geometry trials are admitted.
+        solved.measure_crossings(graph, options.routing, &mut work)?;
     }
     work.finish()?;
     if keep_components {
-        frame.commit_components(&output);
+        frame.commit_components(&solved.output);
     }
-    Ok(output)
+    Ok(solved.output)
 }
 
 fn improves_crossings(candidate: &LayoutStats, current: &LayoutStats) -> bool {
@@ -194,10 +234,11 @@ fn solve(
     expanded: &mut flat::Expanded,
     detail: LayoutDetail,
     work: &mut work::Work<'_>,
-) -> Result<LayoutOutput, LayoutError> {
+) -> Result<Solved, LayoutError> {
     if graph.groups.is_empty() && graph.lane_order.is_empty() {
         flat::run_with_detail(graph, options, expanded, detail.flat(options), work)
+            .map(Solved::flat)
     } else {
-        compound::run(graph, options, expanded, detail, work)
+        compound::run(graph, options, expanded, work)
     }
 }

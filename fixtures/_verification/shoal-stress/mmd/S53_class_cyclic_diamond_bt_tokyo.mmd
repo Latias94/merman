@@ -1,0 +1,35 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: true
+  class: { htmlLabels: true }
+---
+classDiagram
+  direction BT
+  class Base {
+    <<abstract>>
+    +id() UUID
+  }
+  class Readable {
+    <<interface>>
+    +read() Bytes
+  }
+  class Writable {
+    <<interface>>
+    +write(Bytes) void
+  }
+  class FileStream {
+    -fd int
+    +flush() void
+  }
+  class BufferPool {
+    -pages List~Page~
+  }
+  Readable --|> Base : extends
+  Writable --|> Base : extends
+  FileStream ..|> Readable : impl
+  FileStream ..|> Writable : impl
+  BufferPool "1" o-- "0..*" FileStream : caches
+  FileStream "1" --> "1" BufferPool : pins
+  note for FileStream "Diamond hierarchy + cycle in BT"

@@ -648,20 +648,20 @@ flowchart LR
                 .iter()
                 .find(|path| path.attribute("class") == Some("merman-rough-backing"))
                 .expect("cylinder backing");
-            let fill_layer = backing.parent_element().unwrap();
             let clip = node
                 .descendants()
                 .find(|child| child.has_tag_name("clipPath"))
                 .expect("cylinder fill clip");
             let clip_url = format!("url(#{})", clip.attribute("id").unwrap());
-            assert_eq!(fill_layer.attribute("clip-path"), Some(clip_url.as_str()));
+            assert!(backing.attribute("clip-path").is_none());
             assert_eq!(
                 clip.first_element_child().unwrap().attribute("d"),
                 backing.attribute("d"),
                 "cylinder {id} should clip its hatch to the backing silhouette"
             );
             assert!(paths.iter().any(|path| {
-                path.parent_element() == Some(fill_layer) && path.attribute("fill") == Some("none")
+                path.attribute("clip-path") == Some(clip_url.as_str())
+                    && path.attribute("fill") == Some("none")
             }));
         }
         if id == "I" {

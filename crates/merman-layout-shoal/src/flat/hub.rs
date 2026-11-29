@@ -4,8 +4,9 @@ use super::{Component, Drawing, canonical_size};
 use crate::geom::{Bounds, Bvh, BvhEntry};
 use crate::work::{LayoutResult, Work, push, reserved};
 use crate::{
-    Axis, EdgeGeometry, EdgeSpec, Graph, KnotKind, LayoutError, MarkerMetrics, Options, Point,
-    PortSideHint, Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side, WorkError,
+    Axis, EdgeGeometry, EdgeSpec, Graph, KnotKind, LayoutError, MIN_CROSSBAR_ARM, MarkerMetrics,
+    Options, Point, PortSideHint, Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side,
+    WorkError, steep_sweep_run_limit,
 };
 use std::ops::ControlFlow::{Break, Continue};
 
@@ -119,6 +120,31 @@ fn capacity(span: f64, pitch: f64, count: usize) -> usize {
 }
 
 impl Run {
+    fn shelf(&self, slot: usize, span: f64, guard: f64, fixed: f64, pitch: f64) -> Option<f64> {
+        let run = (fixed - guard).abs();
+        if self.main_count == self.edges.len() || run >= steep_sweep_run_limit(span) {
+            return None;
+        }
+        let capacity = 1 + ((run - 2.0 * MIN_CROSSBAR_ARM).max(0.0) / pitch).floor() as usize;
+        let count = (self.main_count / 2).min(capacity);
+        if count < 2 {
+            return None;
+        }
+        // Same-direction drops share the lead runway after a fan spills to its shoulders.
+        // Give the outer branches the first turns and the inner branches later turns.
+        let ordinal = if span < 0.0 {
+            slot
+        } else {
+            self.main_count - 1 - slot
+        };
+        (ordinal < count).then(|| {
+            let shift = (ordinal as f64 - (count - 1) as f64 * 0.5) * pitch;
+            (fixed - guard)
+                .signum()
+                .mul_add(shift, fixed.midpoint(guard))
+        })
+    }
+
     fn new(
         hub: usize,
         end: End,
@@ -282,6 +308,14 @@ impl Tail {
             // Keep the opposite contact and its marker lead in the retained part.
             fixed.y -= outward * peer.marker(spec).length;
         }
+        // An expanded caption belongs to the original route at its rank. The overflow
+        // edit may replace the terminal lead, provided the caption stays in the retained leg.
+        if edge
+            .label_center
+            .is_some_and(|label| outward * (label.y - fixed.y) < 0.0)
+        {
+            return Ok(None);
+        }
         fixed.kind = KnotKind::GapBoundary;
         Ok((progress(fixed) > 0.0).then_some(Self {
             cut,
@@ -318,7 +352,7 @@ impl Edit {
     fn new(
         run: &Run,
         tail: &Tail,
-        (side, at): (Side, Point),
+        (side, at, slot): (Side, Point, usize),
         edge: &EdgeGeometry,
         spec: &EdgeSpec,
         options: &Options,
@@ -343,7 +377,17 @@ impl Edit {
                 }
                 Some(y)
             } else {
-                (options.routing == RoutingStyle::Orthogonal).then(|| guard.y.midpoint(fixed.y))
+                match options.routing {
+                    RoutingStyle::Orthogonal => Some(guard.y.midpoint(fixed.y)),
+                    RoutingStyle::Curved => run.shelf(
+                        slot,
+                        fixed.x - at.x,
+                        guard.y,
+                        fixed.y,
+                        options.spacing.min_port_pitch.max(8.0),
+                    ),
+                    RoutingStyle::Polyline => None,
+                }
             };
             (guard, shelf)
         } else {
@@ -915,8 +959,8 @@ fn spread_faces(
                 Side::Top => &mut faces[node as usize][End::Target as usize],
                 _ => continue,
             };
-            // A stadium can use its long faces for overflow. Clearance includes the
-            // unchanged caption rectangles before admitting any terminal edit.
+            // A stadium can use its long faces for overflow. Tail::read protects the
+            // occupied caption ranks, while clearance checks their boxes.
             let movable = movable
                 && (spec.label.is_none()
                     || c.nodes[node as usize].contour == ShapeContourHint::Stadium);
@@ -1038,17 +1082,18 @@ fn spread_faces(
             proposed.clear();
             // A route can keep its contact while its lead needs to clear the new seats.
             // Validate the full run so every lead uses the proposed geometry together.
-            for ((&i, tail), seat) in run
+            for (slot, ((&i, tail), (side, at))) in run
                 .edges
                 .iter()
                 .zip(tails.iter())
                 .zip(seats(&run, tails, rect, left, options))
+                .enumerate()
             {
                 let (id, edge) = &drawing.edges[i];
                 let Some(edit) = Edit::new(
                     &run,
                     tail,
-                    seat,
+                    (side, at, slot.saturating_sub(left)),
                     edge,
                     &graph.edges[*id as usize],
                     options,

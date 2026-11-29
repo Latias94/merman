@@ -374,6 +374,28 @@ fn separated_routes(count: u32) -> (Graph, Drawing) {
     (graph, drawing)
 }
 
+#[test]
+fn a_hub_edit_keeps_expanded_labels_in_the_retained_route() {
+    let (graph, mut drawing) = separated_routes(1);
+    let route = &mut drawing.edges[0].1;
+    route.points = vec![
+        RoutePoint::new(0.0, 0.0, Axis::Vertical),
+        RoutePoint::gap_boundary(0.0, 10.0, Axis::Vertical),
+        RoutePoint::new(20.0, 27.0, Axis::Vertical),
+        RoutePoint::new(20.0, 40.0, Axis::Vertical),
+    ];
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    for (center, retained) in [
+        (Point { x: 0.0, y: 10.0 }, false),
+        (Point { x: 20.0, y: 31.0 }, true),
+    ] {
+        route.label_center = Some(center);
+        let tail = Tail::read(End::Source, route, &graph.edges[0], &mut work).unwrap();
+        assert_eq!(tail.is_some(), retained);
+    }
+}
+
 fn shifted_contact(graph: &Graph, drawing: &Drawing, edge: usize, end: End, x: f64) -> Edit {
     let (id, route) = &drawing.edges[edge];
     let contact = point(end.point(&route.points, 0));

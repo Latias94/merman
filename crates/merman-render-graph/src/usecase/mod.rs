@@ -411,6 +411,13 @@ fn xhtml_text_line_breaks(xhtml: String) -> Option<String> {
 }
 
 fn write_html_text_lines(out: &mut String, text: &str) {
+    let normalized;
+    let text = if text.contains('\r') {
+        normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        &normalized
+    } else {
+        text
+    };
     for (index, line) in normalize_plain_label_line_breaks(text)
         .split('\n')
         .enumerate()
@@ -628,6 +635,21 @@ mod tests {
     }
 
     #[test]
+    fn xhtml_label_breaks_preserve_native_text_elements() {
+        for tag in [
+            "textarea", "title", "option", "style", "script", "xmp", "iframe", "noscript",
+        ] {
+            let native = format!("<{tag}>first\\nsecond\nthird</{tag}>");
+            let xhtml = format!("<p>before\\n{native}\nafter</p>");
+            assert_eq!(
+                xhtml_text_line_breaks(xhtml).as_deref(),
+                Some(format!("<p>before<br/>{native}<br/>after</p>").as_str()),
+                "{tag}",
+            );
+        }
+    }
+
+    #[test]
     fn xhtml_line_breaks_preserve_bytes_through_foreign_integration_points() {
         const PREFIX: &str = r#"<p title="label&#10;detail">"#;
         const FOREIGN: &str = concat!(
@@ -661,11 +683,11 @@ mod tests {
     #[test]
     fn html_label_conversion_failure_keeps_escaped_text() {
         // An admitted custom HTML tag can still have a name that XML cannot serialize.
-        let sanitized = "<label:part>first\\nsecond</label:part>";
+        let sanitized = "<label:part>first\\nsecond\r\nthird\rfourth\nfifth</label:part>";
         let fragment = html_text_label_fragment(sanitized, &mut |_| Ok(())).unwrap();
         assert_eq!(
             fragment,
-            "<p>&lt;label:part&gt;first<br/>second&lt;/label:part&gt;</p>"
+            "<p>&lt;label:part&gt;first<br/>second<br/>third<br/>fourth<br/>fifth&lt;/label:part&gt;</p>"
         );
     }
 }

@@ -1,6 +1,7 @@
 //! Flowchart node renderer.
 
 use super::super::*;
+use crate::node_body::RoughBacking;
 use merman_render_core::svg_output::timing::RenderTiming;
 
 mod depth;
@@ -21,9 +22,8 @@ pub(in crate::svg::render) struct FlowchartNodeRenderCommon<'a> {
     /// style string (notably flowchart-v2 start nodes).
     pub theme_style: &'a str,
     pub rough_group_style: &'a str,
-    pub solid_rough_fill: bool,
+    pub rough_backing: Option<RoughBacking<'a>>,
     pub fill_color: &'a str,
-    pub fill_opacity: f64,
     pub stroke_color: &'a str,
     pub wrapped_in_a: bool,
     pub timing: RenderTiming,
@@ -242,9 +242,16 @@ pub fn render_flowchart_node(
         effect_filter_style,
         theme_style: selection.theme_style(),
         rough_group_style: &prepared.rough_group_style,
-        solid_rough_fill: ctx.layout.route_contract.is_canonical_axis(),
+        #[cfg(feature = "canonical-edge-paint")]
+        rough_backing: ctx.layout.route_contract.is_canonical_axis().then(|| {
+            RoughBacking::new(
+                node_dom_id,
+                helpers::rough_fill_opacity(style, compiled_styles.fill_opacity),
+            )
+        }),
+        #[cfg(not(feature = "canonical-edge-paint"))]
+        rough_backing: None,
         fill_color,
-        fill_opacity: compiled_styles.fill_opacity,
         stroke_color,
         wrapped_in_a,
         timing,

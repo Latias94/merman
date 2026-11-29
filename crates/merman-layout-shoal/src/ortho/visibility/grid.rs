@@ -13,11 +13,11 @@ pub(in crate::ortho) struct Node {
     pub adjacent: [Option<usize>; 4],
 }
 
-pub(in crate::ortho) struct GridQuery {
+pub(in crate::ortho) struct GridQuery<'a> {
     pub bounds: Bounds,
     pub guarded: bool,
     pub anchors: [Point; 2],
-    pub rays: [[OrthoSegment; 2]; 2],
+    pub rays: &'a mut [OrthoSegment],
     pub cap: usize,
 }
 
@@ -85,7 +85,7 @@ impl Grid {
         &mut self,
         corridors: &[OrthoSegment],
         obstacles: &Obstacles,
-        query: GridQuery,
+        query: GridQuery<'_>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<[usize; 2]>> {
         self.nodes.clear();
@@ -93,8 +93,7 @@ impl Grid {
         if self.scope != Some(scope) {
             self.prepare_scope(corridors, obstacles, scope, work)?;
         }
-        let [[start_h, start_v], [end_h, end_v]] = query.rays;
-        self.merge_rays([start_h, start_v, end_h, end_v], work)?;
+        self.merge_rays(query.rays, work)?;
         let horizontal = self
             .lines
             .partition_point(|line| line.axis == Axis::Horizontal);
@@ -174,8 +173,8 @@ impl Grid {
         Ok(terminals[0].zip(terminals[1]).map(|(a, b)| [a, b]))
     }
 
-    fn merge_rays(&mut self, mut rays: [OrthoSegment; 4], work: &mut Work<'_>) -> LayoutResult<()> {
-        sort(&mut rays, line_order, work)?;
+    fn merge_rays(&mut self, rays: &mut [OrthoSegment], work: &mut Work<'_>) -> LayoutResult<()> {
+        sort(rays, line_order, work)?;
         self.lines.clear();
         self.ray_events.clear();
         let max_lines = self
@@ -189,7 +188,7 @@ impl Grid {
             .map_err(|_| LayoutError::AllocationLimit)?;
 
         let mut scoped = self.scoped_lines.iter().copied().enumerate().peekable();
-        let mut rays = rays.into_iter().peekable();
+        let mut rays = rays.iter().copied().peekable();
         let mut runs = std::iter::from_fn(|| {
             if rays.peek().is_some_and(|ray| {
                 scoped

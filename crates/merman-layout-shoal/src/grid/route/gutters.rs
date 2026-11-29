@@ -1,12 +1,26 @@
 //! Connect fixed lead ends through the measured placement grid when visibility is exhausted.
 
 use super::*;
+use crate::MIN_MARKER_LEAD;
 use crate::geom::BoundsIndex;
 
-#[derive(Default)]
-pub(super) struct LaneUse(BoundsIndex);
+pub(super) struct LaneUse {
+    bounds: BoundsIndex,
+    spacing: f64,
+}
 
 impl LaneUse {
+    pub(super) fn new(spacing: f64) -> Self {
+        Self {
+            bounds: BoundsIndex::default(),
+            spacing,
+        }
+    }
+
+    pub(super) fn spacing(&self) -> f64 {
+        self.spacing
+    }
+
     pub(super) fn record(
         &mut self,
         points: &[RoutePoint],
@@ -23,11 +37,11 @@ impl LaneUse {
                 previous.min = previous.min.min(segment.min);
                 previous.max = previous.max.max(segment.max);
             } else if let Some(segment) = std::mem::replace(&mut previous, segment) {
-                self.0.insert_with_work(lane_bounds(segment), work)?;
+                self.bounds.insert_with_work(lane_bounds(segment), work)?;
             }
         }
         if let Some(segment) = previous {
-            self.0.insert_with_work(lane_bounds(segment), work)?;
+            self.bounds.insert_with_work(lane_bounds(segment), work)?;
         }
         Ok(())
     }
@@ -35,31 +49,106 @@ impl LaneUse {
     pub(super) fn vacant(&self, path: &[RoutePoint], work: &mut Work<'_>) -> LayoutResult<bool> {
         for leg in path.windows(2) {
             work.visit(1)?;
-            let Some(segment) = OrthoSegment::between(leg[0], leg[1]) else {
-                continue;
-            };
-            let query = lane_bounds(segment);
-            if self
-                .0
-                .visit_overlaps_with_work(query, work, |occupied, _| {
-                    Ok(match segment.axis {
-                        Axis::Horizontal => {
-                            occupied.y == query.y
-                                && query.x[0] < occupied.x[1]
-                                && occupied.x[0] < query.x[1]
-                        }
-                        Axis::Vertical => {
-                            occupied.x == query.x
-                                && query.y[0] < occupied.y[1]
-                                && occupied.y[0] < query.y[1]
-                        }
-                    })
-                })?
+            if let Some(segment) = OrthoSegment::between(leg[0], leg[1])
+                && self.occupied(segment, work)?
             {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    fn occupied(&self, segment: OrthoSegment, work: &mut Work<'_>) -> LayoutResult<bool> {
+        let mut query = lane_bounds(segment);
+        let parallel = match segment.axis {
+            Axis::Horizontal => &mut query.y,
+            Axis::Vertical => &mut query.x,
+        };
+        *parallel = [segment.fixed - self.spacing, segment.fixed + self.spacing];
+        self.bounds
+            .visit_overlaps_with_work(query, work, |occupied, _| {
+                let (along, across) = match segment.axis {
+                    Axis::Horizontal => (occupied.x, occupied.y),
+                    Axis::Vertical => (occupied.y, occupied.x),
+                };
+                let overlap = segment.max.min(along[1]) - segment.min.max(along[0]);
+                let gap = (across[0] - segment.fixed).abs();
+                Ok(across[0] == across[1]
+                    && (gap == 0.0 && overlap > 0.0 || gap < self.spacing && overlap >= 12.0))
+            })
+    }
+
+    /// Move an occupied run within its current corridor, keeping both terminal leads fixed.
+    pub(super) fn separate(
+        &self,
+        path: &[RoutePoint],
+        router: &OrthoRouter,
+        span: GutterSpan<'_>,
+        shorten_border_leads: [bool; 2],
+        bounds: Rect,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Vec<RoutePoint>>> {
+        let sides = span.leads.map(|(_, side)| side);
+        for (index, leg) in path.windows(2).enumerate() {
+            work.visit(1)?;
+            let Some(segment) = OrthoSegment::between(leg[0], leg[1]) else {
+                continue;
+            };
+            let end = index + 1;
+            let translate = |mut point: RoutePoint, delta| {
+                match segment.axis {
+                    Axis::Horizontal => point.y += delta,
+                    Axis::Vertical => point.x += delta,
+                }
+                point
+            };
+            let joins = [
+                index.checked_sub(1).map(|prev| (path[prev], leg[0])),
+                path.get(end + 1).map(|&next| (leg[1], next)),
+            ];
+            if segment.max - segment.min < 12.0
+                || joins.into_iter().flatten().any(|(a, b)| {
+                    OrthoSegment::between(a, b).is_none_or(|join| join.axis == segment.axis)
+                })
+                || !self.occupied(segment, work)?
+            {
+                continue;
+            }
+            let mut candidate = reserved(path.len() + 2)?;
+            for offset in [
+                self.spacing,
+                -self.spacing,
+                2.0 * self.spacing,
+                -2.0 * self.spacing,
+            ] {
+                let moved = [translate(leg[0], offset), translate(leg[1], offset)];
+                let shorten = |slot: usize| {
+                    let (axis, sign) = normal(sides[slot]);
+                    let at = position(moved[slot]);
+                    let contact = span.contacts[slot];
+                    let distance = [at.x - contact.x, at.y - contact.y][axis] * sign as f64;
+                    shorten_border_leads[slot]
+                        && cross(sides[slot], at) == cross(sides[slot], contact)
+                        && distance >= MIN_MARKER_LEAD
+                        && !leaves(sides[slot], leg[slot], moved[slot])
+                };
+                let first = index + usize::from(index == 0 && !shorten(0));
+                let last = end + usize::from(end + 1 < path.len() || shorten(1));
+                candidate.clear();
+                work.charge(path.len() + 2)?;
+                candidate.extend_from_slice(&path[..first]);
+                candidate.extend(moved);
+                candidate.extend_from_slice(&path[last..]);
+                if simple_candidate(&candidate, span.contacts)
+                    && self.vacant(&candidate, work)?
+                    && clear(router, &candidate, bounds, sides, work)?
+                    && span.clears_runways(&candidate, work)?
+                {
+                    return Ok(Some(candidate));
+                }
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -135,9 +224,42 @@ pub(super) fn card_channel(
             Axis::Horizontal => a.x.midpoint(b.x),
             Axis::Vertical => a.y.midpoint(b.y),
         };
-        let path = dogleg(a, b, axis, track);
-        if vacant(&path, work)? {
-            return Ok(Some(copy_points(&path)?));
+        let step = used.spacing.min(pitch);
+        for shift in [0.0, -step, step] {
+            let path = dogleg(a, b, axis, track + shift);
+            if vacant(&path, work)? && simple_candidate(&path, span.contacts) {
+                return Ok(Some(copy_points(&path)?));
+            }
+        }
+        let (along, sign) = normal(start.1);
+        let across = 1 - along;
+        let a_coords = [a.x, a.y];
+        let b_coords = [b.x, b.y];
+        if (b_coords[along] - a_coords[along]) * sign as f64 > 2.0 * used.spacing
+            && (b_coords[across] - a_coords[across]).abs() >= 2.0 * used.spacing
+        {
+            // When two opposite offsets exchange tracks, shifting a single turn
+            // joins one of the approach runs. Cross between the two tracks instead.
+            let p = track - used.spacing * sign as f64;
+            let q = track + used.spacing * sign as f64;
+            let center = a_coords[across].midpoint(b_coords[across]);
+            let turn = |along_at, across_at| {
+                let mut at = [0.0; 2];
+                at[along] = along_at;
+                at[across] = across_at;
+                knot(point(at), axis)
+            };
+            let path = [
+                a,
+                turn(p, a_coords[across]),
+                turn(p, center),
+                turn(q, center),
+                turn(q, b_coords[across]),
+                b,
+            ];
+            if vacant(&path, work)? && simple_candidate(&path, span.contacts) {
+                return Ok(Some(copy_points(&path)?));
+            }
         }
     }
     let lines = Lines::new(gutters, bounds);
@@ -363,7 +485,10 @@ pub(super) fn simple_candidate(path: &[RoutePoint], [start, end]: [Point; 2]) ->
                 return false;
             }
         }
-        legs[count] = Some(leg);
+        let Some(slot) = legs.get_mut(count) else {
+            return false;
+        };
+        *slot = Some(leg);
         count += 1;
         from = to;
     }
@@ -374,6 +499,80 @@ pub(super) fn simple_candidate(path: &[RoutePoint], [start, end]: [Point; 2]) ->
 mod tests {
     use super::*;
     use crate::NoopWorkControl;
+
+    #[test]
+    fn exchanged_card_tracks_cross_once_without_sharing_a_run() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let router = OrthoRouter::new(&[], 4.0, 0, &mut work).unwrap();
+        let bounds = Rect {
+            width: 40.0,
+            height: 20.0,
+            ..Rect::default()
+        };
+        let at = |x, y| knot(Point { x, y }, Axis::Horizontal);
+        let span = GutterSpan {
+            leads: [(at(4.0, 2.0), Side::Right), (at(36.0, 18.0), Side::Left)],
+            contacts: [point([0.0, 2.0]), point([40.0, 18.0])],
+            prefer_row_gutter: false,
+            runways: None,
+        };
+        let mut used = LaneUse::new(8.0);
+        used.record(
+            &[at(4.0, 18.0), at(20.0, 18.0), at(20.0, 2.0), at(36.0, 2.0)],
+            &mut work,
+        )
+        .unwrap();
+        let route = card_channel(&router, span, bounds, [&[]; 2], &used, 8.0, &mut work)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            route,
+            [
+                at(4.0, 2.0),
+                at(12.0, 2.0),
+                at(12.0, 10.0),
+                at(28.0, 10.0),
+                at(28.0, 18.0),
+                at(36.0, 18.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn separated_track_can_use_an_unmarked_border_lead() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let router = OrthoRouter::new(&[], 4.0, 0, &mut work).unwrap();
+        let bounds = Rect {
+            width: 60.0,
+            height: 62.0,
+            ..Rect::default()
+        };
+        let at = |x, y| knot(Point { x, y }, Axis::Vertical);
+        let span = GutterSpan {
+            leads: [(at(50.0, 26.0), Side::Bottom), (at(10.0, 48.0), Side::Top)],
+            contacts: [point([50.0, 12.0]), point([10.0, 62.0])],
+            prefer_row_gutter: false,
+            runways: None,
+        };
+        let mut used = LaneUse::new(8.0);
+        for y in [29.0, 37.0, 45.0] {
+            used.record(&[at(10.0, y), at(50.0, y)], &mut work).unwrap();
+        }
+        let path = [at(50.0, 26.0), at(50.0, 48.0), at(10.0, 48.0)];
+        assert!(
+            used.separate(&path, &router, span, [false; 2], bounds, &mut work)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            used.separate(&path, &router, span, [false, true], bounds, &mut work)
+                .unwrap()
+                .unwrap(),
+            [at(50.0, 26.0), at(50.0, 56.0), at(10.0, 56.0)]
+        );
+    }
 
     #[test]
     fn facing_leads_on_one_track_use_a_short_z() {

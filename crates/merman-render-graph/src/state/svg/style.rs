@@ -276,6 +276,7 @@ pub(super) fn write_state_css<I>(
     out: &mut impl SvgOutput,
     diagram_id: I,
     style_plan: &crate::state::StateStylePlan,
+    canonical: bool,
 ) -> Result<()>
 where
     I: SvgDiagramIdValue,
@@ -730,8 +731,7 @@ where
         r#"#{} [data-look="neo"].statediagram-cluster rect{{fill:{};stroke:{};stroke-width:{};}}"#,
         id, main_bkg, neo_cluster_stroke, neo_stroke_width
     );
-    #[cfg(feature = "layout-shoal")]
-    if theme.is_neo() {
+    if canonical && theme.is_neo() {
         // Shoal tags region groups with data-et. Keep their Neo stroke and palette precedence.
         let _ = write!(
             &mut css,
@@ -918,7 +918,7 @@ mod tests {
         _config: &serde_json::Value,
     ) -> String {
         let mut css = String::new();
-        write_state_css(&mut css, diagram_id, plan).expect("write State CSS");
+        write_state_css(&mut css, diagram_id, plan, false).expect("write State CSS");
         css
     }
 
@@ -1015,7 +1015,7 @@ mod tests {
         let meter = OperationWorkMeter::new(policy);
         let mut out = BoundedSvgOutput::new(&meter);
 
-        let error = write_state_css(&mut out, "st", &plan)
+        let error = write_state_css(&mut out, "st", &plan, false)
             .expect_err("the first class rule must cross the SVG byte ceiling");
 
         assert!(matches!(

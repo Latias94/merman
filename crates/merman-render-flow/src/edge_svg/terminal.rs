@@ -107,6 +107,7 @@ impl FlowchartEdgeTerminal<'_> {
             None,
             #[cfg(feature = "layout-layered")]
             None,
+            false,
             scratch,
         )
     }
@@ -117,6 +118,7 @@ impl FlowchartEdgeTerminal<'_> {
         geometry: FlowchartEdgeSvgGeometry<'_>,
         after_paint_d: Option<&str>,
         #[cfg(feature = "layout-layered")] axes: Option<&[merman_render_core::route_types::Axis]>,
+        separate_cutout_markers: bool,
         scratch: &mut FlowchartEdgeSvgScratch,
     ) -> Result<()> {
         let ctx = &self.context;
@@ -156,8 +158,10 @@ impl FlowchartEdgeTerminal<'_> {
             scratch.class_attr.push_str(" transition");
         }
         scratch.marker_attrs.clear();
-        ctx.marker_plan
-            .push_edge_marker_attributes_for(&mut scratch.marker_attrs, key)?;
+        if !separate_cutout_markers {
+            ctx.marker_plan
+                .push_edge_marker_attributes_for(&mut scratch.marker_attrs, key)?;
+        }
         if ctx.label_cutout {
             crate::svg::edge_label_cutout::write_attribute(
                 &mut scratch.marker_attrs,
@@ -191,6 +195,11 @@ impl FlowchartEdgeTerminal<'_> {
         };
         ctx.work_meter.checkpoint(OperationPhase::Emit)?;
         let rewritten_style = path.append_to(out, source_style_svg_bytes, ctx.work_meter)?;
+        if separate_cutout_markers {
+            path.open_cutout_marker_carrier(out, source_style_svg_bytes, ctx.work_meter)?;
+            ctx.marker_plan.push_edge_marker_attributes_for(out, key)?;
+            out.push_str("/>");
+        }
         for surface in ctx.surface_layers {
             ctx.work_meter.charge_emit_work(d.len().div_ceil(16) + 1)?;
             out.push_str(r#"<g class="merman-edge-surface-ink" aria-hidden="true" pointer-events="none" clip-path="url(#"#);
@@ -203,6 +212,10 @@ impl FlowchartEdgeTerminal<'_> {
             path.write_surface_path(out, &surface.color, rewritten_style.as_deref())?;
             if ctx.label_cutout {
                 crate::svg::edge_label_cutout::write_attribute(out, self.edge_dom_id);
+            }
+            if separate_cutout_markers {
+                out.push_str("/>");
+                path.open_cutout_marker_carrier(out, source_style_svg_bytes, ctx.work_meter)?;
             }
             ctx.marker_plan
                 .push_surface_marker_attributes_for(out, (key, surface.clip))?;

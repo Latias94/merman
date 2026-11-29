@@ -1,0 +1,34 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart LR
+  User([End User Browser]) -->|HTTPS| CDN[Edge CDN]
+  Mobile([Mobile App]) -->|HTTPS| CDN
+  subgraph VPC["Production Cloud VPC"]
+    subgraph Edge["Ingress & Auth"]
+      CDN -->|TLS| WAF{WAF & Rate Limit}
+      WAF -->|429| Reject[Throttle Sink]
+      WAF -->|allow| GW[API Gateway]
+      GW -->|verify| Auth[JWT / OAuth Service]
+      Auth -->|claims| GW
+    end
+    subgraph Core["Application Services"]
+      GW -->|gRPC| Orders[Order Service]
+      GW -->|gRPC| Catalog[Catalog Service]
+      Orders -->|reserve| Inventory[Inventory Service]
+      Orders -->|charge| Billing[Billing Service]
+      Billing -.->|retry| Orders
+    end
+    subgraph Data["Persistence & Async"]
+      Orders -->|write| PG[(Primary Postgres)]
+      Catalog -->|read| Redis[(Redis Cache)]
+      Catalog -->|miss| PG
+      Orders -->|publish| Kafka([Event Bus])
+      Kafka -->|consume| Analytics[(ClickHouse OLAP)]
+      Kafka -->|consume| Notify[Notification Worker]
+    end
+  end
+  Billing -->|PCI| Stripe[External Stripe API]
+  Notify -->|webhook| User

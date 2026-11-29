@@ -471,6 +471,7 @@ pub(crate) fn layout_architecture_shoal(
     let mut nodes = Vec::with_capacity(n);
     let mut profiles = Vec::with_capacity(n);
     let mut titles = Vec::with_capacity(n);
+    let mut junctions = Vec::new();
     let mut bottom_pitch = vec![None; n];
     let mut bottom_ordinal = vec![0; n];
     let junction_pitch = merman_layout_shoal::Spacing::default()
@@ -483,6 +484,10 @@ pub(crate) fn layout_architecture_shoal(
     for (index, node) in model.nodes.iter().enumerate() {
         work.charge_adapter(1)?;
         let junction = node.node_type == ArchitectureNodeKind::Junction;
+        let seq = sequence(index, &work)?;
+        if junction {
+            junctions.push(NodeId(seq));
+        }
         let radius = native.map_or_else(
             || {
                 if node.icon.is_none() && node.icon_text.as_deref().is_none_or(str::is_empty) {
@@ -493,8 +498,6 @@ pub(crate) fn layout_architecture_shoal(
             },
             |style| style.radius,
         );
-        // Keep the measured routing box for junction leads and clip the terminals
-        // to the visible junction contour.
         let shape = junction_shapes[index];
         let profile = if junction {
             shape.profile()
@@ -515,8 +518,11 @@ pub(crate) fn layout_architecture_shoal(
             )?
         };
         let half = icon / 2.0;
-        let mut w = icon.max(shape.size.width) / 2.0;
-        let mut h = icon.max(shape.size.height) / 2.0;
+        let [mut w, mut h] = if junction {
+            [shape.size.width / 2.0, shape.size.height / 2.0]
+        } else {
+            [half; 2]
+        };
         let title = title.map(|text| {
             let anchor = if bottom_degree[index] == 0 {
                 Point { x: 0.0, y: half }
@@ -558,7 +564,7 @@ pub(crate) fn layout_architecture_shoal(
         nodes.push(MeasuredNode {
             size,
             contour,
-            seq: sequence(index, &work)?,
+            seq,
             parent: parents[index],
             port_span: Some(horizontal_port_span),
             perpendicular_port_span: Some(vertical_port_span),
@@ -637,9 +643,12 @@ pub(crate) fn layout_architecture_shoal(
             }
         }
     }
-    let geometry = crate::layout_work::measure_layout_solve!(grid::layout_with_control(
+    let geometry = crate::layout_work::measure_layout_solve!(grid::layout_with_placement_hints(
         &measured,
-        &alignments,
+        grid::PlacementHints {
+            alignments: &alignments,
+            junctions: &junctions,
+        },
         &options,
         &mut work,
     ))

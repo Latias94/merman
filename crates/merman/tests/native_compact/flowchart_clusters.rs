@@ -34,6 +34,7 @@ fn assert_axes(actual: &[f64], expected: &[f64]) {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 fn world_shafts(root: roxmltree::Node<'_, '_>) -> Vec<Vec<f64>> {
     shaft_nodes(root)
         .zip(shafts(root))
@@ -48,6 +49,7 @@ fn world_shafts(root: roxmltree::Node<'_, '_>) -> Vec<Vec<f64>> {
         .collect()
 }
 
+#[cfg(feature = "layout-dagre")]
 fn assert_world_shafts(parity: roxmltree::Node<'_, '_>, compact: roxmltree::Node<'_, '_>) {
     let parity = world_shafts(parity);
     let compact = world_shafts(compact);

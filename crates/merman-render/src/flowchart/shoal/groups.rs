@@ -2,8 +2,10 @@ use super::{FlowchartMeasurement, FlowchartRenderModelRef, direction, direction_
 use crate::Result;
 use crate::flowchart::FlowchartLayoutSettings;
 use crate::graph_layout::ir::{
-    Direction, Endpoint, MeasuredGraph, MeasuredGroup, Size, SolvedGroup, TitlePosition,
+    Direction, Endpoint, MeasuredGraph, MeasuredGroup, Side, Size, SolvedGraph, SolvedGroup,
+    TitlePosition,
 };
+use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{LayoutCluster, LayoutLabel};
 use kurbo::Insets;
@@ -245,4 +247,97 @@ pub(super) fn project(
         })
         .collect();
     (clusters, struck_group_titles)
+}
+
+pub(super) fn protect_agentflow_titles(
+    graph: &mut MeasuredGraph,
+    solved: &SolvedGraph,
+    solve: impl FnOnce(
+        &MeasuredGraph,
+        &mut OperationLayoutWorkControl,
+    ) -> Result<(SolvedGraph, GraphPlacement)>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<Option<(SolvedGraph, GraphPlacement)>> {
+    if solved.border_stitches.is_empty() {
+        return Ok(None);
+    }
+    let pressure = agentflow_title_pressure(solved, work)?;
+    let mut changed = false;
+    for ((group, placed), &pressed) in graph.groups.iter_mut().zip(&solved.groups).zip(&pressure) {
+        work.charge_adapter(0)?;
+        if pressed
+            && group.title_position == TitlePosition::TopAuto
+            && let Some(title) = &placed.title
+        {
+            // Reserve the opposite shoulder so the return can keep its own approach.
+            group.title_position = if title.x >= placed.rect.center().x {
+                TitlePosition::TopLeft
+            } else {
+                TitlePosition::TopRight
+            };
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let (candidate, placement) = solve(graph, work)?;
+    let remaining = agentflow_title_pressure(&candidate, work)?;
+    let improved = remaining != pressure
+        && remaining
+            .iter()
+            .zip(&pressure)
+            .all(|(&after, &before)| !after || before)
+        && candidate
+            .groups
+            .iter()
+            .zip(&solved.groups)
+            .all(|(after, before)| !after.title_struck || before.title_struck);
+    Ok(improved.then_some((candidate, placement)))
+}
+
+fn agentflow_title_pressure(
+    solved: &SolvedGraph,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<Vec<bool>> {
+    let pitch = merman_layout_shoal::Spacing::default().port_pitch;
+    work.charge_adapter(work.checked_add(solved.groups.len(), solved.border_stitches.len())?)?;
+    let mut pressure: Vec<_> = solved
+        .groups
+        .iter()
+        .map(|group| group.title_struck)
+        .collect();
+    let mut lanes = Vec::new();
+    for stitch in &solved.border_stitches {
+        work.charge_adapter(0)?;
+        if stitch.side != Side::Top || solved.groups[stitch.group as usize].title.is_none() {
+            continue;
+        }
+        let points = &solved.edges[stitch.edge].points;
+        let port = points[stitch.point];
+        let (Some(before), Some(after)) = (
+            stitch.point.checked_sub(1).and_then(|i| points.get(i)),
+            points.get(stitch.point + 1),
+        ) else {
+            continue;
+        };
+        if (before.y > port.y) != (after.y > port.y) {
+            lanes.push((stitch.group as usize, port.x, after.y > port.y));
+        }
+    }
+    let levels = lanes.len().checked_ilog2().unwrap_or(0) as usize + 1;
+    work.charge_adapter(work.checked_mul(lanes.len(), levels)?)?;
+    lanes.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    for pair in lanes.windows(2) {
+        work.charge_adapter(0)?;
+        let (group, a, enters) = pair[0];
+        let (peer, b, peer_enters) = pair[1];
+        if group == peer && enters != peer_enters && b - a < pitch {
+            let title = solved.groups[group].title.as_ref().expect("title lane");
+            if (a.midpoint(b) - title.x).abs() <= title.width / 2.0 + pitch {
+                pressure[group] = true;
+            }
+        }
+    }
+    Ok(pressure)
 }

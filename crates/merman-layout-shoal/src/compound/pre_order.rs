@@ -2,9 +2,11 @@ use super::hierarchy::Hierarchy;
 use super::sides::flow_sides;
 use crate::flat::{self, Expanded};
 use crate::work::{LayoutResult, Work, filled, reserved};
-use crate::{Endpoint, Graph, GroupId, LayoutError, Options, Side, WorkError};
+use crate::{
+    Endpoint, Graph, GroupId, LayoutError, Options, PortSideHint, RankPolicy, Side, WorkError,
+};
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(super) struct Hints {
     pub(super) items: Vec<Option<f64>>,
     pub(super) ports: Vec<Option<f64>>,
@@ -67,12 +69,162 @@ fn flow_hint(
     if let Some(&vertex) = outside.and_then(|index| chain.get(index))
         && Some(ranks[vertex as usize]) == outside_rank
     {
-        let key = inside + across[vertex as usize] * 1e-6;
-        if key.is_finite() {
-            return Ok(Some(key));
-        }
+        return Ok(flow_key(inside, across[vertex as usize]));
     }
     Ok(None)
+}
+
+fn flow_key(near: f64, far: f64) -> Option<f64> {
+    let key = near + far * 1e-6;
+    key.is_finite().then_some(key)
+}
+
+#[derive(Clone, Copy, Default)]
+struct ForwardNeighbors {
+    incoming: bool,
+    targets: Option<ForwardTargets>,
+}
+
+#[derive(Clone, Copy)]
+struct ForwardTargets {
+    first: usize,
+    last: usize,
+    count: usize,
+}
+
+/// `returns` comes from the direct group chain verified in `sides::assign`.
+/// With unit spans, full member coverage, and unique edges, each group is one tight rank.
+/// Ordered target intervals make each DFS visit on the next rank extend a prefix of its
+/// declaration order. Shared target ports are ties, so the initial proxy order has zero crossings.
+fn forward_hints(
+    graph: &Graph,
+    hierarchy: &Hierarchy,
+    sides: &[Side],
+    returns: &[bool],
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Hints>> {
+    let nodes = graph.nodes.len();
+    let groups = graph.groups.len();
+    if nodes > graph.edges.len().saturating_mul(2) {
+        // Full coverage needs at least one forward incidence per member.
+        return Ok(None);
+    }
+    work.charge(nodes)?;
+    let mut neighbors = filled(nodes, ForwardNeighbors::default())?;
+    for (edge, &returning) in graph.edges.iter().zip(returns) {
+        work.visit(1)?;
+        if returning {
+            continue;
+        }
+        let (Endpoint::Node(from), Endpoint::Node(to)) = (edge.source, edge.target) else {
+            return Ok(None);
+        };
+        let (from, to) = (from.0 as usize, to.0 as usize);
+        if graph.nodes[from].parent == graph.nodes[to].parent
+            || edge.min_rank_span > 1
+            || edge.source_port != PortSideHint::Auto
+            || edge.target_port != PortSideHint::Auto
+        {
+            return Ok(None);
+        }
+        let target = hierarchy.node_slots[to];
+        neighbors[to].incoming = true;
+        let targets = neighbors[from].targets.get_or_insert(ForwardTargets {
+            first: target,
+            last: target,
+            count: 0,
+        });
+        targets.first = targets.first.min(target);
+        targets.last = targets.last.max(target);
+        targets.count += 1;
+    }
+
+    let items = nodes
+        .checked_add(groups)
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    work.charge(items)?;
+    let mut keys = filled(items, None)?;
+    for (group, level) in hierarchy.levels[..groups].iter().enumerate() {
+        work.visit(1)?;
+        let Some(&Endpoint::Node(first)) = level.items.first() else {
+            return Ok(None);
+        };
+        let first = neighbors[first.0 as usize];
+        let mut previous_target = None;
+        let mut leaves = Leaves::default();
+        let middle = (level.items.len() - 1) as f64 * 0.5;
+        for (slot, &item) in level.items.iter().enumerate() {
+            work.visit(1)?;
+            let Endpoint::Node(node) = item else {
+                return Ok(None);
+            };
+            let id = node.0 as usize;
+            let member = neighbors[id];
+            let spec = &graph.nodes[id];
+            // Every tier has a forward contact on each available side of the chain.
+            // Check that every member participates on those same sides.
+            if member.incoming != first.incoming
+                || member.targets.is_some() != first.targets.is_some()
+                || spec.effective_order_hint().is_some()
+                || spec.boundary.is_some()
+                || spec.pin != 0
+                || spec.group_proxy
+            {
+                return Ok(None);
+            }
+            if let Some(targets) = member.targets {
+                // Coverage and ordered intervals force every interior slot to belong to this
+                // source. Extra occurrences are parallel edges, which insert a proxy rank.
+                if previous_target.is_some_and(|previous| previous > targets.first)
+                    || targets.count != targets.last - targets.first + 1
+                {
+                    return Ok(None);
+                }
+                previous_target = Some(targets.last);
+            }
+            let mean = slot as f64 - middle;
+            keys[id] = Some(mean);
+            leaves.include(Leaves {
+                count: 1,
+                mean,
+                ..Leaves::default()
+            });
+        }
+        keys[nodes + group] = Some(leaves.mean);
+    }
+
+    work.charge(hierarchy.borders.len())?;
+    let mut ports = reserved(hierarchy.borders.len())?;
+    let (start, end) = flow_sides(graph.direction);
+    for (border, &side) in hierarchy.borders.iter().zip(sides) {
+        work.visit(1)?;
+        let edge = graph.edges[border.edge];
+        let (Endpoint::Node(from), Endpoint::Node(to)) = (edge.source, edge.target) else {
+            return Ok(None);
+        };
+        let (near, far) = if border.outgoing {
+            (from, to)
+        } else {
+            (to, from)
+        };
+        let far = keys[far.0 as usize];
+        let forward_face = if border.outgoing { end } else { start };
+        let hint = if !returns[border.edge] && side == forward_face {
+            keys[near.0 as usize]
+                .zip(far)
+                .and_then(|(near, far)| flow_key(near, far))
+                .or(far)
+        } else {
+            far
+        };
+        ports.push(hint);
+    }
+    work.finish()?;
+    Ok(Some(Hints {
+        items: keys,
+        ports,
+        flat_crossings: 0,
+    }))
 }
 
 pub(super) fn ordered(
@@ -100,6 +252,30 @@ pub(super) fn ordered(
             return Ok(None);
         }
     }
+    if options.rank_policy == RankPolicy::TightenedLongestPath
+        && let Some(returns) = root_returns
+        && let Some(hints) = forward_hints(graph, hierarchy, sides, returns, work)?
+    {
+        return Ok(Some(hints));
+    }
+    proxy_hints(
+        graph,
+        hierarchy,
+        options,
+        (sides, root_returns),
+        expanded,
+        work,
+    )
+}
+
+fn proxy_hints(
+    graph: &Graph,
+    hierarchy: &Hierarchy,
+    options: &Options,
+    (sides, root_returns): (&[Side], Option<&[bool]>),
+    expanded: &mut Expanded,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Hints>> {
     let nodes = graph.nodes.len();
     let root = graph.groups.len();
     let items = nodes
@@ -288,6 +464,136 @@ mod tests {
         Axis, Direction, EdgeSpec, GroupSpec, NodeId, NodeSpec, NoopWorkControl, PortSideHint,
         Size, WorkControl,
     };
+
+    fn serial_chain() -> Graph {
+        let mut graph = Graph {
+            groups: (0..3).map(GroupSpec::new).collect(),
+            ..Graph::default()
+        };
+        for tier in 0..3 {
+            for declaration in [2, 0, 1] {
+                let mut node = NodeSpec::new(Size::default(), 3 * tier + declaration);
+                node.parent = Some(GroupId(2 - tier));
+                graph.nodes.push(node);
+            }
+        }
+        for (from, to) in [
+            (0, 3),
+            (1, 4),
+            (2, 5),
+            (3, 6),
+            (4, 7),
+            (5, 8),
+            (1, 5),
+            (8, 2),
+        ] {
+            graph
+                .edges
+                .push(EdgeSpec::new(NodeId(from).into(), NodeId(to).into()));
+        }
+        graph
+    }
+
+    fn serial_inputs(graph: &Graph, options: &Options) -> (Hierarchy, Vec<Side>, Vec<bool>) {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let hierarchy = build(graph, options, &mut work).unwrap();
+        let (sides, returns) = sides::assign(graph, &hierarchy, options, &mut work).unwrap();
+        let returns = returns.expect("direct group chain");
+        assert!(returns.last().is_some_and(|&returning| returning));
+        (hierarchy, sides, returns)
+    }
+
+    struct Budget(usize);
+
+    impl WorkControl for Budget {
+        fn check(&mut self) -> Result<(), WorkError> {
+            Ok(())
+        }
+
+        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn serial_preorder_matches_proxy_under_a_tighter_budget() {
+        for direction in [
+            Direction::Down,
+            Direction::Up,
+            Direction::Right,
+            Direction::Left,
+        ] {
+            let graph = Graph {
+                direction,
+                ..serial_chain()
+            };
+            let options = Options::default();
+            let (hierarchy, sides, returns) = serial_inputs(&graph, &options);
+            let ports = (&sides[..], Some(&returns[..]));
+            let mut expanded = Expanded::default();
+            let mut run = |budget: &mut Budget| {
+                ordered(
+                    &graph,
+                    &hierarchy,
+                    &options,
+                    ports,
+                    &mut expanded,
+                    &mut Work::new(budget),
+                )
+            };
+
+            let mut budget = Budget(usize::MAX);
+            let actual = run(&mut budget).unwrap().unwrap();
+            let units = usize::MAX - budget.0;
+            assert_eq!(run(&mut Budget(units)).unwrap().unwrap(), actual);
+            assert_eq!(
+                run(&mut Budget(units - 1)),
+                Err(WorkError::Interrupted.into())
+            );
+            let mut reference = |work: &mut Work<'_>| {
+                proxy_hints(&graph, &hierarchy, &options, ports, &mut expanded, work)
+            };
+            assert_eq!(
+                reference(&mut Work::new(&mut Budget(units))),
+                Err(WorkError::Interrupted.into())
+            );
+            assert_eq!(
+                reference(&mut Work::new(&mut NoopWorkControl))
+                    .unwrap()
+                    .unwrap(),
+                actual
+            );
+        }
+    }
+
+    #[test]
+    fn serial_preorder_falls_back_for_uncovered_members_inversions_and_parallel_edges() {
+        let mut uncovered = serial_chain();
+        uncovered.edges.remove(0);
+        let mut inverted = serial_chain();
+        inverted
+            .edges
+            .insert(0, EdgeSpec::new(NodeId(0).into(), NodeId(4).into()));
+        let mut parallel = serial_chain();
+        parallel.edges.insert(0, parallel.edges[0]);
+        let options = Options::default();
+        for graph in [uncovered, inverted, parallel] {
+            let (hierarchy, sides, returns) = serial_inputs(&graph, &options);
+            assert_eq!(
+                forward_hints(
+                    &graph,
+                    &hierarchy,
+                    &sides,
+                    &returns,
+                    &mut Work::new(&mut NoopWorkControl)
+                )
+                .unwrap(),
+                None
+            );
+        }
+    }
 
     fn fan() -> Graph {
         let mut graph = Graph {

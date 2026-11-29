@@ -738,6 +738,10 @@ pub fn render_er_diagram_svg_model(
         None
     };
     #[cfg(feature = "layout-shoal")]
+    let automatic_caption = native
+        .filter(|_| uses_canonical_routes && relationship_label_surface.is_none())
+        .and_then(|native| native.automatic_caption);
+    #[cfg(feature = "layout-shoal")]
     let cutout_labels = uses_canonical_routes
         && relationship_label_surface.as_deref().map_or_else(
             || {
@@ -1063,6 +1067,29 @@ pub fn render_er_diagram_svg_model(
     out.checkpoint()?;
     if options.include_edges {
         #[cfg(feature = "layout-shoal")]
+        let caption_cutouts = if automatic_caption.is_some() || cutout_labels {
+            options.work_meter.charge_emit_work(edges.len())?;
+            Some(cutout::CaptionCutouts::new(
+                edges.iter().filter_map(|edge| {
+                    let label = edge.label.as_ref()?;
+                    let relation = model
+                        .relationships
+                        .get(er_rel_idx_from_edge_id(&edge.id)?)?;
+                    if relation.role_a.trim().is_empty() {
+                        return None;
+                    }
+                    let bounds = kurbo::Rect::from_center_size(
+                        (label.x + translate_x, label.y + translate_y),
+                        (label.width, label.height),
+                    );
+                    Some(automatic_caption.map_or(bounds, |plate| plate.footprint(bounds)))
+                }),
+                options.work_meter,
+            )?)
+        } else {
+            None
+        };
+        #[cfg(feature = "layout-shoal")]
         let mut paint_scratch = CanonicalPaintScratch::default();
         let mut points_json = Vec::new();
         let mut points_base64 = String::new();
@@ -1103,7 +1130,7 @@ pub fn render_er_diagram_svg_model(
                     content_bounds.min_y = content_bounds.min_y.min(painted.bounds.y0);
                     content_bounds.max_x = content_bounds.max_x.max(painted.bounds.x1);
                     content_bounds.max_y = content_bounds.max_y.max(painted.bounds.y1);
-                    canonical_paint_bounds = cutout_labels.then_some(painted.bounds);
+                    canonical_paint_bounds = caption_cutouts.as_ref().map(|_| painted.bounds);
                     break 'path (painted.d, painted.points);
                 }
                 let points = if is_layered_layout {
@@ -1244,23 +1271,50 @@ pub fn render_er_diagram_svg_model(
                 None
             };
             #[cfg(feature = "layout-shoal")]
-            let mut caption_cutout = None;
-            #[cfg(feature = "layout-shoal")]
-            if let Some((bounds, label)) = canonical_paint_bounds.zip(e.label.as_ref())
-                && er_rel_idx_from_edge_id(&e.id)
-                    .and_then(|index| model.relationships.get(index))
-                    .is_some_and(|relation| !relation.role_a.trim().is_empty())
+            let (caption_cutout, separate_caption_markers) = if let (Some(bounds), Some(captions)) =
+                (canonical_paint_bounds, &caption_cutouts)
             {
-                let gap = kurbo::Rect::from_center_size(
-                    (label.x + translate_x, label.y + translate_y),
-                    (label.width, label.height),
-                );
-                if bounds.intersect(gap).area() > 0.0 {
+                let holes = captions.shaft_holes(
+                    d,
+                    bounds,
+                    native.map_or(0.5, |style| style.connector_width / 2.0),
+                    kurbo::Vec2::ZERO,
+                    options.work_meter,
+                )?;
+                if holes.is_empty() {
+                    (None, false)
+                } else {
                     let id = format!("{diagram_id}_er-edge-label-{edge_index}");
-                    cutout::write_defs(&mut out, &id, bounds, 1.0, &[gap], options.work_meter)?;
-                    caption_cutout = Some(id);
+                    cutout::write_defs(&mut out, &id, bounds, 1.0, &holes, options.work_meter)?;
+                    let separate = shifted.len() >= 2
+                        && [
+                            (true, e.start_marker.as_deref()),
+                            (false, e.end_marker.as_deref()),
+                        ]
+                        .into_iter()
+                        .any(|(start, marker)| {
+                            let (tip, shoulder) = if start {
+                                (&shifted[0], &shifted[1])
+                            } else {
+                                (&shifted[shifted.len() - 1], &shifted[shifted.len() - 2])
+                            };
+                            marker
+                                .and_then(|name| {
+                                    super::markers::er_marker_paint_bounds(
+                                        name,
+                                        data_look == "neo",
+                                        tip,
+                                        shoulder,
+                                        start,
+                                    )
+                                })
+                                .is_some_and(|ink| holes.iter().any(|hole| hole.overlaps(ink)))
+                        });
+                    (Some(id), separate)
                 }
-            }
+            } else {
+                (None, false)
+            };
 
             // The standard Base64 alphabet is safe in a quoted XML attribute.
             let _ = write!(
@@ -1280,8 +1334,8 @@ pub fn render_er_diagram_svg_model(
                 points_base64,
                 escape_attr(data_look)
             );
-            if let Some(id) = marker_cutout {
-                let _ = write!(&mut out, r#" mask="url(#{})""#, escape_attr(&id));
+            if let Some(id) = &marker_cutout {
+                let _ = write!(&mut out, r#" mask="url(#{})""#, escape_attr(id));
             }
             #[cfg(feature = "layout-shoal")]
             if let Some(id) = caption_cutout {
@@ -1295,6 +1349,14 @@ pub fn render_er_diagram_svg_model(
                 .end_marker
                 .as_deref()
                 .map(|marker| er_unified_marker_id(diagram_id, marker));
+            #[cfg(feature = "layout-shoal")]
+            if separate_caption_markers {
+                out.push_str(" />");
+                cutout::open_marker_carrier(&mut out, d, options.work_meter)?;
+                if let Some(id) = &marker_cutout {
+                    let _ = write!(&mut out, r#" mask="url(#{})""#, escape_attr(id));
+                }
+            }
             if let Some(marker) = &start_marker_id {
                 let _ = write!(&mut out, r#" marker-start="url(#{})""#, escape_attr(marker));
             }
@@ -1418,6 +1480,11 @@ pub fn render_er_diagram_svg_model(
                     fmt(cx),
                     fmt(cy)
                 );
+                #[cfg(feature = "layout-shoal")]
+                if let Some(plate) = automatic_caption {
+                    let _ =
+                        plate.write(&mut out, kurbo::Rect::from_center_size((0.0, 0.0), (w, h)));
+                }
                 // Layout reserves the padded group, but computeLabelTransform centers
                 // the text's ink bbox, including its local origin and asymmetry.
                 let (label_tx, label_ty) = svg_relationship

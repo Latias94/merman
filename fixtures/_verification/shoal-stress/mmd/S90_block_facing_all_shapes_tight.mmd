@@ -1,0 +1,24 @@
+---
+config:
+  layout: shoal
+  block:
+    padding: 4
+---
+block-beta
+  columns 4
+  A(("Entry")) B{"Decision"} C(["Worker"]) D[("DB")]
+  E{{"Policy"}} F[/"Transform"/] G((("Ring"))) H["Sink"]
+  I["Log"] J["Cache"] K["Queue"] L["Audit"]
+  A -- "req" --> B
+  B -- "ack" --> A
+  B -- "fast" --> C
+  B -- "slow" --> C
+  B -- "bulk" --> C
+  C -- "write" --> D
+  E -- "rule" --> B
+  F -- "feed" --> G
+  G -- "flush" --> H
+  F -- "cross" --> H
+  B -- "diag" --> G
+  J -- "self" --> J
+  J -- "skip" --> L

@@ -1,7 +1,7 @@
 #[cfg(test)]
 use crate::{
-    Error, layout_backend::diagnostic_elk_algorithm, layout_work::OperationLayoutWorkControl,
-    math::MathRenderer, resources::OperationWorkMeter, text::TextMeasurer,
+    Error, layout_backend::diagnostic_elk_algorithm, math::MathRenderer,
+    resources::OperationWorkMeter, text::TextMeasurer,
 };
 use crate::{Result, model::FlowchartLayout};
 #[cfg(test)]
@@ -10,6 +10,8 @@ use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
 use merman_model::presentation::PresentationConfig;
 #[cfg(test)]
 use merman_model::presentation::{PresentationDiagram, RenderSemanticModel};
+#[cfg(test)]
+use merman_render_core::layout_work::OperationLayoutWorkControl;
 pub(crate) use merman_render_flow::elk::FlowchartElkLayoutExecution;
 #[cfg(test)]
 use merman_render_flow::elk::build_flowchart_elk_graph_with_render_labels_and_work_control;

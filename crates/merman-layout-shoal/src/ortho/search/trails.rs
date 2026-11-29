@@ -25,6 +25,7 @@ fn find(lines: &[Line], fixed: f64) -> Result<usize, usize> {
 pub(in crate::ortho) struct Trails {
     lines: [Vec<Line>; 2],
     pending: Vec<OrthoSegment>,
+    pub(in crate::ortho) spacing: f64,
 }
 
 impl Trails {
@@ -110,10 +111,25 @@ impl Trails {
         let mut cost = 0.0;
         let parallel = &self.lines[axis];
         work.visit(parallel.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
-        if let Ok(row) = find(parallel, leg.fixed) {
-            for [a, b] in parallel[row].spans() {
+        let occupied = if self.spacing > 0.0 {
+            let first = parallel.partition_point(|line| line.fixed < leg.fixed - self.spacing);
+            &parallel[first..]
+        } else {
+            find(parallel, leg.fixed).map_or(&[][..], |row| &parallel[row..row + 1])
+        };
+        for line in occupied {
+            work.visit(usize::from(self.spacing > 0.0))?;
+            if line.fixed > leg.fixed + self.spacing {
+                break;
+            }
+            if line.fixed != leg.fixed && (line.fixed - leg.fixed).abs() >= self.spacing {
+                continue;
+            }
+            for [a, b] in line.spans() {
                 work.visit(1)?;
-                cost += (b.min(leg.max) - a.max(leg.min)).max(0.0) * OVERLAP_COST;
+                let overlap = b.min(leg.max) - a.max(leg.min);
+                // Cost must be additive when a visibility event splits a straight leg.
+                cost += overlap.max(0.0) * OVERLAP_COST;
             }
         }
         let crossing = &self.lines[1 - axis];
@@ -139,6 +155,10 @@ impl Trails {
         }
         Ok(cost)
     }
+
+    pub(in crate::ortho) fn is_empty(&self) -> bool {
+        self.lines.iter().all(Vec::is_empty)
+    }
 }
 
 #[cfg(test)]
@@ -149,6 +169,28 @@ mod tests {
 
     fn point(x: f64, y: f64) -> RoutePoint {
         RoutePoint::new(x, y, Axis::Horizontal)
+    }
+
+    #[test]
+    fn parallel_clearance_cost_survives_visibility_subdivision() {
+        let mut trails = Trails {
+            spacing: 32.0,
+            ..Trails::default()
+        };
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        trails
+            .record(&[point(0.0, 0.0), point(60.0, 0.0)], &mut work)
+            .unwrap();
+        let mut cost = |a, b| {
+            let leg = OrthoSegment::between(point(a, 1.0), point(b, 1.0)).unwrap();
+            trails.cost(leg, None, &mut work).unwrap()
+        };
+        assert_eq!(cost(0.0, 60.0), 60.0 * OVERLAP_COST);
+        assert_eq!(
+            cost(0.0, 28.0) + cost(28.0, 32.0) + cost(32.0, 60.0),
+            cost(0.0, 60.0)
+        );
     }
 
     #[test]

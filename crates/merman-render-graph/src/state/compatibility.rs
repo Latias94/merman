@@ -349,6 +349,9 @@ pub(crate) struct StateEdgeLabelPaint {
     pub(crate) canvas: Color,
     pub(crate) node: Color,
     pub(crate) border: Color,
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) automatic_caption:
+        Option<merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption>,
 }
 
 /// State look, paint and typography shared by layout and SVG emission.
@@ -450,6 +453,8 @@ impl StateCompatibilityPlan {
                 canvas,
                 node: surface,
                 border,
+                #[cfg(feature = "layout-shoal")]
+                automatic_caption: merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption::for_theme(theme, background),
             });
         let (label_background, edge_label_background) = if native_edge_label_paint.is_some() {
             (String::new(), String::new())

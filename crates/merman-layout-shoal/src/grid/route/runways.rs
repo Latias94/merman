@@ -368,7 +368,7 @@ mod tests {
             Blockage::Middle(_)
         ));
         let tracks = [&[30.0, 70.0][..], &[35.0][..]];
-        let used = LaneUse::default();
+        let used = LaneUse::new(0.0);
         let card = card_channel(&router, span, bounds, tracks, &used, 4.0, &mut work)
             .unwrap()
             .unwrap();

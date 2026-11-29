@@ -123,11 +123,7 @@ pub(crate) enum RouteContract {
         )
     ))]
     Grid(merman_render_core::graph_layout::mermaid_grid::GridPaint),
-    #[cfg(any(
-        feature = "diagram-flowchart",
-        feature = "diagram-swimlane",
-        feature = "diagram-agentflow"
-    ))]
+    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
     Swimlane,
     /// Axes indexed by semantic occurrence, including holes for hidden edges.
     #[cfg(all(

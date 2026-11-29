@@ -1,0 +1,33 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+agentflow-beta TB
+  connector User["User Prompt"]
+  flow Orchestrator["Multi-Agent Planner"]
+    P1["Decompose Goal"]@{ shape: input }
+    P2["Need Tools?"]@{ shape: decision }
+    flow Workers["Parallel Tool Agents"]
+      W1["Code Search Agent"]@{ shape: tool }
+      W2["SQL Query Agent"]@{ shape: tool }
+      W3["Web Fetch Agent"]@{ shape: tool }
+    end
+    flow Critic["Verifier Loop"]
+      V1["Check Evidence"]@{ shape: task }
+      V2["Pass?"]@{ shape: decision }
+      V1 --> V2
+    end
+    Out["Synthesize Answer"]@{ shape: task }
+    P1 --> P2
+    P2 -- code --> W1
+    P2 -- data --> W2
+    P2 -- web --> W3
+    W1 --> V1
+    W2 --> V1
+    W3 --> V1
+    V2 -- revise --> P1
+    V2 -- yes --> Out
+  end
+  User --> P1
+  Out --> User

@@ -76,6 +76,7 @@ impl RoughGeometryTarget {
 pub struct RoughPathPair {
     fill: roughr::core::OpSet<f64>,
     stroke: roughr::core::OpSet<f64>,
+    stroke_closed: bool,
     reservation: Option<crate::resources::SvgByteReservation>,
 }
 
@@ -84,6 +85,7 @@ impl RoughPathPair {
         Self {
             fill,
             stroke,
+            stroke_closed: false,
             reservation: None,
         }
     }
@@ -112,7 +114,11 @@ impl RoughPathPair {
         work_meter: &OperationWorkMeter,
         format_path: impl Fn(&roughr::core::OpSet<f64>) -> String,
     ) -> Option<(String, String)> {
-        let paths = Some((format_path(&self.fill), format_path(&self.stroke)));
+        let mut stroke = format_path(&self.stroke);
+        if self.stroke_closed && !stroke.is_empty() {
+            stroke.push('Z');
+        }
+        let paths = Some((format_path(&self.fill), stroke));
         match self.reservation {
             Some(reservation) => reconcile_hand_drawn_path(work_meter, reservation, paths),
             None => paths,
@@ -543,9 +549,46 @@ pub fn roughjs_prepare_hand_drawn_stroke_path_for_svg_path(
     work_meter: &OperationWorkMeter,
     randomness: &RoughRandomness,
 ) -> Option<roughr::core::OpSet<f64>> {
+    prepare_rough_stroke(
+        target,
+        svg_path_data,
+        roughness,
+        false,
+        work_meter,
+        randomness,
+    )
+}
+
+/// Rough open strokes whose joins meet the adjacent contour at the authored vertices.
+pub fn roughjs_prepare_pinned_stroke(
+    target: RoughGeometryTarget,
+    svg_path_data: &str,
+    roughness: f32,
+    work_meter: &OperationWorkMeter,
+    randomness: &RoughRandomness,
+) -> Option<roughr::core::OpSet<f64>> {
+    prepare_rough_stroke(
+        target,
+        svg_path_data,
+        roughness,
+        true,
+        work_meter,
+        randomness,
+    )
+}
+
+fn prepare_rough_stroke(
+    target: RoughGeometryTarget,
+    svg_path_data: &str,
+    roughness: f32,
+    preserve_vertices: bool,
+    work_meter: &OperationWorkMeter,
+    randomness: &RoughRandomness,
+) -> Option<roughr::core::OpSet<f64>> {
     let mut options = roughr::core::OptionsBuilder::default()
         .randomness(randomness.clone())
         .roughness(roughness)
+        .preserve_vertices(preserve_vertices)
         .disable_multi_stroke(false)
         .build()
         .ok()?;
@@ -562,6 +605,66 @@ pub fn roughjs_prepare_hand_drawn_stroke_path_for_svg_path(
     .ok()
 }
 
+/// Draws one closed contour, preserving its vertices for adjoining strokes and ports.
+pub fn roughjs_closed_outline(
+    path: &str,
+    max_offset: f32,
+    work_meter: &OperationWorkMeter,
+    randomness: &RoughRandomness,
+) -> Option<String> {
+    let outline = roughjs_prepare_closed_outline(
+        RoughGeometryTarget::Svg,
+        path,
+        max_offset,
+        work_meter,
+        randomness,
+    )?;
+    let mut d = super::ops_to_compact_svg_path_d(&outline);
+    if d.is_empty() {
+        return None;
+    }
+    d.push('Z');
+    Some(d)
+}
+
+pub fn roughjs_prepare_closed_outline(
+    target: RoughGeometryTarget,
+    path: &str,
+    max_offset: f32,
+    work_meter: &OperationWorkMeter,
+    randomness: &RoughRandomness,
+) -> Option<roughr::core::OpSet<f64>> {
+    let mut options = roughr::core::OptionsBuilder::default()
+        .randomness(randomness.clone())
+        .roughness(HAND_DRAWN_ROUGHNESS)
+        .max_randomness_offset(max_offset)
+        .build()
+        .ok()?;
+    controlled::generate(work_meter, target.phase(), |control| {
+        let segments = roughr::points_on_path::normalized_path_with_control(path, control)?;
+        closed_outline_ops(&segments, &mut options, control)
+    })
+    .ok()
+}
+
+fn closed_outline_ops(
+    segments: &[roughr::PathSegment],
+    options: &mut roughr::core::Options,
+    control: &mut impl roughr::work::WorkControl,
+) -> Result<roughr::core::OpSet<f64>, roughr::work::WorkError> {
+    // RoughJS emits a move before each segment. A single pass with pinned vertices can
+    // join those segments without changing where either side of a join ends.
+    options.preserve_vertices = Some(true);
+    options.disable_multi_stroke = Some(true);
+    let mut outline =
+        roughr::renderer::svg_normalized_segments_with_control::<f64>(segments, options, control)?;
+    let mut first = true;
+    outline
+        .ops
+        .retain(|op| std::mem::take(&mut first) || op.op != roughr::core::OpType::Move);
+    Ok(outline)
+}
+
 /// Hatch geometry for the upstream texture or a single pass over an opaque backing.
 #[derive(Clone, Copy)]
 pub struct RoughHachure {
@@ -569,6 +672,7 @@ pub struct RoughHachure {
     gap: f32,
     roughness: f32,
     single_pass: bool,
+    closed_outline: bool,
 }
 
 impl RoughHachure {
@@ -578,6 +682,7 @@ impl RoughHachure {
             gap,
             roughness,
             single_pass: false,
+            closed_outline: false,
         }
     }
 
@@ -587,7 +692,14 @@ impl RoughHachure {
             gap,
             roughness,
             single_pass: true,
+            closed_outline: false,
         }
+    }
+
+    /// Joins the outline of a single closed source contour after generating the hatch.
+    pub const fn with_closed_outline(mut self) -> Self {
+        self.closed_outline = true;
+        self
     }
 
     pub const fn flowchart_path(compact: bool) -> Self {
@@ -711,11 +823,15 @@ pub fn prepare_hachure_svg_path(
         )?;
         let fill =
             roughr::renderer::hachure_fill_polygons_with_control(&mut sets, &mut options, control)?;
-        let stroke = roughr::renderer::svg_normalized_segments_with_control(
-            &segments,
-            &mut options,
-            control,
-        )?;
+        let stroke = if hatch.closed_outline {
+            closed_outline_ops(&segments, &mut options, control)?
+        } else {
+            roughr::renderer::svg_normalized_segments_with_control(
+                &segments,
+                &mut options,
+                control,
+            )?
+        };
         Ok((fill, stroke))
     });
     let (fill, stroke) = match generated {
@@ -730,6 +846,7 @@ pub fn prepare_hachure_svg_path(
     Some(RoughPathPair {
         fill,
         stroke,
+        stroke_closed: hatch.closed_outline,
         reservation,
     })
 }
@@ -863,6 +980,7 @@ pub fn roughjs_prepare_paths_for_hand_drawn_solid_svg_path(
         (Some(fill), Some(stroke)) => Some(RoughPathPair {
             fill,
             stroke,
+            stroke_closed: false,
             reservation,
         }),
         _ => {
@@ -975,6 +1093,7 @@ pub fn prepare_hachure_rect(
     Some(RoughPathPair {
         fill,
         stroke,
+        stroke_closed: false,
         reservation,
     })
 }
@@ -1349,6 +1468,7 @@ fn prepare_circle(
     Some(RoughPathPair {
         fill,
         stroke,
+        stroke_closed: false,
         reservation,
     })
 }

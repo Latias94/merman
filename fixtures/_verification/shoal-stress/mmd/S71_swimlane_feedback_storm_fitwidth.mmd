@@ -1,0 +1,24 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+swimlane-beta LR
+  subgraph Lane1["Orders"]
+    O1[Draft] --> O2[Validate] --> O3[Reserve] --> O4[Confirm] --> O5[Close]
+    O2 -.->|fix1| O1
+    O3 -.->|fix2| O1
+    O4 -.->|fix3| O2
+    O5 -.->|reopen| O1
+  end
+  subgraph Lane2["Risk"]
+    R1[Score] --> R2[Review]
+  end
+  subgraph Lane3["Settlement"]
+    S1[Capture] --> S2[Reconcile]
+  end
+  O1 -->|precheck| S2
+  O2 -->|score| R1
+  R2 -->|cleared| O4
+  O4 -->|settle| S1
+  S2 -.->|dispute| O2

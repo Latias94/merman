@@ -1,0 +1,34 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+swimlane-beta LR
+  subgraph Customer["Customer Portal"]
+    C1[Submit Claim]
+    C2[Upload Extra Docs]
+    C3[Receive Payout Notice]
+  end
+  subgraph Triage["Automated Triage"]
+    T1{Risk Score?}
+    T2[Auto Approve]
+  end
+  subgraph Adjuster["Claims Adjuster"]
+    A1[Manual Inspection]
+    A2[Escalate Fraud Team]
+  end
+  subgraph Treasury["Treasury & Settlement"]
+    P1[Disburse Wire]
+    P2[(Audit Ledger)]
+  end
+  C1 -->|initial payload| T1
+  T1 -->|low risk| T2
+  T1 -->|medium risk| A1
+  T1 -->|high risk| A2
+  A1 -->|need proof| C2
+  C2 -->|resubmit| A1
+  A1 -->|approved| P1
+  T2 -->|instant pay| P1
+  P1 -->|record| P2
+  P1 -->|notify| C3
+  A2 -.->|reject| C3

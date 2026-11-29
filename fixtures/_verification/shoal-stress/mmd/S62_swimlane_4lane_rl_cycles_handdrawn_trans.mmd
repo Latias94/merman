@@ -1,0 +1,31 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: false
+---
+swimlane-beta RL
+  subgraph Ops["Operations"]
+    O1[Alert Triggered]
+    O2[Close Incident]
+  end
+  subgraph SRE["SRE On-Call"]
+    S1{Severity?}
+    S2[Mitigate Traffic]
+  end
+  subgraph Eng["Core Engineering"]
+    E1[Root Cause Patch]
+    E2[Canary Rollout]
+  end
+  subgraph QA["Verification"]
+    Q1[Synthetic Suite]
+  end
+  O1 -->|page| S1
+  S1 -->|SEV1| S2
+  S1 -->|SEV2| E1
+  S2 -->|escalate| E1
+  E1 -->|deploy| E2
+  E2 -->|verify| Q1
+  Q1 -->|pass| O2
+  Q1 -.->|regression| E1
+  S2 -.->|mitigated| O2

@@ -23,6 +23,8 @@ use merman_render_core::svg_css::SvgId as SvgDiagramId;
 use merman_render_core::svg_edge_parity::edge_label_geometry::position_edge_label;
 use merman_render_core::svg_output::{cutout, timing::RenderTiming};
 use merman_render_core::text::{MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX, TextMeasurer, TextStyle};
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
 use merman_render_core::{Bounds, LayoutEdge, LayoutLabel, LayoutPoint};
 use merman_theme_contract::v2::{Color, EdgeLabelBackground};
 use std::fmt::Write as _;
@@ -133,6 +135,20 @@ impl ClassEdgeGroupsRenderContext<'_> {
             })
             .or(default)
     }
+
+    #[cfg(feature = "layout-shoal")]
+    fn automatic_caption(&self, surface: Color) -> Option<TransparentCanvasCaption> {
+        self.relation_theme
+            .automatic_caption
+            .filter(|_| self.uses_canonical_routes())
+            .map(|plate| plate.with_surface(surface))
+    }
+}
+
+fn relation_has_caption(relation: &ClassSvgRelation<'_>) -> bool {
+    !decode_entities_minimal_cow(&relation.source.title)
+        .trim()
+        .is_empty()
 }
 
 pub(super) use crate::class::class_arrow_type_for_relation_end;
@@ -166,8 +182,71 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
     let sketch = ctx.relation_theme.sketch_edges;
     let default_label_fill = ctx.relation_theme.native_edge_label_fill;
     let is_transparent = |fill: Color| fill.channels()[3] == 0;
-    let has_transparent_label_fill = default_label_fill.is_some_and(is_transparent)
+    let use_label_box_cutout = default_label_fill.is_some_and(is_transparent)
         || ctx.auto_namespace_fill().is_some_and(is_transparent);
+    #[cfg(feature = "layout-shoal")]
+    let caption_cutouts = if uses_canonical_routes {
+        let plate = ctx.automatic_caption(Color::TRANSPARENT);
+        let label_rect = |label: &LayoutLabel| {
+            let center = ctx.translated_label_center(label);
+            kurbo::Rect::from_center_size((center.x, center.y), (label.width, label.height))
+        };
+        ctx.work_meter
+            .charge_emit_work(ctx.edges.len().saturating_mul(5))?;
+        Some(cutout::CaptionCutouts::new(
+            ctx.edges.iter().flat_map(|edge| {
+                let mut gaps = [None; 5];
+                if let Some(relation) = ctx.relations_by_id.get(edge.id.as_str()) {
+                    if let Some(label) = edge.label.as_ref()
+                        && relation_has_caption(relation)
+                    {
+                        let bounds = label_rect(label);
+                        let center = bounds.center();
+                        gaps[0] = if let Some(plate) = plate {
+                            Some(plate.footprint(bounds))
+                        } else {
+                            ctx.edge_label_fill((center.x, center.y))
+                                .is_some_and(is_transparent)
+                                .then_some(bounds)
+                        };
+                    }
+                    for (slots, text, labels) in [
+                        (
+                            1..3,
+                            relation.relation_title_1.as_deref(),
+                            [&edge.start_label_left, &edge.start_label_right],
+                        ),
+                        (
+                            3..5,
+                            relation.relation_title_2.as_deref(),
+                            [&edge.end_label_left, &edge.end_label_right],
+                        ),
+                    ] {
+                        let text = text.unwrap_or_default();
+                        let visible = if ctx.edge_use_html_labels {
+                            !text.trim().is_empty()
+                        } else {
+                            !decode_entities_minimal_cow(text).trim().is_empty()
+                        };
+                        if visible {
+                            for (slot, label) in slots.zip(labels) {
+                                gaps[slot] = label.as_ref().and_then(|label| {
+                                    (label.width > 0.0 && label.height > 0.0)
+                                        .then(|| label_rect(label).inflate(4.0, 2.0))
+                                });
+                            }
+                        }
+                    }
+                }
+                gaps.into_iter().flatten()
+            }),
+            ctx.work_meter,
+        )?)
+    } else {
+        None
+    };
+    #[cfg(feature = "layout-shoal")]
+    let use_label_box_cutout = use_label_box_cutout && caption_cutouts.is_none();
 
     let edge_paths_start = ctx.timing.start();
     let ordered_edges = if ctx.uses_grid() || ctx.uses_layered() {
@@ -184,7 +263,12 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
     out.checkpoint()?;
     #[cfg(feature = "layout-layered")]
     let mut layered_axes = ctx.layered.map(|layered| layered.axes.iter());
-    for e in ordered_edges.iter().copied() {
+    let edges = ordered_edges.iter().copied();
+    #[cfg(feature = "layout-shoal")]
+    let edges = edges.enumerate();
+    for e in edges {
+        #[cfg(feature = "layout-shoal")]
+        let (edge_index, e) = e;
         ctx.emit.checkpoint()?;
         #[cfg(feature = "layout-layered")]
         let axis_tags = layered_axes.as_mut().and_then(Iterator::next);
@@ -228,10 +312,12 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             .and(width_binding.paint_width())
             .or(uses_canonical_routes.then_some(1.0));
         let stroke_outset = relation_stroke_width.map_or(0.0, |width| f64::from(width) / 2.0);
-        let mut shaft_markers = [
+        let shaft_markers = [
             relation.and_then(|relation| class_marker_name(relation.relation.type1, true)),
             relation.and_then(|relation| class_marker_name(relation.relation.type2, false)),
         ];
+        #[cfg(feature = "layout-shoal")]
+        let mut shaft_markers = shaft_markers;
         let start_marker_paint = relation
             .and_then(|rel| class_marker_paint_spec(rel.relation.type1, true, ctx.look == "neo"));
         let end_marker_paint = relation
@@ -566,73 +652,66 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         }
         edge_class_buf.push_str(" relation");
 
+        #[cfg(feature = "layout-shoal")]
         let mut separate_markers = [None; 2];
-        let label_cutout = if let (Some(bounds), Some(&ordinal)) =
-            (&path_bounds, ctx.relation_index_by_id.get(e.id.as_str()))
+        let cutout_key = ctx
+            .relation_index_by_id
+            .get(e.id.as_str())
+            .map(|&ordinal| ("_class-edge-label-", ordinal));
+        #[cfg(feature = "layout-shoal")]
+        let cutout_key = cutout_key.or_else(|| {
+            caption_cutouts
+                .as_ref()
+                .map(|_| ("_class-note-edge-label-", edge_index))
+        });
+        let label_cutout = if let (Some(bounds), Some((suffix, ordinal))) =
+            (&path_bounds, cutout_key)
         {
-            let mut gaps = [None; 3];
-            if has_transparent_label_fill
+            let host_gap = if use_label_box_cutout
                 && let (Some(center), Some(label)) = (&label_center, &e.label)
                 && label.width > 0.0
                 && label.height > 0.0
-                && relation.is_some_and(|relation| {
-                    !decode_entities_minimal_cow(&relation.source.title)
-                        .trim()
-                        .is_empty()
-                })
+                && relation.as_ref().is_some_and(relation_has_caption)
                 && ctx
                     .edge_label_fill((center.x, center.y))
                     .is_some_and(is_transparent)
             {
-                gaps[0] = Some(kurbo::Rect::from_center_size(
+                Some(kurbo::Rect::from_center_size(
                     (center.x, center.y),
                     (label.width, label.height),
-                ));
-            }
-            if uses_canonical_routes {
-                let stroke_outset = if ctx.look == "handDrawn" {
-                    stroke_outset.max(CLASS_HAND_DRAWN_EDGE_STROKE_WIDTH / 2.0)
-                } else {
-                    stroke_outset
-                };
-                let shaft_bounds =
-                    kurbo::Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y)
-                        .inflate(stroke_outset, stroke_outset);
-                let terminals = [&e.start_label_right, &e.end_label_left].map(|label| {
-                    label.as_ref().and_then(|label| {
-                        if label.width <= 0.0 || label.height <= 0.0 {
-                            return None;
-                        }
-                        let center = ctx.translated_label_center(label);
-                        let rect = kurbo::Rect::from_center_size(
-                            (center.x, center.y),
-                            (label.width, label.height),
-                        );
-                        (rect.intersect(shaft_bounds).area() > 0.0).then_some(rect)
-                    })
-                });
-                if terminals.iter().any(Option::is_some) {
-                    ctx.work_meter.charge_emit_work(render_d.len())?;
-                    if let Ok(shaft) = kurbo::BezPath::from_svg(render_d) {
-                        for (gap, terminal) in gaps[1..].iter_mut().zip(terminals) {
-                            *gap = terminal
-                                .and_then(|rect| terminal_label_gap(&shaft, rect, stroke_outset));
-                        }
-                    }
-                }
-            }
-            if gaps.iter().any(Option::is_some) {
+                ))
+            } else {
+                None
+            };
+            let shaft = kurbo::Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y);
+            #[cfg(feature = "layout-shoal")]
+            let stroke_outset = if ctx.look == "handDrawn" {
+                stroke_outset.max(CLASS_HAND_DRAWN_EDGE_STROKE_WIDTH / 2.0)
+            } else {
+                stroke_outset
+            };
+            let holes = host_gap.as_slice();
+            #[cfg(feature = "layout-shoal")]
+            let combined_holes;
+            #[cfg(feature = "layout-shoal")]
+            let holes = if let Some(captions) = &caption_cutouts {
+                combined_holes = captions.shaft_holes(
+                    render_d,
+                    shaft,
+                    stroke_outset,
+                    kurbo::Vec2::ZERO,
+                    ctx.work_meter,
+                )?;
+                combined_holes.as_slice()
+            } else {
+                holes
+            };
+            if !holes.is_empty() {
                 let width = relation_stroke_width.map_or(1.0, f64::from);
                 let radii = [start_marker_paint, end_marker_paint]
                     .map(|marker| marker.map_or(0.0, |marker| marker.conservative_radius(width)));
                 let outset = radii.into_iter().fold(width, f64::max);
-                let mut holes = [kurbo::Rect::ZERO; 3];
-                let mut count = 0;
-                for gap in gaps.into_iter().flatten() {
-                    holes[count] = gap;
-                    count += 1;
-                }
-                let holes = &holes[..count];
+                #[cfg(feature = "layout-shoal")]
                 if uses_canonical_routes {
                     separate_markers = separate_class_edge_markers(
                         holes,
@@ -641,19 +720,17 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
                         &mut shaft_markers,
                     );
                 }
-                let paint =
-                    kurbo::Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y)
-                        .inflate(outset, outset);
+                let paint = shaft.inflate(outset, outset);
                 let id = ctx.diagram_id;
                 cutout::write_defs(
                     out,
-                    format_args!("{id}_class-edge-label-{ordinal}"),
+                    format_args!("{id}{suffix}{ordinal}"),
                     paint,
                     1.0,
                     holes,
                     ctx.work_meter,
                 )?;
-                Some(ordinal)
+                Some((suffix, ordinal))
             } else {
                 None
             }
@@ -662,9 +739,9 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         };
 
         let _ = write!(out, r#"<path d="{}""#, escape_attr_display(render_d));
-        if let Some(ordinal) = label_cutout {
+        if let Some((suffix, ordinal)) = label_cutout {
             let id = ctx.diagram_id;
-            cutout::write_reference(out, format_args!("{id}_class-edge-label-{ordinal}"));
+            cutout::write_reference(out, format_args!("{id}{suffix}{ordinal}"));
         }
         if ctx.look == "handDrawn" {
             let _ = write!(
@@ -739,6 +816,7 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             let _ = write!(out, r#" style="{}""#, escape_attr_display(&path_style));
         }
         out.push_str("/>");
+        #[cfg(feature = "layout-shoal")]
         if separate_markers.iter().any(Option::is_some) {
             ctx.work_meter.charge_emit_work(render_d.len())?;
             let _ = write!(
@@ -763,34 +841,7 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
     })
 }
 
-fn terminal_label_gap(
-    shaft: &kurbo::BezPath,
-    rect: kurbo::Rect,
-    stroke_outset: f64,
-) -> Option<kurbo::Rect> {
-    use kurbo::ParamCurve as _;
-
-    let ink = rect.inflate(stroke_outset, stroke_outset);
-    let corners = [
-        ink.origin(),
-        (ink.x1, ink.y0).into(),
-        (ink.x1, ink.y1).into(),
-        (ink.x0, ink.y1).into(),
-    ];
-    let sides =
-        std::array::from_fn::<_, 4, _>(|i| kurbo::Line::new(corners[i], corners[(i + 1) % 4]));
-    shaft
-        .segments()
-        .any(|segment| {
-            ink.contains(segment.start())
-                || ink.contains(segment.end())
-                || sides
-                    .iter()
-                    .any(|side| !segment.intersect_line(*side).is_empty())
-        })
-        .then(|| rect.inflate(4.0, 2.0))
-}
-
+#[cfg(feature = "layout-shoal")]
 fn separate_class_edge_markers(
     holes: &[kurbo::Rect],
     points: &[LayoutPoint],
@@ -801,9 +852,7 @@ fn separate_class_edge_markers(
     // a separate carrier with the same path geometry and marker orientations.
     std::array::from_fn(|end| {
         let point = [points.first(), points.last()][end]?;
-        let diameter = 2.0 * radii[end];
-        let ink = kurbo::Rect::from_center_size((point.x, point.y), (diameter, diameter));
-        if holes.iter().any(|hole| hole.intersect(ink).area() > 0.0) {
+        if cutout::marker_overlaps(holes, (point.x, point.y).into(), radii[end]) {
             shaft_markers[end].take()
         } else {
             None
@@ -958,8 +1007,8 @@ pub(super) fn class_edge_label_center(
     )
 }
 
-fn render_class_edge_label_group(
-    out: &mut impl SvgOutput,
+fn render_class_edge_label_group<O: SvgOutput>(
+    out: &mut O,
     dom_id: &str,
     label_text: &str,
     label: Option<&LayoutLabel>,
@@ -977,6 +1026,27 @@ fn render_class_edge_label_group(
     let use_html_labels =
         ctx.edge_use_html_labels || merman_render_core::math::contains_delimited_math(trimmed);
     let background_fill = ctx.edge_label_fill((center_x, center_y));
+    #[cfg(feature = "layout-shoal")]
+    let plate = background_fill.and_then(|fill| ctx.automatic_caption(fill));
+    #[cfg(feature = "layout-shoal")]
+    let background_fill = background_fill.map(|fill| plate.map_or(fill, |_| Color::TRANSPARENT));
+    let open_caption = |out: &mut O, width, height| {
+        let _ = write!(
+            out,
+            r#"<g class="edgeLabel" transform="translate({}, {})">"#,
+            fmt(center_x),
+            fmt(center_y)
+        );
+        #[cfg(feature = "layout-shoal")]
+        if let Some(plate) = plate {
+            let _ = plate.write(
+                out,
+                kurbo::Rect::from_center_size((0.0, 0.0), (width, height)),
+            );
+        }
+        #[cfg(not(feature = "layout-shoal"))]
+        let _ = (width, height);
+    };
     if use_html_labels {
         let empty_div_style =
             class_html_div_style(0.0, MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX as i64);
@@ -997,11 +1067,10 @@ fn render_class_edge_label_group(
             if let Some(style) = &background_style {
                 div_style.push_str(style);
             }
+            open_caption(out, width, height);
             let _ = write!(
                 out,
-                r#"<g class="edgeLabel" transform="translate({}, {})"><g class="label" data-id="{}" transform="translate({}, {})"><foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="{}">"#,
-                fmt(center_x),
-                fmt(center_y),
+                r#"<g class="label" data-id="{}" transform="translate({}, {})"><foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="{}">"#,
                 escape_attr_display(dom_id),
                 fmt(-lbl.width / 2.0),
                 fmt(-lbl.height / 2.0),
@@ -1067,11 +1136,10 @@ fn render_class_edge_label_group(
         let background_style = background_fill
             .map(|fill| format!("fill:{fill} !important;"))
             .unwrap_or_default();
+        open_caption(out, lbl.width, lbl.height);
         let _ = write!(
             out,
-            r#"<g class="edgeLabel" transform="translate({}, {})"><g class="label" data-id="{}" transform="translate({}, {})"><g><rect class="background" style="{}" x="{}" y="{}" width="{}" height="{}"/>"#,
-            fmt(center_x),
-            fmt(center_y),
+            r#"<g class="label" data-id="{}" transform="translate({}, {})"><g><rect class="background" style="{}" x="{}" y="{}" width="{}" height="{}"/>"#,
             escape_attr_display(dom_id),
             fmt(-(bounds.min_x + bounds.max_x) / 2.0),
             fmt(-(bounds.min_y + bounds.max_y) / 2.0),
@@ -1332,22 +1400,35 @@ mod tests {
 
     #[test]
     fn class_terminal_gap_covers_ink_only_when_the_painted_shaft_hits_it() {
-        let shaft = kurbo::BezPath::from_svg("M0 0H30V30").unwrap();
         let in_corner = kurbo::Rect::new(7.0, 9.0, 23.0, 14.0);
-        assert_eq!(terminal_label_gap(&shaft, in_corner, 1.0), None);
-
         let on_shaft = kurbo::Rect::new(7.0, -1.0, 23.0, 4.0);
+        let work = merman_render_core::resources::OperationWorkMeter::new(
+            merman_render_core::resources::RenderResourcePolicy::constrained(),
+        );
+        let captions = cutout::CaptionCutouts::new(
+            [in_corner, on_shaft].map(|label| label.inflate(4.0, 2.0)),
+            &work,
+        )
+        .unwrap();
         assert_eq!(
-            terminal_label_gap(&shaft, on_shaft, 1.0),
-            Some(kurbo::Rect::new(3.0, -3.0, 27.0, 6.0))
+            captions
+                .shaft_holes(
+                    "M0 0H30V30",
+                    kurbo::Rect::new(0.0, 0.0, 30.0, 30.0),
+                    1.0,
+                    kurbo::Vec2::ZERO,
+                    &work,
+                )
+                .unwrap(),
+            [kurbo::Rect::new(3.0, -3.0, 27.0, 6.0)]
         );
     }
 
+    #[cfg(feature = "layout-shoal")]
     #[test]
     fn class_terminal_gap_padding_keeps_the_marker_on_an_unclipped_carrier() {
-        let shaft = kurbo::BezPath::from_svg("M0 0H50").unwrap();
         let label = kurbo::Rect::new(18.0, -5.0, 25.0, 5.0);
-        let gap = terminal_label_gap(&shaft, label, 0.5).unwrap();
+        let gap = label.inflate(4.0, 2.0);
         let points = [
             LayoutPoint { x: 0.0, y: 0.0 },
             LayoutPoint { x: 50.0, y: 0.0 },

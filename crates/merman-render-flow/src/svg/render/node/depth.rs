@@ -1,7 +1,10 @@
 //! Native node elevation reuses the prepared shape geometry.
 
 use super::*;
+#[cfg(feature = "canonical-edge-paint")]
+use crate::node_body::CanonicalSilhouette;
 use crate::node_body::{native_node_silhouette, write_native_node_depth};
+use crate::shapes::FlowchartShape;
 
 pub(in crate::svg) fn native_silhouette(
     ctx: &FlowchartRenderCtx<'_>,
@@ -9,10 +12,11 @@ pub(in crate::svg) fn native_silhouette(
 ) -> Option<kurbo::BezPath> {
     let native = ctx.native?;
     use merman_theme_contract::v2::Elevation;
+    let canonical = ctx.layout.route_contract.is_canonical_axis();
     // A hard shadow can be part of an ordered stack with a blurred backing layer.
     if matches!(native.elevation, Elevation::Flat)
         || (ctx.compatibility.look.is_hand_drawn()
-            && !(ctx.layout.route_contract.is_canonical_axis()
+            && !(canonical
                 && matches!(&native.elevation, Elevation::Shadows { layers }
                     if layers.iter().any(|layer| layer.blur == 0.0))))
     {
@@ -23,12 +27,47 @@ pub(in crate::svg) fn native_silhouette(
     if prepared.source.has_source_filter() {
         return None;
     }
+    let shape = FlowchartShape::resolve(info.shape)?;
+    #[cfg(feature = "canonical-edge-paint")]
+    let geometry = canonical.then(|| {
+        let label_size = if matches!(
+            shape,
+            FlowchartShape::HorizontalCylinder | FlowchartShape::Person
+        ) {
+            let metrics = helpers::compute_node_label_metrics(
+                ctx,
+                &node.id,
+                Some(node),
+                if info.label_text_is_node_id {
+                    &node.id
+                } else {
+                    info.label_text
+                },
+                info.label_type,
+                info.node_classes,
+                info.node_styles,
+            );
+            kurbo::Size::new(metrics.width, metrics.height)
+        } else {
+            kurbo::Size::new(
+                node.label_width.unwrap_or(0.0).max(0.0),
+                node.label_height.unwrap_or(0.0).max(0.0),
+            )
+        };
+        CanonicalSilhouette {
+            compatibility: ctx.compatibility,
+            label_size,
+            padding: ctx.node_padding,
+        }
+    });
     native_node_silhouette(
         node,
-        info.shape,
+        shape,
         &prepared.selection,
         ctx.svg_label_sidecar,
         ctx.swimlane_layout.is_some(),
+        #[cfg(feature = "canonical-edge-paint")]
+        geometry,
     )
 }
 

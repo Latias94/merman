@@ -1,9 +1,94 @@
 use super::{
-    EdgePlacement, LabelPass, LayoutLabel, OperationLayoutWorkControl, Point, Rect, Result, Wall,
-    intersects, label_box,
+    EdgePlacement, LabelPass, LayoutLabel, OperationLayoutWorkControl, Point, Rect, Result,
+    RoutePoint, Wall, intersects, knot_point, label_box,
 };
 use crate::model::LayoutEdge;
+use kurbo::Vec2;
 use merman_render_core::route_paint::ObstacleOwner;
+
+/// Find a label seat on the finished shaft, with an adjacent seat as a fallback.
+pub(super) fn seat_on_route(
+    points: &[RoutePoint],
+    label: &LayoutLabel,
+    occurrence: usize,
+    walls: &[Wall],
+    shafts: &[(usize, Rect)],
+    margin: f64,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<Option<LayoutLabel>> {
+    let mut best = None;
+    let original = Point::new(label.x, label.y);
+    let Some(first) = points.first() else {
+        return Ok(None);
+    };
+    work.charge_adapter(points.len())?;
+    let mut start = knot_point(*first);
+    for (i, pair) in points.windows(2).enumerate() {
+        let a = knot_point(pair[0]);
+        let end = knot_point(pair[1]);
+        let delta = end - a;
+        if points.get(i + 2).is_some_and(|next| {
+            let next = knot_point(*next) - end;
+            delta.cross(next) == 0.0 && delta.dot(next) > 0.0
+        }) {
+            continue;
+        }
+        let travel = end - start;
+        let origin = start;
+        start = end;
+        let length = travel.hypot();
+        if length <= 2.0 * margin || !length.is_finite() {
+            continue;
+        }
+        let axis = travel / length;
+        let normal = Vec2::new(-axis.y, axis.x);
+        let half_extent = |direction: Vec2| {
+            (direction.x.abs() * label.width + direction.y.abs() * label.height) / 2.0
+        };
+        let along = half_extent(axis) + margin;
+        let outside = half_extent(normal) + 2.0 * margin;
+        let nearest = (original - origin).dot(axis);
+        for side in [0.0, -1.0, 1.0] {
+            if side == 0.0 && length < 2.0 * margin + 12.0 {
+                continue;
+            }
+            let lo = if side == 0.0 {
+                along.min(length / 2.0)
+            } else {
+                margin
+            };
+            let hi = length - lo;
+            // Include the original projected position for stable placement and the
+            // interior of the clear run for labels whose old seat is already occupied.
+            for offset in [nearest.clamp(lo, hi), lo.midpoint(hi), lo, hi] {
+                let center = origin + axis * offset + normal * (side * outside);
+                let proposed = LayoutLabel {
+                    x: center.x,
+                    y: center.y,
+                    ..label.clone()
+                };
+                let area = label_box(&proposed).inflate(margin, margin);
+                work.charge_adapter(walls.len())?;
+                if !walls.iter().any(|wall| {
+                    wall.owner != ObstacleOwner::EdgeLabel(occurrence)
+                        && intersects(area, wall.rect)
+                }) {
+                    work.charge_adapter(shafts.len())?;
+                    // A narrow channel may have no seat that clears every shaft. Only
+                    // use such a seat after checking the full inventory of clear choices.
+                    let covers_foreign = shafts
+                        .iter()
+                        .any(|(owner, shaft)| *owner != occurrence && intersects(area, *shaft));
+                    let score = (side.abs(), covers_foreign, (center - original).hypot2());
+                    if best.as_ref().is_none_or(|(old, _)| score < *old) {
+                        best = Some((score, proposed));
+                    }
+                }
+            }
+        }
+    }
+    Ok(best.map(|(_, caption)| caption))
+}
 
 pub(super) fn seat(
     edge: &LayoutEdge,

@@ -84,7 +84,7 @@ pub fn try_write_no_label(
         // Flowchart v2 "rendering-elements" aliases for state diagram start/end nodes.
         // Mermaid ignores `node.label` for these shapes and does not emit a label group.
         "sm-circ" | "small-circle" | "start" => {
-            if body.geometry.hand_drawn && body.rough_fill_opacity.is_some() {
+            if body.geometry.hand_drawn && body.rough_backing.is_some() {
                 let radius = SMALL_CIRCLE_DIAMETER / 2.0;
                 let paths = body.timed_rough(|geometry| {
                     roughjs_paths_for_circle(

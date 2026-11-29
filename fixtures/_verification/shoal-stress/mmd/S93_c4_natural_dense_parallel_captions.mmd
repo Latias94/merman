@@ -1,0 +1,26 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+---
+C4Container
+  title Natural-Width Dense Parallel Captions
+  Person(u, "Trader", "Web client")
+  System_Boundary(b1, "Order Core") {
+    Container(api, "Gateway", "Rust", "REST/gRPC")
+    Container(eng, "Matching", "Rust", "Book")
+    Container(risk, "Risk", "Rust", "Limits")
+    ContainerDb(db, "Ledger", "PG", "WAL")
+  }
+  System_Ext(ext1, "Clearing", "FIX")
+  System_Ext(ext2, "Surveillance", "Kafka")
+  Rel(u, api, "Submits orders", "HTTPS")
+  Rel(api, eng, "Routes new orders", "gRPC")
+  Rel(eng, api, "Streams execution fills", "gRPC")
+  Rel(api, risk, "Pre-trade margin check", "gRPC")
+  Rel(eng, risk, "Post-trade exposure", "gRPC")
+  Rel(eng, db, "Commits fills", "SQL")
+  Rel(risk, db, "Records breach snapshots", "SQL")
+  Rel(eng, ext1, "Clears settled trades", "FIX 4.4")
+  Rel(api, ext2, "Publishes audit trail", "Kafka")
+  Rel(risk, ext2, "Escalates alerts", "Kafka")

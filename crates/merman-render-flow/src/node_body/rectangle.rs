@@ -284,7 +284,7 @@ fn radius_text(radius: &Value) -> String {
     }
 }
 
-fn rounded_rect_path_data(width: f64, height: f64, radius: &Value) -> String {
+pub(super) fn rounded_rect_path_data(width: f64, height: f64, radius: &Value) -> String {
     let x = -width / 2.0;
     let y = -height / 2.0;
     let numeric_radius = match radius {

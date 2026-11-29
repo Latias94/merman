@@ -12,7 +12,7 @@ use merman_render_core::rough_svg::{
 };
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::rough_svg::{
-    append_minor_circular_arc, controlled, ops_to_compact_svg_path_d,
+    append_minor_circular_arc, controlled, ops_to_compact_svg_path_d, paths::roughjs_closed_outline,
 };
 
 use super::StateRenderCtx;
@@ -22,8 +22,7 @@ use super::StateRenderCtx;
 const SHOAL_HAND_DRAWN_ROUGHNESS: f32 = 0.7;
 
 impl StateRenderCtx<'_> {
-    #[cfg(feature = "layout-shoal")]
-    fn uses_shoal_hand_drawn(&self) -> bool {
+    pub(super) fn uses_shoal_hand_drawn(&self) -> bool {
         self.uses_canonical_routes() && self.style_plan.compatibility().is_hand_drawn()
     }
 
@@ -37,52 +36,32 @@ impl StateRenderCtx<'_> {
             }
 
             // One contour shares its four cardinal contacts with the routed circle.
-            let mut options = shoal_hand_drawn_options(&self.hand_drawn_seed)?;
-            options.max_randomness_offset = Some(0.5);
-            options.preserve_vertices = Some(true);
-            options.disable_multi_stroke = Some(true);
-            let mut outline =
-                controlled::generate(self.work_meter, OperationPhase::Emit, |control| {
-                    let segments =
-                        roughr::points_on_path::normalized_path_with_control(&path, control)?;
-                    roughr::renderer::svg_normalized_segments_with_control::<f64>(
-                        &segments,
-                        &mut options,
-                        control,
-                    )
-                })
-                .ok()?;
-            join_solid_fill(&mut outline);
-            let mut d = ops_to_compact_svg_path_d(&outline);
-            d.push('Z');
-            return Some(d);
+            return roughjs_closed_outline(&path, 0.5, self.work_meter, &self.hand_drawn_seed);
         }
         roughjs_circle_path_d(diameter, &self.hand_drawn_seed)
     }
 
-    pub(super) fn rough_circle_path(&self, diameter: f64) -> Option<String> {
+    pub(super) fn rough_fork_join_paths(&self, w: f64, h: f64) -> Option<(String, String)> {
         #[cfg(feature = "layout-shoal")]
         if self.uses_shoal_hand_drawn() {
-            let mut options = shoal_hand_drawn_options(&self.hand_drawn_seed)?;
-            let outline = controlled::generate(self.work_meter, OperationPhase::Emit, |control| {
-                let ellipse = roughr::renderer::generate_ellipse_params_with_control(
-                    diameter,
-                    diameter,
-                    &mut options,
-                    control,
-                )?;
-                roughr::renderer::ellipse_with_params_with_control(
-                    0.0,
-                    0.0,
-                    &mut options,
-                    &ellipse,
-                    control,
-                )
-            })
-            .ok()?;
-            return Some(ops_to_compact_svg_path_d(&outline.opset));
+            return self.rough_terminal_paths(&mermaid_rounded_rect_path_data(w, h, 0.0));
         }
-        roughjs_circle_path_d(diameter, &self.hand_drawn_seed)
+        self.rough_leaf_rect_paths(w, h)
+    }
+
+    pub(super) fn rough_choice_paths(&self, w: f64, h: f64) -> Option<(String, String)> {
+        let path = mermaid_choice_diamond_path_data(w, h);
+        #[cfg(feature = "layout-shoal")]
+        if self.uses_shoal_hand_drawn() {
+            return self.rough_terminal_paths(&path);
+        }
+        self.rough_closed_path(&path, 1.3, "0 0")
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    fn rough_terminal_paths(&self, path: &str) -> Option<(String, String)> {
+        let outline = roughjs_closed_outline(path, 1.1, self.work_meter, &self.hand_drawn_seed)?;
+        Some((outline.clone(), outline))
     }
 
     pub(super) fn rough_leaf_rect_paths(&self, w: f64, h: f64) -> Option<(String, String)> {
@@ -289,7 +268,7 @@ fn mermaid_rounded_rect_path_data(w: f64, h: f64, radius: f64) -> String {
     closed_path_d_from_points(&points)
 }
 
-pub(super) fn mermaid_choice_diamond_path_data(w: f64, h: f64) -> String {
+fn mermaid_choice_diamond_path_data(w: f64, h: f64) -> String {
     let points: Vec<(f64, f64)> = vec![
         (0.0, h / 2.0),
         (w / 2.0, 0.0),

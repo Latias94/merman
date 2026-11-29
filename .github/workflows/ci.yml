@@ -210,6 +210,9 @@ jobs:
       - name: Test release and workflow hygiene scripts
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
+      - name: Test Shoal SVG audit
+        run: python3 -B -m unittest discover -s tools/audit
+
       - name: Check whitespace (pull request or merge queue)
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
@@ -624,6 +627,20 @@ jobs:
           done
           cargo nextest run --locked -p merman-render-core --no-default-features --features shoal-bridge \
             --lib -E 'test(layout_work::) | test(graph_layout::shoal::)' --cargo-quiet
+
+      - name: Test painted Shoal stress witnesses
+        run: >-
+          cargo nextest run --locked -p merman-render --no-default-features
+          --features all-diagrams,layout-shoal
+          --test flowchart_node_effects --test flowchart_shoal_rough_backings_test
+          --test block_edge_label_cutout_test --test flowchart_round3_render_test
+          --test agentflow_shoal_geometry_test --test state_edge_label_background_test
+          -E 'test(shoal_paper_cut_) | test(shoal_hand_drawn_shapes_clip_) |
+          test(shoal_block_s61_) | test(cutout_marker_carriers_) |
+          test(=agentflow_keeps_a_separate_return_lane_at_the_verifier_title) |
+          test(=state_shoal_auto_transparent_caption_keeps_text_format_and_supports_cutout_only) |
+          test(=shoal_auto_labels_keep_light_text_legible_on_an_exterior_transparent_canvas)'
+          --cargo-quiet
 
       - name: Test standalone SVG producer profiles
         run: |

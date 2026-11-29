@@ -20,7 +20,7 @@ const OWNERSHIP_CLEARANCE: f64 = 2.0 * SHAFT_CLEARANCE;
 pub(super) struct PlacedRelationLabel {
     pub(super) origin: LayoutPoint,
     pub(super) ink: Rect,
-    cutout: Rect,
+    pub(super) cutout: Rect,
     pub(super) reference: Option<Box<C4TextBlockLayout>>,
 }
 
@@ -35,6 +35,7 @@ impl PlacedRelationLabel {
 
 /// Bounds relative to the common SVG text origin. Authored offsets are limited to the
 /// local caption allowance so a relationship can still use the compact grid's gutters.
+#[derive(Clone, Copy)]
 pub(super) struct RelationLabel {
     ink: Rect,
     cutout: Rect,
@@ -42,13 +43,10 @@ pub(super) struct RelationLabel {
 }
 
 impl RelationLabel {
-    pub(super) fn prepare(
-        rel: &mut C4RelLayout,
-        ctx: &C4Measurement<'_>,
-        fit_width: bool,
-    ) -> Result<Option<Self>> {
+    pub(super) fn prepare(rel: &mut C4RelLayout, ctx: &C4Measurement<'_>) -> Result<Option<Self>> {
+        // Natural and fitted captions both need the italic glyph overhang.
         Ok(
-            measure_c4_relation_label(rel, ctx, fit_width)?.map(|(cutout, offset)| Self {
+            measure_c4_relation_label(rel, ctx, true)?.map(|(cutout, offset)| Self {
                 ink: ctx.typography.routed_caption_footprint(cutout),
                 cutout,
                 offset,
@@ -323,25 +321,6 @@ impl<'a> ShaftIndex<'a> {
             Ok(distance <= reach * reach)
         })
     }
-
-    fn own_cutout(
-        &self,
-        edge: usize,
-        cutout: Rect,
-        work: &mut OperationLayoutWorkControl,
-    ) -> Result<Option<Rect>> {
-        let guard = cutout.inflate(self.stroke_outset, self.stroke_outset);
-        let shaft = &self.shafts[edge];
-        if !rects_touch(shaft.bounds, guard) {
-            return Ok(None);
-        }
-        work.charge_adapter(shaft.segments.len())?;
-        Ok(shaft
-            .segments
-            .iter()
-            .any(|segment| segment.intersects(guard))
-            .then_some(cutout))
-    }
 }
 
 pub(super) fn reseat(
@@ -357,27 +336,20 @@ pub(super) fn reseat(
     let mut placed = BoundsIndex::default();
     for (edge, route) in routes.iter_mut().enumerate() {
         if let Some(label) = &route.label {
+            let ink = bounds(label.ink);
             route.seated = route.seated
                 && horizontal
                     .is_none_or(|[left, right]| left <= label.ink.x0 && label.ink.x1 <= right)
                 && hard_overlap(&hard, label.ink, work)?.is_none()
-                && !shafts.blocks_caption(edge, label.ink, None, work)?;
-            if route.seated && horizontal.is_some() {
-                let ink = bounds(label.ink);
-                route.seated = !placed
+                && !placed
                     .any_overlap(ink, work)
+                    .map_err(|error| work.map_shoal_error(error))?
+                && !shafts.blocks_caption(edge, label.ink, None, work)?;
+            if route.seated {
+                placed
+                    .insert(ink, work)
                     .map_err(|error| work.map_shoal_error(error))?;
-                if route.seated {
-                    placed
-                        .insert(ink, work)
-                        .map_err(|error| work.map_shoal_error(error))?;
-                }
             }
-            route.shaft_cutout = if route.seated {
-                shafts.own_cutout(edge, label.cutout, work)?
-            } else {
-                None
-            };
             needs_seat |= !route.seated;
         }
     }
@@ -385,20 +357,6 @@ pub(super) fn reseat(
         return Ok(false);
     }
 
-    let mut occupied_captions = Vec::new();
-    if horizontal.is_none() {
-        work.charge_adapter(routes.len())?;
-        occupied_captions
-            .try_reserve_exact(routes.len())
-            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
-        occupied_captions.extend(
-            routes
-                .iter()
-                .filter(|route| route.seated)
-                .filter_map(|route| route.label.as_ref().map(|label| label.ink)),
-        );
-    }
-    let soft = build_index(occupied_captions, |rect| *rect, work)?;
     let mut exterior = false;
     for (edge, route) in routes.iter_mut().enumerate() {
         work.charge_adapter(1)?;
@@ -407,7 +365,6 @@ pub(super) fn reseat(
         };
         let scene = SeatScene {
             hard: &hard,
-            soft: &soft,
             placed: &placed,
             shafts,
             horizontal,
@@ -421,7 +378,6 @@ pub(super) fn reseat(
         placed
             .insert(bounds(label.ink), work)
             .map_err(|error| work.map_shoal_error(error))?;
-        route.shaft_cutout = shafts.own_cutout(edge, label.cutout, work)?;
     }
     Ok(exterior)
 }
@@ -438,11 +394,8 @@ pub(super) fn place_exterior(
 ) -> Result<()> {
     work.charge_adapter(work.checked_mul(routes.len(), 2)?)?;
     let max_width = horizontal.map(|[left, right]| right - left);
-    let reference_ink = |reference: &mut C4RelLayout| -> Result<Option<Rect>> {
-        Ok(
-            measure_c4_relation_label(reference, measure, horizontal.is_some())?
-                .map(|(cutout, _)| measure.typography.routed_caption_footprint(cutout)),
-        )
+    let reference_cutout = |reference: &mut C4RelLayout| -> Result<Option<Rect>> {
+        Ok(measure_c4_relation_label(reference, measure, true)?.map(|(cutout, _)| cutout))
     };
     let mut bottom = diagram.max_y;
     for route in routes.iter().filter(|route| route.seated) {
@@ -465,18 +418,23 @@ pub(super) fn place_exterior(
         reference.techn = None;
         reference.label.text = format!("{} {arrow} {} ({})", relation.from, relation.to, index + 1);
         reference.label.line_count = split_mermaid_common_br_lines(&reference.label.text).len();
-        let mut ink = reference_ink(&mut reference)?;
+        let mut cutout = reference_cutout(&mut reference)?;
         if let Some(width) = max_width
-            && ink.is_some_and(|ink| ink.width() > width)
+            && cutout.is_some_and(|cutout| {
+                measure.typography.routed_caption_footprint(cutout).width() > width
+            })
         {
             reference.label.text = measure.wrap_routed_reference(&reference.label.text, width)?;
             reference.label.line_count = split_mermaid_common_br_lines(&reference.label.text).len();
-            ink = reference_ink(&mut reference)?;
+            cutout = reference_cutout(&mut reference)?;
         }
-        if let Some(ink) = ink {
+        if let Some(cutout) = cutout {
+            let ink = measure.typography.routed_caption_footprint(cutout);
             let y = label.ink.y0 - SHAFT_CLEARANCE - ink.y1;
+            let shift = Vec2::new(label.origin.x, y);
             reference.label.y = y - label.origin.y;
-            label.ink = label.ink.union(ink + Vec2::new(label.origin.x, y));
+            label.ink = label.ink.union(ink + shift);
+            label.cutout = label.cutout.union(cutout + shift);
             label.reference = Some(Box::new(reference.label));
         }
         let x = horizontal.map_or(diagram.min_x, |[left, right]| {
@@ -490,7 +448,6 @@ pub(super) fn place_exterior(
         ));
         bottom = label.ink.y1;
         route.seated = true;
-        route.shaft_cutout = None;
     }
     Ok(())
 }
@@ -506,7 +463,6 @@ fn build_index<T>(
 
 struct SeatScene<'a> {
     hard: &'a Bvh<Rect>,
-    soft: &'a Bvh<Rect>,
     placed: &'a BoundsIndex,
     shafts: &'a ShaftIndex<'a>,
     horizontal: Option<[f64; 2]>,
@@ -530,12 +486,8 @@ impl SeatScene<'_> {
         if x_range.is_some_and(|[lo, hi]| lo > hi) {
             return Ok(None);
         }
-        let mut best = None::<(f64, Vec2)>;
         let mut blocker: Option<Rect> = None;
-        let mut probe = |anchor: Point,
-                         offset: Vec2,
-                         best: &mut Option<(f64, Vec2)>,
-                         work: &mut OperationLayoutWorkControl| {
+        let mut probe = |anchor: Point, offset: Vec2, work: &mut OperationLayoutWorkControl| {
             work.charge_adapter(1)?;
             let mut shift = anchor + offset - preferred;
             let host_distance = if let Some([lo, hi]) = x_range {
@@ -554,20 +506,17 @@ impl SeatScene<'_> {
             if blocker.is_some() {
                 return Ok(None);
             }
-            let overlap = self.soft_overlap(caption, work)?;
-            if x_range.is_some() && overlap > 0.0 {
-                return Ok(None);
-            }
-            let score = (overlap, shift.hypot2());
-            if best.is_some_and(|(area, old)| score >= (area, old.hypot2()))
+            if self
+                .placed
+                .any_overlap(bounds(caption), work)
+                .map_err(|error| work.map_shoal_error(error))?
                 || self
                     .shafts
                     .blocks_caption(edge, caption, Some(host_distance), work)?
             {
                 return Ok(None);
             }
-            *best = Some((overlap, shift));
-            Ok::<_, crate::Error>((overlap == 0.0).then_some(shift))
+            Ok::<_, crate::Error>(Some(shift))
         };
 
         // Most marginal seats can stay on their original run. Probe it before sweeping
@@ -581,14 +530,13 @@ impl SeatScene<'_> {
             let anchor = segment.path.eval(nearest.t);
             let shoulder = segment.side_offset(preferred, anchor, dx, dy) / 2.0;
             for offset in [shoulder, Vec2::ZERO, -shoulder] {
-                if let Some(shift) = probe(anchor, offset, &mut best, work)? {
+                if let Some(shift) = probe(anchor, offset, work)? {
                     return Ok(Some(shift));
                 }
             }
         }
 
-        // Search on and just off each run before trying positions beside the shaft. The
-        // running score keeps a soft-overlap fallback without a second traversal or sort.
+        // Search on and just off each run before trying positions beside the shaft.
         for scale in [0.5, 1.0] {
             work.charge_adapter(segments.len())?;
             for segment in segments {
@@ -621,7 +569,7 @@ impl SeatScene<'_> {
                         &offsets[..2]
                     };
                     for &offset in offsets {
-                        if let Some(shift) = probe(anchor, offset, &mut best, work)? {
+                        if let Some(shift) = probe(anchor, offset, work)? {
                             return Ok(Some(shift));
                         }
                     }
@@ -630,8 +578,7 @@ impl SeatScene<'_> {
                     let inline_inset = ((half_with_clearance - SHAFT_CLEARANCE) / run).min(0.5);
                     for t in [inline_inset, 1.0 - inline_inset] {
                         if !stops.contains(&t)
-                            && let Some(shift) =
-                                probe(segment.path.eval(t), Vec2::ZERO, &mut best, work)?
+                            && let Some(shift) = probe(segment.path.eval(t), Vec2::ZERO, work)?
                         {
                             return Ok(Some(shift));
                         }
@@ -641,41 +588,20 @@ impl SeatScene<'_> {
         }
         // A tight bend can leave a clear pocket diagonally beyond its elbow, even when
         // every perpendicular probe is blocked. Restrict those probes to the run ends.
-        if best.is_none() {
-            work.charge_adapter(segments.len())?;
-            for segment in segments {
-                for anchor in [segment.path.start(), segment.path.end()] {
-                    for offset in [-dx, dx]
-                        .into_iter()
-                        .flat_map(|x| [-dy, dy].map(|y| Vec2::new(x, y)))
-                    {
-                        if let Some(shift) = probe(anchor, offset, &mut best, work)? {
-                            return Ok(Some(shift));
-                        }
+        work.charge_adapter(segments.len())?;
+        for segment in segments {
+            for anchor in [segment.path.start(), segment.path.end()] {
+                for offset in [-dx, dx]
+                    .into_iter()
+                    .flat_map(|x| [-dy, dy].map(|y| Vec2::new(x, y)))
+                {
+                    if let Some(shift) = probe(anchor, offset, work)? {
+                        return Ok(Some(shift));
                     }
                 }
             }
         }
-        Ok(best.map(|(_, shift)| shift))
-    }
-
-    fn soft_overlap(&self, caption: Rect, work: &mut OperationLayoutWorkControl) -> Result<f64> {
-        let mut area = 0.0;
-        let _ = self.soft.visit(|entry| -> Result<_> {
-            work.charge_adapter(1)?;
-            Ok(match entry {
-                BvhEntry::Node(bounds) => Continue(rects_touch(caption, rect(bounds))),
-                BvhEntry::Item(&peer) => {
-                    area += caption.intersect(peer).area();
-                    Continue(true)
-                }
-            })
-        })?;
-        Ok(area
-            + self
-                .placed
-                .overlap_area(bounds(caption), work)
-                .map_err(|error| work.map_shoal_error(error))?)
+        Ok(None)
     }
 }
 
@@ -772,13 +698,11 @@ mod tests {
                 reference: None,
             }),
             seated: true,
-            shaft_cutout: None,
         }
     }
 
     #[test]
-    fn c4_cutout_uses_only_the_shaft_owner() {
-        let ink = Rect::new(2.0, -2.0, 6.0, 2.0);
+    fn c4_shaft_index_obeys_work_budget() {
         let paths = [horizontal_shaft(0.0), horizontal_shaft(10.0)];
         let mut policy = RenderResourcePolicy::constrained();
         policy
@@ -787,11 +711,6 @@ mod tests {
         let mut limited =
             OperationLayoutWorkControl::new(Arc::new(OperationWorkMeter::new(policy)));
         assert!(ShaftIndex::new(&paths, 0.5, &mut limited).is_err());
-
-        let mut work = constrained_work();
-        let shafts = ShaftIndex::new(&paths, 0.5, &mut work).unwrap();
-        assert_eq!(shafts.own_cutout(0, ink, &mut work).unwrap(), Some(ink));
-        assert_eq!(shafts.own_cutout(1, ink, &mut work).unwrap(), None);
     }
 
     #[test]
@@ -805,6 +724,23 @@ mod tests {
         let caption = routes[0].label.as_ref().unwrap().ink;
         assert_ne!(caption, ink);
         assert!(!shafts.blocks_caption(0, caption, None, &mut work).unwrap());
+    }
+
+    #[test]
+    fn c4_natural_initial_captions_cannot_overlap() {
+        let paths = [horizontal_shaft(0.0), horizontal_shaft(12.0)];
+        let mut work = constrained_work();
+        let shafts = ShaftIndex::new(&paths, 0.5, &mut work).unwrap();
+        let first = Rect::new(2.0, -3.0, 6.0, 7.0);
+        let second = Rect::new(2.0, 5.0, 6.0, 15.0);
+        assert!(!shafts.blocks_caption(0, first, None, &mut work).unwrap());
+        assert!(!shafts.blocks_caption(1, second, None, &mut work).unwrap());
+        let mut routes = [initial_caption(first), initial_caption(second)];
+
+        assert!(!reseat(&mut routes, &shafts, Vec::new(), None, &mut work).unwrap());
+        let [first, second] = routes.map(|route| route.label.unwrap().ink);
+        assert_eq!(first.intersect(second).area(), 0.0);
+        assert!(!shafts.blocks_caption(1, second, None, &mut work).unwrap());
     }
 
     #[test]
@@ -823,7 +759,6 @@ mod tests {
         let mut routes = [initial_caption(ink)];
         assert!(reseat(&mut routes, &shafts, vec![wall], None, &mut work).unwrap());
         assert!(!routes[0].seated);
-        assert!(routes[0].shaft_cutout.is_none());
     }
 
     #[test]
@@ -841,58 +776,28 @@ mod tests {
     }
 
     #[test]
-    fn c4_soft_overlap_fallback_keeps_hard_clearance() {
+    fn c4_reseating_requires_clearance_from_both_obstacles_and_captions() {
         let mut work = constrained_work();
         let paths = [horizontal_shaft(0.0), horizontal_shaft(-4.5)];
         let shafts = ShaftIndex::new(&paths, 0.5, &mut work).unwrap();
         let obstacle = Rect::new(-30.0, -20.0, 30.0, 0.5);
         let hard = build_index(vec![obstacle], |rect| *rect, &mut work).unwrap();
         let peer = Rect::new(-30.0, 0.5, 30.0, 4.0);
-        let soft = build_index(vec![peer], |rect| *rect, &mut work).unwrap();
         let mut placed = BoundsIndex::default();
-        placed
-            .insert(bounds(Rect::new(4.0, 1.0, 6.0, 3.0)), &mut work)
-            .unwrap();
+        placed.insert(bounds(peer), &mut work).unwrap();
         let scene = SeatScene {
             hard: &hard,
-            soft: &soft,
             placed: &placed,
             shafts: &shafts,
             horizontal: None,
         };
         let ink = Rect::new(3.0, -1.0, 7.0, 1.0);
-        let caption = ink + scene.find_seat(0, ink, &mut work).unwrap().unwrap();
-        assert_eq!(caption.intersect(obstacle).area(), 0.0);
-        assert_eq!(caption.center().y, 3.5);
-        assert_eq!(scene.soft_overlap(caption, &mut work).unwrap(), 6.0);
+        assert!(scene.find_seat(0, ink, &mut work).unwrap().is_none());
 
         let bounded = SeatScene {
             horizontal: Some([0.0, 10.0]),
             ..scene
         };
         assert!(bounded.find_seat(0, ink, &mut work).unwrap().is_none());
-    }
-
-    #[test]
-    fn c4_overlap_fallback_keeps_the_ownership_clearance() {
-        let mut work = constrained_work();
-        let paths = [horizontal_shaft(0.0), horizontal_shaft(-6.0)];
-        let shafts = ShaftIndex::new(&paths, 0.5, &mut work).unwrap();
-        let peer = Rect::new(-30.0, -2.7, 40.0, 7.0);
-        let soft = build_index(vec![peer], |rect| *rect, &mut work).unwrap();
-        let scene = SeatScene {
-            hard: &build_index(Vec::new(), |rect| *rect, &mut work).unwrap(),
-            soft: &soft,
-            placed: &BoundsIndex::default(),
-            shafts: &shafts,
-            horizontal: None,
-        };
-        let ink = Rect::new(3.0, -3.0, 7.0, -2.5);
-        let caption = ink + scene.find_seat(0, ink, &mut work).unwrap().unwrap();
-        let center = caption.center();
-        let own = shafts.host_distance(0, center, &mut work).unwrap();
-        let foreign = shafts.host_distance(1, center, &mut work).unwrap();
-        assert!(caption.intersect(peer).area() > 0.0);
-        assert!(foreign > own + OWNERSHIP_CLEARANCE);
     }
 }

@@ -1,13 +1,22 @@
 //! Body paths for the vertical, tilted, and lined Flowchart cylinders.
 
+#[cfg(feature = "canonical-edge-paint")]
+use kurbo::{Affine, BezPath};
+#[cfg(feature = "canonical-edge-paint")]
+use merman_render_core::rough_svg::paths::{
+    RoughGeometryTarget, RoughHachure, RoughPathPair, prepare_hachure_svg_path,
+    roughjs_prepare_pinned_stroke,
+};
 use merman_render_core::{
-    number_format::canonical_number as fmt,
-    rough_svg::paths::roughjs_hand_drawn_stroke_path_for_svg_path, svg_output::SvgOutput,
-    xml::escape_attr,
+    number_format::canonical_number as fmt, svg_output::SvgOutput, xml::escape_attr,
 };
 
+#[cfg(feature = "canonical-edge-paint")]
+use super::NodeBodyGeometry;
 use super::NodeBodySvg;
-use crate::document::FlowchartDocumentId;
+
+#[cfg(feature = "canonical-edge-paint")]
+const RIM_ROUGHNESS: f32 = 0.5;
 
 #[derive(Clone, Copy)]
 enum CylinderShape {
@@ -123,31 +132,55 @@ impl CylinderBody {
         }
     }
 
-    /// Writes only the balanced shape body using the existing sink and RoughJS state.
-    pub fn write(
-        self,
-        out: &mut impl SvgOutput,
-        mut svg: NodeBodySvg<'_>,
-        canonical_node_id: Option<FlowchartDocumentId<'_>>,
-        security_level_loose: bool,
-    ) {
-        let translation = match self.shape {
+    fn translation(&self) -> (f64, f64) {
+        match self.shape {
             CylinderShape::Horizontal => (-self.w / 2.0, self.h / 2.0),
             CylinderShape::Vertical | CylinderShape::Lined => {
                 (-self.w / 2.0, -(self.h / 2.0 + self.ry))
             }
-        };
+        }
+    }
+
+    #[cfg(feature = "canonical-edge-paint")]
+    pub(super) fn silhouette(&self) -> Option<BezPath> {
+        let path = BezPath::from_svg(&self.outer_path()).ok()?;
+        Some(Affine::translate(self.translation()) * path)
+    }
+
+    #[cfg(feature = "canonical-edge-paint")]
+    pub(crate) fn advance_rough_geometry(&self, geometry: NodeBodyGeometry<'_>) {
+        let target = RoughGeometryTarget::Query;
+        let _ = prepare_body_paths(&geometry, target, &self.outer_path());
+        let _ = roughjs_prepare_pinned_stroke(
+            target,
+            &self.rim_paths(),
+            RIM_ROUGHNESS,
+            geometry.work_meter,
+            geometry.randomness,
+        );
+    }
+
+    /// Writes only the balanced shape body using the existing sink and RoughJS state.
+    pub fn write(
+        self,
+        out: &mut impl SvgOutput,
+        #[cfg_attr(not(feature = "canonical-edge-paint"), allow(unused_mut))] mut svg: NodeBodySvg<
+            '_,
+        >,
+        security_level_loose: bool,
+    ) {
+        let translation = self.translation();
         let label_offset = match self.shape {
             CylinderShape::Horizontal => None,
             CylinderShape::Vertical | CylinderShape::Lined => {
                 security_level_loose.then_some(self.ry)
             }
         };
-        if svg.geometry.hand_drawn
-            && let Some(id) = canonical_node_id
-        {
-            let (body, rims) = self.rough_source_paths();
-            write_hand_drawn_cylinder(out, &mut svg, [&body, &rims], translation, label_offset, id);
+        #[cfg(feature = "canonical-edge-paint")]
+        if svg.geometry.hand_drawn && svg.rough_backing.is_some() {
+            let body = self.outer_path();
+            let rims = self.rim_paths();
+            write_hand_drawn_cylinder(out, &mut svg, [&body, &rims], translation, label_offset);
             return;
         }
 
@@ -216,7 +249,8 @@ impl CylinderBody {
         }
     }
 
-    fn rough_source_paths(&self) -> (String, String) {
+    #[cfg(feature = "canonical-edge-paint")]
+    fn outer_path(&self) -> String {
         let Self {
             shape,
             w,
@@ -225,15 +259,7 @@ impl CylinderBody {
             ry,
         } = *self;
         if matches!(shape, CylinderShape::Horizontal) {
-            let rim = format!(
-                "M{},{} a{},{} 0,0,0 0,{}",
-                fmt(w),
-                fmt(-h),
-                fmt(rx),
-                fmt(ry),
-                fmt(h)
-            );
-            let body = format!(
+            return format!(
                 "M0,0 a{rx},{ry} 0,0,1 0,{mh} h{w} a{rx},{ry} 0,0,1 0,{h} Z",
                 rx = fmt(rx),
                 ry = fmt(ry),
@@ -241,25 +267,39 @@ impl CylinderBody {
                 h = fmt(h),
                 mh = fmt(-h),
             );
-            return (body, rim);
         }
 
-        let mut rims = self.vertical_rim(ry);
-        if matches!(shape, CylinderShape::Lined) {
-            rims.push(' ');
-            rims.push_str(&self.vertical_rim(ry + h * 0.1));
-        }
-        let body = format!(
+        format!(
             "M0,{ry} a{rx},{ry} 0,0,1 {w},0 v{h} a{rx},{ry} 0,0,1 {mw},0 Z",
             rx = fmt(rx),
             ry = fmt(ry),
             w = fmt(w),
             h = fmt(h),
             mw = fmt(-w),
-        );
-        (body, rims)
+        )
     }
 
+    #[cfg(feature = "canonical-edge-paint")]
+    fn rim_paths(&self) -> String {
+        if matches!(self.shape, CylinderShape::Horizontal) {
+            return format!(
+                "M{},{} a{},{} 0,0,0 0,{}",
+                fmt(self.w),
+                fmt(-self.h),
+                fmt(self.rx),
+                fmt(self.ry),
+                fmt(self.h)
+            );
+        }
+        let mut rims = self.vertical_rim(self.ry);
+        if matches!(self.shape, CylinderShape::Lined) {
+            rims.push(' ');
+            rims.push_str(&self.vertical_rim(self.ry + self.h * 0.1));
+        }
+        rims
+    }
+
+    #[cfg(feature = "canonical-edge-paint")]
     fn vertical_rim(&self, y: f64) -> String {
         format!(
             "M0,{} a{},{} 0,0,0 {},0",
@@ -271,13 +311,30 @@ impl CylinderBody {
     }
 }
 
+#[cfg(feature = "canonical-edge-paint")]
+fn prepare_body_paths(
+    geometry: &NodeBodyGeometry<'_>,
+    target: RoughGeometryTarget,
+    body: &str,
+) -> Option<RoughPathPair> {
+    prepare_hachure_svg_path(
+        target,
+        body,
+        geometry.stroke_width,
+        geometry.stroke_dasharray,
+        RoughHachure::flowchart_path(true).with_closed_outline(),
+        geometry.work_meter,
+        geometry.randomness,
+    )
+}
+
+#[cfg(feature = "canonical-edge-paint")]
 fn write_hand_drawn_cylinder(
     out: &mut impl SvgOutput,
     svg: &mut NodeBodySvg<'_>,
     [body, rims]: [&str; 2],
     (tx, ty): (f64, f64),
     label_offset: Option<f64>,
-    id: FlowchartDocumentId<'_>,
 ) {
     let _ = write!(
         out,
@@ -291,36 +348,15 @@ fn write_hand_drawn_cylinder(
     }
     out.push('>');
     let sw = fmt(svg.geometry.stroke_width as f64);
-    if let Some((fill, stroke)) = svg.hand_drawn_path_pair(body) {
-        if let Some(fill_opacity) = svg.rough_fill_opacity {
-            // The rough hatch extends past its sampled polygon. Clip the fill at the actual
-            // cylinder silhouette and keep the rough outline and open rim outside the clip.
-            let _ = write!(
-                out,
-                r#"<defs><clipPath id="{id}-rough-fill"><path d="{}"/></clipPath></defs><g clip-path="url(#{id}-rough-fill)">"#,
-                escape_attr(body),
-            );
-            super::write_backed_hachure(
-                out,
-                body,
-                &fill,
-                4.0,
-                (svg.fill_color, svg.stroke_color),
-                fill_opacity,
-            );
-            out.push_str("</g>");
-        } else {
-            let _ = write!(
-                out,
-                r#"<path d="{}" stroke="{}" stroke-width="4" fill="none" stroke-dasharray="0 0" style="fill:none !important;stroke:{} !important;stroke-width:4px !important"/>"#,
-                escape_attr(&fill),
-                escape_attr(svg.fill_color),
-                escape_attr(svg.fill_color),
-            );
-        }
+    let paths = svg.timed_rough(|geometry| {
+        prepare_body_paths(geometry, RoughGeometryTarget::Svg, body)
+            .and_then(|paths| geometry.write_rough_paths(paths))
+    });
+    if let Some((fill, stroke)) = paths.filter(|(_, stroke)| !stroke.is_empty()) {
+        svg.write_hachure(out, body, &fill, 4.0);
         let _ = write!(
             out,
-            r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="fill:none !important;stroke:{} !important;stroke-width:{}px !important"/>"#,
+            r#"<path class="merman-rough-outline" d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="fill:none !important;stroke:{} !important;stroke-width:{}px !important"/>"#,
             escape_attr(&stroke),
             escape_attr(svg.stroke_color),
             sw,
@@ -344,12 +380,14 @@ fn write_hand_drawn_cylinder(
     }
     // The open rims use the Rough stroke generator so they do not fill each cap.
     let rough_rims = svg.timed_rough(|geometry| {
-        roughjs_hand_drawn_stroke_path_for_svg_path(
+        roughjs_prepare_pinned_stroke(
+            RoughGeometryTarget::Svg,
             rims,
-            0.5,
+            RIM_ROUGHNESS,
             geometry.work_meter,
             geometry.randomness,
         )
+        .map(|rim| merman_render_core::rough_svg::ops_to_compact_svg_path_d(&rim))
     });
     let rim_d = rough_rims.as_deref().unwrap_or(rims);
     let _ = write!(

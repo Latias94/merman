@@ -1,4 +1,6 @@
 use merman_model::presentation::PresentationConfig;
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
 use merman_render_core::{
     config::{config_css_number_or_string, config_f64_css_absolute_px},
     mermaid_style::font_family_css,
@@ -21,6 +23,8 @@ pub(crate) struct RequirementNativeStyle {
     pub(crate) connector_width: f64,
     pub(crate) edge_style: EdgeStyle,
     pub(crate) marker_style: MarkerStyle,
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) automatic_caption: Option<TransparentCanvasCaption>,
     risk_ink: Option<[String; 4]>,
 }
 
@@ -166,9 +170,9 @@ impl RequirementCssBinding {
             binding.relationship_line_stroke_width = format!("{width}px");
             width
         };
-        if !owns("themeVariables.edgeLabelBackground")
-            && !owns("themeVariables.requirementEdgeLabelBackground")
-        {
+        let native_caption = !owns("themeVariables.edgeLabelBackground")
+            && !owns("themeVariables.requirementEdgeLabelBackground");
+        if native_caption {
             let background = match theme.form.edge_label_bg {
                 EdgeLabelBackground::Auto | EdgeLabelBackground::Canvas => {
                     canvas.unwrap_or_else(|| roles.canvas.first_color())
@@ -212,6 +216,10 @@ impl RequirementCssBinding {
             connector_width,
             edge_style: theme.form.edge_style,
             marker_style: theme.form.marker_style,
+            #[cfg(feature = "layout-shoal")]
+            automatic_caption: native_caption
+                .then(|| TransparentCanvasCaption::for_theme(theme, canvas))
+                .flatten(),
             risk_ink: (!authored_ink).then(|| {
                 [
                     roles.status_success,

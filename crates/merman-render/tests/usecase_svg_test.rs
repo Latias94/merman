@@ -3300,7 +3300,10 @@ fn shoal_usecase_cuts_panel_captions_on_an_opaque_canvas() {
             session,
         );
         let document = roxmltree::Document::parse(&svg).unwrap();
-        for (id, exposed) in [("edge-0", false), ("edge-1", true)] {
+        for (id, surface) in [
+            ("edge-0", theme.roles().surface_container.first_color()),
+            ("edge-1", theme.roles().canvas.first_color()),
+        ] {
             let caption = document
                 .descendants()
                 .find(|node| {
@@ -3313,27 +3316,15 @@ fn shoal_usecase_cuts_panel_captions_on_an_opaque_canvas() {
                 .unwrap()
                 .children()
                 .find(|node| node.attribute("class") == Some("merman-edge-label-background"));
-            assert_eq!(plate.is_some(), exposed, "{id}");
-            if let Some(plate) = plate {
-                let parse = |paint| {
-                    let [r, g, b, a] = merman_model::css_color::parse(paint)
-                        .unwrap()
-                        .rgba
-                        .to_rgba8();
-                    Color::rgba(r, g, b, a)
-                };
-                let fill = parse(plate.attribute("fill").unwrap());
-                assert_eq!(fill.channels()[3], 255);
-                let css = document
-                    .descendants()
-                    .find(|node| node.has_tag_name("style"))
-                    .unwrap()
-                    .text()
-                    .unwrap();
-                let (_, ink) = css.split_once(".edgeLabel{color:").unwrap();
-                let ink = parse(ink.split('}').next().unwrap());
-                assert!(ink.contrast(fill) >= 4.5);
-            }
+            let plate = plate.unwrap_or_else(|| panic!("missing backing for {id}"));
+            assert_eq!(
+                Color::parse(plate.attribute("fill").unwrap()).unwrap(),
+                surface
+            );
+            assert_eq!(plate.attribute("fill-opacity"), Some("0.88"));
+            assert!(plate.attribute("rx").unwrap().parse::<f64>().unwrap() <= 10.0);
+            let backdrop = surface.composite(Color::rgb(255, 255, 255), 0.88);
+            assert!(theme.roles().text_primary.contrast(backdrop) >= 4.5);
             assert!(document.descendants().any(|path| {
                 path.attribute("data-et") == Some("edge")
                     && path.attribute("data-id") == Some(id)

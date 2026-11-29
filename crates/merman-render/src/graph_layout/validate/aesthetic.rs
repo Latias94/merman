@@ -6,7 +6,10 @@
 //! uses adjacent references on one body face and the sum of their effective half-widths.
 //! Turn metrics follow the painted shaft away from the shared face, including at joins.
 
-use super::{ARCLEN_ACCURACY, CrossAxis, Edge, End, LabelOwner, Scene, Shaft, start_tangent};
+use super::{
+    ARCLEN_ACCURACY, CrossAxis, Edge, End, LabelOwner, Scene, Shaft, enters_rect,
+    proper_intersection, start_tangent,
+};
 use kurbo::{
     CubicBez, Line, ParamCurve, ParamCurveArclen, ParamCurveExtrema, PathSeg, Point, Rect, Shape,
     Vec2,
@@ -17,6 +20,174 @@ use std::collections::{BTreeMap, BTreeSet};
 use svgtypes::PathParser;
 
 const JOIN_EPSILON: f64 = 1e-7;
+const MIN_TRACK_OVERLAP: f64 = 12.0;
+const SHARED_PORT_ROOM: f64 = 18.0;
+
+#[derive(Debug, PartialEq)]
+pub(super) enum GeometryIssue {
+    ParallelTracks(usize, usize, f64),
+    MixedCorners,
+    Backtrack(usize),
+    SelfIntersection(usize),
+    ShortLabeledLoop(usize, f64),
+    UncoveredCaption(usize, usize),
+}
+
+/// Checks visible shafts on fixtures whose paint and semantic endpoints are known. A caller
+/// can supply the measured caption holes or opaque plates already validated against the SVG.
+pub(super) fn painted_geometry(
+    scene: &Scene<'_>,
+    stroke_widths: &[f64],
+    uniform_corners: bool,
+    covered: impl Fn(usize, usize) -> bool,
+) -> Result<Vec<GeometryIssue>, String> {
+    assert_eq!(scene.edges.len(), stroke_widths.len());
+    let shafts = scene
+        .edges
+        .iter()
+        .map(Shaft::read)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut issues = Vec::new();
+    let mut sharp = false;
+    let mut wide = false;
+    for (index, (edge, shaft)) in scene.edges.iter().zip(&shafts).enumerate() {
+        let own_loop = edge.start.body == edge.end.body;
+        for pair in shaft.segments.windows(2) {
+            let [(a, _), (b, _)] = [pair[0], pair[1]];
+            if (a.end() - b.start()).hypot2() > JOIN_EPSILON.powi(2) {
+                continue;
+            }
+            let (arrival, departure) = (-start_tangent(a.reverse()), start_tangent(b));
+            let dot = arrival.dot(departure);
+            if dot <= 170.0_f64.to_radians().cos() {
+                issues.push(GeometryIssue::Backtrack(index));
+            }
+            sharp |=
+                matches!((a, b), (PathSeg::Line(_), PathSeg::Line(_))) && dot.abs() <= JOIN_EPSILON;
+        }
+        wide |= shaft.segments.iter().any(|&(seg, _)| {
+            let curve = match seg {
+                PathSeg::Cubic(curve) => curve,
+                PathSeg::Quad(curve) => curve.raise(),
+                PathSeg::Line(_) => return false,
+            };
+            right_angle_corner_arm(curve).is_some_and(|(arm, _)| arm > 14.0)
+        });
+        if !own_loop
+            && shaft.lines.iter().enumerate().any(|(i, &line)| {
+                shaft.lines[i + 1..]
+                    .iter()
+                    .copied()
+                    .any(|other| proper_intersection(line, other))
+            })
+        {
+            issues.push(GeometryIssue::SelfIntersection(index));
+        }
+        if own_loop
+            && scene
+                .labels
+                .iter()
+                .any(|label| label.owner == LabelOwner::Edge(index))
+        {
+            let length: f64 = shaft
+                .segments
+                .iter()
+                .map(|(segment, _)| segment.arclen(ARCLEN_ACCURACY))
+                .sum();
+            if length < 16.0 {
+                issues.push(GeometryIssue::ShortLabeledLoop(index, length));
+            }
+        }
+        for (label_index, label) in scene.labels.iter().enumerate() {
+            if matches!(label.owner, LabelOwner::Edge(_)) && !covered(index, label_index) {
+                let inset = label.bounds.inflate(-2.0, -2.0);
+                if inset.width() > 0.0
+                    && inset.height() > 0.0
+                    && shaft.lines.iter().any(|&line| enters_rect(line, inset))
+                {
+                    issues.push(GeometryIssue::UncoveredCaption(index, label_index));
+                }
+            }
+        }
+        for (other, second) in shafts[..index].iter().enumerate() {
+            let clearance = ((stroke_widths[other] + stroke_widths[index]) * 0.5 + 3.0).max(6.0);
+            if let Some(gap) = parallel_track_gap(scene, [other, index], [second, shaft], clearance)
+            {
+                issues.push(GeometryIssue::ParallelTracks(other, index, gap));
+            }
+        }
+    }
+    if uniform_corners && sharp && wide {
+        issues.push(GeometryIssue::MixedCorners);
+    }
+    Ok(issues)
+}
+
+fn parallel_track_gap(
+    scene: &Scene<'_>,
+    edges: [usize; 2],
+    shafts: [&Shaft; 2],
+    clearance: f64,
+) -> Option<f64> {
+    if !shafts[0]
+        .bounds
+        .inflate(clearance, clearance)
+        .overlaps(shafts[1].bounds)
+    {
+        return None;
+    }
+    let [a, b] = edges.map(|edge| [scene.edges[edge].start.body, scene.edges[edge].end.body]);
+    let shared = a.map(|id| {
+        scene
+            .bodies
+            .get(id)
+            .filter(|_| b.contains(&id))
+            .map(|body| body.bounds.inflate(SHARED_PORT_ROOM, SHARED_PORT_ROOM))
+    });
+    let mut gap: Option<f64> = None;
+    for axis in [CrossAxis::X, CrossAxis::Y] {
+        let along = |p: Point| axis.coordinate(p);
+        let across = |p: Point| match axis {
+            CrossAxis::X => p.y,
+            CrossAxis::Y => p.x,
+        };
+        let track = |line: &Line| {
+            let [a, b] = [line.p0, line.p1];
+            ((across(a) - across(b)).abs() <= JOIN_EPSILON)
+                .then(|| (across(a), along(a).min(along(b)), along(a).max(along(b))))
+        };
+        for (a, min, max) in shafts[0].lines.iter().filter_map(track) {
+            for (b, low, high) in shafts[1].lines.iter().filter_map(track) {
+                let distance = (a - b).abs();
+                let (start, finish) = (min.max(low), max.min(high));
+                if distance >= clearance || finish - start < MIN_TRACK_OVERLAP {
+                    continue;
+                }
+                let lane = a.midpoint(b);
+                let mut exemptions = shared.map(|body| {
+                    body.and_then(|rect| {
+                        let [lo, hi] = [rect.origin(), Point::new(rect.x1, rect.y1)];
+                        (across(lo) <= lane && lane <= across(hi)).then(|| [along(lo), along(hi)])
+                    })
+                });
+                exemptions.sort_by(|a, b| match (a, b) {
+                    (Some(a), Some(b)) => a[0].total_cmp(&b[0]),
+                    _ => a.is_some().cmp(&b.is_some()),
+                });
+                let mut cursor = start;
+                let separates = exemptions.into_iter().flatten().any(|[lo, hi]| {
+                    let exposed = lo.min(finish) - cursor >= MIN_TRACK_OVERLAP;
+                    cursor = cursor.max(hi);
+                    exposed
+                });
+                if separates || finish - cursor >= MIN_TRACK_OVERLAP {
+                    gap = Some(gap.map_or(distance, |previous| previous.min(distance)));
+                }
+            }
+        }
+    }
+    gap
+}
 
 pub(super) enum Landmark {
     Plane(&'static str, f64),

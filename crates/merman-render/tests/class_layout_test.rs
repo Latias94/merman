@@ -21,6 +21,128 @@ fn parse_class(text: &str) -> PresentationDiagram {
 }
 
 #[cfg(feature = "layout-shoal")]
+fn namespace_inheritance_stress_layout() -> ClassDiagramLayout {
+    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let parsed = parse_class(include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/S97_class_massive_inheritance_generics_handdrawn.mmd"
+    ));
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+    let geometry = artifact.layout_geometry_json().unwrap();
+    serde_json::from_value(geometry["layout"]["ClassDiagramV2"].clone()).unwrap()
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_class_sibling_inheritance_keeps_its_order_through_namespace_entry() {
+    let layout = namespace_inheritance_stress_layout();
+    let mut siblings: Vec<_> = layout
+        .edges
+        .iter()
+        .filter(|edge| {
+            edge.to == "Account"
+                && matches!(edge.from.as_str(), "Entity" | "Auditable" | "Cacheable")
+        })
+        .collect();
+    siblings.sort_by(|a, b| a.points[0].x.total_cmp(&b.points[0].x));
+    assert_eq!(siblings.len(), 3);
+    let span_at = |edge: &merman_render::model::LayoutEdge, y| {
+        let mut span = [f64::INFINITY, f64::NEG_INFINITY];
+        for points in edge.points.windows(2) {
+            let (a, b) = (&points[0], &points[1]);
+            if y < a.y.min(b.y) || y > a.y.max(b.y) {
+                continue;
+            }
+            let [left, right] = if a.y == b.y {
+                [a.x.min(b.x), a.x.max(b.x)]
+            } else {
+                let x = a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y));
+                [x, x]
+            };
+            span[0] = span[0].min(left);
+            span[1] = span[1].max(right);
+        }
+        span
+    };
+    let namespace = layout
+        .clusters
+        .iter()
+        .find(|cluster| cluster.id == "Runtime")
+        .unwrap();
+    let title = &namespace.title_label;
+    assert!((title.x - namespace.x).abs() > 1e-6);
+    for edge in &siblings {
+        let [left, right] = span_at(edge, title.y);
+        assert!(left <= right);
+        assert!(
+            right <= title.x - title.width / 2.0 || left >= title.x + title.width / 2.0,
+            "{} crosses the Runtime title at y={}",
+            edge.id,
+            title.y
+        );
+    }
+    let pitch = merman_layout_shoal::Spacing::default().min_port_pitch;
+    for siblings in siblings.windows(2) {
+        let (left, right) = (siblings[0], siblings[1]);
+        for y in left.points.iter().chain(&right.points).map(|point| point.y) {
+            let gap = span_at(right, y)[0] - span_at(left, y)[1];
+            assert!(
+                gap >= pitch - 1e-6,
+                "{} and {}: gap {gap} at {y}",
+                left.id,
+                right.id
+            );
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_class_self_loop_cardinalities_stay_outside_the_return_leg() {
+    use kurbo::{Point, Rect};
+
+    let layout = namespace_inheritance_stress_layout();
+    let loops: Vec<_> = layout
+        .edges
+        .iter()
+        .filter(|edge| edge.from == edge.to)
+        .collect();
+    assert_eq!(loops.len(), 3);
+    for edge in loops {
+        let start = Point::new(edge.points[0].x, edge.points[0].y);
+        let last = edge.points.last().unwrap();
+        let end = Point::new(last.x, last.y);
+        assert_ne!(start, end);
+        for (label, port, peer) in [
+            (&edge.start_label_right, start, end),
+            (&edge.end_label_left, end, start),
+        ] {
+            let label = label.as_ref().expect("authored loop cardinality");
+            let text = Rect::from_center_size((label.x, label.y), (label.width, label.height));
+            let toward_peer = (peer - port).normalize();
+            for corner in [
+                Point::new(text.x0, text.y0),
+                Point::new(text.x1, text.y0),
+                Point::new(text.x0, text.y1),
+                Point::new(text.x1, text.y1),
+            ] {
+                assert!(
+                    (corner - port).dot(toward_peer) <= 1e-6,
+                    "{} cardinality {text:?} lies between its contacts {start:?} and {end:?}",
+                    edge.id
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_preserves_nested_namespaces_and_both_terminal_labels() {
     let source = "\
@@ -32,6 +154,7 @@ config:
     hierarchicalNamespaces: true
 ---
 classDiagram
+  direction TB
   namespace Trading {
     namespace Bookkeeping {
       class Account
@@ -40,7 +163,7 @@ classDiagram
   }
   class Journal
   Account \"1\" *-- \"many\" Ledger : postings
-  Ledger <|-- Journal : records
+  Journal --|> Ledger : records
 ";
     let parsed = parse_class(source);
     let session = RenderEnvironment::deterministic().begin_session().unwrap();
@@ -80,6 +203,20 @@ classDiagram
     let (ix0, iy0, ix1, iy1) = rect_from_cluster(inner);
     let (ox0, oy0, ox1, oy1) = rect_from_cluster(outer);
     assert!(ix0 > ox0 && iy0 > oy0 && ix1 < ox1 && iy1 < oy1);
+    let entry = layout
+        .edges
+        .iter()
+        .find(|edge| edge.from == "Journal")
+        .unwrap();
+    for (namespace, top) in [(outer, oy0), (inner, iy0)] {
+        assert!(
+            entry
+                .points
+                .iter()
+                .any(|point| (point.y - top).abs() < 1e-6)
+        );
+        assert!((namespace.title_label.x - namespace.x).abs() < 1e-6);
+    }
     let (lx0, ly0, lx1, ly1) = rect_from_node(ledger);
     assert!(lx0 > ix0 && ly0 > iy0 && lx1 < ix1 && ly1 < iy1);
     let cardinalities = layout
@@ -97,9 +234,18 @@ classDiagram
         .filter(|node| node.has_tag_name("path") && node.attribute("data-et") == Some("edge"))
         .collect();
     assert_eq!(shafts.len(), 2);
-    assert!(shafts.iter().any(|path| {
+    let has_composition = |path: roxmltree::Node<'_, '_>| {
         path.attribute("marker-start")
             .is_some_and(|marker| marker.contains("compositionStart"))
+    };
+    assert!(shafts.iter().copied().any(|path| {
+        has_composition(path)
+            || path.next_sibling_element().is_some_and(|carrier| {
+                carrier.has_tag_name("path")
+                    && carrier.attribute("stroke") == Some("none")
+                    && carrier.attribute("d") == path.attribute("d")
+                    && has_composition(carrier)
+            })
     }));
 }
 

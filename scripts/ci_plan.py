@@ -102,6 +102,7 @@ _SVG_PARITY_EXACT_PATHS = frozenset(
 _SVG_PARITY_EXCLUDED_FIXTURE_PREFIXES = (
     "fixtures/_deferred/",
     "fixtures/_upstream/",
+    "fixtures/_verification/shoal-stress/",
     "fixtures/bindings/",
 )
 _CRATE_OWNER_RULES = (
@@ -833,6 +834,8 @@ def _classify_path(path: str) -> tuple[frozenset[str], str, bool]:
         )
     if path.startswith("tools/vscode-extension/"):
         return frozenset({"hygiene", "npm", "vscode"}), f"VS Code owner changed: {path}", False
+    if path.startswith("tools/audit/"):
+        return frozenset({"hygiene"}), f"SVG audit tool changed: {path}", False
     if path.startswith("tools/bench/"):
         return (
             frozenset({"core", "hygiene", "performance"}),

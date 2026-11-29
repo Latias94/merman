@@ -209,11 +209,7 @@ pub struct SwimlaneLayout {
     pub lanes: Vec<SwimlaneLaneLayout>,
     pub edges: Vec<SwimlaneEdgeLayout>,
     /// Render-only semantic occurrence ownership aligned with `edges`.
-    #[cfg(any(
-        feature = "diagram-flowchart",
-        feature = "diagram-swimlane",
-        feature = "diagram-agentflow"
-    ))]
+    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
     #[serde(skip)]
     pub(crate) edge_owners: crate::flowchart::FlowchartEdgeOwners,
     #[cfg(all(
@@ -225,22 +221,12 @@ pub struct SwimlaneLayout {
     pub bounds: Option<Bounds>,
 }
 
-#[cfg(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-swimlane",
-    feature = "diagram-agentflow"
-))]
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 impl SwimlaneLayout {
     pub(crate) const fn has_canonical_routes(&self) -> bool {
-        #[cfg(all(
-            feature = "layout-shoal",
-            any(feature = "diagram-flowchart", feature = "diagram-swimlane")
-        ))]
+        #[cfg(feature = "layout-shoal")]
         return self.shoal.is_some();
-        #[cfg(not(all(
-            feature = "layout-shoal",
-            any(feature = "diagram-flowchart", feature = "diagram-swimlane")
-        )))]
+        #[cfg(not(feature = "layout-shoal"))]
         false
     }
 }

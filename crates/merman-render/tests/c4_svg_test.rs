@@ -377,11 +377,14 @@ UpdateRelStyle(b, c, $textColor="#112233", $lineColor="#2468AC")
     let theme = compiler
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
         .unwrap();
-    let render = |theme, canvas| {
+    let render = |theme, canvas: Option<Color>| {
         let session = RenderEnvironment::deterministic()
             .begin_session_with_native_theme(NativeTheme::new(theme))
-            .unwrap()
-            .with_canvas_background(canvas);
+            .unwrap();
+        let session = match canvas {
+            Some(canvas) => session.with_canvas_background(canvas),
+            None => session,
+        };
         family::prepare(
             parsed.presentation(),
             &LayoutOptions::headless_svg_defaults(),
@@ -391,8 +394,26 @@ UpdateRelStyle(b, c, $textColor="#112233", $lineColor="#2468AC")
         .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
         .unwrap()
     };
-    let transparent = render(theme.clone(), Color::TRANSPARENT);
-    let opaque = render(theme, Color::rgb(15, 20, 28));
+    let transparent = render(theme.clone(), Some(Color::TRANSPARENT));
+    let opaque = render(theme, Some(Color::rgb(15, 20, 28)));
+    let declared = compiler
+        .compile_json(
+            br##"{"schema_version":2,"extends":"studio","roles":{"canvas":"#00000000"}}"##,
+            Some(Appearance::Dark),
+        )
+        .unwrap();
+    let declared = render(declared, None);
+    let declared = roxmltree::Document::parse(declared.svg()).unwrap();
+    assert_eq!(
+        declared
+            .descendants()
+            .filter(|node| {
+                node.attribute("class") == Some("c4-relation-label-background")
+                    && node.attribute("fill-opacity") == Some("0.88")
+            })
+            .count(),
+        2
+    );
     let document = roxmltree::Document::parse(transparent.svg()).unwrap();
     let opaque_document = roxmltree::Document::parse(opaque.svg()).unwrap();
     let find = |id| {
@@ -486,6 +507,8 @@ UpdateRelStyle(b, c, $textColor="#112233", $lineColor="#2468AC")
             Some("c4-relation-label-background")
         );
         assert_eq!(plate.attribute("fill"), Some(fill));
+        assert_eq!(plate.attribute("fill-opacity"), Some("0.88"));
+        assert!(number(plate, "rx") <= 10.0);
         assert_eq!(label.attribute("stroke"), Some(fill));
         assert_eq!(label.attribute("paint-order"), Some("stroke"));
         let origin: svgtypes::Transform = label.attribute("transform").unwrap().parse().unwrap();
@@ -555,8 +578,18 @@ UpdateRelStyle(b, c, $textColor="#112233", $lineColor="#2468AC")
     let light = compiler
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
         .unwrap();
-    let light = render(light, Color::TRANSPARENT);
-    assert!(!light.svg().contains("c4-relation-label-background"));
+    let light = render(light, Some(Color::TRANSPARENT));
+    let light_document = roxmltree::Document::parse(light.svg()).unwrap();
+    let light_plates: Vec<_> = light_document
+        .descendants()
+        .filter(|node| node.attribute("class") == Some("c4-relation-label-background"))
+        .collect();
+    assert_eq!(light_plates.len(), 2);
+    assert!(
+        light_plates
+            .iter()
+            .all(|plate| plate.attribute("fill-opacity") == Some("0.88"))
+    );
 
     let explicit_background = compiler
         .compile_json(
@@ -564,7 +597,7 @@ UpdateRelStyle(b, c, $textColor="#112233", $lineColor="#2468AC")
             Some(Appearance::Dark),
         )
         .unwrap();
-    let bare = render(explicit_background, Color::TRANSPARENT);
+    let bare = render(explicit_background, Some(Color::TRANSPARENT));
     assert!(!bare.svg().contains("c4-relation-label-background"));
     let bare_document = roxmltree::Document::parse(bare.svg()).unwrap();
     let open_marker = bare_document
@@ -631,7 +664,8 @@ Rel(n1, n1, "Caption 4 for the relationship", "HTTPS")
 "#;
     // A caption taller than the loop's entire shelf forces the exterior placement.
     let line = "Caption 4 word group that must remain legible";
-    let caption = [line; 11].join("<br/>");
+    let lines = [line; 24];
+    let caption = lines.join("<br/>");
     let source = source.replace("Caption 4 for the relationship", &caption);
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
@@ -709,7 +743,7 @@ Rel(n1, n1, "Caption 4 for the relationship", "HTTPS")
         panic!("expected the exterior relationship caption: {blocks:?}");
     };
     assert_eq!(reference, "n1 → n1 (5)");
-    assert_eq!(message.join(" "), [line; 11].join(" "));
+    assert_eq!(message.join(" "), lines.join(" "));
     assert_eq!(technology, "[HTTPS]");
     let transform = caption
         .attribute("transform")

@@ -3,7 +3,9 @@
 #[cfg(any(feature = "canonical-edge-paint", test))]
 use crate::markers::FlowchartPointMarkerWidth;
 use crate::markers::{FlowchartEdgeMarkers, FlowchartMarkerEmissionPlan};
-use merman_theme_contract::v2::{Color, MarkerStyle};
+#[cfg(any(feature = "canonical-edge-paint", test))]
+use merman_theme_contract::v2::Color;
+use merman_theme_contract::v2::MarkerStyle;
 
 use super::edge_fill::FlowchartEdgeFillPlan;
 use super::{FlowchartHierarchyPlan, FlowchartRenderCtx, Result};
@@ -109,6 +111,7 @@ pub(super) fn prepare_flowchart_markers<'a>(
     let look = ctx.compatibility.look;
     let hand_drawn = look.is_hand_drawn();
     let neo = look.is_neo();
+    #[cfg(any(feature = "canonical-edge-paint", test))]
     let canonical = ctx.layout.route_contract.is_canonical_axis();
     let marker_style = ctx
         .native
@@ -116,31 +119,39 @@ pub(super) fn prepare_flowchart_markers<'a>(
     let edges = hierarchy.ordered_edges().iter().copied().map(|edge| {
         bind_marker_path_sources_for(ctx, hierarchy, edge.key)?;
         let style = ctx.edge_style_plan.edge_for(edge.key)?;
-        let source = if canonical {
-            style.source_edge_stroke(hand_drawn)
-        } else {
-            style.edge_marker_color(hand_drawn)
-        };
-        let authored_ink = if let Some(stroke) = source.filter(|_| canonical) {
-            ctx.work_meter.charge(stroke.len().div_ceil(64))?;
-            let stroke = stroke.trim();
-            if stroke.eq_ignore_ascii_case("none") {
-                Some(Color::TRANSPARENT)
+        #[cfg(any(feature = "canonical-edge-paint", test))]
+        let (source, authored_ink, point_width) = if canonical {
+            let source = style.source_edge_stroke(hand_drawn);
+            let authored_ink = if let Some(stroke) = source {
+                ctx.work_meter.charge(stroke.len().div_ceil(64))?;
+                let stroke = stroke.trim();
+                if stroke.eq_ignore_ascii_case("none") {
+                    Some(Color::TRANSPARENT)
+                } else {
+                    merman_model::css_color::parse(stroke).map(|color| {
+                        let [r, g, b, a] = color.rgba.to_rgba8();
+                        Color::rgba(r, g, b, a)
+                    })
+                }
             } else {
-                merman_model::css_color::parse(stroke).map(|color| {
-                    let [r, g, b, a] = color.rgba.to_rgba8();
-                    Color::rgba(r, g, b, a)
-                })
-            }
+                None
+            };
+            let point_width = ctx.edge_style_plan.point_marker_width_for(edge.key)?;
+            (source, authored_ink, point_width)
         } else {
-            None
+            (
+                style.edge_marker_color(hand_drawn),
+                None,
+                Default::default(),
+            )
         };
+        #[cfg(not(any(feature = "canonical-edge-paint", test)))]
+        let (source, authored_ink, point_width) = (
+            style.edge_marker_color(hand_drawn),
+            None,
+            Default::default(),
+        );
         let margin = ctx.edge_style_plan.marker_uses_margin_for(edge.key, neo)?;
-        let point_width = if canonical {
-            ctx.edge_style_plan.point_marker_width_for(edge.key)?
-        } else {
-            Default::default()
-        };
         Ok(FlowchartEdgeMarkers {
             edge,
             source_color: source,

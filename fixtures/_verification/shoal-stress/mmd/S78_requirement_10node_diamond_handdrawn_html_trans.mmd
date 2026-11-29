@@ -1,0 +1,59 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: true
+  requirement: { htmlLabels: true }
+---
+requirementDiagram
+  requirement R1 {
+    id: REQ-1
+    text: Zero data loss across zones
+    risk: high
+    verifymethod: test
+  }
+  functionalRequirement R2 {
+    id: REQ-2
+    text: Synchronous quorum commit
+    risk: high
+    verifymethod: demonstration
+  }
+  performanceRequirement R3 {
+    id: REQ-3
+    text: P99 write under 15ms
+    risk: medium
+    verifymethod: test
+  }
+  interfaceRequirement R4 {
+    id: REQ-4
+    text: gRPC mTLS 1.3
+    risk: low
+    verifymethod: inspection
+  }
+  designConstraint R5 {
+    id: REQ-5
+    text: No unsafe Rust in kernel
+    risk: medium
+    verifymethod: analysis
+  }
+  element E1 {
+    type: service
+    docref: core/wal.rs
+  }
+  element E2 {
+    type: proxy
+    docref: edge/tls.rs
+  }
+  element E3 {
+    type: suite
+    docref: tests/chaos.rs
+  }
+  R1 - contains -> R2
+  R1 - contains -> R3
+  R2 - derives -> R4
+  R3 - refines -> R5
+  E1 - satisfies -> R2
+  E1 - satisfies -> R3
+  E2 - satisfies -> R4
+  E3 - verifies -> R1
+  E3 - traces -> R5

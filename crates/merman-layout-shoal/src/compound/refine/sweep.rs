@@ -458,6 +458,7 @@ impl ActiveTree {
     fn rebalance_up(&mut self, mut u: u32, work: &mut Work<'_>) -> LayoutResult<()> {
         while u != NONE {
             work.visit(1)?;
+            let height = self.height(u);
             self.update_height(u);
             let l = self.nodes[u as usize].left;
             let r = self.nodes[u as usize].right;
@@ -478,6 +479,10 @@ impl ActiveTree {
                 }
                 self.rotate_left(u);
                 u = self.nodes[u as usize].parent;
+            }
+            // The parent still sees the same child height, even when this subtree rotated.
+            if self.height(u) == height {
+                break;
             }
             u = self.nodes[u as usize].parent;
         }

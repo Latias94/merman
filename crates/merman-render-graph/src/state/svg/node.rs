@@ -156,6 +156,11 @@ pub(super) fn render_state_node_svg(
     let node_dom_id = state_scoped_dom_id(ctx, &node.dom_id);
     let data_look = state_data_look(ctx);
     let effective_look = state_effective_look(ctx);
+    let closed_rough_outline = if ctx.uses_shoal_hand_drawn() {
+        r#" class="merman-rough-outline""#
+    } else {
+        ""
+    };
     let overflow =
         |width, height| html_label_overflow_attr(ctx.uses_canonical_routes(), width, height);
     let node_style = ctx.style_plan.node(node_id);
@@ -342,25 +347,9 @@ pub(super) fn render_state_node_svg(
         }
         "stateEnd" => {
             let rough_start = timing.start();
-            if timing.is_enabled() {
-                details.leaf_roughjs_calls += 2;
-                details.leaf_roughjs_unique.insert(StateRoughCacheKey {
-                    tag: 1,
-                    a: 14.0f64.to_bits(),
-                    b: 0,
-                    c: 0,
-                    seed: ctx.hand_drawn_seed.seed(),
-                });
-                details.leaf_roughjs_unique.insert(StateRoughCacheKey {
-                    tag: 2,
-                    a: 5.0f64.to_bits(),
-                    b: 0,
-                    c: 0,
-                    seed: ctx.hand_drawn_seed.seed(),
-                });
-            }
             let outer_key = StateRoughCacheKey {
-                tag: 1,
+                // Shoal start and end share the same closed outer contour.
+                tag: if ctx.uses_shoal_hand_drawn() { 7 } else { 1 },
                 a: 14.0f64.to_bits(),
                 b: 0,
                 c: 0,
@@ -373,13 +362,17 @@ pub(super) fn render_state_node_svg(
                 c: 0,
                 seed: ctx.hand_drawn_seed.seed(),
             };
+            if timing.is_enabled() {
+                details.leaf_roughjs_calls += 2;
+                details.leaf_roughjs_unique.extend([outer_key, inner_key]);
+            }
 
             let outer_d = ctx.rough_cache.get_or_build_circle(outer_key, || {
-                ctx.rough_circle_path(14.0)
+                ctx.rough_start_circle_path(14.0)
                     .unwrap_or_else(|| "M0,0".to_string())
             });
             let inner_d = ctx.rough_cache.get_or_build_circle(inner_key, || {
-                ctx.rough_circle_path(5.0)
+                ctx.rough_start_circle_path(5.0)
                     .unwrap_or_else(|| "M0,0".to_string())
             });
             if let Some(s) = rough_start {
@@ -433,7 +426,7 @@ pub(super) fn render_state_node_svg(
             let _g_emit = detail_guard(timing, &mut details.leaf_nodes_emit);
             let _ = write!(
                 out,
-                r##"<g class="node default" id="{}" data-look="{}" transform="translate({}, {})"{}><g class="outer-path"{}><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/><g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g></g></g>"##,
+                r##"<g class="node default" id="{}" data-look="{}" transform="translate({}, {})"{}><g class="outer-path"{}><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path{closed_rough_outline} d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/><g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path{closed_rough_outline} d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g></g></g>"##,
                 node_dom_id,
                 escape_attr(data_look),
                 fmt(cx),
@@ -474,7 +467,7 @@ pub(super) fn render_state_node_svg(
                 details.leaf_roughjs_unique.insert(key);
             }
             let (fill_d, stroke_d) = ctx.rough_cache.get_or_build_paths(key, || {
-                ctx.rough_leaf_rect_paths(w, h)
+                ctx.rough_fork_join_paths(w, h)
                     .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()))
             });
             if let Some(s) = rough_start {
@@ -501,7 +494,7 @@ pub(super) fn render_state_node_svg(
             let _g_emit = detail_guard(timing, &mut details.leaf_nodes_emit);
             let _ = write!(
                 out,
-                r##"<g class="{}" id="{}" data-look="{}" transform="translate({}, {})"{}><g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g></g>"##,
+                r##"<g class="{}" id="{}" data-look="{}" transform="translate({}, {})"{}><g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path{closed_rough_outline} d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g></g>"##,
                 escape_attr_display(&node_class),
                 node_dom_id,
                 escape_attr_display(data_look),
@@ -532,12 +525,8 @@ pub(super) fn render_state_node_svg(
                 details.leaf_roughjs_unique.insert(key);
             }
             let (fill_d, stroke_d) = ctx.rough_cache.get_or_build_paths(key, || {
-                ctx.rough_closed_path(
-                    &super::roughjs::mermaid_choice_diamond_path_data(w, h),
-                    1.3,
-                    "0 0",
-                )
-                .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()))
+                ctx.rough_choice_paths(w, h)
+                    .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()))
             });
             if let Some(s) = rough_start {
                 details.leaf_nodes_roughjs += s.elapsed();
@@ -564,7 +553,7 @@ pub(super) fn render_state_node_svg(
             let _g_emit = detail_guard(timing, &mut details.leaf_nodes_emit);
             let _ = write!(
                 out,
-                r##"<g class="{}" id="{}" data-look="{}" transform="translate({}, {})"{}><g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g></g>"##,
+                r##"<g class="{}" id="{}" data-look="{}" transform="translate({}, {})"{}><g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path{closed_rough_outline} d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g></g>"##,
                 escape_attr_display(&node_class),
                 node_dom_id,
                 escape_attr_display(data_look),

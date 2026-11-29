@@ -362,7 +362,7 @@ fn previous_frames_only_switch_to_a_reference_that_improves_crossing_quality() {
             edges: &[
                 (0, 5),
                 (1, 7),
-                (4, 2),
+                (2, 0),
                 (7, 2),
                 (2, 3),
                 (7, 6),

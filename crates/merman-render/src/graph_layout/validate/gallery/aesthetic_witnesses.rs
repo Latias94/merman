@@ -1,8 +1,9 @@
 use super::super::aesthetic::emit;
 use super::{
-    Affine, Body, CrossAxis, Document, Edge, Label, LabelOwner, PointMarker, Rect, Scene, Vec2,
-    render, render_studio, view_box,
+    Affine, Body, CrossAxis, Document, Edge, Label, LabelOwner, PointMarker, Rect, Scene, Shaft,
+    Vec2, attr, number, render, render_studio, render_studio_with_options, to_viewport, view_box,
 };
+use crate::{LayoutAdaptation, LayoutOptions};
 use std::fmt::Write as _;
 
 #[test]
@@ -503,4 +504,232 @@ fn large_curved_fans_keep_one_cubic_per_edge_on_average() {
 
 fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+}
+#[test]
+fn painted_route_gate_checks_tracks_corners_returns_and_caption_coverage() {
+    use super::super::aesthetic::{GeometryIssue, painted_geometry};
+
+    let mut scene = Scene {
+        edges: vec![
+            Edge::new(0, 1, "M0 0H50V25", CrossAxis::X),
+            Edge::new(2, 3, "M0 3H30", CrossAxis::X),
+            Edge::new(2, 4, "M100 5H140H125V30", CrossAxis::X),
+            Edge::new(4, 5, "M160 10L200 50L160 50L200 10", CrossAxis::X),
+            Edge::new(6, 7, "M90 90H110A20 20 0 0 1 130 110V140", CrossAxis::X),
+        ],
+        labels: vec![Label {
+            owner: LabelOwner::Edge(0),
+            bounds: Rect::new(12.0, -8.0, 28.0, 8.0),
+        }],
+        ..Default::default()
+    };
+    let issues = painted_geometry(&scene, &[2.0; 5], true, |edge, _| edge == 0).unwrap();
+    assert!(issues.contains(&GeometryIssue::ParallelTracks(0, 1, 3.0)));
+    assert!(issues.contains(&GeometryIssue::MixedCorners));
+    assert!(issues.contains(&GeometryIssue::Backtrack(2)));
+    assert!(issues.contains(&GeometryIssue::SelfIntersection(3)));
+    assert!(issues.contains(&GeometryIssue::UncoveredCaption(1, 0)));
+    assert!(!issues.contains(&GeometryIssue::UncoveredCaption(0, 0)));
+    scene.edges.truncate(2);
+    scene.edges[1].d = "M0 9H30";
+    assert!(
+        painted_geometry(&scene, &[2.0; 2], true, |edge, _| edge == 0)
+            .unwrap()
+            .is_empty()
+    );
+
+    scene.labels.clear();
+    scene.bodies = vec![Body::node(Rect::new(-10.0, -6.0, 10.0, 6.0))];
+    scene.edges[0] = Edge::new(0, 1, "M10 0H44", CrossAxis::X);
+    scene.edges[1] = Edge::new(0, 2, "M10 3H44", CrossAxis::X);
+    assert!(
+        painted_geometry(&scene, &[2.0; 2], false, |_, _| false)
+            .unwrap()
+            .contains(&GeometryIssue::ParallelTracks(0, 1, 3.0))
+    );
+    scene.edges[1].d = "M10 3H39";
+    assert!(
+        painted_geometry(&scene, &[2.0; 2], false, |_, _| false)
+            .unwrap()
+            .is_empty()
+    );
+
+    scene.edges = vec![Edge::new(0, 0, "M10 0H12V4H10", CrossAxis::X)];
+    scene.labels.push(Label {
+        owner: LabelOwner::Edge(0),
+        bounds: Rect::new(13.0, 0.0, 29.0, 10.0),
+    });
+    assert!(
+        painted_geometry(&scene, &[2.0], false, |_, _| false)
+            .unwrap()
+            .contains(&GeometryIssue::ShortLabeledLoop(0, 8.0))
+    );
+}
+
+#[test]
+fn stadium_fan_keeps_separate_painted_turns_at_natural_and_fitted_widths() {
+    use super::super::aesthetic::painted_geometry;
+
+    let source = include_str!(
+        "../../../../../../fixtures/_verification/shoal-stress/mmd/S46_flow_star_fanout_16_labeled.mmd"
+    );
+    let natural = LayoutOptions::headless_svg_defaults();
+    let fitted = natural
+        .clone()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(640.0, 600.0);
+    for (id, options) in [("stadium-natural", natural), ("stadium-fitted", fitted)] {
+        let draw = render_studio_with_options(source, id, false, &options).unwrap();
+        let doc = Document::parse(&draw.svg).unwrap();
+        let mut scene = draw.scene(&doc, view_box(doc.root_element()).size());
+        scene.labels.clear();
+        let widths = vec![2.0; scene.edges.len()];
+        let issues = painted_geometry(&scene, &widths, false, |_, _| false).unwrap();
+        assert!(issues.is_empty(), "{id}: {issues:?}");
+    }
+}
+
+#[test]
+fn cyclic_size_boundary_does_not_jump_at_49_nodes() {
+    let sizes = [
+        include_str!(
+            "../../../../../../fixtures/_verification/shoal-stress/mmd/S80a_cliff_48node_cyclic.mmd"
+        ),
+        include_str!(
+            "../../../../../../fixtures/_verification/shoal-stress/mmd/S80b_cliff_49node_cyclic.mmd"
+        ),
+    ]
+    .map(|source| {
+        let draw = render_studio(source, "cycle-size-boundary", false).unwrap();
+        let doc = Document::parse(&draw.svg).unwrap();
+        (draw.layout.nodes.len(), view_box(doc.root_element()).size())
+    });
+    let [(48, before), (49, after)] = sizes else {
+        panic!("unexpected cycle sizes: {sizes:?}");
+    };
+    assert!((after.width / before.width - 1.0).abs() < 0.25);
+    assert!((after.height / before.height - 1.0).abs() < 0.25);
+}
+
+#[test]
+fn sketch_connector_color_and_marker_size_survive_svg_emission() {
+    let source = include_str!(
+        "../../../../../../fixtures/_verification/shoal-stress/mmd/S87_flow_linkstyle_rainbow_handdrawn.mmd"
+    );
+    let draw = render_studio(source, "sketch-markers", false).unwrap();
+    let doc = Document::parse(&draw.svg).unwrap();
+    for (edge, expected_color, width) in [
+        ("L_N4_N5_0", "rgb(239, 68, 68)", 6.0),
+        ("L_N5_N6_0", "#10b981", 10.0),
+    ] {
+        let shaft = doc
+            .descendants()
+            .find(|node| node.has_tag_name("path") && node.attribute("data-id") == Some(edge))
+            .unwrap();
+        let style = attr(shaft, "style");
+        let colors: Vec<_> = style
+            .split(';')
+            .filter_map(|p| p.strip_prefix("stroke:"))
+            .collect();
+        assert_eq!(colors, [expected_color]);
+        assert!(
+            style
+                .split(';')
+                .any(|p| p == format!("stroke-width:{width}px"))
+        );
+        let id = attr(shaft, "marker-end")
+            .strip_prefix("url(#")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap();
+        let marker = doc
+            .descendants()
+            .find(|node| node.has_tag_name("marker") && node.attribute("id") == Some(id))
+            .unwrap();
+        assert_eq!(marker.attribute("markerUnits"), Some("userSpaceOnUse"));
+        assert!((1.35..=6.0).contains(&(number(marker, "markerWidth") / width)));
+    }
+    for element in doc
+        .descendants()
+        .filter(|node| node.tag_name().namespace() == Some("http://www.w3.org/2000/svg"))
+    {
+        for paint in ["fill", "stroke"]
+            .into_iter()
+            .filter_map(|key| element.attribute(key))
+        {
+            assert!(!paint.starts_with("fill:") && !paint.starts_with("stroke:"));
+            assert!(!(paint.starts_with('#') && paint.len() == 9), "{paint}");
+        }
+    }
+}
+
+#[test]
+fn s88_nested_returns_and_adjacent_size_continuity() {
+    let source = include_str!(
+        "../../../../../../fixtures/_verification/shoal-stress/mmd/S88_flow_compound_6tier_8back_constrained.mmd"
+    );
+    let drawing = render_studio(source, "s88", false).unwrap();
+    let doc = Document::parse(&drawing.svg).unwrap();
+    let shaft = |label| {
+        let edge = drawing
+            .model
+            .edges
+            .iter()
+            .find(|edge| edge.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("missing S88 return {label}"));
+        let path = doc
+            .descendants()
+            .find(|node| {
+                node.has_tag_name("path")
+                    && node.attribute("data-et") == Some("edge")
+                    && node.attribute("data-id") == Some(edge.id.as_str())
+            })
+            .unwrap_or_else(|| panic!("missing painted S88 return {label}"));
+        let mut edge = Edge::new(
+            drawing.node(&edge.from),
+            drawing.node(&edge.to),
+            attr(path, "d"),
+            drawing.axis(),
+        );
+        edge.transform = to_viewport(path, Affine::IDENTITY);
+        Shaft::read(&edge).unwrap_or_else(|error| panic!("S88 {label}: {error}"))
+    };
+
+    // The T6-to-T1 return encloses the T5-to-T2 return on the upper side of the tiers.
+    let [outer, inner] = ["b3", "m2"].map(shaft);
+    assert!(
+        !outer.crosses(&inner),
+        "S88 b3 crosses m2: b3={:?}, m2={:?}",
+        outer.bounds,
+        inner.bounds
+    );
+    assert!(
+        outer.bounds.x0 < inner.bounds.x0
+            && inner.bounds.x1 < outer.bounds.x1
+            && outer.bounds.y0 < inner.bounds.y0,
+        "S88 b3 must span and run outside m2: b3={:?}, m2={:?}",
+        outer.bounds,
+        inner.bounds
+    );
+
+    let anchor = "    N4_10[T4-10]\n";
+    let (head, tail) = source.split_once(anchor).expect("S88 Tier 4 declaration");
+    let next_source = format!("{head}{anchor}    N4_11[T4-11]\n{tail}\n  N3_10 --> N4_11\n");
+    let next = render_studio(&next_source, "s88-plus-one", false).unwrap();
+    let count = drawing.layout.nodes.len();
+    assert_eq!(next.layout.nodes.len(), count + 1);
+    let next_doc = Document::parse(&next.svg).unwrap();
+    let before = view_box(doc.root_element()).size();
+    let after = view_box(next_doc.root_element()).size();
+    for (axis, before, after) in [
+        ("width", before.width, after.width),
+        ("height", before.height, after.height),
+    ] {
+        let change = (after - before).abs() / before;
+        assert!(
+            before > 0.0 && change < 0.25,
+            "S88 with {count} + 1 nodes: {axis} changed from {before} to {after} ({:.2}%)",
+            change * 100.0
+        );
+    }
 }

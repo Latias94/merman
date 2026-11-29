@@ -107,9 +107,10 @@ pub enum SceneItem<'a> {
     Ellipse(SceneEllipse),
     Polygon(ScenePolygon<'a>),
     Path(ScenePath<'a>),
+    #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
     WindowedPath {
         path: ScenePath<'a>,
-        window: &'a SceneClipWindow,
+        window: SceneClipWindow<'a>,
     },
     Text(SceneText<'a>),
     TextRuns(SceneTextRuns<'a>),
@@ -192,11 +193,13 @@ pub struct ScenePath<'a> {
     pub end_marker: Option<SceneMarkerRef>,
 }
 
-/// Keeps paint inside the frame but outside one rectangular cutout.
+/// Keeps the shaft inside the frame and subtracts the union of the caption rectangles.
+#[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
 #[derive(Debug, Clone, Copy)]
-pub struct SceneClipWindow {
-    pub frame: SceneBox,
-    pub cutout: SceneBox,
+pub struct SceneClipWindow<'a> {
+    pub frame: kurbo::Rect,
+    pub cutouts: &'a [kurbo::Rect],
+    pub separate_markers: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -438,11 +441,11 @@ impl SceneSvgWriter<'_, '_> {
                 SceneItem::Circle(circle) => self.circle(circle)?,
                 SceneItem::Ellipse(ellipse) => self.ellipse(ellipse)?,
                 SceneItem::Polygon(polygon) => self.polygon(polygon)?,
-                SceneItem::Path(path) => self.path(path, None)?,
+                SceneItem::Path(path) => self.path(path, None, false)?,
+                #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
                 SceneItem::WindowedPath { path, window } => {
                     let id = (index, item_index);
-                    self.clip_window(*window, id)?;
-                    self.path(path, Some(id))?;
+                    self.windowed_path(path, window, id)?;
                 }
                 SceneItem::Text(text) => self.text(text)?,
                 SceneItem::TextRuns(text) => self.text_runs(text)?,
@@ -535,9 +538,20 @@ impl SceneSvgWriter<'_, '_> {
         self.emit(format_args!("/>"))
     }
 
-    fn path(&mut self, path: ScenePath<'_>, window_id: Option<(usize, usize)>) -> Result<()> {
+    fn path(
+        &mut self,
+        path: ScenePath<'_>,
+        window_id: Option<(usize, usize)>,
+        marker_carrier: bool,
+    ) -> Result<()> {
         self.path_open(path.commands)?;
-        self.paint(path.paint)?;
+        if marker_carrier {
+            self.emit(format_args!(
+                r#" fill="none" stroke="none" aria-hidden="true""#
+            ))?;
+        } else {
+            self.paint(path.paint)?;
+        }
         let scope = self.scope;
         for (attribute, reference) in [
             ("marker-start", path.start_marker),
@@ -560,41 +574,36 @@ impl SceneSvgWriter<'_, '_> {
         self.emit(format_args!("/>"))
     }
 
-    fn clip_window(&mut self, window: SceneClipWindow, id: (usize, usize)) -> Result<()> {
-        let SceneClipWindow { frame, cutout } = window;
-        for bounds in [frame, cutout] {
-            validate_box(bounds)?;
-            positive_size(bounds.width, bounds.height)?;
-        }
-        if cutout.x < frame.x
-            || cutout.y < frame.y
-            || cutout.x + cutout.width > frame.x + frame.width
-            || cutout.y + cutout.height > frame.y + frame.height
-        {
-            return Err(invalid("cutout lies outside its clip frame"));
-        }
+    #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
+    fn windowed_path(
+        &mut self,
+        mut path: ScenePath<'_>,
+        window: SceneClipWindow<'_>,
+        id: (usize, usize),
+    ) -> Result<()> {
         let (group, item) = id;
         let scope = self.scope;
-        self.elements(3)?;
-        self.meter.charge_emit_work(10)?;
-        self.emit(format_args!(
-            r#"<defs><clipPath id="{scope}-scene-window-{group}-{item}"><path clip-rule="evenodd" d=""#
-        ))?;
-        let corners = |bounds: SceneBox| {
-            [
-                bounds.x,
-                bounds.y,
-                bounds.x + bounds.width,
-                bounds.y + bounds.height,
-            ]
-            .map(canonical_number)
-        };
-        let [left, top, right, bottom] = corners(frame);
-        self.emit(format_args!("M{left} {top}H{right}V{bottom}H{left}Z"))?;
-        let [left, top, right, bottom] = corners(cutout);
-        self.emit(format_args!(
-            r#"M{left} {top}V{bottom}H{right}V{top}Z"/></clipPath></defs>"#
-        ))
+        self.elements(3 + usize::from(window.separate_markers))?;
+        self.meter
+            .charge_emit_work(window.cutouts.len().saturating_mul(5).saturating_add(5))?;
+        crate::svg_output::cutout::write_defs(
+            &mut self.out,
+            format_args!("{scope}-scene-window-{group}-{item}"),
+            window.frame,
+            0.0,
+            window.cutouts,
+            self.meter,
+        )?;
+        let carrier = window.separate_markers.then_some(path);
+        if carrier.is_some() {
+            path.start_marker = None;
+            path.end_marker = None;
+        }
+        self.path(path, Some(id), false)?;
+        if let Some(carrier) = carrier {
+            self.path(carrier, None, true)?;
+        }
+        Ok(())
     }
 
     fn marker(&mut self, index: usize, marker: SceneMarker<'_>) -> Result<()> {

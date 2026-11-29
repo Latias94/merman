@@ -1,8 +1,8 @@
 use merman_layout_shoal::{
     Axis, Direction, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets, LayoutError,
     LayoutGeometry, LayoutOutput, LayoutScratch, MarkerMetrics, NodeId, NodeSpec, Options,
-    PackingPolicy, PortSideHint, Rect, RoutePoint, RoutingStyle, Side, Size, WidthPolicy,
-    WorkControl, WorkError, layout, layout_geometry_with_control, layout_with_control,
+    OrderHint, PackingPolicy, PortSideHint, Rect, RoutePoint, RoutingStyle, Side, Size,
+    WidthPolicy, WorkControl, WorkError, layout, layout_geometry_with_control, layout_with_control,
 };
 
 fn size(width: f64, height: f64) -> Size {
@@ -671,7 +671,40 @@ fn width_trials_skip_unused_crossing_counts_without_changing_geometry() {
 }
 
 #[test]
-fn only_the_selected_compound_width_attempts_seam_relaxation() {
+fn compound_editor_crossing_score_is_reused_with_an_exact_work_budget() {
+    let mut graph = graph(3, size(48.0, 26.0));
+    graph.groups.push(GroupSpec::new(0));
+    graph.edges = vec![edge(0, 1), edge(0, 2)];
+    for node in &mut graph.nodes {
+        node.parent = Some(GroupId(0));
+    }
+    for (node, cross_key) in graph.nodes[1..].iter_mut().zip([1.0, 0.0]) {
+        node.order_hint = Some(OrderHint { rank: 1, cross_key });
+        node.order_hint_direction = Some(Direction::Down);
+    }
+    let mut scratch = LayoutScratch::default();
+    let mut options = Options::default();
+    options.routing = RoutingStyle::Curved;
+    for width_policy in [WidthPolicy::Natural, fit(1000.0, false, false)] {
+        options.width_policy = width_policy;
+        let mut geometry_work = Meter::default();
+        let geometry =
+            layout_geometry_with_control(&graph, &options, &mut scratch, &mut geometry_work)
+                .unwrap();
+        assert!(geometry.nodes[2].x < geometry.nodes[1].x);
+        let mut full_work = Meter {
+            limit: Some(geometry_work.used),
+            ..Default::default()
+        };
+        let full = layout_with_control(&graph, &options, &mut scratch, &mut full_work).unwrap();
+        assert_eq!(full.stats.routed_crossings, 0);
+        assert_eq!(LayoutGeometry::from(full), geometry);
+        assert_eq!(full_work.used, geometry_work.used);
+    }
+}
+
+#[test]
+fn only_the_selected_compound_width_attempts_refinement() {
     let mut graph = graph(4, size(70.0, 40.0));
     graph.direction = Direction::Right;
     graph.groups = [0, 1].map(GroupSpec::new).to_vec();
@@ -685,15 +718,28 @@ fn only_the_selected_compound_width_attempts_seam_relaxation() {
     options.width_policy = fit(600.0, true, false);
     let wide = layout_geometry_with_control(&graph, &options, &mut scratch, &mut first).unwrap();
     assert_eq!(wide.border_stitches.len(), 2);
-    assert_eq!(first.declined_comparisons, 1);
+    // One frame comparison and one seam comparison on the selected drawing.
+    assert_eq!(first.declined_comparisons, 2);
 
     let mut retry = Meter::default();
-    options.width_policy = fit(1.0, true, false);
+    let max_width = wide.bounds.width * 0.9;
+    options.width_policy = fit(max_width, true, false);
     let narrow = layout_geometry_with_control(&graph, &options, &mut scratch, &mut retry).unwrap();
     assert_eq!(narrow.border_stitches.len(), 2);
-    assert!(narrow.bounds.width < wide.bounds.width);
+    assert!(narrow.bounds.width <= max_width);
     assert!(retry.used > first.used);
-    assert_eq!(retry.declined_comparisons, 1);
+    // A rejected width only draws its initial frames. The selected width owns both
+    // the port-order comparison and the seam comparison.
+    assert_eq!(retry.declined_comparisons, 2);
+
+    let mut exhausted = Meter::default();
+    options.width_policy = fit(1.0, true, false);
+    let fallback =
+        layout_geometry_with_control(&graph, &options, &mut scratch, &mut exhausted).unwrap();
+    assert_eq!(fallback.border_stitches.len(), 2);
+    assert!(fallback.bounds.width > 1.0);
+    // A width fallback still runs the local seam comparison.
+    assert_eq!(exhausted.declined_comparisons, 1);
 }
 
 #[test]

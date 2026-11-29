@@ -124,9 +124,14 @@ pub(crate) struct Work<'a> {
     control: &'a mut dyn WorkControl,
     pending: usize,
     total: usize,
-    optional_limit: Option<usize>,
+    optional: Option<Allowance>,
     optional_declined: bool,
     pub(crate) editor_choice: bool,
+}
+
+struct Allowance {
+    limit: usize,
+    headroom: usize,
 }
 
 impl<'a> Work<'a> {
@@ -135,7 +140,7 @@ impl<'a> Work<'a> {
             control,
             pending: 0,
             total: 0,
-            optional_limit: None,
+            optional: None,
             optional_declined: false,
             editor_choice: false,
         }
@@ -156,13 +161,13 @@ impl<'a> Work<'a> {
                 .total
                 .checked_add(units)
                 .ok_or(WorkError::ArithmeticOverflow)?;
-            if let Some(limit) = self.optional_limit {
-                let admitted = if total > limit {
+            if let Some(ref allowance) = self.optional {
+                let admitted = if total > allowance.limit {
                     self.check()?;
                     false
                 } else {
                     self.control
-                        .try_charge_optional_with_checkpoint(units, limit)?
+                        .try_charge_optional_with_checkpoint(units, allowance.headroom)?
                 };
                 if !admitted {
                     self.optional_declined = true;
@@ -194,6 +199,10 @@ impl<'a> Work<'a> {
         self.check()
     }
 
+    pub(crate) fn completed(&self) -> usize {
+        self.total
+    }
+
     pub(crate) fn capture_editor_choice<T>(
         &mut self,
         draw: impl FnOnce(&mut Self) -> LayoutResult<T>,
@@ -209,15 +218,23 @@ impl<'a> Work<'a> {
         &mut self,
         draw: impl FnOnce(&mut Work<'_>) -> LayoutResult<T>,
     ) -> LayoutResult<Option<T>> {
+        self.compare_with_limit(None, draw)
+    }
+
+    pub(crate) fn compare_with_limit<T>(
+        &mut self,
+        limit: Option<usize>,
+        draw: impl FnOnce(&mut Work<'_>) -> LayoutResult<T>,
+    ) -> LayoutResult<Option<T>> {
         self.finish()?;
-        if self.optional_limit.is_some() {
+        if self.optional.is_some() {
             // A nested redraw belongs to the enclosing trial. Keep its charges and
             // cancellation in that trial instead of giving it a fresh allowance.
             let drawing = draw(self)?;
             self.finish()?;
             return Ok(Some(drawing));
         }
-        let limit = self.total;
+        let limit = limit.unwrap_or(self.total);
         let Some(headroom) = limit.checked_mul(2) else {
             return Ok(None);
         };
@@ -225,7 +242,10 @@ impl<'a> Work<'a> {
             return Ok(None);
         }
         let mut comparison = Work::new(self.control);
-        comparison.optional_limit = Some(limit);
+        comparison.optional = Some(Allowance {
+            limit,
+            headroom: limit,
+        });
         let result = draw(&mut comparison).and_then(|drawing| {
             comparison.finish()?;
             Ok(drawing)
@@ -235,6 +255,29 @@ impl<'a> Work<'a> {
             return Ok(None);
         }
         result.map(Some)
+    }
+
+    /// Score an existing drawing before attempting a redraw. Count the settled score as
+    /// part of the baseline cost while retaining the original headroom for the caller.
+    pub(crate) fn compare_scored<S, Score, T>(
+        &mut self,
+        limit: usize,
+        state: &mut S,
+        score: impl FnOnce(&S, &mut Work<'_>) -> LayoutResult<Score>,
+        redraw: impl FnOnce(&mut S, Score, &mut Work<'_>) -> LayoutResult<T>,
+    ) -> LayoutResult<Option<T>> {
+        let outermost = self.optional.is_none();
+        self.compare_with_limit(Some(limit), |trial| {
+            let score = score(state, trial)?;
+            trial.finish()?;
+            if outermost && let Some(allowance) = &mut trial.optional {
+                // Give the redraw its own solve and score, using only the selected trial.
+                allowance.limit = allowance
+                    .limit
+                    .saturating_add(trial.total.saturating_mul(2));
+            }
+            redraw(state, score, trial)
+        })
     }
 
     pub(crate) fn charge_sort(&mut self, len: usize) -> LayoutResult<()> {
@@ -311,6 +354,33 @@ mod tests {
         });
         assert_eq!(result, Ok(None));
         assert_eq!(work.finish(), Ok(()));
+    }
+
+    #[test]
+    fn a_scored_redraw_uses_only_the_selected_solve_allowance() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        work.charge(5).unwrap();
+        let draw = |units| {
+            move |_: &mut (), measured, trial: &mut Work<'_>| {
+                assert_eq!(measured, 2);
+                trial.charge(units)
+            }
+        };
+        let score = |_: &(), trial: &mut Work<'_>| {
+            trial.charge(2)?;
+            Ok(2)
+        };
+        assert_eq!(
+            work.compare_scored(3, &mut (), score, draw(5)),
+            Ok(Some(()))
+        );
+        assert_eq!(work.compare_scored(3, &mut (), score, draw(6)), Ok(None));
+        let nested = work.compare(|trial| {
+            trial.compare_scored(6, &mut (), score, draw(4))?;
+            Ok(())
+        });
+        assert_eq!(nested, Ok(None));
     }
 
     #[test]

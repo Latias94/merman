@@ -147,7 +147,13 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
     let mut frames = Frames::new(hierarchy.levels.len()).unwrap();
     let mut scratch = Expanded::default();
     frames
-        .draw(&first, None, &mut scratch, Some(u64::MAX), &mut work)
+        .draw(
+            &first,
+            None,
+            &mut scratch,
+            Some((u64::MAX, f64::INFINITY)),
+            &mut work,
+        )
         .unwrap();
     let measure = |frames: &mut Frames, previous: Option<&Pass<'_>>| {
         let mut meter = Meter::default();
@@ -157,7 +163,7 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
                 &edited,
                 previous,
                 &mut Expanded::default(),
-                Some(u64::MAX),
+                Some((u64::MAX, f64::INFINITY)),
                 &mut work,
             )
             .unwrap();
@@ -168,7 +174,10 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
     let (repeated, unchanged_work) = measure(&mut frames, Some(&edited));
     let (reference, cold_work) = measure(&mut Frames::new(hierarchy.levels.len()).unwrap(), None);
     assert_eq!(candidate, reference);
-    assert_eq!(repeated, reference);
+    assert!(
+        repeated.is_none(),
+        "an unchanged pass has no drawing to compare"
+    );
     assert!(unchanged_work < changed_work && changed_work < cold_work);
 }
 
@@ -258,10 +267,30 @@ fn a_nested_crossing_exposed_by_the_first_port_retry_is_rechecked() {
     .into_iter()
     .map(|(from, to)| EdgeSpec::new(NodeId(from).into(), NodeId(to).into()))
     .collect();
-    let options = Options::default();
-    let drawing = crate::layout(&graph, &options).unwrap();
-    assert_eq!(drawing.stats.routed_crossings, 1);
-    assert_eq!(drawing, crate::layout(&graph, &options).unwrap());
+    for width_policy in [
+        WidthPolicy::Natural,
+        WidthPolicy::FitWidth {
+            max_width: 1200.0,
+            allow_turn: true,
+            turn_breakpoint: 640.0,
+            fold_wide_ranks: false,
+        },
+    ] {
+        let options = Options {
+            width_policy,
+            ..Options::default()
+        };
+        let drawing = crate::layout(&graph, &options).unwrap();
+        assert_eq!(drawing.stats.routed_crossings, 1);
+        let geometry = crate::layout_geometry_with_control(
+            &graph,
+            &options,
+            &mut Default::default(),
+            &mut crate::NoopWorkControl,
+        )
+        .unwrap();
+        assert_eq!(geometry, crate::LayoutGeometry::from(drawing));
+    }
 }
 
 #[test]

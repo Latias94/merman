@@ -52,7 +52,7 @@ fn translation(node: Node<'_, '_>) -> (f64, f64) {
     (x.trim().parse().unwrap(), y.trim().parse().unwrap())
 }
 
-fn assert_cutout(doc: &Document<'_>, caption: &str, html: bool, expected: bool) {
+fn assert_cutout(doc: &Document<'_>, caption: &str, html: bool, automatic_plate: bool) {
     let label = doc
         .descendants()
         .find(|node| {
@@ -69,11 +69,6 @@ fn assert_cutout(doc: &Document<'_>, caption: &str, html: bool, expected: bool) 
                 && path.attribute("data-id") == label.attribute("data-id")
         })
         .unwrap();
-    if !expected {
-        assert!(host.attribute("clip-path").is_none(), "{caption}");
-        return;
-    }
-
     let url = host.attribute("clip-path").expect(caption);
     let id = url
         .strip_prefix("url(#")
@@ -104,17 +99,31 @@ fn assert_cutout(doc: &Document<'_>, caption: &str, html: bool, expected: bool) 
     assert!(inner > 0);
     let hole = BezPath::from_vec(path.elements()[inner..].to_vec()).bounding_box();
     let (x, y) = translation(label.parent_element().unwrap());
-    let (dx, dy) = translation(label);
-    let background = label
-        .descendants()
-        .find(|node| {
-            if html {
-                node.has_tag_name("foreignObject")
-            } else {
-                node.has_tag_name("rect") && node.attribute("class") == Some("background")
-            }
-        })
-        .unwrap();
+    let plate = label
+        .parent_element()
+        .unwrap()
+        .children()
+        .find(|node| node.attribute("class") == Some("merman-edge-label-background"));
+    assert_eq!(plate.is_some(), automatic_plate, "{caption}");
+    let (background, (dx, dy)) = if let Some(plate) = plate {
+        assert_eq!(plate.attribute("fill-opacity"), Some("0.88"));
+        assert!(plate.attribute("rx").unwrap().parse::<f64>().unwrap() <= 10.0);
+        (plate, (0.0, 0.0))
+    } else {
+        (
+            label
+                .descendants()
+                .find(|node| {
+                    if html {
+                        node.has_tag_name("foreignObject")
+                    } else {
+                        node.has_tag_name("rect") && node.attribute("class") == Some("background")
+                    }
+                })
+                .unwrap(),
+            translation(label),
+        )
+    };
     let number = |attr| {
         background
             .attribute(attr)
@@ -134,25 +143,25 @@ fn assert_cutout(doc: &Document<'_>, caption: &str, html: bool, expected: bool) 
     ] {
         assert!((a - b).abs() < 1e-6, "{caption}: {hole:?} vs {expected:?}");
     }
-    assert!(host.attribute("marker-end").is_some());
+    assert!(doc.descendants().any(|node| {
+        node.has_tag_name("path")
+            && node.attribute("d") == host.attribute("d")
+            && node.attribute("marker-end").is_some()
+    }));
 }
 
 #[test]
-fn transparent_canvas_cuts_only_the_class_relations_without_a_namespace_backplate() {
+fn transparent_canvas_cuts_class_relations_inside_and_outside_namespaces() {
     let source = "namespace Platform {\nclass Catalog\nclass Service\n}\n\
         Gateway --> Service : routes\nGateway ..> Catalog : healthcheck\n\
         Service --> Catalog : reads\nProbe --> Gateway\n";
-    let svg = render(source, false, "auto", Color::TRANSPARENT);
-    let doc = Document::parse(&svg).unwrap();
-    assert_cutout(&doc, "routes", false, true);
-    assert_cutout(&doc, "healthcheck", false, true);
-    assert_cutout(&doc, "reads", false, false);
-    assert_eq!(
-        doc.descendants()
-            .filter(|node| node.has_tag_name("clipPath"))
-            .count(),
-        2
-    );
+    for html in [false, true] {
+        let svg = render(source, html, "auto", Color::TRANSPARENT);
+        let doc = Document::parse(&svg).unwrap();
+        for caption in ["routes", "healthcheck", "reads"] {
+            assert_cutout(&doc, caption, html, true);
+        }
+    }
 }
 
 #[test]
@@ -160,6 +169,6 @@ fn explicit_transparent_class_labels_cut_their_host_on_an_opaque_canvas() {
     let source = "A --> B : connects\n";
     for html in [false, true] {
         let svg = render(source, html, "transparent", Color::rgb(240, 240, 240));
-        assert_cutout(&Document::parse(&svg).unwrap(), "connects", html, true);
+        assert_cutout(&Document::parse(&svg).unwrap(), "connects", html, false);
     }
 }

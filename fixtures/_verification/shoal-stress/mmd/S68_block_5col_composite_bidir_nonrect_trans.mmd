@@ -1,0 +1,26 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: false
+---
+block-beta
+  columns 5
+  block:G1:3
+    columns 3
+    A(("Entry<br/>Node")) B{"Split<br/>Gate"} C(["Worker<br/>Pool"])
+  end
+  space D[("Primary<br/>Vault")]
+  space:5
+  E{{"Policy<br/>Hex"}} F[/"Transform<br/>Trap"\] G((("Audit<br/>Ring"))) space H["Archive<br/>Sink"]
+  A -- "req" --> B
+  B -- "ack" --> A
+  B -- "fast" --> C
+  B -- "slow" --> C
+  B -- "bulk" --> C
+  C -- "write" --> D
+  E -- "rule" --> B
+  F -- "feed" --> G
+  G -- "flush" --> H
+  D -- "mirror" --> H
+  A -- "audit" --> G

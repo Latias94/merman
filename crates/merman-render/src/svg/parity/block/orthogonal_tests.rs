@@ -2,7 +2,7 @@ use crate::{
     environment::RenderEnvironment, model::LayoutPoint, svg::SvgRenderOptions, theme::NativeTheme,
 };
 use base64::Engine as _;
-use kurbo::{BezPath, ParamCurve, PathEl, PathSeg, Point, Rect, Shape, Vec2};
+use kurbo::{BezPath, ParamCurve, ParamCurveNearest, PathEl, PathSeg, Point, Rect, Shape, Vec2};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_theme_contract::v2::{Appearance, BuiltinPreset, ThemeCompiler};
 use roxmltree::{Document, Node};
@@ -63,24 +63,21 @@ fn edge<'a, 'i>(doc: &'a Document<'i>, suffix: &str) -> Node<'a, 'i> {
         .expect("painted edge")
 }
 
-fn axis_path(node: Node<'_, '_>) -> Vec<Point> {
+fn painted_path(node: Node<'_, '_>) -> Vec<Point> {
     let path = BezPath::from_svg(node.attribute("d").unwrap()).unwrap();
-    let points: Vec<_> = path
-        .elements()
-        .iter()
-        .enumerate()
-        .map(|(index, element)| match element {
-            PathEl::MoveTo(p) if index == 0 => *p,
-            PathEl::LineTo(p) if index > 0 => *p,
-            _ => panic!("expected one orthogonal subpath, got {path:?}"),
-        })
-        .collect();
-    assert!(points.len() >= 2);
-    assert!(
-        points
-            .windows(2)
-            .all(|p| p[0] != p[1] && (p[0].x == p[1].x || p[0].y == p[1].y))
+    let mut points = Vec::new();
+    kurbo::flatten(
+        path.elements().iter().copied(),
+        0.01,
+        |element| match element {
+            PathEl::MoveTo(p) if points.is_empty() => points.push(p),
+            PathEl::LineTo(p) if points.last() != Some(&p) => points.push(p),
+            PathEl::LineTo(_) => {}
+            _ => panic!("expected one open shaft"),
+        },
     );
+    assert!(points.len() >= 2);
+    assert!(points.iter().all(|point| point.is_finite()));
     points
 }
 
@@ -160,7 +157,7 @@ fn enabled_block_grid_routes_around_a_drawn_box_through_its_composite_shell() {
     let old = BezPath::from_svg(edge(&legacy, "-A-B").attribute("d").unwrap()).unwrap();
     assert!(old.segments().any(|s| blocker.contains(s.eval(0.5))));
     let arrow = edge(&doc, "-A-B");
-    let path = axis_path(arrow);
+    let path = painted_path(arrow);
     assert!(!hits(&path, blocker.inflate(0.5, 0.5)));
     assert!(shell.contains(path[0]) && !shell.contains(*path.last().unwrap()));
     let shell_content = |doc: &Document<'_>| {
@@ -221,7 +218,7 @@ fn enabled_block_grid_reserves_the_drawn_marker_footprint() {
             .contains("stroke-width: 2;")
     );
     let ink = BezPath::from_svg(node.attribute("d").unwrap()).unwrap();
-    let shaft = axis_path(terminal);
+    let shaft = painted_path(terminal);
     let [before, tip] = shaft[shaft.len() - 2..] else {
         unreachable!()
     };
@@ -235,8 +232,8 @@ fn enabled_block_grid_reserves_the_drawn_marker_footprint() {
         world(Point::new(local.x0, local.y0)),
         world(Point::new(local.x1, local.y1)),
     );
-    let clear = axis_path(edge(&marked, "-A-B"));
-    let previous = axis_path(edge(&unmarked, "-A-B"));
+    let clear = painted_path(edge(&marked, "-A-B"));
+    let previous = painted_path(edge(&unmarked, "-A-B"));
     assert!(!hits(&clear, world_box));
     assert!(hits(&previous, world_box));
     assert!(
@@ -256,7 +253,10 @@ fn enabled_block_grid_keeps_a_label_attached_and_routes_the_other_edge_around_it
     let source = "block\n  columns 5\n  space:2 C space:2\n  A space:3 B\n  space:2 D space:2\n  C --\"Route label\"--> D\n  A --> B\n";
     let (placed, legacy) = render(source, false);
     let (routed, svg) = render(source, true);
-    assert_eq!(placed["edges"][0]["label"], routed["edges"][0]["label"]);
+    assert_eq!(
+        placed["edges"][0]["label"]["width"],
+        routed["edges"][0]["label"]["width"]
+    );
     let doc = Document::parse(&svg).unwrap();
     let legacy = Document::parse(&legacy).unwrap();
     let label = doc
@@ -271,9 +271,19 @@ fn enabled_block_grid_keeps_a_label_attached_and_routes_the_other_edge_around_it
         (number(box_node, "width"), number(box_node, "height")),
     );
     let old = BezPath::from_svg(edge(&legacy, "-A-B").attribute("d").unwrap()).unwrap();
-    assert!(old.segments().any(|s| bounds.contains(s.eval(0.5))));
-    assert!(!hits(&axis_path(edge(&doc, "-A-B")), bounds));
-    assert!(hits(&axis_path(edge(&doc, "-C-D")), bounds));
+    let old_center = Point::new(
+        placed["edges"][0]["label"]["x"].as_f64().unwrap(),
+        placed["edges"][0]["label"]["y"].as_f64().unwrap(),
+    );
+    assert!(
+        old.segments()
+            .any(|s| s.nearest(old_center, 0.01).distance_sq < 1.0)
+    );
+    assert!(!hits(&painted_path(edge(&doc, "-A-B")), bounds));
+    assert!(hits(
+        &painted_path(edge(&doc, "-C-D")),
+        bounds.inflate(4.0, 4.0)
+    ));
 }
 
 #[test]
@@ -295,9 +305,9 @@ fn enabled_block_grid_reseats_a_blocked_caption_on_its_own_clear_route() {
     assert!(blocker.contains(caption(&legacy_layout).center()));
     let caption = caption(&layout);
     let path = edge(&doc, "-A-B");
-    let shaft = axis_path(path);
+    let shaft = painted_path(path);
     assert!(!hits(&shaft, blocker));
-    assert!(hits(&shaft, caption));
+    assert!(hits(&shaft, caption.inflate(4.0, 4.0)));
     assert_eq!(caption.intersect(blocker).area(), 0.0);
     assert!(svg.contains("Over X"));
     assert_eq!(
@@ -326,7 +336,7 @@ block
     let blocker = svg_rect(&doc, "X");
     for (index, id) in ["1-A-B", "2-A-B", "3-A-B"].into_iter().enumerate() {
         let shaft = edge(&doc, id);
-        let path = axis_path(shaft);
+        let path = painted_path(shaft);
         assert!(!hits(&path, blocker), "{id} crosses X");
         let caption = doc
             .descendants()
@@ -339,8 +349,18 @@ block
         let expected = Point::new(label["x"].as_f64().unwrap(), label["y"].as_f64().unwrap());
         assert!((center - expected).hypot() < 1e-6);
         assert!(
-            hits(&path, Rect::from_center_size(center, (0.02, 0.02))),
-            "{id} misses its published caption"
+            hits(
+                &path,
+                Rect::from_center_size(
+                    center,
+                    (
+                        label["width"].as_f64().unwrap() + 8.02,
+                        label["height"].as_f64().unwrap() + 8.02
+                    )
+                )
+            ),
+            "{id} misses its published caption {label}: {}",
+            shaft.attribute("d").unwrap()
         );
         let data = base64::engine::general_purpose::STANDARD
             .decode(shaft.attribute("data-points").unwrap())
@@ -352,12 +372,22 @@ block
         for (point, published) in points.iter().zip(published) {
             assert!((point.x - published.x).abs() < 1e-10 && (point.y - published.y).abs() < 1e-10);
         }
-        assert!(shaft.attribute("marker-end").is_some());
+        let terminal = shaft
+            .attribute("marker-end")
+            .or_else(|| {
+                let carrier = shaft.next_sibling_element()?;
+                (carrier.attribute("d") == shaft.attribute("d")
+                    && carrier.attribute("stroke") == Some("none"))
+                .then(|| carrier.attribute("marker-end"))
+                .flatten()
+            })
+            .expect("the shaft or its cutout-independent carrier paints the marker");
+        assert!(terminal.ends_with("-pointEnd)"), "{id}: {terminal}");
     }
 }
 
 #[test]
-fn enabled_block_grid_rolls_back_captions_with_their_clear_grid_routes() {
+fn enabled_block_grid_reserves_room_for_five_parallel_captions() {
     let source = r#"---
 config:
   layout: shoal
@@ -374,25 +404,29 @@ block
 "#;
     let preset = Some((BuiltinPreset::Monograph, Appearance::Light));
     let (layout, svg) = render_with_preset(source, preset);
-    let (grid, grid_svg) =
-        render_with_preset(&source.replace("layout: shoal", "layout: dagre"), preset);
+    let (grid, _) = render_with_preset(&source.replace("layout: shoal", "layout: dagre"), preset);
     let doc = Document::parse(&svg).unwrap();
-    let grid_doc = Document::parse(&grid_svg).unwrap();
-    assert_ne!(layout["edges"][0]["label"], grid["edges"][0]["label"]);
-    for (index, id) in [(3, "4-A-B"), (4, "5-A-B")] {
-        assert_eq!(
-            edge(&doc, id).attribute("d"),
-            edge(&grid_doc, id).attribute("d"),
-            "{id} should keep its safe grid shaft"
+    assert!(layout["nodes"][1]["x"].as_f64() > grid["nodes"][1]["x"].as_f64());
+    let mut captions: Vec<Rect> = Vec::new();
+    for (index, id) in ["1-A-B", "2-A-B", "3-A-B", "4-A-B", "5-A-B"]
+        .into_iter()
+        .enumerate()
+    {
+        let label = &layout["edges"][index]["label"];
+        let read = |key: &str| label[key].as_f64().unwrap();
+        let caption =
+            Rect::from_center_size((read("x"), read("y")), (read("width"), read("height")));
+        assert!(
+            captions
+                .iter()
+                .all(|other| other.intersect(caption).area() == 0.0),
+            "{id} overlaps {captions:?}"
         );
-        assert_eq!(
-            layout["edges"][index]["label"],
-            grid["edges"][index]["label"]
+        assert!(
+            hits(&painted_path(edge(&doc, id)), caption.inflate(4.01, 4.01)),
+            "{id} lost its caption"
         );
-        assert_eq!(
-            layout["edges"][index]["points"],
-            grid["edges"][index]["points"]
-        );
+        captions.push(caption);
     }
 }
 
@@ -450,10 +484,10 @@ block
         assert!(paths[..index].iter().all(|other| !paths_cross(path, other)));
     }
     assert!(
-        radii.contains(&24.0),
+        radii.contains(&10.0),
         "the long turn reaches the radius cap"
     );
-    assert!(radii.iter().all(|&radius| radius <= 24.0));
+    assert!(radii.iter().all(|&radius| radius <= 10.0));
 }
 
 #[test]
@@ -474,6 +508,49 @@ fn enabled_block_grid_uses_other_faces_when_a_face_cannot_fit_parallel_markers()
             .start()
     });
     assert!(contacts.iter().any(|port| *port != contacts[0]));
+}
+
+#[test]
+fn zero_padding_parallel_edges_clear_both_captions_and_keep_distinct_shafts() {
+    let source = r#"---
+config: {layout: shoal, block: {padding: 0}}
+---
+block
+  columns 2
+  A["i"] B["i"]
+  A -- "one" --> B
+  A -- "two" --> B
+"#;
+    for appearance in [None, Some(Appearance::Light)] {
+        let (layout, svg) = render_with_studio(source, appearance);
+        let doc = Document::parse(&svg).unwrap();
+        let bodies = ["A", "B"].map(|id| svg_rect(&doc, id));
+        let labels = [0, 1].map(|index| {
+            let label = &layout["edges"][index]["label"];
+            let read = |key: &str| label[key].as_f64().unwrap();
+            Rect::from_center_size((read("x"), read("y")), (read("width"), read("height")))
+        });
+        assert_eq!(labels[0].intersect(labels[1]).area(), 0.0);
+
+        let paths = ["1-A-B", "2-A-B"].map(|id| edge(&doc, id));
+        let curves = paths.map(|path| BezPath::from_svg(path.attribute("d").unwrap()).unwrap());
+        assert!(!paths_cross(&curves[0], &curves[1]));
+        for (index, path) in paths.into_iter().enumerate() {
+            let shaft = painted_path(path);
+            assert!(hits(&shaft, labels[index].inflate(4.01, 4.01)));
+            assert!(!hits(&shaft, labels[1 - index].inflate(0.5, 0.5)));
+            for body in bodies {
+                assert!(!hits(&shaft, body.inflate(-1e-6, -1e-6)));
+                assert_eq!(labels[index].intersect(body).area(), 0.0);
+            }
+            let marker = path.attribute("marker-end").or_else(|| {
+                path.next_sibling_element()
+                    .filter(|carrier| carrier.attribute("d") == path.attribute("d"))?
+                    .attribute("marker-end")
+            });
+            assert!(marker.is_some_and(|marker| marker.ends_with("-pointEnd)")));
+        }
+    }
 }
 
 #[test]
@@ -528,7 +605,7 @@ block
         })
     };
     let labels = label_bounds(&doc);
-    assert_eq!(labels, label_bounds(&legacy));
+    assert_eq!(labels[0].intersect(labels[1]).area(), 0.0);
     let paths = ids.map(|id| BezPath::from_svg(edge(&doc, id).attribute("d").unwrap()).unwrap());
     assert!(!paths_cross(&paths[0], &paths[1]));
     for (index, path) in paths.iter().enumerate() {

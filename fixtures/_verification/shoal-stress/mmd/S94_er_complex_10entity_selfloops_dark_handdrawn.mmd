@@ -1,0 +1,35 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: false
+---
+erDiagram
+  ORG ||--o{ ORG : parent_of
+  ORG }o--o| ORG : delegates
+  ORG ||--|{ TEAM : owns
+  TEAM ||--o{ TEAM : mentors
+  TEAM }o--o{ USER : includes
+  USER ||--o{ USER : reports_to
+  USER ||--o{ SESSION : starts
+  USER ||--o{ API_KEY : creates
+  ORG ||--o{ PROJECT : funds
+  PROJECT ||--o{ REPO : hosts
+  REPO ||--o{ DEPLOY : triggers
+  DEPLOY }o--|| ENV : targets
+  TEAM ||--o{ PROJECT : maintains
+  ORG {
+    uuid id PK
+    string slug UK
+    string tier
+  }
+  USER {
+    uuid id PK
+    string email UK
+    boolean active
+  }
+  DEPLOY {
+    uuid id PK
+    string sha
+    timestamp created_at
+  }

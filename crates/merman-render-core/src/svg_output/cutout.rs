@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use kurbo::Rect;
+use kurbo::{BezPath, Line, ParamCurve, PathSeg, Point, Rect, Shape, Vec2};
 
 use crate::{
     Error, Result,
@@ -18,6 +18,226 @@ pub fn is_transparent_paint(paint: &str) -> bool {
     paint.eq_ignore_ascii_case("none")
         || paint.eq_ignore_ascii_case("transparent")
         || merman_model::css_color::parse(paint).is_some_and(|color| color.rgba.alpha == 0.0)
+}
+
+/// Caption envelopes indexed in a common coordinate space for a shaft paint pass.
+#[derive(Default)]
+pub struct CaptionCutouts(Vec<Caption>);
+
+struct Caption {
+    bounds: Rect,
+    subtree: Rect,
+}
+
+impl CaptionCutouts {
+    pub fn new(holes: impl IntoIterator<Item = Rect>, work: &OperationWorkMeter) -> Result<Self> {
+        let mut entries = Vec::new();
+        for bounds in holes {
+            work.charge_emit_work(1)?;
+            if valid_hole(&bounds) {
+                entries.push(Caption {
+                    bounds,
+                    subtree: bounds,
+                });
+            }
+        }
+        Self::partition(&mut entries, work)?;
+        Ok(Self(entries))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    // Store the bounding-volume tree in median order, splitting on the longer axis.
+    fn partition(entries: &mut [Caption], work: &OperationWorkMeter) -> Result<()> {
+        if entries.len() < 2 {
+            return Ok(());
+        }
+        work.charge_emit_work(entries.len())?;
+        let region = entries
+            .iter()
+            .map(|caption| caption.bounds)
+            .reduce(|a, b| a.union(b))
+            .expect("nonempty captions");
+        let center = |caption: &Caption| {
+            let center = caption.bounds.center();
+            if region.width() >= region.height() {
+                center.x
+            } else {
+                center.y
+            }
+        };
+        let (left, median, right) = entries
+            .select_nth_unstable_by(entries.len() / 2, |a, b| center(a).total_cmp(&center(b)));
+        median.subtree = region;
+        Self::partition(left, work)?;
+        Self::partition(right, work)
+    }
+
+    fn query(
+        entries: &[Caption],
+        base: usize,
+        region: Rect,
+        work: &OperationWorkMeter,
+        visit: &mut impl FnMut(usize, Rect),
+    ) -> Result<()> {
+        let mid = entries.len() / 2;
+        let Some(entry) = entries.get(mid) else {
+            return Ok(());
+        };
+        if !touches(region, entry.subtree) {
+            return Ok(());
+        }
+        // Every admitted node visits at most two children, including pruned subtrees.
+        work.charge_emit_work(1)?;
+        if touches(region, entry.bounds) {
+            visit(base + mid, entry.bounds);
+        }
+        Self::query(&entries[..mid], base, region, work, visit)?;
+        Self::query(&entries[mid + 1..], base + mid + 1, region, work, visit)
+    }
+
+    /// Returns holes in the shaft's own space. `origin` maps that space into the index.
+    pub fn shaft_holes(
+        &self,
+        d: &str,
+        shaft_bounds: Rect,
+        stroke_outset: f64,
+        origin: Vec2,
+        work: &OperationWorkMeter,
+    ) -> Result<Vec<Rect>> {
+        let ink = shaft_bounds.inflate(stroke_outset, stroke_outset) + origin;
+        if self.is_empty() || !valid_hole(&ink) {
+            return Ok(Vec::new());
+        }
+        let mut holes = Vec::new();
+        Self::query(&self.0, 0, ink, work, &mut |_, hole| {
+            if hole.intersect(ink).area() > 0.0 {
+                holes.push(hole - origin);
+            }
+        })?;
+        if !holes.is_empty() {
+            work.charge_emit_work(d.len().div_ceil(16))?;
+            if let Ok(shaft) = BezPath::from_svg(d) {
+                work.charge_emit_work(holes.len().saturating_mul(shaft.elements().len()))?;
+                holes.retain(|hole| path_intersects_rect(&shaft, *hole, stroke_outset));
+            }
+        }
+        if holes.len() > 1 {
+            work.charge_emit_work(holes.len().saturating_mul(holes.len().ilog2() as usize + 1))?;
+            holes.sort_unstable_by(|a, b| a.x0.total_cmp(&b.x0).then(a.y0.total_cmp(&b.y0)));
+        }
+        Ok(holes)
+    }
+
+    /// Queries individual shaft runs, so long bent shafts pay for nearby captions only.
+    pub fn path_holes(
+        &self,
+        path: &BezPath,
+        outset: f64,
+        work: &OperationWorkMeter,
+    ) -> Result<Vec<Rect>> {
+        let mut hits = Vec::new();
+        let mut query = |segment: PathSeg| {
+            let region = segment.bounding_box().inflate(outset, outset);
+            Self::query(&self.0, 0, region, work, &mut |index, bounds| {
+                if matches!(segment, PathSeg::Line(l) if l.p0.x == l.p1.x || l.p0.y == l.p1.y)
+                    || segment_intersects_rect(segment, bounds.inflate(outset, outset))
+                {
+                    hits.push(index);
+                }
+            })
+        };
+        let mut pending = None;
+        for segment in path.segments() {
+            work.charge_emit_work(1)?;
+            if let Some(previous) = pending {
+                if let Some(joined) = join_straight(previous, segment) {
+                    pending = Some(joined);
+                    continue;
+                }
+                query(previous)?;
+            }
+            pending = Some(segment);
+        }
+        if let Some(last) = pending {
+            query(last)?;
+        }
+        if hits.len() > 1 {
+            work.charge_emit_work(hits.len().saturating_mul(hits.len().ilog2() as usize + 1))?;
+            hits.sort_unstable();
+            hits.dedup();
+        }
+        Ok(hits.into_iter().map(|index| self.0[index].bounds).collect())
+    }
+}
+
+fn valid_hole(rect: &Rect) -> bool {
+    rect.is_finite() && rect.x0 < rect.x1 && rect.y0 < rect.y1
+}
+
+fn touches(a: Rect, b: Rect) -> bool {
+    a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
+}
+
+fn join_straight(a: PathSeg, b: PathSeg) -> Option<PathSeg> {
+    let (PathSeg::Line(a), PathSeg::Line(b)) = (a, b) else {
+        return None;
+    };
+    let span = Rect::from_points(a.p0, b.p1);
+    (a.p1 == b.p0
+        && (span.width() == 0.0 || span.height() == 0.0)
+        && touches(span, Rect::from_points(a.p1, a.p1)))
+    .then_some(PathSeg::Line(Line::new(a.p0, b.p1)))
+}
+
+/// Tests a shaft centerline against the rectangle expanded by the shaft's stroke outset.
+pub fn path_intersects_rect(shaft: &BezPath, rect: Rect, stroke_outset: f64) -> bool {
+    let ink = rect.inflate(stroke_outset, stroke_outset);
+    shaft
+        .segments()
+        .any(|segment| segment_intersects_rect(segment, ink))
+}
+
+fn segment_intersects_rect(segment: PathSeg, ink: Rect) -> bool {
+    if ink.contains(segment.start()) || ink.contains(segment.end()) {
+        return true;
+    }
+    let corners = [
+        ink.origin(),
+        (ink.x1, ink.y0).into(),
+        (ink.x1, ink.y1).into(),
+        (ink.x0, ink.y1).into(),
+    ];
+    (0..4).any(|i| {
+        let side = Line::new(corners[i], corners[(i + 1) % 4]);
+        !segment.intersect_line(side).is_empty()
+    })
+}
+
+/// Tests the conservative marker envelope at a shaft endpoint against its cutouts.
+pub fn marker_overlaps(holes: &[Rect], endpoint: Point, radius: f64) -> bool {
+    let diameter = 2.0 * radius;
+    let marker = Rect::from_center_size(endpoint, (diameter, diameter));
+    holes
+        .iter()
+        .any(|hole| marker.intersect(*hole).area() > 0.0)
+}
+
+/// Opens a path that carries SVG markers independently of a clipped shaft.
+pub fn open_marker_carrier(
+    out: &mut impl SvgOutput,
+    d: &str,
+    work: &OperationWorkMeter,
+) -> Result<()> {
+    work.charge_emit_work(d.len().div_ceil(16))?;
+    let _ = write!(
+        out,
+        r#"<path d="{}" fill="none" stroke="none" aria-hidden="true""#,
+        escape_attr_display(d),
+    );
+    out.checkpoint()
 }
 
 /// Writes a clip path inside the caller's definitions. The frame includes all of the paint
@@ -41,10 +261,7 @@ pub fn write_definition(
         work_meter
             .charge_emit_work(holes.len().saturating_mul(holes.len().ilog2() as usize + 1))?;
     }
-    let gaps = holes
-        .iter()
-        .copied()
-        .filter(|rect| rect.is_finite() && rect.x0 < rect.x1 && rect.y0 < rect.y1);
+    let gaps = holes.iter().copied().filter(valid_hole);
     let frame = gaps
         .clone()
         .fold(paint_bounds.abs(), |bounds, gap| bounds.union(gap))
@@ -143,6 +360,64 @@ mod tests {
     use crate::resources::{RenderResourcePolicy, ResourceLimitId};
     use crate::svg_output::BoundedSvgOutput;
     use kurbo::{BezPath, Point, Shape};
+
+    #[test]
+    fn caption_cutouts_select_host_and_foreign_ink_in_local_coordinates() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::constrained());
+        let origin = Vec2::new(11.0, 29.0);
+        let host = Rect::new(5.0, -5.0, 15.0, 5.0);
+        let foreign = Rect::new(58.0, 0.5, 75.0, 8.0);
+        let clear = Rect::new(58.0, 9.0, 75.0, 18.0);
+        let captions =
+            CaptionCutouts::new([clear + origin, foreign + origin, host + origin], &work).unwrap();
+        let d = "M0 0H100V20";
+        let shaft = Rect::new(0.0, 0.0, 100.0, 20.0);
+        assert_eq!(
+            captions.shaft_holes(d, shaft, 1.0, origin, &work).unwrap(),
+            [host, foreign]
+        );
+        assert_eq!(
+            captions.shaft_holes(d, shaft, 0.0, origin, &work).unwrap(),
+            [host]
+        );
+        assert!(!marker_overlaps(
+            &[host, foreign],
+            Point::new(100.0, 20.0),
+            8.0
+        ));
+        assert!(marker_overlaps(
+            &[host, foreign],
+            Point::new(100.0, 20.0),
+            30.0
+        ));
+    }
+
+    #[test]
+    fn caption_cutouts_budget_scales_with_nearby_captions_in_a_single_column() {
+        let work = OperationWorkMeter::new(
+            RenderResourcePolicy::constrained()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 5_000)
+                .unwrap(),
+        );
+        let box_at = |i| {
+            let y = f64::from(i) * 40.0;
+            Rect::new(-8.0, y, 8.0, y + 10.0)
+        };
+        let captions = CaptionCutouts::new((0..180).map(box_at), &work).unwrap();
+        for i in 0..180 {
+            let bounds = box_at(i);
+            let start = bounds.y0 - 2.0;
+            let end = bounds.y1 + 2.0;
+            let path = format!("M0 {start}V{end}");
+            let shaft = Rect::new(0.0, start, 0.0, end);
+            assert_eq!(
+                captions
+                    .shaft_holes(&path, shaft, 1.0, Vec2::ZERO, &work)
+                    .unwrap(),
+                [bounds]
+            );
+        }
+    }
 
     #[test]
     fn invalid_clip_frames_are_rejected_before_a_definition_is_written() {

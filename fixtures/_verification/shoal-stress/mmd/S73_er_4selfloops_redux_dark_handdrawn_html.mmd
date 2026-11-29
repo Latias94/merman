@@ -1,0 +1,31 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  theme: redux-dark-color
+  htmlLabels: true
+  er: { htmlLabels: true }
+---
+erDiagram
+  direction RL
+  ORG_UNIT {
+    uuid id PK
+    uuid parent_id FK
+    string name
+    string region
+    int level
+    boolean active
+  }
+  EMPLOYEE {
+    uuid id PK
+    uuid org_id FK
+    string email
+  }
+  COST_CENTER
+  ORG_UNIT ||--o{ ORG_UNIT : parent_of
+  ORG_UNIT }o--o{ ORG_UNIT : delegates_to
+  ORG_UNIT ||..o{ ORG_UNIT : mirrors
+  ORG_UNIT |o--|{ ORG_UNIT : audits
+  ORG_UNIT ||--o{ EMPLOYEE : employs
+  EMPLOYEE }o--|| COST_CENTER : billed_to
+  COST_CENTER ||..o{ ORG_UNIT : funds

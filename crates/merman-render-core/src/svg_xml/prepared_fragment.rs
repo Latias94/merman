@@ -65,7 +65,7 @@ impl TextRun {
 
 struct XhtmlTextProjection<'edit> {
     namespace: Option<Namespace>,
-    foreign_depth: Option<usize>,
+    verbatim_depth: Option<usize>,
     rewrite: &'edit mut dyn FnMut(&Range<usize>, &str),
 }
 
@@ -81,7 +81,7 @@ impl DecodedText<'_> {
     fn active(&mut self) -> Option<&mut Self> {
         self.xhtml
             .as_ref()
-            .is_none_or(|xhtml| xhtml.foreign_depth.is_none())
+            .is_none_or(|xhtml| xhtml.verbatim_depth.is_none())
             .then_some(self)
     }
 
@@ -187,8 +187,8 @@ pub(crate) fn collect_text<'xml>(
 
 /// Rewrites line breaks in text from an already serialized XHTML fragment.
 ///
-/// The writer receives decoded text. Untouched bytes are copied verbatim, and a foreign
-/// element shields its entire subtree, including any XHTML integration points. CDATA is
+/// The writer receives decoded text. Native text elements and foreign elements shield their
+/// entire subtree, including any XHTML integration points. Untouched bytes are copied verbatim. CDATA is
 /// not part of the serializer's output. A failed XML projection does not return partial edits.
 pub fn rewrite_xhtml_text_line_breaks(
     xhtml: String,
@@ -203,7 +203,7 @@ pub fn rewrite_xhtml_text_line_breaks(
     let mut output = String::new();
     let mut cursor = ROOT.len();
     let mut rewrite = |range: &Range<usize>, text: &str| {
-        if text.contains('\n') || text.contains("\\n") {
+        if text.contains(['\n', '\r']) || text.contains("\\n") {
             output.push_str(&wrapped[cursor..range.start]);
             write_lines(&mut output, text);
             cursor = range.end;
@@ -217,7 +217,7 @@ pub fn rewrite_xhtml_text_line_breaks(
         Some(&mut DecodedText {
             xhtml: Some(XhtmlTextProjection {
                 namespace: None,
-                foreign_depth: None,
+                verbatim_depth: None,
                 rewrite: &mut rewrite,
             }),
             ..Default::default()
@@ -331,7 +331,7 @@ fn visit_impl<'xml>(
         if let TextRun::Plain(range) = std::mem::take(&mut text_run) {
             if let Some(text) = decoded.as_deref_mut()
                 && let Some(xhtml) = &mut text.xhtml
-                && xhtml.foreign_depth.is_none()
+                && xhtml.verbatim_depth.is_none()
             {
                 (xhtml.rewrite)(&range, &text.output);
                 text.output.clear();
@@ -363,12 +363,23 @@ fn visit_impl<'xml>(
                 {
                     if depth == 0 {
                         xhtml.namespace = namespaces.lookup("");
-                    } else if xhtml.foreign_depth.is_none() {
-                        let prefix = QName(&tag[..name_len])
-                            .prefix()
-                            .map_or("", |prefix| prefix.into_inner());
-                        if lookup_namespace(&namespaces, prefix) != xhtml.namespace {
-                            xhtml.foreign_depth = Some(depth);
+                    } else if xhtml.verbatim_depth.is_none() {
+                        let name = QName(&tag[..name_len]);
+                        let prefix = name.prefix().map_or("", |prefix| prefix.into_inner());
+                        if lookup_namespace(&namespaces, prefix) != xhtml.namespace
+                            || matches!(
+                                name.local_name().into_inner(),
+                                "textarea"
+                                    | "title"
+                                    | "option"
+                                    | "style"
+                                    | "script"
+                                    | "xmp"
+                                    | "iframe"
+                                    | "noscript"
+                            )
+                        {
+                            xhtml.verbatim_depth = Some(depth);
                         }
                     }
                 }
@@ -403,9 +414,9 @@ fn visit_impl<'xml>(
                     namespace_scopes.pop();
                 }
                 if let Some(xhtml) = decoded.as_deref_mut().and_then(|text| text.xhtml.as_mut())
-                    && xhtml.foreign_depth == Some(depth)
+                    && xhtml.verbatim_depth == Some(depth)
                 {
-                    xhtml.foreign_depth = None;
+                    xhtml.verbatim_depth = None;
                 }
                 observe(depth, FragmentEvent::End(start))?;
             }

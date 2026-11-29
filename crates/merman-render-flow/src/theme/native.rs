@@ -1,4 +1,5 @@
 use merman_model::{families::flowchart::FlowchartModel, presentation::PresentationConfig};
+use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
 use merman_render_core::{mermaid_style::font_family_css, text::TextStyle};
 use merman_theme_contract::v2::{Color, DataPalette, EdgeStyle, Elevation, FamilyTheme, Form};
 
@@ -9,6 +10,7 @@ pub struct FlowchartNativeStyle {
     pub form: Form,
     pub elevation: Elevation,
     pub canvas: Color,
+    pub(crate) caption_theme_surface: Color,
     pub node: Color,
     pub border: Color,
     pub container: Color,
@@ -30,6 +32,7 @@ impl FlowchartNativeStyle {
             form: theme.form,
             elevation: theme.elevation.clone(),
             canvas: background.unwrap_or_else(|| roles.canvas.first_color()),
+            caption_theme_surface: TransparentCanvasCaption::theme_surface(theme),
             node: roles.surface_node.first_color(),
             border: roles.stroke_border.first_color(),
             container: roles.surface_container.first_color(),

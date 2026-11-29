@@ -733,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn default_starts_small_cycles_at_the_declared_entry_or_first_external_entry() {
+    fn the_declared_root_can_win_with_multiple_external_entries() {
         let nodes = nodes(10);
         let mut links = links(&[
             (0, 1),
@@ -766,14 +766,36 @@ mod tests {
                 }),
         );
         let entered = run(&nodes, &links, CyclePolicy::default());
-        assert_eq!(entered.topo.iter().find(|&&v| v < 8), Some(&4));
-        assert!(feedback(&links, &entered).iter().all(|&e| e < 1012));
+        assert_eq!(entered.topo.iter().find(|&&v| v < 8), Some(&0));
+        assert_eq!(feedback(&links, &entered), [1007, 1008]);
 
         let expected = feedback(&links, &entered);
         links.reverse();
         let reversed = run(&nodes, &links, CyclePolicy::default());
         assert_eq!(feedback(&links, &reversed), expected);
         assert_eq!(reversed.topo, entered.topo);
+    }
+
+    #[test]
+    fn competing_roots_preserve_the_early_entry_link_on_equal_reversals() {
+        let nodes = nodes(4);
+        let mut links = links(&[(0, 1), (2, 1), (1, 3), (1, 0)]);
+        let orient = |links: &[Link]| run(&nodes, links, CyclePolicy::default());
+        assert_eq!(feedback(&links, &orient(&links)), [1003]);
+
+        // Edge weight takes precedence over declaration order when the counts tie.
+        links[0].weight = 0.5;
+        assert_eq!(feedback(&links, &orient(&links)), [1000]);
+    }
+
+    #[test]
+    fn fewer_reversals_outweigh_the_loss_of_an_early_heavy_link() {
+        let nodes = nodes(3);
+        let mut links = links(&[(0, 1), (2, 1), (1, 0), (1, 0)]);
+        links[2].weight = 0.25;
+        links[3].weight = 0.25;
+        let oriented = run(&nodes, &links, CyclePolicy::default());
+        assert_eq!(feedback(&links, &oriented), [1000]);
     }
 
     #[test]
@@ -1199,8 +1221,8 @@ mod tests {
 
     #[test]
     fn invalid_local_inputs_and_work_errors_are_typed() {
-        let nodes = nodes(4);
-        for bad in [links(&[(0, 0)]), links(&[(0, 4)]), links(&[(u32::MAX, 0)])] {
+        let nodes = nodes(5);
+        for bad in [links(&[(0, 0)]), links(&[(0, 5)]), links(&[(u32::MAX, 0)])] {
             assert!(matches!(
                 orient(
                     &nodes,
@@ -1211,7 +1233,7 @@ mod tests {
                 Err(LayoutError::InvalidInput(_))
             ));
         }
-        let links = links(&[(0, 1), (1, 2), (2, 0), (0, 3), (3, 1)]);
+        let links = links(&[(0, 1), (1, 2), (2, 0), (0, 3), (3, 1), (4, 1)]);
         for policy in POLICIES {
             let solve = |limit| with_budget(limit, |work| orient(&nodes, &links, policy, work));
             let (reference, total) = solve(usize::MAX).unwrap();

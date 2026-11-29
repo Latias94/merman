@@ -1,0 +1,24 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart LR
+  subgraph Ingress["API Edge & Auth"]
+    GW[Edge Gateway] -->|auth| Auth[Token Validator]
+    GW -->|shadow| Auth
+    GW -.->|audit| Auth
+    GW ==>|priority| Auth
+  end
+  subgraph Core["Order Processing Core"]
+    Auth -->|validated| Router{Route Split}
+    Router -->|fast lane| Exec[Order Executor]
+    Router -->|slow lane| Review[Risk Review Queue]
+    Review -->|approved| Exec
+    Exec -->|retry| Router
+  end
+  subgraph Data["Persistence Tier"]
+    Exec -->|write| DB[(Primary Ledger)]
+    Exec -->|publish| Bus([Event Stream])
+    Bus -.->|replay| GW
+  end

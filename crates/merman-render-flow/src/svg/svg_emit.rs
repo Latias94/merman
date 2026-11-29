@@ -210,7 +210,7 @@ pub fn render_parity(
                                 .inflate(diagram_padding, diagram_padding),
                         )?
                     } else {
-                        FxHashSet::default()
+                        FxHashMap::default()
                     };
                     let mut paint = render::FlowchartRootPaint {
                         ctx,

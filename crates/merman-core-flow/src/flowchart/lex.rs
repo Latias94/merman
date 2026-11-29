@@ -129,11 +129,30 @@ fn parse_linkstyle_styles_list(s: &str) -> Vec<String> {
     // becomes `" stroke: ..."`) and downstream FlowDB joins the style list verbatim via
     // `styles.join(';')` (see `flow.jison` + `flowDb.updateLink(...)`).
     //
-    // Keep the raw spacing (except for filtering out all-whitespace entries).
+    // Keep raw spacing and escaped commas. Only split at commas outside CSS functions.
     let placeholder = "\u{0000}";
     let replaced = s.replace("\\,", placeholder);
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut escaped = false;
     replaced
-        .split(',')
+        .split(|ch| {
+            if ch == ',' && depth == 0 {
+                return true;
+            }
+            if std::mem::take(&mut escaped) {
+                return false;
+            }
+            match (quote, ch) {
+                (_, '\\') => escaped = true,
+                (Some(delimiter), ch) if ch == delimiter => quote = None,
+                (None, '\'' | '"') => quote = Some(ch),
+                (None, '(') => depth += 1,
+                (None, ')') => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            false
+        })
         .map(|p| p.replace(placeholder, ","))
         .filter(|p| !p.trim().is_empty())
         .collect()

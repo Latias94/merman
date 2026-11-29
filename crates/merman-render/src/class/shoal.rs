@@ -4,7 +4,7 @@ use super::{
 };
 use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance};
 use crate::graph_layout::ir::Endpoint;
-use crate::graph_layout::placement;
+use crate::graph_layout::placement::layered as placement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{
     Bounds, ClassDiagramLayout, ClassRenderItem, ClassRenderRoot, ClassRenderRootId,
@@ -44,6 +44,7 @@ pub(crate) fn layout(
             Some(execution),
             placement::Constraints {
                 edge_ports,
+                adaptive_centered_titles: true,
                 ..Default::default()
             },
             work,

@@ -15,10 +15,19 @@ pub(super) fn render(
     options: &SvgExecution<'_>,
 ) -> Result<RootedSvg> {
     let diagram_id = options.diagram_id_or("merman");
+    let canvas_background = options.family.session().canvas_background();
+    #[cfg(feature = "layout-shoal")]
+    let canvas_background = canvas_background.or_else(|| {
+        artifact.shoal()?;
+        match &options.native_family_theme()?.roles.canvas {
+            merman_theme_contract::v2::Paint::Solid(color) => Some(*color),
+            merman_theme_contract::v2::Paint::LinearGradient(_) => None,
+        }
+    });
     let context = C4SvgContext::new(
         diagram_id,
         options.root_viewport(DiagramFamilyId::C4, diagram_id),
-        options.family.session().canvas_background(),
+        canvas_background,
         options.work_meter(),
         options.family.session().operation_context(),
     );

@@ -5,7 +5,7 @@ use crate::graph_layout::ir::{
     Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Side, Size,
     SolvedEdge, SolvedGroup, TitlePosition,
 };
-use crate::graph_layout::placement;
+use crate::graph_layout::placement::layered as placement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, LayoutLabel, LayoutPoint};
 use crate::{Error, LayoutExecution, Result};

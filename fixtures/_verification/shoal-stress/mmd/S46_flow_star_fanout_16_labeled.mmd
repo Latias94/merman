@@ -1,0 +1,40 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart LR
+  Hub([Central Dispatcher])
+  Sink([Aggregator Sink])
+  Hub -->|shard 01| W01[Worker 01]
+  W01 -->|ack 01| Sink
+  Hub -->|shard 02| W02[Worker 02]
+  W02 -->|ack 02| Sink
+  Hub -->|shard 03| W03[Worker 03]
+  W03 -->|ack 03| Sink
+  Hub -->|shard 04| W04[Worker 04]
+  W04 -->|ack 04| Sink
+  Hub -->|shard 05| W05[Worker 05]
+  W05 -->|ack 05| Sink
+  Hub -->|shard 06| W06[Worker 06]
+  W06 -->|ack 06| Sink
+  Hub -->|shard 07| W07[Worker 07]
+  W07 -->|ack 07| Sink
+  Hub -->|shard 08| W08[Worker 08]
+  W08 -->|ack 08| Sink
+  Hub -->|shard 09| W09[Worker 09]
+  W09 -->|ack 09| Sink
+  Hub -->|shard 10| W10[Worker 10]
+  W10 -->|ack 10| Sink
+  Hub -->|shard 11| W11[Worker 11]
+  W11 -->|ack 11| Sink
+  Hub -->|shard 12| W12[Worker 12]
+  W12 -->|ack 12| Sink
+  Hub -->|shard 13| W13[Worker 13]
+  W13 -->|ack 13| Sink
+  Hub -->|shard 14| W14[Worker 14]
+  W14 -->|ack 14| Sink
+  Hub -->|shard 15| W15[Worker 15]
+  W15 -->|ack 15| Sink
+  Hub -->|shard 16| W16[Worker 16]
+  W16 -->|ack 16| Sink

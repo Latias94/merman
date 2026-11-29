@@ -205,6 +205,8 @@ pub fn render_state_diagram_svg_model(
         composite_paints: Default::default(),
         #[cfg(feature = "layout-shoal")]
         canonical_routes,
+        #[cfg(feature = "layout-shoal")]
+        caption_cutouts: None,
         parent,
         nested_roots: std::collections::BTreeSet::new(),
         hidden_prefixes,
@@ -376,6 +378,38 @@ pub fn render_state_diagram_svg_model(
     } else if !ctx.uses_flat_routes() {
         ctx.nested_roots = compute_state_nested_roots(&ctx);
     }
+    #[cfg(feature = "layout-shoal")]
+    if ctx.uses_canonical_routes()
+        && ctx.include_edges
+        && let Some(plate) = style_plan
+            .compatibility()
+            .native_edge_label_paint
+            .and_then(|paint| paint.automatic_caption)
+    {
+        ctx.work_meter.charge_emit_work(ctx.edges.len())?;
+        ctx.caption_cutouts = Some(merman_render_core::svg_output::cutout::CaptionCutouts::new(
+            ctx.edges.iter().filter_map(|edge| {
+                if edge.label.trim().is_empty()
+                    || state_is_hidden(&ctx, &edge.start)
+                    || state_is_hidden(&ctx, &edge.end)
+                    || state_is_hidden(&ctx, &edge.id)
+                    || state_is_shadowed_self_loop_edge(&ctx, edge)
+                {
+                    return None;
+                }
+                let label = ctx
+                    .layout_edges_by_id
+                    .get(edge.id.as_str())?
+                    .label
+                    .as_ref()?;
+                Some(plate.footprint(kurbo::Rect::from_center_size(
+                    (label.x, label.y),
+                    (label.width, label.height),
+                )))
+            }),
+            ctx.work_meter,
+        )?);
+    }
     if native.is_some() {
         ctx.composite_paints = composite_paint::prepare_composite_paints(&ctx)?;
     }
@@ -432,7 +466,12 @@ pub fn render_state_diagram_svg_model(
     // the bounded document so a large public diagram id or class catalog cannot allocate an
     // unbounded temporary stylesheet before `MaxSvgBytes` admission.
     out.push_str("<style>");
-    write_state_css(&mut XmlTextOutput::new(&mut out), diagram_id, style_plan)?;
+    write_state_css(
+        &mut XmlTextOutput::new(&mut out),
+        diagram_id,
+        style_plan,
+        ctx.uses_canonical_routes(),
+    )?;
     #[cfg(feature = "layout-grid")]
     if ctx.uses_grid() {
         grid::write_native_label_css(

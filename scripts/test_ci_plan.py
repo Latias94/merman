@@ -531,6 +531,8 @@ class PlannerTests(unittest.TestCase):
                 "web",
             },
             "tools/bench/bench.py": {"core", "hygiene", "performance"},
+            "tools/audit/shoal_aesthetic_audit.py": {"hygiene"},
+            "fixtures/_verification/shoal-stress/manifest.json": {"core", "hygiene"},
             "platforms/python/pyproject.toml": {"hygiene", "python"},
             "distribution/cli/registry-templates/scoop.template.json": {
                 "cli",
@@ -547,6 +549,8 @@ class PlannerTests(unittest.TestCase):
                 )
                 actual = {name for name, enabled in plan["owners"].items() if enabled}
                 self.assertEqual(actual, selected)
+                if path.startswith("fixtures/_verification/shoal-stress/"):
+                    self.assertFalse(plan["svg_parity"])
 
     def test_tree_sitter_grammar_mechanics_use_the_focused_owner(self) -> None:
         for path in (

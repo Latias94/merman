@@ -1,0 +1,19 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: false
+---
+flowchart LR
+  subgraph Mixed["HandDrawn Hatch Density Audit"]
+    R1[Process Rect] --> R2(Rounded)
+    R2 --> D1{Diamond}
+    D1 --> C1((Circle))
+    C1 --> DC1(((Double)))
+    DC1 --> H1{{Hexagon}}
+    H1 --> S1([Stadium])
+    S1 --> CY1[(Cylinder)]
+    CY1 --> SR1[[Subroutine]]
+    SR1 --> P1@{ shape: person, label: "Actor" }
+    P1 --> CL1@{ shape: cloud, label: "Cloud" }
+  end

@@ -1,0 +1,31 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: false
+---
+flowchart TB
+  subgraph L1["L1 Outer TB"]
+    subgraph L2A["L2A LR Zone"]
+      direction LR
+      subgraph L3A["L3A BT Core"]
+        direction BT
+        subgraph L4A["L4A RL Inner"]
+          direction RL
+          subgraph L5A["L5A Deep Leaf"]
+            N1[Deep Alpha] --> N2[Deep Beta]
+          end
+          N2 --> N3[Mid Gamma]
+        end
+        N3 --> N4[Core Delta]
+      end
+      N4 --> N5[Zone Exit]
+    end
+    subgraph L2B["L2B Peer"]
+      M1[Peer One] --> M2[Peer Two]
+    end
+    L2A -->|fwd| L2B
+    L2B -.->|back| L2A
+    L2A -->|self| L2A
+    N1 ==>|escape| M2
+  end

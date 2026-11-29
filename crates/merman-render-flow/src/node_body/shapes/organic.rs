@@ -2,6 +2,8 @@
 
 use std::fmt::Write as _;
 
+#[cfg(feature = "canonical-edge-paint")]
+use kurbo::{Affine, BezPath, Size};
 use merman_render_core::{
     number_format::canonical_number as fmt,
     rough_svg::paths::{RoughGeometryTarget, prepare_hachure_svg_path},
@@ -33,6 +35,17 @@ fn path_data(arcs: &[RelativeArc]) -> String {
     }
     path.push_str("H0 V0 Z");
     path
+}
+
+#[cfg(feature = "canonical-edge-paint")]
+pub(in crate::node_body) fn organic_silhouette(
+    cloud: bool,
+    label_size: Size,
+    padding: f64,
+) -> Option<BezPath> {
+    let geometry = organic_geometry(cloud, label_size, padding);
+    let outline = BezPath::from_svg(&path_data(&geometry.arcs)).ok()?;
+    Some(Affine::translate((geometry.translate_x, geometry.translate_y)) * outline)
 }
 
 pub(super) fn render_organic_shape(

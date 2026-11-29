@@ -115,12 +115,13 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   technology rows using measured text extents. Card gutters budget those extents along both axes.
   Parallel labeled relations between the same boundaries reserve extra room on the first natural-width
   solve. Fit-width starts with the narrower gutters. Final checks against painted shafts keep rescued
-  captions closest to their own relation and apply a single clip hole only to that shaft. Classic
+  captions closest to their own relation. Each shaft cuts out the union of the caption envelopes
+  it crosses. Classic
   Shoal relation markers use the resolved shaft ink, including per-relation overrides. Dark Mermaid
   palettes supply the default relation and boundary-title ink.
 - Card-grid recovery reuses the scope's wall index. It checks candidate middle segments against
   other relations' marker runways while preserving terminal leads. On a transparent canvas, native
-  C4 themes give automatic relationship labels an opaque backing and use two tones within the
+  C4 themes give automatic relationship labels the shared translucent backing and use two tones within the
   reserved shaft and arrow footprints. Authored relation colors retain their original paint.
 - When all top title anchors intersect automatic compound ports, Shoal reserves shoulder space
   and solves the group's contacts again. With a single lane on the title face, the shoulder moves
@@ -134,8 +135,9 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   both the obstacle inventory and the corner control curves. The painter classifies the offset
   after applying the terminal lead distances, so ordinary sweeps can retain their corridor proof.
   Long fan spans keep their distributed sweeps. Architecture reserves the full size of relationship
-  label backings and their clearance during placement. It measures visible service shapes
-  separately from routing boxes.
+  label backings and their clearance during placement. Compact columns preserve a caption run for
+  the aligned spoke of a fan, leaving space for the neighboring turns and common marker runway.
+  Architecture measures visible service shapes separately from routing boxes.
 - Compound crossing comparisons index line and curve bounds before sampling overlapping curves.
   Geometry-only solves skip the statistic when it cannot affect route selection. Orthogonal
   refinement shares projected segments and route bounds, and the visibility router combines
@@ -144,12 +146,18 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   feedback edges. The forward bundles retain their measured caption sizes in the frame solve,
   and the returns reserve exterior corridors. Nested seams retain the measured proxy order.
   Straight stitches share a frame obstacle index. A redraw can reuse a child frame when its
-  inputs and flow-face order agree. The crossing score and successive redraws spend one
-  optional work allowance, and editor hints follow the selected geometry.
-- Width fitting uses the same geometric solve as natural layout and relaxes compound seams on the
-  selected drawing. Width trials that differ only in spacing share the same compound hierarchy
-  and port sides. A change in orientation builds a new hierarchy. The opt-in render environment can
-  retain up to 64 KiB of empty rank and edge-chain rows across independent flat and compound solves.
+  inputs and flow-face order agree. The crossing score and successive redraws share one
+  optional trial with headroom for required work. The score can spend up to the cost of the
+  baseline solve. A redraw can then spend up to the combined solve and score cost. Nested
+  comparisons inherit the enclosing allowance. Editor hints follow the selected geometry.
+- Width fitting uses the same initial geometric solve as natural layout. It retains the local frames
+  of the narrowest candidate. A candidate that meets the width target can refine its port order
+  within that width. A width fallback keeps the selected frames and can still repair seams within
+  their existing footprints. Geometry and full output use the same refinement schedule. Crossing
+  counts used only for reporting are measured after selection. Width trials that differ only in
+  spacing share the compound hierarchy and port sides. A change in orientation builds a new hierarchy.
+  The opt-in render environment can retain up to 64 KiB of empty rank and edge-chain rows across
+  independent flat and compound solves.
   Preview frames own their editor state separately.
 - Grid auto titles score corner and center anchors against the actual border slots, favoring a
   clear column through a group when its terminals are already aligned. Curved compound routes can

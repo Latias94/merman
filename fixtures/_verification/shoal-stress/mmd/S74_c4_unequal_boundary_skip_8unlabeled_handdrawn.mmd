@@ -1,0 +1,26 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+---
+C4Container
+  title Unequal Boundary + Skip + Parallel Unlabeled C4
+  Person(u, "User", "Short card")
+  System_Boundary(tall, "Tall Core Boundary") {
+    Container(c1, "API 1", "Rust", "Ingress")
+    Container(c2, "API 2", "Rust", "Auth")
+    Container(c3, "API 3", "Rust", "Orders")
+    Container(c4, "API 4", "Rust", "Ledger")
+  }
+  System_Ext(e1, "Rail A", "Ext 1")
+  System_Ext(e2, "Rail B", "Ext 2")
+  BiRel(u, c1, "Interactive commands & stream", "HTTPS/WSS")
+  Rel(u, e2, "Direct webhook skip", "HTTPS")
+  Rel(c1, e1, "", "")
+  Rel(c2, e1, "", "")
+  Rel(c3, e1, "", "")
+  Rel(c4, e1, "", "")
+  Rel(c1, e2, "", "")
+  Rel(c2, e2, "", "")
+  Rel(c3, e2, "", "")
+  Rel(c4, e2, "", "")

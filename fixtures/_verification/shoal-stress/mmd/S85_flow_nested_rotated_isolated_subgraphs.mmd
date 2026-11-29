@@ -1,0 +1,22 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart TB
+  Root[Entry API] --> A1
+  subgraph Outer["Outer TB Scope"]
+    direction TB
+    A1[Step 1] --> A2[Step 2]
+    subgraph RotIso["Isolated LR Panel"]
+      direction LR
+      R1[Config A] --> R2[Config B] --> R3[Config C]
+      subgraph RotNested["Nested Inside Rotated"]
+        direction TB
+        RN1[Sub X] --> RN2[Sub Y]
+      end
+      R2 --> RN1
+    end
+  end
+  A2 --> Tail[Final Sink]
+  Root -->|bypass| A2

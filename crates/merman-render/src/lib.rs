@@ -107,6 +107,7 @@ pub mod kanban;
 mod layout_backend;
 mod layout_frame;
 pub use layout_frame::ShoalLayoutFrame;
+#[cfg(feature = "layout-shoal")]
 #[cfg_attr(
     not(feature = "all-diagrams"),
     allow(

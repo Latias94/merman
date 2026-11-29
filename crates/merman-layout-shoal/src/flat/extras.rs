@@ -271,20 +271,12 @@ fn loop_geometry(
         let half = (span * 0.5 - inset).max(span * 0.25);
         (half, (2 * nth + 1) as f64 / (2 * side_total - 1) as f64)
     };
-    // When the face is too short to supply the full corner clearance, leave whatever
-    // corner room the footprint permits without collapsing every loop to one contact.
-    let safe = if marker_half_width > 0.0 {
-        let within_markers = (span * 0.5 - marker_half_width).max(0.0);
-        let limit = within_markers - options.spacing.corner_clearance;
-        if limit > 0.0 {
-            limit
-        } else {
-            within_markers * 0.5
-        }
-    } else {
-        outer
-    };
-    let offset = if safe > 0.0 { outer.min(safe) } else { outer } * fraction;
+    // The contour span limits where contacts can land. Marker clearance comes from the
+    // distance of the anchor to the actual face corners, including off-center anchors.
+    let extent = (center.y - rect.y).min(rect.y + rect.height - center.y);
+    let inset = options.spacing.corner_clearance.min(rect.height * 0.25);
+    let safe = (extent - marker_half_width - inset).max(0.0);
+    let offset = outer.min(safe) * fraction;
     let a = Point {
         x: face,
         y: finite(center.y - offset)?,

@@ -4,7 +4,6 @@ use crate::edge_labels::{
     FlowchartEdgeLabelPlacement, FlowchartEdgeLabelText, OrdinaryEdgeLabel, SwimlaneEdgeLabel,
     SwimlaneEdgeLabelPaint, write_ordinary_edge_label,
 };
-use crate::projection::FlowchartEdgeKey;
 use kurbo::Size;
 use merman_render_core::theme_svg::edge_label_background::{
     EdgeLabelBackplate, literal_fill, prepare_backplate, write_backplate,
@@ -101,7 +100,6 @@ pub(super) fn render_native_label_background(
     out: &mut impl crate::svg::SvgOutput,
     ctx: &FlowchartRenderCtx<'_>,
     hierarchy: &FlowchartHierarchyPlan<'_>,
-    key: FlowchartEdgeKey,
     position: merman_render_core::LayoutPoint,
     (origin_x, origin_y): (f64, f64),
     (width, height): (f64, f64),
@@ -112,8 +110,7 @@ pub(super) fn render_native_label_background(
         width,
         height,
     };
-    let Some(paint) =
-        prepare_native_label_paint(ctx, hierarchy, key, &label, (origin_x, origin_y))?
+    let Some(paint) = prepare_native_label_paint(ctx, hierarchy, &label, (origin_x, origin_y))?
     else {
         return Ok(None);
     };
@@ -132,7 +129,6 @@ pub(in crate::svg) struct NativeLabelPaint {
 pub(in crate::svg) fn prepare_native_label_paint(
     ctx: &FlowchartRenderCtx<'_>,
     hierarchy: &FlowchartHierarchyPlan<'_>,
-    key: FlowchartEdgeKey,
     label: &merman_render_core::LayoutLabel,
     (origin_x, origin_y): (f64, f64),
 ) -> Result<Option<NativeLabelPaint>> {
@@ -140,9 +136,9 @@ pub(in crate::svg) fn prepare_native_label_paint(
         return Ok(None);
     };
     let mode = native.form.edge_label_bg;
-    let (fill, inside_container) = match mode {
-        EdgeLabelBackground::Pill => (native.node, false),
-        EdgeLabelBackground::Canvas => (native.canvas, false),
+    let fill = match mode {
+        EdgeLabelBackground::Pill => native.node,
+        EdgeLabelBackground::Canvas => native.canvas,
         EdgeLabelBackground::Auto | EdgeLabelBackground::Transparent => {
             let layers = match ctx.container_label_layers.get() {
                 Some(layers) => layers,
@@ -156,55 +152,14 @@ pub(in crate::svg) fn prepare_native_label_paint(
         }
     };
     let bounds = kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height));
-    let (backplate, backdrop) = if mode == EdgeLabelBackground::Auto
-        && !inside_container
-        && ctx.layout.route_contract.is_canonical_axis()
-        && ctx.diagram_type != "agentflow"
-        && ctx.canvas.is_some_and(|color| color.channels()[3] == 0)
+    let (backplate, backdrop) = match super::super::edge_label_cutout::automatic_caption(ctx, fill)
     {
-        let label_style = if ctx.swimlane_direction.is_some() {
-            ctx.edge_style_plan.label_rect_for(key)?
-        } else {
-            Some(ctx.edge_style_plan.edge_for(key)?)
-        };
-        const LIGHT: Color = Color::rgb(255, 255, 255);
-        const DARK: Color = Color::rgb(15, 23, 42);
-        let default_ink = literal_fill(&ctx.compatibility.text_color);
-        let authored_ink = label_style
-            .and_then(crate::style::compiled::FlowchartCompiledStyles::source_label_color)
-            .and_then(literal_fill);
-        let ink = authored_ink.or(default_ink);
-        let known_ink = if label_style.is_some_and(|style| style.has_source_label_foreground()) {
-            authored_ink
-        } else {
-            default_ink
-        };
-        let readable_on_light = |ink: Color| ink.composite(LIGHT, 1.0).contrast(LIGHT) >= 4.5;
-        if matches!(ctx.diagram_type, "flowchart" | "flowchart-v2")
-            && default_ink.is_some_and(readable_on_light)
-            && known_ink.is_some_and(readable_on_light)
-        {
-            // The shaft cutout already provides room for readable ink on a light host.
-            return Ok(Some(NativeLabelPaint {
-                backplate: None,
-                backdrop: fill,
-            }));
-        }
-        let (plate, host) = if ink.is_some_and(|ink| ink.contrast(DARK) >= ink.contrast(LIGHT)) {
-            (DARK, LIGHT)
-        } else {
-            (LIGHT, Color::rgb(0, 0, 0))
-        };
-        let [r, g, b, _] = plate.channels();
-        let plate = Color::rgba(r, g, b, 224);
-        // Reserve a soft backing on the exposed canvas and assess the ink against the
-        // opposite host appearance, where that backing provides the least contrast.
-        (
-            prepare_backplate(bounds, EdgeLabelBackground::Pill, plate, Color::TRANSPARENT),
-            plate.composite(host, 1.0),
-        )
-    } else {
-        (prepare_backplate(bounds, mode, fill, native.border), fill)
+        Some(plate) => (
+            plate.prepare(bounds),
+            literal_fill(&ctx.compatibility.text_color)
+                .map_or(fill, |ink| plate.text_backdrop(ink)),
+        ),
+        None => (prepare_backplate(bounds, mode, fill, native.border), fill),
     };
     Ok(Some(NativeLabelPaint {
         backplate,
@@ -290,14 +245,12 @@ impl ContainerLabelLayers {
         ctx: &FlowchartRenderCtx<'_>,
         point: kurbo::Point,
         mut backdrop: merman_theme_contract::v2::Color,
-    ) -> merman_render_core::Result<(Color, bool)> {
+    ) -> merman_render_core::Result<Color> {
         ctx.work_meter.charge_emit_work(self.0.len())?;
-        let mut inside_container = false;
         for layer in &self.0 {
             if !layer.bounds.contains(point) {
                 continue;
             }
-            inside_container = true;
             // A frame without a prepared terminal only matters when it is sampled.
             let paint =
                 layer
@@ -313,7 +266,7 @@ impl ContainerLabelLayers {
             };
             backdrop = fill.composite(backdrop, paint.opacity);
         }
-        Ok((backdrop, inside_container))
+        Ok(backdrop)
     }
 }
 
@@ -371,7 +324,6 @@ pub(in crate::svg) fn render_flowchart_edge_label(
             out,
             ctx,
             hierarchy,
-            key,
             position.clone(),
             (origin_x, origin_y),
             (size.width, size.height),
@@ -450,7 +402,6 @@ pub(in crate::svg) fn render_swimlane_edge_label_node(
             out,
             ctx,
             hierarchy,
-            key,
             position.clone(),
             (origin_x, origin_y),
             (width, height),

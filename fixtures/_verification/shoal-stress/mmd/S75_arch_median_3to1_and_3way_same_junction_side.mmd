@@ -1,0 +1,25 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+architecture-beta
+  service ext(internet)[External]
+  group tier(cloud)[App Tier]
+    service s1(server)[Svc 1] in tier
+    service s2(server)[Svc 2] in tier
+    service s3(server)[Svc 3] in tier
+    junction j1 in tier
+  group db_grp(database)[Wide Storage Cluster]
+    service db1(database)[Shard 1] in db_grp
+    service db2(database)[Shard 2] in db_grp
+    service db3(database)[Shard 3] in db_grp
+  s1:B -- T:s2
+  s2:B -- T:s3
+  s1:R -[r1]-> L:j1
+  s2:R -[r2]-> L:j1
+  s3:R -[r3]-> L:j1
+  j1:R -[mux]-> L:db2
+  ext:B -[top1]-> T:db1
+  ext:B -[top2]-> T:db2
+  ext:B -[top3]-> T:db3

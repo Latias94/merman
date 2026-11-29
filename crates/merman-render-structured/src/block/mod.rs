@@ -1,3 +1,4 @@
+use merman_model::families::block::BlockEdge;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::resources::{OperationWorkMeter, PreparedTextRetainedReservation};
 use merman_render_core::text::{TextMeasurer, TextStyle, WrapMode};
@@ -10,6 +11,10 @@ use std::sync::Arc;
 mod config;
 mod css_binding;
 mod edge_geometry;
+#[cfg(feature = "layout-shoal")]
+mod elastic;
+#[cfg(all(test, feature = "layout-shoal"))]
+mod elastic_tests;
 mod model;
 mod native_theme;
 mod node_binding;
@@ -22,6 +27,8 @@ pub use css_binding::BlockCssThemeBinding;
 pub use edge_geometry::{
     BlockEdgeMarkerGeometry, BlockEdgePoints, BlockOrthogonalRoute, block_render_edge_points,
 };
+#[cfg(feature = "layout-shoal")]
+pub use elastic::{BlockLoopFootprint, BlockLoopPorts};
 pub use native_theme::BlockNativeStyle;
 pub use node_binding::BlockNodeBindings;
 
@@ -59,6 +66,27 @@ struct SizedBlock {
     label_height: f64,
     x: f64,
     y: f64,
+}
+
+impl SizedBlock {
+    fn layout_node(&self) -> LayoutNode {
+        LayoutNode {
+            id: self.id.clone(),
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+            is_cluster: false,
+            label_width: Some(self.label_width.max(0.0)),
+            label_height: Some(self.label_height.max(0.0)),
+        }
+    }
+}
+
+struct MeasuredBlockEdge {
+    occurrence: usize,
+    endpoints: [usize; 2],
+    caption: Option<[f64; 2]>,
 }
 
 pub fn decode_block_label_html(raw: &str) -> String {
@@ -1108,24 +1136,17 @@ fn find_bounds(root: usize, records: &[SizedBlock], bounds: &mut Bounds) {
     }
 }
 
-fn collect_nodes(root: usize, records: &[SizedBlock], out: &mut Vec<LayoutNode>) {
+fn visible_block_indices(root: usize, records: &[SizedBlock]) -> Vec<usize> {
+    let mut visible = Vec::new();
     let mut stack = vec![root];
     while let Some(index) = stack.pop() {
         let block = &records[index];
         if block.id != "root" && block.block_type != "space" {
-            out.push(LayoutNode {
-                id: block.id.clone(),
-                x: block.x,
-                y: block.y,
-                width: block.width,
-                height: block.height,
-                is_cluster: false,
-                label_width: Some(block.label_width.max(0.0)),
-                label_height: Some(block.label_height.max(0.0)),
-            });
+            visible.push(index);
         }
         stack.extend(block.children.iter().rev().copied());
     }
+    visible
 }
 
 /// Resolves the Block presentation and computes the grid and retained label terminals.
@@ -1141,6 +1162,47 @@ pub fn prepare_block_layout(
     BlockPreparedLabels,
     BlockTypographyThemePlan,
 )> {
+    prepare_block_layout_with_spacing::<false>(model, config, native, measurer, work_meter, 0.0)
+}
+
+/// Prepares the grid and the measured caption boxes for Shoal's orthogonal router.
+/// The facade supplies the backend's edge spacing without adding a backend dependency here.
+#[doc(hidden)]
+#[cfg(feature = "layout-shoal")]
+pub fn prepare_shoal_block_layout(
+    model: &merman_model::families::block::BlockDiagramRenderModel,
+    config: &PresentationConfig,
+    native: Option<(&FamilyTheme, Option<Color>)>,
+    measurer: &dyn TextMeasurer,
+    work_meter: &Arc<OperationWorkMeter>,
+    edge_spacing: f64,
+) -> Result<(
+    BlockDiagramLayout,
+    BlockPreparedLabels,
+    BlockTypographyThemePlan,
+)> {
+    prepare_block_layout_with_spacing::<true>(
+        model,
+        config,
+        native,
+        measurer,
+        work_meter,
+        edge_spacing,
+    )
+}
+
+fn prepare_block_layout_with_spacing<const ELASTIC: bool>(
+    model: &merman_model::families::block::BlockDiagramRenderModel,
+    config: &PresentationConfig,
+    native: Option<(&FamilyTheme, Option<Color>)>,
+    measurer: &dyn TextMeasurer,
+    work_meter: &Arc<OperationWorkMeter>,
+    edge_spacing: f64,
+) -> Result<(
+    BlockDiagramLayout,
+    BlockPreparedLabels,
+    BlockTypographyThemePlan,
+)> {
     let mut typography_theme = match native {
         Some((theme, background)) => {
             BlockTypographyThemePlan::resolve_native(theme, background, config.as_value())
@@ -1148,33 +1210,29 @@ pub fn prepare_block_layout(
         None => BlockTypographyThemePlan::resolve(config)?,
     };
     typography_theme.prepare_class_definitions(&model.class_defs);
-    let (layout, prepared_labels) = layout_block_diagram_typed_with_text_style(
+    let (layout, prepared_labels) = layout_block_diagram_typed_with_text_style::<ELASTIC>(
         model,
-        typography_theme.padding(),
-        BlockShapeSettings::resolve(config.as_value(), typography_theme.native()),
-        typography_theme.css_binding().html_labels,
-        typography_theme.text_style().clone(),
+        &typography_theme,
         measurer,
         config,
         work_meter,
+        edge_spacing,
     )?;
     Ok((layout, prepared_labels, typography_theme))
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Block preparation keeps layout settings, typography, and operation services explicit."
-)]
-fn layout_block_diagram_typed_with_text_style(
+fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
     model: &merman_model::families::block::BlockDiagramRenderModel,
-    padding: f64,
-    shape_settings: BlockShapeSettings,
-    html_labels: bool,
-    text_style: TextStyle,
+    typography: &BlockTypographyThemePlan,
     measurer: &dyn TextMeasurer,
     effective_config: &PresentationConfig,
     work_meter: &Arc<OperationWorkMeter>,
+    #[cfg_attr(not(feature = "layout-shoal"), allow(unused_variables))] edge_spacing: f64,
 ) -> Result<(BlockDiagramLayout, BlockPreparedLabels)> {
+    let padding = typography.padding();
+    let shape_settings =
+        BlockShapeSettings::resolve(effective_config.as_value(), typography.native());
+    let html_labels = typography.css_binding().html_labels;
     let root = model
         .blocks_flat
         .iter()
@@ -1190,7 +1248,7 @@ fn layout_block_diagram_typed_with_text_style(
         model,
         &shape_sources,
         html_labels,
-        &text_style,
+        typography.text_style(),
         effective_config,
         work_meter,
     )?;
@@ -1212,17 +1270,13 @@ fn layout_block_diagram_typed_with_text_style(
     set_block_sizes(root, &mut records, padding);
     layout_blocks(root, &mut records, padding)?;
 
-    let mut nodes: Vec<LayoutNode> = Vec::new();
-    collect_nodes(root, &records, &mut nodes);
-
-    let mut shape_geometries = Vec::with_capacity(nodes.len());
-    for node in &nodes {
+    let resolve_geometry = |node: &LayoutNode| {
         let source = shape_sources
             .get(node.id.as_str())
             .ok_or_else(|| Error::InvalidModel {
                 message: format!("missing Block shape source for node `{}`", node.id),
             })?;
-        let geometry = BlockShapeGeometry::from_layout_node(
+        BlockShapeGeometry::from_layout_node(
             node,
             source.block_type,
             source.directions,
@@ -1232,9 +1286,74 @@ fn layout_block_diagram_typed_with_text_style(
         )
         .ok_or_else(|| Error::InvalidModel {
             message: format!("missing Block geometry for visible node `{}`", node.id),
-        })?;
-        shape_geometries.push(geometry);
-    }
+        })
+    };
+    let visible_indices = visible_block_indices(root, &records);
+    let visible_by_id: HashMap<&str, usize> = visible_indices
+        .iter()
+        .map(|&index| (model.blocks_flat[index].id.as_str(), index))
+        .collect();
+    let background_padding = if html_labels {
+        0.0
+    } else {
+        2.0 * SVG_EDGE_LABEL_BACKGROUND_PADDING
+    };
+    let measure_edge = |(occurrence, edge): (usize, &BlockEdge)| {
+        let endpoints = [
+            *visible_by_id.get(edge.start.as_str())?,
+            *visible_by_id.get(edge.end.as_str())?,
+        ];
+        let caption = (!edge.label.trim().is_empty()).then(|| {
+            let text = decode_block_label_html(&edge.label);
+            let prepared_label = prepared_labels.edge_label(occurrence);
+            let (width, height) = block_html_label_metrics_px(
+                &text,
+                measurer,
+                &prepared_label.typography.style,
+                html_labels,
+                prepared_label.measurement_xhtml(),
+            );
+            [width, height].map(|size| size.max(1.0) + background_padding)
+        });
+        Some(MeasuredBlockEdge {
+            occurrence,
+            endpoints,
+            caption,
+        })
+    };
+    #[cfg(feature = "layout-shoal")]
+    let measured_edges = if ELASTIC {
+        let mut measured = Vec::new();
+        for edge in model.edges.iter().enumerate() {
+            work_meter.charge(1)?;
+            measured.extend(measure_edge(edge));
+        }
+        elastic::expand(
+            root,
+            &mut records,
+            &model.edges,
+            &measured,
+            elastic::Spacing::new(
+                padding,
+                edge_spacing,
+                typography.css_binding(),
+                shape_settings.native_radii,
+            ),
+            |block| resolve_geometry(&block.layout_node()),
+            work_meter,
+        )?;
+        Some(measured)
+    } else {
+        None
+    };
+    let nodes: Vec<_> = visible_indices
+        .into_iter()
+        .map(|index| records[index].layout_node())
+        .collect();
+    let shape_geometries = nodes
+        .iter()
+        .map(resolve_geometry)
+        .collect::<Result<Vec<_>>>()?;
 
     let mut bounds = Bounds {
         min_x: 0.0,
@@ -1245,18 +1364,9 @@ fn layout_block_diagram_typed_with_text_style(
     find_bounds(root, &records, &mut bounds);
     let bounds = if nodes.is_empty() { None } else { Some(bounds) };
 
-    let nodes_by_id: HashMap<String, LayoutNode> =
-        nodes.iter().cloned().map(|n| (n.id.clone(), n)).collect();
-
-    let mut edges: Vec<LayoutEdge> = Vec::new();
-    for (edge_index, e) in model.edges.iter().enumerate() {
-        let Some(from) = nodes_by_id.get(&e.start) else {
-            continue;
-        };
-        let Some(to) = nodes_by_id.get(&e.end) else {
-            continue;
-        };
-
+    let layout_edge = |edge: MeasuredBlockEdge| {
+        let e = &model.edges[edge.occurrence];
+        let [from, to] = edge.endpoints.map(|index| &records[index]);
         let start = LayoutPoint {
             x: from.x,
             y: from.y,
@@ -1267,32 +1377,14 @@ fn layout_block_diagram_typed_with_text_style(
             y: start.y + (end.y - start.y) / 2.0,
         };
 
-        let label = if e.label.trim().is_empty() {
-            None
-        } else {
-            let edge_label = decode_block_label_html(&e.label);
-            let prepared_label = prepared_labels.edge_label(edge_index);
-            let (label_width, label_height) = block_html_label_metrics_px(
-                &edge_label,
-                measurer,
-                &prepared_label.typography.style,
-                html_labels,
-                prepared_label.measurement_xhtml(),
-            );
-            let background_padding = if html_labels {
-                0.0
-            } else {
-                2.0 * SVG_EDGE_LABEL_BACKGROUND_PADDING
-            };
-            Some(LayoutLabel {
-                x: mid.x,
-                y: mid.y,
-                width: label_width.max(1.0) + background_padding,
-                height: label_height.max(1.0) + background_padding,
-            })
-        };
+        let label = edge.caption.map(|[width, height]| LayoutLabel {
+            x: mid.x,
+            y: mid.y,
+            width,
+            height,
+        });
 
-        edges.push(LayoutEdge {
+        LayoutEdge {
             id: e.id.clone(),
             from: e.start.clone(),
             to: e.end.clone(),
@@ -1307,8 +1399,23 @@ fn layout_block_diagram_typed_with_text_style(
             start_marker: e.arrow_type_start.clone(),
             end_marker: e.arrow_type_end.clone(),
             stroke_dasharray: None,
-        });
-    }
+        }
+    };
+    let legacy_edges = || {
+        model
+            .edges
+            .iter()
+            .enumerate()
+            .filter_map(measure_edge)
+            .map(layout_edge)
+            .collect()
+    };
+    #[cfg(feature = "layout-shoal")]
+    let edges = measured_edges.map_or_else(legacy_edges, |measured| {
+        measured.into_iter().map(layout_edge).collect()
+    });
+    #[cfg(not(feature = "layout-shoal"))]
+    let edges = legacy_edges();
 
     work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
     Ok((

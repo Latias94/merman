@@ -1,0 +1,19 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart TD
+  A1[Col 1 Top] --> B3[Col 3 Bot]
+  A2[Col 2 Top] --> B4[Col 4 Bot]
+  A3[Col 3 Top] --> B5[Col 5 Bot]
+  A1 ~~~ A2
+  A2 ~~~ A3
+  B1[Col 1 Bot] ~~~ B2[Col 2 Bot]
+  B2 ~~~ B3
+  B3 ~~~ B4
+  B4 ~~~ B5
+  X[Invisible Peer 1] ~~~ Y[Invisible Peer 2]
+  X ~~~ Y
+  X ~~~ Y
+  X --> Y

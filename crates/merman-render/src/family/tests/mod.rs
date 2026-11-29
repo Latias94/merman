@@ -892,7 +892,7 @@ A self-loop-edge@-->|self loop semantic owner keeps wrapped label rows through t
                 .any(|edge| edge.id == "self-loop-edge")
         );
 
-        let config = crate::flowchart::FlowchartConfigView::new(
+        let config = merman_render_flow::layout_config::FlowchartConfigView::new(
             artifact.metadata.effective_config.as_value(),
         );
         let font_family = config.font_family();
@@ -1021,7 +1021,7 @@ linkStyle 0 font-size:12px,font-style:italic
             Some("edge-label-A-B-styled")
         );
 
-        let config = crate::flowchart::FlowchartConfigView::new(
+        let config = merman_render_flow::layout_config::FlowchartConfigView::new(
             artifact.metadata.effective_config.as_value(),
         );
         let font_family = config.font_family();

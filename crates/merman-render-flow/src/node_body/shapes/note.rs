@@ -29,7 +29,7 @@ pub(super) fn write(
             escape_attr(svg.hand_drawn_group_style())
         );
         let (mut fill, mut stroke) = (note_fill, note_stroke);
-        if svg.rough_fill_opacity.is_some() {
+        if svg.rough_backing.is_some() {
             visit_parsed_style_declarations(svg.style, |decl| match decl.property() {
                 "fill" => fill = svg.fill_color,
                 "stroke" => stroke = svg.stroke_color,
@@ -42,7 +42,7 @@ pub(super) fn write(
             &fill_d,
             4.0,
             (fill, stroke),
-            svg.rough_fill_opacity,
+            svg.rough_backing,
         );
         let _ = write!(
             out,

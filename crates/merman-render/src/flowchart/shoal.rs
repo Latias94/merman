@@ -2,25 +2,25 @@
 
 mod groups;
 
+use super::config::FlowchartConfigView;
 use super::measured::{FlowchartMeasurement, MeasuredNode as LeafSize};
 use super::{
-    FlowchartConfigView, FlowchartEdgeOwners, FlowchartPreparedTheme, FlowchartRenderModelRef,
-    FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder,
+    FlowchartEdgeOwners, FlowchartPreparedTheme, FlowchartRenderModelRef, FlowchartSvgLabelOwner,
+    FlowchartSvgLabelSidecarBuilder,
 };
 use crate::graph_layout::axis_clearance::AxisClearance;
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
     Axis, Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredNode, Side, Size, SolvedGraph,
 };
-use crate::graph_layout::{
-    AxisRoutes, FlowchartSvgEdgeGeometry, RouteContract, RouteTopology, placement,
-};
+use crate::graph_layout::placement::layered as placement;
+use crate::graph_layout::{AxisRoutes, FlowchartSvgEdgeGeometry, RouteContract, RouteTopology};
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, FlowchartLayout, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint};
 use crate::{Error, LayoutAdaptation, LayoutExecution, Result};
 use merman_model::families::flowchart::{
-    FlowEdgeVisibility, FlowNode, FlowchartModel, FlowchartRenderContext,
+    FlowEdgeStroke, FlowEdgeVisibility, FlowNode, FlowchartModel, FlowchartRenderContext,
 };
 use merman_model::presentation::PresentationConfig;
 use merman_render_flow::edge_labels::HTML_EDGE_LABEL_INSET_PX;
@@ -87,7 +87,7 @@ pub(crate) fn layout(
         edge_styles,
     );
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
-    let (graph, bindings) = measure(
+    let (mut graph, bindings) = measure(
         view,
         &measurement,
         config,
@@ -96,21 +96,30 @@ pub(crate) fn layout(
         fit_width,
         &mut work,
     )?;
-    let (solved, placement) = placement::solve(
-        &graph,
-        bindings.nodes.iter().map(|node| node.id.as_str()),
-        bindings
-            .groups
-            .iter()
-            .map(|&i| view.semantic.subgraphs[i].id.as_str()),
-        Some(execution),
-        placement::Constraints {
-            flow_relative_nodes: &bindings.flow_relative_nodes,
-            allow_turn: true,
-            ..Default::default()
-        },
-        &mut work,
-    )?;
+    let solve = |graph: &MeasuredGraph, work: &mut OperationLayoutWorkControl| {
+        placement::solve(
+            graph,
+            bindings.nodes.iter().map(|node| node.id.as_str()),
+            bindings
+                .groups
+                .iter()
+                .map(|&i| view.semantic.subgraphs[i].id.as_str()),
+            Some(execution),
+            placement::Constraints {
+                flow_relative_nodes: &bindings.flow_relative_nodes,
+                allow_turn: true,
+                ..Default::default()
+            },
+            work,
+        )
+    };
+    let (mut solved, mut placement) = solve(&graph, &mut work)?;
+    if view.keyword == "agentflow-beta"
+        && let Some(candidate) =
+            groups::protect_agentflow_titles(&mut graph, &solved, solve, &mut work)?
+    {
+        (solved, placement) = candidate;
+    }
     drop(graph);
     bindings.project(
         view,
@@ -292,7 +301,7 @@ fn measure(
                 stadium: shape == super::FlowchartShape::Stadium,
             }),
         );
-        bindings.push_leaf(&mut graph, layout_node, profile, seq, parent);
+        bindings.push_leaf(&mut graph, layout_node, profile, shape, seq, parent);
     }
 
     for ordinal in groups.collapsed {
@@ -327,7 +336,14 @@ fn measure(
         let seq = index(work.checked_add(view.nodes.len(), ordinal)?, work)?;
         endpoints.insert(&group.id, Endpoint::Node(index(graph.nodes.len(), work)?));
         parallel_faces.push(None);
-        bindings.push_leaf(&mut graph, node, profile, seq, parent);
+        bindings.push_leaf(
+            &mut graph,
+            node,
+            profile,
+            super::FlowchartShape::CollapsedGroup,
+            seq,
+            parent,
+        );
     }
 
     let html_label_inset = if measurement.settings.edge_html_labels && native.is_none() {
@@ -353,13 +369,18 @@ fn measure(
         let label = measurement.edge_label(edge, key)?;
         let markers = edge_styles.marker_metrics_for(key, edge, look_is_neo)?;
         let (start_marker, end_marker) = edge_styles.reserve_marker_stroke(key, markers)?;
-        painted_edges.push(edge.visibility == FlowEdgeVisibility::Visible);
+        let visible = edge.visibility == FlowEdgeVisibility::Visible;
+        painted_edges.push(visible);
         graph.edges.push(MeasuredEdge {
             source: endpoint(projected.from)?,
             target: endpoint(projected.to)?,
             min_rank_span: u32::try_from(edge.length.max(1))
                 .map_err(|_| work.record_arithmetic_overflow())?,
-            weight: 1.0,
+            weight: if visible && edge.stroke_kind == FlowEdgeStroke::Dotted {
+                0.5
+            } else {
+                1.0
+            },
             label: label.map(|label| Size {
                 width: label.width + 2.0 * html_label_inset,
                 height: label.height,
@@ -563,11 +584,9 @@ impl FlowchartBindings {
                 [Side::Top, Side::Left]
             };
             measured.size = size;
-            measured.contour = if *stadium {
-                merman_layout_shoal::ShapeContourHint::Stadium
-            } else {
-                shoal_contour(&profile, size)
-            };
+            if !*stadium {
+                measured.contour = shoal_contour(&profile, size);
+            }
             measured.port_span = Some(profile.port_span(sides[0]));
             measured.perpendicular_port_span = Some(profile.port_span(sides[1]));
             self.profiles[i] = profile;
@@ -580,6 +599,7 @@ impl FlowchartBindings {
         graph: &mut MeasuredGraph,
         node: LayoutNode,
         profile: ShapePortProfile,
+        shape: super::FlowchartShape,
         seq: u32,
         parent: Option<u32>,
     ) {
@@ -593,7 +613,11 @@ impl FlowchartBindings {
         };
         graph.nodes.push(MeasuredNode {
             size,
-            contour: shoal_contour(&profile, size),
+            contour: if shape == super::FlowchartShape::Stadium {
+                merman_layout_shoal::ShapeContourHint::Stadium
+            } else {
+                shoal_contour(&profile, size)
+            },
             seq,
             parent,
             port_span: Some(profile.port_span(face)),
@@ -769,7 +793,74 @@ mod tests {
     use super::*;
     use crate::{LayoutOptions, environment::RenderEnvironment, family};
     use merman_core::{MermaidEngine, ParseOptions};
+    use merman_model::presentation::RenderSemanticModel;
     use std::fmt::Write as _;
+
+    #[test]
+    fn stadium_contour_is_present_without_face_growth() {
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(
+                "flowchart LR\nA([Pill]) --> B[Box]\n",
+                ParseOptions::strict(),
+            )
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+            panic!("expected Flowchart model");
+        };
+        let config = &parsed.metadata().effective_config;
+        let context = FlowchartRenderContext::from_model(model);
+        let view = FlowchartRenderModelRef::new(model, &context);
+        let class_defs = super::super::FlowchartClassDefinitions::new(&model.class_defs);
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let meter = session.work_meter();
+        let theme = crate::flowchart::FlowchartPreparedTheme::resolve(
+            config,
+            None,
+            session.canvas_background(),
+        );
+        let edge_styles =
+            crate::test_support::prepare_flowchart_edge_style_plan(model, config, false, meter)
+                .unwrap()
+                .with_resolved_stroke_widths(model, &theme.compatibility, meter)
+                .unwrap();
+        let measurer = session.text_measurer(crate::environment::TextMeasurementPhase::Layout);
+        let measurement = FlowchartMeasurement::new(
+            view,
+            &class_defs,
+            config,
+            &measurer,
+            None,
+            None,
+            &edge_styles,
+        );
+        let mut work = OperationLayoutWorkControl::new(meter.clone());
+        let (graph, bindings) = measure(
+            view,
+            &measurement,
+            config,
+            &edge_styles,
+            &theme,
+            false,
+            &mut work,
+        )
+        .unwrap();
+        assert_eq!(graph.edges.len(), 1);
+        let contours: Vec<_> = bindings
+            .nodes
+            .iter()
+            .zip(&graph.nodes)
+            .map(|(node, measured)| (node.id.as_str(), measured.contour))
+            .collect();
+        assert_eq!(
+            contours,
+            [
+                ("A", merman_layout_shoal::ShapeContourHint::Stadium),
+                ("B", merman_layout_shoal::ShapeContourHint::Rectangle),
+            ]
+        );
+    }
 
     #[test]
     fn stadiums_keep_their_flat_faces_with_dense_labeled_fans() {

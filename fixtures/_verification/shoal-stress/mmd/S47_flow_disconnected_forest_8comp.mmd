@@ -1,0 +1,22 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart TD
+  subgraph C1["Component 1 Nested"]
+    subgraph C1Inner["Inner"]
+      N1A[Start] --> N1B[End]
+    end
+  end
+  V1[Chain 1] --> V2[Chain 2] --> V3[Chain 3] --> V4[Chain 4] --> V5[Chain 5]
+  H1[Wide A] --> H2[Wide B]
+  H1 --> H3[Wide C]
+  H1 --> H4[Wide D]
+  H1 --> H5[Wide E]
+  CY1[Cycle A] --> CY2[Cycle B] --> CY3[Cycle C] --> CY4[Cycle D] --> CY1
+  HUGE["Multi-line Giant Card<br/>Line 2 with details<br/>Line 3 payload<br/>Line 4 metadata<br/>Line 5 footer"]
+  ISO1((1))
+  ISO2((2))
+  subgraph EmptyOnly["Empty Shell Only"]
+  end

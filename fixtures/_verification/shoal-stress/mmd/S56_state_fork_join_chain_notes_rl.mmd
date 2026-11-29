@@ -1,0 +1,30 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+stateDiagram-v2
+  direction RL
+  [*] --> Init
+  state Fork1 <<fork>>
+  state Join1 <<join>>
+  state Check <<choice>>
+  Init --> Fork1 : start
+  state BranchA {
+    A1 --> A2 : step
+    A2 --> A1 : retry
+  }
+  state BranchB {
+    B1 --> B2 : compute
+  }
+  Fork1 --> BranchA : worker A
+  Fork1 --> BranchB : worker B
+  BranchA --> Join1 : done A
+  BranchB --> Join1 : done B
+  Join1 --> Check : merge
+  Check --> Done : ok
+  Check --> Init : abort & restart
+  Done --> [*]
+  BranchA --> BranchA : self refresh
+  note right of Init : Entry point in RL
+  note left of Done : Terminal state

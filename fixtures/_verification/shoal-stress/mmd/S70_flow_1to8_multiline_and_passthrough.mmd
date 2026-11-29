@@ -1,0 +1,18 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+flowchart TD
+  Root[Root Hub]
+  Root -->|"Long Multi-Line<br/>Edge Caption<br/>Line Three"| C1[Child 1]
+  Root --> C2[Child 2]
+  Root --> C3[Child 3]
+  Root -->|"Another Tall<br/>Three-Line<br/>Label Here"| C4[Child 4]
+  Root --> C5[Child 5]
+  Root --> C6[Child 6]
+  Root --> C7[Child 7]
+  Root --> C8[Child 8]
+  C1 --> Sink[Merge Sink]
+  C4 --> Sink
+  C8 --> Sink

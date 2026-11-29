@@ -1,5 +1,9 @@
 //! Flowchart v2 person shape.
 
+use kurbo::Size;
+#[cfg(feature = "canonical-edge-paint")]
+use kurbo::{BezPath, Circle, Rect, Shape};
+
 use super::super::{NodeBodyGeometry, NodeBodySvg, circle_backing, escape_attr, prepare_node_path};
 use super::rounded_rect_points;
 use merman_render_core::{
@@ -15,8 +19,15 @@ pub(super) fn render_person(
     metrics: TextMetrics,
     padding: f64,
 ) -> f64 {
-    let (w, head_radius, body_height, body_radius, body_top, body_path, head_center_y) =
-        prepare_person_geometry(&svg.geometry, metrics, padding);
+    let person = PersonGeometry::new(&svg.geometry, metrics, padding);
+    let PersonGeometry {
+        w,
+        head_radius,
+        body_height,
+        body_radius,
+        body_top,
+        head_center_y,
+    } = person;
     if svg.geometry.hand_drawn {
         let _ = write!(
             out,
@@ -27,6 +38,7 @@ pub(super) fn render_person(
         out.push_str(r#"<g class="basic label-container">"#);
     }
     if svg.geometry.hand_drawn {
+        let body_path = person.rough_body_path();
         if let Some((fill_d, stroke_d)) = svg.hand_drawn_path_pair(&body_path) {
             svg.write_hand_drawn_path_pair(out, &body_path, &fill_d, &stroke_d, 4.0);
         } else {
@@ -85,41 +97,68 @@ pub(super) fn render_person(
     body_top + body_height / 2.0
 }
 
-fn prepare_person_geometry(
-    geometry: &NodeBodyGeometry<'_>,
-    metrics: TextMetrics,
-    padding: f64,
-) -> (f64, f64, f64, f64, f64, String, f64) {
-    let p = padding.max(0.0);
-    let w = (metrics.width + 2.0 * p)
-        .max(geometry.width.max(0.0))
-        .max(100.0);
-    let head_radius = (w * 0.23).clamp(16.0, 56.0);
-    let overlap = head_radius * 0.27;
-    let body_height =
-        (metrics.height + 2.0 * p).max((geometry.height - (2.0 * head_radius - overlap)).max(0.0));
-    let body_radius = (w * 0.177).min(body_height * 0.45);
-    let total_height = body_height + 2.0 * head_radius - overlap;
-    let top = -total_height / 2.0;
-    let body_top = top + 2.0 * head_radius - overlap;
-    let body_path = path_from_points(&rounded_rect_points(
-        -w / 2.0,
-        body_top,
-        w,
-        body_height,
-        body_radius,
-    ));
-    let head_center_y = top + head_radius;
+#[derive(Clone, Copy)]
+pub(in crate::node_body) struct PersonGeometry {
+    w: f64,
+    head_radius: f64,
+    body_height: f64,
+    body_radius: f64,
+    body_top: f64,
+    head_center_y: f64,
+}
 
-    (
-        w,
-        head_radius,
-        body_height,
-        body_radius,
-        body_top,
-        body_path,
-        head_center_y,
-    )
+impl PersonGeometry {
+    fn new(geometry: &NodeBodyGeometry<'_>, metrics: TextMetrics, padding: f64) -> Self {
+        Self::from_sizes(
+            Size::new(geometry.width, geometry.height),
+            Size::new(metrics.width, metrics.height),
+            padding,
+        )
+    }
+
+    pub(in crate::node_body) fn from_sizes(size: Size, label: Size, padding: f64) -> Self {
+        let p = padding.max(0.0);
+        let w = (label.width + 2.0 * p).max(size.width.max(0.0)).max(100.0);
+        let head_radius = (w * 0.23).clamp(16.0, 56.0);
+        let overlap = head_radius * 0.27;
+        let body_height =
+            (label.height + 2.0 * p).max((size.height - (2.0 * head_radius - overlap)).max(0.0));
+        let body_radius = (w * 0.177).min(body_height * 0.45);
+        let total_height = body_height + 2.0 * head_radius - overlap;
+        let top = -total_height / 2.0;
+        Self {
+            w,
+            head_radius,
+            body_height,
+            body_radius,
+            body_top: top + 2.0 * head_radius - overlap,
+            head_center_y: top + head_radius,
+        }
+    }
+
+    fn rough_body_path(&self) -> String {
+        path_from_points(&rounded_rect_points(
+            -self.w / 2.0,
+            self.body_top,
+            self.w,
+            self.body_height,
+            self.body_radius,
+        ))
+    }
+
+    #[cfg(feature = "canonical-edge-paint")]
+    pub(in crate::node_body) fn silhouette(&self, hand_drawn: bool) -> Option<BezPath> {
+        let mut path = if hand_drawn {
+            BezPath::from_svg(&self.rough_body_path()).ok()?
+        } else {
+            Rect::from_origin_size((-self.w / 2.0, self.body_top), (self.w, self.body_height))
+                .to_rounded_rect(self.body_radius)
+                .to_path(0.05)
+        };
+        // Both contours wind in the same direction, so the shadow fills their union.
+        path.extend(Circle::new((0.0, self.head_center_y), self.head_radius).path_elements(0.05));
+        Some(path)
+    }
 }
 
 pub(super) fn advance_rough_geometry(
@@ -127,9 +166,8 @@ pub(super) fn advance_rough_geometry(
     metrics: TextMetrics,
     padding: f64,
 ) {
-    let (_, head_radius, _, _, _, body_path, _) =
-        prepare_person_geometry(&geometry, metrics, padding);
+    let person = PersonGeometry::new(&geometry, metrics, padding);
     let target = RoughGeometryTarget::Query;
-    let _ = prepare_node_path(&geometry, &body_path, target);
-    let _ = geometry.rough_circle(target, head_radius * 2.0, geometry.stroke_width, 0.7);
+    let _ = prepare_node_path(&geometry, &person.rough_body_path(), target);
+    let _ = geometry.rough_circle(target, person.head_radius * 2.0, geometry.stroke_width, 0.7);
 }

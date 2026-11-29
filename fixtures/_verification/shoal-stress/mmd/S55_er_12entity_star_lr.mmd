@@ -1,0 +1,41 @@
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+erDiagram
+  direction LR
+  FACT_ORDER {
+    bigint order_id PK
+    int customer_id FK
+    int product_id FK
+    int store_id FK
+    int promo_id FK
+    int carrier_id FK
+    int payment_id FK
+    int region_id FK
+    int date_id FK
+  }
+  DIM_CUSTOMER { int id PK }
+  DIM_PRODUCT { int id PK }
+  DIM_STORE { int id PK }
+  DIM_PROMO { int id PK }
+  DIM_CARRIER { int id PK }
+  DIM_PAYMENT { int id PK }
+  DIM_REGION { int id PK }
+  DIM_DATE { int id PK }
+  DIM_CATEGORY { int id PK }
+  DIM_BRAND { int id PK }
+  DIM_COUNTRY { int id PK }
+  DIM_CUSTOMER ||--o{ FACT_ORDER : places
+  DIM_PRODUCT ||--o{ FACT_ORDER : sold_in
+  DIM_STORE ||--o{ FACT_ORDER : fulfills
+  DIM_PROMO |o--o{ FACT_ORDER : discounts
+  DIM_CARRIER ||--o{ FACT_ORDER : ships
+  DIM_PAYMENT ||--|{ FACT_ORDER : settles
+  DIM_REGION ||--o{ FACT_ORDER : scopes
+  DIM_DATE ||--o{ FACT_ORDER : dates
+  DIM_CATEGORY ||--|{ DIM_PRODUCT : groups
+  DIM_BRAND ||--o{ DIM_PRODUCT : makes
+  DIM_COUNTRY ||--|{ DIM_REGION : contains
+  DIM_COUNTRY ||..o{ DIM_CUSTOMER : resides

@@ -1,0 +1,20 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+  htmlLabels: false
+---
+block-beta
+  columns 4
+  A(("Start Circle")) space B{"Decision<br/>Diamond"} C(["Stadium"])
+  space:4
+  D{{"Hexagon"}} E[/"Trapezoid"\] F[("Primary<br/>Cylinder")] G((("Double<br/>Circle")))
+  A -- "fwd" --> B
+  B -- "rev" --> A
+  B -- "p1" --> C
+  B -- "p2" --> C
+  A -- "fan1" --> F
+  D -- "fan2" --> F
+  E -- "fan3" --> F
+  F -- "sync" --> G
+  C -- "loop" --> G
