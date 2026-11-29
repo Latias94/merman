@@ -58,6 +58,7 @@ pub(crate) fn prepare(
             backend,
             text_measurer: execution.text_measurer(),
             math_renderer: execution.math_renderer(),
+            icon_registry: execution.family.session().icon_registry(),
             create_text_layout: crate::graph_label::FAMILY_CREATE_TEXT_LAYOUT,
             work_meter: execution.family.session().work_meter(),
         },

@@ -5,6 +5,7 @@ use merman_model::{OperationControl, OperationControlResult};
 use merman_render_core::config::config_f64_css_px;
 use merman_render_core::{
     Bounds, Error, LayoutCluster, LayoutEdge, LayoutNode, RenderCapability, Result, config, html,
+    icon_registry::IconRegistry,
     layout_work::OperationLayoutWorkControl,
     math::{self, MathRenderer},
     mermaid_style::native_typography::unsupported_retained_html_style,
@@ -109,6 +110,7 @@ pub struct MindmapLayoutContext<'a> {
     pub backend: MindmapLayoutBackend<'a>,
     pub text_measurer: &'a dyn TextMeasurer,
     pub math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
+    pub icon_registry: Option<&'a IconRegistry>,
     pub create_text_layout: CreateTextLayoutPolicy,
     pub work_meter: &'a Arc<OperationWorkMeter>,
 }
@@ -166,7 +168,7 @@ impl MindmapPreparedArtifact {
     }
 }
 
-/// HTML label fragments prepared once during Mindmap layout and reused by SVG emission.
+/// HTML fragments and icon label geometry prepared during layout and reused by SVG emission.
 ///
 /// Keeping this sidecar private to the family artifact prevents the public layout projection
 /// from carrying operation-owned XHTML while making layout and emission observe the same
@@ -174,6 +176,16 @@ impl MindmapPreparedArtifact {
 #[derive(Debug, Default)]
 pub(crate) struct MindmapPreparedLabels {
     labels: BTreeMap<String, MindmapPreparedLabel>,
+    icons: BTreeMap<String, MindmapIconLabel>,
+}
+
+const ICON_SIZE: f64 = 40.0;
+const ICON_GAP: f64 = 8.0;
+
+#[derive(Debug)]
+struct MindmapIconLabel {
+    text_width: f64,
+    text_height: f64,
 }
 
 #[derive(Debug)]
@@ -726,13 +738,13 @@ fn prepare_mindmap_attempt(
     let math_renderer = context.math_renderer;
 
     let mut nodes: Vec<LayoutNode> = Vec::with_capacity(model.nodes.len());
-    let prepared_labels = MindmapPreparedLabels::prepare(model, config, &work_meter)?;
+    let mut prepared_labels = MindmapPreparedLabels::prepare(model, config, &work_meter)?;
     // Mermaid's Mindmap DB emits nodes in parser preorder, and Cytoscape consumes that order
     // directly. The typed model already preserves it; re-sorting numeric-looking ids here added
     // O(N log N) work and changed the geometry of manually constructed source-order models.
     for n in &model.nodes {
         work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
-        let (label_width, label_height) = mindmap_label_bbox_px_with_math(
+        let (mut label_width, mut label_height) = mindmap_label_bbox_px_with_math(
             &n.label,
             text_measurer,
             text_style,
@@ -742,6 +754,20 @@ fn prepare_mindmap_attempt(
             prepared_labels.xhtml_for(&n.id),
             context.create_text_layout,
         )?;
+        if let Some((registry, icon)) = context.icon_registry.zip(n.icon.as_deref()) {
+            work.charge_adapter(icon.len())?;
+            if registry.resolve_icon(icon, None).is_some() {
+                prepared_labels.icons.insert(
+                    n.id.clone(),
+                    MindmapIconLabel {
+                        text_width: label_width,
+                        text_height: label_height,
+                    },
+                );
+                label_width += ICON_SIZE + ICON_GAP;
+                label_height = label_height.max(ICON_SIZE);
+            }
+        }
         let (width, height, label_width, label_height) = mindmap_node_dimensions_from_label_bbox(
             n,
             label_width,
@@ -832,6 +858,7 @@ fn prepare_mindmap_attempt(
                 &model.nodes,
                 &model.edges,
                 &edge_indices,
+                native_theme.is_some(),
                 work_meter.as_ref(),
             )?;
             let bounds = compute_bounds(&nodes, &edges);

@@ -7,6 +7,7 @@ use merman_theme_contract::v2::{Color, FamilyTheme};
 #[derive(Debug)]
 pub(crate) struct MindmapNativeStyle {
     pub(crate) label: TextStyle,
+    pub(crate) title: Color,
     pub(crate) data: DataPalette,
     pub(crate) node: Color,
     pub(crate) emphasis: Color,
@@ -30,6 +31,7 @@ impl MindmapNativeStyle {
                 font_weight: Some(typography.label_weight.to_string()),
                 font_style: None,
             },
+            title: roles.text_title,
             data: theme.data.clone(),
             node: roles.surface_node.first_color(),
             emphasis: roles.surface_emphasis.first_color(),

@@ -9,12 +9,20 @@ use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use svgtypes::{PathParser, PathSegment};
 
 fn render(source: &str, diagram_id: &str) -> (String, MindmapDiagramLayout) {
+    render_with_environment(source, diagram_id, &RenderEnvironment::deterministic())
+}
+
+fn render_with_environment(
+    source: &str,
+    diagram_id: &str,
+    environment: &RenderEnvironment,
+) -> (String, MindmapDiagramLayout) {
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()
         .unwrap()
         .into_presentation();
-    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let session = environment.begin_session().unwrap();
     let artifact =
         family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session).unwrap();
     let projection = artifact.layout_json().unwrap();
@@ -41,6 +49,140 @@ fn node<'a, 'input>(
         .descendants()
         .find(|element| element.has_tag_name("g") && element.attribute("id") == Some(dom_id))
         .unwrap()
+}
+
+#[test]
+fn mindmap_tidy_tree_basis_never_turns_against_branch_direction() {
+    let source = "---\nconfig:\n  layout: tidy-tree\n  look: classic\n---\nmindmap\n  Root\n    A\n      B\n        C\n          D\n            E\n              F\n    G\n      H\n      I\n";
+    let (svg, layout) = render(source, "mindmap-monotonic");
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let paths: Vec<_> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("path") && n.attribute("data-et") == Some("edge"))
+        .collect();
+    assert_eq!(paths.len(), layout.edges.len());
+    for (path, edge) in paths.iter().zip(&layout.edges) {
+        let direction = (edge.points.last().unwrap().x - edge.points[0].x).signum();
+        assert!(
+            edge.points
+                .windows(2)
+                .all(|p| direction * (p[1].x - p[0].x) >= 0.0)
+        );
+        let mut points = Vec::new();
+        for segment in PathParser::from(path.attribute("d").unwrap()) {
+            match segment.unwrap() {
+                PathSegment::MoveTo { abs: true, x, .. }
+                | PathSegment::LineTo { abs: true, x, .. } => points.push(x),
+                PathSegment::CurveTo {
+                    abs: true,
+                    x1,
+                    x2,
+                    x,
+                    ..
+                } => points.extend([x1, x2, x]),
+                segment => panic!("unexpected tidy tree segment {segment:?}"),
+            }
+        }
+        assert!(
+            points
+                .windows(2)
+                .all(|p| direction * (p[1] - p[0]) >= -0.000_01)
+        );
+    }
+    let css = doc
+        .descendants()
+        .find(|n| n.has_tag_name("style"))
+        .unwrap()
+        .text()
+        .unwrap();
+    assert!(css.contains(".edge-depth-6{stroke-width:2;}"));
+    assert!(!css.contains("stroke-width:-"));
+}
+
+#[test]
+fn mindmap_frontmatter_title_reserves_viewport_and_names_the_svg() {
+    let title = "A deliberately wide Mindmap title with examples & details";
+    let source =
+        "---\nconfig:\n  layout: tidy-tree\n  htmlLabels: false\n---\nmindmap\n  root[R]\n";
+    let (untitled, _) = render(source, "mindmap-title-tested");
+    let (titled, layout) = render(
+        &source.replacen("---\n", &format!("---\ntitle: '{title}'\n"), 1),
+        "mindmap-title-tested",
+    );
+    let untitled = roxmltree::Document::parse(&untitled).unwrap();
+    let titled = roxmltree::Document::parse(&titled).unwrap();
+    let root = titled.root_element();
+    let viewport = |root: roxmltree::Node<'_, '_>| {
+        root.attribute("viewBox")
+            .unwrap()
+            .split_ascii_whitespace()
+            .map(|component| component.parse::<f64>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let a11y = root.attribute("aria-labelledby").unwrap();
+    assert!(root.children().any(|element| element.has_tag_name("title")
+        && element.attribute("id") == Some(a11y)
+        && element.text() == Some(title)));
+    let visible = root
+        .children()
+        .find(|element| element.attribute("class") == Some("mindmap-title"))
+        .unwrap();
+    assert_eq!(visible.text(), Some(title));
+    let viewport_titled = viewport(root);
+    assert!(viewport_titled[2] > viewport(untitled.root_element())[2]);
+    let baseline = visible.attribute("y").unwrap().parse::<f64>().unwrap();
+    assert!(viewport_titled[1] < baseline && baseline < layout.bounds.unwrap().min_y);
+}
+
+#[test]
+fn mindmap_registered_icons_reserve_room_and_scope_internal_ids() {
+    use merman_render::svg::{IconPack, IconRegistry};
+
+    let pack = br##"{
+        "prefix":"audit",
+        "icons":{"star":{"body":"<defs><clipPath id=\"clip\"><rect width=\"16\" height=\"16\"/></clipPath></defs><path fill=\"#a13272\" clip-path=\"url(#clip)\" d=\"M0 0H16V16H0Z\"/>"}}
+    }"##;
+    let registry = IconRegistry::from_packs([IconPack::new(pack)]).unwrap();
+    let environment = RenderEnvironment::deterministic().with_icon_registry(registry);
+    for html_labels in [false, true] {
+        let source = format!(
+            "---\nconfig:\n  layout: tidy-tree\n  htmlLabels: {html_labels}\n---\nmindmap\n  root[R]\n    a[First]\n    ::icon(audit:star)\n    b[Second]\n    ::icon(audit:star)\n"
+        );
+        let (_, baseline) = render(&source, "mindmap-icons");
+        let (svg, with_icons) = render_with_environment(&source, "mindmap-icons", &environment);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let icons: Vec<_> = document
+            .descendants()
+            .filter(|node| {
+                node.attribute("class")
+                    .is_some_and(|class| class.starts_with("mindmap-icon "))
+            })
+            .collect();
+        assert_eq!(icons.len(), 2);
+        assert_eq!(baseline.nodes[0].width, with_icons.nodes[0].width);
+        let mut clip_ids = std::collections::BTreeSet::new();
+        for ((icon, before), after) in icons
+            .iter()
+            .zip(&baseline.nodes[1..])
+            .zip(&with_icons.nodes[1..])
+        {
+            assert_eq!(after.width - before.width, 48.0);
+            assert!(after.height >= 40.0);
+            assert_eq!(icon.attribute("aria-hidden"), Some("true"));
+            let clip = icon
+                .descendants()
+                .find(|node| node.has_tag_name("clipPath"))
+                .unwrap();
+            let id = clip.attribute("id").unwrap();
+            assert!(clip_ids.insert(id));
+            let reference = format!("url(#{id})");
+            assert!(icon.descendants().any(|node| {
+                node.has_tag_name("path")
+                    && node.attribute("fill") == Some("#a13272")
+                    && node.attribute("clip-path") == Some(reference.as_str())
+            }));
+        }
+    }
 }
 
 #[test]
