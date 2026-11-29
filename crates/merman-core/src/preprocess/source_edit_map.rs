@@ -47,6 +47,10 @@ impl PreprocessedSource {
         &mut self.mapped
     }
 
+    pub(super) fn mapped(&self) -> &MappedSource {
+        &self.mapped
+    }
+
     pub fn text(&self) -> &str {
         self.mapped.text()
     }
@@ -195,6 +199,7 @@ impl PreprocessedSource {
         };
     }
 
+    #[cfg(feature = "editor-facts")]
     pub(super) fn try_map_enclosing_span(&self, span: SourceSpan) -> Option<SourceSpan> {
         self.mapped.try_map_enclosing_span(span)
     }
@@ -248,7 +253,12 @@ impl PreprocessedSource {
         edits: Vec<SourceEdit>,
         control: &OperationControl,
     ) -> OperationControlResult<()> {
-        self.mapped.apply_edits(edits, control)
+        let removes_prefix = edits.first().is_some_and(SourceEdit::removes_prefix);
+        self.mapped.apply_edits(edits, control)?;
+        if removes_prefix {
+            self.first_line_column_offset = 0;
+        }
+        Ok(())
     }
 }
 

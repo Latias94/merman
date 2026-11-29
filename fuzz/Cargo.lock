@@ -290,8 +290,6 @@ version = "0.11.0"
 dependencies = [
  "dugong-graphlib",
  "rustc-hash",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -300,8 +298,6 @@ version = "0.11.0"
 dependencies = [
  "hashbrown",
  "rustc-hash",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1208,6 +1204,7 @@ dependencies = [
  "dugong",
  "euclid",
  "imagesize 0.14.0",
+ "indexmap",
  "kurbo",
  "manatee",
  "memchr",
@@ -1277,7 +1274,6 @@ dependencies = [
  "merman-theme-contract",
  "pulldown-cmark",
  "roughr-merman",
- "roxmltree 0.21.2",
  "rustc-hash",
  "ryu-js",
  "serde",
@@ -1315,7 +1311,6 @@ dependencies = [
  "merman-render-core",
  "merman-theme-contract",
  "roughr-merman",
- "roxmltree 0.21.2",
  "ryu-js",
  "serde",
  "serde_json",

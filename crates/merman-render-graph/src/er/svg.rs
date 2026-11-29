@@ -32,9 +32,9 @@ use roughr::core::RoughRandomness;
 
 use super::{
     ErBoxLabel, ErConfigView, ErCssBinding, ErEntityThemePlan, ErMarkerDefs, ErNativeStyle,
-    ErPreparedLabels, ErPreparedRelationshipLabel, ErSvgGeometry, ErSvgLayoutView, ErSvgRouteKind,
-    ErSwimlanePaintLayout, er_color_indices, er_redux_color_id, er_rel_idx_from_edge_id,
-    er_unified_marker_id, geometry::er_relationship_dom_id,
+    ErPreparedLabels, ErPreparedRelationshipLabel, ErRoutePlan, ErSvgGeometry, ErSvgLayoutView,
+    ErSvgRouteKind, ErSwimlanePaintLayout, er_color_indices, er_redux_color_id,
+    er_rel_idx_from_edge_id, er_unified_marker_id, geometry::er_relationship_dom_id,
     markers::write_er_marker_definitions_with_inset,
     stylesheet::write_er_stylesheet_with_cluster_titles,
 };
@@ -73,20 +73,20 @@ pub type ErCanonicalEdgePainter<'a> = dyn for<'points> Fn(
     ) -> Result<ErCanonicalEdge<'points>>
     + 'a;
 
+#[derive(Clone, Copy)]
+pub enum ErSvgRoute<'a> {
+    Prepared(&'a ErRoutePlan),
+    #[cfg(feature = "layout-shoal")]
+    Canonical(&'a ErCanonicalEdgePainter<'a>),
+}
+
 /// Host-owned SVG settings for one ER emission. The viewport and ID share the same projection.
 pub struct ErSvgContext<'a> {
     pub diagram_id: SvgId<'a>,
     pub viewport: root_svg::RootViewportContext<'a>,
     pub canvas_background: Option<Color>,
     pub canvas_has_texture: bool,
-    pub elk_parity: bool,
-    pub swimlane: bool,
-    #[cfg(feature = "layout-grid")]
-    pub grid: Option<merman_render_core::graph_layout::mermaid_grid::GridPaint>,
-    #[cfg(feature = "layout-layered")]
-    pub layered: Option<&'a super::ErLayeredPaint>,
-    #[cfg(feature = "layout-shoal")]
-    pub canonical_routes: Option<&'a ErCanonicalEdgePainter<'a>>,
+    pub route: ErSvgRoute<'a>,
     pub work_meter: &'a OperationWorkMeter,
     pub rough_randomness: &'a RoughRandomness,
     pub include_edges: bool,
@@ -666,23 +666,34 @@ pub fn render_er_diagram_svg_model(
     let sketch = native.is_some_and(|style| style.edge_style == EdgeStyle::Sketch);
     let er_render_settings = &binding.render_settings;
     #[cfg(feature = "layout-shoal")]
-    let canonical_routes = options.canonical_routes;
+    let canonical_routes = match options.route {
+        ErSvgRoute::Canonical(painter) => Some(painter),
+        ErSvgRoute::Prepared(_) => None,
+    };
     #[cfg(feature = "layout-shoal")]
     let uses_canonical_routes = canonical_routes.is_some();
     #[cfg(not(feature = "layout-shoal"))]
     let uses_canonical_routes = false;
-    let is_elk_layout = options.elk_parity;
-    let is_swimlane_layout = options.swimlane;
+    let is_elk_layout = matches!(options.route, ErSvgRoute::Prepared(ErRoutePlan::Elk));
+    let is_swimlane_layout = matches!(options.route, ErSvgRoute::Prepared(ErRoutePlan::Swimlane));
     #[cfg(feature = "layout-grid")]
-    let grid = options
-        .grid
-        .map(|settings| grid::paint_settings(settings, native));
+    let grid = match options.route {
+        ErSvgRoute::Prepared(ErRoutePlan::Grid(settings)) => {
+            Some(grid::paint_settings(*settings, native))
+        }
+        _ => None,
+    };
     #[cfg(feature = "layout-grid")]
     let is_grid_layout = grid.is_some();
     #[cfg(not(feature = "layout-grid"))]
     let is_grid_layout = false;
     #[cfg(feature = "layout-layered")]
-    let layered = options.layered.and_then(super::ErLayeredPaint::routes);
+    let layered_paint = match options.route {
+        ErSvgRoute::Prepared(ErRoutePlan::Layered(paint)) => Some(paint.as_ref()),
+        _ => None,
+    };
+    #[cfg(feature = "layout-layered")]
+    let layered = layered_paint.and_then(super::ErLayeredPaint::routes);
     #[cfg(feature = "layout-layered")]
     let is_layered_layout = layered.is_some();
     #[cfg(not(feature = "layout-layered"))]
@@ -869,7 +880,7 @@ pub fn render_er_diagram_svg_model(
     root_chrome.aria_labelledby = aria_labelledby.as_deref();
     root_chrome.aria_describedby = aria_describedby.as_deref();
     #[cfg(feature = "layout-layered")]
-    if options.layered.is_some() && !is_layered_layout {
+    if layered_paint.is_some() && !is_layered_layout {
         root_chrome.extra_attrs = &[("data-layout-fallback", "dagre")];
     }
     let defer_paint_bounds = uses_canonical_routes || is_grid_layout || is_layered_layout;

@@ -30,10 +30,12 @@ fn theme_catalog_exposes_schema_two() {
     assert_success_envelope(&payload, "theme-catalog");
     let catalog = &payload["data"]["result"];
     assert_eq!(catalog["schema_version"], 2);
-    assert!(catalog["mermaid_themes"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("forest")));
+    assert!(
+        catalog["mermaid_themes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("forest"))
+    );
     assert_eq!(
         catalog["presets"].as_array().unwrap().len(),
         if cfg!(feature = "svg") { 13 } else { 0 }
@@ -71,10 +73,12 @@ fn capabilities_json_exposes_the_flat_artifact_runtime_catalog() {
             "Typst must not advertise uncallable capability {omitted}"
         );
     }
-    assert!(capabilities["system_adapter_ids"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        capabilities["system_adapter_ids"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     if let Some(text_measurement) = capabilities["text_measurement"].as_object() {
         assert_eq!(
             text_measurement["provider_ids"],
@@ -94,9 +98,11 @@ fn typst_target_projection_tracks_resolved_backend_and_closed_operation_set() {
             .map(OperationKey::id)
             .collect::<Vec<_>>()
     );
-    assert!(TYPST_OPERATIONS
-        .iter()
-        .all(|operation| TYPST_TRANSPORT_OPERATION_KEYS.contains(operation)));
+    assert!(
+        TYPST_OPERATIONS
+            .iter()
+            .all(|operation| TYPST_TRANSPORT_OPERATION_KEYS.contains(operation))
+    );
     assert_eq!(
         TYPST_TRANSPORT_OPERATION_KEYS
             .iter()
@@ -384,9 +390,11 @@ fn theme_operation_json_rejects_non_theme_operations() {
             .expect("valid theme-operation error envelope");
 
     assert_error_envelope(&payload, "svg", "MERMAN_UNSUPPORTED_OPERATION");
-    assert!(payload["message"]
-        .as_str()
-        .is_some_and(|message| message.contains("theme authoring")));
+    assert!(
+        payload["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("theme authoring"))
+    );
 }
 
 #[cfg(feature = "svg")]
@@ -414,9 +422,11 @@ fn theme_operation_json_bounds_untrusted_operation_ids_before_echoing_them() {
         .expect("valid unknown-operation error envelope");
 
     assert_error_envelope(&payload, THEME_OPERATION, "MERMAN_UNSUPPORTED_OPERATION");
-    assert!(!payload
-        .to_string()
-        .contains("future-theme-operation-identifier"));
+    assert!(
+        !payload
+            .to_string()
+            .contains("future-theme-operation-identifier")
+    );
 }
 
 #[test]
@@ -1011,10 +1021,12 @@ fn render_svg_json_uses_typst_resource_profile_by_default() {
         .expect("valid JSON payload");
 
     assert_error_envelope(&payload, RENDER_OPERATION, "MERMAN_RESOURCE_LIMIT_EXCEEDED");
-    assert!(payload["message"]
-        .as_str()
-        .unwrap()
-        .contains("max_source_bytes"));
+    assert!(
+        payload["message"]
+            .as_str()
+            .unwrap()
+            .contains("max_source_bytes")
+    );
     assert_eq!(
         payload["details"]["resource"]["limit_id"],
         "max_source_bytes"

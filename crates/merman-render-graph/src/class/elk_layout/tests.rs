@@ -6,36 +6,10 @@ use super::{
 use crate::class::ClassTextThemePlan;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::presentation::RenderSemanticModel;
-use merman_render_core::text::create_text_html::FlowchartLabelMetricsRequest;
-use merman_render_core::text::literal_label::{FlowchartSvgLabelSource, FlowchartSvgWidthMode};
-use merman_render_core::text::{DeterministicTextMeasurer, TextMetrics, WrapMode};
-
-// These fixtures use plain interface names. The facade's integration tests exercise its
-// createText callback with the real HTML and SVG measurement contract.
-fn measure_fixture_interface(request: FlowchartLabelMetricsRequest<'_>) -> TextMetrics {
-    assert_eq!(request.label_type, "text");
-    assert!(
-        request
-            .raw_label
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric())
-    );
-    if request.wrap_mode == WrapMode::HtmlLike {
-        request.measurer.measure_wrapped(
-            request.raw_label,
-            request.style,
-            request.max_width_px,
-            request.wrap_mode,
-        )
-    } else {
-        FlowchartSvgLabelSource::new(request.raw_label).metrics(
-            request.measurer,
-            request.style,
-            request.max_width_px,
-            FlowchartSvgWidthMode::Bbox,
-        )
-    }
-}
+use merman_render_core::text::{
+    DeterministicTextMeasurer, create_text_html::FlowchartLabelMetricsRequest,
+    html_label_layout::CreateTextLayoutPolicy,
+};
 
 fn class_elk_graph_for_test(source: &str, algorithm: elk::Algorithm) -> elk::Graph {
     class_elk_measurements_for_test(source, algorithm).0
@@ -64,7 +38,7 @@ fn class_elk_measurements_for_test(
         None,
         &render_config,
         true,
-        measure_fixture_interface,
+        CreateTextLayoutPolicy::NominalImages,
         None,
     )
     .expect("measure Class diagram");
@@ -186,11 +160,12 @@ fn class_elk_cycle_entry_follows_relations_independently_of_node_declarations() 
 
 #[test]
 fn class_elk_interface_padding_preserves_measured_label_bounds_in_both_modes() {
+    let literal_label = "**Service**";
     for look in ["classic", "neo"] {
         for html in [false, true] {
             for font_size in [14, 23] {
                 let source = format!(
-                    "---\nconfig:\n  look: {look}\n  htmlLabels: {html}\n  themeVariables:\n    fontSize: {font_size}px\n---\nclassDiagram\nA --() CompleteInterface\n"
+                    "---\nconfig:\n  look: {look}\n  htmlLabels: {html}\n  themeVariables:\n    fontSize: {font_size}px\n---\nclassDiagram\nA --() `{literal_label}`\n"
                 );
                 let parsed = MermaidEngine::new()
                     .parse_diagram_for_render_model_sync(&source, ParseOptions::default())
@@ -204,18 +179,32 @@ fn class_elk_interface_padding_preserves_measured_label_bounds_in_both_modes() {
                 let typography_theme = ClassTextThemePlan::resolve(None, config);
                 let render_config = ClassRenderConfig::resolve(config, &typography_theme);
                 let layout_settings = render_config.layout_settings();
+                let measurer = DeterministicTextMeasurer::default();
                 let measured = measure_class_diagram(
                     model,
                     config,
-                    &DeterministicTextMeasurer::default(),
+                    &measurer,
                     None,
                     &render_config,
                     true,
-                    measure_fixture_interface,
+                    CreateTextLayoutPolicy::NominalImages,
                     None,
                 )
                 .unwrap();
                 let (label_width, label_height) = measured.node_label_metrics_by_id["interface0"];
+                assert!(label_width > 0.0 && label_height > 0.0);
+                let literal =
+                    CreateTextLayoutPolicy::NominalImages.measure(FlowchartLabelMetricsRequest {
+                        measurer: &measurer,
+                        raw_label: literal_label,
+                        label_type: "text",
+                        style: render_config.text_style(),
+                        max_width_px: Some(render_config.interface_wrapping_width),
+                        wrap_mode: layout_settings.wrap_mode_node,
+                        config,
+                        math_renderer: None,
+                    });
+                assert_eq!((label_width, label_height), (literal.width, literal.height));
                 let (padding_x, padding_y) = if look == "neo" {
                     (32.0, 24.0)
                 } else {
@@ -305,7 +294,7 @@ fn class_elk_contracts_namespace_frame_without_rebasing_provider_routes() {
             None,
             &render_config,
             true,
-            measure_fixture_interface,
+            CreateTextLayoutPolicy::NominalImages,
             None,
         )
         .unwrap();
@@ -447,7 +436,7 @@ fn class_elk_zero_seed_adapter_graph_requires_an_operation_seed() {
         None,
         &render_config,
         true,
-        measure_fixture_interface,
+        CreateTextLayoutPolicy::NominalImages,
         None,
     )
     .expect("measure Class diagram");

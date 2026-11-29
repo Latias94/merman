@@ -30,13 +30,6 @@ impl Stage {
             )),
         }
     }
-
-    fn default_batch_size(self) -> usize {
-        match self {
-            Self::Parse | Self::Layout | Self::EndToEnd => 1,
-            Self::Render => 100,
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -122,11 +115,6 @@ impl Args {
             diagram_id,
         })
     }
-
-    fn batch_size(&self) -> usize {
-        self.batch_size
-            .unwrap_or_else(|| self.stage.default_batch_size())
-    }
 }
 
 fn next_arg(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
@@ -156,12 +144,13 @@ Usage:
 Stages:
   parse       repeatedly parse Mermaid source into the render model
   layout      parse once, then repeatedly prepare the typed layout artifact
-  render      parse once and time SVG emission from freshly prepared artifacts
+  render      prepare each batch before timing its SVG emissions
   end-to-end  repeatedly parse, layout, and render SVG
 
 Render profiling:
   The --layout value sets the default site layout. An explicit source layout takes precedence.
-  Render elapsed time covers emission. Whole-process profiles also sample artifact preparation.
+  The default batch contains one artifact. Larger batches retain all their artifacts before emission.
+  Whole-process profiles also sample preparation between timed batches.
   Inspect profile_render::emit_prepared_svg for emission-only samples.
 "
     );
@@ -176,7 +165,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if args.stage == Stage::Render {
         eprintln!(
-            "profile_render: elapsed time covers SVG emission. Inspect \
+            "profile_render: batches are prepared before emission timing. Inspect \
              profile_render::emit_prepared_svg in a whole-process profile for emission-only samples."
         );
     }
@@ -197,7 +186,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let duration = Duration::from_secs(args.seconds);
-    let batch_size = args.batch_size();
+    let batch_size = args.batch_size.unwrap_or(1);
     let case = ProfileCase {
         engine: &engine,
         source: &source,
@@ -297,23 +286,26 @@ fn run_render(
     )?;
     emit_prepared_svg(artifact, case.svg_options)?;
 
+    let mut prepared = Vec::new();
+    prepared.try_reserve_exact(batch_size)?;
     let deadline = Instant::now() + duration;
     let mut elapsed = Duration::ZERO;
     let mut iterations = 0;
     let mut checksum = 0;
     while Instant::now() < deadline {
         for _ in 0..batch_size {
-            let artifact = merman_render::family::prepare(
+            prepared.push(merman_render::family::prepare(
                 parsed.presentation(),
                 case.layout_options,
                 case.environment.begin_session()?,
-            )?;
-            let started = Instant::now();
-            let bytes = emit_prepared_svg(artifact, case.svg_options)?;
-            elapsed += started.elapsed();
-            checksum ^= bytes;
+            )?);
+        }
+        let started = Instant::now();
+        for artifact in prepared.drain(..) {
+            checksum ^= emit_prepared_svg(artifact, case.svg_options)?;
             iterations += 1;
         }
+        elapsed += started.elapsed();
     }
     Ok((iterations, checksum, elapsed))
 }

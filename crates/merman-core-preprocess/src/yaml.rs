@@ -7,6 +7,11 @@ pub use grid_config::{
     GridPlacementFieldSource, GridPlacementOccurrenceSource, GridPlacementSource,
     GridPlacementsSource,
 };
+#[doc(hidden)]
+pub use grid_config::{
+    GridSource, GridSourceError, GridSourceOrigin, merge_source_grid, sanitize_grid_section,
+    validate_configured_grid,
+};
 
 #[cfg(feature = "yaml-editor")]
 use crate::SourceConfigPath;

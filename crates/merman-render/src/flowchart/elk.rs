@@ -1,6 +1,6 @@
 #[cfg(test)]
 use crate::{
-    Error, layout_backend::ElkRootAlgorithm, layout_work::OperationLayoutWorkControl,
+    Error, layout_backend::diagnostic_elk_algorithm, layout_work::OperationLayoutWorkControl,
     math::MathRenderer, resources::OperationWorkMeter, text::TextMeasurer,
 };
 use crate::{Result, model::FlowchartLayout};
@@ -77,7 +77,7 @@ pub(crate) fn layout_flowchart_elk_typed_with_operation_seed(
             measurer,
             math_renderer,
             operation_seed,
-            ElkRootAlgorithm::for_diagnostic(effective_config).algorithm(),
+            diagnostic_elk_algorithm(effective_config).algorithm(),
             None,
             &edge_style_plan,
             work_meter,
@@ -225,7 +225,7 @@ fn build_flowchart_elk_graph_with_render_labels(
         render_label_sources,
         &FlowchartClassDefinitions::new(&model.class_defs),
         effective_config,
-        ElkRootAlgorithm::for_diagnostic(effective_config).algorithm(),
+        diagnostic_elk_algorithm(effective_config).algorithm(),
         measurer,
         math_renderer,
         None,
@@ -255,7 +255,7 @@ fn build_flowchart_elk_graph_with_work_control(
         &FlowchartRenderContext::default(),
         &FlowchartClassDefinitions::new(&model.class_defs),
         effective_config,
-        ElkRootAlgorithm::for_diagnostic(effective_config).algorithm(),
+        diagnostic_elk_algorithm(effective_config).algorithm(),
         measurer,
         math_renderer,
         None,

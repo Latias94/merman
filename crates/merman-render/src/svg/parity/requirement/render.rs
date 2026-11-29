@@ -114,15 +114,17 @@ pub(crate) fn render_requirement_diagram_svg_model(
             )
         }
     });
-    let context = graph::RequirementSvgContext {
+    let context = graph::RequirementSvgContext::new(
         diagram_id,
-        viewport: options.root_viewport(DiagramFamilyId::REQUIREMENT, diagram_id),
+        options.root_viewport(DiagramFamilyId::REQUIREMENT, diagram_id),
         work_meter,
-        rough_randomness: &randomness,
-        #[cfg(feature = "layout-shoal")]
-        canonical_routes: canonical_routes
-            .as_ref()
-            .map(|paint| paint as &graph::RequirementCanonicalEdgePainter<'_>),
+        &randomness,
+    );
+    #[cfg(feature = "layout-shoal")]
+    let context = if let Some(painter) = &canonical_routes {
+        context.with_canonical_routes(painter)
+    } else {
+        context
     };
     graph::render_requirement_diagram_svg_model(
         &prepared.prepared,

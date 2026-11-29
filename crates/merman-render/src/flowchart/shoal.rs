@@ -4,8 +4,8 @@ mod groups;
 
 use super::measured::{FlowchartMeasurement, MeasuredNode as LeafSize};
 use super::{
-    FlowchartConfigView, FlowchartEdgeOwners, FlowchartRenderModelRef, FlowchartSvgLabelOwner,
-    FlowchartSvgLabelSidecarBuilder,
+    FlowchartConfigView, FlowchartEdgeOwners, FlowchartPreparedTheme, FlowchartRenderModelRef,
+    FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder,
 };
 use crate::graph_layout::axis_clearance::AxisClearance;
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
@@ -66,6 +66,7 @@ pub(crate) fn layout(
     execution: &LayoutExecution<'_>,
     labels: Option<&FlowchartSvgLabelSidecarBuilder>,
     edge_styles: &crate::svg::FlowchartEdgeStylePlan,
+    prepared_theme: &FlowchartPreparedTheme,
     prepare_for_svg: bool,
 ) -> Result<FlowchartLayout> {
     let mut work = OperationLayoutWorkControl::new(execution.work_meter());
@@ -85,13 +86,12 @@ pub(crate) fn layout(
         edge_styles,
     );
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
-    let native = execution.native_family_theme();
     let (mut graph, bindings) = measure(
         view,
         &measurement,
         config,
         edge_styles,
-        native,
+        prepared_theme,
         fit_width,
         &mut work,
     )?;
@@ -182,7 +182,7 @@ fn measure(
     measurement: &FlowchartMeasurement<'_>,
     config: &PresentationConfig,
     edge_styles: &crate::svg::FlowchartEdgeStylePlan,
-    native: Option<&crate::theme::FamilyTheme>,
+    prepared_theme: &FlowchartPreparedTheme,
     fit_width: bool,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(MeasuredGraph, FlowchartBindings)> {
@@ -190,6 +190,7 @@ fn measure(
     work.charge_adapter(view.nodes.len())?;
     work.charge_adapter(view.edges.len())?;
     let config_view = FlowchartConfigView::new(config);
+    let native = prepared_theme.native.as_ref();
     let curve = native
         .and_then(|theme| super::native_theme::default_curve(theme.form.edge_style, &view, config))
         .unwrap_or_else(|| config_view.effective_edge_interpolation(&view, false));
@@ -248,10 +249,12 @@ fn measure(
         let dir = parent.map_or(direction, |group| groups.directions[group as usize]);
         let shape =
             super::resolve_flowchart_shape(node.layout_shape.as_deref().unwrap_or("squareRect"))?;
-        let mut size = measurement.node(
+        let (mut size, prepared_radii) = measurement.node_with_rectangle_radii(
             node,
             FlowchartSvgLabelOwner::Node(ordinal),
             direction_name(dir),
+            shape,
+            prepared_theme,
             |units| work.charge_adapter(units),
         )?;
         if native.is_some() && shape == super::FlowchartShape::Diamond {
@@ -260,8 +263,8 @@ fn measure(
         let geometry = size.geometry;
         let layout_node = layout_node(&node.id, size);
         let rectangle_radii = match shape {
-            super::FlowchartShape::Process => process_radius,
-            super::FlowchartShape::RoundedRectangle => theme_radius,
+            super::FlowchartShape::Process => prepared_radii.or(process_radius),
+            super::FlowchartShape::RoundedRectangle => prepared_radii.or(theme_radius),
             _ => None,
         };
         let profile = if shape == super::FlowchartShape::Diamond {

@@ -18,8 +18,9 @@ use crate::text::{TextMeasurer, TextMetrics, TextStyle, WrapMode};
     )
 ))]
 use merman_model::presentation::PresentationConfig;
+#[cfg(all(test, feature = "markdown-labels"))]
 use merman_render_core::mermaid_style::HtmlTextGeometryDeclarations;
-#[cfg(feature = "markdown-labels")]
+#[cfg(all(test, feature = "markdown-labels"))]
 pub(crate) use merman_render_core::text::create_text_html::FlowchartLabelMetricsRequest;
 #[cfg(all(
     test,
@@ -30,6 +31,12 @@ pub(crate) use merman_render_core::text::create_text_html::FlowchartLabelMetrics
     )
 ))]
 pub(crate) use merman_render_core::text::flowchart_wrap_svg_source_word_lines;
+#[cfg(any(
+    feature = "diagram-class",
+    feature = "diagram-mindmap",
+    all(test, feature = "markdown-labels")
+))]
+use merman_render_core::text::html_label_layout::CreateTextLayoutPolicy;
 #[cfg(all(test, feature = "markdown-labels"))]
 pub(crate) use merman_render_core::text::html_label_layout::flowchart_label_plain_text_for_layout;
 
@@ -44,19 +51,26 @@ pub(crate) fn flowchart_label_is_empty_for_render(label: &str) -> bool {
     label.is_empty()
 }
 
-#[cfg(feature = "markdown-labels")]
+#[cfg(any(
+    feature = "diagram-class",
+    feature = "diagram-mindmap",
+    all(test, feature = "markdown-labels")
+))]
+pub(crate) const FAMILY_CREATE_TEXT_LAYOUT: CreateTextLayoutPolicy = if cfg!(any(
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-agentflow"
+)) {
+    CreateTextLayoutPolicy::IntrinsicImages
+} else {
+    CreateTextLayoutPolicy::NominalImages
+};
+
+#[cfg(all(test, feature = "markdown-labels"))]
 pub(crate) fn flowchart_label_metrics_for_layout(
     request: FlowchartLabelMetricsRequest<'_>,
 ) -> crate::text::TextMetrics {
-    merman_render_core::text::html_label_layout::measure_flowchart_label_for_layout(
-        request,
-        HtmlTextGeometryDeclarations::default(),
-        cfg!(any(
-            feature = "diagram-flowchart",
-            feature = "diagram-swimlane",
-            feature = "diagram-agentflow"
-        )),
-    )
+    FAMILY_CREATE_TEXT_LAYOUT.measure(request)
 }
 
 /// Measures the exact sanitized XHTML retained for the corresponding HTML-label terminal.
@@ -69,11 +83,10 @@ pub(crate) fn flowchart_html_label_metrics_for_layout(
         request,
         xhtml,
         HtmlTextGeometryDeclarations::default(),
-        cfg!(any(
-            feature = "diagram-flowchart",
-            feature = "diagram-swimlane",
-            feature = "diagram-agentflow"
-        )),
+        matches!(
+            FAMILY_CREATE_TEXT_LAYOUT,
+            CreateTextLayoutPolicy::IntrinsicImages
+        ),
     )
 }
 
@@ -219,6 +232,28 @@ mod tests {
             config: &PresentationConfig::default(),
             math_renderer: None,
         })
+    }
+
+    #[test]
+    fn create_text_image_sizing_follows_the_selected_families() {
+        let label = concat!(
+            "<img src='data:image/gif;base64,",
+            "R0lGODlhAgABAIAAAAAAAP///yH5BAEAAAAALAAAAAACAAEAAAICBAoAOw=='>",
+        );
+        let metrics = image_label_metrics(label, &ImageTextMeasurer::default());
+        let expected_height = if cfg!(any(
+            feature = "diagram-flowchart",
+            feature = "diagram-agentflow",
+            feature = "diagram-swimlane"
+        )) {
+            40.0
+        } else {
+            80.0
+        };
+        assert_eq!(
+            (metrics.width, metrics.height, metrics.line_count),
+            (80.0, expected_height, 1)
+        );
     }
 
     #[test]

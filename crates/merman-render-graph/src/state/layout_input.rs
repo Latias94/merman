@@ -7,8 +7,8 @@ use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::{Error, Result};
 use std::collections::HashMap;
 
-/// Calculates the common admission reservation before the facade dispatches to a State adapter.
-pub fn state_layout_adapter_work(
+/// Calculates the admission reservation shared by State layout providers.
+pub(super) fn state_layout_adapter_work(
     model: &StateDiagramModel,
     work_control: &OperationLayoutWorkControl,
 ) -> Result<usize> {

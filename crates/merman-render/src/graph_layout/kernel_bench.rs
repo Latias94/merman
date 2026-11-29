@@ -210,7 +210,7 @@ impl Frozen {
             },
             options: crate::elk_options::layout_options(
                 &diagram.metadata().effective_config,
-                crate::layout_backend::ElkRootAlgorithm::for_diagnostic(
+                crate::layout_backend::diagnostic_elk_algorithm(
                     &diagram.metadata().effective_config,
                 ),
             ),

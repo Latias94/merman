@@ -18,6 +18,7 @@ if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
 from merman_bench import corpus as corpus_utils
+from merman_bench import criterion
 from merman_bench import memory as memory_driver
 from merman_bench import pipeline_fixtures
 
@@ -34,9 +35,9 @@ MEMORY_SCALES = (1, 2, 4, 10, 32, 100)
 EXECUTABLE_SHA256 = "a" * 64
 OUTPUT_SHA256 = "c" * 64
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
-BINDING_DATA_SHA256 = "471b942eb8877b2ee7c38b86567b13f79fba101df1e5b4767b3421a200e0ad3f"
+BINDING_DATA_SHA256 = "560f3a08a9824de553df3f46a2583b0374eb1dc7b36bbbd6cb7e3aef24862a72"
 BINDING_METADATA_SHA256 = "5662eba44530c1a9bf01f352dd84496fb368c9522757c479f735526d200a9e29"
-BINDING_OUTPUT_SHA256 = "5c5a3cdbe1f692c630006b4c365f348d93d8afd6ea99ecf45d8d2e10524acf53"
+BINDING_OUTPUT_SHA256 = "01ba5cdf9e0bda8d9c7ff65ca2e156e7f4576ee56639cb9880f451856c3f89ef"
 
 
 def protocol_response(
@@ -768,6 +769,106 @@ class LaneRegistryContractsTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             resolve(corpus, "unknown/{fixture}")
+
+
+class CriterionListContractsTest(unittest.TestCase):
+    THEME_BENCHES = (
+        "theme_compile_preset/studio",
+        "theme_compile_preset/cyberpunk",
+        "theme_export_preset/studio",
+        "theme_export_preset/cyberpunk",
+        "theme_resolve/studio",
+        "theme_resolve/cyberpunk",
+        "theme_catalog/reused_engine",
+    )
+    OVERLAY_BENCHES = (
+        "binding_request_empty_analysis_ascii_svg/info_fixed_cost",
+        "binding_request_resource_override_analysis_ascii_svg/info_fixed_cost",
+        "binding_request_version_only_analysis_ascii_svg/info_fixed_cost",
+    )
+    OVERLAY_FEATURES = ("all-diagrams", "analysis", "ascii", "svg")
+
+    @staticmethod
+    def bench_list(benches: tuple[str, ...]) -> str:
+        return "\n".join(f"{bench}: benchmark" for bench in benches)
+
+    def validate_bindings(
+        self,
+        benches: tuple[str, ...],
+        *,
+        features: tuple[str, ...] = OVERLAY_FEATURES,
+    ) -> dict[str, object]:
+        corpus = corpus_utils.load_corpus(BENCH_DIR / "corpus.json", view="bindings")
+        return criterion.validate_pipeline_bench_list(
+            corpus,
+            self.bench_list(benches),
+            enabled_features=features,
+            fixed_benches=criterion._BINDINGS_THEME_BENCHES,
+        )
+
+    def test_bindings_lists_theme_cases_with_and_without_overlays(self) -> None:
+        for features, overlays in (
+            (self.OVERLAY_FEATURES, self.OVERLAY_BENCHES),
+            (("svg",), ()),
+        ):
+            with self.subTest(features=features):
+                benches = overlays + self.THEME_BENCHES
+                result = self.validate_bindings(benches, features=features)
+                self.assertEqual(result["bench_count"], len(benches))
+                self.assertEqual(result["receipt_count"], 0)
+                self.assertEqual(result["groups"], tuple(bench.rsplit("/", 1)[0] for bench in overlays))
+
+    def test_bindings_rejects_missing_unregistered_and_duplicate_theme_ids(self) -> None:
+        missing_export = tuple(
+            bench for bench in self.THEME_BENCHES if not bench.startswith("theme_export_preset/")
+        )
+        for themes, message in (
+            (missing_export, r"missing=.*theme_export_preset/cyberpunk.*theme_export_preset/studio"),
+            (self.THEME_BENCHES + ("theme_resolve/prism",), r"unexpected=.*theme_resolve/prism"),
+            (self.THEME_BENCHES + ("theme_catalog/reused_engine",), r"duplicate benchmark entries"),
+        ):
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(criterion.PipelineBenchListError, message):
+                    self.validate_bindings(self.OVERLAY_BENCHES + themes)
+
+    def test_pipeline_rejects_a_historical_selector(self) -> None:
+        corpus = corpus_utils.load_corpus(BENCH_DIR / "corpus.json")
+        output = self.bench_list((f"parse_known_type/{corpus.fixtures[0].name}",))
+        with self.assertRaisesRegex(criterion.PipelineBenchListError, "historical lane aliases"):
+            criterion.validate_pipeline_bench_list(corpus, output)
+
+    def test_ascii_list_requires_exact_corpus_receipts(self) -> None:
+        corpus = corpus_utils.load_corpus(BENCH_DIR / "corpus.json", view="ascii")
+        benches = tuple(f"ascii_end_to_end/{fixture.name}" for fixture in corpus.fixtures)
+        output = self.bench_list(benches)
+        extra = "ascii_end_to_end/unregistered"
+        receipts = [
+            "[bench][preflight] " + json.dumps(
+                {
+                    "schema_version": 1,
+                    "benchmark": bench,
+                    "output_kind": "plain_ascii",
+                    "output_bytes": 1,
+                    "output_sha256": OUTPUT_SHA256,
+                    "svg_elements": None,
+                }
+            )
+            for bench in (*benches, extra)
+        ]
+        features = ("all-diagrams", "ascii")
+        result = criterion.validate_pipeline_bench_list(
+            corpus, "\n".join((output, *receipts[:-1])), enabled_features=features
+        )
+        self.assertEqual(result["receipt_count"], len(benches))
+        for rows, message in (
+            (receipts[1:-1], r"preflight receipts differ.*missing=.*ascii_end_to_end/"),
+            (receipts, r"preflight receipts differ.*unexpected=.*ascii_end_to_end/unregistered"),
+        ):
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(criterion.PipelineBenchListError, message):
+                    criterion.validate_pipeline_bench_list(
+                        corpus, "\n".join((output, *rows)), enabled_features=features
+                    )
 
 
 class PipelineFixtureContractsTest(unittest.TestCase):

@@ -32,8 +32,9 @@ The facade selects the pipeline and seals the selected bytes.
 `svg-animation` validates and removes Mermaid Step animations for static SVG output.
 `svg-bounds` measures emitted SVG shape and path bounds for parity viewports.
 `svg-identity` rewrites Mermaid marker selectors for the native SVG CSS engine.
-`css-style` provides presentation lookups, Mermaid CSS value parsing, and the shared `TextMeasurer`
-trait and its value types. `native-typography` checks source CSS and, with `svg-parse`, retained
+`config` provides borrowed presentation lookups without loading the CSS parser. `css-style` adds
+Mermaid CSS value parsing and the shared `TextMeasurer` trait and its value types.
+`native-typography` checks source CSS and, with `svg-parse`, retained
 XHTML for styles that native measurement cannot represent. `text-layout` provides font stacks,
 deterministic measurement, and line breaking. With `resources`, it also provides host measurement
 routing and provenance for one operation. `theme-svg` writes resolved canvas paint, markers, and

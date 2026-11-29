@@ -193,6 +193,73 @@ fn shoal_reserves_parallel_contacts_on_crossed_and_width_turned_faces() {
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
 #[test]
+fn shoal_prepares_native_rectangle_radii_before_growing_parallel_faces() {
+    use merman_render::model::FlowchartLayout;
+    use merman_render::theme::{NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"monograph","form":{"radius":24}}"#,
+            None,
+        )
+        .unwrap();
+    let config = "---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: false\n  themeVariables:\n    radius: 0\n  flowchart:\n    curve: linear\n---\n";
+    let prepare = |source: &str| {
+        let parsed = parse(source);
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap();
+        let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+        let layout: FlowchartLayout = serde_json::from_value(
+            artifact.layout_json().unwrap()["layout"]["FlowchartV2"].clone(),
+        )
+        .unwrap();
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        (layout, svg.svg().to_owned())
+    };
+    let single = format!("{config}flowchart LR\nA(Plan) --- B(Ship)");
+    let parallel = format!("{single}\n{}", "A --- B\n".repeat(5));
+    let (single, _) = prepare(&single);
+    let (layout, svg) = prepare(&parallel);
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    assert_eq!(layout.edges.len(), 6);
+    let demand = 5.0 * merman_layout_shoal::Spacing::default().min_port_pitch;
+    for id in ["A", "B"] {
+        let initial = single.nodes.iter().find(|node| node.id == id).unwrap();
+        let grown = layout.nodes.iter().find(|node| node.id == id).unwrap();
+        assert!(
+            grown.height > initial.height,
+            "{id}: {initial:?} -> {grown:?}"
+        );
+        let frame = document
+            .descendants()
+            .find(|node| {
+                node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some(id)
+            })
+            .and_then(|node| node.children().find(|child| child.has_tag_name("rect")))
+            .unwrap();
+        assert_eq!(frame.attribute("rx"), Some("24"));
+        assert_eq!(frame.attribute("ry"), Some("24"));
+        assert!(grown.height >= 2.0 * 24.0 + demand - 1e-6, "{grown:?}");
+        let usable_half_span = grown.height / 2.0 - 24.0;
+        let mut contacts = layout.edges.iter().map(|edge| {
+            if id == "A" {
+                edge.points.first().unwrap()
+            } else {
+                edge.points.last().unwrap()
+            }
+        });
+        assert!(
+            contacts.all(|port| (port.y - grown.y).abs() <= usable_half_span + 1e-6),
+            "{id}: {grown:?}"
+        );
+    }
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
 fn shoal_preview_reuses_semantic_node_order_after_an_edit() {
     use merman_render::ShoalLayoutFrame;
     use std::sync::Arc;

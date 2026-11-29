@@ -12,8 +12,20 @@ mod glyph_svg;
 mod prepared;
 #[cfg(feature = "prepared-math-svg")]
 mod projection;
-#[cfg(feature = "prepared-math-svg")]
+#[cfg(all(feature = "svg-validation", not(feature = "prepared-math-svg")))]
+#[path = "math/projection_disabled.rs"]
+mod projection;
 mod terminal;
+
+#[cfg(feature = "svg-validation")]
+const NATIVE_ATTRIBUTE: &str = "data-merman-prepared-math-native";
+#[cfg(feature = "svg-validation")]
+const LEGACY_NATIVE_ATTRIBUTE: &str = "data-merman-math-native";
+
+#[cfg(feature = "svg-validation")]
+fn projection_error(message: impl Into<String>) -> crate::Error {
+    crate::Error::svg_postprocess("prepared-math-projection", message)
+}
 
 pub use evidence::{
     PREPARED_MATH_NATIVE_CLASS, PreparedMathEvidenceLease, PreparedMathExpectation,
@@ -25,9 +37,8 @@ pub use prepared::{
     PREPARED_MATH_TERMINAL_SWITCH_ATTRIBUTE, PrepareMathLabelRequest, PreparedMathLabel,
     PreparedMathNativeProjection,
 };
-#[cfg(feature = "prepared-math-svg")]
+#[cfg(feature = "svg-validation")]
 pub use projection::project_prepared_math_with_checkpoints;
-#[cfg(feature = "prepared-math-svg")]
 pub use terminal::PreparedMathTerminalReceipt;
 
 #[cfg(feature = "math")]

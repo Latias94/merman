@@ -9,6 +9,7 @@ use merman_render_core::elk_adapter::{
 use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::{
     Bounds, Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result,
+    layout_bounds,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -308,7 +309,7 @@ pub fn project_layout(
     )?;
     let bounds_work = checked_adapter_mul(&work_control, bounds_points, 2)?;
     charge_adapter_work(&mut work_control, bounds_work)?;
-    let bounds = compute_bounds(&out_nodes, &out_edges);
+    let bounds = layout_bounds(&out_nodes, &out_edges);
     let dom_node_order_by_root = flowchart_elk_dom_node_order_by_root(graph, &mut work_control)?;
 
     Ok(FlowchartElkProjection {
@@ -331,27 +332,6 @@ pub fn canonical_subgraphs(model: &FlowchartModel) -> Vec<(usize, &FlowSubgraph)
         }
     }
     canonical
-}
-
-fn compute_bounds(nodes: &[LayoutNode], edges: &[LayoutEdge]) -> Option<Bounds> {
-    fn corners(x: f64, y: f64, width: f64, height: f64) -> [(f64, f64); 2] {
-        let hw = width / 2.0;
-        let hh = height / 2.0;
-        [(x - hw, y - hh), (x + hw, y + hh)]
-    }
-
-    let node_corners = nodes
-        .iter()
-        .flat_map(|node| corners(node.x, node.y, node.width, node.height));
-    let edge_points = edges.iter().flat_map(|edge| {
-        let points = edge.points.iter().map(|point| (point.x, point.y));
-        let label_corners = edge
-            .label
-            .iter()
-            .flat_map(|label| corners(label.x, label.y, label.width, label.height));
-        points.chain(label_corners)
-    });
-    Bounds::from_points(node_corners.chain(edge_points))
 }
 
 // Pinned Mermaid elk/render.ts: alignDegenerateNodeToAnchor. The 12px margin is also

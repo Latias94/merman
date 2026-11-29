@@ -14,7 +14,7 @@ use merman_render_core::{
 };
 use roughr::core::RoughRandomness;
 
-mod basic;
+pub(crate) mod basic;
 mod cylinders;
 mod datastore;
 mod depth;

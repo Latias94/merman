@@ -1,12 +1,10 @@
 //! Source ranges and normalized names used by the icon rewrite planner.
 
-use super::{DecodeMode, SVG_NAMESPACE, XLINK_NAMESPACE, next_decoded_char};
+use super::{DecodeMode, next_decoded_char};
+use crate::xml_namespace::{Namespace, NamespaceScopes, XML_NAMESPACE, XMLNS_NAMESPACE};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, TryReserveError};
+use std::collections::{HashSet, TryReserveError};
 use std::ops::Range;
-
-const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
-const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 
 pub(super) type ProjectionResult<T> = Result<T, ProjectionError>;
 
@@ -72,96 +70,6 @@ impl AttributeKind {
             _ => return None,
         };
         Some(kind)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Namespace {
-    Empty,
-    Svg,
-    Xlink,
-    Xml,
-    Xmlns,
-    Other(usize),
-}
-
-struct NamespaceBinding<'xml> {
-    prefix: &'xml str,
-    namespace: Namespace,
-    previous: Option<usize>,
-}
-
-/// One namespace view. Raw and normalized bindings use separate instances.
-#[derive(Default)]
-pub(super) struct NamespaceScopes<'xml> {
-    bindings: Vec<NamespaceBinding<'xml>>,
-    active: HashMap<&'xml str, usize>,
-    uris: HashMap<Cow<'xml, str>, usize>,
-}
-
-impl<'xml> NamespaceScopes<'xml> {
-    pub(super) fn scope_start(&self) -> usize {
-        self.bindings.len()
-    }
-
-    pub(super) fn bind(
-        &mut self,
-        prefix: &'xml str,
-        uri: Cow<'xml, str>,
-    ) -> Result<(), TryReserveError> {
-        let namespace = match uri.as_ref() {
-            "" => Namespace::Empty,
-            SVG_NAMESPACE => Namespace::Svg,
-            XLINK_NAMESPACE => Namespace::Xlink,
-            XML_NAMESPACE => Namespace::Xml,
-            XMLNS_NAMESPACE => Namespace::Xmlns,
-            uri_text => {
-                // Expanded-name comparisons use this identity. A long URI is hashed here,
-                // rather than every time an attribute uses its prefix.
-                if let Some(&index) = self.uris.get(uri_text) {
-                    Namespace::Other(index)
-                } else {
-                    let index = self.uris.len();
-                    self.uris.try_reserve(1)?;
-                    self.uris.insert(uri, index);
-                    Namespace::Other(index)
-                }
-            }
-        };
-        let index = self.bindings.len();
-        self.bindings.try_reserve(1)?;
-        let previous = if let Some(active) = self.active.get_mut(prefix) {
-            Some(std::mem::replace(active, index))
-        } else {
-            self.active.try_reserve(1)?;
-            self.active.insert(prefix, index);
-            None
-        };
-        self.bindings.push(NamespaceBinding {
-            prefix,
-            namespace,
-            previous,
-        });
-        Ok(())
-    }
-
-    pub(super) fn lookup(&self, prefix: &str) -> Option<Namespace> {
-        self.active
-            .get(prefix)
-            .map(|&index| self.bindings[index].namespace)
-    }
-
-    pub(super) fn restore(&mut self, scope: usize) {
-        for binding in self.bindings.drain(scope..).rev() {
-            if let Some(previous) = binding.previous {
-                *self
-                    .active
-                    .get_mut(binding.prefix)
-                    .expect("an active binding has a shadowed predecessor") = previous;
-            } else {
-                self.active.remove(binding.prefix);
-            }
-        }
     }
 }
 

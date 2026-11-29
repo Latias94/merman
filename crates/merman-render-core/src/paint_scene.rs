@@ -81,14 +81,38 @@ pub struct SceneGroup<'a> {
     /// Optional local identity. The SVG writer prefixes it with the root ID and group ordinal.
     pub id: Option<SvgId<'a>>,
     pub role: SceneRole,
+    pub effects: Option<&'a SceneGroupEffects>,
     pub items: &'a [SceneItem<'a>],
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SceneGroupEffects {
+    pub transform: Option<SceneGroupTransform>,
+    pub opacity: Option<f64>,
+    /// A clip in the group's coordinates before applying its transform.
+    pub clip: Option<SceneBox>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SceneGroupTransform {
+    /// The images of the unit X and Y vectors, in that order.
+    pub columns: [[f64; 2]; 2],
+    pub translation: [f64; 2],
 }
 
 #[derive(Debug, Clone, Copy)]
 pub enum SceneItem<'a> {
     Rect(SceneRect),
+    Circle(SceneCircle),
+    Ellipse(SceneEllipse),
+    Polygon(ScenePolygon<'a>),
     Path(ScenePath<'a>),
+    WindowedPath {
+        path: ScenePath<'a>,
+        window: &'a SceneClipWindow,
+    },
     Text(SceneText<'a>),
+    TextRuns(SceneTextRuns<'a>),
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -112,12 +136,45 @@ pub struct SceneRect {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct SceneCircle {
+    pub center: [f64; 2],
+    pub radius: f64,
+    pub paint: ScenePaint,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SceneEllipse {
+    pub center: [f64; 2],
+    pub radii: [f64; 2],
+    pub paint: ScenePaint,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ScenePolygon<'a> {
+    pub points: &'a [[f64; 2]],
+    /// Diagram-space offset applied to each point without copying the outline.
+    pub offset: [f64; 2],
+    pub paint: ScenePaint,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub enum ScenePathCommand {
     MoveTo([f64; 2]),
     LineTo([f64; 2]),
+    QuadTo {
+        control: [f64; 2],
+        end: [f64; 2],
+    },
     CubicTo {
         control1: [f64; 2],
         control2: [f64; 2],
+        end: [f64; 2],
+    },
+    /// An axis-aligned elliptical arc, including circular arcs with equal radii.
+    ArcTo {
+        radii: [f64; 2],
+        large_arc: bool,
+        clockwise: bool,
         end: [f64; 2],
     },
     Close,
@@ -133,6 +190,13 @@ pub struct ScenePath<'a> {
     pub paint: ScenePaint,
     pub start_marker: Option<SceneMarkerRef>,
     pub end_marker: Option<SceneMarkerRef>,
+}
+
+/// Keeps paint inside the frame but outside one rectangular cutout.
+#[derive(Debug, Clone, Copy)]
+pub struct SceneClipWindow {
+    pub frame: SceneBox,
+    pub cutout: SceneBox,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -200,6 +264,23 @@ pub struct SceneText<'a> {
     pub anchor: SceneTextAnchor,
     pub baseline: SceneTextBaseline,
     pub style: SceneTextStyle<'a>,
+}
+
+/// A positioned span within a text object. Positions are in diagram coordinates.
+#[derive(Debug, Clone, Copy)]
+pub struct SceneTextRun<'a> {
+    pub text: &'a str,
+    pub position: [f64; 2],
+    pub dy: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SceneTextRuns<'a> {
+    pub runs: &'a [SceneTextRun<'a>],
+    pub anchor: SceneTextAnchor,
+    pub baseline: SceneTextBaseline,
+    pub style: SceneTextStyle<'a>,
+    pub text_length: Option<f64>,
 }
 
 /// Emits the complete SVG through the existing exact-byte sink under the caller's operation.
@@ -320,7 +401,21 @@ impl SceneSvgWriter<'_, '_> {
     fn group(&mut self, index: usize, group: SceneGroup<'_>) -> Result<()> {
         if group.items.is_empty() {
             self.meter.charge_emit_work(1)?;
+            if let Some(effects) = group.effects {
+                if let Some(clip) = effects.clip {
+                    validate_box(clip)?;
+                }
+                if let Some(transform) = effects.transform {
+                    group_transform_values(transform)?;
+                }
+                if let Some(opacity) = effects.opacity {
+                    validate_group_opacity(opacity)?;
+                }
+            }
             return Ok(());
+        }
+        if let Some(clip) = group.effects.and_then(|effects| effects.clip) {
+            self.group_clip(index, clip)?;
         }
         self.elements(1)?;
         let scope = self.scope;
@@ -332,16 +427,61 @@ impl SceneSvgWriter<'_, '_> {
         if let Some(id) = group.id {
             self.emit(format_args!(r#" id="{scope}-scene-group-{index}-{id}""#))?;
         }
+        if let Some(effects) = group.effects {
+            self.group_effect_attributes(index, effects)?;
+        }
         self.emit(format_args!(">"))?;
-        for item in group.items {
+        for (item_index, item) in group.items.iter().enumerate() {
             self.elements(1)?;
             match *item {
                 SceneItem::Rect(rect) => self.rect(rect)?,
-                SceneItem::Path(path) => self.path(path)?,
+                SceneItem::Circle(circle) => self.circle(circle)?,
+                SceneItem::Ellipse(ellipse) => self.ellipse(ellipse)?,
+                SceneItem::Polygon(polygon) => self.polygon(polygon)?,
+                SceneItem::Path(path) => self.path(path, None)?,
+                SceneItem::WindowedPath { path, window } => {
+                    let id = (index, item_index);
+                    self.clip_window(*window, id)?;
+                    self.path(path, Some(id))?;
+                }
                 SceneItem::Text(text) => self.text(text)?,
+                SceneItem::TextRuns(text) => self.text_runs(text)?,
             }
         }
         self.emit(format_args!("</g>"))
+    }
+
+    fn group_clip(&mut self, index: usize, clip: SceneBox) -> Result<()> {
+        validate_box(clip)?;
+        let [left, top, width, height] =
+            [clip.x, clip.y, clip.width, clip.height].map(normalize_zero);
+        let scope = self.scope;
+        self.elements(3)?;
+        self.emit(format_args!(
+            r#"<defs><clipPath id="{scope}-scene-group-clip-{index}" clipPathUnits="userSpaceOnUse"><rect x="{left}" y="{top}" width="{width}" height="{height}"/></clipPath></defs>"#
+        ))
+    }
+
+    fn group_effect_attributes(&mut self, index: usize, effects: &SceneGroupEffects) -> Result<()> {
+        if let Some(transform) = effects.transform {
+            let [scale_x, skew_y, skew_x, scale_y, offset_x, offset_y] =
+                group_transform_values(transform)?.map(normalize_zero);
+            self.emit(format_args!(
+                r#" transform="matrix({scale_x} {skew_y} {skew_x} {scale_y} {offset_x} {offset_y})""#
+            ))?;
+        }
+        if let Some(opacity) = effects.opacity {
+            validate_group_opacity(opacity)?;
+            let opacity = normalize_zero(opacity);
+            self.emit(format_args!(r#" opacity="{opacity}""#))?;
+        }
+        if effects.clip.is_some() {
+            let scope = self.scope;
+            self.emit(format_args!(
+                r##" clip-path="url(#{scope}-scene-group-clip-{index})""##
+            ))?;
+        }
+        Ok(())
     }
 
     fn rect(&mut self, rect: SceneRect) -> Result<()> {
@@ -357,7 +497,45 @@ impl SceneSvgWriter<'_, '_> {
         self.emit(format_args!("/>"))
     }
 
-    fn path(&mut self, path: ScenePath<'_>) -> Result<()> {
+    fn circle(&mut self, circle: SceneCircle) -> Result<()> {
+        let [cx, cy] = point(circle.center)?;
+        let radius = positive(circle.radius)?;
+        self.emit(format_args!(r#"<circle cx="{cx}" cy="{cy}" r="{radius}""#))?;
+        self.paint(circle.paint)?;
+        self.emit(format_args!("/>"))
+    }
+
+    fn ellipse(&mut self, ellipse: SceneEllipse) -> Result<()> {
+        let [cx, cy] = point(ellipse.center)?;
+        let [rx, ry] = positive_size(ellipse.radii[0], ellipse.radii[1])?;
+        self.emit(format_args!(
+            r#"<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}""#
+        ))?;
+        self.paint(ellipse.paint)?;
+        self.emit(format_args!("/>"))
+    }
+
+    fn polygon(&mut self, polygon: ScenePolygon<'_>) -> Result<()> {
+        self.meter.charge_emit_work(polygon.points.len())?;
+        if polygon.points.len() < 3 {
+            return Err(invalid("polygon needs at least three points"));
+        }
+        self.emit(format_args!(r#"<polygon points=""#))?;
+        let [dx, dy] = polygon.offset;
+        for (index, &[point_x, point_y]) in polygon.points.iter().enumerate() {
+            if index.is_multiple_of(64) {
+                self.out.observe_operation()?;
+            }
+            let [translated_x, translated_y] = point([point_x + dx, point_y + dy])?;
+            let separator = if index == 0 { "" } else { " " };
+            self.emit(format_args!("{separator}{translated_x},{translated_y}"))?;
+        }
+        self.emit(format_args!(r#"""#))?;
+        self.paint(polygon.paint)?;
+        self.emit(format_args!("/>"))
+    }
+
+    fn path(&mut self, path: ScenePath<'_>, window_id: Option<(usize, usize)>) -> Result<()> {
         self.path_open(path.commands)?;
         self.paint(path.paint)?;
         let scope = self.scope;
@@ -374,7 +552,49 @@ impl SceneSvgWriter<'_, '_> {
                 ))?;
             }
         }
+        if let Some((group, item)) = window_id {
+            self.emit(format_args!(
+                r##" clip-path="url(#{scope}-scene-window-{group}-{item})""##
+            ))?;
+        }
         self.emit(format_args!("/>"))
+    }
+
+    fn clip_window(&mut self, window: SceneClipWindow, id: (usize, usize)) -> Result<()> {
+        let SceneClipWindow { frame, cutout } = window;
+        for bounds in [frame, cutout] {
+            validate_box(bounds)?;
+            positive_size(bounds.width, bounds.height)?;
+        }
+        if cutout.x < frame.x
+            || cutout.y < frame.y
+            || cutout.x + cutout.width > frame.x + frame.width
+            || cutout.y + cutout.height > frame.y + frame.height
+        {
+            return Err(invalid("cutout lies outside its clip frame"));
+        }
+        let (group, item) = id;
+        let scope = self.scope;
+        self.elements(3)?;
+        self.meter.charge_emit_work(10)?;
+        self.emit(format_args!(
+            r#"<defs><clipPath id="{scope}-scene-window-{group}-{item}"><path clip-rule="evenodd" d=""#
+        ))?;
+        let corners = |bounds: SceneBox| {
+            [
+                bounds.x,
+                bounds.y,
+                bounds.x + bounds.width,
+                bounds.y + bounds.height,
+            ]
+            .map(canonical_number)
+        };
+        let [left, top, right, bottom] = corners(frame);
+        self.emit(format_args!("M{left} {top}H{right}V{bottom}H{left}Z"))?;
+        let [left, top, right, bottom] = corners(cutout);
+        self.emit(format_args!(
+            r#"M{left} {top}V{bottom}H{right}V{top}Z"/></clipPath></defs>"#
+        ))
     }
 
     fn marker(&mut self, index: usize, marker: SceneMarker<'_>) -> Result<()> {
@@ -428,6 +648,11 @@ impl SceneSvgWriter<'_, '_> {
                     let [x, y] = point(position)?;
                     self.emit(format_args!("{separator}L{x} {y}"))?;
                 }
+                ScenePathCommand::QuadTo { control, end } => {
+                    let [cx, cy] = point(control)?;
+                    let [end_x, end_y] = point(end)?;
+                    self.emit(format_args!("{separator}Q{cx} {cy} {end_x} {end_y}"))?;
+                }
                 ScenePathCommand::CubicTo {
                     control1,
                     control2,
@@ -437,6 +662,21 @@ impl SceneSvgWriter<'_, '_> {
                     let [x2, y2] = point(control2)?;
                     let [x, y] = point(end)?;
                     self.emit(format_args!("{separator}C{x1} {y1} {x2} {y2} {x} {y}"))?;
+                }
+                ScenePathCommand::ArcTo {
+                    radii: [rx, ry],
+                    large_arc,
+                    clockwise,
+                    end,
+                } => {
+                    nonnegative(rx)?;
+                    nonnegative(ry)?;
+                    let [rx, ry] = [rx, ry].map(canonical_number);
+                    let [end_x, end_y] = point(end)?;
+                    let [large_arc, sweep] = [large_arc, clockwise].map(u8::from);
+                    self.emit(format_args!(
+                        "{separator}A{rx} {ry} 0 {large_arc} {sweep} {end_x} {end_y}"
+                    ))?;
                 }
                 ScenePathCommand::Close => self.emit(format_args!("{separator}Z"))?,
             }
@@ -484,35 +724,84 @@ impl SceneSvgWriter<'_, '_> {
     }
 
     fn text(&mut self, text: SceneText<'_>) -> Result<()> {
-        let [x, y] = point(text.position)?;
-        let dy = finite(text.dy)?;
-        let size = positive(text.style.size)?;
-        let families = FontFamilies::new(text.style.families)?;
+        let position = TextPosition(Some((point(text.position)?, finite(text.dy)?)));
+        self.open_text(position, text.anchor, text.baseline, text.style, None)?;
+        self.text_content(text.text)?;
+        self.emit(format_args!("</text>"))
+    }
+
+    fn text_runs(&mut self, text: SceneTextRuns<'_>) -> Result<()> {
+        if text.runs.is_empty() {
+            return Err(invalid("missing text runs"));
+        }
+        self.open_text(
+            TextPosition(None),
+            text.anchor,
+            text.baseline,
+            text.style,
+            text.text_length,
+        )?;
+        for run in text.runs {
+            self.elements(1)?;
+            let [left, top] = point(run.position)?;
+            let dy = finite(run.dy)?;
+            self.emit(format_args!(r#"<tspan x="{left}" y="{top}" dy="{dy}">"#))?;
+            self.text_content(run.text)?;
+            self.emit(format_args!("</tspan>"))?;
+        }
+        self.emit(format_args!("</text>"))
+    }
+
+    fn open_text(
+        &mut self,
+        position: TextPosition,
+        anchor: SceneTextAnchor,
+        baseline: SceneTextBaseline,
+        text_style: SceneTextStyle<'_>,
+        text_length: Option<f64>,
+    ) -> Result<()> {
+        let size = positive(text_style.size)?;
+        let text_length = text_length.map(positive).transpose()?;
+        let families = FontFamilies::new(text_style.families)?;
         let families = escape_attr_display(families);
-        let anchor = match text.anchor {
+        let anchor = match anchor {
             SceneTextAnchor::Start => "start",
             SceneTextAnchor::Middle => "middle",
             SceneTextAnchor::End => "end",
         };
-        let baseline = match text.baseline {
+        let baseline = match baseline {
             SceneTextBaseline::Alphabetic => "alphabetic",
             SceneTextBaseline::Central => "central",
             SceneTextBaseline::Middle => "middle",
         };
-        let style = text.style.style.id();
+        let style = text_style.style.id();
         self.emit(format_args!(
-            r#"<text x="{x}" y="{y}" dy="{dy}" text-anchor="{anchor}" dominant-baseline="{baseline}" alignment-baseline="{baseline}" font-family="{families}" font-size="{size}px" font-style="{style}""#
+            r#"<text{position} text-anchor="{anchor}" dominant-baseline="{baseline}" alignment-baseline="{baseline}" font-family="{families}" font-size="{size}px" font-style="{style}""#
         ))?;
-        if let Some(weight) = text.style.weight {
+        if let Some(weight) = text_style.weight {
             if !(1..=1000).contains(&weight) {
                 return Err(invalid("invalid resolved font weight"));
             }
             self.emit(format_args!(r#" font-weight="{weight}""#))?;
         }
-        self.color("fill", checked_color(text.style.fill)?)?;
-        self.emit(format_args!(">"))?;
-        self.text_content(text.text)?;
-        self.emit(format_args!("</text>"))
+        if let Some(length) = text_length {
+            self.emit(format_args!(
+                r#" textLength="{length}" lengthAdjust="spacingAndGlyphs""#
+            ))?;
+        }
+        self.color("fill", checked_color(text_style.fill)?)?;
+        self.emit(format_args!(">"))
+    }
+}
+
+struct TextPosition(Option<([CanonicalNumber; 2], CanonicalNumber)>);
+
+impl fmt::Display for TextPosition {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(([left, top], dy)) = self.0 {
+            write!(out, r#" x="{left}" y="{top}" dy="{dy}""#)?;
+        }
+        Ok(())
     }
 }
 
@@ -520,6 +809,29 @@ fn invalid(message: &'static str) -> Error {
     Error::InvalidModel {
         message: format!("compact paint scene: {message}"),
     }
+}
+
+fn group_transform_values(transform: SceneGroupTransform) -> Result<[f64; 6]> {
+    let [[scale_x, skew_y], [skew_x, scale_y]] = transform.columns;
+    let [offset_x, offset_y] = transform.translation;
+    let values = [scale_x, skew_y, skew_x, scale_y, offset_x, offset_y];
+    if values.into_iter().all(f64::is_finite) {
+        Ok(values)
+    } else {
+        Err(invalid("non-finite group transform"))
+    }
+}
+
+fn validate_group_opacity(opacity: f64) -> Result<()> {
+    if (0.0..=1.0).contains(&opacity) {
+        Ok(())
+    } else {
+        Err(invalid("invalid group opacity"))
+    }
+}
+
+fn normalize_zero(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
 }
 
 fn checked_color(color: SceneColor) -> Result<SceneColor> {

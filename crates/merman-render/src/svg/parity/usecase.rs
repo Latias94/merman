@@ -29,21 +29,26 @@ pub(super) fn render_usecase_diagram_svg_model(
     let paint_edges = |bounds: &mut Bounds| {
         canonical::prepare_edges(prepared, config.as_value(), bounds, options)
     };
+    let context = UsecaseSvgContext::new(
+        diagram_id,
+        options.root_viewport(DiagramFamilyId::USECASE, diagram_id),
+        options.work_meter(),
+        options.family.session().operation_context(),
+        options.native_family_theme(),
+        options.icon_registry(),
+    );
+    #[cfg(feature = "layout-shoal")]
+    let context = if let Some(canonical) = prepared.canonical_svg(&paint_edges) {
+        context.with_canonical(canonical)
+    } else {
+        context
+    };
     render_usecase(
         &prepared.prepared,
         model,
         config,
         diagram_title,
         measurer,
-        &UsecaseSvgContext {
-            diagram_id,
-            viewport: options.root_viewport(DiagramFamilyId::USECASE, diagram_id),
-            work_meter: options.work_meter(),
-            operation: options.family.session().operation_context(),
-            native_theme: options.native_family_theme(),
-            icon_registry: options.icon_registry(),
-            #[cfg(feature = "layout-shoal")]
-            canonical: prepared.canonical_svg(&paint_edges),
-        },
+        &context,
     )
 }

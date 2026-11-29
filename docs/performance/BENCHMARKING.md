@@ -329,10 +329,12 @@ verified semantic projection. The [three-family embedding recipe](../../tools/be
 records how the historical run retained raw and stripped executables and verified the
 consumed outputs from the typed parser.
 
-The `profile_render` example reports SVG emission time for `--stage render`. Each sample starts
-after layout and artifact preparation. Whole-process profiles still include that setup, so compare
-the `profile_render::emit_prepared_svg` subtree with Criterion's `render/*` group. Use `--layout`
-to select the default site backend from `dagre`, `elk`, and `shoal`.
+The `profile_render` example reports SVG emission time for `--stage render`. It prepares a batch
+of single-use artifacts before starting the emission timer. The default batch holds one artifact.
+`--batch-size N` amortizes the timer across `N` emissions and retains `N` artifacts during setup.
+Whole-process profiles include setup between batches. Use the `profile_render::emit_prepared_svg`
+subtree for emission attribution and `--layout` to select the default site backend from `dagre`,
+`elk`, and `shoal`.
 
 ### Theme compilation and discovery
 
@@ -340,6 +342,14 @@ The `bindings` Criterion target measures Theme v2 preset compilation, editable d
 JSON resolution, and catalog lookup. It uses Studio Dark and
 Cyberpunk with one engine and compiler for the timed iterations. The resolve cases check the
 response before measurement.
+
+Verify the seven compiled Theme benchmark IDs with the `bindings` corpus view. The
+`all-diagrams,analysis,ascii,svg` recipe also checks the three request-overlay cases.
+
+```bash
+python3 tools/bench/bench.py criterion-list --package merman-bindings-core \
+  --bench bindings --corpus-view bindings --features svg
+```
 
 ```bash
 CARGO_BUILD_JOBS=1 cargo bench --locked -p merman-bindings-core \

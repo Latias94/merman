@@ -124,22 +124,29 @@ fn er_swimlane_confirmed_basic_and_compound_fixtures_select_the_registered_provi
             "ab"
         }));
 
-        let dagre = layout_er(&fixture(body, "TB", "dagre"));
-        assert_ne!(
-            serde_json::to_value(&layout).unwrap(),
-            serde_json::to_value(&dagre).unwrap(),
-            "explicit Swimlane must not silently execute Dagre",
-        );
+        #[cfg(feature = "layout-dagre")]
+        {
+            let dagre = layout_er(&fixture(body, "TB", "dagre"));
+            assert_ne!(
+                serde_json::to_value(&layout).unwrap(),
+                serde_json::to_value(&dagre).unwrap(),
+                "explicit Swimlane must not silently execute Dagre",
+            );
+        }
     }
 }
 
 #[test]
 fn er_swimlane_retains_entity_measurements_and_supports_all_four_directions() {
     let body = "CUSTOMER {\n int id PK\n string display_name\n}\nCUSTOMER ||--o{ ORDER : places\nORDER {\n int id PK\n int customer_id FK\n}";
-    let dagre = layout_er(&fixture(body, "TB", "dagre"));
+    #[cfg(feature = "layout-dagre")]
+    let measured = layout_er(&fixture(body, "TB", "dagre"));
+    #[cfg(not(feature = "layout-dagre"))]
+    let measured = layout_er(&fixture(body, "TB", "swimlane"));
+    let expected_label = measured.edges[0].label.as_ref().unwrap();
     for direction in ["TB", "BT", "LR", "RL"] {
         let layout = layout_er(&fixture(body, direction, "swimlane"));
-        for expected in dagre.nodes.iter().filter(|node| !node.is_cluster) {
+        for expected in measured.nodes.iter().filter(|node| !node.is_cluster) {
             let actual = node(&layout, &expected.id);
             assert_eq!(
                 (actual.width, actual.height),
@@ -166,10 +173,7 @@ fn er_swimlane_retains_entity_measurements_and_supports_all_four_directions() {
         let label = edge.label.as_ref().unwrap();
         assert_eq!(
             (label.width, label.height),
-            (
-                dagre.edges[0].label.as_ref().unwrap().width,
-                dagre.edges[0].label.as_ref().unwrap().height
-            ),
+            (expected_label.width, expected_label.height),
         );
     }
 }
@@ -339,6 +343,7 @@ fn er_swimlane_rejects_upstream_unsupported_self_loops_without_falling_back() {
         matches!(error, merman_render::Error::InvalidModel { message }
         if message.contains("Swimlane") && message.contains("self-loop"))
     );
+    #[cfg(feature = "layout-dagre")]
     assert!(!layout_er(&fixture(body, "TB", "dagre")).edges.is_empty());
 }
 

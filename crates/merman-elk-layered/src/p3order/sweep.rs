@@ -15,10 +15,7 @@ use crate::graph::{
 use crate::options::{OrderingStrategy, PortConstraints};
 use crate::p3order::counting::{CrossingsCounter, ports_in_north_south_east_west_order};
 use crate::random::JavaRandom;
-use crate::work::{
-    NoopWorkControl, WorkControl, WorkError, ceil_log2, checked_add, checked_mul, checked_n_log_n,
-    checked_sum,
-};
+use crate::work::{NoopWorkControl, WorkControl, WorkError, checked_sum};
 
 use super::{
     GraphInfoHolder, ModelOrderRelations, SweepCopy, count_model_order_node_changes,
@@ -26,10 +23,16 @@ use super::{
     initialize_crossing_minimization_port_ids_hierarchy,
 };
 
+mod barycenter_work;
 mod forster_constraints;
 mod greedy_switch;
 mod port_distributor;
 
+use self::barycenter_work::{
+    barycenter_crossing_count_work, barycenter_layer_work, barycenter_scan_work,
+    barycenter_snapshot_work, barycenter_sweep_scan_work, charge_barycenter_work,
+    single_graph_barycenter_sweep_work,
+};
 use self::forster_constraints::resolve_forster_constraints;
 use self::greedy_switch::GreedySwitchHeuristic;
 use self::port_distributor::{BarycenterPortDistributor, PortDistributorKind};
@@ -1702,17 +1705,7 @@ pub(crate) fn minimize_single_graph_hierarchical_barycenter_with_work_control(
         return Ok(false);
     }
     let scan = barycenter_scan_work(graph)?;
-    // Retain the conservative snapshot reservation, including the bytes of all port IDs.
-    let snapshot = checked_add(
-        scan,
-        checked_sum(
-            graph
-                .layerless_nodes
-                .iter()
-                .flat_map(|node| &node.ports)
-                .map(|port| port.id.len()),
-        )?,
-    )?;
+    let snapshot = barycenter_snapshot_work(graph, scan)?;
     charge_barycenter_work(control, snapshot)?;
     let reorder = ReorderNodePortsWorkContext::new(graph)?;
     let mut work = BarycenterSweepWork {
@@ -1825,14 +1818,6 @@ pub(crate) fn minimize_crossings_layer_sweep_with_work_control(
     minimize_barycenter(graph, work_control)
 }
 
-fn charge_barycenter_work(
-    work_control: &mut dyn WorkControl,
-    units: usize,
-) -> Result<(), WorkError> {
-    work_control.check(units)?;
-    work_control.charge(units)
-}
-
 fn use_node_port_order_crossing_counter(graph: &LGraph) -> bool {
     graph
         .options
@@ -1867,103 +1852,6 @@ fn count_barycenter_crossing_score(
         CrossingsCounter::new().count_all_crossings_in_order(graph, order) as f64
             + model_order_influence,
     )
-}
-
-fn barycenter_scan_work(graph: &LGraph) -> Result<usize, WorkError> {
-    checked_add(
-        checked_sum(graph.layers.iter().map(|layer| layer.nodes.len()))?,
-        checked_sum(graph.layerless_nodes.iter().map(|node| node.ports.len()))?,
-    )
-}
-
-fn barycenter_crossing_count_work(graph: &LGraph) -> Result<usize, WorkError> {
-    let ports = checked_sum(graph.layerless_nodes.iter().map(|node| node.ports.len()))?;
-    // Every side is visited once. Each edge contributes at most one Fenwick query and
-    // insertion; removing each port contributes one more logarithmic operation.
-    checked_sum([
-        checked_mul(barycenter_scan_work(graph)?, 2)?,
-        checked_mul(
-            checked_add(ports, checked_mul(graph.edges.len(), 2)?)?,
-            ceil_log2(checked_add(ports, 1)?),
-        )?,
-    ])
-}
-
-fn single_graph_barycenter_sweep_work(
-    graph: &LGraph,
-    scan: usize,
-    reorder: &ReorderNodePortsWorkContext,
-    remap: &FlatPortRemap,
-) -> Result<(usize, usize), WorkError> {
-    let mut layer_work = 0;
-    let mut first_layer = 0;
-    for layer in &graph.layers {
-        let units = barycenter_layer_work(graph, &layer.nodes)?;
-        layer_work = checked_add(layer_work, units)?;
-        first_layer = first_layer.max(units);
-    }
-    let mut port_work = 0;
-    for (index, node) in graph.layerless_nodes.iter().enumerate() {
-        if !node.port_constraints.is_order_fixed() {
-            port_work = checked_sum([
-                port_work,
-                node.ports.len(),
-                checked_n_log_n(node.ports.len())?,
-                remap.node_work(graph, index, reorder)?,
-            ])?;
-        }
-    }
-    // A node participates at most twice per sweep: once in the free layer and once
-    // in the fixed layer. Each possible reorder includes its owner-local reference rewrite.
-    let sweep_work = checked_sum([
-        layer_work,
-        checked_mul(port_work, 2)?,
-        checked_mul(checked_add(scan, checked_mul(graph.edges.len(), 2)?)?, 2)?,
-    ])?;
-    Ok((first_layer, sweep_work))
-}
-
-fn barycenter_layer_work(graph: &LGraph, layer: &[usize]) -> Result<usize, WorkError> {
-    let nodes = layer.len();
-    let pairs = checked_mul(nodes, nodes)?;
-    let mut work = checked_sum([nodes, checked_n_log_n(nodes)?, pairs])?;
-    let mut constraints = 0usize;
-    let mut has_layout_units = false;
-    for &node in layer {
-        let node = &graph.layerless_nodes[node];
-        work = checked_sum([work, node.ports.len(), node.barycenter_associates.len()])?;
-        constraints = checked_add(constraints, node.in_layer_successor_constraints.len())?;
-        has_layout_units |= node.in_layer_layout_unit.is_some();
-        for port in &node.ports {
-            work = checked_sum([work, port.incoming_edges.len(), port.outgoing_edges.len()])?;
-        }
-    }
-    if graph.options.force_node_model_order {
-        // Only this layer participates in insertion sorting and transitive relation updates.
-        work = checked_add(
-            work,
-            checked_mul(
-                pairs,
-                checked_sum([checked_mul(pairs, 4)?, checked_mul(nodes, 8)?, 16])?,
-            )?,
-        )?;
-    } else {
-        // Forster's layout-unit discovery scans the layer for adjacent normal nodes.
-        work = checked_add(work, checked_mul(pairs, 2)?)?;
-        if constraints > 0 || has_layout_units {
-            let relations = if has_layout_units {
-                checked_add(constraints, pairs)?
-            } else {
-                constraints
-            };
-            // At most n groups can merge; each merge visits the group/relation lists.
-            work = checked_add(work, checked_mul(nodes, checked_add(nodes, relations)?)?)?;
-        }
-        if graph.in_layer_successor_constraints_between_non_dummies {
-            work = checked_mul(work, 2)?;
-        }
-    }
-    Ok(work)
 }
 
 fn minimize_barycenter(
@@ -2195,10 +2083,7 @@ fn sweep_reducing_crossings(
 
     // Charge each actual sweep, including port ranking and both adjacent-layer visits.
     let scan = barycenter_scan_work(graph)?;
-    charge_barycenter_work(
-        work_control,
-        checked_mul(checked_add(scan, checked_mul(graph.edges.len(), 2)?)?, 2)?,
-    )?;
+    charge_barycenter_work(work_control, barycenter_sweep_scan_work(graph, scan)?)?;
     heuristic
         .port_distributor
         .distribute_ports_while_sweeping_with_work_control(

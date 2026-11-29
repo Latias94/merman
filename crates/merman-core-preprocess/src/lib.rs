@@ -51,6 +51,10 @@ pub struct SourceEdit {
 }
 
 impl SourceEdit {
+    pub fn removes_prefix(&self) -> bool {
+        self.range.start == 0 && !self.range.is_empty() && self.replacement.is_empty()
+    }
+
     #[inline]
     pub fn delete(range: Range<usize>) -> Self {
         Self {

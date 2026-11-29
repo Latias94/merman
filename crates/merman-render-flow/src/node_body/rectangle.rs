@@ -130,7 +130,7 @@ fn write_process(
     }
 
     // Preserve explicit Neo configuration and the independent native and source radii.
-    let radius = style.native_radius.or(style.configured_radius);
+    let radius = style.process_radius();
     style.write_start(out, rect, body.style);
     style.write_radii(out, radius);
     out.push_str(" />");
@@ -181,9 +181,7 @@ fn write_rounded(
     if let Some((outline, fill_d, stroke_d)) = rough_paths {
         write_rough_rectangle(out, &body, &outline, &fill_d, &stroke_d);
     } else {
-        let numeric_radius = style
-            .native_radius
-            .or(compatibility.rounded_rect_radius_numeric);
+        let numeric_radius = style.rounded_radius(compatibility);
         style.write_start(out, rect, body.style);
         if style.native_radius.is_some() || style.source_radii.iter().any(Option::is_some) {
             style.write_radii(out, numeric_radius);
@@ -224,9 +222,28 @@ fn write_rough_rectangle(
 }
 
 impl RectangleStyle<'_> {
+    pub(crate) fn process_radius(&self) -> Option<f64> {
+        self.native_radius.or(self.configured_radius)
+    }
+
+    pub(crate) fn rounded_radius(
+        &self,
+        compatibility: &FlowchartCompatibilityBinding,
+    ) -> Option<f64> {
+        self.native_radius
+            .or(compatibility.rounded_rect_radius_numeric)
+    }
+
+    pub(crate) fn radii_with_fallback(&self, fallback: Option<f64>) -> [Option<f64>; 2] {
+        self.source_radii.map(|source| source.or(fallback))
+    }
+
     fn write_radii(&self, out: &mut impl SvgOutput, fallback: Option<f64>) {
-        for (axis, source) in ["rx", "ry"].into_iter().zip(self.source_radii) {
-            if let Some(radius) = source.or(fallback) {
+        for (axis, radius) in ["rx", "ry"]
+            .into_iter()
+            .zip(self.radii_with_fallback(fallback))
+        {
+            if let Some(radius) = radius {
                 let _ = write!(out, " {axis}=\"{}\"", fmt(radius));
             }
         }

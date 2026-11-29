@@ -80,6 +80,7 @@ fn prepare_flowchart_artifact<'parsed, L>(
         &crate::flowchart::FlowchartClassDefinitions<'_>,
         Option<&crate::flowchart::FlowchartSvgLabelSidecarBuilder>,
         &crate::svg::FlowchartEdgeStylePlan,
+        &crate::flowchart::FlowchartPreparedTheme,
         bool,
     ) -> std::result::Result<L, FlowchartLayoutFailure>,
 ) -> Result<Box<FlowchartFamilyArtifact<'parsed, L>>> {
@@ -139,6 +140,7 @@ fn prepare_flowchart_artifact<'parsed, L>(
             &class_defs,
             labels.as_ref(),
             &edge_style_plan,
+            &prepared_theme,
             dagre_fallback,
         )?;
         Ok::<_, FlowchartLayoutFailure>((layout, edge_style_plan, prepared_theme, labels))
@@ -230,7 +232,7 @@ fn prepare_projected_flowchart<'parsed>(
         false,
         preparation,
         crate::model::FlowchartLayout::node_layout_view,
-        |model, context, classes, labels, styles, _dagre_fallback| {
+        |model, context, classes, labels, styles, _prepared_theme, _dagre_fallback| {
             #[cfg(all(feature = "layout-layered", feature = "layout-dagre"))]
             if _dagre_fallback {
                 let mut layout = crate::flowchart::dagre::layout(
@@ -262,6 +264,8 @@ fn prepare_projected_flowchart<'parsed>(
                 execution,
                 labels,
                 styles,
+                #[cfg(feature = "layout-shoal")]
+                _prepared_theme,
                 preparation != FamilyPreparation::Layout,
             )
             .map_err(FlowchartLayoutFailure::Render)
@@ -467,13 +471,13 @@ fn prepare_state_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    let (layout, route_contract, label_sidecar, style) =
+    let (layout, routes, label_sidecar, style) =
         crate::state::prepare_state_diagram(model, &meta.effective_config, execution)?;
     Ok(BuiltinFamilyArtifact::State(Box::new(
         StateFamilyArtifact {
             pair: FamilyPair::new(model, layout),
             label_sidecar,
-            route_contract,
+            routes,
             style,
         },
     )))
@@ -519,7 +523,7 @@ fn prepare_flowchart_family<'parsed>(
                 true,
                 preparation,
                 crate::model::SwimlaneLayout::node_layout_view,
-                |model, render_context, _, svg_label_sidecar, edge_style_plan, _| {
+                |model, render_context, _, svg_label_sidecar, edge_style_plan, _, _| {
                     crate::swimlane::layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
                         model,
                         render_context,
@@ -551,49 +555,46 @@ fn prepare_architecture_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
+    use merman_render_graph::architecture::ArchitecturePreparedArtifact;
+
+    let config = &meta.effective_config;
     let native = execution.native_family_theme();
-    let group_theme =
-        crate::architecture::ArchitectureGroupThemePlan::resolve(native, &meta.effective_config);
-    #[cfg(feature = "layout-cytoscape")]
-    let config = meta.effective_config.as_value();
+    let backend = execution.layout_backend();
     #[cfg(feature = "layout-shoal")]
-    if execution.layout_backend() == GraphLayoutBackend::Shoal {
-        let (layout, geometry) = crate::architecture::layout_architecture_shoal(
-            model,
-            &meta.effective_config,
-            &group_theme,
-            execution,
-        )?;
+    if backend == GraphLayoutBackend::Shoal {
+        let (prepared, geometry) =
+            ArchitecturePreparedArtifact::prepare_canonical(config, native, |theme| {
+                // Keep config materialization before Shoal admission in the combined build.
+                #[cfg(feature = "layout-cytoscape")]
+                let _ = config.as_value();
+                crate::architecture::layout_architecture_shoal(model, config, theme, execution)
+            })?;
         return Ok(BuiltinFamilyArtifact::Architecture(Box::new(
             ArchitectureFamilyArtifact {
-                pair: FamilyPair::new(model, layout),
-                group_theme,
+                pair: FamilyPair::new(model, prepared),
                 shoal: Some(geometry),
             },
         )));
     }
     #[cfg(feature = "layout-cytoscape")]
-    if execution.layout_backend() == GraphLayoutBackend::CoseBilkent {
-        let layout = crate::architecture::layout_architecture_diagram_typed(
+    if backend == GraphLayoutBackend::CoseBilkent {
+        let prepared = ArchitecturePreparedArtifact::prepare_fcose(
             model,
             config,
+            native,
             execution.text_measurer(),
             execution.operation_seed(),
             execution.work_meter_ref(),
-            group_theme.native_style().map(|native| &native.layout_text),
         )?;
         return Ok(BuiltinFamilyArtifact::Architecture(Box::new(
             ArchitectureFamilyArtifact {
-                pair: FamilyPair::new(model, layout),
-                group_theme,
+                pair: FamilyPair::new(model, prepared),
                 #[cfg(feature = "layout-shoal")]
                 shoal: None,
             },
         )));
     }
-    Err(execution
-        .layout_backend()
-        .unavailable_for(&meta.diagram_type))
+    Err(backend.unavailable_for(&meta.diagram_type))
 }
 
 #[inline(never)]
@@ -606,55 +607,36 @@ fn prepare_c4_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    let native = execution.native_family_theme();
-    let mut typography_theme =
-        crate::c4::C4TypographyThemePlan::resolve(native, &meta.effective_config, model);
-    let cluster_theme = crate::c4::C4ClusterThemePlan::resolve(
-        native,
-        &model.boundaries,
-        &meta.effective_config,
-        execution.layout_backend() == GraphLayoutBackend::Shoal,
-    );
-    let config = meta.effective_config.as_value();
-    let grid = || {
-        crate::c4::layout_c4_diagram_typed(
-            model,
-            config,
-            &typography_theme,
-            execution.text_measurer(),
-            crate::geom::Size::new(execution.container_width, execution.container_height),
-            execution.screen_available_width,
-            execution.work_meter_ref(),
-        )
+    let preparation = merman_render_graph::c4::C4Preparation {
+        model,
+        config: &meta.effective_config,
+        native_theme: execution.native_family_theme(),
+        measurer: execution.text_measurer(),
+        container: crate::geom::Size::new(execution.container_width, execution.container_height),
+        screen_available_width: execution.screen_available_width,
+        work_meter: execution.work_meter_ref(),
     };
     #[cfg(feature = "layout-shoal")]
-    let (layout, shoal) = if execution.layout_backend() == GraphLayoutBackend::Shoal {
-        let (layout, geometry) = crate::c4::layout_c4_shoal(
-            model,
-            authored_rows,
-            config,
-            &typography_theme,
-            &cluster_theme,
-            execution,
-        )?;
-        (layout, Some(geometry))
+    let (prepared, shoal) = if execution.layout_backend() == GraphLayoutBackend::Shoal {
+        let (prepared, geometry) =
+            preparation.prepare_canonical(|config, typography, cluster| {
+                crate::c4::layout_c4_shoal(
+                    model,
+                    authored_rows,
+                    config,
+                    typography,
+                    cluster,
+                    execution,
+                )
+            })?;
+        (prepared, Some(geometry))
     } else {
-        (grid()?, None)
+        (preparation.prepare_grid()?, None)
     };
     #[cfg(not(feature = "layout-shoal"))]
-    let layout = grid()?;
-    let text_paint = crate::c4::C4TextPaintPlan::prepare(
-        model,
-        &layout,
-        &mut typography_theme,
-        &meta.effective_config,
-        execution.layout_backend() == GraphLayoutBackend::Shoal,
-    )?;
+    let prepared = preparation.prepare_grid()?;
     Ok(BuiltinFamilyArtifact::C4(Box::new(C4FamilyArtifact {
-        pair: FamilyPair::new(model, layout),
-        cluster_theme,
-        typography_theme,
-        text_paint,
+        pair: FamilyPair::new(model, prepared),
         #[cfg(feature = "layout-shoal")]
         shoal,
     })))
@@ -808,57 +790,12 @@ fn prepare_er_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    let theme = execution.native_family_theme();
-    let native = theme.map(|theme| {
-        crate::er::ErNativeStyle::resolve(
-            theme,
-            &meta.effective_config,
-            execution.family.session().canvas_background(),
-        )
-    });
-    let font_family = crate::config::config_font_family_css(&meta.effective_config);
-    let config = crate::er::ErConfigView::new(&meta.effective_config);
-    let backend = execution.layout_backend();
-    let relationship_html_labels =
-        config.relationship_html_labels(backend == GraphLayoutBackend::Swimlane);
-    let settings = config.layout_settings_with_native_style(
-        &model.direction,
-        Some(&font_family),
-        native.as_ref(),
-        relationship_html_labels,
-    );
-    let crate::er::ErPreparedLayout {
-        layout,
-        route_contract,
-    } = crate::er::layout_er_diagram_typed(
-        model,
-        meta.effective_config.as_config(),
-        backend,
-        execution.text_measurer(),
-        #[cfg(feature = "layout-elk")]
-        execution.elk_operation_seed(),
-        settings,
-        #[cfg(feature = "layout-shoal")]
-        Some(execution),
-        execution.work_meter(),
-        #[cfg(feature = "layout-layered")]
-        execution
-            .family
-            .session()
-            .supports_capability(crate::RenderCapability::LayoutDagre),
-    )?;
-    let entity_theme = crate::er::ErEntityThemePlan::resolve(
-        &meta.effective_config,
-        theme.zip(native),
-        relationship_html_labels,
-        model,
-        layout.svg_layout(),
-        execution.work_meter_ref(),
-    )?;
+    let (layout, routes, entity_theme) =
+        crate::er::prepare_er_diagram(model, &meta.effective_config, execution)?;
     Ok(BuiltinFamilyArtifact::Er(Box::new(ErFamilyArtifact {
         pair: FamilyPair::new(model, layout),
         entity_theme,
-        route_contract,
+        routes,
     })))
 }
 
@@ -997,11 +934,6 @@ fn prepare_requirement_family<'parsed>(
             execution.text_measurer(),
             paint_theme.css(),
             &execution.work_meter(),
-            #[cfg(any(
-                feature = "layout-elk",
-                feature = "layout-layered",
-                feature = "layout-shoal"
-            ))]
             Some(execution),
         )?;
     Ok(BuiltinFamilyArtifact::Requirement(Box::new(
@@ -1019,36 +951,13 @@ fn prepare_class_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    let native = execution.native_family_theme();
-    let relation_theme = crate::class::ClassRelationThemePlan::resolve(
-        native,
-        &meta.effective_config,
-        execution.family.session().canvas_background(),
-    );
-    let typography_theme =
-        crate::class::ClassTextThemePlan::resolve(native, &meta.effective_config);
-    let mut render_config =
-        crate::class::ClassRenderConfig::resolve(&meta.effective_config, &typography_theme);
-    if let Some(native) = native {
-        render_config = render_config.with_native_style(native, &meta.effective_config);
-    }
-    let (layout, prepared_labels, route_contract) = crate::layout_class_typed_by_engine(
-        model,
-        &meta.effective_config,
-        execution,
-        &render_config,
-    )?;
-    let node_visual_plan =
-        crate::class::ClassNodeVisualPlan::resolve(model, execution.work_meter_ref())?;
+    let (layout, routes, render_plan) =
+        crate::class::prepare_class_diagram(model, &meta.effective_config, execution)?;
     Ok(BuiltinFamilyArtifact::Class(Box::new(
         ClassFamilyArtifact {
             pair: FamilyPair::new(model, layout),
-            prepared_labels,
-            route_contract,
-            relation_theme,
-            typography_theme,
-            render_config,
-            node_visual_plan,
+            routes,
+            render_plan,
         },
     )))
 }

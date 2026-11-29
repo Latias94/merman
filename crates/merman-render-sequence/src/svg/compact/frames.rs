@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use merman_model::families::sequence::{
-    SequenceControlKind, SequenceControlRole, SequenceDiagramModel,
+    SequenceControlKind, SequenceControlRole, SequenceDiagramModel, SequenceMessagePayload,
 };
 use merman_render_core::{
     Bounds, LayoutNode,
@@ -13,14 +13,15 @@ use rustc_hash::FxHashMap;
 use super::super::{
     SequenceEmitCheckpoints, SequenceSvgRequest,
     block_text::{block_row_dy, display_block_label, wrap_svg_text_lines},
-    blocks::{BlockLabelBox, block_frame_lines},
+    blocks::{BlockLabelBox, block_frame_lines, block_label_box_height},
     control_paint::include_control_stroke_bounds,
+    frames::{Background, visit_block_backgrounds},
     settings::SequenceRenderSettings,
 };
 use super::{
-    Item, Label, Projected, Result, ScenePaint, SceneRole, SceneStroke, SceneTextAnchor,
-    SceneTextBaseline, TextRole, admit_text, admit_token, allow_message, invalid, resolved_color,
-    stroke, unsupported,
+    Item, Label, Projected, Result, SceneBox, SceneColor, ScenePaint, SceneRect, SceneRole,
+    SceneStroke, SceneTextAnchor, SceneTextBaseline, TextRole, admit_text, admit_token,
+    allow_message, invalid, resolved_color, resolved_fill, solid, stroke, unsupported,
 };
 use crate::{
     frame::SequenceFrameLayout,
@@ -50,30 +51,46 @@ struct OpenFrame<'a> {
     next_section: usize,
 }
 
+#[derive(Default)]
+pub(super) struct MessageAdmission {
+    pub(super) rect_count: usize,
+    pub(super) has_visible_autonumber: bool,
+}
+
 pub(super) fn admit_messages(
     model: &SequenceDiagramModel,
     prepared: &SequencePreparedArtifact,
     meter: &OperationWorkMeter,
-) -> Result<()> {
+) -> Result<MessageAdmission> {
     let checks = SequenceEmitCheckpoints::for_emit(meter);
     let missing = || unsupported(meter, "sequence-frame-placement");
     let mut frames = prepared.layout().frames.iter().enumerate();
     let mut open = Vec::<OpenFrame<'_>>::new();
+    let mut admission = MessageAdmission::default();
     for (index, message) in model.messages.iter().enumerate() {
         checks.checkpoint_loop(index)?;
         admit_token(&message.id, meter)?;
         let Some(control) = message.control_semantics() else {
             allow_message(message, meter)?;
+            if let SequenceMessagePayload::Autonumber(directive) = &message.message {
+                admission.has_visible_autonumber |= directive.visible;
+            }
             continue;
         };
-        if !matches!(
-            control.kind,
-            SequenceControlKind::Loop | SequenceControlKind::Alt
-        ) {
-            return Err(unsupported(meter, "sequence-control"));
-        }
-        if prepared.native().is_some() {
-            return Err(unsupported(meter, "sequence-native-frame"));
+        match control.kind {
+            SequenceControlKind::Rect => {
+                admission.rect_count += usize::from(control.role == SequenceControlRole::Start);
+                continue;
+            }
+            SequenceControlKind::ParOver => {
+                return Err(unsupported(meter, "sequence-control"));
+            }
+            SequenceControlKind::Loop
+            | SequenceControlKind::Alt
+            | SequenceControlKind::Opt
+            | SequenceControlKind::Par
+            | SequenceControlKind::Critical
+            | SequenceControlKind::Break => {}
         }
         match control.role {
             SequenceControlRole::Start => {
@@ -119,13 +136,81 @@ pub(super) fn admit_messages(
     if !open.is_empty() || frames.next().is_some() {
         return Err(missing());
     }
-    Ok(())
+    Ok(admission)
+}
+
+pub(super) fn project_backgrounds(
+    projected: &mut Projected<'_>,
+    model: &SequenceDiagramModel,
+    prepared: &SequencePreparedArtifact,
+    nodes: &FxHashMap<&str, &LayoutNode>,
+    rect_default_fill: &str,
+    rect_count: usize,
+) -> Result<()> {
+    let native_frames = prepared
+        .native()
+        .map(|native| (native, prepared.layout().frames.as_slice()));
+    if rect_count == 0 && native_frames.is_none_or(|(_, frames)| frames.is_empty()) {
+        return Ok(());
+    }
+
+    let meter = projected.meter;
+    meter.charge_emit_work(model.messages.len())?;
+    if native_frames.is_none() && rect_count > 1 {
+        meter.charge_emit_work(rect_count.saturating_mul(rect_count.ilog2() as usize + 1))?;
+    }
+    let start = projected.items.len();
+    let mut placed_rects = 0;
+    visit_block_backgrounds(
+        model,
+        nodes,
+        rect_default_fill,
+        native_frames,
+        SequenceEmitCheckpoints::for_emit(meter),
+        |background| {
+            let (bounds, radius, fill) = match background {
+                Background::Control(frame, native) => (
+                    SceneBox {
+                        x: frame.x,
+                        y: frame.y,
+                        width: frame.width,
+                        height: frame.height,
+                    },
+                    native.form.container_radius,
+                    Some(solid(native.container)),
+                ),
+                Background::Rect(rect) => {
+                    placed_rects += 1;
+                    (
+                        SceneBox {
+                            x: rect.x,
+                            y: rect.y,
+                            width: rect.width,
+                            height: rect.height,
+                        },
+                        0.0,
+                        resolved_fill(rect.fill, meter)?,
+                    )
+                }
+            };
+            projected.item(Item::Rect(SceneRect {
+                bounds,
+                radius,
+                paint: ScenePaint { fill, stroke: None },
+            }))
+        },
+    )?;
+    if placed_rects != rect_count {
+        return Err(unsupported(meter, "sequence-frame-placement"));
+    }
+    projected.group(SceneRole::Depth, start)
 }
 
 pub(super) struct FrameProjection<'a> {
     widths: FxHashMap<String, f64>,
     stroke: SceneStroke,
-    keyword_paint: ScenePaint,
+    keyword_fill: SceneColor,
+    keyword_stroke: SceneStroke,
     style: &'a TextStyle,
     drawn_style: TextStyle,
     measurer: &'a dyn TextMeasurer,
@@ -150,10 +235,10 @@ impl<'a> FrameProjection<'a> {
         let typography = prepared.typography();
         let compat = typography.compat_binding();
         let border = resolved_color(&compat.label_box_border, meter)?;
-        let keyword_paint = ScenePaint {
-            fill: Some(resolved_color(&compat.label_box_fill, meter)?),
-            stroke: Some(stroke(border, 1.0)),
-        };
+        let width = prepared
+            .native()
+            .map(|theme| f64::from(theme.form.stroke_width as f32));
+        let keyword_fill = resolved_color(&compat.label_box_fill, meter)?;
 
         // Admit both actor passes, the message scan, and its two width-table projections.
         // Preparation already charges the text envelope for layout and SVG replay.
@@ -171,14 +256,15 @@ impl<'a> FrameProjection<'a> {
         let style = typography.loop_label().measurement_style();
         Ok(Self {
             widths,
-            stroke: stroke(border, 2.0),
-            keyword_paint,
+            stroke: stroke(border, width.unwrap_or(2.0)),
+            keyword_fill,
+            keyword_stroke: stroke(border, width.unwrap_or(1.0)),
             style,
             drawn_style: sequence_drawn_text_style(style, request.config),
             measurer: request.measurer,
             label_box_width: metrics.width(),
             label_box_drawn_width: metrics.drawn_width(),
-            label_box_height: settings.label_box_height,
+            label_box_height: block_label_box_height(metrics, settings.label_box_height),
             box_margin: settings.box_margin,
             box_text_margin: settings.box_text_margin,
             wrap_padding: settings.wrap_padding,
@@ -213,8 +299,19 @@ impl<'a> FrameProjection<'a> {
             self.label_box_height,
             self.box_text_margin,
         );
-        include_control_stroke_bounds(&mut self.bounds, label_box.bounds(), 1.0, true);
-        projected.keyword_box(label_box.points, self.keyword_paint)?;
+        include_control_stroke_bounds(
+            &mut self.bounds,
+            label_box.bounds(),
+            self.keyword_stroke.width,
+            true,
+        );
+        projected.keyword_box(
+            label_box.points,
+            ScenePaint {
+                fill: Some(self.keyword_fill),
+                stroke: Some(self.keyword_stroke),
+            },
+        )?;
         projected.item(Item::Text {
             label: Label {
                 text: Cow::Borrowed(frame.kind.keyword()),

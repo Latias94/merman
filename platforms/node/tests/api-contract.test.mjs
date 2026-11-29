@@ -841,6 +841,30 @@ test("binding option defaults can exhaust an otherwise admissible byte or member
   assert.equal(Object.hasOwn(members, "version"), false);
 });
 
+test("binding options classify isolated surrogates against the remaining JSON wire budget", async () => {
+  const limits = NODE_TRANSPORT_LIMITS.binding_options;
+  const rejectOptions = (bindingOptions, message) =>
+    assert.rejects(publicApi.createNodeEngine({ bindingOptions }), {
+      code: "MERMAN_INVALID_TRANSPORT", message,
+    });
+  const wireError = new RegExp(`bindingOptions exceeds the ${limits.max_utf8_bytes}-byte wire limit`);
+
+  for (const [options, trailingBytes] of [
+    [(padding) => ({ padding, value: "\ud800\u0000é" }), 1],
+    [(padding) => ({ padding, ["é\udc00"]: null }), ":null}".length],
+  ]) {
+    const throughStringEnd = Buffer.byteLength(JSON.stringify(options(""))) - trailingBytes;
+    const padding = "\u0000" + "x".repeat(limits.max_utf8_bytes - throughStringEnd - 6);
+    await rejectOptions(options(padding), /isolated UTF-16 surrogate/i);
+    await rejectOptions(options(`${padding}x`), wireError);
+  }
+
+  const tail = "x".repeat(limits.max_string_utf8_bytes - 2);
+  for (const firstCharacter of ["\ufffd", "\ud800"]) {
+    await rejectOptions({ padding: "prefix", value: firstCharacter + tail }, wireError);
+  }
+});
+
 test("native and WASM constructors use identical bounded snapshots without mutating input", async () => {
   const limits = NODE_TRANSPORT_LIMITS.binding_options;
   const shared = Object.freeze([Object.freeze({ escaped: '"\\\u0000é😀' })]);

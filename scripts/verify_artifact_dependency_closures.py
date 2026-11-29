@@ -405,6 +405,7 @@ SEMANTIC_CLAIMS = (
             "getrandom",
             "js-sys",
             "pest",
+            "roxmltree",
             "serde-wasm-bindgen",
             "serde-saphyr",
             "serde_yaml",

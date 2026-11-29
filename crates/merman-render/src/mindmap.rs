@@ -5,16 +5,10 @@ use merman_model::{
 };
 pub(crate) use merman_render_graph::mindmap::MindmapPreparedArtifact;
 use merman_render_graph::mindmap::{
-    MindmapLayoutBackend, MindmapLayoutContext, MindmapSwimlaneGeometry, prepare_mindmap_diagram,
+    MindmapLayoutBackend, MindmapLayoutContext, prepare_mindmap_diagram,
 };
-use std::sync::Arc;
 
-use crate::{
-    LayoutExecution, Result,
-    layout_backend::GraphLayoutBackend,
-    model::{LayoutEdge, LayoutNode},
-    resources::OperationWorkMeter,
-};
+use crate::{LayoutExecution, Result, layout_backend::GraphLayoutBackend};
 
 #[cfg(test)]
 mod tests;
@@ -37,7 +31,13 @@ pub(crate) fn prepare(
                 .session()
                 .supports_capability(crate::RenderCapability::LayoutDagre),
         },
-        GraphLayoutBackend::Swimlane => MindmapLayoutBackend::Swimlane(solve_swimlane),
+        GraphLayoutBackend::Swimlane => {
+            #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+            let outline_size = Some(merman_render_flow::swimlane::bpmn_outline_size as _);
+            #[cfg(not(any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+            let outline_size = None;
+            MindmapLayoutBackend::Swimlane(outline_size)
+        }
         #[cfg(feature = "layout-dagre")]
         GraphLayoutBackend::Dagre => MindmapLayoutBackend::Dagre,
         #[cfg(feature = "layout-cytoscape")]
@@ -58,42 +58,8 @@ pub(crate) fn prepare(
             backend,
             text_measurer: execution.text_measurer(),
             math_renderer: execution.math_renderer(),
-            measure_math_label: crate::graph_label::flowchart_label_metrics_for_layout,
+            create_text_layout: crate::graph_label::FAMILY_CREATE_TEXT_LAYOUT,
             work_meter: execution.family.session().work_meter(),
         },
     )
-}
-
-fn solve_swimlane(
-    measured: &[(&LayoutNode, &str)],
-    edges: &[LayoutEdge],
-    config: &PresentationConfig,
-    work_meter: Arc<OperationWorkMeter>,
-) -> Result<MindmapSwimlaneGeometry> {
-    let placed = crate::swimlane::layout_flat(measured, edges, config, work_meter)?;
-    let nodes = placed
-        .nodes
-        .into_iter()
-        .map(|node| LayoutNode {
-            id: node.id,
-            x: node.x,
-            y: node.y,
-            width: node.width,
-            height: node.height,
-            is_cluster: false,
-            label_width: Some(node.label_width),
-            label_height: Some(node.label_height),
-        })
-        .collect();
-    let edge_points = placed
-        .edges
-        .into_iter()
-        .map(|edge| (edge.id, edge.points))
-        .collect();
-    Ok(MindmapSwimlaneGeometry {
-        nodes,
-        edge_points,
-        lanes: placed.lanes,
-        bounds: placed.bounds,
-    })
 }

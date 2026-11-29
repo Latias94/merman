@@ -24,6 +24,7 @@ const TRANSPORT_TARGETS: &[(&str, &str)] = &[
 ];
 const HOST_TRANSPORT_PACKAGES: &[&str] = &["merman-ffi", "merman-uniffi"];
 const EMPTY_DEFAULT_PACKAGES: &[&str] = &[
+    "dugong-graphlib",
     "merman-analysis",
     "merman-android-jni",
     "merman-ascii",
@@ -484,7 +485,7 @@ const DEPENDENCY_FEATURE_CONTRACTS: &[DependencyFeatureContract] = &[
     },
     DependencyFeatureContract {
         package: "dugong",
-        dependency: "serde_json",
+        dependency: "dugong-graphlib",
         expected_features: &[],
         expected_uses_default_features: None,
     },
@@ -1312,6 +1313,39 @@ impl FeatureGraph {
             ),
             ("merman", Vec::new(), "facade-base"),
             ("merman", vec!["svg".to_string()], "facade-svg"),
+            (
+                "merman-render",
+                vec![
+                    "diagram-class".to_string(),
+                    "diagram-er".to_string(),
+                    "diagram-state".to_string(),
+                    "merman-render-graph/layout-grid".to_string(),
+                    "merman-render-graph/layout-layered".to_string(),
+                ],
+                "graph-layout-provider-unification",
+            ),
+            (
+                "merman-render",
+                vec![
+                    "diagram-architecture".to_string(),
+                    "diagram-c4".to_string(),
+                    "diagram-requirement".to_string(),
+                    "diagram-usecase".to_string(),
+                    "layout-cytoscape".to_string(),
+                    "merman-render-graph/layout-shoal".to_string(),
+                ],
+                "graph-shoal-provider-unification",
+            ),
+            (
+                "merman-render-core",
+                vec!["layout-swimlane".to_string()],
+                "swimlane-measured-layout",
+            ),
+            (
+                "merman-render-flow",
+                vec!["layout-swimlane".to_string()],
+                "swimlane-flow-adapter",
+            ),
             ("merman-lsp", Vec::new(), "lsp-library"),
             ("merman-lsp", vec!["stdio".to_string()], "lsp-stdio"),
         ] {
@@ -2103,6 +2137,7 @@ mod tests {
     use super::*;
     use crate::cmd::artifact_profiles::CargoDependency;
     use std::path::PathBuf;
+    use std::sync::OnceLock;
 
     const CLI_RELEASE_FEATURES: &[&str] = &[
         "all-diagrams",
@@ -2190,36 +2225,19 @@ mod tests {
         }
     }
 
-    fn manifest_feature_graph() -> FeatureGraph {
-        let root = super::super::workspace_root();
-        graph(
-            PUBLIC_FEATURE_ALLOWLIST_EXTRAS
-                .iter()
-                .map(|(name, _)| {
-                    let mut package = package(name, &[]);
-                    let directory = if *name == "roughr-merman" {
-                        "roughr"
-                    } else {
-                        name
-                    };
-                    package.manifest_path = root.join("crates").join(directory).join("Cargo.toml");
-                    let source = std::fs::read_to_string(&package.manifest_path).unwrap();
-                    let manifest = toml::from_str::<toml::Table>(&source).unwrap();
-                    package.features = manifest
-                        .get("features")
-                        .unwrap()
-                        .clone()
-                        .try_into()
-                        .unwrap();
-                    package
-                })
-                .collect(),
-        )
+    fn workspace_feature_graph() -> FeatureGraph {
+        static WORKSPACE: OnceLock<FeatureGraph> = OnceLock::new();
+        FeatureGraph {
+            packages: WORKSPACE
+                .get_or_init(|| FeatureGraph::load().unwrap())
+                .packages
+                .clone(),
+        }
     }
 
     #[test]
     fn workspace_manifests_satisfy_static_feature_owner_contracts() {
-        let graph = manifest_feature_graph();
+        let graph = workspace_feature_graph();
         graph.validate_public_feature_allowlists().unwrap();
         graph.validate_facade_cargo_aggregates().unwrap();
         graph
@@ -2311,7 +2329,7 @@ mod tests {
             ("merman-wasi", "bundled-fonts", "native-fonts"),
             ("merman-uniffi", "system-fonts", "svg"),
         ] {
-            let mut graph = manifest_feature_graph();
+            let mut graph = workspace_feature_graph();
             graph
                 .packages
                 .get_mut(name)
@@ -2338,7 +2356,7 @@ mod tests {
             for feature in contract.features.iter().filter(|feature| {
                 matches!(**feature, "native-fonts" | "bundled-fonts" | "system-fonts")
             }) {
-                let mut graph = manifest_feature_graph();
+                let mut graph = workspace_feature_graph();
                 graph
                     .packages
                     .get_mut(contract.package)
@@ -3228,7 +3246,7 @@ mod tests {
 
     #[test]
     fn strict_singletons_follow_declared_features_without_weakening_production_contracts() {
-        let mut graph = diagram_selector_contract_graph();
+        let mut graph = workspace_feature_graph();
         let partial = package(
             "private-partial-package",
             &[
@@ -3286,7 +3304,7 @@ mod tests {
 
     #[test]
     fn markup_matrix_covers_empty_leaves_and_full_without_diagram_selectors() {
-        let graph = diagram_selector_contract_graph();
+        let graph = workspace_feature_graph();
         graph.validate_diagram_selectors().unwrap();
         let cases = graph.build_cases(false, &[]).unwrap();
         let markup = cases
@@ -3341,7 +3359,7 @@ mod tests {
 
     #[test]
     fn wasi_build_cases_use_wasip1_without_expanding_the_representative_matrix() {
-        let graph = manifest_feature_graph();
+        let graph = workspace_feature_graph();
         let representative = graph.build_cases(false, &[]).unwrap();
         assert!(
             !representative

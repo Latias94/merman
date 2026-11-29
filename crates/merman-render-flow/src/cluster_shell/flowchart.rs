@@ -1,6 +1,6 @@
 //! Complete ordinary and Agentflow cluster layers on the bounded SVG sink.
 
-use kurbo::{Point, Vec2};
+use kurbo::{Point, Size, Vec2};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     LayoutCluster, Result,
@@ -27,7 +27,7 @@ use rustc_hash::FxHashMap;
 
 use super::{
     ClusterHandDrawn, ClusterShellForm, ClusterShellPaint, PaintedClusterFrame,
-    cluster_container_radius, write_cluster_shell,
+    cluster_container_radius, cluster_title_origin, write_cluster_shell,
 };
 use crate::{
     document::FlowchartDocumentId,
@@ -246,7 +246,9 @@ impl FlowchartClusterSvg<'_> {
             }
         } else {
             ClusterShellForm::Flowchart {
-                inline_fill: self.canonical_axis && self.palette.color_count() > 0,
+                inline_fill: self
+                    .palette
+                    .inlines_flowchart_cluster_fill(self.canonical_axis),
             }
         };
         write_cluster_shell(
@@ -420,17 +422,17 @@ impl FlowchartClusterTitle<'_> {
         let label_h = painted_markdown
             .map_or(layout.title_label.height, |metrics| metrics.height)
             .max(0.0);
-        let (label_left, label_top) = if canonical_group_title {
-            (
-                layout.title_label.x + translation.x - group_origin.x - label_w / 2.0,
-                layout.title_label.y + translation.y - group_origin.y - label_h / 2.0,
-            )
-        } else {
-            (
-                layout.x + translation.x - group_origin.x - label_w / 2.0,
-                frame_top + layout.title_margin_top.max(0.0),
-            )
-        };
+        let Point {
+            x: label_left,
+            y: label_top,
+        } = cluster_title_origin(
+            layout,
+            Size::new(label_w, label_h),
+            frame_top,
+            canonical_group_title,
+            translation,
+            group_origin,
+        );
         let _ = write!(
             out,
             r#"<g class="cluster-label" transform="translate({},{})""#,

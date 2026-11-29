@@ -4,14 +4,13 @@ use merman_model::family::DiagramFamilyId;
 use roxmltree::{Document, Node};
 
 use super::{
-    PREPARED_MATH_NATIVE_CLASS, PREPARED_MATH_OCCURRENCE_ATTRIBUTE, PreparedMathEvidenceLease,
+    LEGACY_NATIVE_ATTRIBUTE, NATIVE_ATTRIBUTE, PREPARED_MATH_NATIVE_CLASS,
+    PREPARED_MATH_OCCURRENCE_ATTRIBUTE, PreparedMathEvidenceLease, projection_error,
 };
+use crate::Result;
 use crate::svg_css::sanitize_svg_id;
 use crate::svg_scan::{checkpoint_loop, find_tag_end_with_checkpoints};
-use crate::{Error, Result};
 
-const NATIVE_ATTRIBUTE: &str = "data-merman-prepared-math-native";
-const LEGACY_NATIVE_ATTRIBUTE: &str = "data-merman-math-native";
 const SWITCH_ATTRIBUTE: &str = "data-merman-prepared-math-switch";
 
 #[cfg(test)]
@@ -340,13 +339,10 @@ fn format_number(value: f64) -> String {
     }
 }
 
-fn projection_error(message: impl Into<String>) -> Error {
-    Error::svg_postprocess("prepared-math-projection", message)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Error;
     use crate::math::{PreparedMathNativeProjection, PreparedMathProjectionFingerprint};
     use std::sync::Arc;
 

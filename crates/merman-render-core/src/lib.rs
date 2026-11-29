@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "css-style")]
+#[cfg(feature = "config")]
 #[doc(hidden)]
 pub mod config;
 #[cfg(all(feature = "euclid-geometry", feature = "layout-dagre"))]
@@ -34,6 +34,9 @@ pub mod html;
 #[doc(hidden)]
 pub mod icon_registry;
 mod layout;
+#[cfg(feature = "resources")]
+#[doc(hidden)]
+pub mod layout_backend;
 #[cfg(feature = "resources")]
 #[doc(hidden)]
 pub mod layout_work;
@@ -106,6 +109,9 @@ pub mod svg_validation;
 #[cfg(feature = "svg-parse")]
 #[doc(hidden)]
 pub mod svg_xml;
+#[cfg(feature = "layout-swimlane")]
+#[doc(hidden)]
+pub mod swimlane;
 #[cfg(feature = "css-style")]
 #[doc(hidden)]
 pub mod text;
@@ -117,15 +123,17 @@ pub mod theme_svg;
 pub mod xml;
 #[cfg(any(feature = "icon-registry", feature = "svg-output"))]
 mod xml_chars;
+#[cfg(any(feature = "icon-registry", feature = "svg-parse"))]
+mod xml_namespace;
 
 pub use geometry::{Bounds, LayoutPoint};
-#[doc(hidden)]
-pub use layout::measure_layout_bounds;
 pub use layout::{EdgePaintGeometry, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode};
 #[doc(hidden)]
 pub use layout::{
     SwimlaneDirection, SwimlaneEdgeLayout, SwimlaneLaneLayout, SwimlaneNodeLayout,
     SwimlaneTitleRect,
 };
+#[doc(hidden)]
+pub use layout::{layout_bounds, measure_layout_bounds};
 #[cfg(feature = "resources")]
 pub use render_error::{Error, RenderCapability, RenderCapabilityPolicy, Result};

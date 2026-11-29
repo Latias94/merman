@@ -18,7 +18,8 @@ third-party-bundle = true
 [features]
 default = []
 benchmark-stages = ["merman-model?/benchmark-stages"]
-css-style = ["dep:cssparser", "dep:merman-markup", "dep:merman-model", "dep:serde_json", "dep:unicode-segmentation"]
+config = ["dep:merman-model", "dep:serde_json"]
+css-style = ["config", "dep:cssparser", "dep:merman-markup", "dep:unicode-segmentation"]
 error-diagram = ["root-svg", "text-layout"]
 euclid-geometry = ["dep:euclid"]
 graph-layout = ["dep:kurbo"]
@@ -33,6 +34,7 @@ layout-elk = ["resources", "dep:merman-layout-elk"]
 layout-grid = ["graph-layout", "resources", "dep:serde_json"]
 layout-shoal = ["route-paint", "dep:merman-layout-shoal"]
 layout-layered = ["graph-layout", "resources"]
+layout-swimlane = ["config", "resources", "dep:indexmap"]
 markdown-labels = ["html", "xhtml-labels", "dep:pulldown-cmark"]
 math = [
     "math-labels", "dep:kurbo", "dep:quick-xml", "dep:roxmltree",
@@ -42,7 +44,7 @@ math = [
 math-labels = ["html", "text-layout", "dep:sha2"]
 native-typography = ["css-style"]
 paint-scene = ["css-style", "svg-output"]
-prepared-math-svg = ["math-labels", "svg-validation"]
+prepared-math-svg = ["math-labels", "svg-validation", "dep:roxmltree"]
 resources = ["dep:merman-model", "dep:thiserror"]
 resources-agentflow = ["resources", "merman-model/diagram-agentflow"]
 resources-class = ["resources", "merman-model/diagram-class"]
@@ -55,7 +57,7 @@ root-svg = ["svg-output", "css-style"]
 rough-svg = ["svg-output", "dep:kurbo", "dep:roughr"]
 shoal-bridge = ["graph-layout", "layout-shoal", "svg-output"]
 styled-html-labels = ["xhtml-labels", "dep:svgtypes"]
-svg-animation = ["svg-output", "dep:roxmltree", "dep:svgtypes"]
+svg-animation = ["svg-parse", "dep:svgtypes"]
 svg-bounds = []
 svg-css-postprocess = ["svg-parse", "dep:cssparser"]
 svg-edge-parity = ["css-style", "svg-bounds", "svg-output", "dep:kurbo"]
@@ -70,7 +72,7 @@ text-layout = ["css-style", "dep:thiserror", "dep:unicode-linebreak", "dep:unico
 theme-elevation = ["theme-svg", "dep:kurbo"]
 theme-label-background = ["theme-svg", "dep:kurbo", "dep:svgtypes"]
 theme-svg = ["svg-output", "dep:merman-theme-contract"]
-xhtml-labels = ["svg-parse", "text-layout", "dep:roxmltree"]
+xhtml-labels = ["svg-parse", "text-layout"]
 
 [dependencies]
 cssparser = { workspace = true, optional = true }
@@ -78,6 +80,7 @@ data-url = { workspace = true, optional = true }
 dugong = { workspace = true, optional = true }
 euclid = { workspace = true, optional = true }
 imagesize = { workspace = true, optional = true }
+indexmap = { workspace = true, optional = true }
 kurbo = { workspace = true, optional = true }
 memchr = { workspace = true, optional = true }
 manatee = { workspace = true, optional = true }

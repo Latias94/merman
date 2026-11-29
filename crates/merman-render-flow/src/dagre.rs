@@ -111,6 +111,11 @@ pub fn extract_descendants(
     Ok(out)
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 #[derive(Debug, Clone)]
 struct FlowchartClusterDbEntry {
     anchor_id: String,
@@ -186,6 +191,11 @@ pub fn flowchart_find_non_cluster_child(
     Ok(reserve)
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 fn flowchart_is_node_in_extractable_cluster(
     graph: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
     node_id: &str,
@@ -210,6 +220,11 @@ fn flowchart_is_node_in_extractable_cluster(
     Ok(false)
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 fn flowchart_find_safe_anchor_node(
     graph: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
     cluster_id: &str,
@@ -255,12 +270,16 @@ fn flowchart_find_safe_anchor_node(
     Ok(None)
 }
 
-pub fn adjust_flowchart_clusters_and_edges(
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
+fn adjust_flowchart_clusters_and_edges_with(
     graph: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
     work_control: &mut OperationLayoutWorkControl,
-) -> Result<std::collections::HashMap<String, bool>> {
-    use serde_json::Value;
-
+    mut record_cluster_hints: impl FnMut(&mut EdgeLabel, Option<String>, Option<String>),
+) -> Result<HashMap<String, bool>> {
     fn is_descendant(
         node_id: &str,
         cluster_id: &str,
@@ -405,26 +424,30 @@ pub fn adjust_flowchart_clusters_and_edges(
         // and therefore cycle-breaking determinism in Dagre's acyclic pass.
         let _ = graph.remove_edge_key(&ek);
 
-        if v != ek.v {
+        let from_cluster = if v != ek.v {
             if let Some(parent) = graph.parent(&v)
                 && let Some(entry) = cluster_db.get_mut(parent)
             {
                 entry.external_connections = true;
             }
-            edge_label
-                .extras
-                .insert("fromCluster".to_string(), Value::String(ek.v.clone()));
-        }
+            Some(ek.v)
+        } else {
+            None
+        };
 
-        if w != ek.w {
+        let to_cluster = if w != ek.w {
             if let Some(parent) = graph.parent(&w)
                 && let Some(entry) = cluster_db.get_mut(parent)
             {
                 entry.external_connections = true;
             }
-            edge_label
-                .extras
-                .insert("toCluster".to_string(), Value::String(ek.w.clone()));
+            Some(ek.w)
+        } else {
+            None
+        };
+
+        if from_cluster.is_some() || to_cluster.is_some() {
+            record_cluster_hints(&mut edge_label, from_cluster, to_cluster);
         }
 
         graph.set_edge_named(v, w, ek.name, Some(edge_label));

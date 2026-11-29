@@ -1,14 +1,19 @@
+#[cfg(feature = "prepared-math-svg")]
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+#[cfg(feature = "prepared-math-svg")]
 use roxmltree::{Document, Node};
+#[cfg(feature = "prepared-math-svg")]
 use sha2::{Digest as _, Sha256};
 
-use super::PreparedMathProjectionFingerprint;
-use super::evidence::update_len_prefixed;
-use super::{PREPARED_MATH_NATIVE_CLASS, PreparedMathEvidenceLease, PreparedMathExpectation};
+#[cfg(feature = "prepared-math-svg")]
+use super::{
+    PREPARED_MATH_NATIVE_CLASS, PreparedMathProjectionFingerprint, evidence::update_len_prefixed,
+};
+use super::{PreparedMathEvidenceLease, PreparedMathExpectation};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "prepared-math-svg"))]
 const PREPARED_MATH_NATIVE_CLASS_ATTRIBUTE: &str = r#"class="merman-prepared-math-native""#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +30,7 @@ pub struct PreparedMathTerminalReceipt {
 
 impl PreparedMathTerminalReceipt {
     /// Checks that the final SVG still contains the prepared math geometry and its instances.
+    #[cfg(feature = "prepared-math-svg")]
     pub fn from_terminal_svg(
         svg: &str,
         evidence: &PreparedMathEvidenceLease,
@@ -225,6 +231,19 @@ impl PreparedMathTerminalReceipt {
         }))
     }
 
+    /// Rejects nonempty evidence when native math projection is not compiled.
+    #[cfg(not(feature = "prepared-math-svg"))]
+    pub fn from_terminal_svg(
+        _svg: &str,
+        evidence: &PreparedMathEvidenceLease,
+    ) -> Result<Option<Self>, String> {
+        if evidence.is_empty() {
+            Ok(None)
+        } else {
+            Err("prepared-math receipts require compiled SVG math projection".to_owned())
+        }
+    }
+
     pub fn occurrence_count(&self) -> usize {
         self.occurrences.len()
     }
@@ -234,6 +253,7 @@ impl PreparedMathTerminalReceipt {
     }
 }
 
+#[cfg(feature = "prepared-math-svg")]
 fn native_svg_element(node: Node<'_, '_>, name: &str) -> bool {
     node.is_element()
         && node.tag_name().name() == name
@@ -243,6 +263,7 @@ fn native_svg_element(node: Node<'_, '_>, name: &str) -> bool {
             .is_none_or(|uri| uri == "http://www.w3.org/2000/svg")
 }
 
+#[cfg(feature = "prepared-math-svg")]
 fn use_target<'a>(node: Node<'a, '_>) -> Option<&'a str> {
     // Match usvg and the terminal reference plan: SVG 2 href takes precedence over XLink.
     let href = unqualified_attribute(node, "href")
@@ -250,12 +271,14 @@ fn use_target<'a>(node: Node<'a, '_>) -> Option<&'a str> {
     svgtypes::IRI::from_str(href).ok().map(|iri| iri.0)
 }
 
+#[cfg(feature = "prepared-math-svg")]
 fn unqualified_attribute<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     node.attributes()
         .find(|attribute| attribute.namespace().is_none() && attribute.name() == name)
         .map(|attribute| attribute.value())
 }
 
+#[cfg(feature = "prepared-math-svg")]
 fn same_namespace_context(node: Node<'_, '_>, expected: &HashMap<Option<&str>, &str>) -> bool {
     node.namespaces().len() == expected.len()
         && node
@@ -263,6 +286,7 @@ fn same_namespace_context(node: Node<'_, '_>, expected: &HashMap<Option<&str>, &
             .all(|namespace| expected.get(&namespace.name()) == Some(&namespace.uri()))
 }
 
+#[cfg(feature = "prepared-math-svg")]
 fn artifact_digest(svg: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     update_len_prefixed(&mut hasher, b"merman-prepared-math-terminal-artifact-v1");
@@ -270,7 +294,7 @@ fn artifact_digest(svg: &str) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "prepared-math-svg"))]
 mod tests {
     use super::*;
     use crate::math::PreparedMathOccurrenceId;

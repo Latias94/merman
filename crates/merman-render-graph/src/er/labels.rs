@@ -13,6 +13,7 @@ use merman_render_core::{
     Bounds, Error, Result,
     config::config_bool,
     resources::{OperationWorkMeter, PreparedTextRetainedReservation},
+    svg_xml::prepared_fragment::{self, FragmentEvent},
     text::{
         self, MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX, TextMeasurer, TextMetrics, TextStyle, WrapMode,
         html_wrap::HtmlWhiteSpace,
@@ -268,23 +269,32 @@ impl ErBoxLabel {
         if let Some(text) = flattened_first_row {
             // Apply erBox's one post-createText textContent mutation to the exact shared
             // serialization. Untouched rows retain the shared writer's word attributes.
-            let range = {
-                let document =
-                    roxmltree::Document::parse(&markup).map_err(|error| Error::InvalidModel {
-                        message: format!("invalid ER createText projection: {error}"),
-                    })?;
-                document
-                    .root_element()
-                    .first_element_child()
-                    .map(|row| row.range())
-            };
-            if let Some(range) = range {
-                let row = &markup[range.clone()];
-                if !row.ends_with("/>") {
-                    let opening_end = range.start + row.find('>').expect("SVG row opening") + 1;
-                    let closing_start = range.end - "</tspan>".len();
-                    markup.replace_range(opening_end..closing_start, &escape_xml(text));
+            let mut seen_row = false;
+            let mut opening_end = None;
+            let mut range = None;
+            prepared_fragment::visit(&markup, None, &mut |depth, event| {
+                if depth != 1 {
+                    return Ok(());
                 }
+                match event {
+                    FragmentEvent::Start(row) if !seen_row => {
+                        seen_row = true;
+                        opening_end = (!row.empty).then_some(row.end);
+                    }
+                    FragmentEvent::End(closing_start) => {
+                        if let Some(opening_end) = opening_end.take() {
+                            range = Some(opening_end..closing_start);
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(())
+            })
+            .map_err(|error| Error::InvalidModel {
+                message: format!("invalid ER createText projection: {error}"),
+            })?;
+            if let Some(range) = range {
+                markup.replace_range(range, &escape_xml(text));
             }
         }
         Ok(markup)
@@ -1915,6 +1925,74 @@ mod tests {
         let encoded = super::ErBoxLabel::from_source("A&lt;T&gt;B");
         assert!(encoded.uses_generic_workaround());
         assert_eq!(encoded.rendered_text(), "A<T>B");
+    }
+
+    #[test]
+    fn er_create_text_projection_replaces_only_the_first_row() {
+        use merman_render_core::resources::{
+            OperationWorkMeter, RenderResourcePolicy, ResourceLimitId,
+        };
+        let label = super::ErBoxLabel::from_source("A~T~");
+        let style = "font-family:'A > B';";
+        let rows = [
+            vec![
+                vec![(
+                    "A&lt;T&gt;".to_owned(),
+                    super::MermaidMarkdownWordType::Strong,
+                )],
+                vec![("é & last".to_owned(), super::MermaidMarkdownWordType::Em)],
+            ],
+            vec![
+                vec![],
+                vec![("second".to_owned(), super::MermaidMarkdownWordType::Normal)],
+            ],
+            vec![vec![]],
+            vec![],
+        ];
+        for lines in rows {
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+            let meter = OperationWorkMeter::new(policy);
+            let before = label
+                .prepare_svg_markup(&lines, None, style, &meter)
+                .unwrap();
+            let mut expected = before.clone();
+            let replacement = "é<T> & tail";
+            if let Some(row) = roxmltree::Document::parse(&before)
+                .unwrap()
+                .root_element()
+                .first_element_child()
+            {
+                let range = row.range();
+                let bytes = &before[range.clone()];
+                if !bytes.ends_with("/>") {
+                    let start = range.start + bytes.find('>').unwrap() + 1;
+                    let end = range.end - "</tspan>".len();
+                    expected.replace_range(start..end, &super::escape_xml(replacement));
+                }
+            }
+            let exact = OperationWorkMeter::new(
+                policy
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, before.len())
+                    .unwrap(),
+            );
+            assert_eq!(
+                label
+                    .prepare_svg_markup(&lines, Some(replacement), style, &exact)
+                    .unwrap(),
+                expected,
+            );
+            assert_eq!(exact.used(), before.len());
+            let below = OperationWorkMeter::new(
+                policy
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, before.len() - 1)
+                    .unwrap(),
+            );
+            assert!(matches!(
+                label.prepare_svg_markup(&lines, Some(replacement), style, &below),
+                Err(super::Error::ResourceLimitExceeded(limit))
+                    if limit.limit == "max_layout_work_units" && limit.actual == before.len()
+            ));
+        }
     }
 
     fn er_resource_model() -> merman_model::families::er::ErDiagramModel {

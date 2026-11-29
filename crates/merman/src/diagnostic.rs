@@ -56,10 +56,6 @@ pub struct TerminalRuntimePolicyError {
 }
 
 impl TerminalDiagnostic {
-    pub(crate) const fn is_missing_diagram(&self) -> bool {
-        matches!(&self.error, merman_core::Error::DetectType(_))
-    }
-
     #[must_use]
     pub const fn class(&self) -> TerminalDiagnosticClass {
         match &self.error {
@@ -452,7 +448,6 @@ mod tests {
         assert!(display.len() <= 4 * 1024);
         assert!(!format!("{error:?}").contains('\u{7}'));
         assert_eq!(error.class(), TerminalDiagnosticClass::Parse);
-        assert!(!error.is_missing_diagram());
 
         let details = error.terminal_diagnostic_details();
         assert_eq!(details.code, "GRID_INVALID_COORDINATE");

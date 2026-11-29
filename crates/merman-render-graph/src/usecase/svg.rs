@@ -70,14 +70,42 @@ pub struct UsecaseCanonicalSvg<'a> {
 
 /// Operation context for complete Usecase SVG emission.
 pub struct UsecaseSvgContext<'a> {
-    pub diagram_id: SvgId<'a>,
-    pub viewport: RootViewportContext<'a>,
-    pub work_meter: &'a OperationWorkMeter,
-    pub operation: &'a OperationContext,
-    pub native_theme: Option<&'a FamilyTheme>,
-    pub icon_registry: Option<&'a IconRegistry>,
+    diagram_id: SvgId<'a>,
+    viewport: RootViewportContext<'a>,
+    work_meter: &'a OperationWorkMeter,
+    operation: &'a OperationContext,
+    native_theme: Option<&'a FamilyTheme>,
+    icon_registry: Option<&'a IconRegistry>,
     #[cfg(feature = "layout-shoal")]
-    pub canonical: Option<UsecaseCanonicalSvg<'a>>,
+    canonical: Option<UsecaseCanonicalSvg<'a>>,
+}
+
+impl<'a> UsecaseSvgContext<'a> {
+    pub fn new(
+        diagram_id: SvgId<'a>,
+        viewport: RootViewportContext<'a>,
+        work_meter: &'a OperationWorkMeter,
+        operation: &'a OperationContext,
+        native_theme: Option<&'a FamilyTheme>,
+        icon_registry: Option<&'a IconRegistry>,
+    ) -> Self {
+        Self {
+            diagram_id,
+            viewport,
+            work_meter,
+            operation,
+            native_theme,
+            icon_registry,
+            #[cfg(feature = "layout-shoal")]
+            canonical: None,
+        }
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub fn with_canonical(mut self, canonical: UsecaseCanonicalSvg<'a>) -> Self {
+        self.canonical = Some(canonical);
+        self
+    }
 }
 
 fn config_bool(config: &serde_json::Value, path: &[&str]) -> Option<bool> {

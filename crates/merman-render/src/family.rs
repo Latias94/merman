@@ -415,42 +415,30 @@ impl<'parsed, L> FlowchartFamilyArtifact<'parsed, L> {
 #[cfg(feature = "diagram-class")]
 pub(crate) struct ClassFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed ClassDiagram, ClassDiagramLayout>,
-    prepared_labels: crate::class::ClassPreparedLabels,
-    route_contract: crate::graph_layout::RouteContract,
-    relation_theme: crate::class::ClassRelationThemePlan,
-    typography_theme: crate::class::ClassTextThemePlan,
-    render_config: crate::class::ClassRenderConfig,
-    node_visual_plan: crate::class::ClassNodeVisualPlan,
+    routes: crate::class::ClassRoutes,
+    render_plan: merman_render_graph::class::ClassRenderPlan,
 }
 
 #[derive(Debug)]
 #[cfg(feature = "diagram-c4")]
 pub(crate) struct C4FamilyArtifact<'parsed> {
-    pair: FamilyPair<&'parsed diagrams::c4::C4DiagramModel, C4DiagramLayout>,
-    cluster_theme: crate::c4::C4ClusterThemePlan,
-    typography_theme: crate::c4::C4TypographyThemePlan,
-    text_paint: crate::c4::C4TextPaintPlan,
+    pair: FamilyPair<
+        &'parsed diagrams::c4::C4DiagramModel,
+        merman_render_graph::c4::C4PreparedArtifact,
+    >,
     #[cfg(feature = "layout-shoal")]
     shoal: Option<crate::c4::C4ShoalGeometry>,
 }
 
 #[cfg(feature = "diagram-c4")]
 impl<'parsed> C4FamilyArtifact<'parsed> {
-    pub(crate) const fn text_paint(&self) -> &crate::c4::C4TextPaintPlan {
-        &self.text_paint
-    }
     pub(crate) const fn pair(
         &self,
-    ) -> &FamilyPair<&'parsed diagrams::c4::C4DiagramModel, C4DiagramLayout> {
+    ) -> &FamilyPair<
+        &'parsed diagrams::c4::C4DiagramModel,
+        merman_render_graph::c4::C4PreparedArtifact,
+    > {
         &self.pair
-    }
-
-    pub(crate) const fn cluster_theme(&self) -> &crate::c4::C4ClusterThemePlan {
-        &self.cluster_theme
-    }
-
-    pub(crate) const fn typography_theme(&self) -> &crate::c4::C4TypographyThemePlan {
-        &self.typography_theme
     }
 
     #[cfg(feature = "layout-shoal")]
@@ -461,32 +449,16 @@ impl<'parsed> C4FamilyArtifact<'parsed> {
 
 #[cfg(feature = "diagram-class")]
 impl<'parsed> ClassFamilyArtifact<'parsed> {
-    pub(crate) const fn prepared_labels(&self) -> &crate::class::ClassPreparedLabels {
-        &self.prepared_labels
-    }
-
-    pub(crate) const fn route_contract(&self) -> &crate::graph_layout::RouteContract {
-        &self.route_contract
-    }
-
-    pub(crate) const fn render_config(&self) -> &crate::class::ClassRenderConfig {
-        &self.render_config
-    }
-
-    pub(crate) const fn node_visual_plan(&self) -> &crate::class::ClassNodeVisualPlan {
-        &self.node_visual_plan
-    }
-
     pub(crate) const fn pair(&self) -> &FamilyPair<&'parsed ClassDiagram, ClassDiagramLayout> {
         &self.pair
     }
 
-    pub(crate) const fn relation_theme(&self) -> &crate::class::ClassRelationThemePlan {
-        &self.relation_theme
+    pub(crate) const fn routes(&self) -> &crate::class::ClassRoutes {
+        &self.routes
     }
 
-    pub(crate) const fn typography_theme(&self) -> &crate::class::ClassTextThemePlan {
-        &self.typography_theme
+    pub(crate) const fn render_plan(&self) -> &merman_render_graph::class::ClassRenderPlan {
+        &self.render_plan
     }
 }
 
@@ -952,13 +924,13 @@ pub(crate) type MindmapFamilyArtifact<'parsed> = FamilyPair<
 pub(crate) struct ErFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::er::ErDiagramModel, ErDiagramLayout>,
     entity_theme: crate::er::ErEntityThemePlan,
-    route_contract: crate::graph_layout::RouteContract,
+    routes: crate::er::ErRoutes,
 }
 
 #[cfg(feature = "diagram-er")]
 impl<'parsed> ErFamilyArtifact<'parsed> {
-    pub(crate) const fn route_contract(&self) -> &crate::graph_layout::RouteContract {
-        &self.route_contract
+    pub(crate) const fn routes(&self) -> &crate::er::ErRoutes {
+        &self.routes
     }
 
     pub(crate) const fn pair(
@@ -1034,7 +1006,7 @@ impl<'parsed> GanttFamilyArtifact<'parsed> {
 pub(crate) struct StateFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::state::StateDiagramRenderModel, StateDiagramLayout>,
     label_sidecar: crate::state::StateLabelSidecar,
-    route_contract: crate::graph_layout::RouteContract,
+    routes: crate::state::StateRoutes,
     style: crate::state::StateStylePlan,
 }
 
@@ -1050,8 +1022,8 @@ impl<'parsed> StateFamilyArtifact<'parsed> {
         &self.label_sidecar
     }
 
-    pub(crate) const fn route_contract(&self) -> &crate::graph_layout::RouteContract {
-        &self.route_contract
+    pub(crate) const fn routes(&self) -> &crate::state::StateRoutes {
+        &self.routes
     }
 
     pub(crate) const fn style(&self) -> &crate::state::StateStylePlan {
@@ -1065,9 +1037,8 @@ impl<'parsed> StateFamilyArtifact<'parsed> {
 pub(crate) struct ArchitectureFamilyArtifact<'parsed> {
     pair: FamilyPair<
         &'parsed diagrams::architecture::ArchitectureDiagramModel,
-        ArchitectureDiagramLayout,
+        merman_render_graph::architecture::ArchitecturePreparedArtifact,
     >,
-    group_theme: crate::architecture::ArchitectureGroupThemePlan,
     #[cfg(feature = "layout-shoal")]
     shoal: Option<crate::architecture::ArchitectureShoalGeometry>,
 }
@@ -1079,13 +1050,9 @@ impl<'parsed> ArchitectureFamilyArtifact<'parsed> {
         &self,
     ) -> &FamilyPair<
         &'parsed diagrams::architecture::ArchitectureDiagramModel,
-        ArchitectureDiagramLayout,
+        merman_render_graph::architecture::ArchitecturePreparedArtifact,
     > {
         &self.pair
-    }
-
-    pub(crate) const fn group_theme(&self) -> &crate::architecture::ArchitectureGroupThemePlan {
-        &self.group_theme
     }
 
     #[cfg(feature = "layout-shoal")]
@@ -1682,12 +1649,12 @@ impl BuiltinFamilyArtifact<'_> {
             #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
             #[cfg(feature = "diagram-architecture")]
             Self::Architecture(artifact) => {
-                LayoutProjection::ArchitectureDiagram(artifact.pair.layout())
+                LayoutProjection::ArchitectureDiagram(artifact.pair.layout().layout())
             }
             #[cfg(feature = "diagram-class")]
             Self::Class(artifact) => LayoutProjection::ClassDiagram(artifact.pair.layout()),
             #[cfg(feature = "diagram-c4")]
-            Self::C4(artifact) => LayoutProjection::C4Diagram(artifact.pair.layout()),
+            Self::C4(artifact) => LayoutProjection::C4Diagram(artifact.pair.layout().layout()),
             #[cfg(feature = "diagram-cynefin")]
             Self::Cynefin(artifact) => LayoutProjection::CynefinDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-wardley")]
@@ -2209,20 +2176,11 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                 artifact.shoal().map(|geometry| geometry.placement())
             }
             #[cfg(all(feature = "layout-shoal", feature = "diagram-class"))]
-            BuiltinFamilyArtifact::Class(artifact) => artifact
-                .route_contract()
-                .canonical_routes()
-                .map(|routes| &routes.placement),
+            BuiltinFamilyArtifact::Class(artifact) => artifact.routes().placement(),
             #[cfg(all(feature = "layout-shoal", feature = "diagram-state"))]
-            BuiltinFamilyArtifact::State(artifact) => artifact
-                .route_contract()
-                .canonical_routes()
-                .map(|routes| &routes.placement),
+            BuiltinFamilyArtifact::State(artifact) => artifact.routes().placement(),
             #[cfg(all(feature = "layout-shoal", feature = "diagram-er"))]
-            BuiltinFamilyArtifact::Er(artifact) => artifact
-                .route_contract()
-                .canonical_routes()
-                .map(|routes| &routes.placement),
+            BuiltinFamilyArtifact::Er(artifact) => artifact.routes().placement(),
             #[cfg(all(feature = "layout-shoal", feature = "diagram-requirement"))]
             BuiltinFamilyArtifact::Requirement(artifact) => artifact
                 .pair

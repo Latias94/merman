@@ -114,10 +114,13 @@ pub fn write_measured_svg_title(
     font_weight: Option<u16>,
     width: f64,
 ) {
-    let length =
-        (matches!(lines, [words] if !words.is_empty()) && width.is_finite() && width > 0.0)
-            .then_some(width);
+    let length = measured_svg_title_length(lines, width);
     write_svg_text_source_word_lines_impl(out, lines, Some(style), false, font_weight, length);
+}
+
+pub fn measured_svg_title_length(lines: &[Vec<String>], width: f64) -> Option<f64> {
+    (matches!(lines, [words] if !words.is_empty()) && width.is_finite() && width > 0.0)
+        .then_some(width)
 }
 
 /// Vertical separation between Mermaid's literal SVG label rows, in em.

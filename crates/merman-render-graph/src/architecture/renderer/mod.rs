@@ -6,13 +6,13 @@ mod fcose;
 pub mod labels;
 pub mod metrics;
 mod native_theme;
+mod preparation;
 mod svg;
 mod theme;
 
 pub use css_binding::ArchitectureCssBinding;
-#[cfg(feature = "layout-cytoscape")]
-pub use fcose::layout_architecture_diagram_typed;
 pub use native_theme::ArchitectureNativeStyle;
+pub use preparation::ArchitecturePreparedArtifact;
 #[cfg(feature = "layout-shoal")]
 pub use svg::{
     ArchitectureCanonicalEdge, ArchitectureCanonicalGroup, ArchitectureCanonicalSvg,

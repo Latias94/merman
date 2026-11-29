@@ -63,33 +63,14 @@ fn svg_layout(layout: &FlowchartLayout) -> FlowchartSvgLayout<'_> {
         RouteContract::LayeredDagreFallback => FlowchartSvgRoute::LayeredDagreFallback,
         #[cfg(feature = "layout-layered")]
         RouteContract::Layered(routes) => FlowchartSvgRoute::Layered(routes),
-        #[cfg(all(feature = "diagram-er", feature = "layout-layered"))]
-        RouteContract::ErLayered(_) => FlowchartSvgRoute::Legacy,
-        #[cfg(all(feature = "diagram-state", feature = "layout-layered"))]
-        RouteContract::StateLayered(_) => FlowchartSvgRoute::Legacy,
         #[cfg(feature = "layout-elk")]
         RouteContract::ElkParity => FlowchartSvgRoute::ElkParity,
         #[cfg(feature = "layout-grid")]
         RouteContract::Grid(settings) => FlowchartSvgRoute::Grid(*settings),
-        #[cfg(any(
-            feature = "diagram-flowchart",
-            feature = "diagram-swimlane",
-            feature = "diagram-er"
-        ))]
+        #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
         RouteContract::Swimlane => FlowchartSvgRoute::Swimlane,
         #[cfg(any(feature = "layout-shoal", test))]
         RouteContract::CanonicalAxis(routes) => FlowchartSvgRoute::CanonicalAxis(routes),
-        #[cfg(all(
-            feature = "layout-shoal",
-            any(
-                feature = "diagram-class",
-                feature = "diagram-er",
-                feature = "diagram-requirement",
-                feature = "diagram-state",
-                feature = "diagram-usecase"
-            )
-        ))]
-        RouteContract::CanonicalGraph(_) => FlowchartSvgRoute::Legacy,
     };
     FlowchartSvgLayout {
         nodes: &layout.nodes,
@@ -121,7 +102,7 @@ fn svg_services<'a>(options: &'a SvgExecution<'_>) -> FlowchartSvgServices<'a> {
         diagram_id,
         root_viewport: options.root_viewport(options.family_id(), diagram_id),
         operation: session.operation_context(),
-        work_meter: options.work_meter(),
+        work_meter: session.work_meter(),
         render_seed: options.seed(),
         timing: options.timing(),
         measurer: options.text_measurer(),

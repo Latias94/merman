@@ -360,25 +360,16 @@ mod tests {
         })
     }
 
-    fn self_edge_dummy(name: &str, x: Option<f64>, y: Option<f64>) -> NodeLabel {
-        self_edge_dummy_for(EdgeKey::new("a", "a", Some(name)), x, y)
+    fn self_edge_dummy(name: &str, owner_index: u32, x: Option<f64>, y: Option<f64>) -> NodeLabel {
+        self_edge_dummy_for(EdgeKey::new("a", "a", Some(name)), owner_index, x, y)
     }
 
-    fn self_edge_dummy_for(key: EdgeKey, x: Option<f64>, y: Option<f64>) -> NodeLabel {
-        let mut edge_label = EdgeLabel {
-            width: 12.0,
-            height: 8.0,
-            owner_index: Some(0),
-            ..Default::default()
-        };
-        edge_label.extras.insert(
-            "source".to_string(),
-            serde_json::Value::String(key.name.clone().unwrap_or_default()),
-        );
-        edge_label.extras.insert(
-            "caller".into(),
-            serde_json::json!({ "nested": ["self edge", null] }),
-        );
+    fn self_edge_dummy_for(
+        key: EdgeKey,
+        owner_index: u32,
+        x: Option<f64>,
+        y: Option<f64>,
+    ) -> NodeLabel {
         NodeLabel {
             width: 12.0,
             height: 8.0,
@@ -387,7 +378,12 @@ mod tests {
             dummy: Some(DummyKind::SelfEdge),
             dummy_edge: DummyEdge::Original(Box::new(OriginalEdge {
                 key,
-                label: edge_label,
+                label: EdgeLabel {
+                    width: 12.0,
+                    height: 8.0,
+                    owner_index: Some(owner_index),
+                    ..Default::default()
+                },
             })),
             ..Default::default()
         }
@@ -817,9 +813,18 @@ mod tests {
         for id in ["x", "y", "cluster", "keep_child"] {
             graph.set_node(id, NodeLabel::default());
         }
-        graph.set_node("self_1", self_edge_dummy("self_1", Some(150.0), Some(70.0)));
-        graph.set_node("self_2", self_edge_dummy("self_2", Some(160.0), Some(90.0)));
-        graph.set_node("invalid", self_edge_dummy("invalid", None, Some(100.0)));
+        graph.set_node(
+            "self_1",
+            self_edge_dummy("self_1", 17, Some(150.0), Some(70.0)),
+        );
+        graph.set_node(
+            "self_2",
+            self_edge_dummy("self_2", 41, Some(160.0), Some(90.0)),
+        );
+        graph.set_node(
+            "invalid",
+            self_edge_dummy("invalid", u32::MAX, None, Some(100.0)),
+        );
         graph.set_parent("keep_child", "cluster");
         graph.set_parent("self_1", "cluster");
         graph.set_parent("self_2", "cluster");
@@ -850,23 +855,14 @@ mod tests {
         let first = graph.edge("a", "a", Some("self_1")).unwrap();
         assert_eq!(first.width, 12.0);
         assert_eq!(first.height, 8.0);
-        assert_eq!(first.owner_index, Some(0));
-        assert_eq!(
-            first.extras.get("source"),
-            Some(&serde_json::Value::String("self_1".to_string()))
-        );
+        assert_eq!(first.owner_index, Some(17));
         let invalid = graph
             .node("invalid")
             .unwrap()
             .dummy_edge
             .original()
             .unwrap();
-        assert_eq!(invalid.label.owner_index, first.owner_index);
-        assert_eq!(invalid.label.extras["caller"], first.extras["caller"]);
-        assert_eq!(
-            first.extras["caller"],
-            serde_json::json!({ "nested": ["self edge", null] })
-        );
+        assert_eq!(invalid.label.owner_index, Some(u32::MAX));
         assert_eq!(first.x, Some(150.0));
         assert_eq!(first.y, Some(70.0));
         assert_eq!(
@@ -881,6 +877,7 @@ mod tests {
         );
 
         let second = graph.edge("a", "a", Some("self_2")).unwrap();
+        assert_eq!(second.owner_index, Some(41));
         assert_eq!(second.x, Some(160.0));
         assert_eq!(second.y, Some(90.0));
         let outer_x = 120.0 + 2.0 * 40.0 / 3.0;
@@ -923,12 +920,16 @@ mod tests {
             },
         );
         graph.set_node("cluster", NodeLabel::default());
-        graph.set_node("self_1", self_edge_dummy("self_1", Some(150.0), Some(70.0)));
+        graph.set_node(
+            "self_1",
+            self_edge_dummy("self_1", 17, Some(150.0), Some(70.0)),
+        );
 
         graph.set_node(
             "from_v",
             self_edge_dummy_for(
                 EdgeKey::new("self_1", "self_1", Some("from_v")),
+                41,
                 Some(160.0),
                 Some(90.0),
             ),
@@ -937,6 +938,7 @@ mod tests {
             "from_w",
             self_edge_dummy_for(
                 EdgeKey::new("a", "self_1", Some("from_w")),
+                73,
                 Some(170.0),
                 Some(100.0),
             ),
@@ -958,6 +960,7 @@ mod tests {
         assert!(!graph.has_edge("self_1", "self_1", Some("from_v")));
 
         let recreated = graph.edge("a", "self_1", Some("from_w")).unwrap();
+        assert_eq!(recreated.owner_index, Some(73));
         assert_eq!(recreated.x, Some(170.0));
         assert_eq!(recreated.y, Some(100.0));
         assert_eq!(
@@ -977,14 +980,14 @@ mod tests {
         graph.set_node("source_without_coords", NodeLabel::default());
         graph.set_node(
             "missing_coords",
-            self_edge_dummy("missing_coords", None, None),
+            self_edge_dummy("missing_coords", 0, None, None),
         );
 
-        let mut missing_edge = self_edge_dummy("missing_edge", Some(140.0), Some(70.0));
+        let mut missing_edge = self_edge_dummy("missing_edge", 1, Some(140.0), Some(70.0));
         missing_edge.dummy_edge = DummyEdge::None;
         graph.set_node("missing_edge", missing_edge);
 
-        let mut proxy_key = self_edge_dummy("proxy_key", Some(150.0), Some(80.0));
+        let mut proxy_key = self_edge_dummy("proxy_key", 2, Some(150.0), Some(80.0));
         proxy_key.dummy_edge =
             DummyEdge::RankProxy(Box::new(EdgeKey::new("keep", "keep", None::<String>)));
         graph.set_node("proxy_key", proxy_key);
@@ -997,6 +1000,7 @@ mod tests {
                     "missing_source_node",
                     Some("missing_source"),
                 ),
+                3,
                 Some(160.0),
                 Some(90.0),
             ),
@@ -1009,6 +1013,7 @@ mod tests {
                     "source_without_coords",
                     Some("source_without_coords"),
                 ),
+                4,
                 Some(170.0),
                 Some(100.0),
             ),
@@ -1047,7 +1052,12 @@ mod tests {
             let id = format!("self_{index}");
             graph.set_node(
                 &id,
-                self_edge_dummy(&id, Some(150.0 + index as f64), Some(70.0 + index as f64)),
+                self_edge_dummy(
+                    &id,
+                    u32::try_from(index).unwrap(),
+                    Some(150.0 + index as f64),
+                    Some(70.0 + index as f64),
+                ),
             );
         }
         graph

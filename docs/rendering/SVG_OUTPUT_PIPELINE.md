@@ -100,20 +100,41 @@ let svg = Renderer::new().render_svg_with(
 ```
 
 - With `diagram-sequence`, the producer uses the prepared layout for classic rectangular
-  participants, plain notes, activation bars, and supported straight messages. Classic Mermaid
-  diagrams can also use `loop` and `alt`/`else` frames with prepared bounds and plain headings.
-- With `diagram-flowchart`, the producer supports classic, ungrouped diagrams with rectangular
-  nodes and unlabeled edges. Plain node labels may wrap between whole words. Set `htmlLabels`
-  to `false`.
+  participants, plain notes, activation bars, straight signals, and curved or right-angle
+  self-messages. Filled, bidirectional, and headless signals are supported. Other endpoints and
+  central decorations still require parity output. With the classic look, it supports `loop`,
+  `alt`/`else`, `opt`, `par`/`and`, `critical`/`option`, and `break` frames with prepared bounds and
+  plain headings in both Mermaid and Theme v2. `rect` blocks keep their background order and
+  accept resolved color or `none` fills. Plain visible titles reuse the prepared title placement.
+  `autonumber` badges share the parity counter and activation-aware anchor.
+- With `diagram-flowchart`, the producer supports classic diagrams with rectangular,
+  rounded, stadium, diamond, circle, cylinder, or hexagon nodes. Set `htmlLabels` to `false`.
+  Plain node labels may wrap between whole words. Literal edge labels use the prepared anchor,
+  text rows, and background paint. Markdown edge labels and math still require parity output.
+  Expanded subgraphs use the prepared frames, plain titles, and layout-root paint order.
+  Collapsed subgraphs, empty Dagre subgraphs, authored subgraph styles, and titles that need
+  a route-overlap halo still require parity output.
+  Normal, dotted, and thick shafts support no arrowhead, a point at the end, or a point at each
+  end. Other endpoint styles and authored edge paint still require parity output.
+  Stadiums use a smooth capsule from the family's measured dimensions rather than the parity
+  writer's RoughJS path.
   - With `layout-dagre`, select `layout: dagre` and set `flowchart.curve: linear` to reuse clipped
-    linear routes.
+    linear routes, including cross-subgraph routes and their adjusted labels.
   - With `layout-elk`, select `layout: elk`, keep the default `rounded` curve, and set
     `elk.lineHops: false`. The producer reuses clipped, straight edges from two-point ELK sections.
-  - With `layout-shoal`, select `layout: shoal` and set `flowchart.curve: linear`. The compact
-    writer consumes the canonical shaft commands, including bends and marker setback.
+  - With `layout-shoal`, select `layout: shoal` and use `linear`, `basis`, or `rounded` for the
+    curve. The compact writer consumes the canonical shaft commands, including cubic segments,
+    rounded corners, and marker setback. Where the parity profile reserves a transparent window
+    beneath an edge label, compact output clips only that label's own shaft. Shoal uses resolved
+    rectangle radii when reserving parallel contacts. Compact still rejects a contour that would
+    move a prepared port's point of contact.
 - Both producers support Theme v2 arrow styles for their admitted edges and hard shadow layers
-  on rectangular nodes. A fully transparent canvas suppresses theme canvas textures. A visible
-  textured canvas or a blurred elevation still requires the parity producer.
+  on rectangular nodes. Flowchart also paints hard shadows for stadium, diamond, and circle
+  nodes using the same contours as their foregrounds. Cylinders and hexagons have no shadow
+  silhouette in this family. A fully transparent canvas suppresses theme canvas textures. A
+  visible textured canvas or a blurred elevation still requires the parity producer. Flowchart
+  also rejects non-solid Theme v2 fills for subgraphs and emphasis shapes when those fills would
+  be used.
 
 The compact writer emits native SVG without Mermaid compatibility styles or `<foreignObject>`
 labels. Unsupported families, constructs, or transforms return an explicit error. The profile is

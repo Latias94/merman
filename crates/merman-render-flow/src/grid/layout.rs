@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use merman_render_core::graph_layout::mermaid_grid::{GridPaint, GridRoutedEdge, PreparedGrid};
-use merman_render_core::{Bounds, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint};
+use merman_render_core::{
+    Bounds, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, layout_bounds,
+};
 
 use super::{
     Error, FlowGridInput, FlowchartEdgeKey, FlowchartRenderModelRef, OperationWorkMeter, Result,
@@ -138,7 +140,7 @@ impl FlowGridInput<'_> {
             });
         }
 
-        let bounds = bounds(&nodes, &edges);
+        let bounds = layout_bounds(&nodes, &edges);
         let mut edge_keys = Vec::new();
         reserve(&mut edge_keys, self.edge_keys.len())?;
         edge_keys.extend_from_slice(&self.edge_keys);
@@ -153,28 +155,6 @@ impl FlowGridInput<'_> {
             paint: prepared.paint(),
         })
     }
-}
-
-fn bounds(nodes: &[LayoutNode], edges: &[LayoutEdge]) -> Option<Bounds> {
-    let corners = |x, y, width, height| {
-        let half_width = width / 2.0;
-        let half_height = height / 2.0;
-        [
-            (x - half_width, y - half_height),
-            (x + half_width, y + half_height),
-        ]
-    };
-    let node_corners = nodes
-        .iter()
-        .flat_map(|node| corners(node.x, node.y, node.width, node.height));
-    let edge_points = edges.iter().flat_map(|edge| {
-        edge.points.iter().map(|point| (point.x, point.y)).chain(
-            edge.label
-                .iter()
-                .flat_map(|label| corners(label.x, label.y, label.width, label.height)),
-        )
-    });
-    Bounds::from_points(node_corners.chain(edge_points))
 }
 
 fn reserve<T>(buffer: &mut Vec<T>, count: usize) -> Result<()> {

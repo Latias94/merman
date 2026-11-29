@@ -679,8 +679,15 @@ pub struct SvgRequest {
 #[cfg(feature = "svg")]
 impl Default for SvgRequest {
     fn default() -> Self {
+        Self::for_environment(SvgEnvironment::deterministic())
+    }
+}
+
+#[cfg(feature = "svg")]
+impl SvgRequest {
+    fn for_environment(environment: SvgEnvironment) -> Self {
         Self {
-            environment: SvgEnvironment::deterministic(),
+            environment,
             layout: LayoutOptions::headless_svg_defaults(),
             options: SvgRenderOptions::default(),
             debug: SvgDebugOptions::default(),
@@ -688,10 +695,7 @@ impl Default for SvgRequest {
             output_profile: SvgOutputProfile::default(),
         }
     }
-}
 
-#[cfg(feature = "svg")]
-impl SvgRequest {
     /// Selects the producer for standalone SVG. Layout-only targets do not emit SVG.
     ///
     /// The native compact profile requires an enabled renderer for the diagram. It does not
@@ -1203,18 +1207,12 @@ impl Renderer {
             request.control,
             resources,
         )?;
-        let artifact = match operation.parse_semantic(
+        let artifact = operation.parse_semantic(
             &self.parser,
             request.source,
             request.parse_options.unwrap_or(self.parse_options),
-        ) {
-            Err(RenderError::Parse(diagnostic))
-                if request.allow_missing_diagram && diagnostic.is_missing_diagram() =>
-            {
-                None
-            }
-            result => result?,
-        };
+            request.allow_missing_diagram,
+        )?;
         Ok((artifact, request.target))
     }
 

@@ -80,13 +80,8 @@ pub(crate) use merman_render_flow::graph::{AxisRoutes, RouteTopology};
 #[derive(Clone, Debug, Default)]
 #[cfg(any(
     feature = "diagram-agentflow",
-    feature = "diagram-class",
-    feature = "diagram-er",
     feature = "diagram-flowchart",
-    feature = "diagram-requirement",
-    feature = "diagram-state",
-    feature = "diagram-swimlane",
-    feature = "diagram-usecase"
+    feature = "diagram-swimlane"
 ))]
 pub(crate) enum RouteContract {
     #[default]
@@ -110,29 +105,25 @@ pub(crate) enum RouteContract {
         )
     ))]
     Layered(std::sync::Arc<merman_render_flow::layered::FlowLayeredRoutes>),
-    #[cfg(all(feature = "diagram-er", feature = "layout-layered"))]
-    ErLayered(std::sync::Arc<merman_render_graph::er::ErLayeredPaint>),
-    #[cfg(all(feature = "diagram-state", feature = "layout-layered"))]
-    StateLayered(std::sync::Arc<merman_render_graph::state::StateLayeredPaint>),
-    #[cfg(feature = "layout-elk")]
+    #[cfg(all(
+        feature = "layout-elk",
+        any(
+            feature = "diagram-agentflow",
+            feature = "diagram-flowchart",
+            feature = "diagram-swimlane"
+        )
+    ))]
     ElkParity,
     #[cfg(all(
         feature = "layout-grid",
         any(
-            feature = "diagram-class",
-            feature = "diagram-er",
             feature = "diagram-flowchart",
-            feature = "diagram-state",
             feature = "diagram-swimlane",
             feature = "diagram-agentflow"
         )
     ))]
     Grid(merman_render_core::graph_layout::mermaid_grid::GridPaint),
-    #[cfg(any(
-        feature = "diagram-flowchart",
-        feature = "diagram-swimlane",
-        feature = "diagram-er"
-    ))]
+    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
     Swimlane,
     /// Axes indexed by semantic occurrence, including holes for hidden edges.
     #[cfg(all(
@@ -144,36 +135,17 @@ pub(crate) enum RouteContract {
         )
     ))]
     CanonicalAxis(std::sync::Arc<AxisRoutes>),
-    #[cfg(all(
-        feature = "layout-shoal",
-        any(
-            feature = "diagram-class",
-            feature = "diagram-er",
-            feature = "diagram-requirement",
-            feature = "diagram-state",
-            feature = "diagram-usecase"
-        )
-    ))]
-    CanonicalGraph(std::sync::Arc<canonical::CanonicalRoutes>),
 }
 
 #[cfg(any(
     feature = "diagram-agentflow",
-    feature = "diagram-class",
-    feature = "diagram-er",
     feature = "diagram-flowchart",
-    feature = "diagram-requirement",
-    feature = "diagram-state",
-    feature = "diagram-swimlane",
-    feature = "diagram-usecase"
+    feature = "diagram-swimlane"
 ))]
 impl RouteContract {
     #[cfg(any(
         feature = "diagram-agentflow",
-        feature = "diagram-class",
-        feature = "diagram-er",
         feature = "diagram-flowchart",
-        feature = "diagram-state",
         feature = "diagram-swimlane"
     ))]
     pub(crate) fn is_elk_parity(&self) -> bool {

@@ -208,8 +208,8 @@ an explicit model error instead of emitting a successful diagram with missing re
 Use Dagre or ELK when ER relationships include self-loops. Fonts, browser bounds and hand-drawn
 primitives retain the shared artifact limits; this backend does not establish pixel identity.
 
-Owners: [ER provider adapter](../../crates/merman-render/src/er/swimlane.rs),
-[shared measured graph](../../crates/merman-render/src/swimlane/flat.rs), and
+Owners: [ER provider adapter](../../crates/merman-render-graph/src/er/swimlane_layout.rs),
+[shared measured graph](../../crates/merman-render-core/src/swimlane/flat.rs), and
 [ER Swimlane tests](../../crates/merman-render/tests/er_swimlane_test.rs).
 The [endpoint and lexical-scope regressions](../../crates/merman-core/tests/er_keyword_endpoint_parity_test.rs)
 and [ordinary relationship wrapping tests](../../crates/merman-render/tests/er_relationship_wrapping_test.rs)

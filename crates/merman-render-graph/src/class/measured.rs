@@ -23,17 +23,14 @@ use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::math::MathRenderer;
 #[cfg(feature = "layout-grid")]
 use merman_render_core::resources::OperationWorkMeter;
-use merman_render_core::text::{TextMeasurer, WrapMode};
+use merman_render_core::text::{
+    TextMeasurer, WrapMode, create_text_html::FlowchartLabelMetricsRequest,
+    html_label_layout::CreateTextLayoutPolicy,
+};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
-
-use merman_render_core::text::create_text_html::FlowchartLabelMetricsRequest;
-
-/// Interface labels use the caller's shared createText layout metrics.
-pub type MeasureInterfaceLabel =
-    fn(FlowchartLabelMetricsRequest<'_>) -> merman_render_core::text::TextMetrics;
 
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk", test))]
 pub struct MeasuredClassDiagram {
@@ -98,7 +95,7 @@ pub fn measure_class_diagram(
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     render: &ClassRenderConfig,
     uses_elk_adapter: bool,
-    measure_interface_label: MeasureInterfaceLabel,
+    interface_text_layout: CreateTextLayoutPolicy,
     work: Option<&OperationLayoutWorkControl>,
 ) -> Result<MeasuredClassDiagram> {
     let settings = render.layout_settings();
@@ -120,7 +117,7 @@ pub fn measure_class_diagram(
         math_renderer,
         render,
         uses_elk_adapter,
-        measure_interface_label,
+        interface_text_layout,
         work,
         &mut target,
     )?;
@@ -144,7 +141,7 @@ pub fn measure_into<'a>(
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     render_config: &ClassRenderConfig,
     uses_elk_adapter: bool,
-    measure_interface_label: MeasureInterfaceLabel,
+    interface_text_layout: CreateTextLayoutPolicy,
     work_control: Option<&OperationLayoutWorkControl>,
     target: &mut impl MeasurementTarget<'a>,
 ) -> Result<MeasuredLabels> {
@@ -263,7 +260,7 @@ pub fn measure_into<'a>(
     };
     for iface in model.interfaces() {
         let label = decode_entities_minimal(iface.label.trim());
-        let metrics = measure_interface_label(FlowchartLabelMetricsRequest {
+        let metrics = interface_text_layout.measure(FlowchartLabelMetricsRequest {
             measurer,
             raw_label: &label,
             label_type: "text",

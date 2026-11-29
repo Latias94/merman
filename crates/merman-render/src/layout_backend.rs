@@ -1,127 +1,35 @@
 //! Family-aware Mermaid 12 loader selection, before session capability admission.
 
 use crate::config::ConfigLookup;
-use crate::{Error, RenderCapability, Result};
+use crate::{Error, Result};
 use merman_model::family::DiagramFamilyId;
+pub(crate) use merman_render_core::layout_backend::{ElkRootAlgorithm, GraphLayoutBackend};
 use serde_json::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GraphLayoutBackend {
-    Native,
-    Dagre,
-    Elk(ElkRootAlgorithm),
-    Grid,
-    Layered,
-    CoseBilkent,
-    Shoal,
-    Swimlane,
-    TidyTree,
-}
-
-impl GraphLayoutBackend {
-    #[cfg(feature = "benchmark-stages")]
-    pub(crate) const fn benchmark_id(self) -> &'static str {
-        match self {
-            Self::Native => "native",
-            Self::Dagre => "dagre",
-            Self::Elk(algorithm) => match algorithm {
-                ElkRootAlgorithm::Layered => "elk",
-                ElkRootAlgorithm::Stress => "elk.stress",
-                ElkRootAlgorithm::Force => "elk.force",
-                ElkRootAlgorithm::MrTree => "elk.mrtree",
-                ElkRootAlgorithm::SporeOverlap => "elk.sporeOverlap",
-                ElkRootAlgorithm::Box => "elk.box",
-                ElkRootAlgorithm::Rectpacking => "elk.rectpacking",
-            },
-            Self::CoseBilkent => "cytoscape",
-            Self::Grid => "grid",
-            Self::Layered => "layered",
-            Self::Shoal => "shoal",
-            Self::Swimlane => "swimlane",
-            Self::TidyTree => "tidy-tree",
-        }
-    }
-
-    pub(crate) const fn required_capability(self) -> Option<RenderCapability> {
-        match self {
-            Self::Native | Self::Swimlane | Self::TidyTree => None,
-            Self::Dagre => Some(RenderCapability::LayoutDagre),
-            Self::Elk(_) => Some(RenderCapability::LayoutElk),
-            Self::Grid => Some(RenderCapability::LayoutGrid),
-            Self::Layered => Some(RenderCapability::LayoutLayered),
-            Self::CoseBilkent => Some(RenderCapability::LayoutCytoscape),
-            Self::Shoal => Some(RenderCapability::LayoutShoal),
-        }
-    }
-
-    /// The selected CoSE loader requires Mindmap's root node.
-    pub(crate) fn validate_rootless_graph(self) -> Result<()> {
-        if self == Self::CoseBilkent {
-            return Err(Error::InvalidModel {
-                message: "Root node is required for the cose-bilkent layout".to_owned(),
-            });
-        }
-        Ok(())
-    }
-
-    pub(crate) fn unavailable_for(self, diagram_type: &str) -> Error {
-        if let Some(capability) = self.required_capability() {
-            Error::MissingCapability {
-                capability,
-                diagram_type: diagram_type.to_owned(),
-            }
-        } else {
-            Error::InvalidModel {
-                message: format!("no {self:?} layout adapter for {diagram_type}"),
-            }
-        }
+#[cfg(any(
+    feature = "diagram-class",
+    feature = "diagram-er",
+    feature = "diagram-requirement",
+    feature = "diagram-state",
+    feature = "diagram-usecase"
+))]
+pub(crate) fn rootless_layout_providers(
+    session: Option<&crate::environment::RenderSession>,
+) -> merman_render_core::layout_backend::RootlessLayoutProviders<'_> {
+    let dagre = crate::layout_dagre_available();
+    merman_render_core::layout_backend::RootlessLayoutProviders {
+        dagre,
+        elk: crate::layout_elk_available(),
+        allow_dagre_retry: session.map_or(dagre, |session| {
+            session.supports_capability(crate::RenderCapability::LayoutDagre)
+        }),
+        operation_context: session.map(|session| session.operation_context()),
     }
 }
 
-/// The ELK root loaders registered by Mermaid 12. Containers have their own allowlist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ElkRootAlgorithm {
-    Layered,
-    Stress,
-    Force,
-    MrTree,
-    SporeOverlap,
-    Box,
-    Rectpacking,
-}
-
-impl ElkRootAlgorithm {
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "elk" => Self::Layered,
-            "elk.stress" => Self::Stress,
-            "elk.force" => Self::Force,
-            "elk.mrtree" => Self::MrTree,
-            "elk.sporeOverlap" => Self::SporeOverlap,
-            "elk.box" => Self::Box,
-            "elk.rectpacking" => Self::Rectpacking,
-            _ => return None,
-        })
-    }
-
-    #[cfg(all(test, feature = "layout-elk"))]
-    pub(crate) fn for_diagnostic(config: &(impl ConfigLookup + ?Sized)) -> Self {
-        Self::from_name(requested_layout(config)).unwrap_or(Self::Layered)
-    }
-
-    #[cfg(feature = "layout-elk")]
-    pub(crate) fn algorithm(self) -> merman_layout_elk::Algorithm {
-        use merman_layout_elk::Algorithm;
-        match self {
-            Self::Layered => Algorithm::Layered,
-            Self::Stress => Algorithm::Stress,
-            Self::Force => Algorithm::Force,
-            Self::MrTree => Algorithm::MrTree,
-            Self::SporeOverlap => Algorithm::SporeOverlap,
-            Self::Box => Algorithm::Box,
-            Self::Rectpacking => Algorithm::Rectpacking,
-        }
-    }
+#[cfg(all(test, feature = "layout-elk"))]
+pub(crate) fn diagnostic_elk_algorithm(config: &(impl ConfigLookup + ?Sized)) -> ElkRootAlgorithm {
+    ElkRootAlgorithm::from_name(requested_layout(config)).unwrap_or(ElkRootAlgorithm::Layered)
 }
 
 fn requested_layout(config: &(impl ConfigLookup + ?Sized)) -> &str {
@@ -269,6 +177,7 @@ pub(crate) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RenderCapability;
     use GraphLayoutBackend as Backend;
     use serde_json::json;
 

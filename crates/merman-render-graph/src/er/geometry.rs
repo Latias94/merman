@@ -11,6 +11,19 @@ use merman_render_core::resources::OperationWorkMeter;
 use merman_render_core::{Bounds, LayoutCluster, LayoutEdge, LayoutNode, Result};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+/// Provider evidence carried from ER layout preparation to SVG emission.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ErRoutePlan {
+    Dagre,
+    Elk,
+    Swimlane,
+    #[cfg(feature = "layout-grid")]
+    Grid(merman_render_core::graph_layout::mermaid_grid::GridPaint),
+    #[cfg(feature = "layout-layered")]
+    Layered(std::sync::Arc<super::ErLayeredPaint>),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErSvgRouteKind {
     Dagre,

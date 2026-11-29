@@ -8,6 +8,10 @@ Dagre-compatible graph layout algorithms in Rust (port of `dagrejs/dagre`).
 
 `merman-render` uses this crate for diagram families that follow Dagre-style ranking, ordering, positioning, compound graph, and self-edge behavior. The port favors deterministic iteration and source-backed compatibility over a general graph-layout abstraction.
 
+The layout graph carries typed geometry and an optional adapter-owned edge ordinal. Renderer
+diagnostics keep their JSON metadata outside the solver. The default production dependency graph
+does not include `serde_json`.
+
 The current upstream baseline is [`@dagrejs/dagre` v2.0.2](https://github.com/dagrejs/dagre/tree/v2.0.2), pinned to commit `ba986662394f8f3ed608717194e5958f3386ce01`. Repository maintainers track the authoritative checkout in [`tools/upstreams/REPOS.lock.json`](https://github.com/Latias94/merman/blob/main/tools/upstreams/REPOS.lock.json).
 
 Benchmarks cover the complete `layout` pipeline and the `network_simplex` and `feasible_tree` ranker internals.

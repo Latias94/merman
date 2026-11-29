@@ -5,6 +5,7 @@ use merman_render_core::mermaid_style::{self, CssFontSizeContext, TextStyleCasca
 use merman_render_core::resources::{
     OperationWorkError, OperationWorkMeter, PreparedTextRetainedReservation,
 };
+use merman_render_core::svg_xml::prepared_fragment::{self, FragmentEvent};
 use merman_render_core::text::TextStyle;
 
 #[derive(Debug)]
@@ -213,8 +214,22 @@ impl BlockLabelTypography {
                 });
             }
             let wrapped = format!("<block-label>{xhtml}</block-label>");
-            if let Ok(document) = roxmltree::Document::parse(&wrapped) {
-                let root = document.root_element();
+            let mut descendants = 0;
+            let mut style_sites = Vec::new();
+            let parsed = prepared_fragment::visit(&wrapped, Some("style"), &mut |depth, event| {
+                if depth == 0 || matches!(&event, FragmentEvent::End(_)) {
+                    return Ok(());
+                }
+                if let FragmentEvent::Start(tag) = event
+                    && (tag.local_name == "span" || depth == 1)
+                {
+                    style_sites.try_reserve(1)?;
+                    style_sites.push((descendants, tag));
+                }
+                descendants += 1;
+                Ok(())
+            });
+            if parsed.is_ok() {
                 let mut edits = Vec::new();
                 let mut projected_bytes = xhtml.len();
                 // .nodeLabel/.edgeLabel are ancestors of retained spans as well as
@@ -222,58 +237,51 @@ impl BlockLabelTypography {
                 // the shared XHTML measurement traversal resolves the actual fonts.
                 node_classes.push(terminal_class);
                 let span_fonts = stylesheet_fonts(definitions, &node_classes, work)?;
-                for node in root.descendants().skip(1) {
+                let mut style_sites = style_sites.into_iter().peekable();
+                for index in 0..descendants {
                     work.charge(1)?;
-                    if node.is_element() {
-                        let class_fonts = if node.has_tag_name("span") {
-                            span_fonts.as_slice()
-                        } else if node.parent() == Some(root) {
-                            terminal_fonts.as_slice()
-                        } else {
-                            &[]
-                        };
-                        for raw in class_fonts {
-                            work.charge(raw.len().saturating_add(1))?;
-                        }
-                        if !class_fonts.is_empty() {
-                            let original = node.attribute("style").unwrap_or_default();
-                            let additional = class_fonts
-                                .iter()
-                                .try_fold(original.len() + 32, |bytes, declaration| {
-                                    bytes.checked_add(declaration.len() + 1)
-                                })
-                                .and_then(|bytes| bytes.checked_mul(6))
-                                .ok_or_else(|| work.arithmetic_overflow())?;
-                            let upper_bound = projected_bytes
-                                .checked_add(additional)
-                                .ok_or_else(|| work.arithmetic_overflow())?;
-                            work.preflight_prepared_text_retained_bytes(upper_bound)?;
-                            let style = format!("{};{original}", class_fonts.join(";"));
-                            let escaped = merman_render_core::xml::escape_attr(&style);
-                            let (range, replacement) = if let Some(attribute) =
-                                node.attribute_node("style")
-                            {
-                                (attribute.range(), format!("style=\"{escaped}\""))
-                            } else {
-                                let start = node.range().start + 1;
-                                let name_len = wrapped[start..]
-                                    .bytes()
-                                    .position(|byte| {
-                                        byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>')
-                                    })
-                                    .expect("retained XML element name has a delimiter");
-                                (
-                                    start + name_len..start + name_len,
-                                    format!(" style=\"{escaped}\""),
-                                )
-                            };
-                            projected_bytes = projected_bytes
-                                .checked_sub(range.len())
-                                .and_then(|bytes| bytes.checked_add(replacement.len()))
-                                .ok_or_else(|| work.arithmetic_overflow())?;
-                            edits.push((range, replacement));
-                        }
+                    let Some((_, tag)) = style_sites.next_if(|(ordinal, _)| *ordinal == index)
+                    else {
+                        continue;
+                    };
+                    let class_fonts = if tag.local_name == "span" {
+                        &span_fonts
+                    } else {
+                        &terminal_fonts
+                    };
+                    if class_fonts.is_empty() {
+                        continue;
                     }
+                    for raw in class_fonts {
+                        work.charge(raw.len().saturating_add(1))?;
+                    }
+                    let original = tag
+                        .attribute
+                        .as_ref()
+                        .map_or("", |attribute| attribute.value.as_ref());
+                    let additional = class_fonts
+                        .iter()
+                        .try_fold(original.len() + 32, |bytes, declaration| {
+                            bytes.checked_add(declaration.len() + 1)
+                        })
+                        .and_then(|bytes| bytes.checked_mul(6))
+                        .ok_or_else(|| work.arithmetic_overflow())?;
+                    let upper_bound = projected_bytes
+                        .checked_add(additional)
+                        .ok_or_else(|| work.arithmetic_overflow())?;
+                    work.preflight_prepared_text_retained_bytes(upper_bound)?;
+                    let style = format!("{};{original}", class_fonts.join(";"));
+                    let escaped = merman_render_core::xml::escape_attr(&style);
+                    let (range, replacement) = if let Some(attribute) = tag.attribute {
+                        (attribute.range, format!("style=\"{escaped}\""))
+                    } else {
+                        (tag.name_end..tag.name_end, format!(" style=\"{escaped}\""))
+                    };
+                    projected_bytes = projected_bytes
+                        .checked_sub(range.len())
+                        .and_then(|bytes| bytes.checked_add(replacement.len()))
+                        .ok_or_else(|| work.arithmetic_overflow())?;
+                    edits.push((range, replacement));
                 }
                 if !edits.is_empty() {
                     let mut reserved =
@@ -306,7 +314,7 @@ impl BlockLabelTypography {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use merman_render_core::resources::RenderResourcePolicy;
+    use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
     use std::sync::Arc;
 
     #[test]
@@ -392,5 +400,143 @@ mod tests {
             definitions.insert(definition.id.clone(), definition);
         }
         assert_eq!(measure(&definitions), baseline);
+    }
+
+    fn html_font_definitions() -> IndexMap<String, BlockClassDef> {
+        let mut definition = BlockClassDef::default();
+        definition.id = "nodeLabel".to_owned();
+        definition.styles = vec!["font-size:20px".to_owned()];
+        IndexMap::from([(definition.id.clone(), definition)])
+    }
+
+    fn resolve_html_font(
+        xhtml: &str,
+        definitions: &IndexMap<String, BlockClassDef>,
+        work: &Arc<OperationWorkMeter>,
+    ) -> Result<BlockLabelTypography, OperationWorkError> {
+        BlockLabelTypography::resolve(
+            &[],
+            Some(&[]),
+            definitions,
+            &TextStyle::default(),
+            Some(xhtml),
+            1,
+            work,
+        )
+    }
+
+    #[test]
+    fn block_typography_xml_keeps_attribute_spans_and_dom_work() {
+        let xhtml = concat!(
+            "<p title='style=\">\"' style \t= 'color:&amp;&lt;&quot;&#9;&#13;' xmlns:h='urn:h'>",
+            "首&amp;尾<![CDATA[<tail>]]>after<!-- boundary -->",
+            "<h:span h:style='font-weight:700' data-copy='>'>label<em>word</em></h:span>",
+            "<br /></p>",
+        );
+        let expected = concat!(
+            "<p title='style=\">\"' style=\"font-size:20px !important;color:&amp;&lt;&quot;&#9;&#13;\" xmlns:h='urn:h'>",
+            "首&amp;尾<![CDATA[<tail>]]>after<!-- boundary -->",
+            "<h:span style=\"font-size:20px !important;font-weight:700\" data-copy='>'>label<em>word</em></h:span>",
+            "<br /></p>",
+        );
+        let definitions = html_font_definitions();
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let work = Arc::new(OperationWorkMeter::new(policy));
+        let typography = resolve_html_font(xhtml, &definitions, &work).unwrap();
+        assert_eq!(typography.measurement_xhtml.as_deref(), Some(expected));
+        let document = roxmltree::Document::parse(expected).unwrap();
+        let span = document
+            .descendants()
+            .find(|node| node.has_tag_name(("urn:h", "span")))
+            .unwrap();
+        assert_eq!(
+            span.attribute("style"),
+            Some("font-size:20px !important;font-weight:700")
+        );
+
+        let plain = xhtml.replace("首&amp;尾<![CDATA[<tail>]]>after", "single text node");
+        let plain_work = Arc::new(OperationWorkMeter::new(policy));
+        let plain_typography = resolve_html_font(&plain, &definitions, &plain_work).unwrap();
+        assert!(plain_typography.measurement_xhtml.is_some());
+        assert_eq!(work.used() - xhtml.len(), plain_work.used() - plain.len());
+
+        let exact = work.used();
+        drop(typography);
+        assert_eq!(work.prepared_text_retained_bytes(), 0);
+        for bound in [exact - 1, exact] {
+            let work = Arc::new(OperationWorkMeter::new(
+                policy
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, bound)
+                    .unwrap(),
+            ));
+            let result = resolve_html_font(xhtml, &definitions, &work);
+            if bound == exact {
+                assert_eq!(result.unwrap().measurement_xhtml.as_deref(), Some(expected));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(OperationWorkError::ResourceLimitExceeded(limit))
+                        if limit.limit == "max_layout_work_units" && limit.actual == exact
+                ));
+            }
+            assert_eq!(work.prepared_text_retained_bytes(), 0);
+        }
+    }
+
+    #[test]
+    fn block_typography_xml_fallback_precedes_projection_charges() {
+        let valid = "<p>ok</p><p>&amp;</p>";
+        let invalid = "<p>ok</p><p>&bad;</p>";
+        assert_eq!(valid.len(), invalid.len());
+        let definitions = html_font_definitions();
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let baseline = Arc::new(OperationWorkMeter::new(policy));
+        let typography = resolve_html_font(invalid, &definitions, &baseline).unwrap();
+        assert!(typography.measurement_xhtml.is_none());
+        let policy = policy
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, baseline.used())
+            .unwrap();
+        let malformed = Arc::new(OperationWorkMeter::new(policy));
+        assert!(
+            resolve_html_font(invalid, &definitions, &malformed)
+                .unwrap()
+                .measurement_xhtml
+                .is_none()
+        );
+        assert_eq!(malformed.used(), baseline.used());
+        let well_formed = Arc::new(OperationWorkMeter::new(policy));
+        assert!(matches!(
+            resolve_html_font(valid, &definitions, &well_formed),
+            Err(OperationWorkError::ResourceLimitExceeded(limit))
+                if limit.limit == "max_layout_work_units"
+        ));
+    }
+
+    #[test]
+    fn block_typography_xml_preserves_the_retained_byte_preflight() {
+        let xhtml = "<p style = 'color:blue;'>x</p>";
+        let expected = "<p style=\"font-size:20px !important;color:blue;\">x</p>";
+        let definitions = html_font_definitions();
+        let exact = std::mem::size_of::<BlockLabelTypography>()
+            + xhtml.len()
+            + ("color:blue;".len() + 32 + "font-size:20px !important".len() + 1) * 6;
+        for bound in [exact - 1, exact] {
+            let work = Arc::new(OperationWorkMeter::new(
+                RenderResourcePolicy::unbounded_for_trusted_input()
+                    .with_limit(ResourceLimitId::MaxPreparedTextRetainedBytes, bound)
+                    .unwrap(),
+            ));
+            let result = resolve_html_font(xhtml, &definitions, &work);
+            if bound == exact {
+                assert_eq!(result.unwrap().measurement_xhtml.as_deref(), Some(expected));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(OperationWorkError::ResourceLimitExceeded(limit))
+                        if limit.limit == "max_prepared_text_retained_bytes" && limit.actual == exact
+                ));
+            }
+            assert_eq!(work.prepared_text_retained_bytes(), 0);
+        }
     }
 }

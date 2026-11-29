@@ -6,7 +6,7 @@
     feature = "layout-elk"
 ))]
 use super::compute_bounds;
-use super::{MindmapDiagramLayout, MindmapEdgeModel, MindmapModel, MindmapSwimlaneSolver};
+use super::{MindmapDiagramLayout, MindmapEdgeModel, MindmapModel};
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 use merman_render_core::Error;
 use merman_render_core::Result;
@@ -350,7 +350,7 @@ pub(super) fn swimlane(
     nodes: Vec<LayoutNode>,
     config: &merman_model::presentation::PresentationConfig,
     work_meter: std::sync::Arc<merman_render_core::resources::OperationWorkMeter>,
-    solve: MindmapSwimlaneSolver,
+    outline_size: Option<merman_render_core::swimlane::OutlineSizeResolver>,
 ) -> Result<MindmapDiagramLayout> {
     use merman_render_core::{LayoutCluster, LayoutLabel};
     let measured: Vec<_> = nodes
@@ -363,16 +363,34 @@ pub(super) fn swimlane(
         .iter()
         .map(|source| edge(source, Vec::new()))
         .collect();
-    let placed = solve(&measured, &edges, config, work_meter)?;
+    let (_, placed_nodes, lanes, placed_edges, bounds) = merman_render_core::swimlane::layout_flat(
+        &measured,
+        &edges,
+        config,
+        outline_size,
+        work_meter,
+    )?;
+    let nodes = placed_nodes
+        .into_iter()
+        .map(|node| LayoutNode {
+            id: node.id,
+            x: node.x,
+            y: node.y,
+            width: node.width,
+            height: node.height,
+            is_cluster: false,
+            label_width: Some(node.label_width),
+            label_height: Some(node.label_height),
+        })
+        .collect();
+    let edge_points: rustc_hash::FxHashMap<_, _> = placed_edges
+        .into_iter()
+        .map(|edge| (edge.id, edge.points))
+        .collect();
     for edge in &mut edges {
-        edge.points = placed
-            .edge_points
-            .get(&edge.id)
-            .cloned()
-            .unwrap_or_default();
+        edge.points = edge_points.get(&edge.id).cloned().unwrap_or_default();
     }
-    let swimlane_lanes = placed
-        .lanes
+    let swimlane_lanes = lanes
         .into_iter()
         .map(|lane| LayoutCluster {
             id: lane.id,
@@ -397,9 +415,9 @@ pub(super) fn swimlane(
         })
         .collect();
     Ok(MindmapDiagramLayout {
-        nodes: placed.nodes,
+        nodes,
         edges,
-        bounds: placed.bounds,
+        bounds,
         swimlane_lanes,
     })
 }

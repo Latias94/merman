@@ -28,7 +28,7 @@ use super::{
     StateLayoutSettings, StateNode, StateNodeStylePlan, StateStylePlan,
     measure_state_markdown_label, normalize_dir, state_fork_join_painted_dimensions,
     state_hidden_prefixes, state_node_dimensions, state_node_is_effective_group,
-    state_node_label_text, title_label_metrics, validate_state_parent_cycles,
+    state_node_label_text, title_label_metrics, transition_end_barb, validate_state_parent_cycles,
 };
 use crate::label_rect::LabelRect;
 
@@ -192,7 +192,7 @@ pub fn layout(
                         height: metrics.height,
                     },
                     start_marker: false,
-                    end_marker: !edge.arrow_type_end.is_empty(),
+                    end_marker: transition_end_barb(&edge.arrow_type_end).is_some(),
                 })
             } else {
                 None
@@ -446,5 +446,75 @@ pub(super) fn allocation_error() -> Error {
 fn invalid_projection(detail: &str) -> Error {
     Error::InvalidModel {
         message: format!("Invalid State Grid projection: {detail}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_core::{MermaidEngine, ParseOptions};
+    use merman_model::presentation::RenderSemanticModel;
+    use merman_render_core::{resources::RenderResourcePolicy, text::DeterministicTextMeasurer};
+
+    #[test]
+    fn state_grid_reserves_transition_label_clearance_only_for_barbs() {
+        for (look, barb) in [("classic", "arrow_barb"), ("neo", "arrow_barb_neo")] {
+            let source = format!(
+                r#"---
+config:
+  layout: grid
+  look: {look}
+  htmlLabels: false
+  grid:
+    columnGap: 300
+    placements:
+      Draft: {{ row: 1, column: 1 }}
+      Review: {{ row: 1, column: 2 }}
+      Archived: {{ row: 2, column: 1 }}
+---
+stateDiagram-v2
+  Draft --> Review: submit
+  state Archived
+  note right of Archived: Status
+"#
+            );
+            let (metadata, model, _) = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap()
+                .into_presentation()
+                .into_parts();
+            let RenderSemanticModel::State(mut model) = model else {
+                panic!("expected State presentation");
+            };
+            assert_eq!(model.edges[0].arrow_type_end, barb);
+            assert!(model.edges[1].classes.contains("note-edge"));
+            assert!(model.edges[1].arrow_type_end.is_empty());
+
+            let config = &metadata.effective_config;
+            let style = StateStylePlan::resolve(&model, config, false, None, None);
+            let mut layout_work = |marker: &str| {
+                marker.clone_into(&mut model.edges[0].arrow_type_end);
+                let work = Arc::new(OperationWorkMeter::new(
+                    RenderResourcePolicy::unbounded_for_trusted_input(),
+                ));
+                let (layout, _) = layout(
+                    &model,
+                    config,
+                    &style,
+                    &DeterministicTextMeasurer::default(),
+                    &StateLabelSidecarBuilder::default(),
+                    &work,
+                )
+                .unwrap();
+                assert!(layout.edges[0].label.is_some());
+                work.used()
+            };
+            let marked = layout_work(barb);
+            let absent = layout_work("");
+            assert!(marked > absent, "fixture must exercise marker clearance");
+            assert_eq!(layout_work("none"), absent);
+            assert_eq!(layout_work(" none "), absent);
+        }
     }
 }

@@ -133,11 +133,14 @@ impl TransparentCanvasCaption {
 
     /// Paints the backplate as a sibling of the label text or foreign object.
     pub fn write(self, out: &mut impl Write, label_bounds: kurbo::Rect) -> fmt::Result {
-        self.write_footprint(
-            out,
-            self.footprint(label_bounds),
-            "merman-edge-label-background",
-        )
+        if let Some(backplate) = self.prepare(label_bounds) {
+            backplate.write(out)?;
+        }
+        Ok(())
+    }
+
+    pub fn prepare(self, label_bounds: kurbo::Rect) -> Option<EdgeLabelBackplate> {
+        self.prepare_footprint(self.footprint(label_bounds))
     }
 
     /// Uses a family-measured footprint when the caption includes multiple text roles.
@@ -147,6 +150,13 @@ impl TransparentCanvasCaption {
         bounds: kurbo::Rect,
         class: &str,
     ) -> fmt::Result {
+        if let Some(backplate) = self.prepare_footprint(bounds) {
+            backplate.write_with_class(out, class)?;
+        }
+        Ok(())
+    }
+
+    fn prepare_footprint(self, bounds: kurbo::Rect) -> Option<EdgeLabelBackplate> {
         let width = bounds.width();
         let height = bounds.height();
         if !bounds.is_finite()
@@ -155,12 +165,15 @@ impl TransparentCanvasCaption {
             || width <= 0.0
             || height <= 0.0
         {
-            return Ok(());
+            return None;
         }
-        let radius = (height.min(width) / 2.0).min(10.0);
-        open_backplate(out, bounds, radius, class)?;
-        write_color(out, "fill", self.fill, Self::OPACITY)?;
-        out.write_str(r#" stroke="none"/>"#)
+        Some(EdgeLabelBackplate {
+            bounds,
+            radius: (height.min(width) / 2.0).min(10.0),
+            fill: self.fill,
+            fill_opacity: Self::OPACITY,
+            stroke: None,
+        })
     }
 }
 
@@ -193,6 +206,28 @@ pub fn write_backplate(
     fill: Color,
     border: Color,
 ) -> fmt::Result {
+    if let Some(backplate) = prepare_backplate(label_bounds, mode, fill, border) {
+        backplate.write(out)?;
+    }
+    Ok(())
+}
+
+/// A resolved native label backplate before it is projected to SVG or a scene.
+#[derive(Debug, Clone, Copy)]
+pub struct EdgeLabelBackplate {
+    pub bounds: kurbo::Rect,
+    pub radius: f64,
+    pub fill: Color,
+    pub fill_opacity: f64,
+    pub stroke: Option<(Color, f64)>,
+}
+
+pub fn prepare_backplate(
+    label_bounds: kurbo::Rect,
+    mode: EdgeLabelBackground,
+    fill: Color,
+    border: Color,
+) -> Option<EdgeLabelBackplate> {
     let pill = mode == EdgeLabelBackground::Pill;
     // Auto samples an already painted surface. Repainting a translucent sample changes it.
     if mode == EdgeLabelBackground::Transparent
@@ -201,35 +236,44 @@ pub fn write_backplate(
         || label_bounds.width() <= 0.0
         || label_bounds.height() <= 0.0
     {
-        return Ok(());
+        return None;
     }
     let bounds = backplate_rect(label_bounds);
-    let radius = if pill { bounds.height() / 2.0 } else { 4.0 };
-    open_backplate(out, bounds, radius, "merman-edge-label-background")?;
-    write_color(out, "fill", fill, 1.0)?;
-    if pill {
-        write!(out, r#" stroke-width="{PILL_BORDER_WIDTH}" "#)?;
-        write_color(out, "stroke", border, 1.0)?;
-    }
-    out.write_str("/>")
+    Some(EdgeLabelBackplate {
+        bounds,
+        radius: if pill { bounds.height() / 2.0 } else { 4.0 },
+        fill,
+        fill_opacity: 1.0,
+        stroke: pill.then_some((border, PILL_BORDER_WIDTH)),
+    })
 }
 
-fn open_backplate(
-    out: &mut impl Write,
-    bounds: kurbo::Rect,
-    radius: f64,
-    class: &str,
-) -> fmt::Result {
-    let radius = canonical_number(radius);
-    write!(
-        out,
-        r#"<rect class="{}" x="{}" y="{}" width="{}" height="{}" rx="{radius}" ry="{radius}" "#,
-        crate::xml::escape_attr_display(class),
-        canonical_number(bounds.x0),
-        canonical_number(bounds.y0),
-        canonical_number(bounds.width()),
-        canonical_number(bounds.height()),
-    )
+impl EdgeLabelBackplate {
+    pub fn write(self, out: &mut impl Write) -> fmt::Result {
+        self.write_with_class(out, "merman-edge-label-background")
+    }
+
+    fn write_with_class(self, out: &mut impl Write, class: &str) -> fmt::Result {
+        let bounds = self.bounds;
+        let radius = canonical_number(self.radius);
+        write!(
+            out,
+            r#"<rect class="{}" x="{}" y="{}" width="{}" height="{}" rx="{radius}" ry="{radius}" "#,
+            crate::xml::escape_attr_display(class),
+            canonical_number(bounds.x0),
+            canonical_number(bounds.y0),
+            canonical_number(bounds.width()),
+            canonical_number(bounds.height()),
+        )?;
+        write_color(out, "fill", self.fill, self.fill_opacity)?;
+        if let Some((border, width)) = self.stroke {
+            write!(out, r#" stroke-width="{width}" "#)?;
+            write_color(out, "stroke", border, 1.0)?;
+        } else if self.fill_opacity < 1.0 {
+            out.write_str(r#" stroke="none""#)?;
+        }
+        out.write_str("/>")
+    }
 }
 
 #[cfg(test)]

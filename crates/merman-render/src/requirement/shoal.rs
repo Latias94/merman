@@ -176,6 +176,6 @@ pub(super) fn layout(
             prepared_edges,
             measurement_binding,
         ),
-        route_contract: crate::graph_layout::RouteContract::canonical_graph(canonical_routes),
+        canonical_routes: Some(Box::new(canonical_routes)),
     })
 }

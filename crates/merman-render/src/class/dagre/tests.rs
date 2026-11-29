@@ -1,12 +1,11 @@
-use crate::class::{
-    ClassRenderConfig, ClassTextThemePlan, debug_build_class_diagram_dagre_graph,
-    layout_class_diagram_typed_with_config,
-};
-use crate::layout_work::OperationLayoutWorkControl;
+use crate::class::debug_build_class_diagram_dagre_graph;
+use crate::graph_label::FAMILY_CREATE_TEXT_LAYOUT;
+use crate::layout_backend::{GraphLayoutBackend, rootless_layout_providers};
 use crate::model::ClassNodeLabelPlan;
 use crate::text::DeterministicTextMeasurer;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::presentation::RenderSemanticModel;
+use merman_render_graph::class::ClassPreparation;
 
 #[test]
 fn class_dagre_debug_input_uses_the_production_graph_and_source_identity_order() {
@@ -60,20 +59,20 @@ fn class_html_prepared_labels_follow_public_layout_and_plan_owners() {
         panic!("expected Class model");
     };
     let config = crate::test_support::presentation_config(serde_json::json!({"htmlLabels":true}));
-    let typography = ClassTextThemePlan::resolve(None, &config);
-    let render_config = ClassRenderConfig::resolve(&config, &typography);
     let meter = Arc::new(OperationWorkMeter::new(
         RenderResourcePolicy::unbounded_for_trusted_input(),
     ));
-    let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
-    let (layout, sidecar) = layout_class_diagram_typed_with_config(
+    let (layout, _, render_plan) = ClassPreparation {
         model,
-        &config,
-        &DeterministicTextMeasurer::default(),
-        None,
-        &render_config,
-        &mut work,
-    )
+        config: &config,
+        native_theme: None,
+        canvas_background: None,
+        measurer: &DeterministicTextMeasurer::default(),
+        math_renderer: None,
+        interface_text_layout: FAMILY_CREATE_TEXT_LAYOUT,
+        work_meter: &meter,
+    }
+    .prepare_noncanonical(GraphLayoutBackend::Dagre, rootless_layout_providers(None))
     .unwrap();
     let retained = meter.prepared_text_retained_bytes();
     assert!(retained > 0);
@@ -96,8 +95,7 @@ fn class_html_prepared_labels_follow_public_layout_and_plan_owners() {
         &layout.class_label_plans_by_id["A"],
         &cloned_layout.class_label_plans_by_id["A"]
     ));
-    drop(sidecar);
-    drop(work);
+    drop(render_plan);
     drop(layout);
     assert_eq!(meter.prepared_text_retained_bytes(), retained);
     drop(cloned_layout);

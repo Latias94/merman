@@ -5,7 +5,9 @@ use crate::edge_labels::{
     SwimlaneEdgeLabelPaint, write_ordinary_edge_label,
 };
 use kurbo::Size;
-use merman_render_core::theme_svg::edge_label_background::{literal_fill, write_backplate};
+use merman_render_core::theme_svg::edge_label_background::{
+    EdgeLabelBackplate, literal_fill, prepare_backplate, write_backplate,
+};
 use merman_theme_contract::v2::EdgeLabelBackground;
 
 use super::super::*;
@@ -102,10 +104,37 @@ pub(super) fn render_native_label_background(
     (origin_x, origin_y): (f64, f64),
     (width, height): (f64, f64),
 ) -> merman_render_core::Result<Option<merman_theme_contract::v2::Color>> {
+    let label = merman_render_core::LayoutLabel {
+        x: position.x,
+        y: position.y,
+        width,
+        height,
+    };
+    let Some(paint) = prepare_native_label_paint(ctx, hierarchy, &label, (origin_x, origin_y))?
+    else {
+        return Ok(None);
+    };
+    if let Some(backplate) = paint.backplate {
+        let _ = backplate.write(out);
+    }
+    out.checkpoint()?;
+    Ok(Some(paint.backdrop))
+}
+
+pub(in crate::svg) struct NativeLabelPaint {
+    pub(in crate::svg) backplate: Option<EdgeLabelBackplate>,
+    pub(in crate::svg) backdrop: Color,
+}
+
+pub(in crate::svg) fn prepare_native_label_paint(
+    ctx: &FlowchartRenderCtx<'_>,
+    hierarchy: &FlowchartHierarchyPlan<'_>,
+    label: &merman_render_core::LayoutLabel,
+    (origin_x, origin_y): (f64, f64),
+) -> Result<Option<NativeLabelPaint>> {
     let Some(native) = ctx.native else {
         return Ok(None);
     };
-    let bounds = kurbo::Rect::from_center_size((position.x, position.y), (width, height));
     let mode = native.form.edge_label_bg;
     let fill = match mode {
         EdgeLabelBackground::Pill => native.node,
@@ -118,23 +147,24 @@ pub(super) fn render_native_label_background(
                     ctx.container_label_layers.get_or_init(|| layers)
                 }
             };
-            let point = kurbo::Point::new(
-                position.x + origin_x - ctx.tx,
-                position.y + origin_y - ctx.ty,
-            );
+            let point = kurbo::Point::new(label.x + origin_x - ctx.tx, label.y + origin_y - ctx.ty);
             layers.fill_at(ctx, point, native.canvas)?
         }
     };
-    let backdrop =
-        if let Some(plate) = super::super::edge_label_cutout::automatic_caption(ctx, fill) {
-            let _ = plate.write(out, bounds);
-            literal_fill(&ctx.compatibility.text_color).map(|ink| plate.text_backdrop(ink))
-        } else {
-            let _ = write_backplate(out, bounds, mode, fill, native.border);
-            Some(fill)
-        };
-    out.checkpoint()?;
-    Ok(backdrop)
+    let bounds = kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height));
+    let (backplate, backdrop) = match super::super::edge_label_cutout::automatic_caption(ctx, fill)
+    {
+        Some(plate) => (
+            plate.prepare(bounds),
+            literal_fill(&ctx.compatibility.text_color)
+                .map_or(fill, |ink| plate.text_backdrop(ink)),
+        ),
+        None => (prepare_backplate(bounds, mode, fill, native.border), fill),
+    };
+    Ok(Some(NativeLabelPaint {
+        backplate,
+        backdrop,
+    }))
 }
 
 pub(in crate::svg) struct ContainerLabelLayers(Vec<ContainerLabelLayer>);

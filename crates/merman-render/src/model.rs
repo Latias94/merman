@@ -7,8 +7,6 @@
 ))]
 use serde::Deserialize;
 use serde::Serialize;
-#[cfg(feature = "diagram-er")]
-use std::sync::Arc;
 
 pub use merman_render_core::{
     Bounds, EdgePaintGeometry, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint,
@@ -236,48 +234,8 @@ impl SwimlaneLayout {
 #[cfg(feature = "diagram-state")]
 pub use merman_render_graph::state::StateDiagramLayout;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg(feature = "diagram-er")]
-pub struct ErDiagramLayout {
-    pub nodes: Vec<LayoutNode>,
-    pub edges: Vec<LayoutEdge>,
-    /// SVG-facing edge projection.
-    ///
-    /// Dagre needs self-loop helper nodes and three internal edge segments to produce stable
-    /// ranks. Mermaid's common painter merges those segments back into one visible edge. Keep
-    /// that projection beside the canonical layout without serializing it into layout artifacts.
-    #[serde(default, skip)]
-    pub(crate) render_edges: Vec<LayoutEdge>,
-    /// Selected-provider lane geometry retained for SVG without rerunning layout. Ordinary
-    /// Dagre/ELK layouts and compatibility JSON leave this renderer-owned projection absent.
-    #[serde(skip)]
-    pub(crate) swimlane: Option<crate::er::ErSwimlanePaintLayout>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub clusters: Vec<LayoutCluster>,
-    pub bounds: Option<Bounds>,
-    /// Renderer-owned labels prepared by the layout pass and reused by theme evidence and SVG
-    /// emission. This is intentionally excluded from compatibility layout JSON.
-    #[serde(skip)]
-    pub(crate) prepared_labels: Arc<crate::er::ErPreparedLabels>,
-}
-
-#[cfg(feature = "diagram-er")]
-impl ErDiagramLayout {
-    pub(crate) fn svg_layout(&self) -> merman_render_graph::er::ErPreparedSvgLayout<'_> {
-        use merman_render_graph::er::{ErPreparedSvgLayout, ErSvgLayoutView};
-
-        ErPreparedSvgLayout {
-            geometry: ErSvgLayoutView {
-                clusters: &self.clusters,
-                nodes: &self.nodes,
-                edges: &self.edges,
-                render_edges: &self.render_edges,
-            },
-            swimlane: self.swimlane.as_ref(),
-            prepared_labels: &self.prepared_labels,
-        }
-    }
-}
+pub use merman_render_graph::er::ErDiagramLayout;
 
 #[cfg(feature = "diagram-sequence")]
 pub use merman_render_sequence::frame::{SequenceFrameLayout, SequenceFrameSectionLayout};

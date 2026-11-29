@@ -3,8 +3,7 @@
 use super::StateDiagramModel;
 use crate::Result;
 use crate::text::TextMeasurer;
-use dugong::graphlib::Graph;
-use dugong::{EdgeLabel, GraphLabel, NodeLabel};
+use merman_render_graph::dagre_debug::DagreDebugGraph;
 use serde_json::Value;
 
 fn resolve_debug_style(model: &StateDiagramModel, config: &Value) -> super::StateStylePlan {
@@ -25,7 +24,7 @@ pub fn debug_build_state_diagram_dagre_graph(
     model: &StateDiagramModel,
     effective_config: &Value,
     measurer: &dyn TextMeasurer,
-) -> Result<Graph<NodeLabel, EdgeLabel, GraphLabel>> {
+) -> Result<DagreDebugGraph> {
     let style_plan = resolve_debug_style(model, effective_config);
     merman_render_graph::state::debug_build_state_diagram_dagre_graph(
         model,

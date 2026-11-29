@@ -206,6 +206,31 @@ fn comments_follow_ecmascript_whitespace_and_multiline_anchors() {
     }
 }
 
+#[cfg(any(feature = "presentation", feature = "diagram-agentflow"))]
+#[test]
+fn preprocessing_retains_bom_column_only_for_the_original_parser_start() {
+    for (input, expected_offset) in [
+        ("flowchart TD\nA", (0, 0)),
+        ("\u{feff}flowchart TD\nA", (0, 1)),
+        ("\u{feff}flowchart TD\nA\n%% trailing comment", (0, 1)),
+        ("\u{feff}  flowchart TD\nA", (0, 0)),
+        ("\u{feff}%% leading comment\nflowchart TD\nA", (0, 0)),
+    ] {
+        let result = preprocess_builtin_semantic_controlled(
+            input,
+            Some("flowchart-v2"),
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            result.source.parser_position_offset(),
+            expected_offset,
+            "{input:?}"
+        );
+    }
+}
+
 #[test]
 fn preprocessing_keeps_unicode_spans_across_scan_chunks() {
     let prefix = " \u{3000}\nflowchart TD\nA[\"";

@@ -14,6 +14,13 @@ pub mod c4;
 #[doc(hidden)]
 pub mod class;
 
+#[cfg(all(
+    feature = "layout-dagre",
+    any(feature = "diagram-class", feature = "diagram-state")
+))]
+#[doc(hidden)]
+pub mod dagre_debug;
+
 #[cfg(feature = "diagram-er")]
 #[doc(hidden)]
 pub mod er;

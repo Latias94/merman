@@ -154,7 +154,8 @@ Source: `repo-ref/dagre/test/util-test.js`
 - `Builds an array with a start` -> `crates/dugong/tests/util_test.rs::util_range_builds_an_array_with_a_start`
 - `Builds an array with a negative step` -> `crates/dugong/tests/util_test.rs::util_range_builds_an_array_with_a_negative_step`
 - `Creates an object with the same keys` -> `crates/dugong/tests/util_test.rs::util_map_values_creates_an_object_with_the_same_keys`
-- `Can take a property name` -> `crates/dugong/tests/util_test.rs::util_map_values_can_take_a_property_name`
+- `Can take a property name` is not exposed in the typed layout API. The Rust `map_values`
+  helper takes a mapping function and does not depend on a JSON object model.
 
 Source: `repo-ref/dagre/test/unique-id-test.js`
 
@@ -317,12 +318,9 @@ Source: `repo-ref/dagre/test/order/order-test.js`
 
 Source: `repo-ref/dagre/test/data/list-test.js`
 
-- `returns undefined with an empty list` -> `crates/dugong/tests/data_list_test.rs::list_dequeue_returns_none_with_an_empty_list`
-- `unlinks and returns the first entry` -> `crates/dugong/tests/data_list_test.rs::list_dequeue_unlinks_and_returns_the_first_entry`
-- `unlinks and returns multiple entries in FIFO order` -> `crates/dugong/tests/data_list_test.rs::list_dequeue_unlinks_and_returns_multiple_entries_in_fifo_order`
-- `unlinks and relinks an entry if it is re-enqueued` -> `crates/dugong/tests/data_list_test.rs::list_dequeue_unlinks_and_relinks_an_entry_if_it_is_re_enqueued`
-- `unlinks and relinks an entry if it is enqueued on another list` -> `crates/dugong/tests/data_list_test.rs::list_dequeue_unlinks_and_relinks_an_entry_if_it_is_enqueued_on_another_list`
-- `can return a string representation` -> `crates/dugong/tests/data_list_test.rs::list_can_return_a_string_representation`
+The Rust layout uses indexed queues in `greedy_fas` and does not expose the unused JavaScript
+list adapter. Queue ordering and transfer behavior relevant to layout remains covered by the
+`greedy_fas` tests.
 
 Source: `repo-ref/dagre/test/version-test.js`
 

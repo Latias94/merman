@@ -39,6 +39,54 @@ impl CylinderBody {
         Self::from_layout(CylinderShape::Vertical, width, height, 1.0)
     }
 
+    pub(crate) fn vertical_label_offset(node_padding: f64) -> f64 {
+        node_padding / 1.5
+    }
+
+    #[cfg(all(
+        feature = "native-compact",
+        feature = "diagram-flowchart",
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal"
+        )
+    ))]
+    pub(crate) fn vertical_scene_path(
+        width: f64,
+        height: f64,
+        position: kurbo::Point,
+    ) -> (
+        kurbo::Rect,
+        [merman_render_core::paint_scene::ScenePathCommand; 6],
+    ) {
+        use merman_render_core::paint_scene::ScenePathCommand;
+
+        let body = Self::vertical(width, height);
+        let left = position.x - body.rx;
+        let right = position.x + body.rx;
+        let top = position.y - body.h / 2.0;
+        let bottom = position.y + body.h / 2.0;
+        let rim = |end| ScenePathCommand::ArcTo {
+            radii: [body.rx, body.ry],
+            large_arc: false,
+            clockwise: false,
+            end,
+        };
+        let commands = [
+            ScenePathCommand::MoveTo([left, top]),
+            rim([right, top]),
+            rim([left, top]),
+            ScenePathCommand::LineTo([left, bottom]),
+            rim([right, bottom]),
+            ScenePathCommand::LineTo([right, top]),
+        ];
+        (
+            kurbo::Rect::new(left, top - body.ry, right, bottom + body.ry),
+            commands,
+        )
+    }
+
     /// Prepares the lined cylinder and returns its downward label offset.
     pub fn lined(width: f64, height: f64) -> (Self, f64) {
         let body = Self::from_layout(CylinderShape::Lined, width, height, 0.0);

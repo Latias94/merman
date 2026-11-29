@@ -32,6 +32,21 @@ pub(super) fn automatic_caption(
     )
 }
 
+fn stroke_outset(ctx: &FlowchartRenderCtx<'_>, key: FlowchartEdgeKey) -> Result<Option<f64>> {
+    #[cfg(any(feature = "canonical-edge-paint", test))]
+    return ctx.edge_style_plan.stroke_outset_for(key);
+    #[cfg(not(any(feature = "canonical-edge-paint", test)))]
+    {
+        let _ = (ctx, key);
+        Ok(None)
+    }
+}
+
+#[cfg(feature = "native-compact")]
+pub(super) fn frame_outset(ctx: &FlowchartRenderCtx<'_>, key: FlowchartEdgeKey) -> Result<f64> {
+    Ok(CUTOUT_FRAME_OUTSET + stroke_outset(ctx, key)?.unwrap_or_default())
+}
+
 pub(super) fn applies(ctx: &FlowchartRenderCtx<'_>, services: &FlowchartSvgServices<'_>) -> bool {
     if !ctx.layout.route_contract.is_canonical_axis() {
         return false;
@@ -115,10 +130,7 @@ pub(super) fn write_definitions(
             path.pb
         }
         .map(|ink| Rect::new(ink.min_x, ink.min_y, ink.max_x, ink.max_y));
-        #[cfg(any(feature = "canonical-edge-paint", test))]
-        let stroke_outset = ctx.edge_style_plan.stroke_outset_for(key)?.unwrap_or(1.0);
-        #[cfg(not(any(feature = "canonical-edge-paint", test)))]
-        let stroke_outset = 1.0;
+        let stroke_outset = stroke_outset(ctx, key)?.unwrap_or(1.0);
         let origin = origin(cached);
         let Some(ink) = ink else { continue };
         let holes = captions.shaft_holes(d, ink, stroke_outset, origin, ctx.work_meter)?;

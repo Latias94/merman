@@ -59,9 +59,16 @@ optional-output contract.
 Start from `renderer.default_svg_request()` or `renderer.default_ascii_request()` to keep the
 builder's target settings when you supply a control or per-call override. A fresh `SvgRequest`
 or `AsciiRequest` supplies its own target settings. All typed helpers apply the builder's
-configured input policy. Graphical `*_with` methods also enforce stricter input ceilings from
-the supplied SVG environment and `Renderer::with_resource_policy`. Use `Renderer::render` with
-`RenderRequest::with_resource_policy` to choose an input policy for a specific operation.
+configured input policy together with any stricter ceilings from `Renderer::with_resource_policy`.
+Graphical `*_with` methods also enforce the supplied SVG environment's input ceilings. Use
+`Renderer::render` with `RenderRequest::with_resource_policy` to choose an input policy for a
+specific operation.
+
+`with_output_profile(SvgOutputProfile::NativeCompact)` selects compact standalone SVG where the
+`native-compact` feature and diagram support it. The selection carries through
+`default_svg_request()`, but `render_png`, `render_jpeg`, and `render_pdf` keep Mermaid parity
+while using the same theme and environment. If you copy that SVG request into an explicit
+PNG, JPEG, or PDF request, set its profile to `SvgOutputProfile::MermaidV12Parity`.
 
 For a defaults-off build that previously depended on Dagre, add `layout-dagre`. With a host allowlist,
 include `RenderCapabilityPolicy::deny_all().with_allowed(RenderCapability::LayoutDagre)` in the

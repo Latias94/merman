@@ -1117,6 +1117,65 @@ where
             .collect()
     }
 
+    /// Consumes the graph and maps only live edge labels, in edge-slot order.
+    ///
+    /// All topology and ordering slots, including tombstones, are preserved without
+    /// rebuilding adjacency indexes or caches. Node and graph labels and the default node
+    /// label factory are retained. New edges without explicit labels use `Output::default()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error from `map` without mapping any later labels.
+    pub fn try_map_edge_labels<Output, Failure>(
+        self,
+        mut map: impl FnMut(E) -> Result<Output, Failure>,
+    ) -> Result<Graph<N, Output, G>, Failure>
+    where
+        Output: Default + 'static,
+    {
+        let mut edges = Vec::with_capacity(self.edges.len());
+        for edge in self.edges {
+            edges.push(match edge {
+                Some(EdgeEntry {
+                    key,
+                    v_ix,
+                    w_ix,
+                    label,
+                }) => Some(EdgeEntry {
+                    key,
+                    v_ix,
+                    w_ix,
+                    label: map(label)?,
+                }),
+                None => None,
+            });
+        }
+
+        Ok(Graph {
+            options: self.options,
+            graph_label: self.graph_label,
+            default_node_label: self.default_node_label,
+            default_edge_label: Box::new(|_, _, _| Output::default()),
+            nodes: self.nodes,
+            node_len: self.node_len,
+            node_index: self.node_index,
+            node_order: self.node_order,
+            node_ordinary_positions: self.node_ordinary_positions,
+            edges,
+            edge_len: self.edge_len,
+            edge_index: self.edge_index,
+            parent_ix: self.parent_ix,
+            children_ix: self.children_ix,
+            root_children: self.root_children,
+            child_ordinary_positions: self.child_ordinary_positions,
+            directed_adj_gen: self.directed_adj_gen,
+            directed_edge_adj_cache: self.directed_edge_adj_cache,
+            endpoint_key_adj: self.endpoint_key_adj,
+            undirected_adj_gen: self.undirected_adj_gen,
+            undirected_adj_cache: self.undirected_adj_cache,
+        })
+    }
+
     pub fn filter_nodes<F>(&self, mut filter: F) -> Self
     where
         N: Clone,

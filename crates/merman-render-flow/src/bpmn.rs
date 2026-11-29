@@ -6,13 +6,17 @@
 #[doc(hidden)]
 pub mod svg;
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 use kurbo::Size;
 use merman_render_core::LayoutPoint;
 
 pub const EVENT_DIAMETER: f64 = 36.0;
 pub const GATEWAY_SIZE: f64 = 50.0;
 pub const ICON_SIZE: f64 = 16.0;
-const LABEL_GAP: f64 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BpmnShape {
@@ -27,6 +31,11 @@ pub enum BpmnShape {
     Annotation,
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 #[derive(Debug, Clone, Copy)]
 pub struct BpmnGeometry {
     pub width: f64,
@@ -83,6 +92,29 @@ impl BpmnShape {
         }
     }
 
+    #[cfg(any(
+        feature = "layout-swimlane",
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    ))]
+    pub(crate) const fn fixed_outline_size(self) -> Option<(f64, f64)> {
+        match self {
+            Self::Start | Self::Intermediate | Self::Boundary | Self::End => {
+                Some((EVENT_DIAMETER, EVENT_DIAMETER))
+            }
+            Self::Gateway => Some((GATEWAY_SIZE, GATEWAY_SIZE)),
+            Self::Data => Some((36.0, 50.0)),
+            Self::DataStore => Some((50.0, 50.0)),
+            Self::Activity | Self::Annotation => None,
+        }
+    }
+
+    #[cfg(any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    ))]
     pub fn geometry(
         self,
         label_size: Size,
@@ -92,39 +124,27 @@ impl BpmnShape {
     ) -> BpmnGeometry {
         let text_width = label_size.width.max(0.0);
         let text_height = label_size.height.max(0.0);
-        if self == Self::Activity {
-            let top_inset = if has_icon { ICON_SIZE + 6.0 } else { 10.0 };
-            let bottom_inset = if has_markers { ICON_SIZE + 4.0 } else { 10.0 };
-            let width = 100.0_f64.max(text_width + 16.0);
-            let height = 80.0_f64.max(text_height + top_inset + bottom_inset);
+        let Some((drawn_width, drawn_height)) = self.fixed_outline_size() else {
+            let (width, height, label_center_y) = if self == Self::Activity {
+                let top_inset = if has_icon { ICON_SIZE + 6.0 } else { 10.0 };
+                let bottom_inset = if has_markers { ICON_SIZE + 4.0 } else { 10.0 };
+                (
+                    100.0_f64.max(text_width + 16.0),
+                    80.0_f64.max(text_height + top_inset + bottom_inset),
+                    (top_inset - bottom_inset) / 2.0,
+                )
+            } else {
+                (text_width + 22.0, 28.0_f64.max(text_height + 16.0), 0.0)
+            };
             return BpmnGeometry {
                 width,
                 height,
                 drawn_width: width,
                 drawn_height: height,
-                label_center_y: (top_inset - bottom_inset) / 2.0,
+                label_center_y,
             };
-        }
-        if self == Self::Annotation {
-            let width = text_width + 22.0;
-            let height = 28.0_f64.max(text_height + 16.0);
-            return BpmnGeometry {
-                width,
-                height,
-                drawn_width: width,
-                drawn_height: height,
-                label_center_y: 0.0,
-            };
-        }
-        let (drawn_width, drawn_height) = match self {
-            Self::Start | Self::Intermediate | Self::Boundary | Self::End => {
-                (EVENT_DIAMETER, EVENT_DIAMETER)
-            }
-            Self::Gateway => (GATEWAY_SIZE, GATEWAY_SIZE),
-            Self::Data => (36.0, 50.0),
-            Self::DataStore => (50.0, 50.0),
-            Self::Activity | Self::Annotation => unreachable!(),
         };
+        const LABEL_GAP: f64 = 6.0;
         let has_caption = has_label && text_height > 0.0;
         let caption_band = if has_caption {
             LABEL_GAP + text_height
@@ -253,6 +273,11 @@ fn face_project_intersect(
 mod tests {
     use super::*;
 
+    #[cfg(any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    ))]
     #[test]
     fn bpmn_caption_bounds_and_body_sizes_follow_the_pinned_source() {
         for (shape, width, height) in [

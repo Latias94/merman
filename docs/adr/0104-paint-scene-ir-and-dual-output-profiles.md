@@ -21,7 +21,7 @@ Separate SVG emission explicitly into two named, well-defined output profiles at
 | Profile | Purpose | Emission Contract |
 | --- | --- | --- |
 | **`MermaidV12Parity`** | Drop-in compatibility with Mermaid 12.x DOM/CSS expectations and parity goldens | Preserves full Mermaid v12 DOM structure, `<foreignObject>` HTML labels (when configured), `data-points` Base64 edge payloads, empty edge-label wrappers, and Mermaid compatibility `<style>` rules. Remains available without regression for parity tests, CLI compatibility, and legacy consumers. |
-| **`NativeCompact`** | Portable output for Theme v2, editors, and non-browser hosts | Emits native SVG primitives (`<rect>`, `<path>`, `<circle>`, `<polygon>`, `<text>`/`<tspan>`) with **zero `<foreignObject>`**, **zero `data-points` Base64 payloads**, **zero empty unlabeled edge-label wrappers**, and only the styles needed by the scene. Preserves prepared geometry and visible content for admitted inputs without promising pixel-identical font rendering across hosts. |
+| **`NativeCompact`** | Portable output for Theme v2, editors, and non-browser hosts | Emits native SVG primitives (`<rect>`, `<path>`, `<circle>`, `<ellipse>`, `<polygon>`, `<text>`/`<tspan>`) with **zero `<foreignObject>`**, **zero `data-points` Base64 payloads**, **zero empty unlabeled edge-label wrappers**, and only the styles needed by the scene. Preserves prepared geometry and visible content for admitted inputs without promising pixel-identical font rendering across hosts. |
 
 - `MermaidV12Parity` remains the default, including for Theme v2. The initial standalone Rust profile is selected explicitly through `SvgRequest` and requires the `native-compact` feature. Other surfaces can expose their own explicit selection after qualifying the profile.
 - Pilot capability is per family and output feature. An explicit compact request outside the supported profile returns an unsupported-profile error rather than silently emitting parity SVG or losing content. Reuse existing family layout and route results, including Shoal results, without changing those layout backends.
@@ -34,7 +34,7 @@ Introduce a lightweight, value-oriented, zero-DOM vector scene intermediate repr
 - **Core primitives**:
   - `SceneViewport` (`view_box`, `width`, `height`, canvas background / texture metadata);
   - `SceneGroup` (`id`, semantic `role` such as Node / Edge / EdgeLabel / Cluster / Note / Canvas, optional `source_span` for editor/Agent GUI hit-testing and bidirectional navigation, `transform`, `opacity`, `clip`);
-  - `SceneShape` (`Rect` with corner radii, `Circle`, `Ellipse`, `Polygon`, `Path` using typed curve/line segments or compact command buffers—never requiring callers to re-parse `d="..."` strings for bounds or arc length);
+  - `SceneShape` (`Rect` with corner radii, `Circle`, `Ellipse`, `Polygon`, `Path` using typed line, quadratic, cubic, and axis-aligned elliptical arc commands without reparsing `d="..."` for bounds or arc length);
   - `SceneText` (positioned `TextRun` lines with resolved font style, anchor, fill, and optional backplate rect);
   - `SceneDefs` (reusable arrow/cardinality markers, gradients, and elevation/shadow descriptors).
 - **One scene, multiple consumers**:

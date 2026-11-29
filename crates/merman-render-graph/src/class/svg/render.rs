@@ -7,6 +7,7 @@ use super::nodes::{
 use super::root::{CLASS_GRAPH_MARGIN_PX, write_class_svg_document};
 use super::viewbox::{ClassViewBoxContext, class_viewbox};
 use super::*;
+use crate::class::{ClassRenderPlan, ClassRoutePlan};
 use merman_render_core::svg_output::timing::RenderTimings;
 
 #[cfg(feature = "layout-shoal")]
@@ -46,7 +47,14 @@ pub struct ClassCanonicalRoutes<'a> {
     pub rough_stroke: ClassCanonicalRoughStroke,
 }
 
-/// Facade-owned root, timing, random key, and optional canonical geometry.
+#[derive(Clone, Copy)]
+pub enum ClassSvgRoute<'a> {
+    Prepared(&'a ClassRoutePlan),
+    #[cfg(feature = "layout-shoal")]
+    Canonical(&'a ClassCanonicalRoutes<'a>),
+}
+
+/// Facade-owned root, timing, random key, and selected layout route.
 pub struct ClassSvgContext<'a> {
     pub diagram_id: SvgDiagramId<'a>,
     pub viewport: root_svg::RootViewportContext<'a>,
@@ -54,30 +62,25 @@ pub struct ClassSvgContext<'a> {
     pub math_renderer: Option<&'a (dyn merman_render_core::math::MathRenderer + Send + Sync)>,
     pub timing: RenderTiming,
     pub hand_drawn_seed: RoughRandomness,
-    pub elk_parity: bool,
-    #[cfg(feature = "layout-grid")]
-    pub grid: Option<merman_render_core::graph_layout::mermaid_grid::GridPaint>,
-    #[cfg(feature = "layout-shoal")]
-    pub canonical_routes: Option<&'a ClassCanonicalRoutes<'a>>,
+    pub route: ClassSvgRoute<'a>,
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "The SVG writer receives prepared geometry, styles, and operation inputs."
-)]
 pub fn render_class_diagram_svg_model_with_config(
     layout: &ClassDiagramLayout,
-    prepared_labels: &crate::class::ClassPreparedLabels,
     model: &ClassSvgModel,
-    relation_theme: &crate::class::ClassRelationThemePlan,
-    typography_theme: &crate::class::ClassTextThemePlan,
-    node_visual_plan: &crate::class::ClassNodeVisualPlan,
-    render_config: &crate::class::ClassRenderConfig,
+    plan: &ClassRenderPlan,
     effective_config: &merman_model::presentation::PresentationConfig,
     diagram_title: Option<&str>,
     measurer: &dyn TextMeasurer,
     options: ClassSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
+    let ClassRenderPlan {
+        labels: prepared_labels,
+        relation_theme,
+        typography_theme,
+        node_visual_plan,
+        render_config: settings,
+    } = plan;
     let mermaid_config = effective_config;
     let effective_config = effective_config.as_value();
     let timing = options.timing;
@@ -93,24 +96,29 @@ pub fn render_class_diagram_svg_model_with_config(
 
     let build_ctx_guard = timing.section(&mut timings.build_ctx);
     let hand_drawn_seed = options.hand_drawn_seed;
-    let settings = render_config;
     #[cfg(feature = "layout-shoal")]
-    let canonical_routes = options.canonical_routes;
+    let canonical_routes = match options.route {
+        ClassSvgRoute::Canonical(routes) => Some(routes),
+        ClassSvgRoute::Prepared(_) => None,
+    };
     #[cfg(feature = "layout-shoal")]
     let uses_canonical_routes = canonical_routes.is_some();
     #[cfg(not(feature = "layout-shoal"))]
     let uses_canonical_routes = false;
-    let elk_parity = options.elk_parity;
+    let elk_parity = matches!(options.route, ClassSvgRoute::Prepared(ClassRoutePlan::Elk));
     #[cfg(feature = "layout-grid")]
-    let grid = options.grid.map(|mut paint| {
+    let grid = if let ClassSvgRoute::Prepared(ClassRoutePlan::Grid(settings)) = options.route {
+        let mut paint = *settings;
         if !mermaid_config.explicit_config_owns_path("grid.curve")
             && matches!(relation_theme.native_edge_curve(), Some("step" | "linear"))
         {
             // The native straight/orthogonal/sketch forms can use the Grid shaft vertices.
             paint.curve = "linear";
         }
-        paint
-    });
+        Some(paint)
+    } else {
+        None
+    };
     #[cfg(feature = "layout-grid")]
     let uses_grid = grid.is_some();
     #[cfg(not(feature = "layout-grid"))]

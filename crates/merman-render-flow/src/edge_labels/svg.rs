@@ -121,16 +121,16 @@ pub fn write_empty_svg_edge_label(out: &mut impl SvgOutput, edge_id: &str) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct SvgEdgeLabelBox {
+pub(crate) struct SvgEdgeLabelBox {
     translate_x: f64,
-    translate_y: f64,
+    pub(crate) translate_y: f64,
     background_x: f64,
     background_y: f64,
     background_width: f64,
     background_height: f64,
 }
 
-fn flowchart_svg_edge_label_box(
+pub(crate) fn flowchart_svg_edge_label_box(
     layout_width: f64,
     layout_height: f64,
     text_bbox_y: f64,
