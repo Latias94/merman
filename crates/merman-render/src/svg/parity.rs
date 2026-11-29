@@ -1253,18 +1253,9 @@ fn render_builtin_family_artifact_raw(
             )
         }
         #[cfg(feature = "diagram-c4")]
-        BuiltinFamilyArtifact::C4(artifact) => c4::render_c4_diagram_svg_typed(
-            artifact.pair().layout(),
-            artifact.pair().semantic(),
-            effective_config.as_value(),
-            title,
-            artifact.typography_theme(),
-            artifact.cluster_theme(),
-            artifact.text_paint(),
-            #[cfg(feature = "layout-shoal")]
-            artifact.shoal(),
-            options,
-        ),
+        BuiltinFamilyArtifact::C4(artifact) => {
+            c4::render(artifact, effective_config.as_value(), title, options)
+        }
     }
 }
 

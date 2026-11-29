@@ -422,31 +422,23 @@ pub(crate) struct ClassFamilyArtifact<'parsed> {
 #[derive(Debug)]
 #[cfg(feature = "diagram-c4")]
 pub(crate) struct C4FamilyArtifact<'parsed> {
-    pair: FamilyPair<&'parsed diagrams::c4::C4DiagramModel, C4DiagramLayout>,
-    cluster_theme: crate::c4::C4ClusterThemePlan,
-    typography_theme: crate::c4::C4TypographyThemePlan,
-    text_paint: crate::c4::C4TextPaintPlan,
+    pair: FamilyPair<
+        &'parsed diagrams::c4::C4DiagramModel,
+        merman_render_graph::c4::C4PreparedArtifact,
+    >,
     #[cfg(feature = "layout-shoal")]
     shoal: Option<crate::c4::C4ShoalGeometry>,
 }
 
 #[cfg(feature = "diagram-c4")]
 impl<'parsed> C4FamilyArtifact<'parsed> {
-    pub(crate) const fn text_paint(&self) -> &crate::c4::C4TextPaintPlan {
-        &self.text_paint
-    }
     pub(crate) const fn pair(
         &self,
-    ) -> &FamilyPair<&'parsed diagrams::c4::C4DiagramModel, C4DiagramLayout> {
+    ) -> &FamilyPair<
+        &'parsed diagrams::c4::C4DiagramModel,
+        merman_render_graph::c4::C4PreparedArtifact,
+    > {
         &self.pair
-    }
-
-    pub(crate) const fn cluster_theme(&self) -> &crate::c4::C4ClusterThemePlan {
-        &self.cluster_theme
-    }
-
-    pub(crate) const fn typography_theme(&self) -> &crate::c4::C4TypographyThemePlan {
-        &self.typography_theme
     }
 
     #[cfg(feature = "layout-shoal")]
@@ -1667,7 +1659,7 @@ impl BuiltinFamilyArtifact<'_> {
             #[cfg(feature = "diagram-class")]
             Self::Class(artifact) => LayoutProjection::ClassDiagram(artifact.pair.layout()),
             #[cfg(feature = "diagram-c4")]
-            Self::C4(artifact) => LayoutProjection::C4Diagram(artifact.pair.layout()),
+            Self::C4(artifact) => LayoutProjection::C4Diagram(artifact.pair.layout().layout()),
             #[cfg(feature = "diagram-cynefin")]
             Self::Cynefin(artifact) => LayoutProjection::CynefinDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-wardley")]

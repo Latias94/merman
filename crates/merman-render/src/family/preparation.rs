@@ -595,55 +595,36 @@ fn prepare_c4_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    let native = execution.native_family_theme();
-    let mut typography_theme =
-        crate::c4::C4TypographyThemePlan::resolve(native, &meta.effective_config, model);
-    let cluster_theme = crate::c4::C4ClusterThemePlan::resolve(
-        native,
-        &model.boundaries,
-        &meta.effective_config,
-        execution.layout_backend() == GraphLayoutBackend::Shoal,
-    );
-    let config = meta.effective_config.as_value();
-    let grid = || {
-        crate::c4::layout_c4_diagram_typed(
-            model,
-            config,
-            &typography_theme,
-            execution.text_measurer(),
-            crate::geom::Size::new(execution.container_width, execution.container_height),
-            execution.screen_available_width,
-            execution.work_meter_ref(),
-        )
+    let preparation = merman_render_graph::c4::C4Preparation {
+        model,
+        config: &meta.effective_config,
+        native_theme: execution.native_family_theme(),
+        measurer: execution.text_measurer(),
+        container: crate::geom::Size::new(execution.container_width, execution.container_height),
+        screen_available_width: execution.screen_available_width,
+        work_meter: execution.work_meter_ref(),
     };
     #[cfg(feature = "layout-shoal")]
-    let (layout, shoal) = if execution.layout_backend() == GraphLayoutBackend::Shoal {
-        let (layout, geometry) = crate::c4::layout_c4_shoal(
-            model,
-            authored_rows,
-            config,
-            &typography_theme,
-            &cluster_theme,
-            execution,
-        )?;
-        (layout, Some(geometry))
+    let (prepared, shoal) = if execution.layout_backend() == GraphLayoutBackend::Shoal {
+        let (prepared, geometry) =
+            preparation.prepare_canonical(|config, typography, cluster| {
+                crate::c4::layout_c4_shoal(
+                    model,
+                    authored_rows,
+                    config,
+                    typography,
+                    cluster,
+                    execution,
+                )
+            })?;
+        (prepared, Some(geometry))
     } else {
-        (grid()?, None)
+        (preparation.prepare_grid()?, None)
     };
     #[cfg(not(feature = "layout-shoal"))]
-    let layout = grid()?;
-    let text_paint = crate::c4::C4TextPaintPlan::prepare(
-        model,
-        &layout,
-        &mut typography_theme,
-        &meta.effective_config,
-        execution.layout_backend() == GraphLayoutBackend::Shoal,
-    )?;
+    let prepared = preparation.prepare_grid()?;
     Ok(BuiltinFamilyArtifact::C4(Box::new(C4FamilyArtifact {
-        pair: FamilyPair::new(model, layout),
-        cluster_theme,
-        typography_theme,
-        text_paint,
+        pair: FamilyPair::new(model, prepared),
         #[cfg(feature = "layout-shoal")]
         shoal,
     })))

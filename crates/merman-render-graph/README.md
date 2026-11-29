@@ -17,8 +17,9 @@ budget, subject to the facade's Dagre policy. Dagre carries an index into the re
 typed terminal-label measurements. The debug graph still exposes them through its
 original metadata fields.
 
-The `diagram-c4` feature owns C4 style and text preparation, grid layout, and complete SVG
-emission. The facade supplies routed geometry when the operation selects Shoal.
+The `diagram-c4` feature owns C4's built-in grid, theme and text preparation, and complete
+SVG emission. The facade supplies the canonical layout when the operation selects Shoal.
+Both paths use the same prepared artifact to keep measured layout and terminal paint paired.
 
 The `diagram-requirement` feature owns Requirement preparation, Dagre and ELK layout,
 and complete SVG emission. `merman-render` selects the backend and supplies

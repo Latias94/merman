@@ -30,11 +30,11 @@ use merman_theme_contract::v2::EdgeLabelBackground;
 use merman_theme_contract::v2::{Color, EdgeStyle, MarkerStyle};
 
 use super::{
-    C4_ELEMENT_TYPES, C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP,
-    C4ClusterThemePlan, C4ConfigView, C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape,
-    C4PersonOutline, C4ShapeLayout, C4TextBlockLayout, C4TextPaintPlan, C4TypographyThemePlan,
-    c4_cap_radius, c4_node_shape, c4_relation_markers, c4_relation_offset, c4_text_row_offset,
-    geometry::C4TextRenderPlan, typography::C4PreparedFont,
+    C4_ELEMENT_TYPES, C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP, C4ConfigView,
+    C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape, C4PersonOutline, C4PreparedArtifact,
+    C4ShapeLayout, C4TextBlockLayout, C4TypographyThemePlan, c4_cap_radius, c4_node_shape,
+    c4_relation_markers, c4_relation_offset, c4_text_row_offset, geometry::C4TextRenderPlan,
+    typography::C4PreparedFont,
 };
 #[cfg(feature = "layout-shoal")]
 use super::{C4BoundaryLayout, C4RoutedGeometry};
@@ -1095,20 +1095,21 @@ impl<'a> C4SvgContext<'a> {
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "The SVG writer takes the layout, source model, and resolved styles separately."
-)]
+/// Renders C4 with its prepared layout and terminal paint.
 pub fn render_c4_diagram_svg_typed(
-    layout: &C4DiagramLayout,
+    artifact: &C4PreparedArtifact,
     model: &C4DiagramModel,
     effective_config: &serde_json::Value,
     diagram_title: Option<&str>,
-    typography_theme: &C4TypographyThemePlan,
-    cluster_theme: &C4ClusterThemePlan,
-    text_paint: &C4TextPaintPlan,
     context: C4SvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
+    let layout = artifact.layout();
+    let C4PreparedArtifact {
+        typography_theme,
+        cluster_theme,
+        text_paint,
+        ..
+    } = artifact;
     let diagram_id = context.diagram_id;
     let native = typography_theme.native_style();
     #[cfg(feature = "layout-shoal")]
