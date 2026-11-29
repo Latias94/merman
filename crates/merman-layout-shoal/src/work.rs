@@ -199,6 +199,10 @@ impl<'a> Work<'a> {
         self.check()
     }
 
+    pub(crate) fn completed(&self) -> usize {
+        self.total
+    }
+
     pub(crate) fn capture_editor_choice<T>(
         &mut self,
         draw: impl FnOnce(&mut Self) -> LayoutResult<T>,
@@ -214,6 +218,14 @@ impl<'a> Work<'a> {
         &mut self,
         draw: impl FnOnce(&mut Work<'_>) -> LayoutResult<T>,
     ) -> LayoutResult<Option<T>> {
+        self.compare_with_limit(None, draw)
+    }
+
+    pub(crate) fn compare_with_limit<T>(
+        &mut self,
+        limit: Option<usize>,
+        draw: impl FnOnce(&mut Work<'_>) -> LayoutResult<T>,
+    ) -> LayoutResult<Option<T>> {
         self.finish()?;
         if self.optional.is_some() {
             // A nested redraw belongs to the enclosing trial. Keep its charges and
@@ -222,7 +234,7 @@ impl<'a> Work<'a> {
             self.finish()?;
             return Ok(Some(drawing));
         }
-        let limit = self.total;
+        let limit = limit.unwrap_or(self.total);
         let Some(headroom) = limit.checked_mul(2) else {
             return Ok(None);
         };
@@ -249,17 +261,17 @@ impl<'a> Work<'a> {
     /// part of the baseline cost while retaining the original headroom for the caller.
     pub(crate) fn compare_scored<S, Score, T>(
         &mut self,
+        limit: usize,
         state: &mut S,
         score: impl FnOnce(&S, &mut Work<'_>) -> LayoutResult<Score>,
         redraw: impl FnOnce(&mut S, Score, &mut Work<'_>) -> LayoutResult<T>,
     ) -> LayoutResult<Option<T>> {
         let outermost = self.optional.is_none();
-        self.compare(|trial| {
+        self.compare_with_limit(Some(limit), |trial| {
             let score = score(state, trial)?;
             trial.finish()?;
             if outermost && let Some(allowance) = &mut trial.optional {
-                // The score has its own cap of one solve. The redraw can then spend up
-                // to the cost of one solve plus its score, all within this same trial.
+                // Give the redraw its own solve and score, using only the selected trial.
                 allowance.limit = allowance
                     .limit
                     .saturating_add(trial.total.saturating_mul(2));
@@ -345,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scored_redraw_gets_the_cost_of_the_baseline_and_its_score() {
+    fn a_scored_redraw_uses_only_the_selected_solve_allowance() {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         work.charge(5).unwrap();
@@ -359,10 +371,13 @@ mod tests {
             trial.charge(2)?;
             Ok(2)
         };
-        assert_eq!(work.compare_scored(&mut (), score, draw(7)), Ok(Some(())));
-        assert_eq!(work.compare_scored(&mut (), score, draw(8)), Ok(None));
+        assert_eq!(
+            work.compare_scored(3, &mut (), score, draw(5)),
+            Ok(Some(()))
+        );
+        assert_eq!(work.compare_scored(3, &mut (), score, draw(6)), Ok(None));
         let nested = work.compare(|trial| {
-            trial.compare_scored(&mut (), score, draw(4))?;
+            trial.compare_scored(6, &mut (), score, draw(4))?;
             Ok(())
         });
         assert_eq!(nested, Ok(None));

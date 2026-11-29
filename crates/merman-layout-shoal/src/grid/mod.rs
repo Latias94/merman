@@ -20,13 +20,39 @@ pub struct Alignment {
     pub axis: Axis,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlacementHints<'a> {
+    pub alignments: &'a [Alignment],
+    /// Junction links are processed after declared alignments and spine links.
+    pub junctions: &'a [NodeId],
+}
+
 /// Lays out measured nodes and nested groups on an integer grid and routes their physical ports.
 /// Declared alignments take precedence over edge placement preferences. An occupied cell or a
 /// conflicting preference may turn an edge, while both of its declared contact sides stay fixed.
+/// Fit-width placement can stack linked sibling groups in an overwide scope.
 /// Geometry is returned in input order, using drawing units. Captured ranks are local grid indices.
 pub fn layout_with_control(
     graph: &Graph,
     alignments: &[Alignment],
+    options: &Options,
+    control: &mut impl WorkControl,
+) -> Result<LayoutGeometry, LayoutError> {
+    layout_with_placement_hints(
+        graph,
+        PlacementHints {
+            alignments,
+            ..Default::default()
+        },
+        options,
+        control,
+    )
+}
+
+/// Lays out a four-sided grid with authored alignments and explicit junction identities.
+pub fn layout_with_placement_hints(
+    graph: &Graph,
+    hints: PlacementHints<'_>,
     options: &Options,
     control: &mut impl WorkControl,
 ) -> Result<LayoutGeometry, LayoutError> {
@@ -42,8 +68,8 @@ pub fn layout_with_control(
     let mut metrics = Metrics::new(options);
     let projections = hierarchy.edges(graph, &mut metrics, &mut work)?;
     let mut edges = reserved(graph.edges.len())?;
-    work.charge(alignments.len())?;
-    for &Alignment { first, next, axis } in alignments {
+    work.charge(hints.alignments.len())?;
+    for &Alignment { first, next, axis } in hints.alignments {
         work.visit(1)?;
         let ends = [Endpoint::Node(first), Endpoint::Node(next)];
         let projection = hierarchy.project(ends, &mut work)?;
@@ -51,7 +77,7 @@ pub fn layout_with_control(
             Axis::Horizontal => [Side::Right, Side::Left],
             Axis::Vertical => [Side::Bottom, Side::Top],
         };
-        hierarchy.link(projection, sides, true)?;
+        hierarchy.link(projection, sides, None)?;
     }
     let [outward, inward] = match graph.direction {
         Direction::Down => [Side::Bottom, Side::Top],
@@ -69,26 +95,45 @@ pub fn layout_with_control(
     }
     // Same-side edges carry less placement information than facing or perpendicular ports.
     for alike in [false, true] {
-        for &(projection, sides) in &edges {
+        for (edge, &(projection, sides)) in edges.iter().enumerate() {
             work.visit(1)?;
             if alike == (sides[0] == sides[1]) {
-                hierarchy.link(projection, sides, false)?;
+                hierarchy.link(projection, sides, Some(edge))?;
             }
         }
     }
-    let (mut drawing, tracks) = place::place(graph, &hierarchy, metrics, options, &mut work)?;
-    route::draw(
+    let (original, folded) = place::candidates(
         graph,
         &hierarchy,
-        &edges,
+        hints.junctions,
         metrics,
         options,
-        &mut drawing,
-        route::Gutters::Architecture(&tracks),
         &mut work,
     )?;
-    work.finish()?;
-    Ok(drawing.into())
+    let draw = |placement, work: &mut Work<'_>| -> LayoutResult<_> {
+        let (mut drawing, tracks) =
+            place::materialize(placement, graph, &hierarchy, metrics, options, work)?;
+        route::draw(
+            graph,
+            &hierarchy,
+            &edges,
+            metrics,
+            options,
+            &mut drawing,
+            route::Gutters::Architecture(&tracks),
+            work,
+        )?;
+        work.finish()?;
+        Ok(drawing.into())
+    };
+    for folded in folded.into_iter().rev().flatten() {
+        match draw(folded, &mut work) {
+            // Folding can shrink a face that supported a fixed offset in the original grid.
+            Err(LayoutError::InvalidInput(_)) => work.finish()?,
+            result => return result,
+        }
+    }
+    draw(original, &mut work)
 }
 
 const BAD_ENDPOINT: LayoutError =
@@ -121,6 +166,10 @@ impl Metrics {
     pub(crate) fn label_clearance(self) -> f64 {
         self.label_clearance
     }
+
+    fn fan_caption_run(self, span: f64) -> f64 {
+        span + self.separation
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -135,7 +184,7 @@ struct Link {
     ends: [usize; 2],
     items: [usize; 2],
     sides: [Side; 2],
-    declared: bool,
+    edge: Option<usize>,
 }
 
 #[derive(Default)]
@@ -398,7 +447,7 @@ impl Hierarchy {
         &mut self,
         projection: Projection,
         sides: [Side; 2],
-        declared: bool,
+        edge: Option<usize>,
     ) -> LayoutResult<()> {
         if let [Some(first), Some(next)] = projection.items
             && first != next
@@ -409,7 +458,7 @@ impl Hierarchy {
                     ends: projection.ends,
                     items: [first, next],
                     sides,
-                    declared,
+                    edge,
                 },
             )?;
         }

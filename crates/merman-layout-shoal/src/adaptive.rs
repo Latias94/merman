@@ -6,8 +6,9 @@ use crate::validate;
 use crate::work::{LayoutResult, Work, reserved};
 use crate::{
     Axis, Direction, Endpoint, Graph, GroupId, Insets, LayoutDetail, LayoutError, LayoutOutput,
-    Options, PackingPolicy, PortSideHint, TitlePosition, WidthPolicy,
+    Options, PackingPolicy, PortSideHint, Solved, TitlePosition, WidthPolicy,
 };
+use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 pub(crate) struct WidthTrial {
@@ -23,7 +24,7 @@ impl WidthTrial {
         graph: &mut Graph,
         expanded: &mut Expanded,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<LayoutOutput>> {
+    ) -> LayoutResult<Option<Solved>> {
         if self.turned {
             turn_down(graph, &self.options, work)?;
         }
@@ -39,6 +40,7 @@ impl WidthTrial {
                 LayoutDetail::Full,
                 work,
             )
+            .map(|output| output.map(Solved::flat))
         } else {
             let mut output =
                 crate::solve(graph, &self.options, expanded, LayoutDetail::Full, work)?;
@@ -65,9 +67,27 @@ impl WidthTrial {
 }
 
 struct WidthSolution {
-    drawing: LayoutOutput,
+    drawing: WidthDrawing,
     trial: WidthTrial,
     editor_choice: bool,
+}
+
+enum WidthDrawing {
+    Flat(LayoutOutput),
+    Compound {
+        drawing: compound::Prepared,
+        topology: Rc<Topology>,
+        adapted: Option<Rc<Graph>>,
+    },
+}
+
+impl WidthDrawing {
+    fn width(&self) -> f64 {
+        match self {
+            Self::Flat(drawing) => drawing.bounds.width,
+            Self::Compound { drawing, .. } => drawing.width(),
+        }
+    }
 }
 
 pub(crate) fn run(
@@ -76,12 +96,26 @@ pub(crate) fn run(
     expanded: &mut Expanded,
     detail: LayoutDetail,
     work: &mut Work<'_>,
-) -> LayoutResult<(LayoutOutput, WidthTrial)> {
+) -> LayoutResult<(Solved, WidthTrial)> {
     let WidthSolution {
-        mut drawing,
+        drawing,
         trial,
         editor_choice,
     } = candidates(graph, options, expanded, detail, work)?;
+    let mut drawing = match drawing {
+        WidthDrawing::Flat(drawing) => Solved::flat(drawing),
+        WidthDrawing::Compound {
+            drawing,
+            topology,
+            adapted,
+        } => drawing.finish(
+            adapted.as_deref().unwrap_or(graph),
+            &trial.options,
+            &topology,
+            expanded,
+            work,
+        )?,
+    };
     // Seam edits stay inside the participating groups and their connecting corridor.
     // Trial-specific geometry is in the drawing. Endpoint ownership and label and marker sizes
     // come from the original graph and are shared by all trials.
@@ -116,31 +150,39 @@ fn candidates(
         fold_at: None,
     };
     let prepare = |graph: &Graph, options: &Options, work: &mut Work<'_>| {
-        (!graph.groups.is_empty())
+        (!graph.groups.is_empty() || !graph.lane_order.is_empty())
             .then(|| Topology::new(graph, options, work))
             .transpose()
+            .map(|topology| topology.map(Rc::new))
     };
-    let solve = |graph: &Graph,
+    let solve = |adapted: Option<&Rc<Graph>>,
                  options: &Options,
-                 topology: Option<&Topology>,
+                 topology: Option<&Rc<Topology>>,
                  expanded: &mut Expanded,
                  work: &mut Work<'_>| {
+        let graph = adapted.map_or(graph, Rc::as_ref);
         work.capture_editor_choice(|work| {
             if let Some(topology) = topology {
-                compound::run_with_topology(graph, options, topology, expanded, work)
+                let drawing = compound::Prepared::draw(graph, options, topology, expanded, work)?;
+                Ok(WidthDrawing::Compound {
+                    drawing,
+                    topology: topology.clone(),
+                    adapted: adapted.cloned(),
+                })
             } else {
                 crate::solve(graph, options, expanded, detail, work)
+                    .map(|solved| WidthDrawing::Flat(solved.output))
             }
         })
     };
     let topology = prepare(graph, &wrapped, work)?;
-    let (drawing, editor_choice) = solve(graph, &wrapped, topology.as_ref(), expanded, work)?;
+    let (drawing, editor_choice) = solve(None, &wrapped, topology.as_ref(), expanded, work)?;
     let mut best = WidthSolution {
         drawing,
         trial: original,
         editor_choice,
     };
-    if best.drawing.bounds.width <= max_width {
+    if best.drawing.width() <= max_width {
         return Ok(best);
     }
 
@@ -148,13 +190,19 @@ fn candidates(
     tight.spacing.node *= 0.5;
     tight.spacing.rank *= 0.75;
     let compact = if graph.groups.is_empty() {
-        solve(graph, &tight, None, expanded, work)
+        solve(None, &tight, topology.as_ref(), expanded, work)
     } else {
         let mut compact = copy_graph(graph, work)?;
         tighten_groups(&mut compact, work)?;
         // Tightening changes only padding and spacing. Topology owns the validated
         // hierarchy and semantic port sides, which are the same for both widths.
-        solve(&compact, &tight, topology.as_ref(), expanded, work)
+        solve(
+            Some(&Rc::new(compact)),
+            &tight,
+            topology.as_ref(),
+            expanded,
+            work,
+        )
     };
     let compact_trial = WidthTrial {
         options: tight,
@@ -162,7 +210,7 @@ fn candidates(
         ..original
     };
     let compact_kept = try_narrower(&mut best, compact, compact_trial)?;
-    if best.drawing.bounds.width <= max_width {
+    if best.drawing.width() <= max_width {
         return Ok(best);
     }
 
@@ -182,6 +230,7 @@ fn candidates(
             Err(LayoutError::InvalidInput(_)) => return Ok(best),
             Err(error) => return Err(error),
         };
+        let mut turned = Rc::new(turned);
         let turn_trial = WidthTrial {
             options: wrapped,
             turned: true,
@@ -189,13 +238,21 @@ fn candidates(
         };
         let turned_kept = try_narrower(
             &mut best,
-            solve(&turned, &wrapped, topology.as_ref(), expanded, work),
+            solve(Some(&turned), &wrapped, topology.as_ref(), expanded, work),
             turn_trial,
         )?;
-        if best.drawing.bounds.width <= max_width {
+        if best.drawing.width() <= max_width {
             return Ok(best);
         }
-        tighten_groups(&mut turned, work)?;
+        if !turned.groups.is_empty() {
+            if let Some(turned) = Rc::get_mut(&mut turned) {
+                tighten_groups(turned, work)?;
+            } else {
+                let mut compact = copy_graph(&turned, work)?;
+                tighten_groups(&mut compact, work)?;
+                turned = Rc::new(compact);
+            }
+        }
         let tight_turn_trial = WidthTrial {
             options: tight,
             turned: true,
@@ -203,10 +260,10 @@ fn candidates(
         };
         let tight_turn_kept = try_narrower(
             &mut best,
-            solve(&turned, &tight, topology.as_ref(), expanded, work),
+            solve(Some(&turned), &tight, topology.as_ref(), expanded, work),
             tight_turn_trial,
         )?;
-        if fold_wide_ranks && best.drawing.bounds.width > max_width {
+        if fold_wide_ranks && best.drawing.width() > max_width {
             let trial = if turned_kept && !tight_turn_kept {
                 turn_trial
             } else {
@@ -259,9 +316,9 @@ fn try_fold(
         )
     });
     match candidate {
-        Ok((Some(drawing), editor_choice)) if drawing.bounds.width < best.drawing.bounds.width => {
+        Ok((Some(drawing), editor_choice)) if drawing.bounds.width < best.drawing.width() => {
             *best = WidthSolution {
-                drawing,
+                drawing: WidthDrawing::Flat(drawing),
                 trial: WidthTrial {
                     fold_at: Some(max_width),
                     ..trial
@@ -277,11 +334,11 @@ fn try_fold(
 
 fn try_narrower(
     best: &mut WidthSolution,
-    candidate: LayoutResult<(LayoutOutput, bool)>,
+    candidate: LayoutResult<(WidthDrawing, bool)>,
     trial: WidthTrial,
 ) -> LayoutResult<bool> {
     match candidate {
-        Ok((drawing, editor_choice)) if drawing.bounds.width < best.drawing.bounds.width => {
+        Ok((drawing, editor_choice)) if drawing.width() < best.drawing.width() => {
             *best = WidthSolution {
                 drawing,
                 trial,

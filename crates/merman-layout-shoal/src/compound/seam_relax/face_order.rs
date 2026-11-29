@@ -29,32 +29,35 @@ impl Port {
     }
 }
 
+pub(super) fn movable_ends(spec: &crate::EdgeSpec) -> [bool; 2] {
+    if !matches!(
+        (spec.source, spec.target),
+        (Endpoint::Group(_), Endpoint::Group(_))
+    ) {
+        return [false; 2];
+    }
+    [
+        (spec.source_port, spec.start_marker, spec.start_label),
+        (spec.target_port, spec.end_marker, spec.end_label),
+    ]
+    .map(|(hint, marker, label)| {
+        hint == PortSideHint::Auto && label.is_none() && marker.length == 0.0 && marker.width == 0.0
+    })
+}
+
 fn ports(ctx: &Scene<'_>, output: &LayoutOutput, work: &mut Work<'_>) -> LayoutResult<Vec<Port>> {
     let mut ports = Vec::new();
     for (edge, (drawing, spec)) in output.edges.iter().zip(&ctx.graph.edges).enumerate() {
         work.visit(1)?;
-        let groups = matches!(
-            (spec.source, spec.target),
-            (Endpoint::Group(_), Endpoint::Group(_))
-        );
-        for (end, hint, side, point, marker, label, forward) in [
-            (
-                spec.source,
-                spec.source_port,
-                drawing.ports.0,
-                0,
-                spec.start_marker,
-                spec.start_label,
-                true,
-            ),
+        let [start, end] = movable_ends(spec);
+        for (end, side, point, forward, movable) in [
+            (spec.source, drawing.ports.0, 0, true, start),
             (
                 spec.target,
-                spec.target_port,
                 drawing.ports.1,
                 drawing.points.len() - 1,
-                spec.end_marker,
-                spec.end_label,
                 false,
+                end,
             ),
         ] {
             if let Endpoint::Group(group) = end {
@@ -67,11 +70,7 @@ fn ports(ctx: &Scene<'_>, output: &LayoutOutput, work: &mut Work<'_>) -> LayoutR
                         point,
                         forward: Some(forward),
                         stitched: false,
-                        movable: groups
-                            && hint == PortSideHint::Auto
-                            && label.is_none()
-                            && marker.length == 0.0
-                            && marker.width == 0.0,
+                        movable,
                     },
                 )?;
             }

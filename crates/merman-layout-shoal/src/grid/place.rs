@@ -1,6 +1,6 @@
 use super::*;
 use crate::{GroupGeometry, Rect, TitlePosition, WidthPolicy};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 
 const SMALL_BLOCK: i64 = 64;
@@ -179,20 +179,138 @@ fn anchor(
     Ok(at)
 }
 
+impl Link {
+    fn facing_axis(self) -> Option<Axis> {
+        let [a, b] = self.sides;
+        (self.edge.is_some() && a != b && a.axis() == b.axis()).then_some(a.axis())
+    }
+}
+
+#[derive(Clone, Default)]
+struct Incidence {
+    links: Vec<usize>,
+    fan_faces: u8,
+}
+
+impl Incidence {
+    fn find_fans(&mut self, item: usize, links: &[Link], work: &mut Work<'_>) -> LayoutResult<()> {
+        if self.links.len() < 3 {
+            return Ok(());
+        }
+        let mut peers = [[None; 2]; 4];
+        for &index in &self.links {
+            work.visit(1)?;
+            let link = links[index];
+            if link.edge.is_none() {
+                continue;
+            }
+            let end = usize::from(link.items[0] != item);
+            let face = link.sides[end] as usize;
+            let bit = 1 << face;
+            let peer = Some(link.items[1 - end]);
+            // A fan needs three distinct peers on the same face. Parallel edges and
+            // isolated competing pairs retain their authored traversal order.
+            if self.fan_faces & bit != 0 || peers[face].contains(&peer) {
+                continue;
+            }
+            if let Some(slot) = peers[face].iter_mut().find(|slot| slot.is_none()) {
+                *slot = peer;
+            } else {
+                self.fan_faces |= bit;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Priority {
+    Declared,
+    Spine,
+    Fan,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Fold {
+    #[default]
+    None,
+    Groups,
+    Rows,
+}
+
+impl Fold {
+    fn axis(self, link: Link, node_count: usize) -> Option<Axis> {
+        match self {
+            Self::None => None,
+            Self::Groups if link.items.iter().any(|&item| item < node_count) => None,
+            _ => link.facing_axis(),
+        }
+    }
+}
+
 struct Placement<'a> {
     hierarchy: &'a Hierarchy,
+    junctions: &'a [bool],
     blocks: Vec<Block>,
     placed: Vec<bool>,
-    links: Vec<Vec<usize>>,
+    incidence: Vec<Incidence>,
     occupied: Occupied,
 }
 
 impl Placement<'_> {
+    fn fan_caption_gaps(
+        &self,
+        graph: &Graph,
+        metrics: Metrics,
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<CaptionGap>> {
+        let mut gaps = Vec::new();
+        for link in self.hierarchy.scopes.iter().flat_map(|scope| &scope.links) {
+            work.visit(1)?;
+            let Some(edge) = link.edge else { continue };
+            let [a, b] = link.items;
+            let neighbors = match link.sides {
+                [Side::Right, Side::Left] => [a, b],
+                [Side::Left, Side::Right] => [b, a],
+                _ => continue,
+            };
+            let [left, right] = neighbors;
+            if link.ends != link.items
+                || a >= self.hierarchy.node_count
+                || b >= self.hierarchy.node_count
+                || self.blocks[left].end(0) > self.blocks[right].at[0]
+                || self.blocks[a].at[1] != self.blocks[b].at[1]
+                || !link
+                    .items
+                    .into_iter()
+                    .zip(link.sides)
+                    .any(|(item, side)| self.incidence[item].fan_faces & (1 << side as usize) != 0)
+            {
+                continue;
+            }
+            let Some(label) = graph.edges[edge].label else {
+                continue;
+            };
+            // Leave the straight spoke's caption in front of the turns of the offset
+            // spokes. The last slot ends before the common marker runway.
+            let minimum = metrics.fan_caption_run(label.width)
+                + 2.0 * options.spacing.min_port_pitch.max(8.0)
+                + metrics.marker
+                + metrics.separation;
+            if !minimum.is_finite() {
+                return Err(PRECISION);
+            }
+            push(&mut gaps, CaptionGap { neighbors, minimum })?;
+        }
+        Ok(gaps)
+    }
+
     fn center_fans(&mut self, scope: usize, work: &mut Work<'_>) -> LayoutResult<()> {
         let mut peers = Vec::new();
         for &item in &self.occupied.items {
             work.visit(1)?;
-            let incident = &self.links[item];
+            let incident = &self.incidence[item].links;
             if item >= self.hierarchy.node_count || incident.len() < 3 {
                 continue;
             }
@@ -213,7 +331,7 @@ impl Placement<'_> {
                 } else {
                     other.end(axis) <= block.at[axis]
                 };
-                if link.declared
+                if link.edge.is_none()
                     || face(link) != side
                     || link.sides[0] == link.sides[1]
                     || normal(link.sides[0]).0 != normal(link.sides[1]).0
@@ -255,7 +373,13 @@ impl Placement<'_> {
         Ok(())
     }
 
-    fn follow(&mut self, from: usize, link: Link, work: &mut Work<'_>) -> LayoutResult<()> {
+    fn follow(
+        &mut self,
+        from: usize,
+        link: Link,
+        fold: Fold,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
         work.visit(1)?;
         let a = usize::from(link.items[0] != from);
         let b = 1 - a;
@@ -266,7 +390,16 @@ impl Placement<'_> {
         let (sa, sb) = (link.sides[a], link.sides[b]);
         let (source_axis, source_sign) = normal(sa);
         let (target_axis, target_sign) = normal(sb);
-        let (axis, sign) = if sa == sb {
+        let junction_fan = link.items.into_iter().zip(link.sides).any(|(item, face)| {
+            self.junctions.get(item) == Some(&true)
+                && self.incidence[item].fan_faces & (1 << face as usize) != 0
+        });
+        let stacked =
+            fold.axis(link, self.hierarchy.node_count) == Some(Axis::Horizontal) && !junction_fan;
+        let (axis, sign) = if stacked {
+            // The left-to-right group order becomes top-to-bottom on the placement grid.
+            (1, source_sign)
+        } else if sa == sb {
             (1 - source_axis, 1)
         } else {
             (source_axis, source_sign)
@@ -279,20 +412,22 @@ impl Placement<'_> {
         } else {
             here.at[axis] - there.size[axis]
         };
-        there.at[cross] = here.at[cross]
-            + anchor(
-                link.ends[a],
-                from,
-                cross,
-                &self.blocks,
-                self.hierarchy,
-                work,
-            )?
-            - anchor(link.ends[b], to, cross, &self.blocks, self.hierarchy, work)?;
-        if source_axis != target_axis {
-            there.at[cross] -= target_sign;
+        there.at[cross] = here.at[cross];
+        if !stacked {
+            there.at[cross] +=
+                anchor(
+                    link.ends[a],
+                    from,
+                    cross,
+                    &self.blocks,
+                    self.hierarchy,
+                    work,
+                )? - anchor(link.ends[b], to, cross, &self.blocks, self.hierarchy, work)?;
+            if source_axis != target_axis {
+                there.at[cross] -= target_sign;
+            }
         }
-        if source_axis == target_axis && sa != sb && !link.declared {
+        if !stacked && source_axis == target_axis && sa != sb && link.edge.is_some() {
             let positive = self.occupied.stride(there, cross, 1, &self.blocks, work)?;
             let offset = if positive == 0 {
                 0
@@ -320,15 +455,81 @@ impl Placement<'_> {
         self.occupied.put(item, block, work)
     }
 
-    fn scope(&mut self, id: usize, limit: Option<i64>, work: &mut Work<'_>) -> LayoutResult<()> {
+    fn priority(&self, link: Link, fold: Fold) -> Priority {
+        if link.edge.is_none() {
+            return Priority::Declared;
+        }
+        match fold.axis(link, self.hierarchy.node_count) {
+            Some(Axis::Vertical) => return Priority::Spine,
+            Some(Axis::Horizontal) => return Priority::Fan,
+            None => {}
+        }
+        // A branch on a different face does not make the through chain a fan.
+        if link.items.into_iter().zip(link.sides).any(|(item, side)| {
+            self.junctions.get(item) == Some(&true)
+                || self.incidence[item].fan_faces & (1 << side as usize) != 0
+        }) {
+            Priority::Fan
+        } else {
+            Priority::Spine
+        }
+    }
+
+    fn grow(
+        &mut self,
+        scope: &Scope,
+        seed: usize,
+        fold: Fold,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        self.occupied = Occupied::default();
+        self.put(seed, self.blocks[seed], work)?;
+        let mut queued = 0;
+        let mut pending: [VecDeque<_>; 3] = Default::default();
+        loop {
+            while let Some(&item) = self.occupied.items.get(queued) {
+                work.visit(1)?;
+                for &index in &self.incidence[item].links {
+                    work.visit(1)?;
+                    let link = scope.links[index];
+                    let to = link.items[usize::from(link.items[0] == item)];
+                    if !self.placed[to] {
+                        let queue = &mut pending[self.priority(link, fold) as usize];
+                        queue
+                            .try_reserve(1)
+                            .map_err(|_| LayoutError::AllocationLimit)?;
+                        queue.push_back((item, index));
+                    }
+                }
+                queued += 1;
+            }
+            // After any new item, exhaust the higher priorities before taking another fan link.
+            let Some((item, link)) = pending.iter_mut().find_map(VecDeque::pop_front) else {
+                return Ok(());
+            };
+            self.follow(item, scope.links[link], fold, work)?;
+        }
+    }
+
+    fn scope(
+        &mut self,
+        id: usize,
+        limit: Option<i64>,
+        fold: Fold,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
         let scope = &self.hierarchy.scopes[id];
         let mut parts = Vec::new();
         let mut order = reserved(scope.items.len())?;
         for (index, link) in scope.links.iter().enumerate() {
             work.visit(1)?;
             for item in link.items {
-                push(&mut self.links[item], index)?;
+                push(&mut self.incidence[item].links, index)?;
             }
+        }
+        for &item in &scope.items {
+            work.visit(1)?;
+            self.incidence[item].find_fans(item, &scope.links, work)?;
         }
         for &seed in &scope.items {
             work.visit(1)?;
@@ -336,43 +537,12 @@ impl Placement<'_> {
                 continue;
             }
             let first = order.len();
-            if self.links[seed].is_empty() {
+            if self.incidence[seed].links.is_empty() {
                 order.push(seed);
                 push(&mut parts, (first, self.blocks[seed]))?;
                 continue;
             }
-            self.occupied = Occupied::default();
-            self.put(seed, self.blocks[seed], work)?;
-            let mut hinted = 0;
-            let mut ordinary = 0;
-            let mut next_link = 0;
-            while ordinary < self.occupied.items.len() {
-                if hinted < self.occupied.items.len() {
-                    let item = self.occupied.items[hinted];
-                    work.visit(1)?;
-                    for index in 0..self.links[item].len() {
-                        let link = scope.links[self.links[item][index]];
-                        if !link.declared {
-                            break;
-                        }
-                        self.follow(item, link, work)?;
-                    }
-                    hinted += 1;
-                    continue;
-                }
-                let item = self.occupied.items[ordinary];
-                work.visit(1)?;
-                if let Some(&link) = self.links[item].get(next_link) {
-                    let link = scope.links[link];
-                    next_link += 1;
-                    if !link.declared {
-                        self.follow(item, link, work)?;
-                    }
-                } else {
-                    ordinary += 1;
-                    next_link = 0;
-                }
-            }
+            self.grow(scope, seed, fold, work)?;
             self.center_fans(id, work)?;
             let mut low = [0; 2];
             let mut high = [0; 2];
@@ -451,18 +621,116 @@ struct Track {
 struct Tracks {
     ranges: Vec<[f64; 2]>,
     gutters: Vec<f64>,
+    span: f64,
+}
+
+struct CaptionGap {
+    neighbors: [usize; 2],
+    minimum: f64,
+}
+
+#[derive(Clone, Copy)]
+enum TrackAxis<'a> {
+    Columns,
+    CompactColumns(&'a [CaptionGap]),
+    Rows,
 }
 
 fn size_on(size: Size, axis: usize) -> f64 {
     [size.width, size.height][axis]
 }
 
-fn gap_on(metrics: Metrics, options: &Options, axis: usize) -> f64 {
-    [options.spacing.rank, options.spacing.node][axis].max(metrics.margin() + metrics.separation)
+fn gap_on(metrics: Metrics, options: &Options, axis: TrackAxis<'_>) -> f64 {
+    let requested = match axis {
+        TrackAxis::CompactColumns(_) => 0.0,
+        TrackAxis::Columns => options.spacing.rank,
+        TrackAxis::Rows => options.spacing.node,
+    };
+    requested.max(metrics.margin() + metrics.separation)
+}
+
+// A group needs its border insets in the gap to a sibling spanning the same rows.
+// Borrowing space across disjoint rows keeps a stacked group's title from widening
+// a column gap inside another group.
+fn compact_columns(
+    hierarchy: &Hierarchy,
+    blocks: &[Block],
+    covered: &[[usize; 2]],
+    insets: &[[f64; 2]],
+    tracks: &mut [Track],
+    (margin, gap, captions): (f64, f64, &[CaptionGap]),
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<f64>> {
+    work.charge(tracks.len())?;
+    let mut incoming = filled(tracks.len(), Vec::<(usize, f64)>::new())?;
+    let nodes = hierarchy.node_count;
+    for group in nodes..blocks.len() {
+        work.visit(1)?;
+        let a = blocks[group];
+        for &peer in &hierarchy.scopes[hierarchy.parent[group]].items {
+            work.visit(1)?;
+            if peer >= nodes && peer <= group {
+                continue;
+            }
+            let b = blocks[peer];
+            if a.at[1] >= b.end(1) || b.at[1] >= a.end(1) {
+                continue;
+            }
+            let (left, right) = if a.end(0) <= b.at[0] {
+                (group, peer)
+            } else if b.end(0) <= a.at[0] {
+                (peer, group)
+            } else {
+                continue;
+            };
+            let pad = |index: usize, side: usize| {
+                index.checked_sub(nodes).map_or(0.0, |id| insets[id][side])
+            };
+            push(
+                &mut incoming[covered[right][0]],
+                (covered[left][1], gap + pad(left, 1) + pad(right, 0)),
+            )?;
+        }
+    }
+    for request in captions {
+        work.visit(1)?;
+        let [left, right] = request.neighbors;
+        let (end, start) = (covered[left][1], covered[right][0]);
+        if end < start && request.minimum > gap {
+            push(&mut incoming[start], (end, request.minimum))?;
+        }
+    }
+    let mut cursor = margin;
+    let mut gutters = reserved(tracks.len() + 1)?;
+    gutters.push(margin / 2.0);
+    for (index, sources) in incoming.iter().enumerate() {
+        work.visit(sources.len() + 1)?;
+        let mut start = cursor.max(margin + tracks[index].before);
+        for &(source, clearance) in sources {
+            let left = tracks[source];
+            start = start.max(left.start + left.size + clearance);
+        }
+        if index != 0 {
+            let left = tracks[index - 1];
+            gutters.push((left.start + left.size).midpoint(start));
+        }
+        tracks[index].start = start;
+        cursor = start + tracks[index].size + gap;
+        if !cursor.is_finite() {
+            return Err(PRECISION);
+        }
+    }
+    let mut right = margin;
+    for track in tracks.iter() {
+        work.visit(1)?;
+        right = right.max(track.start + track.size + track.after);
+    }
+    gutters.push(right + margin / 2.0);
+    Ok(gutters)
 }
 
 fn tracks(
-    axis: usize,
+    track_axis: TrackAxis<'_>,
     graph: &Graph,
     hierarchy: &Hierarchy,
     blocks: &[Block],
@@ -470,6 +738,7 @@ fn tracks(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<Tracks> {
+    let axis = usize::from(matches!(track_axis, TrackAxis::Rows));
     let count = blocks.len();
     let endpoints = count.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?;
     work.charge(endpoints)?;
@@ -499,16 +768,18 @@ fn tracks(
         work.visit(1)?;
         tracks[index].size = tracks[index].size.max(size_on(node.size, axis));
     }
-    let gap = gap_on(metrics, options, axis);
+    let gap = gap_on(metrics, options, track_axis);
     let mut base = reserved(tracks.len() + 1)?;
     base.push(0.0);
     for track in &tracks {
         work.visit(1)?;
         base.push(base.last().copied().unwrap_or_default() + track.size + gap);
     }
-    // Padding on coincident parent and child faces accumulates. The track uses the largest
-    // request at that coordinate, so neighboring group rectangles stay disjoint.
+    // Each track uses the largest inset at that coordinate. Compact columns can borrow
+    // space from another row, so children on different tracks can also extend past a
+    // parent's content edge.
     let mut insets = filled(graph.groups.len(), [0.0_f64; 2])?;
+    let compact = matches!(track_axis, TrackAxis::CompactColumns(_));
     for &id in hierarchy.order[1..].iter().rev() {
         work.visit(1)?;
         let group = &graph.groups[id];
@@ -531,7 +802,8 @@ fn tracks(
         }
         let mut current = [pad[0] + insets[id][0], pad[1] + insets[id][1]];
         let header = if axis == 0 && group.title.is_some() {
-            title.width + metrics.margin() * 4.0
+            let sides = if compact { 2.0 } else { 4.0 };
+            title.width + metrics.margin() * sides
         } else {
             0.0
         };
@@ -551,31 +823,53 @@ fn tracks(
         let parent = hierarchy.parent[item];
         if parent != hierarchy.root() {
             let [parent_first, parent_last] = covered[hierarchy.node_count + parent];
-            if first == parent_first {
+            if compact {
+                // These unexpanded distances are lower bounds on the distance between
+                // final tracks. Propagate only the part that can protrude past the parent.
+                let left = current[0] - (base[first] - base[parent_first]);
+                let right = current[1] - (base[parent_last + 1] - base[last + 1]);
+                insets[parent][0] = insets[parent][0].max(left);
+                insets[parent][1] = insets[parent][1].max(right);
+            } else if first == parent_first {
                 insets[parent][0] = insets[parent][0].max(current[0]);
             }
-            if last == parent_last {
+            if !compact && last == parent_last {
                 insets[parent][1] = insets[parent][1].max(current[1]);
             }
         }
     }
-    let mut cursor = metrics.margin();
-    let mut gutters = reserved(tracks.len().saturating_add(1))?;
-    gutters.push(cursor / 2.0);
-    for track in &mut tracks {
-        work.visit(1)?;
-        track.start = cursor + track.before;
-        let end = track.start + track.size + track.after;
-        gutters.push(end + gap / 2.0);
-        cursor = end + gap;
-        if !cursor.is_finite() {
-            return Err(PRECISION);
+    let margin = metrics.margin();
+    let gutters = if let TrackAxis::CompactColumns(captions) = track_axis {
+        compact_columns(
+            hierarchy,
+            blocks,
+            &covered,
+            &insets,
+            &mut tracks,
+            (margin, gap, captions),
+            work,
+        )?
+    } else {
+        let mut cursor = margin;
+        let mut gutters = reserved(tracks.len().saturating_add(1))?;
+        gutters.push(cursor / 2.0);
+        for track in &mut tracks {
+            work.visit(1)?;
+            track.start = cursor + track.before;
+            let end = track.start + track.size + track.after;
+            gutters.push(end + gap / 2.0);
+            cursor = end + gap;
+            if !cursor.is_finite() {
+                return Err(PRECISION);
+            }
         }
-    }
-    if let Some(last) = gutters.last_mut() {
-        *last = cursor - gap + metrics.margin() / 2.0;
-    }
+        if let Some(last) = gutters.last_mut() {
+            *last = cursor - gap + margin / 2.0;
+        }
+        gutters
+    };
     let mut ranges = reserved(count)?;
+    let mut extent = [f64::INFINITY, 0.0_f64];
     for (item, [first, last]) in covered.into_iter().enumerate() {
         work.visit(1)?;
         let head = tracks[first];
@@ -588,9 +882,15 @@ fn tracks(
             let [before, after] = insets[item - hierarchy.node_count];
             [head.start - before, tail.start + tail.size + after]
         };
+        extent[0] = extent[0].min(range[0]);
+        extent[1] = extent[1].max(range[1]);
         ranges.push(range);
     }
-    Ok(Tracks { ranges, gutters })
+    Ok(Tracks {
+        ranges,
+        gutters,
+        span: extent[1] - extent[0],
+    })
 }
 
 pub(super) fn is_top(title: TitlePosition) -> bool {
@@ -603,56 +903,80 @@ pub(super) fn is_top(title: TitlePosition) -> bool {
     )
 }
 
-pub(super) fn place(
+pub(super) struct PlacedGrid {
+    blocks: Vec<Block>,
+    node_ranks: Vec<u32>,
+    xs: Tracks,
+}
+
+#[derive(Clone, Copy)]
+struct ScopeFit {
+    width: f64,
+    fold: Fold,
+}
+
+fn measure_placement(
     graph: &Graph,
     hierarchy: &Hierarchy,
+    junctions: &[bool],
     metrics: Metrics,
     options: &Options,
+    (fits, compact): (&[Option<ScopeFit>], bool),
     work: &mut Work<'_>,
-) -> LayoutResult<(LayoutOutput, [Vec<f64>; 2])> {
+) -> LayoutResult<PlacedGrid> {
     let count = hierarchy.parent.len();
-    let mut drawing = LayoutOutput {
-        direction: graph.direction,
-        ..Default::default()
-    };
-    if count == 0 {
-        return Ok((drawing, Default::default()));
-    }
     work.charge(count.checked_mul(3).ok_or(WorkError::ArithmeticOverflow)?)?;
     let mut placement = Placement {
         hierarchy,
+        junctions,
         blocks: filled(count, Block::CELL)?,
         placed: filled(count, false)?,
-        links: filled(count, Vec::new())?,
+        incidence: filled(count, Incidence::default())?,
         occupied: Occupied::default(),
     };
-    let limit = if let WidthPolicy::FitWidth { max_width, .. } = options.width_policy {
+    let fit_limit = if let WidthPolicy::FitWidth { max_width, .. } = options.width_policy {
         let mut max_node = 0.0_f64;
         for node in &graph.nodes {
             work.visit(1)?;
             max_node = max_node.max(node.size.width);
         }
-        let gap = gap_on(metrics, options, 0);
-        Some(((max_width + gap) / (max_node + gap)).floor() as i64)
+        let gap = gap_on(
+            metrics,
+            options,
+            if compact {
+                TrackAxis::CompactColumns(&[])
+            } else {
+                TrackAxis::Columns
+            },
+        );
+        Some((max_width, max_node, gap))
     } else {
         None
     };
     for &scope in hierarchy.order.iter().rev() {
         work.visit(1)?;
-        let limit = if scope == hierarchy.root() {
-            limit
-        } else {
-            None
-        };
-        placement.scope(scope, limit, work)?;
+        let fit = fits.get(scope).copied().flatten();
+        let limit = fit_limit.and_then(|(root_width, max_node, gap)| {
+            let width = fit
+                .map(|fit| fit.width)
+                .or_else(|| (scope == hierarchy.root()).then_some(root_width))?;
+            Some(((width + gap) / (max_node + gap)).floor() as i64)
+        });
+        placement.scope(scope, limit, fit.map_or(Fold::None, |fit| fit.fold), work)?;
     }
+    let captions = if compact {
+        placement.fan_caption_gaps(graph, metrics, options, work)?
+    } else {
+        Vec::new()
+    };
     let mut blocks = placement.blocks;
+    let mut node_ranks = Vec::new();
     if options.capture_node_ranks {
-        drawing.node_ranks = reserved(graph.nodes.len())?;
+        node_ranks = reserved(graph.nodes.len())?;
         let axis = usize::from(graph.direction.axis() == Axis::Vertical);
         for block in &blocks[..graph.nodes.len()] {
             work.visit(1)?;
-            drawing.node_ranks.push(block.at[axis] as u32);
+            node_ranks.push(block.at[axis] as u32);
         }
     }
     for &id in &hierarchy.order {
@@ -669,8 +993,191 @@ pub(super) fn place(
             blocks[item].checked()?;
         }
     }
-    let xs = tracks(0, graph, hierarchy, &blocks, metrics, options, work)?;
-    let ys = tracks(1, graph, hierarchy, &blocks, metrics, options, work)?;
+    let xs = tracks(
+        if compact {
+            TrackAxis::CompactColumns(&captions)
+        } else {
+            TrackAxis::Columns
+        },
+        graph,
+        hierarchy,
+        &blocks,
+        metrics,
+        options,
+        work,
+    )?;
+    Ok(PlacedGrid {
+        blocks,
+        node_ranks,
+        xs,
+    })
+}
+
+fn fit_scopes(
+    graph: &Graph,
+    hierarchy: &Hierarchy,
+    xs: &Tracks,
+    metrics: Metrics,
+    max_width: f64,
+    fold: Fold,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Vec<Option<ScopeFit>>>> {
+    if xs.span <= max_width {
+        return Ok(None);
+    }
+    let count = hierarchy.scopes.len();
+    work.charge(count.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
+    let margin = metrics.margin();
+    let mut available = filled(count, max_width)?;
+    let mut fits = filled(count, None)?;
+    let mut has_fit = false;
+    for &id in &hierarchy.order {
+        work.visit(1)?;
+        let scope = &hierarchy.scopes[id];
+        let mut left = f64::INFINITY;
+        let mut right = f64::NEG_INFINITY;
+        for &item in &scope.items {
+            work.visit(1)?;
+            let [start, end] = xs.ranges[item];
+            left = left.min(start);
+            right = right.max(end);
+            if item >= hierarchy.node_count {
+                let child = item - hierarchy.node_count;
+                let pad = graph.groups[child].padding;
+                // The child must fit inside the horizontal insets of its enclosing groups.
+                available[child] = available[id] - pad.left.max(margin) - pad.right.max(margin);
+            }
+        }
+        if right - left > available[id] {
+            work.visit(scope.links.len())?;
+            if fold == Fold::Rows
+                || scope
+                    .links
+                    .iter()
+                    .any(|link| fold.axis(*link, hierarchy.node_count) == Some(Axis::Horizontal))
+            {
+                fits[id] = Some(ScopeFit {
+                    width: available[id],
+                    fold,
+                });
+                has_fit = true;
+            }
+        }
+    }
+    Ok(has_fit.then_some(fits))
+}
+
+pub(super) fn candidates(
+    graph: &Graph,
+    hierarchy: &Hierarchy,
+    junction_ids: &[NodeId],
+    metrics: Metrics,
+    options: &Options,
+    work: &mut Work<'_>,
+) -> LayoutResult<(PlacedGrid, [Option<PlacedGrid>; 2])> {
+    let mut junctions = Vec::new();
+    if !junction_ids.is_empty() {
+        work.charge(hierarchy.node_count)?;
+        junctions = filled(hierarchy.node_count, false)?;
+        for &id in junction_ids {
+            work.visit(1)?;
+            *junctions.get_mut(id.0 as usize).ok_or(BAD_ENDPOINT)? = true;
+        }
+    }
+    if hierarchy.parent.is_empty() {
+        return Ok((
+            PlacedGrid {
+                blocks: Vec::new(),
+                node_ranks: Vec::new(),
+                xs: Tracks::default(),
+            },
+            [None, None],
+        ));
+    }
+    let original = measure_placement(
+        graph,
+        hierarchy,
+        &junctions,
+        metrics,
+        options,
+        (&[], false),
+        work,
+    )?;
+    let mut candidates = [None, None];
+    let WidthPolicy::FitWidth { max_width, .. } = options.width_policy else {
+        return Ok((original, candidates));
+    };
+    let mut width = original.xs.span;
+    // Routing margin and marker clearance still set the lower bound for a column gap.
+    for (slot, (fold, compact)) in candidates
+        .iter_mut()
+        .zip([(Fold::Groups, false), (Fold::Rows, true)])
+    {
+        if width <= max_width {
+            break;
+        }
+        let available = fit_scopes(
+            graph,
+            hierarchy,
+            &original.xs,
+            metrics,
+            max_width,
+            fold,
+            work,
+        )?;
+        if available.is_none() && fold == Fold::Groups {
+            continue;
+        }
+        match measure_placement(
+            graph,
+            hierarchy,
+            &junctions,
+            metrics,
+            options,
+            (available.as_deref().unwrap_or_default(), compact),
+            work,
+        ) {
+            Ok(candidate) if candidate.xs.span < width => {
+                width = candidate.xs.span;
+                *slot = Some(candidate);
+            }
+            Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((original, candidates))
+}
+
+pub(super) fn materialize(
+    placed: PlacedGrid,
+    graph: &Graph,
+    hierarchy: &Hierarchy,
+    metrics: Metrics,
+    options: &Options,
+    work: &mut Work<'_>,
+) -> LayoutResult<(LayoutOutput, [Vec<f64>; 2])> {
+    let PlacedGrid {
+        blocks,
+        node_ranks,
+        xs,
+    } = placed;
+    let mut drawing = LayoutOutput {
+        direction: graph.direction,
+        node_ranks,
+        ..Default::default()
+    };
+    if blocks.is_empty() {
+        return Ok((drawing, Default::default()));
+    }
+    let ys = tracks(
+        TrackAxis::Rows,
+        graph,
+        hierarchy,
+        &blocks,
+        metrics,
+        options,
+        work,
+    )?;
     drawing.nodes = reserved(graph.nodes.len())?;
     drawing.groups = reserved(graph.groups.len())?;
     for (item, ([x, right], [y, bottom])) in xs.ranges.into_iter().zip(ys.ranges).enumerate() {

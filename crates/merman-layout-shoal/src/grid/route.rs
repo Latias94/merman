@@ -1003,6 +1003,97 @@ fn fan_channel(
     Ok(clear(router, &path, bounds, [start.1, end.1], work)?.then_some(path))
 }
 
+fn caption_corridors(
+    plan: &Plan,
+    node_count: usize,
+    metrics: Metrics,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<[Option<f64>; 4]>> {
+    work.charge(node_count)?;
+    let mut corridors = filled(node_count, [None::<f64>; 4])?;
+    for part in plan.scopes.iter().flatten() {
+        work.visit(1)?;
+        let Some(label) = part.labels[0] else {
+            continue;
+        };
+        let [a, b] = [plan.sites[part.from.site], plan.sites[part.to.site]];
+        if a.owner >= node_count
+            || b.owner >= node_count
+            || a.side != opposite(b.side)
+            || cross(a.side, a.at) != cross(a.side, b.at)
+        {
+            continue;
+        }
+        for [leaf, hub] in [[a, b], [b, a]] {
+            // The aligned spoke is framed by at least two other branches.
+            if hub.lane.degree < 3 || leaf.lane.degree != 1 {
+                continue;
+            }
+            let (axis, sign) = normal(leaf.side);
+            let along = [leaf.at.x, leaf.at.y][axis] * sign as f64;
+            let needed = along + metrics.fan_caption_run([label.width, label.height][axis]);
+            let slot = &mut corridors[hub.owner][hub.side as usize];
+            *slot = Some(slot.map_or(needed, |old| old.max(needed)));
+        }
+    }
+    Ok(corridors)
+}
+
+fn beside_fan_caption(
+    router: &OrthoRouter,
+    span: GutterSpan<'_>,
+    sites: [Site; 2],
+    corridors: &[[Option<f64>; 4]],
+    lanes: &LaneUse,
+    bounds: Rect,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Vec<RoutePoint>>> {
+    let [a, b] = sites;
+    if a.side != opposite(b.side) || cross(a.side, a.at) == cross(a.side, b.at) {
+        return Ok(None);
+    }
+    let hub = usize::from(b.lane.degree > a.lane.degree);
+    let Some(reserved) = corridors
+        .get(sites[hub].owner)
+        .and_then(|sides| sides[sites[hub].side as usize])
+    else {
+        return Ok(None);
+    };
+    let (first, last) = (span.leads[0].0, span.leads[1].0);
+    let leaf = sites[1 - hub];
+    let (axis, sign) = normal(leaf.side);
+    let along = |p: RoutePoint| [p.x, p.y][axis] * sign as f64;
+    let [lo, hi] = if hub == 1 {
+        [along(first), along(last)]
+    } else {
+        [along(last), along(first)]
+    };
+    let first_track = lo.max(reserved);
+    for track in [
+        first_track,
+        first_track + lanes.spacing(),
+        first_track + 2.0 * lanes.spacing(),
+    ] {
+        if track > hi {
+            break;
+        }
+        let path = dogleg(first, last, leaf.side.axis(), track * sign as f64);
+        if simple_candidate(&path, span.contacts)
+            && lanes.vacant(&path, work)?
+            && clear(
+                router,
+                &path,
+                bounds,
+                span.leads.map(|(_, side)| side),
+                work,
+            )?
+        {
+            return Ok(Some(copy_points(&path)?));
+        }
+    }
+    Ok(None)
+}
+
 // The visibility graph may reach its cap on a dense grid. Try the shared channel query
 // on the facing midline and the four open perimeter tracks before declining the route.
 fn span(
@@ -1377,6 +1468,11 @@ pub(crate) fn draw(
         work,
     )?;
     snap_collinear_sites(&context, &mut plan.sites, work)?;
+    let caption_corridors = if architecture_channels {
+        caption_corridors(&plan, hierarchy.node_count, metrics, work)?
+    } else {
+        Vec::new()
+    };
     let mut routed = reserved(plan.scopes.len())?;
     let mut has_captions = false;
     for (scope, parts) in plan.scopes.iter().enumerate() {
@@ -1389,7 +1485,7 @@ pub(crate) fn draw(
                 Some(router) => router,
                 None => context.router(scope, work)?,
             };
-            let mut lanes = LaneUse::default();
+            let mut lanes = LaneUse::new(options.spacing.min_port_pitch.max(8.0));
             let runways = if card_grid {
                 Some(runways::Runways::new(parts, &plan.sites, work)?)
             } else {
@@ -1413,14 +1509,31 @@ pub(crate) fn draw(
                 let early_gutters = card_grid && position(start.0) != position(end.0);
                 let labelled = part.labels.iter().any(Option::is_some);
                 has_captions |= labelled;
-                let mut shortcut = if !labelled
+                let caption_channel = if caption_corridors.is_empty() {
+                    None
+                } else {
+                    beside_fan_caption(
+                        &router,
+                        gutter_span,
+                        [from, to],
+                        &caption_corridors,
+                        &lanes,
+                        scope_bounds,
+                        work,
+                    )?
+                };
+                let mut lane_checked = caption_channel.is_some();
+                let mut shortcut = if caption_channel.is_some() {
+                    caption_channel
+                } else if !labelled
                     && let Some(fan) = fan_channel(
                         &router,
                         [start, end],
                         [from.lane, to.lane],
                         scope_bounds,
                         work,
-                    )? {
+                    )?
+                {
                     Some(copy_points(&fan)?)
                 } else if options.routing == crate::RoutingStyle::Polyline
                     && {
@@ -1440,13 +1553,12 @@ pub(crate) fn draw(
                 } else {
                     None
                 };
-                let try_gutters = early_gutters
-                    && match shortcut.as_deref() {
-                        None => true,
-                        Some(path) => !boundary_channels && !lanes.vacant(path, work)?,
-                    };
-                if try_gutters {
-                    shortcut = card_channel(
+                if early_gutters && let Some(path) = shortcut.as_deref() {
+                    lane_checked = lanes.vacant(path, work)?;
+                }
+                if early_gutters
+                    && !lane_checked
+                    && let Some(path) = card_channel(
                         &router,
                         gutter_span,
                         scope_bounds,
@@ -1455,7 +1567,9 @@ pub(crate) fn draw(
                         options.spacing.port_pitch,
                         work,
                     )?
-                    .or(shortcut);
+                {
+                    shortcut = Some(path);
+                    lane_checked = true;
                 }
                 let ordinary = if shortcut.is_some() {
                     shortcut
@@ -1530,7 +1644,27 @@ pub(crate) fn draw(
                     // Keep the wall-clear route when no bounded candidate clears the runways.
                     if let Some(path) = clear {
                         middle = path;
+                        lane_checked = false;
                     }
+                }
+                if (card_grid || architecture_channels)
+                    && !lane_checked
+                    && let Some(path) = lanes.separate(
+                        &middle,
+                        &router,
+                        GutterSpan {
+                            runways: runways.as_ref().map(|runways| (runways, part.edge)),
+                            ..gutter_span
+                        },
+                        [
+                            part.from.inner && from.marker == MarkerMetrics::default(),
+                            part.to.inner && to.marker == MarkerMetrics::default(),
+                        ],
+                        scope_bounds,
+                        work,
+                    )?
+                {
+                    middle = path;
                 }
                 let point_count = middle
                     .len()
@@ -1543,7 +1677,7 @@ pub(crate) fn draw(
                     add_point(&mut points, p);
                 }
                 add_point(&mut points, knot(to.at, end.1.axis()));
-                if card_grid {
+                if card_grid || architecture_channels {
                     lanes.record(&points, work)?;
                 }
                 if !card_grid {

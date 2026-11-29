@@ -1,5 +1,6 @@
 use super::{Csr, Scc};
 use crate::work::{LayoutResult, Work};
+use std::cmp::Ordering;
 
 const MAX_VERTICES: usize = 24;
 const MAX_ARCS: usize = 64;
@@ -9,18 +10,68 @@ struct Arc {
     from: usize,
     to: usize,
     span: u32,
+    weight: f32,
+    declaration: u32,
 }
 
-#[derive(Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Default)]
 struct Score {
-    // Shorter shortcuts cannot compensate for turning more authored edges around.
-    reversed: usize,
+    reversed_arcs: u64,
     interleaved: usize,
     reversed_span: u64,
     total_span: u64,
 }
 
-/// Try two entry-anchored orders for an SCC small enough to score directly.
+impl Score {
+    fn compare(&self, other: &Self, arcs: &[Arc], work: &mut Work<'_>) -> LayoutResult<Ordering> {
+        work.visit(1)?;
+        let count = self
+            .reversed_arcs
+            .count_ones()
+            .cmp(&other.reversed_arcs.count_ones());
+        if !count.is_eq() {
+            return Ok(count);
+        }
+
+        let mut differing = self.reversed_arcs ^ other.reversed_arcs;
+        if differing == 0 {
+            return Ok(self
+                .interleaved
+                .cmp(&other.interleaved)
+                .then_with(|| self.reversed_span.cmp(&other.reversed_span))
+                .then_with(|| self.total_span.cmp(&other.total_span)));
+        }
+
+        // Shared reversals cancel. With equal weight lost, keep the first declared of the
+        // heaviest links on which the candidates disagree.
+        work.visit(differing.count_ones() as usize)?;
+        let mut first = differing.trailing_zeros() as usize;
+        let mut weight = 0.0;
+        let mut other_weight = 0.0;
+        while differing != 0 {
+            let id = differing.trailing_zeros() as usize;
+            differing &= differing - 1;
+            let arc = arcs[id];
+            let prior = arcs[first];
+            if arc.weight > prior.weight
+                || (arc.weight == prior.weight && arc.declaration < prior.declaration)
+            {
+                first = id;
+            }
+            if self.reversed_arcs & (1 << id) != 0 {
+                weight += f64::from(arc.weight);
+            } else {
+                other_weight += f64::from(arc.weight);
+            }
+        }
+        let first = 1 << first;
+        Ok(weight
+            .total_cmp(&other_weight)
+            .then_with(|| (self.reversed_arcs & first).cmp(&(other.reversed_arcs & first))))
+    }
+}
+
+/// Compare the external entry and declaration roots of a small SCC.
 pub(super) fn append_order(
     scc: &Scc<'_>,
     members: &[u32],
@@ -48,14 +99,15 @@ pub(super) fn append_order(
                     from,
                     to: arc.to as usize,
                     span: arc.span.max(1),
+                    weight: arc.weight,
+                    declaration: arc.edge,
                 };
                 count += 1;
             }
         }
     }
 
-    // Number vertices by (declaration order, ID). BFS scans successors in this order,
-    // and the two candidate scores depend only on arc endpoints and minimum spans.
+    // Number vertices by (declaration order, ID) for deterministic roots and BFS successors.
     let mut order = [0; MAX_VERTICES];
     let vertices = &mut order[..n];
     for (i, slot) in vertices.iter_mut().enumerate() {
@@ -80,7 +132,7 @@ pub(super) fn append_order(
             }
         }
     }
-    let root = root.unwrap_or(0);
+    let entry_root = root.unwrap_or(0);
 
     let arcs = &mut arcs[..count];
     let mut successors = [0u32; MAX_VERTICES];
@@ -95,18 +147,36 @@ pub(super) fn append_order(
         successors[arc.from] |= 1 << arc.to;
     }
 
-    let (bfs, depth) = breadth_first(&successors, root, work)?;
-    let greedy = greedy(arcs, n, root, &depth, work)?;
-    let bfs = &bfs[..n];
-    let greedy = &greedy[..n];
-    let bfs_score = score(bfs, arcs, work)?.expect("breadth-first order has one entry");
-    let chosen = match score(greedy, arcs, work)? {
-        Some(greedy_score) if greedy_score <= bfs_score => greedy,
-        _ => bfs,
-    };
+    let (mut chosen, entry_score) = best_order(arcs, &successors, n, entry_root, work)?;
+    if entry_root != 0 {
+        let (declared, declared_score) = best_order(arcs, &successors, n, 0, work)?;
+        if declared_score.compare(&entry_score, arcs, work)?.is_lt() {
+            chosen = declared;
+        }
+    }
     work.charge(n)?;
-    topo.extend(chosen.iter().map(|&v| members[vertices[v]]));
+    topo.extend(chosen[..n].iter().map(|&v| members[vertices[v]]));
     Ok(true)
+}
+
+fn best_order(
+    arcs: &[Arc],
+    successors: &[u32; MAX_VERTICES],
+    n: usize,
+    root: usize,
+    work: &mut Work<'_>,
+) -> LayoutResult<([usize; MAX_VERTICES], Score)> {
+    let (bfs, depth) = breadth_first(successors, root, work)?;
+    let greedy = greedy(arcs, n, root, &depth, work)?;
+    let bfs_score = score(&bfs[..n], arcs, work)?.expect("breadth-first order has one entry");
+    work.visit(n)?;
+    if greedy[..n] != bfs[..n]
+        && let Some(greedy_score) = score(&greedy[..n], arcs, work)?
+        && !greedy_score.compare(&bfs_score, arcs, work)?.is_gt()
+    {
+        return Ok((greedy, greedy_score));
+    }
+    Ok((bfs, bfs_score))
 }
 
 fn breadth_first(
@@ -252,7 +322,7 @@ fn score(order: &[usize], arcs: &[Arc], work: &mut Work<'_>) -> LayoutResult<Opt
         let span = ranks[b] - ranks[a];
         score.total_span += span;
         if position[arc.from] > position[arc.to] {
-            score.reversed += 1;
+            score.reversed_arcs |= 1 << id;
             score.reversed_span += span;
         }
         // Interleaved intervals estimate crossings before any coordinates are assigned.

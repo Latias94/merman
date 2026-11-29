@@ -790,7 +790,7 @@ fn monotone_sweep_matches_bands_across_star_fans_tricky_crossings_and_limits() {
             out,
             style,
             limit,
-            true,
+            sweep::MIN_SWEEP_PRIMITIVES,
             &mut Work::new(&mut NoopWorkControl),
         )
         .unwrap();
@@ -799,7 +799,7 @@ fn monotone_sweep_matches_bands_across_star_fans_tricky_crossings_and_limits() {
             out,
             style,
             limit,
-            false,
+            usize::MAX,
             &mut Work::new(&mut NoopWorkControl),
         )
         .unwrap();
@@ -898,9 +898,16 @@ fn monotone_sweep_handles_cancelling_coords_large_horiz_and_non_x_monotone_cubic
     let assert_equivalent = |graph: &Graph, out: &LayoutOutput, style: RoutingStyle| -> u64 {
         let mut noop = NoopWorkControl;
         let mut work = Work::new(&mut noop);
-        let sweep_count = count_crossings_impl(graph, out, style, u64::MAX, true, &mut work)
-            .expect("sweep count");
-        let band_count = count_crossings_impl(graph, out, style, u64::MAX, false, &mut work)
+        let sweep_count = count_crossings_impl(
+            graph,
+            out,
+            style,
+            u64::MAX,
+            sweep::MIN_SWEEP_PRIMITIVES,
+            &mut work,
+        )
+        .expect("sweep count");
+        let band_count = count_crossings_impl(graph, out, style, u64::MAX, usize::MAX, &mut work)
             .expect("bands count");
         assert_eq!(sweep_count, band_count, "sweep vs bands mismatch");
         sweep_count
@@ -1057,9 +1064,16 @@ fn monotone_sweep_matches_bands_on_eps_bundles_large_x_fans_inverted_lenses_and_
     let assert_equivalent = |graph: &Graph, out: &LayoutOutput, style: RoutingStyle| -> u64 {
         let mut noop = NoopWorkControl;
         let mut work = Work::new(&mut noop);
-        let sweep_count = count_crossings_impl(graph, out, style, u64::MAX, true, &mut work)
-            .expect("sweep count");
-        let band_count = count_crossings_impl(graph, out, style, u64::MAX, false, &mut work)
+        let sweep_count = count_crossings_impl(
+            graph,
+            out,
+            style,
+            u64::MAX,
+            sweep::MIN_SWEEP_PRIMITIVES,
+            &mut work,
+        )
+        .expect("sweep count");
+        let band_count = count_crossings_impl(graph, out, style, u64::MAX, usize::MAX, &mut work)
             .expect("bands count");
         assert_eq!(sweep_count, band_count, "sweep vs bands mismatch");
         sweep_count
@@ -1216,7 +1230,7 @@ fn monotone_sweep_matches_bands_on_eps_bundles_large_x_fans_inverted_lenses_and_
         &o_huge,
         RoutingStyle::Polyline,
         u64::MAX,
-        true,
+        sweep::MIN_SWEEP_PRIMITIVES,
         &mut Work::new(&mut NoopWorkControl),
     );
     let bands_huge = count_crossings_impl(
@@ -1224,7 +1238,7 @@ fn monotone_sweep_matches_bands_on_eps_bundles_large_x_fans_inverted_lenses_and_
         &o_huge,
         RoutingStyle::Polyline,
         u64::MAX,
-        false,
+        usize::MAX,
         &mut Work::new(&mut NoopWorkControl),
     );
     assert_eq!(

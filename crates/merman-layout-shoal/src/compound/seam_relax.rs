@@ -1008,21 +1008,39 @@ pub(super) fn eligible(options: &Options, output: &LayoutOutput) -> bool {
         && output.edges.len() <= caps.max_ordered_compound_edges
 }
 
+pub(super) fn needs_crossing_score(
+    graph: &Graph,
+    options: &Options,
+    output: &LayoutOutput,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    if !eligible(options, output) {
+        return Ok(false);
+    }
+    for edge in &graph.edges {
+        work.visit(1)?;
+        if face_order::movable_ends(edge).contains(&true) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn relax(
     graph: &Graph,
     options: &Options,
     output: &mut LayoutOutput,
     work: &mut Work<'_>,
-) -> LayoutResult<()> {
+) -> LayoutResult<bool> {
     if !eligible(options, output) {
-        return Ok(());
+        return Ok(false);
     }
     let scene = Scene { graph, options };
     face_order::relax(&scene, output, work)?;
     let mut obstacles = None;
     let fixed = match work.compare(|trial| fixed_edits(&scene, output, &mut obstacles, trial)) {
         Ok(Some(edits)) => edits,
-        Ok(None) | Err(LayoutError::AllocationLimit) => return Ok(()),
+        Ok(None) | Err(LayoutError::AllocationLimit) => return Ok(false),
         Err(error) => return Err(error),
     };
     let slid =
@@ -1031,12 +1049,15 @@ pub(super) fn relax(
             Ok(None) | Err(LayoutError::AllocationLimit) => Vec::new(),
             Err(error) => return Err(error),
         };
+    // The face-order pass updates its score. The unscored corridor edits can remove
+    // crossings, so they invalidate the cached count.
+    let changed = !fixed.is_empty() || !slid.is_empty();
     for edit in fixed.into_iter().chain(slid) {
         output.edges[edit.edge].points = edit.route;
         output.border_stitches[edit.stitch].point = edit.point;
         output.border_stitches[edit.stitch + 1].point = edit.point + 1;
     }
-    Ok(())
+    Ok(changed)
 }
 
 #[cfg(test)]

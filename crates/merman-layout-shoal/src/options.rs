@@ -63,6 +63,9 @@ pub enum RankPolicy {
 pub struct GroupPolicy {
     pub inherit_crossed_direction: bool,
     pub adaptive_title_clearance: bool,
+    /// Let centered top titles move when at least two stitches cross a layered group's top border.
+    /// Requires `adaptive_title_clearance`.
+    pub adaptive_centered_titles: bool,
     /// Treat top-left titles as tabs attached to the group corner.
     pub flush_top_left_titles: bool,
 }
@@ -72,6 +75,7 @@ impl Default for GroupPolicy {
         Self {
             inherit_crossed_direction: true,
             adaptive_title_clearance: true,
+            adaptive_centered_titles: false,
             flush_top_left_titles: false,
         }
     }

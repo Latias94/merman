@@ -20,6 +20,9 @@ const MAX_CORNER_ASPECT: f64 = 3.0;
 const IN_LINE: f64 = 0.5;
 const CURVE_TOLERANCE: f64 = 0.25;
 const MAX_CURVE_CHORDS: usize = 64;
+// Band queries sample curves on demand. Setting up the event sweep samples every
+// eligible curve, including those whose boxes find no candidate in the other axis.
+const MIN_CURVED_SWEEP_PRIMITIVES: usize = 2048;
 
 fn point(knot: RoutePoint) -> Point {
     Point {
@@ -1160,7 +1163,12 @@ pub(super) fn count_crossings(
     limit: u64,
     work: &mut Work<'_>,
 ) -> LayoutResult<u64> {
-    count_crossings_impl(graph, out, style, limit, true, work)
+    let sweep_threshold = if style == RoutingStyle::Curved {
+        MIN_CURVED_SWEEP_PRIMITIVES
+    } else {
+        sweep::MIN_SWEEP_PRIMITIVES
+    };
+    count_crossings_impl(graph, out, style, limit, sweep_threshold, work)
 }
 
 fn count_crossings_impl(
@@ -1168,7 +1176,7 @@ fn count_crossings_impl(
     out: &LayoutOutput,
     style: RoutingStyle,
     limit: u64,
-    allow_sweep: bool,
+    sweep_threshold: usize,
     work: &mut Work<'_>,
 ) -> LayoutResult<u64> {
     work.check()?;
@@ -1190,7 +1198,7 @@ fn count_crossings_impl(
         ends[route.edge.0 as usize] = [route.source, route.target];
     }
 
-    if allow_sweep && centerlines.primitives.len() >= sweep::MIN_SWEEP_PRIMITIVES {
+    if centerlines.primitives.len() >= sweep_threshold {
         let (x_overlaps, overlapping_count) = sweep::x_overlap_mask(&centerlines.primitives, work)?;
         if overlapping_count == 0 {
             return Ok(0);

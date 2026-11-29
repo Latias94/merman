@@ -667,6 +667,70 @@ fn automatic_top_title_keeps_a_clear_trunk_and_reroutes_an_obstructed_one() {
 }
 
 #[test]
+fn centered_top_titles_adapt_only_to_multiple_top_stitches() {
+    let mut spec = group(0, None, Direction::Down);
+    spec.title = Some(size(80., 18.));
+    spec.min_size = size(320., 180.);
+    spec.title_position = TitlePosition::TopCenter;
+    let mut graph = Graph {
+        nodes: vec![
+            node(0, 40., 24., Some(0)),
+            node(1, 37., 17., None),
+            node(2, 37., 17., None),
+        ],
+        groups: vec![spec],
+        ..Graph::default()
+    };
+    let first = edge(NodeId(1), NodeId(0));
+    let second = edge(NodeId(2), NodeId(0));
+    let exit = edge(NodeId(0), NodeId(2));
+    let mut own = edge(GroupId(0), NodeId(0));
+    own.source_port = PortSideHint::FixedOffset {
+        side: Side::Top,
+        offset: 100.,
+    };
+    let default = independent();
+    let mut options = default;
+    options.group_policy.adaptive_centered_titles = true;
+
+    for (edges, top_stitches) in [
+        (vec![], 0),
+        (vec![own, first, exit], 1),
+        (vec![own, first, second], 2),
+    ] {
+        graph.edges = edges;
+        let centered = layout(&graph, &default).unwrap();
+        let output = layout(&graph, &options).unwrap();
+        let rect = output.groups[0].rect;
+        assert_eq!(
+            centered.groups[0].title_center.unwrap().x,
+            centered.groups[0].rect.center().x
+        );
+        assert_eq!(
+            output
+                .border_stitches
+                .iter()
+                .filter(|stitch| stitch.side == Side::Top)
+                .count(),
+            top_stitches
+        );
+        if top_stitches > 0 {
+            assert_eq!(
+                tip(&output.edges[0], 0),
+                face(rect, Side::Top, rect.center().x + 100.)
+            );
+        }
+        if top_stitches < 2 {
+            assert_eq!(output, centered);
+        } else {
+            graph.groups[0].title_position = TitlePosition::TopAuto;
+            assert_eq!(output, layout(&graph, &default).unwrap());
+            assert_ne!(output.groups[0].title_center.unwrap().x, rect.center().x);
+        }
+    }
+}
+
+#[test]
 fn automatic_title_placement_leaves_the_lateral_entry_clear() {
     let spec = GroupSpec {
         title: Some(size(80., 18.)),

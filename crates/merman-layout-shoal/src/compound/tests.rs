@@ -147,7 +147,13 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
     let mut frames = Frames::new(hierarchy.levels.len()).unwrap();
     let mut scratch = Expanded::default();
     frames
-        .draw(&first, None, &mut scratch, Some(u64::MAX), &mut work)
+        .draw(
+            &first,
+            None,
+            &mut scratch,
+            Some((u64::MAX, f64::INFINITY)),
+            &mut work,
+        )
         .unwrap();
     let measure = |frames: &mut Frames, previous: Option<&Pass<'_>>| {
         let mut meter = Meter::default();
@@ -157,7 +163,7 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
                 &edited,
                 previous,
                 &mut Expanded::default(),
-                Some(u64::MAX),
+                Some((u64::MAX, f64::INFINITY)),
                 &mut work,
             )
             .unwrap();
@@ -168,7 +174,10 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
     let (repeated, unchanged_work) = measure(&mut frames, Some(&edited));
     let (reference, cold_work) = measure(&mut Frames::new(hierarchy.levels.len()).unwrap(), None);
     assert_eq!(candidate, reference);
-    assert_eq!(repeated, reference);
+    assert!(
+        repeated.is_none(),
+        "an unchanged pass has no drawing to compare"
+    );
     assert!(unchanged_work < changed_work && changed_work < cold_work);
 }
 

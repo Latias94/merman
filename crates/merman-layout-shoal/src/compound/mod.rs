@@ -17,7 +17,8 @@ mod tests;
 use crate::flat::Expanded;
 use crate::work::{LayoutResult, Work, filled, reserved};
 use crate::{
-    Endpoint, Graph, LayoutError, LayoutOutput, Options, RoutingStyle, Side, WidthPolicy, WorkError,
+    Endpoint, Graph, LayoutError, LayoutOutput, Options, RoutingStyle, Side, Solved, WidthPolicy,
+    WorkError,
 };
 use hierarchy::Hierarchy;
 use solve::Frame;
@@ -113,6 +114,7 @@ struct Frames {
 struct Drawing {
     output: LayoutOutput,
     editor_choice: bool,
+    exact_crossings: bool,
 }
 
 impl Frames {
@@ -130,12 +132,13 @@ impl Frames {
         ctx: &Pass<'_>,
         previous: Option<&Pass<'_>>,
         expanded: &mut Expanded,
-        crossing_limit: Option<u64>,
+        scoring: Option<(u64, f64)>,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Drawing> {
+    ) -> LayoutResult<Option<Drawing>> {
         let mut remaining = ctx.options.caps.max_dummies;
         let mut changed = filled(self.levels.len(), false)?;
         let mut editor_choice = ctx.ordered_by_editor;
+        let mut solved_frame = false;
         for &id in ctx.hierarchy.order.iter().rev() {
             let level = &ctx.hierarchy.levels[id];
             work.visit(level.items.len() + level.ports.len() + 1)?;
@@ -153,6 +156,7 @@ impl Frames {
             });
             let reusable = reusable_items && same_port_order(ctx, previous.unwrap(), level, work)?;
             if !reusable {
+                solved_frame = true;
                 let mut options = *ctx.options;
                 options.caps.max_dummies = remaining;
                 // The local frame is measured before sibling titles and cross-group legs exist.
@@ -177,23 +181,31 @@ impl Frames {
                 .checked_sub(frame.stats.dummy_nodes)
                 .ok_or(WorkError::ArithmeticOverflow)?;
         }
+        if !solved_frame {
+            // Assembly reads the same frames and topology. The previous
+            // drawing has already been compared with an equal or worse crossing score.
+            return Ok(None);
+        }
         let mut output = assemble::drawing(ctx, &self.levels, work)?;
-        let crossing_limit = crossing_limit.or_else(|| editor_choice.then_some(u64::MAX));
-        if let Some(limit) = crossing_limit {
+        let scoring = scoring.or_else(|| editor_choice.then_some((u64::MAX, f64::INFINITY)));
+        let mut exact_crossings = false;
+        if let Some((limit, _)) = scoring.filter(|&(_, width)| output.bounds.width <= width) {
             output.stats.routed_crossings =
                 refine::count_crossings(ctx.graph, &output, ctx.options.routing, limit, work)?;
+            exact_crossings = limit == u64::MAX || output.stats.routed_crossings < limit;
         }
-        Ok(Drawing {
+        Ok(Some(Drawing {
             output,
             editor_choice,
-        })
+            exact_crossings,
+        }))
     }
 
     fn try_inner_order(
         &mut self,
         current: &Pass<'_>,
         previous: &Pass<'_>,
-        output: &LayoutOutput,
+        (output, width_limit): (&LayoutOutput, f64),
         expanded: &mut Expanded,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Drawing>> {
@@ -214,7 +226,16 @@ impl Frames {
             ..*current
         };
         let crossings = output.stats.routed_crossings;
-        let candidate = self.draw(&adjusted, Some(previous), expanded, Some(crossings), work)?;
+        let Some(candidate) = self.draw(
+            &adjusted,
+            Some(previous),
+            expanded,
+            Some((crossings, width_limit)),
+            work,
+        )?
+        else {
+            return Ok(None);
+        };
         work.visit(output.groups.len())?;
         let titles_clear = output
             .groups
@@ -222,15 +243,13 @@ impl Frames {
             .zip(&candidate.output.groups)
             .all(|(old, new)| old.title_struck || !new.title_struck);
         work.finish()?;
-        Ok(
-            (titles_clear && candidate.output.stats.routed_crossings < crossings)
-                .then_some(candidate),
-        )
+        Ok((titles_clear && improves(&candidate, crossings, width_limit)).then_some(candidate))
     }
 
     fn refine(
         &mut self,
         drawing: &mut Drawing,
+        width_limit: f64,
         (first, independent): (&Pass<'_>, &Pass<'_>),
         proxy_crossings: Option<u64>,
         expanded: &mut Expanded,
@@ -242,11 +261,16 @@ impl Frames {
         if proxy_crossings
             .is_some_and(|proxy| crossings > proxy.saturating_add(proxy / 2).saturating_add(4))
         {
-            let alternative =
-                self.draw(independent, Some(first), expanded, Some(crossings), work)?;
+            let alternative = self.draw(
+                independent,
+                Some(first),
+                expanded,
+                Some((crossings, width_limit)),
+                work,
+            )?;
             work.finish()?;
             drawn_independently = true;
-            if alternative.output.stats.routed_crossings < crossings {
+            if let Some(alternative) = alternative.filter(|d| improves(d, crossings, width_limit)) {
                 *drawing = alternative;
                 baseline = independent;
             }
@@ -271,10 +295,17 @@ impl Frames {
                 refine::port_hints(&current, &drawing.output, refine::PortOrder::Outer, work)?;
             let adjusted = outer.as_ref().map(|ports| Pass { ports, ..current });
             if let Some(adjusted) = &adjusted {
-                let alternative =
-                    self.draw(adjusted, Some(previous), expanded, Some(crossings), work)?;
+                let alternative = self.draw(
+                    adjusted,
+                    Some(previous),
+                    expanded,
+                    Some((crossings, width_limit)),
+                    work,
+                )?;
                 work.finish()?;
-                if alternative.output.stats.routed_crossings < crossings {
+                if let Some(alternative) =
+                    alternative.filter(|d| improves(d, crossings, width_limit))
+                {
                     *drawing = alternative;
                     port_keys = outer;
                     drawn_independently = false;
@@ -282,15 +313,24 @@ impl Frames {
                 }
                 previous = adjusted;
             }
-            if let Some(candidate) =
-                self.try_inner_order(&current, previous, &drawing.output, expanded, work)?
-            {
+            if let Some(candidate) = self.try_inner_order(
+                &current,
+                previous,
+                (&drawing.output, width_limit),
+                expanded,
+                work,
+            )? {
                 *drawing = candidate;
             }
             break;
         }
         Ok(())
     }
+}
+
+fn improves(candidate: &Drawing, crossings: u64, width_limit: f64) -> bool {
+    candidate.output.bounds.width <= width_limit
+        && candidate.output.stats.routed_crossings < crossings
 }
 
 pub(super) struct Topology {
@@ -316,139 +356,212 @@ pub(super) fn run(
     options: &Options,
     expanded: &mut Expanded,
     work: &mut Work<'_>,
-) -> LayoutResult<LayoutOutput> {
-    run_with_topology(
-        graph,
-        options,
-        &Topology::new(graph, options, work)?,
-        expanded,
-        work,
-    )
+) -> LayoutResult<Solved> {
+    let topology = Topology::new(graph, options, work)?;
+    Prepared::draw(graph, options, &topology, expanded, work)?
+        .finish(graph, options, &topology, expanded, work)
 }
 
-pub(super) fn run_with_topology(
-    graph: &Graph,
-    options: &Options,
-    topology: &Topology,
-    expanded: &mut Expanded,
-    work: &mut Work<'_>,
-) -> LayoutResult<LayoutOutput> {
-    let Topology {
-        hierarchy,
-        sides,
-        root_returns,
-    } = topology;
-    let order_ports = hierarchy.lanes.is_none()
-        && (2..=options.caps.max_ordered_compound_ports).contains(&hierarchy.borders.len())
-        && graph.edges.len() <= options.caps.max_ordered_compound_edges;
-    let (ordered, ordered_by_editor) = if order_ports {
-        work.capture_editor_choice(|work| {
-            pre_order::ordered(
-                graph,
-                hierarchy,
-                options,
-                (sides, root_returns.as_deref()),
-                expanded,
-                work,
-            )
-        })?
-    } else {
-        (None, false)
-    };
-    let item_count = graph
-        .nodes
-        .len()
-        .checked_add(graph.groups.len())
-        .ok_or(WorkError::ArithmeticOverflow)?;
-    work.charge(
-        item_count
-            .checked_add(hierarchy.borders.len())
-            .ok_or(WorkError::ArithmeticOverflow)?,
-    )?;
-    let no_keys = filled(item_count, None)?;
-    let no_hints = filled(hierarchy.borders.len(), None)?;
-    let independent = Pass {
-        graph,
-        hierarchy,
-        options,
-        sides,
-        items: &no_keys,
-        ports: &no_hints,
-        ordered_by_editor: false,
-    };
-    let first = Pass {
-        items: ordered.as_ref().map_or(&no_keys, |h| &h.items),
-        ports: ordered.as_ref().map_or(&no_hints, |h| &h.ports),
-        ordered_by_editor: ordered.is_some() && ordered_by_editor,
-        ..independent
-    };
-    let mut frames = Frames::new(hierarchy.levels.len())?;
-    let measure_crossings =
-        options.routing == RoutingStyle::Orthogonal && options.global_orthogonal;
-    let mut drawing = frames.draw(
-        &first,
-        None,
-        expanded,
-        measure_crossings.then_some(u64::MAX),
-        work,
-    )?;
-    let measure_optional = !measure_crossings
-        && !drawing.editor_choice
-        && (order_ports
-            || (hierarchy.lanes.is_none() && seam_relax::eligible(options, &drawing.output)));
-    if measure_optional || (order_ports && drawing.output.stats.routed_crossings != 0) {
-        let mut redraw = |drawing: &mut Drawing, trial: &mut Work<'_>| {
-            if order_ports && drawing.output.stats.routed_crossings != 0 {
-                frames.refine(
-                    drawing,
-                    (&first, &independent),
-                    ordered.as_ref().map(|hints| hints.flat_crossings),
+struct InitialOrder {
+    refine_ports: bool,
+    ordered: Option<pre_order::Hints>,
+    ordered_by_editor: bool,
+    no_keys: Vec<Option<f64>>,
+    no_hints: Vec<Option<f64>>,
+}
+
+impl InitialOrder {
+    fn passes<'a>(
+        &'a self,
+        graph: &'a Graph,
+        options: &'a Options,
+        topology: &'a Topology,
+    ) -> (Pass<'a>, Pass<'a>) {
+        let independent = Pass {
+            graph,
+            hierarchy: &topology.hierarchy,
+            options,
+            sides: &topology.sides,
+            items: &self.no_keys,
+            ports: &self.no_hints,
+            ordered_by_editor: false,
+        };
+        let first = Pass {
+            items: self.ordered.as_ref().map_or(&self.no_keys, |h| &h.items),
+            ports: self.ordered.as_ref().map_or(&self.no_hints, |h| &h.ports),
+            ordered_by_editor: self.ordered.is_some() && self.ordered_by_editor,
+            ..independent
+        };
+        (first, independent)
+    }
+}
+
+/// Retain the initial local frames of the width candidate that will be used for refinement.
+pub(super) struct Prepared {
+    drawing: Drawing,
+    frames: Frames,
+    order: InitialOrder,
+    solve_work: usize,
+}
+
+impl Prepared {
+    pub(super) fn draw(
+        graph: &Graph,
+        options: &Options,
+        topology: &Topology,
+        expanded: &mut Expanded,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        work.finish()?;
+        let started = work.completed();
+        let hierarchy = &topology.hierarchy;
+        let refine_ports = hierarchy.lanes.is_none()
+            && (2..=options.caps.max_ordered_compound_ports).contains(&hierarchy.borders.len())
+            && graph.edges.len() <= options.caps.max_ordered_compound_edges;
+        let (ordered, ordered_by_editor) = if refine_ports {
+            work.capture_editor_choice(|work| {
+                pre_order::ordered(
+                    graph,
+                    hierarchy,
+                    options,
+                    (&topology.sides, topology.root_returns.as_deref()),
                     expanded,
-                    trial,
-                )?;
-            }
-            Ok(())
-        };
-        let trial = if measure_optional {
-            work.compare_scored(
-                &mut drawing,
-                |drawing, trial| {
-                    refine::count_crossings(
-                        graph,
-                        &drawing.output,
-                        options.routing,
-                        u64::MAX,
-                        trial,
-                    )
-                },
-                |drawing, crossings, trial| {
-                    drawing.output.stats.routed_crossings = crossings;
-                    redraw(drawing, trial)
-                },
-            )
+                    work,
+                )
+            })?
         } else {
-            work.compare(|trial| redraw(&mut drawing, trial))
+            (None, false)
         };
-        match trial {
-            Ok(_) | Err(LayoutError::AllocationLimit | LayoutError::InvalidInput(_)) => {}
-            Err(error) => return Err(error),
+        let item_count = graph
+            .nodes
+            .len()
+            .checked_add(graph.groups.len())
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(
+            item_count
+                .checked_add(hierarchy.borders.len())
+                .ok_or(WorkError::ArithmeticOverflow)?,
+        )?;
+        let order = InitialOrder {
+            refine_ports,
+            ordered,
+            ordered_by_editor,
+            no_keys: filled(item_count, None)?,
+            no_hints: filled(hierarchy.borders.len(), None)?,
+        };
+        let mut frames = Frames::new(hierarchy.levels.len())?;
+        let measured_crossings =
+            options.routing == RoutingStyle::Orthogonal && options.global_orthogonal;
+        let drawing = frames
+            .draw(
+                &order.passes(graph, options, topology).0,
+                None,
+                expanded,
+                measured_crossings.then_some((u64::MAX, f64::INFINITY)),
+                work,
+            )?
+            .expect("initial solve creates its root frame");
+        work.finish()?;
+        Ok(Self {
+            drawing,
+            frames,
+            order,
+            solve_work: work.completed() - started,
+        })
+    }
+
+    pub(super) fn width(&self) -> f64 {
+        self.drawing.output.bounds.width
+    }
+
+    pub(super) fn finish(
+        self,
+        graph: &Graph,
+        options: &Options,
+        topology: &Topology,
+        expanded: &mut Expanded,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Solved> {
+        let width_limit = match options.width_policy {
+            WidthPolicy::Natural => f64::INFINITY,
+            WidthPolicy::FitWidth { max_width, .. } => max_width,
+        };
+        // A width fallback already represents the narrowest completed placement. Keep its
+        // frames and apply only local seam edits, whose footprints cannot grow its width.
+        let refine_frames = self.order.refine_ports && self.width() <= width_limit;
+        let Self {
+            mut drawing,
+            mut frames,
+            order,
+            solve_work,
+        } = self;
+        let measure_optional = !drawing.exact_crossings
+            && (refine_frames
+                || (topology.hierarchy.lanes.is_none()
+                    && seam_relax::needs_crossing_score(graph, options, &drawing.output, work)?));
+        if measure_optional || (refine_frames && drawing.output.stats.routed_crossings != 0) {
+            let (first, independent) = order.passes(graph, options, topology);
+            let mut redraw = |drawing: &mut Drawing, trial: &mut Work<'_>| {
+                if refine_frames && drawing.output.stats.routed_crossings != 0 {
+                    frames.refine(
+                        drawing,
+                        width_limit,
+                        (&first, &independent),
+                        order.ordered.as_ref().map(|hints| hints.flat_crossings),
+                        expanded,
+                        trial,
+                    )?;
+                }
+                Ok(())
+            };
+            let trial = if measure_optional {
+                work.compare_scored(
+                    solve_work,
+                    &mut drawing,
+                    |drawing, trial| {
+                        refine::count_crossings(
+                            graph,
+                            &drawing.output,
+                            options.routing,
+                            u64::MAX,
+                            trial,
+                        )
+                    },
+                    |drawing, crossings, trial| {
+                        drawing.output.stats.routed_crossings = crossings;
+                        drawing.exact_crossings = true;
+                        redraw(drawing, trial)
+                    },
+                )
+            } else {
+                work.compare_with_limit(Some(solve_work), |trial| redraw(&mut drawing, trial))
+            };
+            match trial {
+                Ok(_) | Err(LayoutError::AllocationLimit | LayoutError::InvalidInput(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
+        work.editor_choice |= drawing.editor_choice;
+        let mut solved = Solved {
+            output: drawing.output,
+            exact_crossings: drawing.exact_crossings,
+        };
+        if options.width_policy == WidthPolicy::Natural {
+            relax_seams(graph, options, &mut solved, work)?;
+        }
+        Ok(solved)
     }
-    if options.width_policy == WidthPolicy::Natural {
-        relax_seams(graph, options, &mut drawing.output, work)?;
-    }
-    work.editor_choice |= drawing.editor_choice;
-    Ok(drawing.output)
 }
 
 pub(super) fn relax_seams(
     graph: &Graph,
     options: &Options,
-    output: &mut LayoutOutput,
+    solved: &mut Solved,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     if graph.lane_order.is_empty() {
-        seam_relax::relax(graph, options, output, work)?;
+        let changed = seam_relax::relax(graph, options, &mut solved.output, work)?;
+        solved.exact_crossings &= !changed;
     }
     Ok(())
 }

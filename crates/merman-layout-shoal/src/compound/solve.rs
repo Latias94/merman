@@ -11,8 +11,9 @@ use super::sides::flow_sides;
 use crate::flat::{self, BoundaryRank, Expanded};
 use crate::work::{LayoutResult, Work, filled, reserved};
 use crate::{
-    Axis, EdgeGeometry, EdgeSpec, Endpoint, Graph, LayoutError, LayoutStats, NodeId, NodeSpec,
-    OrderHint, Point, PortSideHint, Rect, RoutePoint, Side, Size, WorkError,
+    Axis, EdgeGeometry, EdgeSpec, Endpoint, Graph, GroupId, LayoutError, LayoutStats, NodeId,
+    NodeSpec, OrderHint, Point, PortSideHint, Rect, RoutePoint, Side, Size, TitlePosition,
+    WorkError,
 };
 
 #[derive(Debug)]
@@ -465,6 +466,32 @@ pub(super) fn level(
         work,
     )?;
     let mut group = ctx.graph.groups.get(id).copied();
+    let policy = ctx.options.group_policy;
+    if policy.adaptive_centered_titles
+        && policy.adaptive_title_clearance
+        && let Some(group) = group.as_mut()
+        && group.title_position == TitlePosition::TopCenter
+        && group.title.is_some()
+    {
+        let owner = Endpoint::Group(GroupId(id as u32));
+        let mut top_stitches = 0;
+        for &border in &level.ports {
+            work.visit(1)?;
+            if ctx.sides[border] != Side::Top {
+                continue;
+            }
+            let edge = &ctx.graph.edges[ctx.hierarchy.borders[border].edge];
+            // An edge with this group as an endpoint has a contact here without a stitch.
+            if edge.source == owner || edge.target == owner {
+                continue;
+            }
+            top_stitches += 1;
+            if top_stitches == 2 {
+                group.title_position = TitlePosition::TopAuto;
+                break;
+            }
+        }
+    }
     let protected_title_margin = if ctx.hierarchy.lanes.is_some() {
         NESTED_LANE_TITLE_CLEAR
     } else {

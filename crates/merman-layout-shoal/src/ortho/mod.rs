@@ -61,6 +61,30 @@ pub fn route_fixed_spans(
     routing: RoutingStyle,
     control: &mut impl WorkControl,
 ) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
+    route_separated_spans(
+        obstacles,
+        bounds,
+        edge_sep,
+        (0.0, &[]),
+        spans,
+        routing,
+        control,
+    )
+}
+
+/// Routes fixed spans while giving closely spaced parallel runs the same cost as overlap.
+/// The provided tracks take part in the spacing and crossing costs from the first span.
+/// When the available space is too narrow, wall and terminal clearance take precedence.
+#[doc(hidden)]
+pub fn route_separated_spans(
+    obstacles: &[Rect],
+    bounds: Option<Rect>,
+    edge_sep: f64,
+    (parallel_spacing, tracks): (f64, &[&[RoutePoint]]),
+    spans: &[OrthogonalSpan],
+    routing: RoutingStyle,
+    control: &mut impl WorkControl,
+) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
     let mut work = Work::new(control);
     work.check()?;
     if spans.is_empty() {
@@ -70,6 +94,13 @@ pub fn route_fixed_spans(
     let mut routes = reserved(spans.len())?;
     let mut router =
         OrthoRouter::new(obstacles, edge_sep, DEFAULT_MAX_ORTHO_GRID_NODES, &mut work)?;
+    if !parallel_spacing.is_finite() || parallel_spacing < 0.0 {
+        return Err(LayoutError::InvalidInput("invalid parallel route spacing"));
+    }
+    router.trails.spacing = parallel_spacing;
+    for track in tracks {
+        router.record_route(track, &mut work)?;
+    }
     for &span in spans {
         let path = if routing == RoutingStyle::Polyline
             && let Some(path) = router.direct_polyline(span, bounds, &mut work)?
@@ -242,7 +273,8 @@ impl OrthoRouter {
             return Ok(None);
         }
         let explicit = request.bounds.map(Bounds::new).transpose()?;
-        let bounds = explicit.or_else(|| self.obstacles.window(start, end, self.exterior_pad));
+        let pad = self.exterior_pad.max(self.trails.spacing);
+        let bounds = explicit.or_else(|| self.obstacles.window(start, end, pad));
         let Some(bounds) = bounds.filter(|b| b.contains(start) && b.contains(end)) else {
             return Ok(None);
         };
@@ -270,6 +302,9 @@ impl OrthoRouter {
         if self.corridors.is_none() {
             self.corridors = Some(self.obstacles.corridors(work)?);
         }
+        let mut rays = [start_rays[0]; 12];
+        rays[..4].copy_from_slice(&[start_rays[0], start_rays[1], end_rays[0], end_rays[1]]);
+        let ray_count = self.offset_rays(&mut rays, [start, end], bounds, work)?;
         let terminals = self.grid.build(
             self.corridors.as_deref().unwrap_or_default(),
             &self.obstacles,
@@ -277,7 +312,7 @@ impl OrthoRouter {
                 bounds,
                 guarded: explicit.is_some(),
                 anchors: [start, end],
-                rays: [start_rays, end_rays],
+                rays: &mut rays[..ray_count],
                 cap,
             },
             work,
@@ -295,6 +330,43 @@ impl OrthoRouter {
             return Ok(Some(path));
         }
         quick.map(|path| path.emit(request)).transpose()
+    }
+
+    fn offset_rays(
+        &self,
+        rays: &mut [OrthoSegment; 12],
+        anchors: [Point; 2],
+        bounds: Bounds,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<usize> {
+        let pitch = self.trails.spacing;
+        let mut count = 4;
+        if pitch == 0.0 || self.trails.is_empty() {
+            return Ok(count);
+        }
+        // A narrow pair of terminal rays can otherwise leave the visibility graph
+        // without a lane between the ports and the punched-out scope boundary.
+        for (slot, at) in anchors.into_iter().enumerate() {
+            for (axis, ray) in [
+                (Axis::Horizontal, rays[2 * slot + 1]),
+                (Axis::Vertical, rays[2 * slot]),
+            ] {
+                let (_, fixed) = project(axis, at);
+                for offset in [(fixed - pitch).next_down(), (fixed + pitch).next_up()] {
+                    if (ray.min..=ray.max).contains(&offset) {
+                        let point = match axis {
+                            Axis::Horizontal => Point { y: offset, ..at },
+                            Axis::Vertical => Point { x: offset, ..at },
+                        };
+                        if let Some(ray) = self.obstacles.ray(axis, point, bounds, work)? {
+                            rays[count] = ray;
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(count)
     }
 
     /// Records the orthogonal legs of one accepted edge. Call after stitching

@@ -207,8 +207,10 @@ fn scoped_events_keep_touching_rays_and_disjoint_runs_in_sweep_order() {
     ];
     let anchors = [Point { x: 3.0, y: 4.0 }, Point { x: 9.0, y: 7.0 }];
     let rays = [
-        [h(4.0, 2.0, 8.0), v(3.0, 1.0, 4.0)],
-        [h(7.0, 9.0, 9.0), v(9.0, 5.0, 7.0)],
+        h(4.0, 2.0, 8.0),
+        v(3.0, 1.0, 4.0),
+        h(7.0, 9.0, 9.0),
+        v(9.0, 5.0, 7.0),
     ];
     let bounds = Bounds::new(rect(0.0, 0.0, 12.0, 12.0)).unwrap();
     let mut grid = Grid::default();
@@ -217,11 +219,12 @@ fn scoped_events_keep_touching_rays_and_disjoint_runs_in_sweep_order() {
         (13, false, Some([6, 9])),
         (13, true, Some([9, 6])),
     ] {
+        let mut rays = rays;
         let mut query = GridQuery {
             bounds,
             guarded: true,
             anchors,
-            rays,
+            rays: &mut rays,
             cap,
         };
         if reverse {
@@ -242,6 +245,48 @@ fn scoped_events_keep_touching_rays_and_disjoint_runs_in_sweep_order() {
         assert_eq!(grid.nodes[7].adjacent[1..=3], [None, Some(6), None]);
         assert_eq!(grid.nodes[8].adjacent, [None, Some(10), None, None]);
     }
+}
+
+#[test]
+fn parallel_spans_can_take_a_separate_track_without_static_walls() {
+    let spans = [0.0, 1.0].map(|y| OrthogonalSpan {
+        start: (RoutePoint::new(0.0, y, Axis::Horizontal), Side::Right),
+        end: (RoutePoint::new(80.0, y, Axis::Horizontal), Side::Left),
+    });
+    let routes = route_separated_spans(
+        &[],
+        Some(rect(-20.0, -20.0, 120.0, 40.0)),
+        4.0,
+        (8.0, &[]),
+        &spans,
+        RoutingStyle::Orthogonal,
+        &mut NoopWorkControl,
+    )
+    .unwrap();
+    assert_eq!(
+        routes[0].as_deref().unwrap(),
+        [spans[0].start.0, spans[0].end.0]
+    );
+    let second = routes[1].as_deref().unwrap();
+    assert_eq!(second.first(), Some(&spans[1].start.0));
+    assert_eq!(second.last(), Some(&spans[1].end.0));
+    assert!(
+        second
+            .windows(2)
+            .all(|pair| { pair[0].y != pair[1].y || pair[0].y.abs() >= 8.0 }),
+        "{second:?}"
+    );
+    let resumed = route_separated_spans(
+        &[],
+        Some(rect(-20.0, -20.0, 120.0, 40.0)),
+        4.0,
+        (8.0, &[routes[0].as_deref().unwrap()]),
+        &spans[1..],
+        RoutingStyle::Orthogonal,
+        &mut NoopWorkControl,
+    )
+    .unwrap();
+    assert_eq!(resumed, routes[1..]);
 }
 
 #[test]

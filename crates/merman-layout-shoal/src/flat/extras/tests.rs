@@ -76,7 +76,8 @@ fn solve(d: &mut Drawing, g: &Expanded, c: &Component, graph: &Graph) -> LayoutR
 fn marked_loop_contacts_spread_monotonically_as_the_face_grows() {
     let options = Options::default();
     let marker_half_width = 4.1;
-    let transition = 2.0 * (options.spacing.corner_clearance + marker_half_width);
+    let width = 2.0 * marker_half_width;
+    let inset_transition = options.spacing.corner_clearance * 4.0;
     let loop_spec = super::super::Loop {
         edge: 0,
         node: 0,
@@ -84,7 +85,18 @@ fn marked_loop_contacts_spread_monotonically_as_the_face_grows() {
         reach: 30.0,
     };
     let mut before = 0.0;
-    for height in [transition - 0.01, transition, transition + 0.01] {
+    for height in [
+        width - 0.01,
+        width,
+        width + 0.01,
+        2.0 * width - 0.01,
+        2.0 * width,
+        2.0 * width + 0.01,
+        inset_transition - 0.01,
+        inset_transition,
+        inset_transition + 0.01,
+        80.0,
+    ] {
         let shape = size(52.0, height);
         let route = loop_geometry(
             rect(0.0, 0.0, shape.width, shape.height),
@@ -98,6 +110,11 @@ fn marked_loop_contacts_spread_monotonically_as_the_face_grows() {
         .unwrap();
         let spacing = (route.points[0].y - route.points.last().unwrap().y).abs();
         assert!(spacing >= before, "{height}: {before} -> {spacing}");
+        let required = marker_half_width + options.spacing.corner_clearance.min(height * 0.25);
+        let inset = route.points[0]
+            .y
+            .min(height - route.points.last().unwrap().y);
+        assert!(inset + 1e-9 >= required.min(height * 0.5));
         before = spacing;
     }
 }
@@ -624,6 +641,37 @@ fn interlocking_corridor_is_admitted_before_grid_allocation_and_clears_every_wal
         draw(&repeated, repeated_units - 1),
         Err(LayoutError::Work(WorkError::Interrupted))
     );
+}
+
+#[test]
+fn an_anchored_loop_keeps_its_marker_clear_of_the_actual_face_corner() {
+    let rect = rect(0.0, 0.0, 40.0, 80.0);
+    let mut node = NodeSpec::new(size(40.0, 80.0), 0);
+    node.anchor_y = Some(40.0);
+    let mut spec = edge(0, 0);
+    spec.end_marker = MarkerMetrics {
+        length: 10.0,
+        width: 48.0,
+    };
+    let options = Options::default();
+    let route = loop_geometry(
+        rect,
+        &node,
+        &super::super::Loop {
+            edge: 0,
+            node: 0,
+            right: true,
+            reach: 40.0,
+        },
+        (0, 1, spec.end_marker.width / 2.0),
+        &spec,
+        Direction::Down,
+        &options,
+    )
+    .unwrap();
+    let tip = route.points.last().unwrap();
+    assert_eq!(tip.y, 44.0);
+    assert!(tip.y + spec.end_marker.width / 2.0 + options.spacing.corner_clearance <= rect.height);
 }
 
 #[test]
