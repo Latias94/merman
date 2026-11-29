@@ -11,7 +11,7 @@ use merman_render_core::{
     Result,
     layout_backend::{GraphLayoutBackend, RootlessLayoutProviders},
     layout_work::OperationLayoutWorkControl,
-    math::MathRenderer,
+    math::{MathRenderer, PreparedMathEvidenceLease},
     resources::OperationWorkMeter,
     text::{TextMeasurer, html_label_layout::CreateTextLayoutPolicy},
 };
@@ -34,11 +34,17 @@ pub struct ClassRenderPlan {
     pub(super) typography_theme: ClassTextThemePlan,
     pub(super) node_visual_plan: ClassNodeVisualPlan,
     pub(super) render_config: ClassRenderConfig,
+    pub(super) math_evidence: PreparedMathEvidenceLease,
 }
 
 impl ClassRenderPlan {
     pub fn hand_drawn_seed(&self) -> Option<f64> {
         self.render_config.hand_drawn_seed()
+    }
+
+    #[doc(hidden)]
+    pub fn math_evidence(&self) -> PreparedMathEvidenceLease {
+        self.math_evidence.clone()
     }
 }
 
@@ -139,6 +145,7 @@ impl ClassPreparation<'_> {
         backend.validate_rootless_graph()?;
         let (layout, labels, routes) = solve(&render_config, &mut work)?;
         let node_visual_plan = ClassNodeVisualPlan::resolve(self.model, self.work_meter)?;
+        let math_evidence = labels.prepared_math_evidence(&layout, self.work_meter)?;
         Ok((
             layout,
             routes,
@@ -148,6 +155,7 @@ impl ClassPreparation<'_> {
                 typography_theme,
                 node_visual_plan,
                 render_config,
+                math_evidence,
             },
         ))
     }

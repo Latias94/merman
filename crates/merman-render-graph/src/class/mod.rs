@@ -553,10 +553,108 @@ pub(crate) struct ClassPreparedSvgTitle {
 pub struct ClassPreparedLabels {
     pub(crate) titles_by_id: FxHashMap<String, ClassPreparedSvgTitle>,
     pub(crate) edges_by_id: FxHashMap<String, ClassPreparedSvgEdgeLabel>,
+    pub(crate) edge_math: FxHashMap<String, ClassPreparedMath>,
     #[cfg(feature = "layout-grid")]
     grid_by_id: FxHashMap<String, grid::ClassGridLabel>,
     #[cfg(feature = "layout-layered")]
     layered: layered::Paint,
+}
+
+#[derive(Debug)]
+pub(crate) struct ClassPreparedMath {
+    pub(crate) label: Arc<merman_render_core::math::PreparedMathLabel>,
+    _retained: merman_render_core::resources::PreparedTextRetainedReservation,
+}
+
+impl ClassPreparedMath {
+    fn prepare(
+        (id, text): (&str, &str),
+        (config, render): (
+            &merman_model::presentation::PresentationConfig,
+            &ClassRenderConfig,
+        ),
+        measurer: &dyn TextMeasurer,
+        (math_renderer, work): (
+            Option<&(dyn MathRenderer + Send + Sync)>,
+            Option<&OperationLayoutWorkControl>,
+        ),
+        max_width: f64,
+    ) -> Result<Option<Self>> {
+        use merman_model::family::DiagramFamilyId;
+        use merman_render_core::math::{PrepareMathLabelRequest, PreparedMathOccurrenceId};
+
+        if !merman_render_core::math::contains_delimited_math(text) {
+            return Ok(None);
+        }
+        let (Some(renderer), Some(work)) = (math_renderer, work) else {
+            return Ok(None);
+        };
+        let occurrence = PreparedMathOccurrenceId::keyed(DiagramFamilyId::CLASS, "edge-label", id);
+        let owner_bytes = std::mem::size_of::<(String, Self)>()
+            .saturating_add(std::mem::size_of::<usize>())
+            .saturating_add(id.len());
+        let request = PrepareMathLabelRequest::flowchart(
+            text,
+            config,
+            render.text_style(),
+            &render.label_ink,
+            Some(max_width),
+            WrapMode::HtmlLike,
+        )
+        .with_text_measurer(measurer)
+        .with_occurrence_id(&occurrence)
+        .with_owner_retained_bytes(owner_bytes);
+        let Some(label) = work.prepare_renderer_owned_math_label(renderer, request)? else {
+            return Ok(None);
+        };
+        let retained = work.reserve_prepared_text_retained_bytes(
+            label.retained_bytes().saturating_add(owner_bytes),
+        )?;
+        Ok(Some(Self {
+            label,
+            _retained: retained,
+        }))
+    }
+}
+
+impl ClassPreparedLabels {
+    fn prepared_math_evidence(
+        &self,
+        layout: &ClassDiagramLayout,
+        work: &Arc<merman_render_core::resources::OperationWorkMeter>,
+    ) -> Result<merman_render_core::math::PreparedMathEvidenceLease> {
+        use merman_render_core::math::PreparedMathEvidenceLease;
+
+        if self.edge_math.is_empty() {
+            return Ok(PreparedMathEvidenceLease::default());
+        }
+        work.charge(layout.edges.len())?;
+        let mut entries = Vec::new();
+        let mut retained_bytes = 0usize;
+        for edge in layout.edges.iter().filter(|edge| edge.label.is_some()) {
+            let Some(formula) = self.edge_math.get(&edge.id).map(|math| &math.label) else {
+                continue;
+            };
+            if let Some(expectation) = formula.expectation(1) {
+                let projection = formula.native_projection();
+                retained_bytes = retained_bytes
+                    .checked_add(PreparedMathEvidenceLease::retained_entry_bytes(
+                        &expectation,
+                        projection.map(Arc::as_ref),
+                    ))
+                    .ok_or_else(|| work.arithmetic_overflow())?;
+                entries.push((expectation, projection.cloned()));
+            }
+        }
+        if entries.is_empty() {
+            return Ok(PreparedMathEvidenceLease::default());
+        }
+        let reservation = work.reserve_prepared_text_retained_bytes(retained_bytes)?;
+        Ok(PreparedMathEvidenceLease::with_native_projections(
+            entries,
+            vec![reservation],
+        ))
+    }
 }
 
 #[cfg(all(feature = "layout-layered", feature = "layout-dagre"))]

@@ -10,7 +10,7 @@ mod extras;
 mod fan;
 mod hub;
 pub(crate) mod lanes;
-pub(crate) use extras::BoundaryRoutes;
+pub(crate) use extras::{BoundaryRoutes, NO_CORRIDOR};
 mod label_place;
 mod order;
 mod pack;
@@ -368,7 +368,7 @@ fn expand_component(
     expanded: &mut Expanded,
 ) -> LayoutResult<acyclic::Orientation> {
     let ranking = expand::Ranking::new(c, options, work)?;
-    expand::build(c, &ranking, graph, options, &[], work, expanded)?;
+    expand::build(c, &ranking, graph, options, (&[], &[]), work, expanded)?;
     Ok(ranking.orientation)
 }
 
@@ -745,7 +745,7 @@ fn solve_component(
         .filter(|&&flipped| flipped)
         .count();
     loop {
-        expand::build(c, &ranking, graph, &local, &restored_labels, work, g)?;
+        expand::build(c, &ranking, graph, &local, (&restored_labels, &[]), work, g)?;
         let crossings = order_component(g, c, orientation, graph, &local, work)?;
         let dummies = g.rank.len() - c.nodes.len();
         let fallbacks = g.direct.iter().filter(|&&direct| direct).count();

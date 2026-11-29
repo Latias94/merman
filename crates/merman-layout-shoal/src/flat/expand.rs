@@ -133,7 +133,7 @@ fn sublayers(
     arcs: &[Link],
     graph: &Graph,
     proxies: Option<proxy::ProxyPorts<'_>>,
-    inline: Option<label_place::GapPolicy<'_>>,
+    (inline, deferred): (Option<label_place::GapPolicy<'_>>, &[bool]),
     g: &mut Expanded,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<u32>> {
@@ -179,6 +179,9 @@ fn sublayers(
         .map_err(|_| LayoutError::AllocationLimit)?;
     for (index, edge) in arcs.iter().enumerate() {
         work.visit(1)?;
+        if is_deferred(deferred, edge.edge) {
+            continue;
+        }
         let spec = graph
             .edges
             .get(edge.edge as usize)
@@ -266,6 +269,7 @@ fn dummy_budget(
     arcs: &[Link],
     g: &mut Expanded,
     cap: usize,
+    deferred: &[bool],
     work: &mut Work<'_>,
 ) -> LayoutResult<(usize, usize)> {
     let m = arcs.len();
@@ -275,15 +279,20 @@ fn dummy_budget(
     let interior = |e: &Link| g.rank[e.to as usize] - g.rank[e.from as usize] - 1;
     // Both the occurrence count and the dense rank count are bounded by u32 before this sum.
     let mut total = 0_u64;
-    for e in arcs {
-        work.visit(1)?;
-        total += u64::from(interior(e));
-    }
     let mut retained = m;
+    for (i, e) in arcs.iter().enumerate() {
+        work.visit(1)?;
+        if is_deferred(deferred, e.edge) {
+            g.direct[i] = true;
+            retained -= 1;
+        } else {
+            total += u64::from(interior(e));
+        }
+    }
     if total > cap as u64 {
         work.charge(m)?;
         let mut longest = reserved(m)?;
-        longest.extend((0..m).filter(|&i| interior(&arcs[i]) != 0));
+        longest.extend((0..m).filter(|&i| !g.direct[i] && interior(&arcs[i]) != 0));
         work.sort(&mut longest, |&a, &b| {
             interior(&arcs[b])
                 .cmp(&interior(&arcs[a]))
@@ -301,6 +310,10 @@ fn dummy_budget(
     }
     let dummies = usize::try_from(total).map_err(|_| WorkError::ArithmeticOverflow)?;
     Ok((dummies, add(retained, dummies)?))
+}
+
+pub(super) fn is_deferred(deferred: &[bool], occurrence: u32) -> bool {
+    deferred.get(occurrence as usize).copied().unwrap_or(false)
 }
 
 /// Count layer occupancy by interval differences before allocating the member arrays. If every
@@ -419,7 +432,7 @@ pub(super) fn build(
     ranking: &Ranking<'_>,
     graph: &Graph,
     options: &Options,
-    restored_labels: &[u32],
+    (restored_labels, deferred): (&[u32], &[bool]),
     work: &mut Work<'_>,
     g: &mut Expanded,
 ) -> LayoutResult<()> {
@@ -454,17 +467,20 @@ pub(super) fn build(
         arcs,
         graph,
         proxies,
-        inline.then_some(label_place::GapPolicy {
-            spacing: options.spacing,
-            restored: restored_labels,
-            nodes,
-            reversed: &orientation.reversed,
-            routing: options.routing,
-        }),
+        (
+            inline.then_some(label_place::GapPolicy {
+                spacing: options.spacing,
+                restored: restored_labels,
+                nodes,
+                reversed: &orientation.reversed,
+                routing: options.routing,
+            }),
+            deferred,
+        ),
         g,
         work,
     )?;
-    let (dummies, segments) = dummy_budget(arcs, g, options.caps.max_dummies, work)?;
+    let (dummies, segments) = dummy_budget(arcs, g, options.caps.max_dummies, deferred, work)?;
     work.visit(g.inline_labels.len())?;
     g.inline_labels.retain(|label| !g.direct[label.edge]);
     let vertices = add(n, dummies)?;
@@ -608,7 +624,7 @@ mod tests {
             cyclic_sccs: orientation.cyclic_sccs,
         };
         let ranking = Ranking::assign(&c, Cow::Borrowed(&c.links), orientation, options, work)?;
-        super::build(&c, &ranking, graph, options, &[], work, g)
+        super::build(&c, &ranking, graph, options, (&[], &[]), work, g)
     }
 
     fn shape(w: f64, h: f64) -> Size {

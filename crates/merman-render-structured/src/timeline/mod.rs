@@ -380,6 +380,7 @@ pub fn prepare_timeline_diagram(
     let layout = layout_timeline_diagram_typed_with_binding(
         model,
         style.layout_settings(),
+        style.native().is_some(),
         measurer,
         work_meter,
     )?;
@@ -389,6 +390,7 @@ pub fn prepare_timeline_diagram(
 fn layout_timeline_diagram_typed_with_binding(
     model: &TimelineDiagramModel,
     settings: &config::TimelineLayoutSettings,
+    measured_vertical_pitch: bool,
     measurer: &dyn TextMeasurer,
     work_meter: &OperationWorkMeter,
 ) -> Result<TimelineDiagramLayout> {
@@ -397,9 +399,14 @@ fn layout_timeline_diagram_typed_with_binding(
         TimelineDirection::LeftToRight => {
             layout_timeline_horizontal(model, &task_index, settings, measurer, work_meter)
         }
-        TimelineDirection::TopDown => {
-            layout_timeline_vertical(model, &task_index, settings, measurer, work_meter)
-        }
+        TimelineDirection::TopDown => layout_timeline_vertical(
+            model,
+            &task_index,
+            settings,
+            measured_vertical_pitch,
+            measurer,
+            work_meter,
+        ),
     }?;
     work_meter.checkpoint(OperationPhase::Layout)?;
     Ok(layout)
@@ -790,8 +797,7 @@ fn layout_vertical_tasks<'a>(
     tasks: impl IntoIterator<Item = &'a TimelineTask>,
     timeline_x: f64,
     start_y: f64,
-    task_spacing: f64,
-    mut max_task_height: f64,
+    legacy_pitch: Option<(f64, f64)>,
     mut section_color: i64,
     advance_section_color: bool,
     theme_color_limit: usize,
@@ -804,6 +810,7 @@ fn layout_vertical_tasks<'a>(
 ) -> Result<Vec<TimelineTaskLayout>> {
     let mut layouts = Vec::new();
     let mut task_y = start_y;
+    let mut max_task_height = legacy_pitch.map_or(0.0, |(_, height)| height);
     let task_width = VERTICAL_NODE_CONTENT_WIDTH + VERTICAL_NODE_PADDING * 2.0;
     let task_x = timeline_x - VERTICAL_TASK_AXIS_GAP - task_width;
     let events_x = timeline_x + VERTICAL_EVENT_AXIS_GAP;
@@ -827,7 +834,9 @@ fn layout_vertical_tasks<'a>(
             measurer,
         );
         all_nodes.push(task_node.clone());
-        max_task_height = max_task_height.max(task_node.height);
+        if legacy_pitch.is_some() {
+            max_task_height = max_task_height.max(task_node.height);
+        }
 
         let mut events = Vec::new();
         let mut connectors = Vec::new();
@@ -865,12 +874,16 @@ fn layout_vertical_tasks<'a>(
             events.push(event_node);
         }
 
-        layouts.push(TimelineTaskLayout {
+        let task = TimelineTaskLayout {
             node: task_node,
             connectors,
             events,
-        });
-        task_y += task_spacing;
+        };
+        task_y = legacy_pitch.map_or_else(
+            || vertical_task_bottom(&task) + VERTICAL_TASK_GAP,
+            |(spacing, _)| task_y + spacing,
+        );
+        layouts.push(task);
         if advance_section_color {
             section_color += 1;
         }
@@ -879,10 +892,62 @@ fn layout_vertical_tasks<'a>(
     Ok(layouts)
 }
 
+fn vertical_task_bottom(task: &TimelineTaskLayout) -> f64 {
+    let bottom = task.node.y + task.node.height;
+    task.events
+        .last()
+        .map_or(bottom, |event| bottom.max(event.y + event.height))
+}
+
+fn mermaid_vertical_pitch(
+    tasks: &[TimelineTask],
+    text_style: &TextStyle,
+    layout_font_size: f64,
+    measurer: &dyn TextMeasurer,
+    work_meter: &OperationWorkMeter,
+) -> Result<(f64, f64)> {
+    let mut max_task_height: f64 = 0.0;
+    let mut max_event_stack_height: f64 = 0.0;
+    for task in tasks {
+        work_meter.checkpoint(OperationPhase::Layout)?;
+        // The pinned Mermaid renderer measures the task object as a string in its prepass.
+        let (height, _) = virtual_node_height(
+            "[object Object]",
+            VERTICAL_NODE_CONTENT_WIDTH,
+            text_style,
+            layout_font_size,
+            VERTICAL_NODE_PADDING,
+            measurer,
+        );
+        max_task_height = max_task_height.max(height);
+
+        let mut stack_height = 0.0;
+        for event in &task.events {
+            work_meter.checkpoint(OperationPhase::Layout)?;
+            let (height, _) = virtual_node_height(
+                event,
+                VERTICAL_EVENT_CONTENT_WIDTH,
+                text_style,
+                layout_font_size,
+                VERTICAL_NODE_PADDING,
+                measurer,
+            );
+            stack_height += height;
+        }
+        stack_height += task.events.len().saturating_sub(1) as f64 * VERTICAL_EVENT_SPACING;
+        max_event_stack_height = max_event_stack_height.max(stack_height);
+    }
+    Ok((
+        max_task_height.max(max_event_stack_height) + VERTICAL_TASK_GAP,
+        max_task_height,
+    ))
+}
+
 fn layout_timeline_vertical(
     model: &TimelineDiagramModel,
     task_index: &TimelineTaskIndex<'_>,
     settings: &config::TimelineLayoutSettings,
+    measured_pitch: bool,
     measurer: &dyn TextMeasurer,
     work_meter: &OperationWorkMeter,
 ) -> Result<TimelineDiagramLayout> {
@@ -916,41 +981,17 @@ fn layout_timeline_vertical(
         max_section_height = max_section_height.max(height);
     }
 
-    let mut max_task_height: f64 = 0.0;
-    let mut max_event_stack_height: f64 = 0.0;
-    for task in &model.tasks {
-        work_meter.checkpoint(OperationPhase::Layout)?;
-        let (height, _) = virtual_node_height(
-            "[object Object]",
-            VERTICAL_NODE_CONTENT_WIDTH,
-            &text_style,
-            layout_font_size,
-            VERTICAL_NODE_PADDING,
-            measurer,
-        );
-        max_task_height = max_task_height.max(height);
-
-        let mut event_stack_height = 0.0;
-        for event in &task.events {
-            work_meter.checkpoint(OperationPhase::Layout)?;
-            let (height, _) = virtual_node_height(
-                event,
-                VERTICAL_EVENT_CONTENT_WIDTH,
+    let legacy_pitch = (!measured_pitch)
+        .then(|| {
+            mermaid_vertical_pitch(
+                &model.tasks,
                 &text_style,
                 layout_font_size,
-                VERTICAL_NODE_PADDING,
                 measurer,
-            );
-            event_stack_height += height;
-        }
-        if !task.events.is_empty() {
-            event_stack_height +=
-                task.events.len().saturating_sub(1) as f64 * VERTICAL_EVENT_SPACING;
-        }
-        max_event_stack_height = max_event_stack_height.max(event_stack_height);
-    }
-
-    let task_spacing = max_task_height.max(max_event_stack_height) + VERTICAL_TASK_GAP;
+                work_meter,
+            )
+        })
+        .transpose()?;
     let base_x = BASE_MARGIN + left_margin;
     let base_y = BASE_MARGIN;
     let has_sections = !model.sections.is_empty();
@@ -988,8 +1029,7 @@ fn layout_timeline_vertical(
                 tasks_for_section.iter().copied(),
                 timeline_x,
                 task_start_y,
-                task_spacing,
-                max_task_height,
+                legacy_pitch,
                 section_number,
                 false,
                 theme_color_limit,
@@ -1000,16 +1040,21 @@ fn layout_timeline_vertical(
                 &mut all_nodes_pre_title,
                 &mut all_lines_pre_title,
             )?;
-            let task_count = tasks_for_section.len();
-            let section_height = section_node.height
-                + VERTICAL_SECTION_TASK_GAP
-                + task_spacing * task_count.max(1) as f64
-                - if task_count > 0 {
-                    VERTICAL_TASK_GAP * 2.0
-                } else {
-                    0.0
-                };
-            master_y += section_height;
+            if let Some((spacing, _)) = legacy_pitch {
+                let task_count = tasks.len();
+                let section_height = section_node.height
+                    + VERTICAL_SECTION_TASK_GAP
+                    + spacing * task_count.max(1) as f64
+                    - if task_count > 0 {
+                        VERTICAL_TASK_GAP * 2.0
+                    } else {
+                        0.0
+                    };
+                master_y += section_height;
+            } else {
+                master_y =
+                    tasks.last().map_or(task_start_y, vertical_task_bottom) + VERTICAL_TASK_GAP;
+            }
             sections.push(TimelineSectionLayout {
                 node: section_node,
                 tasks,
@@ -1021,8 +1066,7 @@ fn layout_timeline_vertical(
             task_index.orphan_tasks().iter().copied(),
             timeline_x,
             base_y,
-            task_spacing,
-            max_task_height,
+            legacy_pitch,
             0,
             !cfg.disable_multicolor,
             theme_color_limit,
@@ -1146,6 +1190,7 @@ mod tests {
         layout_timeline_diagram_typed_with_binding(
             model,
             &settings,
+            false,
             &DeterministicTextMeasurer::default(),
             &work_meter,
         )
@@ -1212,6 +1257,7 @@ mod tests {
             let error = layout_timeline_diagram_typed_with_binding(
                 &model,
                 &settings,
+                false,
                 &UnexpectedMeasurement,
                 &meter,
             )
@@ -1234,6 +1280,7 @@ mod tests {
                 layout_timeline_diagram_typed_with_binding(
                     &model,
                     &settings,
+                    false,
                     &DeterministicTextMeasurer::default(),
                     &meter,
                 )

@@ -818,64 +818,68 @@ root/ :::highlight
 }
 
 #[test]
-fn tree_view_multiple_highlights_follow_upstream_width_growth() {
-    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+fn tree_view_multiple_highlights_share_one_allowance_with_a_native_theme() {
     let input = r##"treeView-beta
 root/ :::highlight
     child/ :::highlight
-        leaf.txt
+        leaf.txt :::highlight
 "##;
+    let theme = ThemeCompiler::new()
+        .compile_json(br#"{"schema_version":2,"extends":"studio"}"#, None)
+        .unwrap();
+    let environment = RenderEnvironment::deterministic();
+    for (step, total_allowance, session) in [
+        (10.0, 30.0, environment.begin_session().unwrap()),
+        (
+            0.0,
+            10.0,
+            environment
+                .begin_session_with_native_theme(NativeTheme::new(theme))
+                .unwrap(),
+        ),
+    ] {
+        let (tree_view, svg) = render_tree_view_with_session(
+            input,
+            &MermaidEngine::new(),
+            session,
+            "tree-view-multiple-highlights-test",
+        );
+        let content_width = tree_view
+            .nodes
+            .iter()
+            .map(|node| node.x + node.width)
+            .fold(0.0, f64::max);
+        assert_eq!(tree_view.total_width, content_width + total_allowance);
 
-    let parsed = MermaidEngine::new()
-        .parse_diagram_for_render_model_sync(input, ParseOptions::strict())
-        .unwrap()
-        .unwrap()
-        .into_presentation();
-    let tree_view = layout_tree_view(input, &RenderEnvironment::deterministic());
-    let content_width = tree_view
-        .nodes
-        .iter()
-        .map(|node| node.x + node.width)
-        .fold(0.0, f64::max);
-    let highlighted_nodes = tree_view
-        .nodes
-        .iter()
-        .filter(|node| {
-            node.css_class
-                .as_deref()
-                .is_some_and(|class| class.split_whitespace().any(|part| part == "highlight"))
-        })
-        .collect::<Vec<_>>();
-
-    assert_eq!(highlighted_nodes.len(), 2);
-    assert_eq!(tree_view.total_width, content_width + 20.0);
-
-    let svg = render_parsed_tree_view_svg(
-        parsed,
-        SvgRenderOptions {
-            diagram_id: Some("tree-view-multiple-highlights-test".to_string()),
-            ..Default::default()
-        },
-        session,
-    );
-    let document = roxmltree::Document::parse(&svg).expect("valid TreeView SVG");
-    let highlight_rects = document
-        .descendants()
-        .filter(|node| node.attribute("class") == Some("treeView-highlight-bg"))
-        .collect::<Vec<_>>();
-    let mut width_before_highlight = content_width;
-    for (node, rect) in highlighted_nodes.into_iter().zip(highlight_rects) {
-        let actual_width = rect
-            .attribute("width")
-            .expect("highlight width")
-            .parse::<f64>()
-            .expect("numeric highlight width");
-        let expected_width = width_before_highlight - node.x + 8.0;
-        assert!((actual_width - expected_width).abs() < 1e-9);
-        width_before_highlight += 10.0;
+        let document = roxmltree::Document::parse(&svg).expect("valid TreeView SVG");
+        let highlight_rects = document
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("treeView-highlight-bg"))
+            .collect::<Vec<_>>();
+        let highlighted_nodes = tree_view
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.css_class
+                    .as_deref()
+                    .is_some_and(|class| class.split_whitespace().any(|part| part == "highlight"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(highlight_rects.len(), 3);
+        assert_eq!(highlighted_nodes.len(), highlight_rects.len());
+        for (index, (node, rect)) in highlighted_nodes
+            .into_iter()
+            .zip(highlight_rects)
+            .enumerate()
+        {
+            let x: f64 = rect.attribute("x").unwrap().parse().unwrap();
+            let width: f64 = rect.attribute("width").unwrap().parse().unwrap();
+            let expected_right = content_width + 8.0 + index as f64 * step;
+            assert_eq!(x, node.x);
+            assert!((x + width - expected_right).abs() < 1e-9);
+        }
+        assert_tree_view_highlights_fit_viewbox(&svg);
     }
-    assert_eq!(width_before_highlight, tree_view.total_width);
-    assert_tree_view_highlights_fit_viewbox(&svg);
 }
 
 fn assert_tree_view_highlights_fit_viewbox(svg: &str) {

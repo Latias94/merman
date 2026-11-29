@@ -96,8 +96,7 @@ fn hold(
 }
 
 fn occupied(
-    drawing: &LayoutOutput,
-    graph: &Graph,
+    wires: &[Wire],
     axes: Axes,
     gaps: &[Gap],
     spacing: &Spacing,
@@ -105,7 +104,9 @@ fn occupied(
 ) -> LayoutResult<Vec<i64>> {
     work.charge(gaps.len() + 1)?;
     let mut delta = filled(gaps.len() + 1, 0_i64)?;
-    for (spec, route) in graph.edges.iter().zip(&drawing.edges) {
+    for wire in wires {
+        let spec = &wire.spec;
+        let route = wire.route.as_ref().expect("resolved lane route");
         work.visit(route.points.len() + 1)?;
         let mut mark = |extent, whole| {
             hold(
@@ -154,7 +155,7 @@ fn occupied(
 
 pub(super) fn close(
     drawing: &mut LayoutOutput,
-    graph: &Graph,
+    (wires, shells): (&mut [Wire], &mut [(Rect, Option<Point>)]),
     ranks: &Expanded,
     axes: Axes,
     spacing: &Spacing,
@@ -167,7 +168,7 @@ pub(super) fn close(
     if gaps.is_empty() {
         return Ok(());
     }
-    let delta = occupied(drawing, graph, axes, &gaps, spacing, work)?;
+    let delta = occupied(wires, axes, &gaps, spacing, work)?;
     let mut changes = Vec::new();
     let mut busy = 0;
     let mut removed = 0.0;
@@ -211,7 +212,30 @@ pub(super) fn close(
     for rect in &mut drawing.nodes {
         along(if vertical { &mut rect.y } else { &mut rect.x }, work)?;
     }
-    for route in &mut drawing.edges {
+    for (rect, title) in shells {
+        let (start, extent) = if vertical {
+            (&mut rect.y, &mut rect.height)
+        } else {
+            (&mut rect.x, &mut rect.width)
+        };
+        let mut end = finite(*start + *extent)?;
+        along(start, work)?;
+        along(&mut end, work)?;
+        *extent = finite(end - *start)?;
+        if let Some(center) = title {
+            along(
+                if vertical {
+                    &mut center.y
+                } else {
+                    &mut center.x
+                },
+                work,
+            )?;
+        }
+    }
+    for wire in wires {
+        work.visit(1)?;
+        let route = wire.route.as_mut().expect("resolved lane route");
         for knot in &mut route.points {
             along(if vertical { &mut knot.y } else { &mut knot.x }, work)?;
         }
@@ -223,6 +247,10 @@ pub(super) fn close(
         .into_iter()
         .flatten()
         {
+            along(if vertical { &mut at.y } else { &mut at.x }, work)?;
+        }
+        for contact in wire.contacts.iter_mut().flatten() {
+            let at = &mut contact.at;
             along(if vertical { &mut at.y } else { &mut at.x }, work)?;
         }
         route.corridor_clearance = 0.0;

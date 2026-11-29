@@ -5,7 +5,7 @@ use merman_core::presentation::SourcePresentationConfig;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::{RenderEnvironment, RenderSession};
 use merman_render::family;
-use merman_render::model::EventModelingDiagramLayout;
+use merman_render::model::{EventModelingDiagramLayout, EventModelingRelationLayout};
 use merman_render::resources::{
     RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,
 };
@@ -901,13 +901,22 @@ fn assert_eventmodeling_relation_projection(
     let rendered = artifact
         .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
         .unwrap();
-    let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+    assert_eventmodeling_relation_paths(rendered.svg(), &layout.relations, source);
+    assert_eq!(serde_json::to_value(model).unwrap(), authored_model);
+}
+
+fn assert_eventmodeling_relation_paths(
+    svg: &str,
+    relations: &[EventModelingRelationLayout],
+    source: &str,
+) {
+    let document = roxmltree::Document::parse(svg).unwrap();
     let paths: Vec<_> = document
         .descendants()
         .filter(|node| node.has_tag_name("path") && node.attribute("class") == Some("em-relation"))
         .collect();
-    assert_eq!(paths.len(), expected_pairs.len(), "{source}");
-    for (path, relation) in paths.iter().zip(&layout.relations) {
+    assert_eq!(paths.len(), relations.len(), "{source}");
+    for (path, relation) in paths.iter().zip(relations) {
         let segments: Vec<_> = svgtypes::PathParser::from(path.attribute("d").unwrap())
             .collect::<Result<_, _>>()
             .unwrap();
@@ -935,7 +944,78 @@ fn assert_eventmodeling_relation_projection(
             assert!((actual - expected).abs() < 1e-6, "{source}: {path:?}");
         }
     }
-    assert_eq!(serde_json::to_value(model).unwrap(), authored_model);
+}
+
+#[test]
+fn eventmodeling_native_same_lane_relation_clears_interleaved_boxes() {
+    let source = concat!(
+        "eventmodeling\n",
+        "tf 01 evt First\n",
+        "tf 02 cmd Review ->> 01\n",
+        "tf 03 evt Second ->> 01 ->> 02\n",
+    );
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let theme = ThemeCompiler::new()
+        .compile_json(br#"{"schema_version":2,"extends":"studio"}"#, None)
+        .unwrap();
+    let environment = RenderEnvironment::deterministic();
+    for (native, session) in [
+        (false, environment.begin_session().unwrap()),
+        (
+            true,
+            environment
+                .begin_session_with_native_theme(NativeTheme::new(theme))
+                .unwrap(),
+        ),
+    ] {
+        let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+        let projection = artifact.layout_json().unwrap();
+        let layout: EventModelingDiagramLayout =
+            serde_json::from_value(projection["layout"]["EventModelingDiagram"].clone()).unwrap();
+        let [first, review, second] = layout.boxes.as_slice() else {
+            panic!("expected the interleaved frames");
+        };
+        let [up, across, down] = layout.relations.as_slice() else {
+            panic!("expected the three authored relations");
+        };
+        assert_eq!(first.swimlane_index, second.swimlane_index);
+        assert!(review.y < first.y);
+        for (relation, start, finish) in [
+            (up, first, review),
+            (across, first, second),
+            (down, review, second),
+        ] {
+            assert_eq!(relation.source_frame, start.frame_name);
+            assert_eq!(relation.target_frame, finish.frame_name);
+        }
+        assert_eq!((up.y1, up.y2), (first.y, review.y + review.height));
+        assert_eq!((down.y1, down.y2), (review.y + review.height, second.y));
+        if native {
+            assert_eq!((across.x1, across.x2), (first.x + first.width, second.x));
+            assert!(across.x2 > across.x1);
+            assert_eq!(across.y1, across.y2);
+            assert!(across.y1 > first.y && across.y1 < first.y + first.height);
+            assert!(across.y2 > second.y && across.y2 < second.y + second.height);
+        } else {
+            assert_eq!(
+                (across.x1, across.y1, across.x2, across.y2),
+                (
+                    first.x + first.width * 2.0 / 3.0,
+                    first.y + first.height,
+                    second.x + second.width / 3.0,
+                    second.y,
+                )
+            );
+        }
+        let rendered = artifact
+            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+            .unwrap();
+        assert_eventmodeling_relation_paths(rendered.svg(), &layout.relations, source);
+    }
 }
 
 #[test]

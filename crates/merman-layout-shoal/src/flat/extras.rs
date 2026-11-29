@@ -12,6 +12,7 @@
 
 mod boundary;
 mod corridor;
+pub(crate) use corridor::NO_CORRIDOR;
 mod loops;
 mod obstacles;
 #[cfg(test)]
@@ -779,7 +780,7 @@ pub(super) fn finish(
             .label
             .filter(|_| direct)
             .map(|size| canonical_size(graph.direction, size));
-        if let (Err(corridor::NO_CORRIDOR), Some(size), Some(mid)) = (result, deferred, label) {
+        if let (Err(NO_CORRIDOR), Some(size), Some(mid)) = (result, deferred, label) {
             // A free label box may sit inside a sealed pocket. An exterior anchor is
             // reachable from the unbounded corridor and reserves the full measured width.
             let outside = walls.exterior(mid, size, gap, work)?;
