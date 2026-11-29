@@ -39,7 +39,7 @@ fn world_shafts(root: roxmltree::Node<'_, '_>) -> Vec<Vec<f64>> {
         .zip(shafts(root))
         .map(|(node, mut points)| {
             let [left, top] = translation(node);
-            for point in points.chunks_exact_mut(2) {
+            for point in points.as_chunks_mut::<2>().0 {
                 point[0] += left;
                 point[1] += top;
             }
