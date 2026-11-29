@@ -474,6 +474,28 @@ fn a_transparent_seed_accent_falls_back_to_readable_title_ink() {
 }
 
 #[test]
+fn derived_title_accent_requires_contrast_on_the_container() {
+    let accent = Color::rgb(118, 118, 118);
+    let canvas = Color::rgb(255, 255, 255);
+    let container = Color::rgb(214, 214, 214);
+    assert!(accent.contrast(canvas) >= 4.5 && accent.contrast(container) < 4.5);
+    let theme = ThemeCompiler::new()
+        .with_strict_contrast(true)
+        .compile_json(
+            br##"{
+                "schema_version":2,"extends":"studio",
+                "seed":{"accent":"#767676"},
+                "roles":{"canvas":"#FFFFFF","surface.container":"#D6D6D6"},
+                "overrides":[{"families":["flowchart"],"roles":{"surface.container":"#FFFFFF"}}]
+            }"##,
+            Some(Appearance::Light),
+        )
+        .unwrap();
+    assert_eq!(theme.roles().text_title, theme.roles().text_primary);
+    assert_eq!(theme.family("flowchart").roles.text_title, accent);
+}
+
+#[test]
 fn derived_title_uses_the_resolved_canvas_and_keeps_authored_titles() {
     let theme = ThemeCompiler::new()
         .compile_json(

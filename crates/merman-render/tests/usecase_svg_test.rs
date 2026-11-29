@@ -1133,15 +1133,16 @@ fn assert_usecase_svg_relative_role_font(
         .text()
         .unwrap();
     assert!(css.contains("font-size:32px;"), "{css}");
-    let role = if actor { "actor-" } else { "" };
+    let selector = if actor {
+        ".actor-label"
+    } else {
+        ".usecase-label"
+    };
     assert!(
-        css.contains(&format!("font-size:var(--mermaid-usecase-{role}font-size)")),
+        css.contains(&format!("{selector}{{font-family:"))
+            && css.contains("font-size:14px;font-weight:")
+            && !css.contains("var(--mermaid-usecase-"),
         "{css}"
-    );
-    let root_style = document.root_element().attribute("style").unwrap();
-    assert!(
-        root_style.contains(&format!("--mermaid-usecase-{role}font-size: 14px;")),
-        "{root_style}"
     );
     // The important declaration replaces the role default on g: root 32px
     // becomes 48px (150%) or 64px (2em), then text repeats it: 72px or 128px.
@@ -1189,6 +1190,18 @@ note for B "Help"
         assert!(root_style.contains("--mermaid-usecase-font-family: Verdana;"));
         assert!(root_style.contains("--mermaid-usecase-font-size: 16px;"));
         assert_eq!(root_style.contains("max-width:"), html);
+        let stylesheet = document
+            .descendants()
+            .find(|node| node.has_tag_name("style"))
+            .and_then(|node| node.text())
+            .unwrap();
+        assert!(
+            stylesheet.contains(".actor-label{font-family:Arial;font-size:20px;font-weight:bold}")
+        );
+        assert!(
+            stylesheet
+                .contains(".usecase-label{font-family:Verdana;font-size:16px;font-weight:normal}")
+        );
         for (id, color, size) in [
             ("A", "#112233", 18),
             ("B", "#778899", 22),
