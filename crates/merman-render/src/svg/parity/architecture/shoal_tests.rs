@@ -124,6 +124,122 @@ a:T -- T:b
     }));
 }
 
+#[test]
+fn architecture_shoal_places_diagram_title_above_exterior_edge_ink() {
+    use crate::environment::TextMeasurementPhase;
+    use merman_render_core::text::{
+        TextMeasurer, TextStyle, svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px,
+    };
+
+    let title = "Request & response paths across the public gateway and the internal service \
+                 network from the client and the load balancer to the regional data store";
+    let diagram = |heading: &str| {
+        render_configured(
+            &format!(
+                r#"---
+config:
+  layout: shoal
+  architecture:
+    padding: 0
+  themeVariables:
+    archEdgeWidth: 180px
+---
+architecture-beta
+{heading}accTitle: System overview
+accDescr: Routes into the network
+service a(server)[A]
+service b(server)[B]
+a:T -- T:b
+"#
+            ),
+            None,
+        )
+        .1
+    };
+    let svg = diagram(&format!("title {title}\n"));
+    let doc = Document::parse(&svg).unwrap();
+    let root = doc.root_element();
+    let a11y_title = root
+        .children()
+        .find(|node| node.has_tag_name("title"))
+        .unwrap();
+    assert_eq!(a11y_title.text(), Some("System overview"));
+    assert_eq!(
+        root.attribute("aria-labelledby"),
+        a11y_title.attribute("id")
+    );
+    let a11y_descr = root
+        .children()
+        .find(|node| node.has_tag_name("desc"))
+        .unwrap();
+    assert_eq!(a11y_descr.text(), Some("Routes into the network"));
+    assert_eq!(
+        root.attribute("aria-describedby"),
+        a11y_descr.attribute("id")
+    );
+    let heading = root
+        .children()
+        .find(|node| node.has_tag_name("text") && node.text() == Some(title))
+        .expect("visible Architecture diagram title");
+
+    let env = RenderEnvironment::deterministic();
+    let session = env.begin_session().unwrap();
+    let measurer = session.text_measurer(TextMeasurementPhase::SvgBBox);
+    let style = TextStyle {
+        font_family: heading.attribute("font-family").map(str::to_owned),
+        font_size: number(heading, "font-size"),
+        font_weight: heading.attribute("font-weight").map(str::to_owned),
+        ..TextStyle::default()
+    };
+    let (left, right) = measurer.measure_svg_title_bbox_x(title, &style);
+    assert!((number(heading, "textLength") - left - right).abs() < 1e-6);
+    assert_eq!(heading.attribute("lengthAdjust"), Some("spacingAndGlyphs"));
+    let (ascent, descent) = svg_text_vertical_extents_px(
+        &measurer,
+        title,
+        &style,
+        svg_title_bbox_vertical_extents_px(&style),
+    );
+    let (x, y) = (number(heading, "x"), number(heading, "y"));
+    let view_box: svgtypes::ViewBox = root.attribute("viewBox").unwrap().parse().unwrap();
+    let outer_y = shaft(element(&doc, "edge", "edge-0"))
+        .iter()
+        .map(|leg| leg.p0.y.min(leg.p1.y))
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        y + descent < outer_y - 90.0,
+        "heading overlaps the exterior stroke"
+    );
+    assert!(view_box.y <= y - ascent + 1e-6);
+    assert!(view_box.x <= x - left + 1e-6);
+    assert!(view_box.x + view_box.w >= x + right - 1e-6);
+    let body = diagram("");
+    let body_box: svgtypes::ViewBox = Document::parse(&body)
+        .unwrap()
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        view_box.w > body_box.w,
+        "long heading must extend the viewport"
+    );
+}
+
+#[test]
+fn architecture_shoal_renders_a_title_without_services() {
+    let (_, svg) = render("architecture-beta\ntitle Service map\n");
+    let doc = Document::parse(&svg).unwrap();
+    let root = doc.root_element();
+    assert!(
+        root.children()
+            .any(|node| { node.has_tag_name("text") && node.text() == Some("Service map") })
+    );
+    let view_box: svgtypes::ViewBox = root.attribute("viewBox").unwrap().parse().unwrap();
+    assert!(view_box.w > 0.0 && view_box.h > 0.0);
+}
+
 fn element<'a, 'i>(doc: &'a Document<'i>, kind: &str, id: &str) -> Node<'a, 'i> {
     doc.descendants()
         .find(|node| {

@@ -40,6 +40,11 @@ a seed makes a reference reproducible without proving pixel identity with an arb
 Architecture labels lack shared `data-id` attributes, so semantic-label admission uses the direct
 owning edge group and path, rejects ambiguous repeated text, and requires exact label geometry.
 
+Shoal draws the authored diagram title above the final drawing bounds, including exterior edge
+ink. The single-line title uses the measured width in SVG and extends the root viewport.
+Accessible titles and descriptions retain their own SVG nodes. Mermaid-compatible Architecture
+follows the upstream accessibility DOM.
+
 `normalized` in an Architecture fixture name records import provenance, not a separate grammar
 mode or a parser-only exemption. Historical Mermaid 11.12.3 CLI rejections do not classify the
 current corpus. The [input sources](../../fixtures/architecture/) and
