@@ -71,6 +71,53 @@ B[Following statement]
     assert_eq!(model.nodes[1].label.as_deref(), Some("Following statement"));
 }
 
+#[test]
+fn flowchart_link_style_preserves_css_escaped_line_endings() {
+    for line_ending in ["\n", "\r\n"] {
+        let declaration = format!("d:path(\"M0,\\{line_ending}0H30\")");
+        let source = format!(
+            "flowchart TD\nA-->B\nlinkStyle 0 {declaration}, stroke:red; B[After semicolon]\n"
+        );
+        let model = parse_ast(&source)
+            .into_model(
+                "flowchart-v2",
+                &MermaidConfig::empty_object(),
+                None,
+                None,
+                &OperationControl::new(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            model.edges[0].style,
+            [declaration.as_str(), " stroke:red", "fill:none"]
+        );
+        assert_eq!(model.nodes.len(), 2);
+        assert_eq!(model.nodes[1].label.as_deref(), Some("After semicolon"));
+    }
+}
+
+#[test]
+fn flowchart_link_style_stops_at_an_unescaped_line_ending() {
+    for declaration in [r#"font-family:"Unclosed"#, r#"font-family:"Unclosed\\"#] {
+        let source =
+            format!("flowchart TD\nA-->B\nlinkStyle 0 {declaration}\nB[\"After newline\"]\n");
+        let model = parse_ast(&source)
+            .into_model(
+                "flowchart-v2",
+                &MermaidConfig::empty_object(),
+                None,
+                None,
+                &OperationControl::new(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(model.edges[0].style, [declaration, "fill:none"]);
+        assert_eq!(model.nodes.len(), 2);
+        assert_eq!(model.nodes[1].label.as_deref(), Some("After newline"));
+    }
+}
+
 #[cfg(feature = "presentation")]
 #[test]
 fn grid_presentation_freezes_vertex_and_group_owners() {
