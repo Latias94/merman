@@ -49,10 +49,10 @@ fn compound_returns(
     }
     work.charge_sort(candidates.len())?;
     candidates.sort_unstable_by(|&(a, first), &(b, second)| {
-        first
-            .abs()
-            .total_cmp(&second.abs())
-            .reverse()
+        g.chains[b]
+            .len()
+            .cmp(&g.chains[a].len())
+            .then_with(|| second.abs().total_cmp(&first.abs()))
             .then(a.cmp(&b))
     });
     g.exterior_lanes

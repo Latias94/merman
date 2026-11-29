@@ -685,7 +685,8 @@ fn only_the_selected_compound_width_attempts_seam_relaxation() {
     options.width_policy = fit(600.0, true, false);
     let wide = layout_geometry_with_control(&graph, &options, &mut scratch, &mut first).unwrap();
     assert_eq!(wide.border_stitches.len(), 2);
-    assert_eq!(first.declined_comparisons, 1);
+    // One frame comparison and one seam comparison on the selected drawing.
+    assert_eq!(first.declined_comparisons, 2);
 
     let mut retry = Meter::default();
     options.width_policy = fit(1.0, true, false);
@@ -693,7 +694,9 @@ fn only_the_selected_compound_width_attempts_seam_relaxation() {
     assert_eq!(narrow.border_stitches.len(), 2);
     assert!(narrow.bounds.width < wide.bounds.width);
     assert!(retry.used > first.used);
-    assert_eq!(retry.declined_comparisons, 1);
+    // The original, tight, turned, and tight-turned frames each get a comparison.
+    // The seam comparison still runs only once.
+    assert_eq!(retry.declined_comparisons, 5);
 }
 
 #[test]

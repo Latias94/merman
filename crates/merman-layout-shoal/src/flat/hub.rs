@@ -915,11 +915,12 @@ fn spread_faces(
                 Side::Top => &mut faces[node as usize][End::Target as usize],
                 _ => continue,
             };
-            // A stadium can use its long faces for overflow. Clearance includes the
-            // unchanged caption rectangles before admitting any terminal edit.
+            // A stadium can spill before inline captions are seated. Expanded caption
+            // ranks already own their route sections and must stay attached to them.
             let movable = movable
                 && (spec.label.is_none()
-                    || c.nodes[node as usize].contour == ShapeContourHint::Stadium);
+                    || (edge.label_center.is_none()
+                        && c.nodes[node as usize].contour == ShapeContourHint::Stadium));
             face.add(end.point(&edge.points, 0).x, end.marker(spec), movable);
         }
     }

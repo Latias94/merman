@@ -17,8 +17,7 @@ mod tests;
 use crate::flat::Expanded;
 use crate::work::{LayoutResult, Work, filled, reserved};
 use crate::{
-    Endpoint, Graph, LayoutDetail, LayoutError, LayoutOutput, Options, RoutingStyle, Side,
-    WidthPolicy, WorkError,
+    Endpoint, Graph, LayoutError, LayoutOutput, Options, RoutingStyle, Side, WidthPolicy, WorkError,
 };
 use hierarchy::Hierarchy;
 use solve::Frame;
@@ -316,7 +315,6 @@ pub(super) fn run(
     graph: &Graph,
     options: &Options,
     expanded: &mut Expanded,
-    detail: LayoutDetail,
     work: &mut Work<'_>,
 ) -> LayoutResult<LayoutOutput> {
     run_with_topology(
@@ -324,7 +322,6 @@ pub(super) fn run(
         options,
         &Topology::new(graph, options, work)?,
         expanded,
-        detail,
         work,
     )
 }
@@ -334,7 +331,6 @@ pub(super) fn run_with_topology(
     options: &Options,
     topology: &Topology,
     expanded: &mut Expanded,
-    detail: LayoutDetail,
     work: &mut Work<'_>,
 ) -> LayoutResult<LayoutOutput> {
     let Topology {
@@ -387,8 +383,8 @@ pub(super) fn run_with_topology(
         ..independent
     };
     let mut frames = Frames::new(hierarchy.levels.len())?;
-    let measure_crossings = detail == LayoutDetail::Full
-        || (options.routing == RoutingStyle::Orthogonal && options.global_orthogonal);
+    let measure_crossings =
+        options.routing == RoutingStyle::Orthogonal && options.global_orthogonal;
     let mut drawing = frames.draw(
         &first,
         None,
@@ -398,27 +394,13 @@ pub(super) fn run_with_topology(
     )?;
     let measure_optional = !measure_crossings
         && !drawing.editor_choice
-        && options.width_policy == WidthPolicy::Natural
         && (order_ports
             || (hierarchy.lanes.is_none() && seam_relax::eligible(options, &drawing.output)));
     if measure_optional || (order_ports && drawing.output.stats.routed_crossings != 0) {
-        // Score and redraw within one allowance. Each accepted geometry has settled its
-        // charges, so a later declined redraw can leave that drawing in place.
-        let trial = work.compare(|trial| {
-            if measure_optional {
-                let crossings = refine::count_crossings(
-                    graph,
-                    &drawing.output,
-                    options.routing,
-                    u64::MAX,
-                    trial,
-                )?;
-                trial.finish()?;
-                drawing.output.stats.routed_crossings = crossings;
-            }
-            if order_ports {
+        let mut redraw = |drawing: &mut Drawing, trial: &mut Work<'_>| {
+            if order_ports && drawing.output.stats.routed_crossings != 0 {
                 frames.refine(
-                    &mut drawing,
+                    drawing,
                     (&first, &independent),
                     ordered.as_ref().map(|hints| hints.flat_crossings),
                     expanded,
@@ -426,7 +408,27 @@ pub(super) fn run_with_topology(
                 )?;
             }
             Ok(())
-        });
+        };
+        let trial = if measure_optional {
+            work.compare_scored(
+                &mut drawing,
+                |drawing, trial| {
+                    refine::count_crossings(
+                        graph,
+                        &drawing.output,
+                        options.routing,
+                        u64::MAX,
+                        trial,
+                    )
+                },
+                |drawing, crossings, trial| {
+                    drawing.output.stats.routed_crossings = crossings;
+                    redraw(drawing, trial)
+                },
+            )
+        } else {
+            work.compare(|trial| redraw(&mut drawing, trial))
+        };
         match trial {
             Ok(_) | Err(LayoutError::AllocationLimit | LayoutError::InvalidInput(_)) => {}
             Err(error) => return Err(error),

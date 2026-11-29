@@ -275,12 +275,7 @@ fn loop_geometry(
     // corner room the footprint permits without collapsing every loop to one contact.
     let safe = if marker_half_width > 0.0 {
         let within_markers = (span * 0.5 - marker_half_width).max(0.0);
-        let limit = within_markers - options.spacing.corner_clearance;
-        if limit > 0.0 {
-            limit
-        } else {
-            within_markers * 0.5
-        }
+        (within_markers - options.spacing.corner_clearance).max(within_markers * 0.5)
     } else {
         outer
     };

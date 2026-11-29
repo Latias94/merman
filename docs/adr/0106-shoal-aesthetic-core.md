@@ -144,12 +144,16 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   feedback edges. The forward bundles retain their measured caption sizes in the frame solve,
   and the returns reserve exterior corridors. Nested seams retain the measured proxy order.
   Straight stitches share a frame obstacle index. A redraw can reuse a child frame when its
-  inputs and flow-face order agree. The crossing score and successive redraws spend one
-  optional work allowance, and editor hints follow the selected geometry.
+  inputs and flow-face order agree. The crossing score and successive redraws share one
+  optional trial with headroom for required work. The score can spend up to the cost of the
+  baseline solve. A redraw can then spend up to the combined solve and score cost. Nested
+  comparisons inherit the enclosing allowance. Editor hints follow the selected geometry.
 - Width fitting uses the same geometric solve as natural layout and relaxes compound seams on the
-  selected drawing. Width trials that differ only in spacing share the same compound hierarchy
-  and port sides. A change in orientation builds a new hierarchy. The opt-in render environment can
-  retain up to 64 KiB of empty rank and edge-chain rows across independent flat and compound solves.
+  selected drawing. Geometry and full output use the same refinement schedule. Crossing counts
+  used only for reporting are measured after selection. Width trials that differ only in spacing
+  share the same compound hierarchy and port sides. A change in orientation builds a new hierarchy.
+  The opt-in render environment can retain up to 64 KiB of empty rank and edge-chain rows across
+  independent flat and compound solves.
   Preview frames own their editor state separately.
 - Grid auto titles score corner and center anchors against the actual border slots, favoring a
   clear column through a group when its terminals are already aligned. Curved compound routes can

@@ -258,10 +258,30 @@ fn a_nested_crossing_exposed_by_the_first_port_retry_is_rechecked() {
     .into_iter()
     .map(|(from, to)| EdgeSpec::new(NodeId(from).into(), NodeId(to).into()))
     .collect();
-    let options = Options::default();
-    let drawing = crate::layout(&graph, &options).unwrap();
-    assert_eq!(drawing.stats.routed_crossings, 1);
-    assert_eq!(drawing, crate::layout(&graph, &options).unwrap());
+    for width_policy in [
+        WidthPolicy::Natural,
+        WidthPolicy::FitWidth {
+            max_width: 1200.0,
+            allow_turn: true,
+            turn_breakpoint: 640.0,
+            fold_wide_ranks: false,
+        },
+    ] {
+        let options = Options {
+            width_policy,
+            ..Options::default()
+        };
+        let drawing = crate::layout(&graph, &options).unwrap();
+        assert_eq!(drawing.stats.routed_crossings, 1);
+        let geometry = crate::layout_geometry_with_control(
+            &graph,
+            &options,
+            &mut Default::default(),
+            &mut crate::NoopWorkControl,
+        )
+        .unwrap();
+        assert_eq!(geometry, crate::LayoutGeometry::from(drawing));
+    }
 }
 
 #[test]

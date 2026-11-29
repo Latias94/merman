@@ -71,6 +71,36 @@ fn solve(d: &mut Drawing, g: &Expanded, c: &Component, graph: &Graph) -> LayoutR
     finish(d, g, c, graph, &Options::default(), &mut work)?;
     work.finish()
 }
+
+#[test]
+fn marked_loop_contacts_spread_monotonically_as_the_face_grows() {
+    let options = Options::default();
+    let marker_half_width = 4.1;
+    let transition = 2.0 * (options.spacing.corner_clearance + marker_half_width);
+    let loop_spec = super::super::Loop {
+        edge: 0,
+        node: 0,
+        right: true,
+        reach: 30.0,
+    };
+    let mut before = 0.0;
+    for height in [transition - 0.01, transition, transition + 0.01] {
+        let shape = size(52.0, height);
+        let route = loop_geometry(
+            rect(0.0, 0.0, shape.width, shape.height),
+            &NodeSpec::new(shape, 0),
+            &loop_spec,
+            (0, 1, marker_half_width),
+            &edge(0, 0),
+            Direction::Down,
+            &options,
+        )
+        .unwrap();
+        let spacing = (route.points[0].y - route.points.last().unwrap().y).abs();
+        assert!(spacing >= before, "{height}: {before} -> {spacing}");
+        before = spacing;
+    }
+}
 // Independent axis/interval checks on the public route, including its terminal shafts.
 fn check_path(points: &[RoutePoint], boxes: &[Rect]) {
     for seg in points.windows(2) {

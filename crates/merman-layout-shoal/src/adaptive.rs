@@ -127,7 +127,7 @@ fn candidates(
                  work: &mut Work<'_>| {
         work.capture_editor_choice(|work| {
             if let Some(topology) = topology {
-                compound::run_with_topology(graph, options, topology, expanded, detail, work)
+                compound::run_with_topology(graph, options, topology, expanded, work)
             } else {
                 crate::solve(graph, options, expanded, detail, work)
             }

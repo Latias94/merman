@@ -114,6 +114,8 @@ fn layout_impl(
         frame.begin_components();
     }
     let mut keep_components = reuse_components && options.capture_node_ranks;
+    let report_compound_crossings = (!graph.groups.is_empty() || !graph.lane_order.is_empty())
+        && !(options.routing == RoutingStyle::Orthogonal && options.global_orthogonal);
     let (output, width_trial) = match options.width_policy {
         WidthPolicy::Natural => (
             solve(graph, options, frame.expanded, detail, &mut work)?,
@@ -139,7 +141,7 @@ fn layout_impl(
                 node.position_hint = None;
                 node.current_incident_signature = None;
             }
-            match width_trial {
+            let mut drawing = match width_trial {
                 Some(trial) => trial.replay(&mut reference, frame.expanded, work),
                 None => solve(
                     &reference,
@@ -149,7 +151,12 @@ fn layout_impl(
                     work,
                 )
                 .map(Some),
+            }?;
+            if report_compound_crossings && let Some(drawing) = &mut drawing {
+                drawing.stats.routed_crossings =
+                    compound::crossings(&reference, drawing, options.routing, work)?;
             }
+            Ok(drawing)
         });
         match comparison {
             Ok(Some(Some(reference)))
@@ -175,6 +182,11 @@ fn layout_impl(
     } else {
         orthogonal::refine(graph, &mut output, options, &mut work)?;
     }
+    if detail == LayoutDetail::Full && report_compound_crossings {
+        // Reporting a statistic must not change which optional geometry trials are admitted.
+        output.stats.routed_crossings =
+            compound::crossings(graph, &output, options.routing, &mut work)?;
+    }
     work.finish()?;
     if keep_components {
         frame.commit_components(&output);
@@ -198,6 +210,6 @@ fn solve(
     if graph.groups.is_empty() && graph.lane_order.is_empty() {
         flat::run_with_detail(graph, options, expanded, detail.flat(options), work)
     } else {
-        compound::run(graph, options, expanded, detail, work)
+        compound::run(graph, options, expanded, work)
     }
 }
