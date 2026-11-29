@@ -236,6 +236,118 @@ impl OrderCache {
     }
 }
 
+pub(crate) enum OrderSource<'a> {
+    Fresh,
+    Cached(&'a mut OrderCache),
+    Retained(&'a RetainedOrder),
+}
+
+/// Order of a completed lane drawing, addressed by real item and by edge waypoint rank.
+pub(crate) struct RetainedOrder {
+    vertices: Vec<(usize, u32)>,
+    chain_starts: Vec<usize>,
+}
+
+impl RetainedOrder {
+    fn ranks(g: &Expanded, nodes: usize, work: &mut Work<'_>) -> LayoutResult<Vec<usize>> {
+        work.charge(g.layers.len())?;
+        let mut ranks = reserved(g.layers.len())?;
+        let mut real_rank = 0_usize;
+        for row in &g.layers {
+            work.visit(row.len() + 1)?;
+            let real = row.iter().any(|&v| (v as usize) < nodes);
+            if real {
+                real_rank = real_rank
+                    .checked_add(2)
+                    .ok_or(WorkError::ArithmeticOverflow)?;
+            }
+            // Expansion inserts at most one synthetic tier between real ranks. Name tiers
+            // relative to the preceding occupied rank so removing one does not renumber others.
+            ranks.push(real_rank + usize::from(!real));
+        }
+        Ok(ranks)
+    }
+
+    pub(crate) fn capture(g: &Expanded, nodes: usize, work: &mut Work<'_>) -> LayoutResult<Self> {
+        let ranks = Self::ranks(g, nodes, work)?;
+        work.charge(g.rank.len())?;
+        let mut vertices = filled(g.rank.len(), (0, 0))?;
+        for (row, rank) in g.layers.iter().zip(ranks) {
+            work.visit(row.len())?;
+            for (slot, &vertex) in row.iter().enumerate() {
+                vertices[vertex as usize] = (rank, slot as u32);
+            }
+        }
+        work.charge(g.chains.len() + 1)?;
+        let mut chain_starts = reserved(g.chains.len() + 1)?;
+        chain_starts.push(nodes);
+        let mut next = nodes;
+        for chain in &g.chains {
+            next += chain.len().saturating_sub(2);
+            chain_starts.push(next);
+        }
+        Ok(Self {
+            vertices,
+            chain_starts,
+        })
+    }
+
+    fn apply(
+        &self,
+        g: &mut Expanded,
+        c: &super::Component,
+        owners: &[usize],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let nodes = c.nodes.len();
+        if self.chain_starts.len() != g.chains.len() + 1 || self.chain_starts[0] != nodes {
+            return Ok(false);
+        }
+        let ranks = Self::ranks(g, nodes, work)?;
+        let rank_of = |vertex: usize| ranks[g.rank[vertex] as usize];
+        work.charge(g.rank.len())?;
+        let mut positions = filled(g.rank.len(), 0_u32)?;
+        for (v, &(rank, slot)) in self.vertices[..nodes].iter().enumerate() {
+            work.visit(1)?;
+            if rank != rank_of(v) {
+                return Ok(false);
+            }
+            positions[v] = slot;
+        }
+        for (chain, range) in g.chains.iter().zip(self.chain_starts.windows(2)) {
+            work.visit(1)?;
+            let [_, interior @ .., _] = chain.as_slice() else {
+                continue;
+            };
+            let mut prior = self.vertices[range[0]..range[1]].iter().peekable();
+            for &vertex in interior {
+                work.visit(1)?;
+                let vertex = vertex as usize;
+                let wanted = rank_of(vertex);
+                while prior.next_if(|&&(rank, _)| rank < wanted).is_some() {
+                    work.visit(1)?;
+                }
+                let Some(&(rank, slot)) = prior.next() else {
+                    return Ok(false);
+                };
+                if rank != wanted {
+                    return Ok(false);
+                }
+                positions[vertex] = slot;
+            }
+        }
+        for row in &mut g.layers {
+            work.charge_sort(row.len())?;
+            row.sort_unstable_by_key(|&vertex| {
+                let v = vertex as usize;
+                let pin = c.nodes.get(v).map_or(0, |node| node.pin);
+                (owners[v], pin, positions[v])
+            });
+        }
+        Ok(true)
+    }
+}
+
 impl LanePlacement<'_> {
     pub(crate) fn reversed_edges(&self) -> impl Iterator<Item = usize> {
         self.links
@@ -315,11 +427,11 @@ pub(crate) fn run<T>(
     options: &Options,
     g: &mut Expanded,
     items: &[usize],
-    (columns, order, deferred, order_cache): (
+    (columns, order, deferred, order_source): (
         &mut [Column],
         &ColumnOrder,
         &[bool],
-        Option<&mut OrderCache>,
+        OrderSource<'_>,
     ),
     reserve_feedback: impl FnOnce(
         LanePlacement<'_>,
@@ -363,10 +475,12 @@ pub(crate) fn run<T>(
     let orientation = ranking.orientation;
     g.exterior_lanes.clear();
     let owners = expanded_owners(g, items, order, work)?;
-    let topological_crossings = if let Some(cache) = order_cache {
-        cache.order(g, &c, &owners, options, work)?
-    } else {
-        order::constrained_lanes(g, &c, &owners, options, work)?
+    let topological_crossings = match order_source {
+        OrderSource::Cached(cache) => cache.order(g, &c, &owners, options, work)?,
+        OrderSource::Retained(order) if order.apply(g, &c, &owners, work)? => {
+            order::count_ordered(g, work)?
+        }
+        _ => order::constrained_lanes(g, &c, &owners, options, work)?,
     };
     let mut x = position::assign_scoped(
         g,
@@ -473,6 +587,44 @@ mod tests {
     use crate::{EdgeSpec, NodeId, NodeSpec, NoopWorkControl, RankConstraint};
 
     #[test]
+    fn retained_order_follows_waypoints_when_a_synthetic_tier_disappears() {
+        let baseline = Expanded {
+            layers: vec![
+                vec![1, 0],
+                vec![5, 8],
+                vec![9, 6, 2],
+                vec![7, 10],
+                vec![4, 3],
+            ],
+            rank: vec![0, 0, 2, 4, 4, 1, 2, 3, 1, 2, 3],
+            chains: vec![vec![0, 5, 6, 7, 3], vec![1, 8, 9, 10, 4]],
+            ..Expanded::default()
+        };
+        let mut candidate = Expanded {
+            layers: vec![vec![0, 1], vec![2, 5], vec![6], vec![3, 4]],
+            rank: vec![0, 0, 1, 3, 3, 1, 2],
+            chains: vec![vec![0, 3], vec![1, 5, 6, 4]],
+            ..Expanded::default()
+        };
+        let component = super::super::Component {
+            nodes: vec![NodeSpec::new(Size::default(), 0); 5],
+            ..Default::default()
+        };
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let retained = RetainedOrder::capture(&baseline, 5, &mut work).unwrap();
+        assert!(
+            retained
+                .apply(&mut candidate, &component, &[0; 7], &mut work)
+                .unwrap()
+        );
+        assert_eq!(
+            candidate.layers,
+            [vec![1, 0], vec![5, 2], vec![6], vec![4, 3]]
+        );
+    }
+
+    #[test]
     fn rank_constraints_span_columns_without_allocating_lane_routes() {
         let graph = Graph {
             nodes: (0..3)
@@ -507,7 +659,7 @@ mod tests {
             &options,
             &mut Expanded::default(),
             &items,
-            (&mut columns, &order, &[], None),
+            (&mut columns, &order, &[], OrderSource::Fresh),
             |_, _, _| Ok(((), false)),
             &mut work,
         )

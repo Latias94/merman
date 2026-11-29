@@ -897,12 +897,23 @@ fn draw_root(
                 })
                 .filter(|_| deferred.is_empty())
                 .and_then(|cache| cache.try_borrow_mut().ok());
+            // Natural layout retains its selected root's expansion in scratch. After a width
+            // search, that scratch may instead describe a rejected trial.
+            let retained = (retirement.is_some()
+                && ctx.options.width_policy == crate::WidthPolicy::Natural)
+                .then(|| flat::lanes::RetainedOrder::capture(expanded, graph.nodes.len(), work))
+                .transpose()?;
+            let order_source = match (cache.as_deref_mut(), retained.as_ref()) {
+                (Some(cache), _) => flat::lanes::OrderSource::Cached(cache),
+                (_, Some(retained)) => flat::lanes::OrderSource::Retained(retained),
+                _ => flat::lanes::OrderSource::Fresh,
+            };
             let (drawing, placed, feedback) = flat::lanes::run(
                 graph,
                 &rank_options,
                 expanded,
                 &owners,
-                (&mut columns_copy, rank_order, flat, cache.as_deref_mut()),
+                (&mut columns_copy, rank_order, flat, order_source),
                 |placement, columns, work| {
                     let (feedback, widened) = routing::reserve_feedback(
                         placement,

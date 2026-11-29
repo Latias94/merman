@@ -173,6 +173,9 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   spacing share the compound hierarchy and port sides. A change in orientation builds a new hierarchy.
   Small stateless Swimlane roots also reuse their rank order when the reconstructed rank-order
   inputs match exactly. Column widths, terminal clearances, and routes are solved for each width.
+  A natural Swimlane redraw preserves the relative order of surviving waypoints in each lane
+  when their ranked vertices match the selected placement. The candidate still reroutes and
+  recounts crossings before it can replace the original drawing.
   When an authored Swimlane shaft exceeds the router's ordinary clearance, its measured stroke
   reserves extra space around caption slots. The paint projection uses the measured label itself.
   The opt-in render environment can retain up to 64 KiB of empty rank and edge-chain rows across
