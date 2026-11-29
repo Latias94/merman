@@ -263,6 +263,155 @@ fn aligned_routes_stay_straight_or_detour_into_distinct_channels() {
     );
 }
 
+fn skip_shaft(points: &[RoutePoint], card: Rect, vertical: bool) -> f64 {
+    let along = |p: RoutePoint| if vertical { p.y } else { p.x };
+    let across = |p: RoutePoint| if vertical { p.x } else { p.y };
+    let center = if vertical {
+        card.center().y
+    } else {
+        card.center().x
+    };
+    points
+        .windows(2)
+        .find_map(|leg| {
+            let [a, b] = [along(leg[0]), along(leg[1])];
+            (a.min(b) < center && center < a.max(b) && across(leg[0]) == across(leg[1]))
+                .then_some(across(leg[0]))
+        })
+        .expect("a shaft passes the middle card")
+}
+
+#[test]
+fn skip_routes_use_the_perimeter_even_with_a_nearer_internal_gutter() {
+    for vertical in [false, true] {
+        let index = |row: u32, col: u32| {
+            if vertical {
+                col * 3 + row
+            } else {
+                row * 3 + col
+            }
+        };
+        let mut graph = cards(9);
+        let mut group = GroupSpec::new(0);
+        if vertical {
+            group.padding.left = 180.0;
+        } else {
+            group.padding.top = 180.0;
+        }
+        graph.groups.push(group);
+        for card in &mut graph.nodes {
+            card.parent = Some(GroupId(0));
+        }
+        let [a, b, c] = [index(0, 0), index(0, 1), index(0, 2)];
+        let mut skip = if vertical { edge(c, a) } else { edge(a, c) };
+        let marker = MarkerMetrics {
+            length: 11.0,
+            width: 10.0,
+        };
+        skip.start_marker = marker;
+        skip.end_marker = marker;
+        graph.edges.extend([skip, edge(b, c)]);
+        let hints = CardGridOptions::with_column_limits(Some(3), None).prefer_columns(true, false);
+        let layout =
+            layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+        let [skip, adjacent] = layout.edges.as_slice() else {
+            unreachable!()
+        };
+        let blocker = layout.nodes[b as usize];
+        let track = skip_shaft(&skip.points, blocker, vertical);
+        let outside = if vertical { blocker.x } else { blocker.y };
+        assert!(
+            track < outside,
+            "{vertical}: {track} vs {outside}, {:?}",
+            skip.points
+        );
+        for leg in skip.points.windows(2) {
+            assert!(
+                layout
+                    .nodes
+                    .iter()
+                    .all(|&card| !crosses(card, [leg[0], leg[1]]))
+            );
+        }
+        let across = |p: RoutePoint| if vertical { p.x } else { p.y };
+        let direct = across(adjacent.points[0]);
+        assert!(adjacent.points.iter().all(|&p| across(p) == direct));
+        assert!(skip.points.iter().all(|&p| across(p) <= direct));
+        let last = skip.points.len() - 1;
+        for [a, b] in [
+            [skip.points[0], skip.points[1]],
+            [skip.points[last], skip.points[last - 1]],
+        ] {
+            assert!((a.x - b.x).hypot(a.y - b.y) >= marker.length + crate::MIN_MARKER_LEAD);
+        }
+    }
+}
+
+#[test]
+fn internal_skip_scores_a_real_adjacent_branch_before_track_distance() {
+    for vertical in [false, true] {
+        let index = |row: u32, col: u32| {
+            if vertical {
+                col * 3 + row
+            } else {
+                row * 3 + col
+            }
+        };
+        let mut graph = cards(9);
+        let [a, b, c] = [index(1, 0), index(1, 1), index(1, 2)];
+        // Make the lower or right gutter wider without putting a shaft through the skip span.
+        let mut wide_gap = edge(a, index(2, 0));
+        wide_gap.label = Some(Size {
+            width: 70.0,
+            height: 70.0,
+        });
+        let adjacent = edge(index(0, 1), b);
+        let skip = edge(a, c);
+        let hints = CardGridOptions::with_column_limits(Some(3), None).prefer_columns(true, false);
+        for with_branch in [false, true] {
+            graph.edges.clear();
+            graph.edges.push(wide_gap);
+            if with_branch {
+                graph.edges.push(adjacent);
+            }
+            graph.edges.push(skip);
+            let layout =
+                layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl)
+                    .unwrap();
+            let across = |rect: Rect| {
+                if vertical {
+                    [rect.x, rect.x + rect.width]
+                } else {
+                    [rect.y, rect.y + rect.height]
+                }
+            };
+            let [before, after] = across(layout.nodes[b as usize]);
+            let upper = across(layout.nodes[index(0, 1) as usize])[1];
+            let lower = across(layout.nodes[index(2, 1) as usize])[0];
+            assert!(before - upper < lower - after);
+            if with_branch {
+                let along = |p: RoutePoint| if vertical { p.y } else { p.x };
+                let branch = &layout.edges[1].points;
+                assert!(branch.iter().all(|&p| along(p) == along(branch[0])));
+            }
+            let track = skip_shaft(
+                &layout.edges.last().unwrap().points,
+                layout.nodes[b as usize],
+                vertical,
+            );
+            let gutter = if with_branch {
+                after..lower
+            } else {
+                upper..before
+            };
+            assert!(
+                gutter.contains(&track),
+                "{vertical}/{with_branch}: {track} not in {gutter:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn diagonal_relation_uses_one_elbow_at_the_empty_cell() {
     let mut graph = cards(3);
@@ -439,11 +588,11 @@ fn same_row_person_cards_keep_direct_neighbor_straight_and_avoid_crossing() {
     let detour = &output.edges[0].points;
     let detour_end_y = detour.last().unwrap().y;
     assert!(
-        detour_end_y > direct_y,
-        "bottom-detouring edge should enter below the straight neighbor ({detour_end_y} vs {direct_y})"
+        detour_end_y < direct_y,
+        "the perimeter detour should enter above the straight neighbor ({detour_end_y} vs {direct_y})"
     );
     assert!(
-        detour.iter().all(|p| p.y >= direct_y - 1e-6),
-        "detouring edge must not cross above the direct neighbor: {detour:?}"
+        detour.iter().all(|p| p.y <= direct_y + 1e-6),
+        "detouring edge must stay above the direct neighbor: {detour:?}"
     );
 }

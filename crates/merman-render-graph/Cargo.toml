@@ -27,8 +27,8 @@ diagram-c4 = [
     "dep:base64", "dep:cssparser", "dep:euclid", "dep:merman-model",
     "dep:merman-render-core", "dep:merman-theme-contract", "dep:roughr", "dep:ryu-js",
     "dep:serde", "dep:serde_json", "dep:unicode-segmentation", "merman-model/diagram-c4",
-    "merman-render-core/root-svg", "merman-render-core/rough-svg", "merman-render-core/svg-edge-parity",
-    "merman-render-core/text-layout",
+    "merman-render-core/html", "merman-render-core/root-svg", "merman-render-core/rough-svg",
+    "merman-render-core/svg-edge-parity", "merman-render-core/text-layout",
 ]
 diagram-class = [
     "dep:base64", "dep:indexmap", "dep:kurbo", "dep:merman-markup", "dep:merman-model", "dep:merman-render-core",

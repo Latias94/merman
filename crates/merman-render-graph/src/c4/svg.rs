@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use euclid::default::{Box2D, Point2D};
 use merman_model::{
     OperationPhase,
-    families::c4::{C4Boundary, C4DiagramModel, C4Shape},
+    families::c4::{C4Boundary, C4DiagramModel, C4Relation, C4Shape},
     runtime::OperationContext,
 };
 #[cfg(feature = "layout-shoal")]
@@ -19,6 +19,7 @@ use merman_render_core::{
     },
     svg_css::{PreparedLookDefs, SvgId, available_local_svg_id, scoped_svg_id, scoped_svg_url},
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
+    svg_security::{MermaidNavigationSecurity, prepare_mermaid_navigation_href},
     text::{
         DeterministicTextMeasurer, TextMeasurer, line_break::split_mermaid_common_br_lines,
         svg_title_bbox_vertical_extents_px,
@@ -529,6 +530,38 @@ fn write_relation_markers(
     Ok(())
 }
 
+fn open_relation_metadata(out: &mut impl SvgOutput, relation: &C4Relation) -> Result<&'static str> {
+    let href = relation
+        .link
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .and_then(|url| prepare_mermaid_navigation_href(url, MermaidNavigationSecurity::Sanitized))
+        .filter(|href| !href.as_serialized_str().is_empty());
+    let description = relation
+        .descr
+        .as_ref()
+        .map(|text| text.as_str())
+        .filter(|text| !text.trim().is_empty());
+    let closing = if let Some(href) = href {
+        let _ = write!(
+            out,
+            r#"<a class="c4-relation-link" xlink:href="{}">"#,
+            href.as_serialized_str()
+        );
+        "</a>"
+    } else if description.is_some() {
+        out.push_str(r#"<g class="c4-relation">"#);
+        "</g>"
+    } else {
+        return Ok("");
+    };
+    if let Some(description) = description {
+        let _ = write!(out, "<title>{}</title>", escape_xml_display(description));
+    }
+    out.checkpoint()?;
+    Ok(closing)
+}
+
 fn reserved_definition_id(id: &str, indexed_relations: bool, label_cutouts: bool) -> bool {
     matches!(
         id,
@@ -549,9 +582,13 @@ fn is_relation_index(index: &str) -> bool {
     !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn c4_is_external(type_c4_shape: &str) -> bool {
+    type_c4_shape.starts_with("external_")
+}
+
 fn c4_shape_classes(type_c4_shape: &str) -> String {
     let mut classes = format!("c4-shape c4-{type_c4_shape}");
-    if type_c4_shape.starts_with("external_") {
+    if c4_is_external(type_c4_shape) {
         classes.push_str(" c4-external");
     }
     classes
@@ -715,6 +752,7 @@ struct C4ShapePaint<'a> {
     fill: &'a str,
     stroke: &'a str,
     stroke_width: f64,
+    dash: &'static str,
 }
 
 fn c4_write_hand_drawn_shape(
@@ -730,10 +768,11 @@ fn c4_write_hand_drawn_shape(
         fill,
         stroke,
         stroke_width,
+        dash,
     } = paint;
     let _ = write!(
         out,
-        r#"<path class="rough-fill" d="{}" fill="{}" stroke="none"/><path class="rough-stroke" d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="stroke-width:{}px !important"/>"#,
+        r#"<path class="rough-fill" d="{}" fill="{}" stroke="none"/><path class="rough-stroke" d="{}" stroke="{}" stroke-width="{}" fill="none"{dash} style="stroke-width:{}px !important"/>"#,
         escape_attr(silhouette),
         escape_attr(fill),
         escape_attr(&outline),
@@ -764,12 +803,22 @@ fn c4_write_unified_shape(
     let height = shape.height.max(1.0);
     let radius = native.map_or(C4_ROUNDED_RADIUS, |theme| theme.radius);
     let stroke_width = native.map_or(2.0, |theme| theme.shape_width);
+    let dash = if (compact || native.is_some()) && c4_is_external(&shape.type_c4_shape) {
+        r#" stroke-dasharray="4 3""#
+    } else {
+        ""
+    };
 
     if look.is_hand_drawn() {
         let paint = C4ShapePaint {
             fill,
             stroke,
             stroke_width,
+            dash: if dash.is_empty() {
+                r#" stroke-dasharray="0 0""#
+            } else {
+                dash
+            },
         };
         match node_shape {
             C4NodeShape::Rounded => {
@@ -940,7 +989,7 @@ fn c4_write_unified_shape(
             let radius_attr = native.map_or(5.0, |theme| theme.radius);
             let _ = write!(
                 out,
-                r#"<rect class="basic label-container" style="{}" rx="{radius}" ry="{radius}" x="{}" y="{}" width="{}" height="{}"/>"#,
+                r#"<rect class="basic label-container" style="{}" rx="{radius}" ry="{radius}" x="{}" y="{}" width="{}" height="{}"{dash}/>"#,
                 escape_attr(&shape_style(true)),
                 fmt(-width / 2.0),
                 fmt(-height / 2.0),
@@ -964,7 +1013,7 @@ fn c4_write_unified_shape(
             );
             let _ = write!(
                 out,
-                r#"<polygon points="{}" class="label-container" transform="translate({}, {})" style="{}"/>"#,
+                r#"<polygon points="{}" class="label-container" transform="translate({}, {})" style="{}"{dash}/>"#,
                 points,
                 fmt(-width / 2.0),
                 fmt(height / 2.0),
@@ -984,7 +1033,7 @@ fn c4_write_unified_shape(
             } = C4PersonOutline::new(width, height);
             let _ = write!(
                 out,
-                r#"<g class="basic label-container"><rect x="{}" y="{}" width="{}" height="{}" rx="{}" ry="{}" style="{}"/><circle cx="0" cy="{}" r="{}" style="{}"/></g>"#,
+                r#"<g class="basic label-container"><rect x="{}" y="{}" width="{}" height="{}" rx="{}" ry="{}" style="{}"{dash}/><circle cx="0" cy="{}" r="{}" style="{}"{dash}/></g>"#,
                 fmt(-width / 2.0),
                 fmt(body_top),
                 fmt(width),
@@ -1018,7 +1067,7 @@ fn c4_write_unified_shape(
             );
             let _ = write!(
                 out,
-                r#"<path class="basic label-container outer-path" d="{}" transform="translate({}, {})" style="{}"/>"#,
+                r#"<path class="basic label-container outer-path" d="{}" transform="translate({}, {})" style="{}"{dash}/>"#,
                 escape_attr(&path),
                 fmt(-width / 2.0),
                 fmt(-(body_height / 2.0 + ry)),
@@ -1047,7 +1096,7 @@ fn c4_write_unified_shape(
             );
             let _ = write!(
                 out,
-                r#"<path class="basic label-container outer-path" d="{}" transform="translate({}, {})" style="{}"/>"#,
+                r#"<path class="basic label-container outer-path" d="{}" transform="translate({}, {})" style="{}"{dash}/>"#,
                 escape_attr(&path),
                 fmt(-width / 2.0),
                 fmt(h / 2.0),
@@ -1550,7 +1599,7 @@ pub fn render_c4_diagram_svg_typed(
                 }
                 out.checkpoint()?;
                 let stroke_width = native.map_or(1.0, |theme| theme.shape_width);
-                let dash = if !is_node_type || native.is_some() {
+                let dash = if !is_node_type {
                     r#" stroke-dasharray="7.0,7.0""#
                 } else {
                     ""
@@ -1766,6 +1815,14 @@ pub fn render_c4_diagram_svg_typed(
             marker_start.then_some(arrowend),
             marker_end.then_some(arrowhead),
         ];
+        // Mermaid's compatibility layer appends relation shafts and text directly.
+        let metadata_end = if (is_shoal || native.is_some())
+            && let Some(source) = model.rels.get(idx)
+        {
+            open_relation_metadata(&mut out, source)?
+        } else {
+            ""
+        };
         let offset_x = c4_relation_offset(rel.offset_x.as_ref());
         let offset_y = c4_relation_offset(rel.offset_y.as_ref());
         let connector_width = native.map_or(1.0, |theme| theme.connector_width);
@@ -1866,6 +1923,10 @@ pub fn render_c4_diagram_svg_typed(
         #[cfg(feature = "layout-shoal")]
         if let Some(route) = canonical {
             let Some(label_origin) = &route.label_origin else {
+                if !metadata_end.is_empty() {
+                    out.push_str(metadata_end);
+                    out.checkpoint()?;
+                }
                 continue;
             };
             routed::open_label(
@@ -1957,6 +2018,10 @@ pub fn render_c4_diagram_svg_typed(
         }
         if is_shoal {
             out.push_str("</g></g>");
+            out.checkpoint()?;
+        }
+        if !metadata_end.is_empty() {
+            out.push_str(metadata_end);
             out.checkpoint()?;
         }
     }

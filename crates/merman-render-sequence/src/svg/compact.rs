@@ -1230,7 +1230,8 @@ fn prepare_sequence_compact<'a>(
         projected.group(SceneRole::Edge, start)?;
     }
 
-    if let Some(title) = &layout.title {
+    let title_lines = prepared.diagram_title_lines();
+    if !title_lines.is_empty() {
         let mut style = prepared.typography().base_measurement_style();
         if native.is_none() {
             admit_token(&compat.font_size_css, meter)?;
@@ -1247,14 +1248,20 @@ fn prepare_sequence_compact<'a>(
             meter,
         )?);
         let start = projected.items.len();
-        projected.item(Item::Text {
-            label: Label::prepare(&title.text, meter, decode_mermaid_entities_for_render_text)?,
-            role: TextRole::DiagramTitle,
-            position: [title.x, title.y],
-            dy: 0.0,
-            anchor: SceneTextAnchor::Start,
-            baseline: SceneTextBaseline::Alphabetic,
-        })?;
+        for title in title_lines {
+            projected.item(Item::Text {
+                label: Label::prepare(&title.text, meter, decode_mermaid_entities_for_render_text)?,
+                role: TextRole::DiagramTitle,
+                position: [title.x, title.y],
+                dy: 0.0,
+                anchor: if native.is_some() {
+                    SceneTextAnchor::Middle
+                } else {
+                    SceneTextAnchor::Start
+                },
+                baseline: SceneTextBaseline::Alphabetic,
+            })?;
+        }
         projected.group(SceneRole::Annotation, start)?;
     }
 

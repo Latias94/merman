@@ -386,21 +386,25 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
     )?;
     out.checkpoint()?;
 
-    if let Some(title) = layout.title.as_ref() {
-        let _ = write!(
-            &mut out,
-            r#"<text x="{x}" y="{y}""#,
-            x = fmt(title.x),
-            y = fmt(title.y),
-        );
-        if let Some(native) = native {
-            let _ = write!(&mut out, r#" fill="{}""#, native.title);
+    let title_lines = prepared.diagram_title_lines();
+    if !title_lines.is_empty() {
+        let style = prepared.typography().native_title_css();
+        for title in title_lines {
+            let _ = write!(
+                &mut out,
+                r#"<text x="{x}" y="{y}""#,
+                x = fmt(title.x),
+                y = fmt(title.y),
+            );
+            if let Some(native) = native {
+                let _ = write!(&mut out, r#" fill="{}" text-anchor="middle""#, native.title);
+            }
+            if let Some(style) = &style {
+                let _ = write!(&mut out, r#" style="{}""#, escape_attr(style));
+            }
+            let _ = write!(&mut out, ">{}</text>", escape_xml_display(&title.text));
+            out.checkpoint()?;
         }
-        if let Some(style) = prepared.typography().native_title_css() {
-            let _ = write!(&mut out, r#" style="{}""#, escape_attr(&style));
-        }
-        let _ = write!(&mut out, ">{}</text>", escape_xml_display(&title.text));
-        out.checkpoint()?;
     }
 
     checkpoints.checkpoint()?;
