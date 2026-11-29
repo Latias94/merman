@@ -30,6 +30,9 @@ use crate::resources::{
 };
 use crate::text::{TextMeasurer, TextMetrics, TextStyle, WrapMode};
 
+#[cfg(all(feature = "math", feature = "styled-html-labels"))]
+mod mixed_projection;
+
 pub const BROWSER_ONLY_MATH_NATIVE_UNAVAILABLE_ATTRIBUTE: &str =
     r#"data-merman-math-native="unavailable""#;
 pub const PREPARED_MATH_OCCURRENCE_ATTRIBUTE: &str = "data-merman-prepared-math-occurrence";
@@ -913,6 +916,8 @@ pub(super) struct CompiledRatexFormula {
     pub(super) svg: String,
     pub(super) width_em: f64,
     pub(super) height_em: f64,
+    #[cfg(feature = "styled-html-labels")]
+    baseline_em: f64,
 }
 
 #[cfg(feature = "math")]
@@ -937,6 +942,8 @@ pub(super) fn render_compiled_ratex_formula(
         svg: rendered.svg,
         width_em: rendered.width_em,
         height_em: rendered.height_em,
+        #[cfg(feature = "styled-html-labels")]
+        baseline_em: display_list.height - rendered.viewport_top_em,
     })
 }
 
@@ -1148,39 +1155,60 @@ fn measure_compiled_mixed_prose(
     text: &str,
     flowchart_max_width_px: Option<f64>,
     work_meter: &OperationWorkMeter,
+    #[cfg(feature = "styled-html-labels")] native_lines: &mut Option<Vec<mixed_projection::Line>>,
+    #[cfg(feature = "styled-html-labels")] native_prose_bytes: &mut usize,
 ) -> Result<Option<TextMetrics>, OperationWorkError> {
     let (max_width_px, wrap_mode) = match request.shell {
         MathLabelShell::Flowchart => (flowchart_max_width_px, WrapMode::HtmlLike),
         MathLabelShell::Sequence => (None, WrapMode::SvgLikeSingleRun),
     };
-    if !super::contains_html_prose(text) {
-        return Ok(Some(text_measurer.measure_wrapped(
+    let is_html = super::contains_html_prose(text);
+    let xhtml = if is_html {
+        let parse_work = Cell::new(0);
+        let retained_prefix = prepared_math_retained_prefix(request);
+        let max_bytes = work_meter
+            .remaining_prepared_text_retained_bytes()
+            .map_or(usize::MAX, |remaining| {
+                remaining.saturating_sub(retained_prefix)
+            });
+        let sink =
+            HtmlSanitizeSink::new(max_bytes, work_meter, &parse_work, OperationPhase::Layout);
+        let Some(xhtml) = (match merman_markup::sanitize::sanitize_xhtml_with_sink(
             text,
-            request.style,
-            max_width_px,
-            wrap_mode,
-        )));
-    }
-    let parse_work = Cell::new(0);
-    let retained_prefix = prepared_math_retained_prefix(request);
-    let max_bytes = work_meter
-        .remaining_prepared_text_retained_bytes()
-        .map_or(usize::MAX, |remaining| {
-            remaining.saturating_sub(retained_prefix)
-        });
-    let sink = HtmlSanitizeSink::new(max_bytes, work_meter, &parse_work, OperationPhase::Layout);
-    let xhtml = match merman_markup::sanitize::sanitize_xhtml_with_sink(
-        text,
-        request.config.as_config(),
-        &sink,
-    ) {
-        Ok(xhtml) => Some(xhtml),
-        Err(SanitizeFailure::Output(error)) => {
-            resolve_output_error(error, retained_prefix, work_meter)?
-        }
-        Err(_) => None,
+            request.config.as_config(),
+            &sink,
+        ) {
+            Ok(xhtml) => Some(xhtml),
+            Err(SanitizeFailure::Output(error)) => {
+                resolve_output_error(error, retained_prefix, work_meter)?
+            }
+            Err(_) => None,
+        }) else {
+            return Ok(None);
+        };
+        Cow::Owned(xhtml)
+    } else {
+        Cow::Borrowed(text)
     };
-    Ok(xhtml.map(|xhtml| {
+    #[cfg(feature = "styled-html-labels")]
+    if native_lines.is_some() {
+        *native_lines = mixed_projection::plan_prose(
+            &xhtml,
+            request,
+            text_measurer,
+            max_width_px,
+            work_meter,
+            native_prose_bytes,
+        )?;
+        if let Some(lines) = native_lines {
+            return Ok(Some(TextMetrics {
+                width: lines.iter().map(|line| line.width()).fold(0.0, f64::max),
+                height: lines.iter().map(|line| line.height()).sum(),
+                line_count: lines.len().max(1),
+            }));
+        }
+    }
+    Ok(Some(if is_html {
         super::measure_sanitized_math_prose(
             text_measurer,
             &xhtml,
@@ -1188,6 +1216,8 @@ fn measure_compiled_mixed_prose(
             max_width_px,
             wrap_mode,
         )
+    } else {
+        text_measurer.measure_wrapped(text, request.style, max_width_px, wrap_mode)
     }))
 }
 
@@ -1206,6 +1236,13 @@ fn prepare_compiled_ratex_mixed_html_label(
     let mut max_line_height_px = 0.0_f64;
     let mut max_math_height_px = 0.0_f64;
     let mut line_count = 0usize;
+    // Sequence's prose uses its established SVG single-run measurement profile.
+    #[cfg(feature = "styled-html-labels")]
+    let mut native_lines = (request.shell == MathLabelShell::Flowchart
+        && mixed_projection::supports_source(&lines, work_meter)?)
+    .then(Vec::new);
+    #[cfg(feature = "styled-html-labels")]
+    let mut native_prose_bytes = 0;
 
     for line in lines {
         let has_formula = line
@@ -1221,18 +1258,36 @@ fn prepare_compiled_ratex_mixed_html_label(
                     ClassifiedMathSegment::Formula(_) => None,
                 })
                 .collect::<String>();
+            #[cfg(feature = "styled-html-labels")]
+            let mut native_prose = native_lines.as_ref().map(|_| Vec::new());
             let Some(metrics) = measure_compiled_mixed_prose(
                 request,
                 text_measurer,
                 &text,
                 request.max_width_px,
                 work_meter,
+                #[cfg(feature = "styled-html-labels")]
+                &mut native_prose,
+                #[cfg(feature = "styled-html-labels")]
+                &mut native_prose_bytes,
             )?
             else {
                 return Ok(None);
             };
             if !valid_metrics(&metrics) {
                 return Ok(None);
+            }
+            #[cfg(feature = "styled-html-labels")]
+            match (native_lines.as_mut(), native_prose) {
+                (Some(lines), Some(prose)) => {
+                    let mut top = height_px;
+                    for row in prose {
+                        let height = row.height();
+                        lines.push((top, row));
+                        top += height;
+                    }
+                }
+                _ => native_lines = None,
             }
             width_px = width_px.max(metrics.width);
             height_px += metrics.height;
@@ -1252,6 +1307,10 @@ fn prepare_compiled_ratex_mixed_html_label(
 
         let mut line_width_px = 0.0_f64;
         let mut line_height_px = 0.0_f64;
+        #[cfg(feature = "styled-html-labels")]
+        let mut native_row = native_lines
+            .as_ref()
+            .map(|_| mixed_projection::Line::default());
         preflight_raw_math_output(
             request,
             work_meter,
@@ -1262,12 +1321,18 @@ fn prepare_compiled_ratex_mixed_html_label(
             match segment {
                 ClassifiedMathSegment::Text(text) => {
                     if !text.is_empty() {
+                        #[cfg(feature = "styled-html-labels")]
+                        let mut native_prose = native_row.as_ref().map(|_| Vec::new());
                         let Some(metrics) = measure_compiled_mixed_prose(
                             request,
                             text_measurer,
                             &text,
                             None,
                             work_meter,
+                            #[cfg(feature = "styled-html-labels")]
+                            &mut native_prose,
+                            #[cfg(feature = "styled-html-labels")]
+                            &mut native_prose_bytes,
                         )?
                         else {
                             return Ok(None);
@@ -1277,6 +1342,15 @@ fn prepare_compiled_ratex_mixed_html_label(
                         }
                         line_width_px += metrics.width;
                         line_height_px = line_height_px.max(metrics.height);
+                        #[cfg(feature = "styled-html-labels")]
+                        match (native_row.as_mut(), native_prose) {
+                            (Some(row), Some(prose)) if prose.len() <= 1 => {
+                                if let Some(prose) = prose.into_iter().next() {
+                                    row.append_prose(prose);
+                                }
+                            }
+                            _ => native_row = None,
+                        }
                     }
                     preflight_raw_math_output(
                         request,
@@ -1291,7 +1365,8 @@ fn prepare_compiled_ratex_mixed_html_label(
                     else {
                         return Ok(None);
                     };
-                    line_width_px += rendered.width_em * font_size_px;
+                    let math_width_px = rendered.width_em * font_size_px;
+                    line_width_px += math_width_px;
                     let math_height_px = rendered.height_em * font_size_px;
                     line_height_px = line_height_px.max(math_height_px);
                     max_math_height_px = max_math_height_px.max(math_height_px);
@@ -1301,11 +1376,30 @@ fn prepare_compiled_ratex_mixed_html_label(
                         browser_html.len().saturating_add(rendered.svg.len()),
                     )?;
                     browser_html.push_str(&rendered.svg);
+                    #[cfg(feature = "styled-html-labels")]
+                    if let Some(row) = &mut native_row {
+                        if !math_height_px.is_finite()
+                            || math_height_px < 0.0
+                            || !(rendered.baseline_em * font_size_px).is_finite()
+                        {
+                            return Ok(None);
+                        }
+                        row.append_formula(rendered, math_width_px, math_height_px, font_size_px);
+                    }
                 }
             }
         }
         preflight_raw_math_output(request, work_meter, browser_html.len().saturating_add(6))?;
         browser_html.push_str("</div>");
+        #[cfg(feature = "styled-html-labels")]
+        match (native_lines.as_mut(), native_row) {
+            (Some(lines), Some(row)) => {
+                line_width_px = row.width();
+                line_height_px = row.height();
+                lines.push((height_px, row));
+            }
+            _ => native_lines = None,
+        }
         width_px = width_px.max(line_width_px);
         height_px += line_height_px;
         max_line_height_px = max_line_height_px.max(line_height_px);
@@ -1319,6 +1413,33 @@ fn prepare_compiled_ratex_mixed_html_label(
     };
     if !valid_metrics(&metrics) || max_line_height_px > metrics.height {
         return Ok(None);
+    }
+    #[cfg(feature = "styled-html-labels")]
+    if let Some(lines) = native_lines {
+        let mut positioned = Vec::with_capacity(lines.len());
+        let mut raw_output_bytes = browser_html.len();
+        for (top, row) in lines {
+            work_meter.checkpoint(OperationPhase::Layout)?;
+            let Some((width, svg)) = row.paint(top) else {
+                return Ok(None);
+            };
+            raw_output_bytes = raw_output_bytes.saturating_add(svg.len());
+            preflight_raw_math_output(request, work_meter, raw_output_bytes)?;
+            positioned.push((width, svg));
+        }
+        let native = native_math_projection(width_px, height_px, positioned);
+        preflight_raw_math_output(
+            request,
+            work_meter,
+            browser_html.len().saturating_add(native.retained_bytes()),
+        )?;
+        return Ok(Some(RawPreparedMathLabel::with_native_projection(
+            browser_html,
+            metrics,
+            max_line_height_px,
+            max_math_height_px,
+            native,
+        )));
     }
     Ok(Some(RawPreparedMathLabel::with_max_line_height(
         browser_html,
@@ -1813,8 +1934,9 @@ mod tests {
                     assert!(!artifact.browser_xhtml().contains("<template"));
                     assert_eq!(
                         artifact.native_projection().is_some(),
-                        text.starts_with("$$"),
-                        "only pure formulas provide native projection"
+                        text.starts_with("$$")
+                            || (cfg!(feature = "styled-html-labels")
+                                && shell == MathLabelShell::Flowchart),
                     );
                     if let Some(native) = artifact.native_projection() {
                         assert!(painted_glyphs(native.svg()) > 0);
@@ -1912,11 +2034,14 @@ mod tests {
                 let reference = reference.prepared().unwrap();
                 let html = html.prepared().unwrap();
                 assert!(html.browser_xhtml().contains(emitted));
-                assert!(html.native_projection().is_none());
-                assert!(
-                    html.browser_xhtml()
-                        .contains(r#"data-merman-prepared-math-native="unavailable""#)
-                );
+                let native =
+                    cfg!(feature = "styled-html-labels") && shell == MathLabelShell::Flowchart;
+                assert_eq!(html.native_projection().is_some(), native);
+                assert!(html.browser_xhtml().contains(if native {
+                    r#"data-merman-prepared-math-native="v1""#
+                } else {
+                    r#"data-merman-prepared-math-native="unavailable""#
+                }));
                 assert_eq!(html.metrics().line_count, reference.metrics().line_count);
                 assert_eq!(
                     html.metrics().width,
@@ -1929,6 +2054,190 @@ mod tests {
                     "{shell:?} {emitted}"
                 );
             }
+        }
+    }
+
+    #[cfg(all(
+        feature = "math",
+        feature = "styled-html-labels",
+        feature = "prepared-math-svg"
+    ))]
+    #[test]
+    fn compiled_mixed_rich_text_and_formulas_project_with_one_baseline_and_budget() {
+        use crate::math::{
+            PreparedMathEvidenceLease, PreparedMathOccurrenceId, PreparedMathTerminalReceipt,
+            project_prepared_math_with_checkpoints,
+        };
+        use merman_model::family::DiagramFamilyId;
+
+        let config = test_presentation_config(serde_json::json!({ "securityLevel": "strict" }));
+        let style = TextStyle::default();
+        let measurer = crate::text::DeterministicTextMeasurer::default();
+        let family = DiagramFamilyId::FLOWCHART;
+        let occurrence_id = PreparedMathOccurrenceId::indexed(family, "node-label", 0);
+        let formulas = [r"\frac{1}{2}", r"\textcolor{#ffd700}{y}"];
+        let source = format!(
+            r"<b>A &amp; B</b> $${}$$ <em>C &lt; D</em> $${}$$",
+            formulas[0], formulas[1]
+        );
+        let request = PrepareMathLabelRequest::flowchart(
+            &source,
+            &config,
+            &style,
+            "#334155",
+            None,
+            WrapMode::HtmlLike,
+        )
+        .with_text_measurer(&measurer)
+        .with_occurrence_id(&occurrence_id)
+        .with_owner_retained_bytes(12);
+        let backend = ConfiguredMathBackend::compiled_ratex();
+        let work = meter();
+        let outcome = backend.prepare(request, &work).unwrap();
+        let artifact = outcome.prepared().unwrap();
+        assert!(artifact.browser_xhtml().contains("<b>A &amp; B</b>"));
+        assert!(artifact.browser_xhtml().contains("<em>C &lt; D</em>"));
+        let projection = artifact.native_projection().unwrap();
+        let evidence = PreparedMathEvidenceLease::with_native_projections(
+            vec![(artifact.expectation(1).unwrap(), Some(projection.clone()))],
+            Vec::new(),
+        );
+        let browser = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><switch {PREPARED_MATH_TERMINAL_SWITCH_ATTRIBUTE}><foreignObject width="{}" height="{}"><div xmlns="http://www.w3.org/1999/xhtml">{}</div></foreignObject><text>fallback</text></switch></svg>"#,
+            projection.width_px(),
+            projection.height_px(),
+            artifact.browser_xhtml(),
+        );
+        let project = |evidence| {
+            project_prepared_math_with_checkpoints(&browser, Some(family), evidence, &mut || Ok(()))
+        };
+        assert!(project(None).is_err());
+        let projected = project(Some(&evidence)).unwrap();
+        assert!(!projected.contains("<foreignObject") && !projected.contains("<switch"));
+        assert_eq!(
+            PreparedMathTerminalReceipt::from_terminal_svg(&projected, &evidence)
+                .unwrap()
+                .unwrap()
+                .occurrence_count(),
+            1
+        );
+        let document = roxmltree::Document::parse(&projected).unwrap();
+        let row = document
+            .descendants()
+            .find(|node| node.attribute("data-merman-prepared-math-width").is_some())
+            .unwrap()
+            .first_element_child()
+            .unwrap();
+        let parts = row
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            parts
+                .iter()
+                .map(|part| part.tag_name().name())
+                .collect::<Vec<_>>(),
+            ["text", "svg", "text", "svg"]
+        );
+        let coordinate = |node: roxmltree::Node<'_, '_>, name| {
+            node.attribute(name).unwrap().parse::<f64>().unwrap()
+        };
+        let baseline = coordinate(parts[0], "y");
+        assert_eq!(baseline, coordinate(parts[2], "y"));
+        assert!(
+            parts
+                .windows(2)
+                .all(|pair| coordinate(pair[0], "x") < coordinate(pair[1], "x"))
+        );
+        for (part, (text, style)) in [parts[0], parts[2]].into_iter().zip([
+            ("A & B", "font-weight:700!important"),
+            ("C < D", "font-style:italic!important"),
+        ]) {
+            let run = part.first_element_child().unwrap();
+            assert_eq!(run.text(), Some(text));
+            let declarations = run.attribute("style").unwrap();
+            assert!(declarations.contains(style), "{declarations}");
+            assert!(declarations.contains("fill:#334155!important"));
+        }
+        for (part, (latex, fill)) in [parts[1], parts[3]].into_iter().zip(
+            formulas
+                .into_iter()
+                .zip(["rgba(51,65,85,1)", "rgba(255,215,0,1)"]),
+        ) {
+            let prepared = render_compiled_ratex_formula(latex, None).unwrap();
+            let math_baseline = prepared.baseline_em * style.font_size;
+            assert!((coordinate(part, "y") + math_baseline - baseline).abs() < 1e-5);
+            assert!(coordinate(part, "y") >= 0.0);
+            assert!(
+                coordinate(part, "y") + coordinate(part, "height") <= projection.height_px() + 1e-5
+            );
+            assert!(
+                part.descendants()
+                    .any(|node| node.attribute("fill") == Some(fill))
+            );
+        }
+
+        for (limit, ceiling) in [
+            (ResourceLimitId::MaxLayoutWorkUnits, work.used() - 1),
+            (
+                ResourceLimitId::MaxPreparedTextRetainedBytes,
+                artifact.retained_bytes() + 11,
+            ),
+        ] {
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(limit, ceiling)
+                .unwrap();
+            let limited = Arc::new(OperationWorkMeter::new(policy));
+            let OperationWorkError::ResourceLimitExceeded(error) =
+                backend.prepare(request, &limited).unwrap_err()
+            else {
+                panic!("expected preparation budget failure for {limit:?}");
+            };
+            assert_eq!(error.max, ceiling);
+            assert!(error.actual > ceiling);
+            assert_eq!(limited.prepared_text_retained_bytes(), 0);
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(limit, ceiling + 1)
+                .unwrap();
+            let admitted = backend
+                .prepare(request, &Arc::new(OperationWorkMeter::new(policy)))
+                .unwrap();
+            assert_eq!(
+                admitted.prepared().unwrap().retained_bytes(),
+                artifact.retained_bytes()
+            );
+        }
+    }
+
+    #[cfg(all(feature = "math", feature = "styled-html-labels"))]
+    #[test]
+    fn compiled_mixed_labels_do_not_claim_unprojectable_inline_content() {
+        let backend = ConfiguredMathBackend::compiled_ratex();
+        let config = test_presentation_config(serde_json::json!({ "securityLevel": "loose" }));
+        let style = TextStyle::default();
+        let measurer = crate::text::DeterministicTextMeasurer::default();
+        for source in [
+            "<b>inline $$x$$</b>",
+            r#"<img src="example.png" alt="image"> $$x$$"#,
+            r#"<span style="display:none">Hidden</span> $$x$$"#,
+        ] {
+            let request = PrepareMathLabelRequest::flowchart(
+                source,
+                &config,
+                &style,
+                "#334155",
+                None,
+                WrapMode::HtmlLike,
+            )
+            .with_text_measurer(&measurer);
+            let outcome = backend.prepare(request, &meter()).unwrap();
+            let artifact = outcome.prepared().unwrap();
+            assert!(artifact.native_projection().is_none(), "{source}");
+            assert!(
+                artifact
+                    .browser_xhtml()
+                    .contains(r#"data-merman-prepared-math-native="unavailable""#)
+            );
         }
     }
 
