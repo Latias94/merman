@@ -35,53 +35,75 @@ pub(crate) fn layout(
         theme.map(|theme| theme.form.edge_style),
         work,
     )?;
-    let solve =
-        |measured: &ShoalMeasurement<'_>, edge_ports, work: &mut OperationLayoutWorkControl| {
-            placement::solve(
-                &measured.graph,
-                measured.node_ids.iter().copied(),
-                measured.group_ids.iter().copied(),
-                Some(execution),
-                placement::Constraints {
-                    edge_ports,
-                    adaptive_centered_titles: true,
-                    ..Default::default()
-                },
-                work,
-            )
-        };
+    let solve = |measured: &ShoalMeasurement<'_>,
+                 edge_ports: &[ports::PortHints],
+                 work: &mut OperationLayoutWorkControl| {
+        placement::solve(
+            &measured.graph,
+            measured.node_ids.iter().copied(),
+            measured.group_ids.iter().copied(),
+            Some(execution),
+            placement::Constraints {
+                edge_ports,
+                adaptive_centered_titles: true,
+                ..Default::default()
+            },
+            work,
+        )
+    };
     let rough = crate::config::config_diagram_look(config).is_hand_drawn()
         || theme.is_some_and(|theme| theme.form.edge_style == EdgeStyle::Sketch);
     let shaft_outset = theme.map_or(0.5, |theme| theme.form.connector_width / 2.0)
         + if rough { 0.75 } else { 0.0 };
-    let expanded_faces = ports::reserve_dense_terminal_faces(&mut measured, shaft_outset, work)?;
-    let (mut solved, mut placement) = solve(&measured, &[], work)?;
-    let mut edge_ports = ports::parallel_ports(&measured.graph, &measured.profiles, &solved, work)?;
-    let seats = if expanded_faces && edge_ports.is_empty() {
-        Some(terminals::seat(
-            &measured.graph,
-            &mut solved,
+    let route = |measured: &mut ShoalMeasurement<'_>,
+                 resized: Option<&mut ports::ResizedFaces>,
+                 work: &mut OperationLayoutWorkControl|
+     -> Result<_> {
+        let (mut solved, mut placement) = solve(measured, &[], work)?;
+        let mut edge_ports =
+            ports::parallel_ports(&measured.graph, &measured.profiles, &solved, work)?;
+        let seats = if resized.is_some() && edge_ports.is_empty() {
+            Some(terminals::seat(
+                &measured.graph,
+                &mut solved,
+                shaft_outset,
+                true,
+                work,
+            )?)
+        } else {
+            None
+        };
+        ports::reserve_terminal_faces(
+            measured,
+            &solved,
             shaft_outset,
-            true,
+            seats.as_deref(),
+            &mut edge_ports,
+            resized,
             work,
-        )?)
-    } else {
-        None
+        )?;
+        if !edge_ports.is_empty() {
+            (solved, placement) = solve(measured, &edge_ports, work)?;
+        }
+        if seats.is_none() || !edge_ports.is_empty() {
+            terminals::seat(&measured.graph, &mut solved, shaft_outset, false, work)?;
+        }
+        Ok((solved, placement))
     };
-    ports::reserve_terminal_faces(
-        &mut measured,
-        &solved,
-        shaft_outset,
-        seats.as_deref(),
-        &mut edge_ports,
-        work,
-    )?;
-    if !edge_ports.is_empty() {
-        (solved, placement) = solve(&measured, &edge_ports, work)?;
-    }
-    if seats.is_none() || !edge_ports.is_empty() {
-        terminals::seat(&measured.graph, &mut solved, shaft_outset, false, work)?;
-    }
+    let mut resized = ports::reserve_dense_terminal_faces(&mut measured, shaft_outset, work)?;
+    let (solved, placement) = if resized.is_empty() {
+        route(&mut measured, None, work)?
+    } else {
+        match route(&mut measured, Some(&mut resized), work) {
+            // Enlarging a node can close a corridor in an adjacent compound rank. Retry from
+            // measured dimensions, charging both attempts to the operation's work meter.
+            Err(crate::Error::InvalidModel { .. }) => {
+                resized.restore(&mut measured, work)?;
+                route(&mut measured, None, work)?
+            }
+            result => result?,
+        }
+    };
     let graph = &measured.graph;
     let mut routes = CanonicalRoutes::from_solved(
         graph,

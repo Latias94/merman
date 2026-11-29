@@ -40,37 +40,49 @@ impl ShoalMeasurement<'_> {
         }
     }
 
-    pub(in crate::class) fn reserve_face(&mut self, endpoint: Endpoint, side: Side, span: f64) {
-        fn across(size: &mut Size, side: Side) -> &mut f64 {
-            match side.axis() {
-                Axis::Horizontal => &mut size.height,
-                Axis::Vertical => &mut size.width,
-            }
-        }
+    pub(in crate::class) fn set_size(&mut self, endpoint: Endpoint, size: Size) {
         match endpoint {
             Endpoint::Node(index) => {
                 let index = index as usize;
                 let node = &mut self.graph.nodes[index];
-                let mut size = node.size;
-                let face = across(&mut size, side);
-                let inset = (*face - self.profiles[index].port_span(side)).max(16.0);
-                if *face < span + inset {
-                    *face = span + inset;
-                    (*node, self.profiles[index]) = leaf_geometry(
-                        (size.width, size.height),
-                        self.graph.direction,
-                        node.seq,
-                        node.parent,
-                    );
-                }
+                (*node, self.profiles[index]) = leaf_geometry(
+                    (size.width, size.height),
+                    self.graph.direction,
+                    node.seq,
+                    node.parent,
+                );
             }
-            Endpoint::Group(index) => {
-                let size = &mut self.graph.groups[index as usize].min_size;
-                let face = across(size, side);
-                *face =
-                    face.max(span + 2.0 * merman_layout_shoal::Spacing::default().corner_clearance);
-            }
+            Endpoint::Group(index) => self.graph.groups[index as usize].min_size = size,
         }
+    }
+
+    pub(in crate::class) fn reserve_face(
+        &mut self,
+        endpoint: Endpoint,
+        side: Side,
+        span: f64,
+    ) -> Option<Size> {
+        let original = match endpoint {
+            Endpoint::Node(index) => self.graph.nodes[index as usize].size,
+            Endpoint::Group(index) => self.graph.groups[index as usize].min_size,
+        };
+        let mut size = original;
+        let face = match side.axis() {
+            Axis::Horizontal => &mut size.height,
+            Axis::Vertical => &mut size.width,
+        };
+        let inset = match endpoint {
+            Endpoint::Node(index) => {
+                (*face - self.profiles[index as usize].port_span(side)).max(16.0)
+            }
+            Endpoint::Group(_) => 2.0 * merman_layout_shoal::Spacing::default().corner_clearance,
+        };
+        if *face < span + inset {
+            *face = span + inset;
+            self.set_size(endpoint, size);
+            return Some(original);
+        }
+        None
     }
 }
 

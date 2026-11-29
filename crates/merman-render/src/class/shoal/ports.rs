@@ -9,7 +9,43 @@ use crate::layout_work::OperationLayoutWorkControl;
 use merman_layout_shoal::{LayoutError, PortSideHint, Spacing};
 use rustc_hash::FxHashMap;
 
-type PortHints = (PortSideHint, PortSideHint);
+pub(super) type PortHints = (PortSideHint, PortSideHint);
+
+#[derive(Default)]
+pub(super) struct ResizedFaces(Vec<(Endpoint, Size)>);
+
+impl ResizedFaces {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn record(
+        &mut self,
+        endpoint: Endpoint,
+        original: Size,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<()> {
+        work.charge_adapter(1)?;
+        self.0
+            .try_reserve(1)
+            .map_err(|_| work.map_shoal_error(LayoutError::AllocationLimit))?;
+        self.0.push((endpoint, original));
+        Ok(())
+    }
+
+    pub(super) fn restore(
+        self,
+        measured: &mut ShoalMeasurement<'_>,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<()> {
+        work.charge_adapter(self.0.len())?;
+        for (endpoint, size) in self.0.into_iter().rev() {
+            work.checkpoint()?;
+            measured.set_size(endpoint, size);
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Footprint {
@@ -67,10 +103,11 @@ pub(super) fn reserve_dense_terminal_faces(
     measured: &mut ShoalMeasurement<'_>,
     shaft_outset: f64,
     work: &mut OperationLayoutWorkControl,
-) -> Result<bool> {
+) -> Result<ResizedFaces> {
     let graph = &measured.graph;
+    let mut resized = ResizedFaces::default();
     if graph.edges.len() < 3 {
-        return Ok(false);
+        return Ok(resized);
     }
     work.charge_adapter(graph.edges.len())?;
     if graph
@@ -81,7 +118,7 @@ pub(super) fn reserve_dense_terminal_faces(
         .count()
         < 2
     {
-        return Ok(false);
+        return Ok(resized);
     }
     let faces = flow_faces(graph.direction);
     work.charge_adapter(graph.groups.len())?;
@@ -92,7 +129,7 @@ pub(super) fn reserve_dense_terminal_faces(
             .direction
             .is_some_and(|dir| flow_faces(dir)[0].axis() != faces[0].axis())
     }) {
-        return Ok(false);
+        return Ok(resized);
     }
     let node_count = graph.nodes.len();
     work.charge_adapter(work.checked_mul(node_count, 2)?)?;
@@ -133,7 +170,6 @@ pub(super) fn reserve_dense_terminal_faces(
             demand.labels += usize::from(label.is_some());
         }
     }
-    let mut expanded = false;
     for (node, ends) in demands.into_iter().enumerate() {
         work.checkpoint()?;
         // Opposite faces share the same box dimension. Sparse faces and single-peer bundles
@@ -146,12 +182,14 @@ pub(super) fn reserve_dense_terminal_faces(
         if !span.is_finite() {
             return Err(work.record_arithmetic_overflow().into());
         }
-        if span > measured.profiles[node].port_span(faces[0]) {
-            measured.reserve_face(Endpoint::Node(node as u32), faces[0], span);
-            expanded = true;
+        let endpoint = Endpoint::Node(node as u32);
+        if span > measured.profiles[node].port_span(faces[0])
+            && let Some(original) = measured.reserve_face(endpoint, faces[0], span)
+        {
+            resized.record(endpoint, original, work)?;
         }
     }
-    Ok(expanded)
+    Ok(resized)
 }
 
 struct ParallelMember {
@@ -298,6 +336,7 @@ pub(super) fn reserve_terminal_faces(
     shaft_outset: f64,
     seats: Option<&[[TerminalSeat; 2]]>,
     hints: &mut Vec<PortHints>,
+    mut resized: Option<&mut ResizedFaces>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     let edges = &measured.graph.edges;
@@ -412,7 +451,11 @@ pub(super) fn reserve_terminal_faces(
             return Err(work.record_arithmetic_overflow().into());
         }
         let first = &face[0];
-        measured.reserve_face(first.endpoint, first.side, span);
+        if let Some(original) = measured.reserve_face(first.endpoint, first.side, span)
+            && let Some(resized) = resized.as_deref_mut()
+        {
+            resized.record(first.endpoint, original, work)?;
+        }
         initialize_hints(hints, solved.edges.len(), work)?;
         let mut offset = -span / 2.0;
         for (index, contact) in face.iter().enumerate() {
@@ -522,7 +565,11 @@ mod tests {
         let mut work = OperationLayoutWorkControl::new(Arc::new(OperationWorkMeter::new(
             RenderResourcePolicy::trusted_native(),
         )));
-        assert!(!reserve_dense_terminal_faces(&mut measured, 0.5, &mut work).unwrap());
+        assert!(
+            reserve_dense_terminal_faces(&mut measured, 0.5, &mut work)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(measured.graph.nodes[0].size, size);
         let (solved, _) = layered::solve(
             &measured.graph,
@@ -536,7 +583,16 @@ mod tests {
         assert_eq!(solved.groups[0].direction, Direction::Down);
         assert!(solved.edges.iter().all(|edge| edge.ports.0 == Side::Bottom));
         let mut hints = Vec::new();
-        reserve_terminal_faces(&mut measured, &solved, 0.5, None, &mut hints, &mut work).unwrap();
+        reserve_terminal_faces(
+            &mut measured,
+            &solved,
+            0.5,
+            None,
+            &mut hints,
+            None,
+            &mut work,
+        )
+        .unwrap();
         assert_eq!(measured.graph.nodes[0].size.height, size.height);
         assert!(measured.graph.nodes[0].size.width > size.width);
         assert!(hints.iter().all(|&(from, _)| matches!(

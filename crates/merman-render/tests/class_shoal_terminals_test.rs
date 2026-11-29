@@ -351,6 +351,42 @@ fn shoal_class_dense_fans_fit_the_single_solve_work_budget() {
 }
 
 #[test]
+fn shoal_class_recovers_when_presizing_closes_a_namespace_corridor() {
+    let source = r#"---
+config:
+  layout: shoal
+  htmlLabels: false
+  class: {htmlLabels: false}
+---
+classDiagram
+direction TB
+namespace LeftSide {
+}
+namespace RightSide {
+  class D
+  class F
+}
+namespace ExtraSide {
+  class A
+  class G
+  class H
+}
+A "several items" --> "up to four remaining records" H
+A "only active subscriptions" ..> "only active subscriptions" F
+A "1" ..> "up to four remaining records" E
+A "several items" --> "only active subscriptions" G
+A "several items" --> "1" C
+G "up to four remaining records" o-- "several items" F
+C "only active subscriptions" *-- "several items" H
+H "1" ..> "0..*" F
+D "0..*" --> "0..*" C
+B "up to four remaining records" --> "only active subscriptions" E
+"#;
+    let (layout, _) = render_class(source, 240_000);
+    assert_eq!(layout.edges.len(), 10);
+}
+
+#[test]
 fn shoal_class_sparse_multiplicities_keep_measured_boxes() {
     for direction in ["TB", "BT", "LR", "RL"] {
         let labeled = format!("direction {direction}\nA \"0..1\" --> \"*\" B\nB --> C\n");
