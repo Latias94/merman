@@ -247,7 +247,7 @@ impl<'a> FlowchartSemanticContext<'a> {
                 }
                 Stmt::Chain {
                     node_groups,
-                    edge_groups,
+                    edge_segments,
                 } => {
                     if let Some(first_group) = node_groups.first()
                         && let Err(error) = self.observe_node_group(
@@ -260,7 +260,7 @@ impl<'a> FlowchartSemanticContext<'a> {
                     {
                         return Ok(Err(error));
                     }
-                    for (segment_index, edge_group) in edge_groups.iter().enumerate() {
+                    for (segment_index, segment) in edge_segments.iter().enumerate() {
                         if let Some(next_group) = node_groups.get(segment_index + 1)
                             && let Err(error) = self.observe_node_group(
                                 next_group,
@@ -273,7 +273,7 @@ impl<'a> FlowchartSemanticContext<'a> {
                             return Ok(Err(error));
                         }
                         if let Err(error) = self.activate_edges(
-                            edge_group.len(),
+                            segment.edge_count(),
                             &mut next_built_edge_index,
                             &mut seen_edge_indices,
                         )? {

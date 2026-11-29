@@ -194,23 +194,69 @@ impl NodeAction {
     }
 }
 
-/// One edge from an admitted Cartesian product, in source expansion order.
+/// One authored operator between adjacent node groups, with its admitted Cartesian count.
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub struct EdgeAction {
-    pub from: String,
-    pub to: String,
-    pub id: Option<String>,
-    pub link: LinkToken,
-    pub label: Option<LabeledText>,
+pub struct EdgeSegment {
+    pub(super) id: Option<String>,
+    pub(super) link: LinkToken,
+    pub(super) label: Option<LabeledText>,
+    pub(super) edge_count: usize,
+}
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+impl EdgeSegment {
+    pub fn edge_count(&self) -> usize {
+        self.edge_count
+    }
+
+    /// Replays the admitted pairs of the two adjacent groups in source expansion order.
+    pub fn edges<'a>(
+        &'a self,
+        from: &'a [NodeAction],
+        to: &'a [NodeAction],
+    ) -> impl Iterator<Item = EdgeAction<'a>> + 'a {
+        let named_source = from.last().map(|node| node.id.as_str());
+        let named_target = to.first().map(|node| node.id.as_str());
+        let id = self.id.as_deref();
+        let link = &self.link;
+        let label = self.label.as_ref();
+        from.iter().flat_map(move |source| {
+            let from = source.id.as_str();
+            // Any occurrence of a matching ID is eligible, including repeated endpoints.
+            let id = id.filter(|_| Some(from) == named_source);
+            to.iter().map(move |target| {
+                let to = target.id.as_str();
+                EdgeAction {
+                    from,
+                    to,
+                    id: id.filter(|_| Some(to) == named_target),
+                    link,
+                    label,
+                }
+            })
+        })
+    }
+}
+
+/// A borrowed edge from an admitted Cartesian product.
+#[derive(Debug, Clone, Copy)]
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+pub struct EdgeAction<'a> {
+    pub from: &'a str,
+    pub to: &'a str,
+    pub id: Option<&'a str>,
+    pub link: &'a LinkToken,
+    pub label: Option<&'a LabeledText>,
 }
 
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub enum Stmt {
+    /// Segment `i` joins node groups `i` and `i + 1`.
     Chain {
         node_groups: Vec<Vec<NodeAction>>,
-        edge_groups: Vec<Vec<EdgeAction>>,
+        edge_segments: Vec<EdgeSegment>,
     },
     Node(Box<NodeAction>),
     Subgraph(SubgraphBlock),
