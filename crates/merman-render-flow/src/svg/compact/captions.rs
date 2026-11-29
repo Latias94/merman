@@ -94,7 +94,7 @@ fn svg_point(point: [f64; 2]) -> Point {
     Point::new(x, y)
 }
 
-fn shaft_geometry(commands: &[ScenePathCommand], path: &mut BezPath) {
+pub(super) fn shaft_geometry(commands: &[ScenePathCommand], path: &mut BezPath) {
     path.truncate(0);
     for command in commands {
         match *command {
@@ -158,6 +158,8 @@ fn crossing_shaft_uses_foreign_caption_windows_and_preserves_its_arrow() {
         .enumerate()
         .map(|(index, caption)| EdgeSpan {
             commands: 2 * index..2 * index + 2,
+            #[cfg(feature = "layout-shoal")]
+            tips: [None; 2],
             stroke_width: 2.0,
             dotted: false,
             start_marker: false,

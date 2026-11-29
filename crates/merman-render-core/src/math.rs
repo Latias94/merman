@@ -209,44 +209,99 @@ fn measure_text_fragment(
     measurer: &dyn crate::text::TextMeasurer,
     text: &str,
     style: &TextStyle,
+    max_width_px: Option<f64>,
+    _config: &PresentationConfig,
 ) -> TextMetrics {
-    measurer.measure_wrapped(text, style, None, WrapMode::HtmlLike)
+    #[cfg(feature = "math")]
+    if contains_html_prose(text) {
+        let xhtml = merman_markup::sanitize::sanitize_xhtml(text, _config.as_config());
+        return measure_sanitized_math_prose(
+            measurer,
+            &xhtml,
+            style,
+            max_width_px,
+            WrapMode::HtmlLike,
+        );
+    }
+    measurer.measure_wrapped(text, style, max_width_px, WrapMode::HtmlLike)
+}
+
+#[cfg(feature = "math")]
+fn contains_html_prose(text: &str) -> bool {
+    text.contains(['<', '&'])
+}
+
+#[cfg(feature = "math")]
+fn measure_sanitized_math_prose(
+    measurer: &dyn crate::text::TextMeasurer,
+    xhtml: &str,
+    style: &TextStyle,
+    max_width_px: Option<f64>,
+    wrap_mode: WrapMode,
+) -> TextMetrics {
+    let xhtml = crate::text::trim_html_collapsible_ascii_whitespace(xhtml);
+    if xhtml.is_empty() {
+        return TextMetrics {
+            width: 0.0,
+            height: 0.0,
+            line_count: 1,
+        };
+    }
+    #[cfg(feature = "svg-parse")]
+    if wrap_mode == WrapMode::HtmlLike {
+        return crate::text::inline_html::measure_html_with_document_root(
+            measurer,
+            xhtml,
+            style,
+            max_width_px,
+            16.0,
+        );
+    }
+    let document = format!("<div>{xhtml}</div>");
+    let visible = roxmltree::Document::parse(&document).map_or_else(
+        |_| String::new(),
+        |document| {
+            document
+                .descendants()
+                .filter(roxmltree::Node::is_text)
+                .filter_map(|node| node.text())
+                .collect::<String>()
+        },
+    );
+    measurer.measure_wrapped(&visible, style, max_width_px, wrap_mode)
 }
 
 fn measure_mixed_math_line(
-    measurer: &dyn crate::text::TextMeasurer,
-    line: &str,
-    style: &TextStyle,
-    config: &PresentationConfig,
+    request: &MathLabelMetricsRequest<'_>,
+    line: DelimitedMathLine<'_>,
     math_renderer: &(dyn MathRenderer + Send + Sync),
 ) -> Option<(f64, f64)> {
-    let start = line.find("$$")?;
-    let content_start = start + 2;
-    let end_start = line[content_start..].rfind("$$")? + content_start;
-    if line[content_start..end_start].contains("$$") {
-        return None;
-    }
-
     let mut width = 0.0_f64;
     let mut height = 0.0_f64;
-    for text in [&line[..start], &line[end_start + 2..]] {
-        if text.is_empty() {
-            continue;
-        }
-        let metrics = measure_text_fragment(measurer, text, style);
+    for text in line
+        .fragments
+        .iter()
+        .map(|fragment| fragment.leading_text)
+        .chain(std::iter::once(line.trailing_text))
+        .filter(|text| !text.is_empty())
+    {
+        let metrics =
+            measure_text_fragment(request.measurer, text, request.style, None, request.config);
         width += metrics.width.max(0.0);
         height = height.max(metrics.height.max(0.0));
     }
 
-    let math_metrics = math_renderer.measure_html_label(
-        &line[start..end_start + 2],
-        config,
-        style,
-        Some(10_000.0),
-        WrapMode::HtmlLike,
-    )?;
-    width += math_metrics.width.max(0.0);
-    height = height.max(math_metrics.height.max(0.0));
+    for fragment in line.fragments {
+        let metrics = math_renderer.measure_html_label(
+            fragment.delimited,
+            request.config,
+            request.style,
+            Some(10_000.0),
+            WrapMode::HtmlLike,
+        )?;
+        width += metrics.width.max(0.0);
+        height = height.max(metrics.height.max(0.0));
+    }
 
     Some((width, height.max(1.0)))
 }
@@ -265,23 +320,19 @@ fn measure_mixed_math_label(
     let mut height = 0.0_f64;
     let mut line_count = 0usize;
     for line in crate::text::split_mermaid_common_br_lines(request.raw_label) {
-        line_count += 1;
-        let (line_width, line_height) = if line.contains("$$") {
+        let (line_width, line_height) = if let Some(parsed) = parse_delimited_math_line(line) {
             saw_math = true;
-            measure_mixed_math_line(
+            line_count += 1;
+            measure_mixed_math_line(request, parsed, math_renderer)?
+        } else {
+            let metrics = measure_text_fragment(
                 request.measurer,
                 line,
                 request.style,
-                request.config,
-                math_renderer,
-            )?
-        } else {
-            let metrics = request.measurer.measure_wrapped(
-                line,
-                request.style,
                 request.max_width_px,
-                WrapMode::HtmlLike,
+                request.config,
             );
+            line_count += metrics.line_count.max(1);
             (metrics.width.max(0.0), metrics.height.max(0.0))
         };
         width = width.max(line_width);
@@ -339,9 +390,8 @@ pub fn mark_math_html_native_unavailable(mut html: String) -> String {
 
 /// Pure-Rust math renderer backed by RaTeX.
 ///
-/// The first Flowchart surface is intentionally narrow: labels where each non-empty line is a
-/// single `$$...$$` formula. Sequence additionally supports formulas embedded in surrounding
-/// prose, matching Mermaid's `drawKatex(...)` shell.
+/// Standalone formulas supply intrinsic metrics. The shared label measurement combines those
+/// metrics with surrounding prose and other formulas on the same line.
 #[cfg(feature = "math")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RatexMathRenderer;
@@ -364,10 +414,8 @@ impl RatexMathRenderer {
         for line in lines {
             match line {
                 prepared::ClassifiedPureMathLine::Formula(formula) => {
-                    let (line_width_em, line_height_em) = prepared::measure_compiled_ratex_formula(
-                        &formula,
-                        ratex_types::Color::BLACK,
-                    )?;
+                    let (line_width_em, line_height_em) =
+                        prepared::measure_compiled_ratex_formula(&formula)?;
                     width_em = width_em.max(line_width_em);
                     height_em += line_height_em;
                 }
@@ -387,10 +435,7 @@ impl RatexMathRenderer {
     fn render_katex_like_line_html(parsed: DelimitedMathLine<'_>) -> Option<String> {
         let mut html = String::new();
         for fragment in parsed.fragments {
-            let rendered = prepared::render_compiled_ratex_formula(
-                fragment.formula,
-                ratex_types::Color::BLACK,
-            )?;
+            let rendered = prepared::render_compiled_ratex_formula(fragment.formula, None)?;
             html.push_str(fragment.leading_text);
             html.push_str(&rendered.svg);
         }
@@ -1151,8 +1196,9 @@ mod tests {
         let renderer = RatexMathRenderer;
         let config = PresentationConfig::default();
         let style = TextStyle::default();
-        let rendered = prepared::render_compiled_ratex_formula("x^2", ratex_types::Color::BLACK)
-            .expect("ratex should emit the formula SVG");
+        let rendered =
+            prepared::render_compiled_ratex_formula("x^2", Some(ratex_types::Color::BLACK))
+                .expect("ratex should emit the formula SVG");
         let svg = rendered.svg;
         let width_em = rendered.width_em;
         let height_em = rendered.height_em;

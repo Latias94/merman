@@ -1,0 +1,130 @@
+#![cfg(all(
+    feature = "math",
+    feature = "layout-dagre",
+    any(feature = "diagram-class", feature = "diagram-usecase")
+))]
+
+use merman_core::presentation::SourcePresentationConfig;
+use merman_core::{MermaidEngine, ParseOptions};
+use merman_render::LayoutOptions;
+use merman_render::environment::RenderEnvironment;
+use merman_render::family;
+use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
+use serde_json::json;
+
+const FORMULAS: &str = r"$$\frac{1}{2}$$$$\textcolor{black}{\sum_{k=1}^{n} k}$$";
+const FONT_SIZE: f64 = 20.0;
+const FOREGROUND: &str = "#ddeeff";
+
+fn render(source: &str, layout: &str) -> String {
+    let parsed = MermaidEngine::new()
+        .with_site_config(SourcePresentationConfig::from_value(json!({
+            "layout": layout,
+            "theme": "dark",
+            "htmlLabels": true,
+            "themeVariables": {
+                "classText": FOREGROUND,
+                "primaryTextColor": FOREGROUND,
+                "fontSize": format!("{FONT_SIZE}px"),
+            },
+        })))
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let session = RenderEnvironment::deterministic()
+        .with_compiled_math_renderer()
+        .begin_session()
+        .unwrap();
+    family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session)
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap()
+        .svg()
+        .to_owned()
+}
+
+fn containing_label<'a, 'input>(node: roxmltree::Node<'a, 'input>) -> roxmltree::Node<'a, 'input> {
+    node.ancestors()
+        .find(|ancestor| ancestor.has_tag_name("foreignObject"))
+        .unwrap()
+}
+
+fn assert_math_label(source: &str, layout: &str) {
+    let svg = render(source, layout);
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let formulas: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("svg") && node.parent_element().is_some())
+        .collect();
+    assert_eq!(formulas.len(), 2, "{layout} {source}");
+    let foreign = containing_label(formulas[0]);
+    assert_eq!(foreign, containing_label(formulas[1]));
+    let dimension = |node: roxmltree::Node<'_, '_>, name, unit| {
+        node.attribute(name)
+            .unwrap()
+            .strip_suffix(unit)
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    let width = formulas
+        .iter()
+        .map(|&formula| dimension(formula, "width", "em") * FONT_SIZE)
+        .sum::<f64>();
+    let height = formulas
+        .iter()
+        .map(|&formula| dimension(formula, "height", "em") * FONT_SIZE)
+        .fold(0.0, f64::max);
+    let actual_width = dimension(foreign, "width", "");
+    let actual_height = dimension(foreign, "height", "");
+    assert!(
+        (actual_width - width).abs() < 0.02,
+        "{layout} width {actual_width} vs {width}"
+    );
+    assert!(
+        (actual_height - height).abs() < 0.02,
+        "{layout} height {actual_height} vs {height}"
+    );
+
+    assert!(
+        svg.contains(&format!(".edgeLabel{{color:{FOREGROUND}")),
+        "{layout}"
+    );
+    for (formula, expected) in formulas.into_iter().zip(["currentColor", "rgba(0,0,0,1)"]) {
+        let mut painted = 0;
+        for element in formula.descendants().filter(|node| node.is_element()) {
+            for property in ["fill", "stroke"] {
+                if let Some(paint) = element.attribute(property).filter(|value| *value != "none") {
+                    assert_eq!(paint, expected, "{layout} {property}");
+                    assert!(
+                        element
+                            .attribute("style")
+                            .unwrap()
+                            .contains(&format!("{property}:{expected}!important"))
+                    );
+                    painted += 1;
+                }
+            }
+        }
+        assert!(painted > 0, "{layout} formula missing ink");
+    }
+}
+
+#[cfg(feature = "diagram-class")]
+#[test]
+fn class_relationship_math_matches_the_dark_label_font_and_foreground() {
+    let source = format!("classDiagram\nclass A\nclass B\nA --> B : {FORMULAS}\n");
+    assert_math_label(&source, "dagre");
+    #[cfg(feature = "layout-elk")]
+    assert_math_label(&source, "elk");
+}
+
+#[cfg(feature = "diagram-usecase")]
+#[test]
+fn usecase_relationship_math_matches_the_dark_label_font_and_foreground() {
+    let source = format!("usecase-beta\nA -- \"{FORMULAS}\" --> B\n");
+    assert_math_label(&source, "dagre");
+    #[cfg(feature = "layout-elk")]
+    assert_math_label(&source, "elk");
+}
