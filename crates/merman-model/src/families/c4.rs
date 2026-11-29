@@ -265,6 +265,18 @@ pub struct C4DiagramModel {
     pub rels: Vec<C4Relation>,
 }
 
+impl C4DiagramModel {
+    /// The unique unboxed root has no parent. Its projection alias can differ from `global`.
+    pub fn root_boundary(&self) -> Option<&C4Boundary> {
+        let mut roots = self
+            .boundaries
+            .iter()
+            .filter(|boundary| boundary.parent_boundary.is_empty());
+        let root = roots.next()?;
+        roots.next().is_none().then_some(root)
+    }
+}
+
 mod relation_offset_number {
     use serde::{Deserialize, Serialize};
 

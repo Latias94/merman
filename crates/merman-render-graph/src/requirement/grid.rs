@@ -2,9 +2,9 @@
 
 use super::{
     RequirementDiagramLayout, RequirementEdgeIdentity, RequirementEdgeLabelPlan,
-    RequirementEdgeLabels, RequirementNodeRenderPlan, RequirementPreparedArtifact,
-    bounds_for_nodes_edges, config::RequirementLayoutSettings, measure_requirement,
-    missing_relationship_node, requirement_layout_node_from_center,
+    RequirementEdgeLabels, RequirementPreparedArtifact, bounds_for_nodes_edges,
+    config::RequirementLayoutSettings, measure_requirement, missing_relationship_node,
+    relationship_node_index, requirement_layout_node_from_center,
 };
 use crate::label_rect::LabelRect;
 use merman_model::{MermaidConfig, OperationPhase, families::requirement::RequirementDiagramModel};
@@ -47,11 +47,11 @@ pub fn layout(
     let measured = measure_requirement(model, config, measurer, settings, work)?;
     work.charge(measured.nodes.len())?;
     let mut items = buffer(measured.nodes.len())?;
-    for (ordinal, (&id, node)) in measured.nodes.iter().enumerate() {
+    for (ordinal, (id, node)) in measured.nodes.iter().enumerate() {
         work.charge(id.len().max(1))?;
         items.push(GridMeasuredItem {
             item: GridItem {
-                id,
+                id: id.as_ref(),
                 authored_id: None,
                 source_ordinal: Some(ordinal),
                 inline: Default::default(),
@@ -79,13 +79,9 @@ pub fn layout(
     for (index, relationship) in model.relationships.iter().enumerate() {
         work.charge(relationship.src.len())?;
         work.charge(relationship.dst.len())?;
-        let from = measured
-            .nodes
-            .get_index_of(relationship.src.as_str())
+        let from = relationship_node_index(&measured.nodes, &relationship.src)
             .ok_or_else(|| missing_relationship_node("src", &relationship.src))?;
-        let to = measured
-            .nodes
-            .get_index_of(relationship.dst.as_str())
+        let to = relationship_node_index(&measured.nodes, &relationship.dst)
             .ok_or_else(|| missing_relationship_node("dst", &relationship.dst))?;
         work.charge(relationship.rel_type.len().max(1))?;
         let plan = RequirementEdgeLabelPlan::for_relationship(
@@ -133,11 +129,7 @@ pub fn layout(
     let routes = grid.route_edges(work)?;
     let settings = grid.paint();
     let mut nodes = buffer(items.len())?;
-    let mut node_plans = HashMap::new();
-    node_plans
-        .try_reserve(items.len())
-        .map_err(|_| allocation_error())?;
-    for (slot, (id, measured)) in measured.nodes.into_iter().enumerate() {
+    for (slot, (id, measured)) in measured.nodes.iter().enumerate() {
         work.charge(id.len().max(1))?;
         let Some(rect) = grid.item_bounds(slot) else {
             return Err(Error::InvalidModel {
@@ -146,16 +138,12 @@ pub fn layout(
         };
         let center = rect.center();
         nodes.push(requirement_layout_node_from_center(
-            id.to_owned(),
+            id.as_ref().to_owned(),
             center.x,
             center.y,
             measured.width,
             measured.height,
         ));
-        node_plans.insert(
-            id.to_owned(),
-            RequirementNodeRenderPlan::Semantic(measured.label),
-        );
     }
     drop(grid);
     if routes.len() != edge_count {
@@ -195,6 +183,16 @@ pub fn layout(
         ));
         edge_plans.insert(id.into_owned(), plan);
     }
+    let mut node_plans = HashMap::new();
+    node_plans
+        .try_reserve(nodes.len())
+        .map_err(|_| allocation_error())?;
+    node_plans.extend(
+        measured
+            .nodes
+            .into_iter()
+            .map(|(id, node)| (id.into_owned(), node.into_render_plan())),
+    );
     let bounds = bounds_for_nodes_edges(&nodes, &edges);
     work.checkpoint(OperationPhase::Layout)?;
     Ok(RequirementPreparedArtifact {

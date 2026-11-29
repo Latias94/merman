@@ -3,7 +3,7 @@ use super::{
     MeasuredRequirementEdge, RequirementEdgeIdentity, RequirementEdgeLabelPlan,
     RequirementEdgeLabels, RequirementMeasurements, RequirementNodeRenderPlan,
     RequirementPreparedArtifact, bounds_for_nodes_edges, measure_requirement_relationship,
-    requirement_layout_node_from_center, validate_relationship_endpoints,
+    relationship_node_index, requirement_layout_node_from_center, validate_relationship_endpoints,
 };
 use dugong::graphlib::{Graph, GraphOptions};
 use dugong::{EdgeLabel, GraphLabel, LabelPos, NodeLabel};
@@ -48,9 +48,9 @@ pub fn layout(
         marginy: 8.0,
         ..Default::default()
     });
-    for (&id, node) in &nodes {
+    for (id, node) in &nodes {
         graph.set_node(
-            id,
+            id.as_ref(),
             NodeLabel {
                 width: node.width,
                 height: node.height,
@@ -63,7 +63,9 @@ pub fn layout(
     let mut anchors = HashSet::new();
     for (index, relationship) in relationships.iter().enumerate() {
         // A later relationship can reference an anchor created by an earlier self-loop.
-        validate_relationship_endpoints(relationship, |id| graph.has_node(id))?;
+        validate_relationship_endpoints(relationship, |id| {
+            relationship_node_index(&nodes, id).is_some() || anchors.contains(id)
+        })?;
         let edge = measure_requirement_relationship(relationship, index, text_measurer, &styles)?;
         if edge.from == edge.to {
             insert_self_loop(&mut graph, &mut edge_labels, &mut anchors, edge);
@@ -163,7 +165,7 @@ pub fn layout(
                     .ok_or_else(|| Error::InvalidModel {
                         message: format!("missing prepared Requirement node label for {}", node.id),
                     })?;
-            RequirementNodeRenderPlan::Semantic(measured.label)
+            measured.into_render_plan()
         };
         if prepared_nodes.insert(node.id.clone(), plan).is_some() {
             return Err(Error::InvalidModel {

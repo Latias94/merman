@@ -27,12 +27,13 @@ pub fn project(
     );
     out.insert("shapes".to_string(), json!(&model.shapes));
     let mut boundaries = json!(&model.boundaries);
+    let root_alias = model.root_boundary().map(|root| root.alias.as_str());
     if let Some(boundaries) = boundaries.as_array_mut() {
         for boundary in boundaries {
             let Some(boundary) = boundary.as_object_mut() else {
                 continue;
             };
-            if boundary.get("alias").and_then(Value::as_str) == Some("global") {
+            if root_alias.is_some() && boundary.get("alias").and_then(Value::as_str) == root_alias {
                 boundary.entry("tags".to_string()).or_insert(Value::Null);
                 boundary.entry("link".to_string()).or_insert(Value::Null);
             }

@@ -35,6 +35,128 @@ fn layout_er_in_session(text: &str, session: RenderSession) -> ErDiagramLayout {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn er_shoal_distinguishes_repeated_subgraphs_from_a_declared_entity() {
+    use std::collections::HashSet;
+
+    let source = r#"---
+config: {layout: shoal, htmlLabels: false}
+---
+erDiagram
+  Orders ["Order entity"] {
+    int id PK
+  }
+  Caller ||--|| Orders : "points to entity"
+  subgraph Outer ["Outer frame"]
+    subgraph Orders ["First orders"]
+      A
+    end
+    Caller ||--|| Orders : "points to first group"
+  end
+  subgraph Orders ["Second orders"]
+    B
+  end
+  Caller ||--|| Orders : "points to second group"
+"#;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+    let snapshot = artifact.layout_json().unwrap();
+    let layout: ErDiagramLayout =
+        serde_json::from_value(snapshot["layout"]["ErDiagram"].clone()).unwrap();
+    let node = |name: &str| {
+        layout
+            .nodes
+            .iter()
+            .find(|node| node.id.starts_with(&format!("entity-{name}-")))
+            .unwrap()
+    };
+    let order_entity = node("Orders");
+    let group = |title| {
+        layout
+            .clusters
+            .iter()
+            .find(|group| group.title == title)
+            .unwrap()
+    };
+    let (first, outer, second) = (
+        group("First orders"),
+        group("Outer frame"),
+        group("Second orders"),
+    );
+    assert_ne!(first.id, second.id);
+    assert_eq!(
+        layout
+            .edges
+            .iter()
+            .map(|edge| edge.to.as_str())
+            .collect::<Vec<_>>(),
+        [
+            order_entity.id.as_str(),
+            first.id.as_str(),
+            second.id.as_str()
+        ]
+    );
+    assert!((first.x - outer.x).abs() + first.width * 0.5 <= outer.width * 0.5 + 1e-6);
+    assert!((first.y - outer.y).abs() + first.height * 0.5 <= outer.height * 0.5 + 1e-6);
+    assert!((node("A").x - first.x).abs() + node("A").width * 0.5 <= first.width * 0.5 + 1e-6);
+    assert!((node("B").x - second.x).abs() + node("B").width * 0.5 <= second.width * 0.5 + 1e-6);
+    assert_eq!(
+        snapshot["semantic"]["subgraphs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|group| group["id"] == "Orders")
+            .count(),
+        2
+    );
+    let svg = artifact
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+    let mut ids = HashSet::new();
+    assert!(
+        doc.descendants()
+            .filter_map(|node| node.attribute("id"))
+            .all(|id| ids.insert(id))
+    );
+    for label in ["Order entity", "First orders", "Second orders"] {
+        let found = doc
+            .descendants()
+            .filter(|node| node.has_tag_name("text"))
+            .any(|node| {
+                node.descendants()
+                    .filter_map(|part| part.text().filter(|_| part.is_text()))
+                    .collect::<String>()
+                    == label
+            });
+        assert!(found, "missing ER label {label:?} in {}", svg.svg());
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn er_shoal_contains_nested_empty_subgraph_titles_in_the_viewport() {
+    let source = "---\nconfig: {layout: shoal, htmlLabels: false}\n---\nerDiagram\nsubgraph Outer [\"Empty outer scope\"]\n  subgraph Inner [\"A long empty nested subgraph title\"]\n  end\nend\n";
+    let layout = layout_er(source);
+    assert_eq!(layout.clusters.len(), 2);
+    let bounds = layout.bounds.unwrap();
+    assert!(bounds.max_x - bounds.min_x > 200.0);
+    for group in &layout.clusters {
+        let title = &group.title_label;
+        assert!(title.width > 0.0 && title.height > 0.0);
+        assert!(title.x - title.width / 2.0 >= bounds.min_x - 1e-6);
+        assert!(title.x + title.width / 2.0 <= bounds.max_x + 1e-6);
+        assert!(title.y - title.height / 2.0 >= bounds.min_y - 1e-6);
+        assert!(title.y + title.height / 2.0 <= bounds.max_y + 1e-6);
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn er_shoal_gives_cardinality_markers_room_on_a_crowded_face() {
     for direction in ["LR", "RL", "TB", "BT"] {
         let source = format!(

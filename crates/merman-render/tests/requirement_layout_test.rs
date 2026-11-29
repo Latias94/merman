@@ -77,6 +77,110 @@ fn requirement_registered_layout_keeps_direction_nodes_and_relationship_labels()
     );
 }
 
+#[test]
+fn requirement_shared_names_keep_two_boxes_and_resolve_bare_relationships() {
+    const SHARED: &str = "requirementElement0-sink-0";
+    const COLLISION_SOURCE: &str = r#"requirementDiagram
+direction LR
+element "requirementElement0-sink-0" {
+    type: software
+}
+requirement "requirementElement0-sink-0" {
+    id: REQ-42
+    text: Must preserve every word of the full requirements card and keep its own geometry
+    risk: high
+    verifymethod: test
+}
+element requirementElement0 {
+    type: Hardware sender
+}
+element sink {
+    type: Hardware sink
+}
+requirementElement0 - traces -> sink
+requirementElement0 - refines -> "requirementElement0-sink-0"
+"requirementElement0-sink-0" - verifies -> sink
+"#;
+
+    for backend in [
+        "dagre",
+        #[cfg(feature = "layout-shoal")]
+        "shoal",
+        #[cfg(feature = "layout-elk")]
+        "elk",
+        #[cfg(feature = "layout-grid")]
+        "grid",
+        #[cfg(feature = "layout-layered")]
+        "layered",
+    ] {
+        let (layout, svg) = render_with_config(
+            COLLISION_SOURCE,
+            json!({"layout": backend, "theme": "redux-color", "look": "classic", "htmlLabels": false}),
+            &SvgRenderOptions {
+                diagram_id: Some("shared-names".to_string()),
+                ..Default::default()
+            },
+        );
+        let nodes = layout["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 4, "{backend}: {nodes:?}");
+        let requirement = nodes.iter().find(|node| node["id"] == SHARED).unwrap();
+        let element = nodes
+            .iter()
+            .find(|node| {
+                ![SHARED, "requirementElement0", "sink"].contains(&node["id"].as_str().unwrap())
+            })
+            .unwrap();
+        for dimension in ["width", "height"] {
+            assert!(
+                requirement[dimension].as_f64().unwrap() > element[dimension].as_f64().unwrap(),
+                "{backend}: {requirement} and {element}",
+            );
+        }
+        let links = layout["edges"].as_array().unwrap();
+        assert_eq!(links.len(), 3, "{backend}: {links:?}");
+        for (id, from, to) in [
+            (SHARED, "requirementElement0", "sink"),
+            (
+                "requirementElement0-requirementElement0-sink-0-1",
+                "requirementElement0",
+                SHARED,
+            ),
+            ("requirementElement0-sink-0-sink-2", SHARED, "sink"),
+        ] {
+            let edge = links.iter().find(|edge| edge["id"] == id).unwrap();
+            assert_eq!(edge["from"], from, "{backend}: {edge}");
+            assert_eq!(edge["to"], to, "{backend}: {edge}");
+        }
+
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let mut ids = std::collections::HashSet::new();
+        for id in document
+            .descendants()
+            .filter_map(|node| node.attribute("id"))
+        {
+            assert!(ids.insert(id), "{backend}: duplicate document ID {id}");
+        }
+        for (color, text) in [
+            ("color-0", "REQ-42"),
+            ("color-1", "software"),
+            ("color-2", "sender"),
+        ] {
+            let card = document
+                .descendants()
+                .find(|node| {
+                    node.has_tag_name("g") && node.attribute("data-color-id") == Some(color)
+                })
+                .unwrap_or_else(|| panic!("{backend}: missing card {color}"));
+            assert!(
+                card.descendants()
+                    .filter(|node| node.is_text())
+                    .any(|row| { row.text().is_some_and(|value| value.contains(text)) }),
+                "{backend}: {color} must belong to the card with {text}"
+            );
+        }
+    }
+}
+
 #[cfg(feature = "layout-elk")]
 #[test]
 fn requirement_elk_spreads_ports_only_on_the_marked_side() {

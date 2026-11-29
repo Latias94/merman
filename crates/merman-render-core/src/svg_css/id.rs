@@ -284,13 +284,13 @@ pub fn available_local_svg_id(
     is_occupied: impl Fn(&str) -> bool,
     work_meter: &OperationWorkMeter,
 ) -> Result<String> {
-    work_meter.charge(stem.len())?;
+    work_meter.charge_emit_work(stem.len())?;
     if !is_occupied(&stem) {
         return Ok(stem);
     }
     for suffix in 0..=occupied_count {
         let candidate = format!("{stem}-{suffix}");
-        work_meter.charge(candidate.len())?;
+        work_meter.charge_emit_work(candidate.len())?;
         if !is_occupied(&candidate) {
             return Ok(candidate);
         }

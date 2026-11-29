@@ -250,11 +250,14 @@ render_parser_controlled!(
     RenderSemanticModel::Block
 );
 #[cfg(feature = "diagram-er")]
-render_parser_controlled!(
-    render_er,
-    crate::diagrams::er::parse_er_model_for_render_controlled,
-    RenderSemanticModel::Er
-);
+pub(super) fn render_er(
+    code: &str,
+    meta: &SourcePresentationMetadata,
+    control: &OperationControl,
+) -> OperationControlResult<Result<RenderSemanticParseOutput>> {
+    let parsed = crate::diagrams::er::parse_er_model_for_render_controlled(code, meta, control)?;
+    Ok(parsed.map(|(model, topology)| RenderSemanticParseOutput::er(model, topology)))
+}
 #[cfg(feature = "diagram-quadrant-chart")]
 render_parser_controlled!(
     render_quadrant_chart,
