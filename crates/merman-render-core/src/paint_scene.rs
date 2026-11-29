@@ -488,6 +488,8 @@ impl SceneSvgWriter<'_, '_> {
         }
         self.emit(format_args!(">"))?;
         for (item_index, item) in group.items.iter().enumerate() {
+            #[cfg(not(any(feature = "route-paint", feature = "svg-edge-parity")))]
+            let _ = item_index;
             self.elements(1)?;
             let layers = if let Some(paths) = edge_layers.as_mut() {
                 paths

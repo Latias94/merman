@@ -1442,6 +1442,13 @@ impl PresentationArtifact {
             RenderTarget::Svg(request) => {
                 if request.output_profile == SvgOutputProfile::NativeCompact {
                     crate::operation_runner::checkpoint(self.control(), OperationPhase::Layout)?;
+                    if !cfg!(feature = "native-compact") {
+                        return Err(merman_render::Error::UnsupportedSvgOutputProfile {
+                            profile: request.output_profile,
+                            reason: "the merman native-compact feature is disabled",
+                        }
+                        .into());
+                    }
                     merman_render::family::validate_svg_output_profile(
                         request.output_profile,
                         self.family_id(),
