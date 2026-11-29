@@ -756,3 +756,58 @@ fn native_theme_v2_venn_composites_circle_ink_and_preserves_source_paint() {
         .unwrap();
     assert_eq!(title.attribute("font-size"), Some("22.5px"));
 }
+
+#[test]
+fn native_theme_v2_venn_uses_the_theme_tone_on_a_transparent_canvas() {
+    use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+
+    let input =
+        "venn-beta\nset A[\"Alpha\"]:20\n  text A1[\"Nested Alpha\"]\nstyle A fill:transparent\n";
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(input, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let theme = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, Some(appearance))
+            .unwrap();
+        let expected = theme.family("venn").roles.text_primary;
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme))
+            .unwrap()
+            .with_canvas_background(Color::TRANSPARENT);
+        let artifact =
+            family::prepare(parsed.presentation(), &LayoutOptions::default(), session).unwrap();
+        let rendered = artifact
+            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+            .unwrap();
+        let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+        let label = doc
+            .descendants()
+            .find(|node| node.has_tag_name("tspan") && node.text() == Some("Alpha"))
+            .unwrap();
+        assert!(
+            label
+                .parent_element()
+                .unwrap()
+                .attribute("style")
+                .unwrap()
+                .contains(&format!("fill: {expected};")),
+            "{appearance:?}"
+        );
+        let nested = doc
+            .descendants()
+            .find(|node| {
+                node.attribute("class") == Some("venn-text-node")
+                    && node.text() == Some("Nested Alpha")
+            })
+            .unwrap();
+        assert!(
+            nested
+                .attribute("style")
+                .unwrap()
+                .contains(&format!("color: {expected};")),
+            "{appearance:?}"
+        );
+    }
+}

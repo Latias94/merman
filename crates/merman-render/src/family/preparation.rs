@@ -664,7 +664,7 @@ fn prepare_gantt_family<'parsed>(
     Ok(BuiltinFamilyArtifact::Gantt(Box::new(
         GanttFamilyArtifact {
             pair: FamilyPair::new(model, layout),
-            style,
+            style: style.with_canvas_background(execution.family.session().canvas_background()),
             task_source_indices,
         },
     )))
