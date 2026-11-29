@@ -92,7 +92,9 @@ class StressMatrixTests(unittest.TestCase):
         stress_cases |= {"S49a", "S49b", "S65a", "S65b", "S80a", "S80b"}
         repros = {"R1", "R1b", "R1c", "R1d", "R2", "R2b", "R3", "R4c", "R5"}
         self.assertEqual(cases.keys(), stress_cases | repros | {"c4_8b_64c"})
-        self.assertEqual(set(manifest["constrained"]), {"S64", "S88", "c4_8b_64c"})
+        self.assertEqual(
+            set(manifest["constrained"]), {"S43", "S64", "S65b", "S71", "S88", "S96", "c4_8b_64c"}
+        )
         self.assertTrue(all((matrix.CORPUS / case["input"]).is_file() for case in cases.values()))
         for first, second in (("S46", "S84"), ("S49a", "S49b"), ("R2", "R2b")):
             self.assertEqual(cases[first]["input"], cases[second]["input"])
@@ -133,8 +135,8 @@ class StressMatrixTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertEqual(set(report["summary"]["svg"]), {"deterministic"})
         self.assertEqual(report["summary"]["svg"]["deterministic"]["completed"], 71)
-        self.assertEqual(report["summary"]["constrained"], {"attempted": 3, "rendered": 3})
-        self.assertEqual(len(report["results"]), 74)
+        self.assertEqual(report["summary"]["constrained"], {"attempted": 7, "rendered": 7})
+        self.assertEqual(len(report["results"]), 78)
         for row in report["results"]:
             self.assertEqual(row["font_measurement"], "deterministic")
             self.assertNotIn("--font-system", row["command"])
@@ -156,10 +158,12 @@ class StressMatrixTests(unittest.TestCase):
                 "svg/deterministic/S44.svg": SVG.replace(b"100 50", b"420 50"),
                 "svg/deterministic/S92.svg": SVG.replace(b"100 50", b'421 50" width="420'),
                 "svg/deterministic/S43.svg": SVG.replace(b"100 50", b"1500 50"),
+                "constrained/deterministic/S43.svg": SVG.replace(b"100 50", b"1500 50"),
             },
         )
         self.assertEqual(exit_code, 2)
-        rows = {row["case"]: row for row in report["results"]}
+        rows = {row["case"]: row for row in report["results"]
+                if row["resource_profile"] == "trusted-native"}
         self.assertEqual(rows["S44"]["status"], "audited")
         self.assertEqual(rows["S44"]["fit_width"], {
             "requested_width": 420, "actual_width": 420, "overflowed": False, "required": True,

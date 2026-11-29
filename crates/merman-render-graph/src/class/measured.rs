@@ -321,18 +321,38 @@ pub fn measure_into<'a>(
         } else {
             Cow::Borrowed(rel.title.as_str())
         };
-        let prepare_regular_title = || {
-            prepare_edge_title(
+        let mut prepare_regular_title = || -> Result<_> {
+            if math_renderer.is_some()
+                && let Some(formula) = super::ClassPreparedMath::prepare(
+                    (
+                        &rel.id,
+                        merman_render_core::entities::decode_entities_minimal_cow(title.trim())
+                            .as_ref(),
+                    ),
+                    (mermaid_config, render_config),
+                    measurer,
+                    (math_renderer, work_control),
+                    merman_render_core::text::MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX,
+                )?
+            {
+                let metrics = formula.label.metrics();
+                labels
+                    .prepared_labels
+                    .edge_math
+                    .insert(rel.id.clone(), formula);
+                return Ok((metrics.width.max(0.0), metrics.height.max(0.0), None));
+            }
+            Ok(prepare_edge_title(
                 &title,
                 measurer,
                 text_style,
                 wrap_mode_label,
                 mermaid_config,
                 math_renderer,
-            )
+            ))
         };
         #[cfg(not(feature = "layout-grid"))]
-        let (lw, lh, prepared) = prepare_regular_title();
+        let (lw, lh, prepared) = prepare_regular_title()?;
         #[cfg(feature = "layout-grid")]
         let grid_work = target.grid_label_work();
         #[cfg(feature = "layout-grid")]
@@ -342,7 +362,7 @@ pub fn measure_into<'a>(
             if rel.title.is_empty() {
                 (0.0, 0.0, None)
             } else {
-                let label = super::grid::prepare_label_rect(
+                let (label, formula) = super::grid::prepare_label_rect(
                     &rel.title,
                     &rel.id,
                     mermaid_config,
@@ -353,6 +373,12 @@ pub fn measure_into<'a>(
                     meter,
                 )?;
                 let size = label.size;
+                if let Some(formula) = formula {
+                    labels
+                        .prepared_labels
+                        .edge_math
+                        .insert(rel.id.clone(), formula);
+                }
                 labels
                     .prepared_labels
                     .grid_by_id
@@ -360,7 +386,7 @@ pub fn measure_into<'a>(
                 (size.width, size.height, None)
             }
         } else {
-            prepare_regular_title()
+            prepare_regular_title()?
         };
         if let Some(mut label) = prepared {
             let bytes = std::mem::size_of::<(String, ClassPreparedSvgEdgeLabel)>()

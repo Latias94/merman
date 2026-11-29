@@ -328,7 +328,7 @@ fn write_label(
         );
     }
     if html {
-        let content = plan.html.as_ref().map_or("", |label| label.xhtml.as_str());
+        let content = plan.html.as_ref().map_or("", |label| label.xhtml());
         let measured_without_soft_wrap = allow_html_overflow
             && plan.label_type == UsecaseLabelType::Text
             && plan
@@ -843,6 +843,8 @@ pub fn render_usecase_diagram_svg_model(
     ) {
         chrome.extra_attrs = &[("data-layout-fallback", "dagre")];
     }
+    // Keep the root typography properties in Mermaid-compatible SVG. The rules that paint
+    // the labels also carry concrete values for static SVG consumers.
     let actor_font = &css_binding.actor_font;
     let usecase_font = &css_binding.usecase_font;
     let actor_font_size = format!("{}px", fmt(actor_font.font_size));

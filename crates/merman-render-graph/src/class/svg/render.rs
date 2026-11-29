@@ -80,6 +80,7 @@ pub fn render_class_diagram_svg_model_with_config(
         typography_theme,
         node_visual_plan,
         render_config: settings,
+        ..
     } = plan;
     let mermaid_config = effective_config;
     let effective_config = effective_config.as_value();

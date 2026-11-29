@@ -29,6 +29,18 @@ impl OperationLayoutWorkControl {
         }
     }
 
+    #[cfg(feature = "math-labels")]
+    pub fn prepare_renderer_owned_math_label(
+        &self,
+        renderer: &(dyn crate::math::MathRenderer + Send + Sync),
+        request: crate::math::PrepareMathLabelRequest<'_>,
+    ) -> Result<Option<Arc<crate::math::PreparedMathLabel>>> {
+        self.checkpoint()?;
+        renderer
+            .prepare_renderer_owned_label(request, &self.meter)
+            .map_err(Error::from)
+    }
+
     pub fn charge_adapter(&mut self, units: usize) -> Result<()> {
         if let Some(error) = self.rejection.borrow().clone() {
             return Err(error.into());

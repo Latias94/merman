@@ -725,23 +725,31 @@ impl ContrastChecks<'_> {
             1.0,
             TEXT_CONTRAST,
         );
+        let title_backgrounds = [canvas, container];
         if let Some(accent) = title_accent {
-            let ratio = Paint::Solid(accent).minimum_contrast_over(
-                &roles.canvas,
-                1.0,
-                None,
-                self.appearance,
-            );
-            roles.text_title = if ratio >= TEXT_CONTRAST {
-                accent
-            } else {
-                roles.text_primary
+            let readable = |color, (_, paint, canvas): ContrastBackground<'_>| {
+                Paint::Solid(color).minimum_contrast_over(paint, 1.0, canvas, self.appearance)
+                    >= TEXT_CONTRAST
             };
+            let accent_on_canvas = readable(accent, canvas);
+            let primary_on_both = || {
+                title_backgrounds
+                    .into_iter()
+                    .all(|background| readable(roles.text_primary, background))
+            };
+            // If neither can satisfy both surfaces, keep the canvas preference and report the
+            // remaining contrast violation through the ordinary title check.
+            roles.text_title =
+                if accent_on_canvas && (readable(accent, container) || !primary_on_both()) {
+                    accent
+                } else {
+                    roles.text_primary
+                };
         }
         self.check(
             "text.title",
             &mut roles.text_title,
-            &[canvas, container],
+            &title_backgrounds,
             1.0,
             TEXT_CONTRAST,
         );

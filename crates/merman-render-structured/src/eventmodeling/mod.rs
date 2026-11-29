@@ -154,6 +154,13 @@ pub fn prepare_eventmodeling_diagram(
             });
 
         let x = calculate_x(swimlane, previous_swimlane_index, boxes.last());
+        // Interleaving a different swimlane can place the next box over its own lane's
+        // previous box. Keep room for a horizontal relation between their facing edges.
+        let x = if native.is_some() {
+            x.max(swimlane.r + BOX_PADDING)
+        } else {
+            x
+        };
         let r = x + width + BOX_PADDING;
         swimlane.r = x + width;
         swimlane.max_height = swimlane.max_height.max(height);
@@ -251,13 +258,26 @@ pub fn prepare_eventmodeling_diagram(
         .map(|(source_idx, target_idx)| {
             let source = &box_layouts[source_idx];
             let target = &box_layouts[target_idx];
-            let upwards = source.y > target.y;
-            let x1 = source.x + (source.width * 2.0) / 3.0;
-            let x2 = target.x + target.width / 3.0;
-            let (y1, y2) = if upwards {
-                (source.y, target.y + target.height)
+            let (x1, y1, x2, y2) = if native.is_some()
+                && source.swimlane_index == target.swimlane_index
+                && source_idx != target_idx
+            {
+                let y = source.y + source.height.min(target.height) / 2.0;
+                let (start, finish) = if source.x < target.x {
+                    (source.x + source.width, target.x)
+                } else {
+                    (source.x, target.x + target.width)
+                };
+                (start, y, finish, y)
             } else {
-                (source.y + source.height, target.y)
+                let x1 = source.x + (source.width * 2.0) / 3.0;
+                let x2 = target.x + target.width / 3.0;
+                let (y1, y2) = if source.y > target.y {
+                    (source.y, target.y + target.height)
+                } else {
+                    (source.y + source.height, target.y)
+                };
+                (x1, y1, x2, y2)
             };
             EventModelingRelationLayout {
                 source_frame: source.frame_name.clone(),
