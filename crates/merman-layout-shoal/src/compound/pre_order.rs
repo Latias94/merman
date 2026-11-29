@@ -79,7 +79,7 @@ pub(super) fn ordered(
     graph: &Graph,
     hierarchy: &Hierarchy,
     options: &Options,
-    sides: &[Side],
+    (sides, root_returns): (&[Side], Option<&[bool]>),
     expanded: &mut Expanded,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Hints>> {
@@ -106,9 +106,25 @@ pub(super) fn ordered(
         .checked_add(root)
         .ok_or(WorkError::ArithmeticOverflow)?;
     work.charge(items)?;
-    let mut groups = reserved(nodes)?;
     let mut parents = filled(root, None)?;
-    work.charge(nodes)?;
+    work.charge(hierarchy.levels.len())?;
+    let mut same_scope = filled(hierarchy.levels.len(), false)?;
+    same_scope[root] = true;
+    for &parent in &hierarchy.order {
+        work.visit(1)?;
+        for &item in &hierarchy.levels[parent].items {
+            work.visit(1)?;
+            if let Endpoint::Group(id) = item {
+                let id = id.0 as usize;
+                parents[id] = (parent != root).then_some(GroupId(parent as u32));
+                same_scope[id] =
+                    same_scope[parent] && hierarchy.levels[id].direction == graph.direction;
+            }
+        }
+    }
+    work.charge(nodes.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
+    let mut groups = reserved(nodes)?;
+    let mut proxy_node = reserved(nodes)?;
     let mut proxy = Graph {
         direction: graph.direction,
         nodes: reserved(nodes)?,
@@ -116,23 +132,22 @@ pub(super) fn ordered(
     };
     for &original in &graph.nodes {
         work.visit(1)?;
+        let level = original.parent.map_or(root, |id| id.0 as usize);
+        if !same_scope[level] {
+            proxy_node.push(None);
+            continue;
+        }
+        proxy_node.push(Some(crate::NodeId(proxy.nodes.len() as u32)));
         groups.push(original.parent);
         let mut node = crate::NodeSpec {
             parent: None,
             ..original
         };
-        let level = original.parent.map_or(root, |id| id.0 as usize);
-        node.align_flow(hierarchy.levels[level].direction);
+        node.align_flow(graph.direction);
         proxy.nodes.push(node);
     }
-    for (parent, level) in hierarchy.levels[..root].iter().enumerate() {
-        work.visit(1)?;
-        for &item in &level.items {
-            work.visit(1)?;
-            if let Endpoint::Group(id) = item {
-                parents[id.0 as usize] = Some(GroupId(parent as u32));
-            }
-        }
+    if proxy.nodes.is_empty() {
+        return Ok(None);
     }
     work.charge(
         graph
@@ -143,23 +158,35 @@ pub(super) fn ordered(
     )?;
     proxy.edges = reserved(graph.edges.len())?;
     let mut proxy_edge = reserved(graph.edges.len())?;
-    let shares_direction = |node: crate::NodeId| {
-        let level = groups[node.0 as usize].map_or(root, |id| id.0 as usize);
-        hierarchy.levels[level].direction == graph.direction
-    };
-    for &edge in &graph.edges {
+    for (index, &original) in graph.edges.iter().enumerate() {
         work.visit(1)?;
-        if matches!((edge.source, edge.target), (Endpoint::Node(from), Endpoint::Node(to))
-            if from != to && shares_direction(from) && shares_direction(to))
+        if !root_returns.is_some_and(|returns| returns[index])
+            && let (Endpoint::Node(from), Endpoint::Node(to)) = (original.source, original.target)
+            && from != to
+            && let (Some(from), Some(to)) = (proxy_node[from.0 as usize], proxy_node[to.0 as usize])
         {
             proxy_edge.push(Some(proxy.edges.len()));
+            let mut edge = original;
+            edge.source = from.into();
+            edge.target = to.into();
+            if root_returns.is_some() {
+                // The forward corridor owns the order. Captions are seated by its main legs.
+                edge.label = None;
+            }
             proxy.edges.push(edge);
         } else {
             proxy_edge.push(None);
         }
     }
-    let (across, flat_crossings) =
-        flat::compound_order(&proxy, &groups, &parents, options, expanded, work)?;
+    let (across, flat_crossings) = flat::compound_order(
+        &proxy,
+        &groups,
+        &parents,
+        options,
+        root_returns.is_some(),
+        expanded,
+        work,
+    )?;
     let ranks = expanded.order_ranks();
     let chains = expanded.order_chains();
     work.charge(items)?;
@@ -168,26 +195,31 @@ pub(super) fn ordered(
     let mut leaves = filled(hierarchy.levels.len(), Leaves::default())?;
     for &level in hierarchy.order.iter().rev() {
         work.visit(1)?;
+        if !same_scope[level] {
+            continue;
+        }
         let mut group = Leaves::default();
         for &item in &hierarchy.levels[level].items {
             work.visit(1)?;
             let child = match item {
                 Endpoint::Node(id) => {
                     let index = id.0 as usize;
-                    let mean = across[index];
+                    let Some(proxy) = proxy_node[index] else {
+                        continue;
+                    };
+                    let proxy = proxy.0 as usize;
+                    let mean = across[proxy];
                     if !mean.is_finite() {
                         return Err(LayoutError::InvalidInput(
                             "non-finite leaf order coordinate",
                         ));
                     }
-                    if hierarchy.levels[level].direction == graph.direction {
-                        keys[index] = Some(mean);
-                    }
+                    keys[index] = Some(mean);
                     Leaves {
                         count: 1,
                         mean,
-                        first_rank: ranks[index],
-                        last_rank: ranks[index],
+                        first_rank: ranks[proxy],
+                        last_rank: ranks[proxy],
                     }
                 }
                 Endpoint::Group(id) => leaves[id.0 as usize],
@@ -218,6 +250,7 @@ pub(super) fn ordered(
         let (first, last) = flow_sides(hierarchy.levels[border.level].direction);
         if (side == first || side == last)
             && let (Some(index), Endpoint::Node(near)) = (proxy_edge[border.edge], near)
+            && let Some(near) = proxy_node[near.0 as usize]
         {
             let first_face = side == first;
             let group = leaves[border.level];
@@ -306,8 +339,16 @@ mod tests {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         let h = build(graph, options, &mut work).unwrap();
-        let sides = sides::assign(graph, &h, options, &mut work).unwrap();
-        ordered(graph, &h, options, &sides, expanded, &mut work).unwrap()
+        let (sides, root_returns) = sides::assign(graph, &h, options, &mut work).unwrap();
+        ordered(
+            graph,
+            &h,
+            options,
+            (&sides, root_returns.as_deref()),
+            expanded,
+            &mut work,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -365,8 +406,13 @@ mod tests {
     fn an_isolated_rotated_leaf_does_not_disable_same_axis_port_ordering() {
         let mut graph = fan();
         let isolated = GroupId(4);
+        graph.groups[isolated.0 as usize].parent = Some(GroupId(0));
         graph.groups[isolated.0 as usize].direction = Some(Direction::Right);
         let first = graph.nodes.len();
+        let mut options = Options::default();
+        options.group_policy.inherit_crossed_direction = false;
+        let mut expanded = Expanded::default();
+        let before = hints(&graph, &options, &mut expanded).unwrap();
         for seq in first..first + 2 {
             let mut node = NodeSpec::new(
                 Size {
@@ -386,12 +432,11 @@ mod tests {
             offset: 20.0,
         };
         graph.edges.push(local_edge);
-        let mut options = Options::default();
-        options.group_policy.inherit_crossed_direction = false;
-        let mut expanded = Expanded::default();
         let ordered = hints(&graph, &options, &mut expanded).unwrap();
         assert!(ordered.items[..first].iter().all(Option::is_some));
         assert_eq!(ordered.items[first..first + 2], [None, None]);
+        assert_eq!(ordered.items[first + 2..], before.items[first..]);
+        assert_eq!(ordered.ports, before.ports);
         assert!(ordered.ports.iter().all(Option::is_some));
         let layout = crate::layout(&graph, &options).unwrap();
         let source = layout.nodes[first];
@@ -437,11 +482,18 @@ mod tests {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         let h = build(&graph, &options, &mut work).unwrap();
-        let mut sides = sides::assign(&graph, &h, &options, &mut work).unwrap();
+        let (mut sides, root_returns) = sides::assign(&graph, &h, &options, &mut work).unwrap();
         let mut expanded = Expanded::default();
-        let result = ordered(&graph, &h, &options, &sides, &mut expanded, &mut work)
-            .unwrap()
-            .unwrap();
+        let result = ordered(
+            &graph,
+            &h,
+            &options,
+            (&sides, root_returns.as_deref()),
+            &mut expanded,
+            &mut work,
+        )
+        .unwrap()
+        .unwrap();
         let groups: Vec<_> = graph.nodes.iter().map(|node| node.parent).collect();
         let mut proxy = graph.clone();
         for node in &mut proxy.nodes {
@@ -449,9 +501,16 @@ mod tests {
         }
         proxy.groups.clear();
         proxy.edges.drain(..2);
-        let (across, crossings) =
-            flat::compound_order(&proxy, &groups, &[None], &options, &mut expanded, &mut work)
-                .unwrap();
+        let (across, crossings) = flat::compound_order(
+            &proxy,
+            &groups,
+            &[None],
+            &options,
+            false,
+            &mut expanded,
+            &mut work,
+        )
+        .unwrap();
         assert_eq!(crossings, result.flat_crossings);
         let ranks = expanded.order_ranks();
         let last = ranks[0].max(ranks[1]);
@@ -484,9 +543,16 @@ mod tests {
             .unwrap();
         assert_eq!(sides[border], Side::Bottom);
         sides[border] = Side::Top;
-        let changed = ordered(&graph, &h, &options, &sides, &mut expanded, &mut work)
-            .unwrap()
-            .unwrap();
+        let changed = ordered(
+            &graph,
+            &h,
+            &options,
+            (&sides, root_returns.as_deref()),
+            &mut expanded,
+            &mut work,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(changed.ports[border], result.items[3]);
         assert_ne!(changed.ports[border], result.ports[border]);
     }
@@ -517,13 +583,13 @@ mod tests {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         let hierarchy = build(&graph, &options, &mut work).unwrap();
-        let sides = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
+        let (sides, root_returns) = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
         let mut expanded = Expanded::default();
         let hints = ordered(
             &graph,
             &hierarchy,
             &options,
-            &sides,
+            (&sides, root_returns.as_deref()),
             &mut expanded,
             &mut work,
         )
@@ -535,9 +601,16 @@ mod tests {
         for node in &mut proxy.nodes {
             node.parent = None;
         }
-        let (across, _) =
-            flat::compound_order(&proxy, &groups, &[None], &options, &mut expanded, &mut work)
-                .unwrap();
+        let (across, _) = flat::compound_order(
+            &proxy,
+            &groups,
+            &[None],
+            &options,
+            false,
+            &mut expanded,
+            &mut work,
+        )
+        .unwrap();
         let ranks = expanded.order_ranks();
         let first = ranks[1];
         assert_eq!(ranks[0] + 1, first);
@@ -571,27 +644,48 @@ mod tests {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         let h = build(&graph, &opts, &mut work).unwrap();
-        let sides = sides::assign(&graph, &h, &opts, &mut work).unwrap();
+        let (sides, root_returns) = sides::assign(&graph, &h, &opts, &mut work).unwrap();
         let mut expanded = Expanded::default();
         opts.caps.max_ordered_compound_ports = h.borders.len();
         opts.caps.max_ordered_compound_edges = graph.edges.len();
         assert!(
-            ordered(&graph, &h, &opts, &sides, &mut expanded, &mut work)
-                .unwrap()
-                .is_some()
+            ordered(
+                &graph,
+                &h,
+                &opts,
+                (&sides, root_returns.as_deref()),
+                &mut expanded,
+                &mut work
+            )
+            .unwrap()
+            .is_some()
         );
         opts.caps.max_ordered_compound_edges -= 1;
         assert!(
-            ordered(&graph, &h, &opts, &sides, &mut expanded, &mut work)
-                .unwrap()
-                .is_none()
+            ordered(
+                &graph,
+                &h,
+                &opts,
+                (&sides, root_returns.as_deref()),
+                &mut expanded,
+                &mut work
+            )
+            .unwrap()
+            .is_none()
         );
         opts.caps.max_ordered_compound_edges += 1;
         opts.caps.max_ordered_compound_ports -= 1;
         assert!(
-            ordered(&graph, &h, &opts, &sides, &mut expanded, &mut work)
-                .unwrap()
-                .is_none()
+            ordered(
+                &graph,
+                &h,
+                &opts,
+                (&sides, root_returns.as_deref()),
+                &mut expanded,
+                &mut work
+            )
+            .unwrap()
+            .is_none()
         );
         opts.caps.max_ordered_compound_ports += 1;
         opts.group_policy.inherit_crossed_direction = false;
@@ -626,14 +720,15 @@ mod tests {
         let graph = fan();
         let opts = Options::default();
         let h = build(&graph, &opts, &mut Work::new(&mut NoopWorkControl)).unwrap();
-        let sides = sides::assign(&graph, &h, &opts, &mut Work::new(&mut NoopWorkControl)).unwrap();
+        let (sides, root_returns) =
+            sides::assign(&graph, &h, &opts, &mut Work::new(&mut NoopWorkControl)).unwrap();
         let mut expanded = Expanded::default();
         let mut meter = Gate::default();
         let expected = ordered(
             &graph,
             &h,
             &opts,
-            &sides,
+            (&sides, root_returns.as_deref()),
             &mut expanded,
             &mut Work::new(&mut meter),
         )
@@ -649,7 +744,7 @@ mod tests {
                     &graph,
                     &h,
                     &opts,
-                    &sides,
+                    (&sides, root_returns.as_deref()),
                     &mut expanded,
                     &mut Work::new(&mut gate)
                 ),
@@ -659,7 +754,7 @@ mod tests {
                 &graph,
                 &h,
                 &opts,
-                &sides,
+                (&sides, root_returns.as_deref()),
                 &mut expanded,
                 &mut Work::new(&mut NoopWorkControl),
             )

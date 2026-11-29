@@ -25,6 +25,7 @@ pub(super) struct Frame {
     pub(super) ports: Vec<Point>,
     pub(super) stats: LayoutStats,
     pub(super) lane_shells: Vec<(Rect, Option<Point>)>,
+    pub(super) editor_choice: bool,
 }
 
 #[derive(Debug)]
@@ -547,5 +548,6 @@ pub(super) fn level(
         ports,
         stats: drawing.stats,
         lane_shells: Vec::new(),
+        editor_choice: false,
     })
 }

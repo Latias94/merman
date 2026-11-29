@@ -720,6 +720,7 @@ fn finish(
         ports: Vec::new(),
         stats: drawing.stats,
         lane_shells: lane_geometry.rects,
+        editor_choice: false,
     };
     extent.normalize(&mut frame, work)?;
     Ok(frame)

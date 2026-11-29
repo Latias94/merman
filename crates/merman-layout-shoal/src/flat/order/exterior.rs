@@ -1,9 +1,9 @@
-use super::{Face, Fenwick, Order, Place, Ports, crossings, snapshot};
-use crate::flat::{Component, Expanded, Kind, acyclic::Orientation};
+use super::{Face, Fenwick, Order, Ports, crossings, snapshot};
+use crate::flat::{Component, Expanded, Kind, acyclic::Orientation, to_canonical_port};
 use crate::work::{LayoutResult, Work, filled, reserved};
+use crate::{Graph, PortSideHint, Side, WorkError};
 
 // Exact crossing rechecks stay out of the large or heavily expanded paths.
-const MAX_NODES: usize = 48;
 const MAX_EDGES: usize = 96;
 const MAX_VERTICES: usize = 256;
 
@@ -13,6 +13,144 @@ pub(in crate::flat) struct ExteriorLane {
     pub(in crate::flat) right: bool,
 }
 
+/// For a chain of compound boxes, the stitched contacts already define the corridor order.
+/// Give returning edges a continuous exterior column before ordering the caption ranks.
+fn compound_returns(
+    g: &mut Expanded,
+    orientation: &Orientation,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let mut candidates = Vec::new();
+    for (edge, &reversed) in orientation.reversed.iter().enumerate() {
+        work.visit(1)?;
+        if !reversed {
+            continue;
+        }
+        let chain = &g.chains[edge];
+        if chain.len() < 3 {
+            continue;
+        }
+        let (first, last) = ranks(g, edge);
+        work.visit(last - first)?;
+        if !g.layers[first + 1..last].iter().any(|row| {
+            row.first()
+                .is_some_and(|&v| g.kind[v as usize] == Kind::Node)
+        }) {
+            continue;
+        }
+        let start = g.pred.at(chain[1])[0] as usize;
+        let end = g.succ.at(chain[chain.len() - 2])[0] as usize;
+        let start = g.source_offset[start] / g.width[chain[0] as usize].max(1.0);
+        let end = g.target_offset[end] / g.width[chain[chain.len() - 1] as usize].max(1.0);
+        crate::work::push(&mut candidates, (edge, start.midpoint(end)))?;
+    }
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    work.charge_sort(candidates.len())?;
+    candidates.sort_unstable_by(|&(a, first), &(b, second)| {
+        first
+            .abs()
+            .total_cmp(&second.abs())
+            .reverse()
+            .then(a.cmp(&b))
+    });
+    g.exterior_lanes
+        .try_reserve_exact(candidates.len())
+        .map_err(|_| crate::LayoutError::AllocationLimit)?;
+    g.exterior_lanes
+        .extend(candidates.into_iter().map(|(edge, bias)| ExteriorLane {
+            edge,
+            right: bias > 0.0,
+        }));
+    Ok(())
+}
+
+pub(in crate::flat) fn compound_corridors(
+    g: &mut Expanded,
+    c: &Component,
+    orientation: &Orientation,
+    graph: &Graph,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<u64>> {
+    if !c.group_proxies || c.boundaries || c.pinned || !c.loops.is_empty() {
+        return Ok(None);
+    }
+    work.visit(c.nodes.len() + g.rank.len() + g.direct.len() + c.links.len())?;
+    if g.direct.contains(&true)
+        || !c.nodes.iter().all(|node| node.group_proxy)
+        || !g.layers.iter().all(|rank| rank.iter().filter(|&&v| g.kind[v as usize] == Kind::Node).count() <= 1)
+        || !c.links.iter().zip(&orientation.reversed).all(|(link, &reversed)| {
+            let edge = graph.edges[link.edge as usize];
+            let mut ports = [edge.source_port, edge.target_port];
+            if reversed {
+                ports.swap(0, 1);
+            }
+            ports.into_iter().zip([Side::Bottom, Side::Top]).all(|(port, side)| {
+                matches!(to_canonical_port(graph.direction, port), PortSideHint::FixedOffset { side: actual, .. } if actual == side)
+            })
+        })
+    {
+        return Ok(None);
+    }
+    compound_returns(g, orientation, work)?;
+    work.charge(g.rank.len())?;
+    let mut lanes = filled(g.rank.len(), 0i64)?;
+    for (slot, lane) in g.exterior_lanes.iter().enumerate() {
+        let bias = i64::try_from(g.exterior_lanes.len() - slot)
+            .map_err(|_| WorkError::ArithmeticOverflow)?;
+        let chain = &g.chains[lane.edge];
+        work.visit(chain.len())?;
+        for &v in &chain[1..chain.len() - 1] {
+            lanes[v as usize] = if lane.right { bias } else { -bias };
+        }
+    }
+    for chain in &g.chains {
+        work.visit(1)?;
+        if chain.len() == 2 || lanes[chain[1] as usize] != 0 {
+            continue;
+        }
+        // Expanded rows list any real vertex before the dummy and label vertices.
+        if chain.len() != 3
+            || g.layers[g.rank[chain[1] as usize] as usize]
+                .first()
+                .is_some_and(|&v| g.kind[v as usize] == Kind::Node)
+        {
+            g.exterior_lanes.clear();
+            return Ok(None);
+        }
+    }
+    work.charge(g.rank.len())?;
+    let mut keys = filled(g.rank.len(), [0.0; 2])?;
+    for (id, key) in keys.iter_mut().enumerate().skip(c.nodes.len()) {
+        if lanes[id] == 0 {
+            let start = g.pred.at(id as u32)[0] as usize;
+            let finish = g.succ.at(id as u32)[0] as usize;
+            *key = [g.source_offset[start], g.target_offset[finish]];
+        }
+    }
+    // A parallel bundle can incur a crossing only if its two contact orders disagree.
+    // Following either end attains that lower bound; the other end orders ties.
+    for row in &mut g.layers {
+        work.charge_sort(row.len())?;
+        row.sort_unstable_by(|&a, &b| {
+            let (a, b) = (a as usize, b as usize);
+            lanes[a]
+                .cmp(&lanes[b])
+                .then(super::numeric_cmp(keys[a][0], keys[b][0]))
+                .then(super::numeric_cmp(keys[a][1], keys[b][1]))
+                .then(a.cmp(&b))
+        });
+        work.check()?;
+    }
+    let ports = Ports {
+        source: Face::new(g, false, work)?,
+        target: Face::new(g, true, work)?,
+    };
+    let order = Order::from_rows(g, &ports, work)?;
+    crossings(&order, &ports, &mut Fenwick::default(), work).map(Some)
+}
+
 pub(in crate::flat) fn reserve_exterior_lanes(
     g: &mut Expanded,
     c: &Component,
@@ -20,11 +158,7 @@ pub(in crate::flat) fn reserve_exterior_lanes(
     count: u64,
     work: &mut Work<'_>,
 ) -> LayoutResult<u64> {
-    if c.nodes.len() > MAX_NODES
-        || c.links.len() > MAX_EDGES
-        || g.rank.len() > MAX_VERTICES
-        || c.links.len() < c.nodes.len()
-    {
+    if c.links.len() > MAX_EDGES || g.rank.len() > MAX_VERTICES || c.links.len() < c.nodes.len() {
         return Ok(count);
     }
     let Some((order, lanes, count)) = order_lanes(g, c, orientation, count, work)? else {
@@ -39,32 +173,67 @@ pub(in crate::flat) fn reserve_exterior_lanes(
 }
 
 /// A forward edge is a bypass only if its target is reachable by a different forward path.
+struct BypassTargets {
+    words: usize,
+    rows: Vec<u64>,
+}
+
+impl BypassTargets {
+    fn contains(&self, from: u32, to: u32) -> bool {
+        let to = to as usize;
+        self.rows[from as usize * self.words + to / 64] & (1 << (to % 64)) != 0
+    }
+}
+
 fn bypass_targets(
     c: &Component,
     orientation: &Orientation,
     work: &mut Work<'_>,
-) -> LayoutResult<[u64; MAX_NODES]> {
-    let mut successors = [0u64; MAX_NODES];
+) -> LayoutResult<BypassTargets> {
+    // The caller bounds the entire expanded graph, including its real vertices.
+    let nodes = c.nodes.len();
+    let words = nodes.div_ceil(64);
+    let len = nodes * words;
+    work.charge(len * 3)?;
+    let mut successors = filled(len, 0u64)?;
     work.visit(c.links.len())?;
     for (link, &reversed) in c.links.iter().zip(&orientation.reversed) {
         if !reversed {
-            successors[link.from as usize] |= 1 << link.to;
+            let to = link.to as usize;
+            successors[link.from as usize * words + to / 64] |= 1 << (to % 64);
         }
     }
-    let mut reachable = successors;
-    let mut bypass = [0; MAX_NODES];
+    let mut reachable = reserved(len)?;
+    reachable.extend_from_slice(&successors);
+    let mut bypass = filled(len, 0u64)?;
     for &node in orientation.topo.iter().rev() {
-        let node = node as usize;
-        let mut peers = successors[node];
-        work.visit(1 + peers.count_ones() as usize)?;
-        while peers != 0 {
-            let peer = peers.trailing_zeros() as usize;
-            peers &= peers - 1;
-            bypass[node] |= reachable[peer];
+        let first = node as usize * words;
+        work.visit(words * 2)?;
+        for (word, &peers) in successors[first..first + words].iter().enumerate() {
+            let mut peers = peers;
+            while peers != 0 {
+                let peer = word * 64 + peers.trailing_zeros() as usize;
+                peers &= peers - 1;
+                work.visit(words)?;
+                for (at, from) in bypass[first..first + words]
+                    .iter_mut()
+                    .zip(&reachable[peer * words..][..words])
+                {
+                    *at |= *from;
+                }
+            }
         }
-        reachable[node] |= bypass[node];
+        for (at, from) in reachable[first..first + words]
+            .iter_mut()
+            .zip(&bypass[first..first + words])
+        {
+            *at |= *from;
+        }
     }
-    Ok(bypass)
+    Ok(BypassTargets {
+        words,
+        rows: bypass,
+    })
 }
 
 fn order_lanes(
@@ -101,7 +270,7 @@ fn order_lanes(
                 bypass = Some(bypass_targets(c, orientation, work)?);
             }
             let link = c.links[edge];
-            if bypass.as_ref().unwrap()[link.from as usize] & (1 << link.to) == 0 {
+            if !bypass.as_ref().unwrap().contains(link.from, link.to) {
                 continue;
             }
         } else if spanned == 0 {
@@ -125,24 +294,11 @@ fn order_lanes(
     })?;
 
     let n = g.rank.len();
-    work.charge(n + g.layers.len())?;
     let ports = Ports {
         source: Face::new(g, false, work)?,
         target: Face::new(g, true, work)?,
     };
-    let mut order = Order {
-        start: reserved(g.layers.len() + 1)?,
-        ids: reserved(n)?,
-        place: filled(n, Place::default())?,
-    };
-    for row in &g.layers {
-        order.start.push(order.ids.len());
-        order.ids.extend_from_slice(row);
-    }
-    order.start.push(n);
-    for rank in 0..order.ranks() {
-        order.reindex(rank, &ports, work)?;
-    }
+    let mut order = Order::from_rows(g, &ports, work)?;
     let mut accepted = snapshot(&order.ids, work)?;
     let mut trial = snapshot(&order.ids, work)?;
     work.charge(candidates.len())?;
@@ -249,4 +405,54 @@ fn place_lane(
         order.reindex(rank, ports, work)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flat::{prepare_component, validate};
+    use crate::{EdgeSpec, NodeId, NodeSpec, NoopWorkControl, Options, Size};
+
+    #[test]
+    fn feedback_columns_survive_both_old_and_machine_word_size_boundaries() {
+        for count in [48, 49, 64, 65] {
+            let mut graph = Graph::default();
+            for ordinal in 0..count {
+                graph.nodes.push(NodeSpec::new(
+                    Size {
+                        width: 36.,
+                        height: 24.,
+                    },
+                    ordinal,
+                ));
+            }
+            let edge = |from, to| EdgeSpec::new(NodeId(from).into(), NodeId(to).into());
+            graph
+                .edges
+                .extend((0..count - 1).map(|from| edge(from, from + 1)));
+            graph.edges.extend([edge(count - 1, 0), edge(0, count - 1)]);
+            let options = Options::default();
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let components = validate::components(&graph, &options, &mut work).unwrap();
+            let mut expanded = Expanded::default();
+            let (orientation, _) =
+                prepare_component(&components[0], &graph, &options, &mut work, &mut expanded)
+                    .unwrap();
+            let feedback = count as usize - 1;
+            assert!(orientation.reversed[feedback]);
+            assert!(
+                expanded
+                    .exterior_lanes
+                    .iter()
+                    .any(|lane| lane.edge == feedback),
+                "{count} nodes"
+            );
+            assert!(
+                bypass_targets(&components[0], &orientation, &mut work)
+                    .unwrap()
+                    .contains(0, count - 1)
+            );
+        }
+    }
 }

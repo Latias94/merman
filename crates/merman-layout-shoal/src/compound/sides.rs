@@ -24,9 +24,10 @@ pub(super) fn assign(
     hierarchy: &Hierarchy,
     options: &Options,
     work: &mut Work<'_>,
-) -> LayoutResult<Vec<Side>> {
+) -> LayoutResult<(Vec<Side>, Option<Vec<bool>>)> {
     work.charge(hierarchy.borders.len())?;
     let mut sides = filled(hierarchy.borders.len(), Side::Top)?;
+    let mut root_returns = None;
     for (index, border) in hierarchy.borders.iter().enumerate() {
         let (start, end) = flow_sides(hierarchy.levels[border.level].direction);
         let edge = graph.edges[border.edge];
@@ -101,9 +102,28 @@ pub(super) fn assign(
             legs.clone()
                 .map(|leg| (index(leg.source), index(leg.target))),
         );
-        let reversed = flat::orientations(&nodes, &links, options, work)?;
-        for (leg, reversed) in legs.zip(reversed) {
-            let (outgoing, incoming) = if reversed { (start, end) } else { (end, start) };
+        let spans = flat::rank_spans(&nodes, &links, options, work)?;
+        if level_id == graph.groups.len()
+            && hierarchy.lanes.is_none()
+            && options.cycle_policy == crate::CyclePolicy::HybridAdaptive
+            && level.items.len() > 1
+            && serial_groups(
+                hierarchy,
+                level,
+                legs.clone().zip(spans.iter().copied()),
+                work,
+            )?
+        {
+            work.charge(graph.edges.len())?;
+            let mut returns = filled(graph.edges.len(), false)?;
+            for (leg, &span) in legs.clone().zip(&spans) {
+                work.visit(1)?;
+                returns[leg.edge] = span < -1;
+            }
+            root_returns = Some(returns);
+        }
+        for (leg, span) in legs.zip(spans) {
+            let (outgoing, incoming) = if span < 0 { (start, end) } else { (end, start) };
             for (terminal, side) in [(leg.source, outgoing), (leg.target, incoming)] {
                 if let Terminal::Item(_, Some(port)) = terminal {
                     sides[port] = side;
@@ -111,5 +131,44 @@ pub(super) fn assign(
             }
         }
     }
-    Ok(sides)
+    Ok((sides, root_returns))
+}
+
+fn serial_groups<'a>(
+    hierarchy: &Hierarchy,
+    level: &super::hierarchy::Level,
+    spans: impl Iterator<Item = (&'a super::hierarchy::Leg, i64)>,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    use Terminal::Item;
+
+    work.charge(level.items.len())?;
+    let mut peers = filled(level.items.len(), [None; 2])?;
+    let mut gaps = 0;
+    for (leg, span) in spans {
+        work.visit(1)?;
+        let (Item(from @ Endpoint::Group(_), Some(_)), Item(to @ Endpoint::Group(_), Some(_))) =
+            (leg.source, leg.target)
+        else {
+            return Ok(false);
+        };
+        if span < -1 {
+            continue;
+        }
+        if span != 1 {
+            return Ok(false);
+        }
+        let (from, to) = (hierarchy.item_slot(from), hierarchy.item_slot(to));
+        if peers[from][0].is_some_and(|next| next != to)
+            || peers[to][1].is_some_and(|previous| previous != from)
+        {
+            return Ok(false);
+        }
+        if peers[from][0].is_none() {
+            gaps += 1;
+            peers[from][0] = Some(to);
+            peers[to][1] = Some(from);
+        }
+    }
+    Ok(gaps + 1 == level.items.len())
 }

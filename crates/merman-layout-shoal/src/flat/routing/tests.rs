@@ -809,6 +809,50 @@ fn weighted_tracks_obey_crossing_precedence_and_share_mate_or_disjoint_tracks() 
 }
 
 #[test]
+fn nearby_but_distinct_ports_keep_their_track_precedence() {
+    let mut gap = gap(&[(0., 200.), (0.4, 100.)]);
+    let a = gap.pieces[0].span;
+    let b = gap.pieces[1].span;
+    assert!(!a.mates(b) && a.clashes(b));
+    weighed_tracks(
+        &mut gap.pieces,
+        &[0, 1],
+        &mut Work::new(&mut NoopWorkControl),
+    )
+    .unwrap();
+    assert_ne!(gap.pieces[0].track, gap.pieces[1].track);
+}
+
+#[test]
+fn a_shelf_defers_sweep_stems_through_nested_precedence() {
+    // The outer shelf meets the first sweep. The other sweeps only meet their
+    // immediate neighbors. Reverse slot order to exercise propagation in both directions.
+    let mut spans = [(0., 20.), (10., 30.), (20., 40.), (30., 50.)];
+    for reverse in [false, true] {
+        let shelf = if reverse { 3 } else { 0 };
+        let gap = gap(&spans);
+        let mut levels = [CurveLevel::Free; 4];
+        levels[shelf] = CurveLevel::Shelf;
+        grade_shelf_neighbors(
+            &gap.pieces,
+            &[0, 1, 2, 3],
+            &mut levels,
+            &mut Work::new(&mut NoopWorkControl),
+        )
+        .unwrap();
+        assert!(levels.iter().enumerate().all(|(i, &level)| level
+            == if i == shelf {
+                CurveLevel::Shelf
+            } else {
+                CurveLevel::Beside
+            }));
+        spans
+            .iter_mut()
+            .for_each(|span| std::mem::swap(&mut span.0, &mut span.1));
+    }
+}
+
+#[test]
 fn weighted_track_order_matches_an_all_pairs_oracle_including_ties_and_cycles() {
     let mut state = 971u32;
     let mut coordinate = || {
@@ -1149,9 +1193,9 @@ fn disjoint_curved_shelves_center_independently_and_leave_quiet_sweeps_alone() {
 }
 
 #[test]
-fn subpixel_mates_share_a_weighted_curved_shelf_at_either_end() {
+fn exact_mates_share_a_weighted_curved_shelf_at_either_end() {
     for reversed in [false, true] {
-        for (offset, tracks) in [(0.25, 2), (0.5, 3)] {
+        for (offset, tracks) in [(0.0, 2), (0.25, 3), (0.5, 3)] {
             let spans = [(0., 130.), (offset, 145.), (30., 160.)];
             let spans = spans.map(|(from, to)| if reversed { (to, from) } else { (from, to) });
             let mut gap = gap(&spans);

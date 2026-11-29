@@ -233,7 +233,7 @@ fn loop_geometry(
     rect: Rect,
     node: &NodeSpec,
     l: &super::Loop,
-    (nth, side_total): (usize, usize),
+    (nth, side_total, marker_half_width): (usize, usize, f64),
     spec: &EdgeSpec,
     dir: Direction,
     options: &Options,
@@ -262,15 +262,29 @@ fn loop_geometry(
     } else {
         rect.height
     };
-    let offset = if side_total <= 1 {
-        span * 0.25
+    let (outer, fraction) = if side_total <= 1 {
+        (span * 0.25, 1.0)
     } else {
         // Spread multiple same-side self-loops evenly across the usable face span so
         // adjacent arrowheads keep clear separation instead of piling at `0.5 - 0.25/(n+1)`.
         let inset = 5.0_f64.min(span * 0.15);
         let half = (span * 0.5 - inset).max(span * 0.25);
-        half * (2 * nth + 1) as f64 / (2 * side_total - 1) as f64
+        (half, (2 * nth + 1) as f64 / (2 * side_total - 1) as f64)
     };
+    // When the face is too short to supply the full corner clearance, leave whatever
+    // corner room the footprint permits without collapsing every loop to one contact.
+    let safe = if marker_half_width > 0.0 {
+        let within_markers = (span * 0.5 - marker_half_width).max(0.0);
+        let limit = within_markers - options.spacing.corner_clearance;
+        if limit > 0.0 {
+            limit
+        } else {
+            within_markers * 0.5
+        }
+    } else {
+        outer
+    };
+    let offset = if safe > 0.0 { outer.min(safe) } else { outer } * fraction;
     let a = Point {
         x: face,
         y: finite(center.y - offset)?,
@@ -634,10 +648,15 @@ pub(super) fn finish(
             .edges
             .try_reserve(c.loops.len())
             .map_err(|_| LayoutError::AllocationLimit)?;
-        let mut totals = filled(c.nodes.len(), [0usize; 2])?;
+        let mut totals = filled(c.nodes.len(), [(0usize, 0.0_f64); 2])?;
         for l in &c.loops {
             work.visit(1)?;
-            totals[l.node as usize][usize::from(l.right)] += 1;
+            let (count, width) = &mut totals[l.node as usize][usize::from(l.right)];
+            let edge = &graph.edges[l.edge as usize];
+            *count += 1;
+            *width = width
+                .max(edge.start_marker.width)
+                .max(edge.end_marker.width);
         }
         let mut counts = filled(c.nodes.len(), [0usize; 2])?;
         for l in &c.loops {
@@ -646,11 +665,12 @@ pub(super) fn finish(
             let side_idx = usize::from(l.right);
             let count = &mut counts[n][side_idx];
             let spec = &graph.edges[l.edge as usize];
+            let (total, width) = totals[n][side_idx];
             let edge = loop_geometry(
                 drawing.nodes[n],
                 &c.nodes[n],
                 l,
-                (*count, totals[n][side_idx]),
+                (*count, total, width * 0.5),
                 spec,
                 graph.direction,
                 options,

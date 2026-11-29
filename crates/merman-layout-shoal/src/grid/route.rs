@@ -644,7 +644,11 @@ impl Routing<'_> {
             let mut next = cursor + 1;
             let mut inner = first.inner;
             let mut reach = first.marker.length;
-            let mut marker_width = first.marker.width;
+            let mut marker_width = if first.marker.length > 0.0 {
+                first.marker.width
+            } else {
+                0.0
+            };
             let mut count = usize::from(first.offset.is_none());
             while let Some(&i) = indices.get(next) {
                 let site = sites[i];
@@ -654,7 +658,9 @@ impl Routing<'_> {
                 }
                 inner |= site.inner;
                 reach = reach.max(site.marker.length);
-                marker_width = marker_width.max(site.marker.width);
+                if site.marker.length > 0.0 {
+                    marker_width = marker_width.max(site.marker.width);
+                }
                 count += usize::from(site.offset.is_none());
                 next += 1;
             }

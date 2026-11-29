@@ -437,10 +437,15 @@ struct FaceLanes {
 
 impl FaceLanes {
     fn new(graph: &Graph, output: &LayoutOutput, work: &mut Work<'_>) -> LayoutResult<Self> {
-        work.charge(output.edges.len())?;
+        work.charge(
+            output
+                .edges
+                .len()
+                .checked_add(output.border_stitches.len())
+                .ok_or(crate::WorkError::ArithmeticOverflow)?,
+        )?;
         let mut contacts = reserved(output.border_stitches.len())?;
         for seam in &output.border_stitches {
-            work.visit(1)?;
             contacts.push(FaceContact {
                 face: (seam.group, seam.side as u8),
                 edge: seam.edge.0 as usize,
@@ -468,7 +473,9 @@ impl FaceLanes {
             }
         }
         work.charge_sort(contacts.len())?;
-        contacts.sort_unstable_by_key(|contact| (contact.face, contact.edge, contact.point));
+        contacts.sort_unstable_by_key(|contact| {
+            (contact.face, contact.edge, contact.point, contact.stitched)
+        });
         work.check()?;
         Ok(Self {
             corridors: filled(output.edges.len(), None)?,
@@ -886,6 +893,12 @@ fn slide_edits(
     if slides.is_empty() {
         return Ok(Vec::new());
     }
+    work.charge(
+        slides
+            .len()
+            .checked_mul(4)
+            .ok_or(crate::WorkError::ArithmeticOverflow)?,
+    )?;
     let mut order = reserved(slides.len())?;
     order.extend(0..slides.len());
     work.sort(&mut order, |&a, &b| {

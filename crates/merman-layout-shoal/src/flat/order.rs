@@ -12,7 +12,7 @@ use groups::Groups;
 use std::cmp::Ordering;
 use std::ops::Range;
 
-pub(super) use exterior::{ExteriorLane, reserve_exterior_lanes};
+pub(super) use exterior::{ExteriorLane, compound_corridors, reserve_exterior_lanes};
 
 fn numeric_cmp(a: f64, b: f64) -> Ordering {
     if a == b {
@@ -136,6 +136,25 @@ struct Order {
 }
 
 impl Order {
+    fn from_rows(g: &Expanded, ports: &Ports<'_>, work: &mut Work<'_>) -> LayoutResult<Self> {
+        let n = g.rank.len();
+        work.charge(n + g.layers.len())?;
+        let mut order = Self {
+            start: reserved(g.layers.len() + 1)?,
+            ids: reserved(n)?,
+            place: filled(n, Place::default())?,
+        };
+        for row in &g.layers {
+            order.start.push(order.ids.len());
+            order.ids.extend_from_slice(row);
+        }
+        order.start.push(n);
+        for rank in 0..order.ranks() {
+            order.reindex(rank, ports, work)?;
+        }
+        Ok(order)
+    }
+
     fn range(&self, rank: usize) -> Range<usize> {
         self.start[rank]..self.start[rank + 1]
     }
@@ -625,6 +644,14 @@ impl Rules<'_> {
             }
             if let Some(groups) = &mut self.groups {
                 let range = order.range(r);
+                let row = &order.ids[range.clone()];
+                work.visit(row.len())?;
+                if row
+                    .iter()
+                    .all(|&v| groups.owner[v as usize] == groups.owner[row[0] as usize])
+                {
+                    continue;
+                }
                 groups.arrange(
                     &mut order.ids[range],
                     &order.place,

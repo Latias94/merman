@@ -39,6 +39,7 @@ fn compound_order_keeps_nested_siblings_and_their_internal_bend_contiguous() {
         &membership,
         &parents,
         &options,
+        false,
         &mut expanded,
         &mut Work::new(&mut NoopWorkControl),
     )
@@ -92,6 +93,7 @@ fn grouped_zero_crossing_order_and_deep_parent_chains_work_across_disconnected_n
         &membership,
         &parents,
         &Options::default(),
+        false,
         &mut expanded,
         &mut work,
     )
@@ -106,6 +108,7 @@ fn grouped_zero_crossing_order_and_deep_parent_chains_work_across_disconnected_n
             &membership,
             &parents,
             &Options::default(),
+            false,
             &mut expanded,
             &mut work
         ),
@@ -116,6 +119,7 @@ fn grouped_zero_crossing_order_and_deep_parent_chains_work_across_disconnected_n
         &[],
         &[],
         &Options::default(),
+        false,
         &mut expanded,
         &mut work,
     )

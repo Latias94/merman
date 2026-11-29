@@ -660,6 +660,7 @@ fn suggested_on_face(
         sides: &sides,
         items: &[],
         ports: hints,
+        ordered_by_editor: false,
     };
     port_hints(&ctx, &output, PortOrder::Outer, &mut work).unwrap()
 }

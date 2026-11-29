@@ -16,6 +16,94 @@ impl WorkControl for Meter {
 }
 
 #[test]
+fn dense_stitched_tiers_keep_their_captions_inside_the_constrained_work_budget() {
+    use crate::{Direction, Insets, MarkerMetrics, TitlePosition};
+
+    let mut graph = Graph {
+        direction: Direction::Right,
+        ..Graph::default()
+    };
+    for tier in 0..5 {
+        let mut group = GroupSpec::new(tier);
+        group.padding = Insets {
+            top: 24.,
+            right: 8.,
+            bottom: 8.,
+            left: 8.,
+        };
+        group.title = Some(Size {
+            width: 94.,
+            height: 17.,
+        });
+        group.title_position = TitlePosition::TopAuto;
+        graph.groups.push(group);
+        for ordinal in 0..12 {
+            let mut node = NodeSpec::new(
+                Size {
+                    width: 152.,
+                    height: 41.,
+                },
+                tier * 12 + ordinal,
+            );
+            node.parent = Some(GroupId(tier));
+            graph.nodes.push(node);
+        }
+    }
+    let mut add = |from, to, width| {
+        let mut edge = EdgeSpec::new(NodeId(from).into(), NodeId(to).into());
+        edge.label = Some(Size { width, height: 17. });
+        edge.end_marker = MarkerMetrics {
+            length: 8.,
+            width: 8.,
+        };
+        graph.edges.push(edge);
+    };
+    for tier in 0..4 {
+        for ordinal in 0..12 {
+            add(tier * 12 + ordinal, (tier + 1) * 12 + ordinal, 32.);
+        }
+    }
+    for tier in 0..4 {
+        for ordinal in (0..12).step_by(2) {
+            add(tier * 12 + ordinal, (tier + 1) * 12 + ordinal + 1, 32.);
+        }
+    }
+    for ordinal in [0, 3, 6, 9] {
+        add(48 + ordinal, ordinal, 50.);
+    }
+    let mut options = Options::default();
+    options.spacing.node = 50.;
+    options.spacing.rank = 50.;
+    let mut meter = Meter::default();
+    let layout =
+        crate::layout_geometry_with_control(&graph, &options, &mut Default::default(), &mut meter)
+            .unwrap();
+    assert!(meter.0 <= 125_000, "{} work units", meter.0);
+    assert_eq!(layout.edges.len(), 76);
+    assert!(layout.edges.iter().all(|edge| edge.label_center.is_some()));
+    let [first, inner @ .., last] = layout.groups.as_slice() else {
+        panic!("five tier boxes")
+    };
+    assert!((first.rect.y - inner[0].rect.y).abs() < options.spacing.rank);
+    let top = inner
+        .iter()
+        .map(|group| group.rect.y)
+        .fold(f64::INFINITY, f64::min);
+    let bottom = inner
+        .iter()
+        .map(|group| group.rect.y + group.rect.height)
+        .fold(f64::NEG_INFINITY, f64::max);
+    for edge in &layout.edges[72..] {
+        let caption = edge.label_center.unwrap();
+        assert!(caption.x > first.rect.x && caption.x < last.rect.x);
+        assert!(
+            caption.y < top || caption.y > bottom,
+            "return caption at {caption:?}"
+        );
+    }
+}
+
+#[test]
 fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels() {
     let mut graph = Graph::default();
     graph.groups.extend([GroupSpec::new(0), GroupSpec::new(1)]);
@@ -47,6 +135,7 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
         sides: &[],
         items: &keys,
         ports: &[],
+        ordered_by_editor: false,
     };
     let mut updated = keys.clone();
     updated[1] = Some(80.);

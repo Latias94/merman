@@ -24,7 +24,6 @@ use crate::{
 };
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-const IN_LINE: f64 = 0.5;
 const LEVEL_CLEAR: f64 = 8.0;
 const LEVEL_TOUCH: f64 = 4.0;
 const SHELF_MARGIN: f64 = 28.0;
@@ -134,7 +133,7 @@ impl Span {
         self.lo() <= x && x <= self.hi()
     }
     fn mates(self, other: Self) -> bool {
-        (self.from - other.from).abs() < IN_LINE || (self.to - other.to).abs() < IN_LINE
+        self.from == other.from || self.to == other.to
     }
     fn clashes(self, other: Self) -> bool {
         !self.mates(other) && self.lo().max(other.lo()) < self.hi().min(other.hi())
@@ -626,15 +625,8 @@ fn curved_levels(
     levels: &mut [CurveLevel],
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
-    work.charge(
-        ids.len()
-            .checked_mul(SAMPLES + 1)
-            .ok_or(WorkError::ArithmeticOverflow)?,
-    )?;
-    let mut curves = reserved(ids.len())?;
-    for &id in ids {
-        curves.push(sample(pieces[id].span, room));
-    }
+    work.charge(ids.len())?;
+    let mut curves = filled(ids.len(), None)?;
     // None is isolated, Some(false) only meets a shared contact or interval boundary.
     let mut peers = filled(ids.len(), None)?;
     let crossbar_run = room.max(2.0 * MIN_CROSSBAR_ARM);
@@ -675,10 +667,20 @@ fn curved_levels(
         } else {
             LEVEL_TOUCH
         };
-        if crossing
-            || reaches(&curves[left], &curves[right], limit, work)?
-            || reaches(&curves[right], &curves[left], limit, work)?
-        {
+        let near = if crossing {
+            true
+        } else {
+            for (slot, span) in [(left, a), (right, b)] {
+                if curves[slot].is_none() {
+                    work.visit(SAMPLES + 1)?;
+                    curves[slot] = Some(sample(span, room));
+                }
+            }
+            let a = curves[left].as_ref().unwrap();
+            let b = curves[right].as_ref().unwrap();
+            reaches(a, b, limit, work)? || reaches(b, a, limit, work)?
+        };
+        if near {
             levels[left] = CurveLevel::Shelf;
             levels[right] = CurveLevel::Shelf;
         }
@@ -734,28 +736,88 @@ fn curved_levels(
             }
         }
     }
+    grade_shelf_neighbors(pieces, ids, levels, work)
+}
+
+// Moving the stem of a sweep beside a shelf changes which other sweeps can cross it.
+// Propagate the track constraint through each connected set of precedence relations.
+fn grade_shelf_neighbors(
+    pieces: &[Piece],
+    ids: &[usize],
+    levels: &mut [CurveLevel],
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    work.visit(levels.len())?;
+    let shelves = levels
+        .iter()
+        .filter(|&&level| level == CurveLevel::Shelf)
+        .count();
+    if shelves == 0 {
+        return Ok(false);
+    }
+    let mut components = reserved(if shelves == levels.len() {
+        0
+    } else {
+        levels.len()
+    })?;
+    if shelves != levels.len() {
+        work.charge(levels.len())?;
+        components.extend(
+            levels
+                .iter()
+                .enumerate()
+                .map(|(slot, &level)| (slot, 1, level == CurveLevel::Shelf)),
+        );
+    }
+    fn root(
+        components: &mut [(usize, usize, bool)],
+        mut slot: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<usize> {
+        while components[slot].0 != slot {
+            work.visit(1)?;
+            let parent = components[slot].0;
+            components[slot].0 = components[parent].0;
+            slot = components[slot].0;
+        }
+        Ok(slot)
+    }
     let (mut crossed, mut alongside) = (0u64, 0u64);
-    meetings(pieces, ids, work, |left, right, _| {
+    meetings(pieces, ids, work, |left, right, work| {
         let (a, b) = (pieces[ids[left]].span, pieces[ids[right]].span);
         let left_shelf = levels[left] == CurveLevel::Shelf;
         let right_shelf = levels[right] == CurveLevel::Shelf;
-        match (left_shelf, right_shelf) {
-            (true, true) if a.clashes(b) => {
+        if left_shelf && right_shelf {
+            if a.clashes(b) {
                 if (a.from < b.from) != (a.to < b.to) {
                     crossed += 1;
                 } else {
                     alongside += 1;
                 }
             }
-            (true, false) | (false, true)
-                if !a.mates(b) && a.crossings_above(b) != b.crossings_above(a) =>
-            {
-                levels[if left_shelf { right } else { left }] = CurveLevel::Beside;
+        } else if !a.mates(b) && a.crossings_above(b) != b.crossings_above(a) {
+            let mut left = root(&mut components, left, work)?;
+            let mut right = root(&mut components, right, work)?;
+            if left != right {
+                if components[left].1 < components[right].1 {
+                    std::mem::swap(&mut left, &mut right);
+                }
+                components[right].0 = left;
+                components[left].1 += components[right].1;
+                components[left].2 |= components[right].2;
             }
-            _ => {}
         }
         Ok(())
     })?;
+    if !components.is_empty() {
+        work.charge(levels.len())?;
+        for (slot, level) in levels.iter_mut().enumerate() {
+            let component = root(&mut components, slot, work)?;
+            if *level == CurveLevel::Free && components[component].2 {
+                *level = CurveLevel::Beside;
+            }
+        }
+    }
     Ok(crossed > alongside)
 }
 
