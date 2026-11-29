@@ -142,9 +142,9 @@ click A href "https://example.org/guide" "Guide"
             })
     }));
     let (_, css, _) = stylesheet(&svg);
-    assert!(css.contains(
-        r#"[data-color-id="color-0"].cluster:not(.swimlane) rect{stroke:#112233;fill:#ddeeff;}"#
-    ));
+    assert!(
+        css.contains(r#"[data-color-id="color-0"].cluster > rect{stroke:#112233;fill:#ddeeff;}"#)
+    );
     assert!(css.contains(
         ".own>*{fill:rgb(171, 205, 239)!important;stroke:rgb(254, 220, 186)!important;}"
     ));

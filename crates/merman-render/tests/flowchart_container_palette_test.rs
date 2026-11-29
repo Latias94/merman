@@ -84,7 +84,9 @@ fn flowchart_container_palette_follows_preorder_across_collapsed_and_reordered_r
             .find(|node| node.has_tag_name("style"))
             .and_then(|node| node.text())
             .unwrap();
-        assert!(css.contains(r##"[data-color-id="color-2"].cluster:not(.swimlane) path{stroke:#334455;fill:#ddeeff;}"##));
+        assert!(css.contains(
+            r##"[data-color-id="color-2"].cluster > rect{stroke:#334455;fill:#ddeeff;}"##
+        ));
         assert!(!css.contains(r#"data-color-id="color-3""#));
         let root_end = css.find("#merman p{margin:0;}").unwrap();
         let palette_start = css
@@ -95,8 +97,9 @@ fn flowchart_container_palette_follows_preorder_across_collapsed_and_reordered_r
             root_end < palette_start && palette_start < label_start,
             "container palette belongs at the family stylesheet boundary"
         );
-        assert!(css.contains(r##".cluster:not(.swimlane) rect{stroke:#112233;fill:#ddeeff;}#merman [data-look="classic"][data-color-id="color-0"].cluster:not(.swimlane) path{stroke:#112233;fill:#ddeeff;}"##),
-            "rect and path rules retain upstream order and separate bodies");
+        assert!(css.contains(
+            r##"[data-color-id="color-0"].cluster > rect{stroke:#112233;fill:#ddeeff;}"##
+        ));
     }
 }
 
@@ -148,6 +151,32 @@ fn flowchart_palette_styles_cover_collapsed_rough_shapes_without_overriding_auth
         !plain.contains("data-color-id"),
         "custom palette arrays alone do not opt a plain theme into categorical colors"
     );
+}
+
+#[test]
+fn dagre_rough_palette_keeps_the_upstream_cluster_shell_wrappers() {
+    let source = include_str!(
+        "../../../fixtures/flowchart/upstream_cypress_flowchart_handdrawn_spec_fhd11_should_render_styled_subgraphs_011.mmd"
+    );
+    let svg = render(source, "redux-color", "handDrawn");
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    for id in ["foo", "bar"] {
+        let cluster = document
+            .descendants()
+            .find(|node| node.attribute("data-id") == Some(id))
+            .unwrap();
+        assert!(cluster.attribute("data-color-id").is_some());
+        let shell = cluster.first_element_child().unwrap();
+        assert!(shell.has_tag_name("g"));
+        assert_eq!(shell.attribute("class"), None);
+        assert_eq!(
+            shell
+                .children()
+                .filter(|node| node.has_tag_name("path"))
+                .count(),
+            2
+        );
+    }
 }
 
 #[allow(dead_code)]

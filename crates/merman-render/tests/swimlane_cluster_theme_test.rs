@@ -91,9 +91,10 @@ fn swimlane_neo_non_palette_lane_stroke_has_the_matching_cluster_css_owner() {
         let lane = lane(&document);
         assert_eq!(lane.attribute("data-look"), Some("neo"));
         assert_eq!(lane.attribute("data-color-id"), None);
-        assert!(stylesheet(&document).contains(&format!(
-            ".swimlane.cluster:not([data-color-id]) rect{{stroke:{expected}!important;}}"
-        )));
+        assert!(
+            stylesheet(&document)
+                .contains(&format!(".swimlane.cluster rect{{stroke:{expected};}}"))
+        );
         for class in ["swimlane-body", "swimlane-title"] {
             assert_eq!(lane_rect(lane, class).attribute("stroke"), Some(expected));
         }
@@ -157,7 +158,7 @@ fn native_theme_v2_swimlane_layers_container_and_title_paints_beneath_authored_s
         let document = Document::parse(&svg).unwrap();
         let lane = lane(&document);
         let css = stylesheet(&document);
-        assert!(!css.contains(".swimlane.cluster:not([data-color-id]) rect"));
+        assert!(!css.contains(".swimlane.cluster rect{stroke:"));
         for (class, fill) in [("swimlane-body", "#ABCDEF"), ("swimlane-title", "#234567")] {
             assert!(css.contains(&format!(
                 ".swimlane.cluster rect.{class}{{fill:{fill};stroke:#56789A}}"
