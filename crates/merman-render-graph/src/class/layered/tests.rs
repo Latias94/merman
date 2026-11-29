@@ -19,8 +19,9 @@ use serde_json::json;
 
 use super::*;
 use crate::class::{
-    ClassNodeVisualPlan, ClassRelationThemePlan, ClassRoutePlan, ClassSvgContext, ClassSvgRoute,
-    ClassTextThemePlan, class_layout_work_units, render_class_diagram_svg_model_with_config,
+    ClassNodeVisualPlan, ClassRelationThemePlan, ClassRenderPlan, ClassRoutePlan, ClassSvgContext,
+    ClassSvgRoute, ClassTextThemePlan, class_layout_work_units,
+    render_class_diagram_svg_model_with_config,
 };
 
 const COMPOUND: &str = "\
@@ -101,24 +102,24 @@ fn prepare(
 fn render(
     parsed: &PresentationDiagram,
     layout: &ClassDiagramLayout,
-    labels: &ClassPreparedLabels,
+    labels: ClassPreparedLabels,
     work: &OperationWorkMeter,
 ) -> Result<String> {
     let model = model(parsed);
     let config = &parsed.metadata().effective_config;
     let typography = ClassTextThemePlan::resolve(None, config);
-    let settings = ClassRenderConfig::resolve(config, &typography);
-    let relations = ClassRelationThemePlan::resolve(None, config, None);
-    let visual = ClassNodeVisualPlan::resolve(model, work)?;
+    let plan = ClassRenderPlan {
+        labels,
+        render_config: ClassRenderConfig::resolve(config, &typography),
+        relation_theme: ClassRelationThemePlan::resolve(None, config, None),
+        typography_theme: typography,
+        node_visual_plan: ClassNodeVisualPlan::resolve(model, work)?,
+    };
     let diagram_id = SvgId::new("class-layered").unwrap();
     render_class_diagram_svg_model_with_config(
         layout,
-        labels,
         model,
-        &relations,
-        &typography,
-        &visual,
-        &settings,
+        &plan,
         config,
         parsed.metadata().title.as_deref(),
         &DeterministicTextMeasurer::default(),
@@ -252,7 +253,7 @@ fn compound_dom_keeps_source_slots_styles_and_cardinalities() {
             layout.edges[1].start_label_right.is_some() && layout.edges[1].end_label_left.is_some()
         );
         assert!(layout.edges[4].points.len() >= 4);
-        let svg = render(&parsed, &layout, &labels, &work).unwrap();
+        let svg = render(&parsed, &layout, labels, &work).unwrap();
         let doc = roxmltree::Document::parse(&svg).unwrap();
         assert_eq!(doc.root_element().attribute("data-layout-fallback"), None);
         let group = |class| {
@@ -381,7 +382,7 @@ fn line_hops_change_strokes_without_changing_route_data() {
         );
         let work = meter();
         let (layout, labels) = prepare(&parsed, &work).unwrap().unwrap();
-        let svg = render(&parsed, &layout, &labels, &work).unwrap();
+        let svg = render(&parsed, &layout, labels, &work).unwrap();
         roxmltree::Document::parse(&svg)
             .unwrap()
             .descendants()
@@ -409,7 +410,7 @@ fn exact_limits_and_sticky_cancellation_never_request_dagre() {
     let work = meter();
     let (layout, labels) = prepare(&parsed, &work).unwrap().unwrap();
     let layout_work = work.used();
-    let svg = render(&parsed, &layout, &labels, &work).unwrap();
+    let svg = render(&parsed, &layout, labels, &work).unwrap();
     let cumulative_work = work.used();
     let cap = |id, max| {
         Arc::new(OperationWorkMeter::new(
@@ -418,7 +419,7 @@ fn exact_limits_and_sticky_cancellation_never_request_dagre() {
     };
     let run = |work: Arc<_>| {
         let (layout, labels) = prepare(&parsed, &work)?.expect("Layered layout");
-        render(&parsed, &layout, &labels, &work)
+        render(&parsed, &layout, labels, &work)
     };
     let units = ResourceLimitId::MaxLayoutWorkUnits;
     assert!(

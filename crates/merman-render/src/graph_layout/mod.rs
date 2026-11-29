@@ -80,7 +80,6 @@ pub(crate) use merman_render_flow::graph::{AxisRoutes, RouteTopology};
 #[derive(Clone, Debug, Default)]
 #[cfg(any(
     feature = "diagram-agentflow",
-    feature = "diagram-class",
     feature = "diagram-flowchart",
     all(feature = "diagram-requirement", feature = "layout-shoal"),
     feature = "diagram-swimlane"
@@ -111,7 +110,6 @@ pub(crate) enum RouteContract {
         feature = "layout-elk",
         any(
             feature = "diagram-agentflow",
-            feature = "diagram-class",
             feature = "diagram-flowchart",
             feature = "diagram-swimlane"
         )
@@ -120,7 +118,6 @@ pub(crate) enum RouteContract {
     #[cfg(all(
         feature = "layout-grid",
         any(
-            feature = "diagram-class",
             feature = "diagram-flowchart",
             feature = "diagram-swimlane",
             feature = "diagram-agentflow"
@@ -143,16 +140,12 @@ pub(crate) enum RouteContract {
         )
     ))]
     CanonicalAxis(std::sync::Arc<AxisRoutes>),
-    #[cfg(all(
-        feature = "layout-shoal",
-        any(feature = "diagram-class", feature = "diagram-requirement")
-    ))]
+    #[cfg(all(feature = "layout-shoal", feature = "diagram-requirement"))]
     CanonicalGraph(std::sync::Arc<canonical::CanonicalRoutes>),
 }
 
 #[cfg(any(
     feature = "diagram-agentflow",
-    feature = "diagram-class",
     feature = "diagram-flowchart",
     all(feature = "diagram-requirement", feature = "layout-shoal"),
     feature = "diagram-swimlane"
@@ -160,7 +153,6 @@ pub(crate) enum RouteContract {
 impl RouteContract {
     #[cfg(any(
         feature = "diagram-agentflow",
-        feature = "diagram-class",
         feature = "diagram-flowchart",
         feature = "diagram-swimlane"
     ))]

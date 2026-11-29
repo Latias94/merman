@@ -14,13 +14,13 @@ use std::sync::Arc;
 mod box_measure;
 pub(crate) mod config;
 #[cfg(feature = "layout-dagre")]
-pub mod dagre;
+mod dagre;
 #[cfg(feature = "layout-elk")]
-pub mod elk_layout;
+mod elk_layout;
 #[cfg(feature = "layout-grid")]
-pub mod grid;
+mod grid;
 #[cfg(feature = "layout-layered")]
-pub mod layered;
+mod layered;
 #[cfg(any(
     feature = "layout-dagre",
     feature = "layout-elk",
@@ -32,9 +32,12 @@ pub mod measured;
 mod model;
 mod native_theme;
 pub(crate) mod node_binding;
+mod preparation;
 mod svg;
 use self::box_measure::{ClassBoxMeasureCtx, class_box_dimensions};
 pub use self::config::{ClassLayoutSettings, ClassRenderConfig};
+#[cfg(feature = "layout-dagre")]
+pub use self::dagre::debug_build_graph as debug_build_class_dagre_graph;
 pub(crate) use self::native_theme::ClassNativeStyle;
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 pub use layout_projection::terminal_path_for_edge;
@@ -54,11 +57,10 @@ pub use model::{
     ClassRenderTree,
 };
 pub use node_binding::ClassNodeVisualPlan;
+pub use preparation::{ClassPreparation, ClassRenderPlan, ClassRoutePlan};
 #[cfg(feature = "layout-shoal")]
 pub use svg::{ClassCanonicalEdge, ClassCanonicalRoutes, class_canonical_marker};
-pub use svg::{
-    ClassRoutePlan, ClassSvgContext, ClassSvgRoute, render_class_diagram_svg_model_with_config,
-};
+pub use svg::{ClassSvgContext, ClassSvgRoute, render_class_diagram_svg_model_with_config};
 mod theme;
 use theme::ClassCssThemeBinding;
 pub use theme::{ClassRelationThemePlan, ClassTextThemePlan};
@@ -560,7 +562,7 @@ pub struct ClassPreparedLabels {
 #[cfg(all(feature = "layout-layered", feature = "layout-dagre"))]
 impl ClassPreparedLabels {
     /// Marks the fresh Dagre artifact when the caller admitted a retry from Layered.
-    pub fn mark_layered_dagre_fallback(&mut self) {
+    fn mark_layered_dagre_fallback(&mut self) {
         self.layered = layered::Paint::DagreFallback;
     }
 }

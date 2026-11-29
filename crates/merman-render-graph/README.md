@@ -9,12 +9,13 @@ preparation, and complete SVG emission. The bundled Swimlane adapter uses the sh
 kernel without enabling the Flow renderer. The facade selects and admits the backend, supplies the
 operation context and any canonical Shoal geometry, and applies terminal SVG policies.
 
-The `diagram-class` feature owns Class style binding, label preparation, and complete SVG
-emission. The facade selects the layout backend and supplies measurement services, the
-createText image-sizing policy, and canonical routes. `layout-dagre` and `layout-elk` enable
-the respective Class adapters. For Dagre, the renderer owns the typed terminal-label
-measurements and the solver carries only their index. The debug graph still exposes
-terminal measurements through its original metadata fields.
+The `diagram-class` feature owns Class theme binding, label and layout preparation, and
+complete SVG emission. The facade selects and admits the layout backend and supplies
+measurement services, the createText image-sizing policy, and canonical Shoal routes. Class
+dispatches the non-Shoal adapters and keeps a Layered-to-Dagre retry on the same operation
+budget, subject to the facade's Dagre policy. Dagre carries an index into the renderer's
+typed terminal-label measurements. The debug graph still exposes them through its
+original metadata fields.
 
 The `diagram-c4` feature owns C4 style and text preparation, grid layout, and complete SVG
 emission. The facade supplies routed geometry when the operation selects Shoal.

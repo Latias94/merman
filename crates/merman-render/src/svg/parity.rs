@@ -961,20 +961,7 @@ fn render_builtin_family_artifact_raw(
         ),
         #[cfg(feature = "diagram-class")]
         BuiltinFamilyArtifact::Class(artifact) => {
-            class::render_class_diagram_svg_model_with_config(
-                artifact.pair().layout(),
-                artifact.prepared_labels(),
-                artifact.route_contract(),
-                artifact.pair().semantic(),
-                artifact.relation_theme(),
-                artifact.typography_theme(),
-                artifact.node_visual_plan(),
-                artifact.render_config(),
-                effective_config,
-                title,
-                measurer,
-                options,
-            )
+            class::render(artifact, effective_config, title, measurer, options)
         }
         #[cfg(feature = "diagram-sequence")]
         BuiltinFamilyArtifact::Sequence(pair) => {

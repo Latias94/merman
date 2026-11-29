@@ -329,8 +329,6 @@ pub const fn math_available() -> bool {
 use crate::environment::RenderSession;
 use crate::environment::{RoutedTextMeasurer, TextMeasurementPhase};
 use merman_model::OperationPhase;
-#[cfg(feature = "diagram-class")]
-use merman_model::families::class::ClassDiagram;
 #[cfg(any(
     feature = "diagram-flowchart",
     feature = "diagram-swimlane",
@@ -630,99 +628,6 @@ impl std::ops::Deref for LayoutExecution<'_> {
     }
 }
 
-#[cfg(feature = "diagram-class")]
-#[cfg_attr(
-    not(any(
-        feature = "layout-dagre",
-        feature = "layout-elk",
-        feature = "layout-grid",
-        feature = "layout-layered",
-        feature = "layout-shoal"
-    )),
-    allow(
-        unused_variables,
-        reason = "The Class admission entry point also exists without a solver."
-    )
-)]
-pub(crate) fn layout_class_typed_by_engine(
-    model: &ClassDiagram,
-    effective_config: &merman_model::presentation::PresentationConfig,
-    options: &LayoutExecution<'_>,
-    render_config: &crate::class::ClassRenderConfig,
-) -> Result<(
-    model::ClassDiagramLayout,
-    class::ClassPreparedLabels,
-    graph_layout::RouteContract,
-)> {
-    #[cfg(any(
-        feature = "layout-dagre",
-        feature = "layout-elk",
-        feature = "layout-shoal"
-    ))]
-    use {graph_layout::RouteContract, layout_backend::GraphLayoutBackend};
-
-    options
-        .work_meter_ref()
-        .preflight_class_complexity(model, OperationPhase::Layout)?;
-    let mut work_control = layout_work::OperationLayoutWorkControl::new(options.work_meter());
-    let preparation_work = class::class_layout_work_units(model, &work_control)?;
-    work_control.charge_adapter(preparation_work)?;
-    let backend = options.layout_backend();
-    backend.validate_rootless_graph()?;
-    match backend {
-        #[cfg(feature = "layout-grid")]
-        layout_backend::GraphLayoutBackend::Grid => class::layout_grid(
-            model,
-            effective_config,
-            options,
-            render_config,
-            &work_control,
-        ),
-        #[cfg(feature = "layout-layered")]
-        layout_backend::GraphLayoutBackend::Layered => class::layout_layered(
-            model,
-            effective_config,
-            options,
-            render_config,
-            &mut work_control,
-        ),
-        #[cfg(feature = "layout-shoal")]
-        GraphLayoutBackend::Shoal => class::shoal::layout(
-            model,
-            effective_config,
-            options,
-            render_config,
-            &mut work_control,
-        )
-        .map(|(layout, labels, routes)| (layout, labels, RouteContract::canonical_graph(routes))),
-        #[cfg(feature = "layout-elk")]
-        GraphLayoutBackend::Elk(algorithm) => {
-            class::layout_class_diagram_elk_typed_with_config_and_operation_seed(
-                model,
-                effective_config,
-                options.text_measurer(),
-                options.math_renderer(),
-                options.elk_operation_seed(),
-                algorithm,
-                render_config,
-                &mut work_control,
-            )
-            .map(|(layout, labels)| (layout, labels, RouteContract::ElkParity))
-        }
-        #[cfg(feature = "layout-dagre")]
-        GraphLayoutBackend::Dagre => class::layout_class_diagram_typed_with_config(
-            model,
-            effective_config,
-            options.text_measurer(),
-            options.math_renderer(),
-            render_config,
-            &mut work_control,
-        )
-        .map(|(layout, labels)| (layout, labels, RouteContract::DagreParity)),
-        _ => Err(backend.unavailable_for(options.family_id().as_str())),
-    }
-}
-
 #[cfg(all(test, feature = "layout-elk"))]
 #[cfg(any(
     feature = "diagram-flowchart",
@@ -962,13 +867,7 @@ mod tests {
         let RenderSemanticModel::Class(model) = parsed.model() else {
             panic!("expected class render model");
         };
-        let typography_theme =
-            crate::class::ClassTextThemePlan::resolve(None, &parsed.metadata().effective_config);
-        let render_config = crate::class::ClassRenderConfig::resolve(
-            &parsed.metadata().effective_config,
-            &typography_theme,
-        );
-        layout_class_typed_by_engine(
+        class::prepare_class_diagram(
             model,
             &parsed.metadata().effective_config,
             &LayoutExecution::unthemed_for_test(
@@ -982,7 +881,6 @@ mod tests {
                 )
                 .unwrap(),
             ),
-            &render_config,
         )
         .expect("class layout")
         .0

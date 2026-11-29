@@ -158,7 +158,7 @@ fn missing_paint_geometry(edge_id: &str) -> Error {
     }
 }
 
-#[cfg(any(feature = "diagram-class", feature = "diagram-requirement"))]
+#[cfg(feature = "diagram-requirement")]
 impl super::RouteContract {
     pub(crate) fn canonical_graph(routes: CanonicalRoutes) -> Self {
         Self::CanonicalGraph(std::sync::Arc::new(routes))

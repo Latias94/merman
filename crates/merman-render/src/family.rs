@@ -415,12 +415,8 @@ impl<'parsed, L> FlowchartFamilyArtifact<'parsed, L> {
 #[cfg(feature = "diagram-class")]
 pub(crate) struct ClassFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed ClassDiagram, ClassDiagramLayout>,
-    prepared_labels: crate::class::ClassPreparedLabels,
-    route_contract: crate::graph_layout::RouteContract,
-    relation_theme: crate::class::ClassRelationThemePlan,
-    typography_theme: crate::class::ClassTextThemePlan,
-    render_config: crate::class::ClassRenderConfig,
-    node_visual_plan: crate::class::ClassNodeVisualPlan,
+    routes: crate::class::ClassRoutes,
+    render_plan: merman_render_graph::class::ClassRenderPlan,
 }
 
 #[derive(Debug)]
@@ -461,32 +457,16 @@ impl<'parsed> C4FamilyArtifact<'parsed> {
 
 #[cfg(feature = "diagram-class")]
 impl<'parsed> ClassFamilyArtifact<'parsed> {
-    pub(crate) const fn prepared_labels(&self) -> &crate::class::ClassPreparedLabels {
-        &self.prepared_labels
-    }
-
-    pub(crate) const fn route_contract(&self) -> &crate::graph_layout::RouteContract {
-        &self.route_contract
-    }
-
-    pub(crate) const fn render_config(&self) -> &crate::class::ClassRenderConfig {
-        &self.render_config
-    }
-
-    pub(crate) const fn node_visual_plan(&self) -> &crate::class::ClassNodeVisualPlan {
-        &self.node_visual_plan
-    }
-
     pub(crate) const fn pair(&self) -> &FamilyPair<&'parsed ClassDiagram, ClassDiagramLayout> {
         &self.pair
     }
 
-    pub(crate) const fn relation_theme(&self) -> &crate::class::ClassRelationThemePlan {
-        &self.relation_theme
+    pub(crate) const fn routes(&self) -> &crate::class::ClassRoutes {
+        &self.routes
     }
 
-    pub(crate) const fn typography_theme(&self) -> &crate::class::ClassTextThemePlan {
-        &self.typography_theme
+    pub(crate) const fn render_plan(&self) -> &merman_render_graph::class::ClassRenderPlan {
+        &self.render_plan
     }
 }
 
@@ -2209,10 +2189,7 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                 artifact.shoal().map(|geometry| geometry.placement())
             }
             #[cfg(all(feature = "layout-shoal", feature = "diagram-class"))]
-            BuiltinFamilyArtifact::Class(artifact) => artifact
-                .route_contract()
-                .canonical_routes()
-                .map(|routes| &routes.placement),
+            BuiltinFamilyArtifact::Class(artifact) => artifact.routes().placement(),
             #[cfg(all(feature = "layout-shoal", feature = "diagram-state"))]
             BuiltinFamilyArtifact::State(artifact) => artifact.routes().placement(),
             #[cfg(all(feature = "layout-shoal", feature = "diagram-er"))]

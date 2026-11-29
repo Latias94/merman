@@ -7,6 +7,7 @@ use super::nodes::{
 use super::root::{CLASS_GRAPH_MARGIN_PX, write_class_svg_document};
 use super::viewbox::{ClassViewBoxContext, class_viewbox};
 use super::*;
+use crate::class::{ClassRenderPlan, ClassRoutePlan};
 use merman_render_core::svg_output::timing::RenderTimings;
 
 #[cfg(feature = "layout-shoal")]
@@ -47,14 +48,6 @@ pub struct ClassCanonicalRoutes<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub enum ClassRoutePlan {
-    Parity,
-    Elk,
-    #[cfg(feature = "layout-grid")]
-    Grid(merman_render_core::graph_layout::mermaid_grid::GridPaint),
-}
-
-#[derive(Clone, Copy)]
 pub enum ClassSvgRoute<'a> {
     Prepared(&'a ClassRoutePlan),
     #[cfg(feature = "layout-shoal")]
@@ -72,23 +65,22 @@ pub struct ClassSvgContext<'a> {
     pub route: ClassSvgRoute<'a>,
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "The SVG writer receives prepared geometry, styles, and operation inputs."
-)]
 pub fn render_class_diagram_svg_model_with_config(
     layout: &ClassDiagramLayout,
-    prepared_labels: &crate::class::ClassPreparedLabels,
     model: &ClassSvgModel,
-    relation_theme: &crate::class::ClassRelationThemePlan,
-    typography_theme: &crate::class::ClassTextThemePlan,
-    node_visual_plan: &crate::class::ClassNodeVisualPlan,
-    render_config: &crate::class::ClassRenderConfig,
+    plan: &ClassRenderPlan,
     effective_config: &merman_model::presentation::PresentationConfig,
     diagram_title: Option<&str>,
     measurer: &dyn TextMeasurer,
     options: ClassSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
+    let ClassRenderPlan {
+        labels: prepared_labels,
+        relation_theme,
+        typography_theme,
+        node_visual_plan,
+        render_config: settings,
+    } = plan;
     let mermaid_config = effective_config;
     let effective_config = effective_config.as_value();
     let timing = options.timing;
@@ -104,7 +96,6 @@ pub fn render_class_diagram_svg_model_with_config(
 
     let build_ctx_guard = timing.section(&mut timings.build_ctx);
     let hand_drawn_seed = options.hand_drawn_seed;
-    let settings = render_config;
     #[cfg(feature = "layout-shoal")]
     let canonical_routes = match options.route {
         ClassSvgRoute::Canonical(routes) => Some(routes),

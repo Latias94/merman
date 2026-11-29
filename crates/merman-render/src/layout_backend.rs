@@ -7,6 +7,7 @@ pub(crate) use merman_render_core::layout_backend::{ElkRootAlgorithm, GraphLayou
 use serde_json::Value;
 
 #[cfg(any(
+    feature = "diagram-class",
     feature = "diagram-er",
     feature = "diagram-requirement",
     feature = "diagram-state",

@@ -66,6 +66,4 @@ type ClassSvgInterface<'a> = merman_model::families::class::ClassInterfaceRender
 mod render;
 #[cfg(feature = "layout-shoal")]
 pub use render::{ClassCanonicalEdge, ClassCanonicalRoutes};
-pub use render::{
-    ClassRoutePlan, ClassSvgContext, ClassSvgRoute, render_class_diagram_svg_model_with_config,
-};
+pub use render::{ClassSvgContext, ClassSvgRoute, render_class_diagram_svg_model_with_config};

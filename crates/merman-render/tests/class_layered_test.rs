@@ -34,7 +34,10 @@ mod layered {
     use super::*;
     use merman_render::{
         DiagramFamilyId, LayoutOptions, RenderCapability, RenderCapabilityPolicy,
-        family::FamilyRenderArtifact, model::ClassDiagramLayout, svg::SvgRenderOptions,
+        RenderResourcePolicy, ResourceLimitId,
+        family::{FamilyRenderArtifact, RenderedFamilySvg},
+        model::ClassDiagramLayout,
+        svg::SvgRenderOptions,
     };
     use serde_json::json;
 
@@ -43,18 +46,14 @@ mod layered {
         family::prepare(parsed, &LayoutOptions::default(), session)
     }
 
-    fn svg(artifact: FamilyRenderArtifact<'_>) -> String {
-        artifact
-            .render_svg(
-                &SvgRenderOptions {
-                    diagram_id: Some("layered-class".into()),
-                    ..Default::default()
-                },
-                &Default::default(),
-            )
-            .unwrap()
-            .svg()
-            .to_owned()
+    fn render_svg(artifact: FamilyRenderArtifact<'_>) -> merman_render::Result<RenderedFamilySvg> {
+        artifact.render_svg(
+            &SvgRenderOptions {
+                diagram_id: Some("layered-class".into()),
+                ..Default::default()
+            },
+            &Default::default(),
+        )
     }
 
     #[test]
@@ -88,8 +87,8 @@ mod layered {
                 ("A", "B", "C")
             );
             assert!(b.x < a.x && a.x < c.x && a.y < b.y && (b.y - c.y).abs() < 1e-6);
-            let rendered = svg(artifact);
-            let doc = roxmltree::Document::parse(&rendered).unwrap();
+            let rendered = render_svg(artifact).unwrap();
+            let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
             assert_eq!(doc.root_element().attribute("data-layout-fallback"), None);
             let paths = doc
                 .descendants()
@@ -150,19 +149,43 @@ mod layered {
         );
 
         if cfg!(feature = "layout-dagre") {
+            let render = |diagram: &PresentationDiagram, policy| {
+                let session = RenderEnvironment::deterministic()
+                    .with_resource_policy(policy)
+                    .begin_session()
+                    .unwrap();
+                family::prepare(diagram, &LayoutOptions::default(), session)
+                    .and_then(render_svg)
+                    .map(RenderedFamilySvg::into_completion)
+            };
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+            let fallback = render(&parsed, policy).unwrap();
+            let retry_work = fallback.report().session_report().layout_work_units();
+            let limit = ResourceLimitId::MaxLayoutWorkUnits;
+            let exact = policy.with_limit(limit, retry_work).unwrap();
+            let below = policy.with_limit(limit, retry_work - 1).unwrap();
+
             let direct = parse(body, Some("dagre"), site);
-            let fallback = svg(prepare(&parsed).unwrap());
+            let direct = render(&direct, below).expect("direct Dagre fits below the retry ceiling");
             assert_eq!(
-                roxmltree::Document::parse(&fallback)
+                roxmltree::Document::parse(fallback.output())
                     .unwrap()
                     .root_element()
                     .attribute("data-layout-fallback"),
                 Some("dagre")
             );
             assert_eq!(
-                fallback.replacen(" data-layout-fallback=\"dagre\"", "", 1),
-                svg(prepare(&direct).unwrap())
+                fallback
+                    .output()
+                    .replacen(" data-layout-fallback=\"dagre\"", "", 1),
+                *direct.output()
             );
+            assert_eq!(render(&parsed, exact).unwrap().output(), fallback.output());
+            let Err(Error::ResourceLimitExceeded(details)) = render(&parsed, below) else {
+                panic!("expected the cumulative layout work ceiling");
+            };
+            assert_eq!(details.limit, limit.as_str());
+            assert_eq!((details.actual, details.max), (retry_work, retry_work - 1));
         } else {
             assert!(prepare(&parsed).is_err_and(is_missing_dagre));
         }

@@ -958,36 +958,13 @@ fn prepare_class_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    let native = execution.native_family_theme();
-    let relation_theme = crate::class::ClassRelationThemePlan::resolve(
-        native,
-        &meta.effective_config,
-        execution.family.session().canvas_background(),
-    );
-    let typography_theme =
-        crate::class::ClassTextThemePlan::resolve(native, &meta.effective_config);
-    let mut render_config =
-        crate::class::ClassRenderConfig::resolve(&meta.effective_config, &typography_theme);
-    if let Some(native) = native {
-        render_config = render_config.with_native_style(native, &meta.effective_config);
-    }
-    let (layout, prepared_labels, route_contract) = crate::layout_class_typed_by_engine(
-        model,
-        &meta.effective_config,
-        execution,
-        &render_config,
-    )?;
-    let node_visual_plan =
-        crate::class::ClassNodeVisualPlan::resolve(model, execution.work_meter_ref())?;
+    let (layout, routes, render_plan) =
+        crate::class::prepare_class_diagram(model, &meta.effective_config, execution)?;
     Ok(BuiltinFamilyArtifact::Class(Box::new(
         ClassFamilyArtifact {
             pair: FamilyPair::new(model, layout),
-            prepared_labels,
-            route_contract,
-            relation_theme,
-            typography_theme,
-            render_config,
-            node_visual_plan,
+            routes,
+            render_plan,
         },
     )))
 }
