@@ -1,6 +1,6 @@
 //! Requirement layout, retained label preparation, styling, and SVG emission.
 
-use indexmap::{Equivalent, IndexMap, map::Entry};
+use indexmap::{Equivalent, IndexMap};
 use merman_model::{
     OperationPhase,
     families::requirement::{
@@ -41,7 +41,6 @@ mod typography_admission;
 
 pub use config::RequirementConfigView;
 pub use css_binding::RequirementCssBinding;
-use css_binding::requirement_color_indices;
 use html_label::RequirementHtmlLabel;
 pub use html_label::sanitize_label_with_sink;
 use native_theme::RequirementNativeStyle;
@@ -54,6 +53,8 @@ pub use theme::RequirementPaintThemePlan;
 pub use typography_admission::{unsupported_html_style, unsupported_text_style};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Geometry and routes keyed by layout IDs. If a requirement and an element share a
+/// name, the requirement keeps the authored ID and the element gets a generated ID.
 pub struct RequirementDiagramLayout {
     pub nodes: Vec<LayoutNode>,
     pub edges: Vec<LayoutEdge>,
@@ -219,7 +220,10 @@ impl RequirementPreparedArtifact {
 
 #[derive(Debug, Clone)]
 pub enum RequirementNodeRenderPlan {
-    Semantic(RequirementNodeLabelPlan),
+    Semantic {
+        source_ordinal: usize,
+        label: RequirementNodeLabelPlan,
+    },
     #[cfg(feature = "layout-dagre")]
     EdgeLabelAnchor,
 }
@@ -909,14 +913,35 @@ fn requirement_measurement_styles(
 pub struct MeasuredRequirementNode {
     pub width: f64,
     pub height: f64,
-    pub label: RequirementNodeLabelPlan,
+    source_ordinal: usize,
+    label: RequirementNodeLabelPlan,
+}
+
+impl MeasuredRequirementNode {
+    pub fn into_render_plan(self) -> RequirementNodeRenderPlan {
+        RequirementNodeRenderPlan::Semantic {
+            source_ordinal: self.source_ordinal,
+            label: self.label,
+        }
+    }
 }
 
 pub struct RequirementMeasurements<'a> {
     pub direction: Direction,
-    pub nodes: IndexMap<&'a str, MeasuredRequirementNode>,
+    pub nodes: IndexMap<Cow<'a, str>, MeasuredRequirementNode>,
     pub styles: RequirementMeasurementStyles,
     pub binding: Option<RequirementLabelMeasurementBinding>,
+}
+
+/// Resolves a bare relationship name against the final declarations. Like Mermaid's
+/// RequirementDB.getData, a requirement takes precedence over a same-named element.
+/// Only borrowed keys are authored names; owned keys address displaced elements in layout.
+pub fn relationship_node_index(
+    nodes: &IndexMap<Cow<'_, str>, MeasuredRequirementNode>,
+    name: &str,
+) -> Option<usize> {
+    let (index, id, _) = nodes.get_full(name)?;
+    matches!(id, Cow::Borrowed(_)).then_some(index)
 }
 
 pub fn measure_requirement<'a>(
@@ -928,7 +953,7 @@ pub fn measure_requirement<'a>(
 ) -> Result<RequirementMeasurements<'a>> {
     let binding = RequirementLabelMeasurementBinding::for_measurer(settings, text_measurer);
     let styles = requirement_measurement_styles(settings);
-    let measure = |css_styles: &[String], specs: Vec<RequirementLabelSpec>| {
+    let measure = |source_ordinal, css_styles: &[String], specs: Vec<RequirementLabelSpec>| {
         let typography = RequirementNodeTypography::resolve(css_styles, work_meter)?;
         let node_styles = typography.apply_to(&styles);
         let box_layout = requirement_box_layout(
@@ -946,43 +971,62 @@ pub fn measure_requirement<'a>(
         Ok::<_, Error>(MeasuredRequirementNode {
             width,
             height,
+            source_ordinal,
             label,
         })
     };
     let mut nodes = IndexMap::new();
-    for requirement in &model.requirements {
+    for (ordinal, requirement) in model.requirements.iter().enumerate() {
         if requirement.name.trim().is_empty() {
             return Err(Error::InvalidModel {
                 message: format!("missing requirement name label for {}", requirement.name),
             });
         }
         nodes.insert(
-            requirement.name.as_str(),
+            Cow::Borrowed(requirement.name.as_str()),
             measure(
+                ordinal,
                 &requirement.css_styles,
                 requirement_node_label_specs(requirement),
             )?,
         );
     }
-    let requirement_count = nodes.len();
-    for element in &model.elements {
+    let mut elements = IndexMap::new();
+    for (ordinal, element) in model.elements.iter().enumerate() {
         if element.name.trim().is_empty() {
             return Err(Error::InvalidModel {
                 message: format!("missing element name label for {}", element.name),
             });
         }
-        let measured = measure(&element.css_styles, element_node_label_specs(element))?;
-        match nodes.entry(element.name.as_str()) {
-            Entry::Occupied(mut entry) if entry.index() < requirement_count => {
-                let node = entry.get_mut();
-                node.width = measured.width;
-                node.height = measured.height;
-            }
-            entry => {
-                entry.insert_entry(measured);
-            }
-        }
+        elements.insert(
+            element.name.as_str(),
+            measure(
+                model.requirements.len() + ordinal,
+                &element.css_styles,
+                element_node_label_specs(element),
+            )?,
+        );
     }
+    let mut aliases = HashMap::new();
+    let mut serial = 0usize;
+    for &name in elements.keys().filter(|&&name| nodes.contains_key(name)) {
+        // Reserve every authored name, including elements declared later. Use a single
+        // token to keep these IDs distinct from the legacy relationship and anchor IDs.
+        let alias = loop {
+            let candidate = format!("requirementElement{serial}");
+            serial += 1;
+            work_meter.charge(candidate.len())?;
+            if !nodes.contains_key(candidate.as_str()) && !elements.contains_key(candidate.as_str())
+            {
+                break candidate;
+            }
+        };
+        aliases.insert(name, alias);
+    }
+    nodes.extend(elements.into_iter().map(|(name, node)| {
+        let id = aliases.remove(name).map_or(Cow::Borrowed(name), Cow::Owned);
+        (id, node)
+    }));
     Ok(RequirementMeasurements {
         direction: direction_from_rank(&model.direction),
         nodes,

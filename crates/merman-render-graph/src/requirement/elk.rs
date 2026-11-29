@@ -6,9 +6,8 @@
 use super::RequirementDiagramLayout;
 use super::{
     MeasuredRequirementEdge, RequirementEdgeLabels, RequirementMeasurements,
-    RequirementNodeRenderPlan, RequirementPreparedArtifact, bounds_for_nodes_edges,
-    measure_requirement_relationship, requirement_layout_node_from_center,
-    validate_relationship_endpoints,
+    RequirementPreparedArtifact, bounds_for_nodes_edges, measure_requirement_relationship,
+    relationship_node_index, requirement_layout_node_from_center, validate_relationship_endpoints,
 };
 use indexmap::IndexMap;
 use merman_layout_elk as elk;
@@ -48,15 +47,17 @@ pub fn layout(
         .iter()
         .enumerate()
         .map(|(index, relationship)| {
-            validate_relationship_endpoints(relationship, |id| nodes.contains_key(id))?;
+            validate_relationship_endpoints(relationship, |id| {
+                relationship_node_index(&nodes, id).is_some()
+            })?;
             measure_requirement_relationship(relationship, index, text_measurer, &styles)
         })
         .collect::<Result<Vec<_>>>()?;
 
     let mut input_nodes: Vec<_> = nodes
         .iter()
-        .map(|(&id, node)| elk::Node {
-            id: id.to_owned(),
+        .map(|(id, node)| elk::Node {
+            id: id.as_ref().to_owned(),
             kind: elk::NodeKind::Leaf,
             container: Default::default(),
             label_text: None,
@@ -184,10 +185,7 @@ pub fn layout(
             .ok_or_else(|| Error::InvalidModel {
                 message: format!("missing prepared Requirement node label for {}", node.id),
             })?;
-        prepared_nodes.insert(
-            node.id.clone(),
-            RequirementNodeRenderPlan::Semantic(measured.label),
-        );
+        prepared_nodes.insert(node.id.clone(), measured.into_render_plan());
     }
     let bounds = bounds_for_nodes_edges(&out_nodes, &out_edges);
     let layout = RequirementDiagramLayout {

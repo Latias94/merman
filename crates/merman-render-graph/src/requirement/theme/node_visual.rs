@@ -152,15 +152,19 @@ impl RequirementPaintThemePlan {
         let html = merman_render_core::config::config_bool(config, &["htmlLabels"]).unwrap_or(true);
         let hand_drawn =
             merman_render_core::config::config_diagram_look(config).as_str() == "handDrawn";
-        // Match the writer's last requirement/element lookup, with requirement priority.
-        let mut styles_by_id = BTreeMap::new();
-        for node in &model.elements {
-            styles_by_id.insert(node.name.as_str(), &node.css_styles);
+        // Match the last declaration per kind for supplied typed models. Source ordinals
+        // distinguish the two kinds and also preserve the Mermaid color order.
+        let mut styles_by_entity = BTreeMap::new();
+        for (ordinal, node) in model.requirements.iter().enumerate() {
+            styles_by_entity.insert((node.name.as_str(), false), (ordinal, &node.css_styles));
         }
-        for node in &model.requirements {
-            styles_by_id.insert(node.name.as_str(), &node.css_styles);
+        for (ordinal, node) in model.elements.iter().enumerate() {
+            styles_by_entity.insert(
+                (node.name.as_str(), true),
+                (model.requirements.len() + ordinal, &node.css_styles),
+            );
         }
-        for (id, styles) in styles_by_id {
+        for (source_ordinal, styles) in styles_by_entity.into_values() {
             work.charge(
                 1usize.saturating_add(
                     styles
@@ -274,7 +278,7 @@ impl RequirementPaintThemePlan {
                     .saturating_add(visual.source_text_color.as_deref().map_or(0, str::len))
                     .saturating_add(visual.opacity.as_deref().map_or(0, str::len)),
             )?;
-            self.node_visuals.insert(id.to_owned(), visual);
+            self.node_visuals.insert(source_ordinal, visual);
         }
         Ok(self)
     }
@@ -285,7 +289,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn source_visual_keeps_property_order_last_value_and_requirement_identity() {
+    fn source_visual_keeps_property_order_last_value_and_each_entity() {
         let model: RequirementDiagramModel = serde_json::from_value(serde_json::json!({
             "requirements": [
                 {"name": "same", "type": "Requirement", "cssStyles": ["fill:#000000"]},
@@ -299,7 +303,8 @@ mod tests {
         for html in [false, true] {
             let config = crate::requirement::test_config(serde_json::json!({"htmlLabels": html}));
             let plan = RequirementPaintThemePlan::resolve(None, &config, &model, &work).unwrap();
-            let visual = plan.node_visual("same").unwrap();
+            assert!(plan.node_visual(0).is_none());
+            let visual = plan.node_visual(1).unwrap();
             assert_eq!(visual.fill, "#778899");
             assert_eq!(visual.stroke, "#445566");
             assert_eq!(
@@ -312,6 +317,10 @@ mod tests {
                 visual.svg_text_styles,
                 if html { "" } else { "fill:#abcdef !important" }
             );
+            let element = plan.node_visual(2).unwrap();
+            assert_eq!(element.fill, "#ffffff");
+            assert!(element.source_owns_fill);
+            assert!(!element.source_owns_stroke);
         }
     }
 }

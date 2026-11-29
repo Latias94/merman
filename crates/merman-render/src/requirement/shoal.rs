@@ -14,8 +14,9 @@ use merman_model::MermaidConfig;
 use merman_model::families::requirement::RequirementDiagramModel;
 use merman_render_graph::requirement::{
     RequirementConfigView, RequirementCssBinding, RequirementEdgeLabels, RequirementMeasurements,
-    RequirementNodeRenderPlan, RequirementPreparedArtifact as GraphPrepared, measure_requirement,
-    measure_requirement_relationship, missing_relationship_node, requirement_layout_node,
+    RequirementPreparedArtifact as GraphPrepared, measure_requirement,
+    measure_requirement_relationship, missing_relationship_node, relationship_node_index,
+    requirement_layout_node,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -77,8 +78,7 @@ pub(super) fn layout(
     let (contains_marker, arrow_marker) =
         css_binding.relation_markers(&RequirementConfigView::new(config.as_value()));
     let endpoint = |id: &str, terminal: &str| {
-        nodes
-            .get_index_of(id)
+        relationship_node_index(&nodes, id)
             .map(|index| Endpoint::Node(index as u32))
             .ok_or_else(|| missing_relationship_node(terminal, id))
     };
@@ -112,7 +112,7 @@ pub(super) fn layout(
 
     let (solved, placement) = placement::solve(
         &graph,
-        nodes.keys().copied(),
+        nodes.keys().map(|id| id.as_ref()),
         std::iter::empty(),
         execution,
         Default::default(),
@@ -132,11 +132,8 @@ pub(super) fn layout(
     let mut prepared_nodes = HashMap::with_capacity(nodes.len());
     for ((id, measured), rect) in nodes.into_iter().zip(solved.nodes) {
         work.charge_adapter(id.len())?;
-        layout_nodes.push(requirement_layout_node(id.to_owned(), rect));
-        prepared_nodes.insert(
-            id.to_owned(),
-            RequirementNodeRenderPlan::Semantic(measured.label),
-        );
+        layout_nodes.push(requirement_layout_node(id.as_ref().to_owned(), rect));
+        prepared_nodes.insert(id.into_owned(), measured.into_render_plan());
     }
 
     let mut layout_edges = Vec::with_capacity(measured_edges.len());
