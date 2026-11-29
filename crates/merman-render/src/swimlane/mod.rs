@@ -16,27 +16,18 @@ pub(crate) use shoal::SwimlaneShoal;
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use crate::LayoutExecution;
-use crate::Result;
-#[cfg(any(feature = "diagram-er", feature = "diagram-mindmap"))]
-use crate::model::LayoutEdge;
 #[cfg(feature = "diagram-mindmap")]
-use crate::model::LayoutNode;
-#[cfg(feature = "diagram-er")]
-use crate::model::SwimlaneDirection;
-use crate::model::SwimlaneLayout;
-#[cfg(any(feature = "diagram-er", feature = "diagram-mindmap"))]
+use crate::model::{LayoutEdge, LayoutNode};
+#[cfg(feature = "diagram-mindmap")]
 use crate::resources::OperationWorkMeter;
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
 #[cfg(any(
     feature = "diagram-flowchart",
     feature = "diagram-mindmap",
     feature = "diagram-swimlane"
 ))]
-use merman_model::presentation::PresentationConfig;
-#[cfg(feature = "diagram-er")]
-pub(crate) use merman_render_flow::swimlane::MeasuredNode;
-use merman_render_flow::swimlane::SwimlaneLayoutParts;
+use crate::{Result, model::SwimlaneLayout};
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
 #[cfg(all(
     feature = "layout-shoal",
     any(feature = "diagram-flowchart", feature = "diagram-swimlane")
@@ -44,11 +35,20 @@ use merman_render_flow::swimlane::SwimlaneLayoutParts;
 use merman_render_flow::swimlane::working;
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use merman_render_flow::swimlane::{FlowSwimlaneLayoutRequest, layout_flow_swimlane};
-#[cfg(any(feature = "diagram-er", feature = "diagram-mindmap"))]
+#[cfg(feature = "diagram-mindmap")]
 use std::sync::Arc;
+#[cfg(any(
+    feature = "diagram-flowchart",
+    feature = "diagram-mindmap",
+    feature = "diagram-swimlane"
+))]
+use {
+    merman_model::presentation::PresentationConfig,
+    merman_render_flow::swimlane::SwimlaneLayoutParts,
+};
 
 // The facade's Flow selectors own BPMN outlines even when other crates unify Flow features.
-#[cfg(any(feature = "diagram-er", feature = "diagram-mindmap"))]
+#[cfg(feature = "diagram-mindmap")]
 const USE_BPMN_DRAWN_SIZE: bool = cfg!(any(
     feature = "diagram-flowchart",
     feature = "diagram-swimlane"
@@ -65,27 +65,6 @@ pub(crate) fn layout_flat(
         measured,
         edges,
         config,
-        USE_BPMN_DRAWN_SIZE,
-        work_meter,
-    )
-    .map(assemble_layout)
-}
-
-#[cfg(feature = "diagram-er")]
-pub(crate) fn layout_compound(
-    measured: &[MeasuredNode<'_>],
-    edges: &[LayoutEdge],
-    direction: SwimlaneDirection,
-    config: &(impl crate::config::ConfigLookup + ?Sized),
-    spacing: (f64, f64),
-    work_meter: Arc<OperationWorkMeter>,
-) -> Result<SwimlaneLayout> {
-    merman_render_flow::swimlane::layout_compound(
-        measured,
-        edges,
-        direction,
-        config,
-        spacing,
         USE_BPMN_DRAWN_SIZE,
         work_meter,
     )
@@ -154,6 +133,11 @@ pub(crate) fn layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
     Ok(layout)
 }
 
+#[cfg(any(
+    feature = "diagram-flowchart",
+    feature = "diagram-mindmap",
+    feature = "diagram-swimlane"
+))]
 fn assemble_layout(
     (direction, nodes, lanes, edges, bounds): SwimlaneLayoutParts,
 ) -> SwimlaneLayout {

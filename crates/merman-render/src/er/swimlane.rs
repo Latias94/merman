@@ -10,11 +10,11 @@ use crate::model::{
     ErDiagramLayout, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, SwimlaneDirection,
 };
 use crate::resources::OperationWorkMeter;
-use crate::swimlane::{MeasuredNode, layout_compound};
 use crate::text::{TextMeasurer, WrapMode};
 use crate::{Error, Result};
 use merman_model::families::er::ErDiagramModel;
 use merman_render_core::config::ConfigLookup;
+use merman_render_core::swimlane::{MeasuredNode, layout_compound};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -209,19 +209,20 @@ pub(super) fn layout_er_diagram_swimlane_typed(
         renderer_spacing(config, "nodeSpacing", 140.0),
         renderer_spacing(config, "rankSpacing", 80.0),
     );
-    let placed = layout_compound(&measured, &edges, direction, config, spacing, work_meter)?;
-    if placed.edges.len() != edges.len() {
+    let (_, placed_nodes, placed_lanes, placed_edges, _) = layout_compound(
+        &measured, &edges, direction, config, spacing, None, work_meter,
+    )?;
+    if placed_edges.len() != edges.len() {
         return Err(Error::InvalidModel {
             message: "Swimlane changed the ER relationship count".to_string(),
         });
     }
-    let labels: HashMap<_, _> = placed
-        .nodes
+    let labels: HashMap<_, _> = placed_nodes
         .iter()
         .filter(|node| node.is_edge_label)
         .map(|node| (node.id.as_str(), node))
         .collect();
-    for (edge, route) in edges.iter_mut().zip(&placed.edges) {
+    for (edge, route) in edges.iter_mut().zip(&placed_edges) {
         if edge.id != route.id || edge.from != route.from || edge.to != route.to {
             return Err(Error::InvalidModel {
                 message: format!("Swimlane changed ER relationship ownership for {}", edge.id),
@@ -241,8 +242,7 @@ pub(super) fn layout_er_diagram_swimlane_typed(
         }
     }
 
-    let mut nodes = placed
-        .nodes
+    let mut nodes = placed_nodes
         .iter()
         .filter(|node| !node.is_edge_label)
         .map(|node| LayoutNode {
@@ -258,7 +258,7 @@ pub(super) fn layout_er_diagram_swimlane_typed(
         .collect::<Vec<_>>();
     let paint = ErSwimlanePaintLayout {
         direction,
-        lanes: placed.lanes,
+        lanes: placed_lanes,
     };
     let mut clusters = Vec::with_capacity(paint.lanes.len());
     for lane in &paint.lanes {

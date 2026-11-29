@@ -10,9 +10,10 @@ and label positions as SVG.
 
 The Dagre and ELK adapters prepare, solve, and project layout in this crate. The Dagre adapter
 keeps typed edge identities, self-loop segments, and cluster endpoints in the renderer. The
-solver carries only their index. Flow also prepares, solves, and projects the measured Swimlane
-graph. The standalone `layout-swimlane` feature accepts
-already measured Flow, ER, or Mindmap geometry without enabling SVG styling or curve dependencies.
+solver carries only their index. Flow owns Swimlane source preparation and the BPMN outline
+policy. The measured solver and layout projection live in `merman-render-core`, which ER uses
+directly. Flow's `layout-swimlane` feature forwards the kernel without enabling SVG styling or
+curve dependencies.
 `merman-render` selects and admits the backend,
 supplies the host's measurement, icon, and math services, and applies final SVG output policy.
 The Shoal solver and bridge retain their separate ownership and supply canonical routes for Flow

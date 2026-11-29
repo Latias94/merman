@@ -6,7 +6,7 @@ mod prepare;
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 mod source;
 
-pub use merman_render_core::swimlane::{MeasuredNode, SwimlaneLayoutParts, lanes, working};
+pub use merman_render_core::swimlane::{SwimlaneLayoutParts, lanes, working};
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub use prepare::{normalize_direction, synthetic_node};
 #[cfg(all(
@@ -20,8 +20,7 @@ pub use source::{FlowSwimlaneLayout, FlowSwimlaneLayoutRequest, layout_flow_swim
 use crate::bpmn::BpmnShape;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    LayoutEdge, LayoutNode, Result, SwimlaneDirection,
-    config::ConfigLookup,
+    LayoutEdge, LayoutNode, Result,
     resources::OperationWorkMeter,
     swimlane::{self as kernel, OutlineSizeResolver},
 };
@@ -41,26 +40,6 @@ pub fn layout_flat(
         measured,
         edges,
         config,
-        use_bpmn_drawn_size.then_some(BPMN_OUTLINE_SIZE),
-        work_meter,
-    )
-}
-
-pub fn layout_compound(
-    measured: &[MeasuredNode<'_>],
-    edges: &[LayoutEdge],
-    direction: SwimlaneDirection,
-    config: &(impl ConfigLookup + ?Sized),
-    spacing: (f64, f64),
-    use_bpmn_drawn_size: bool,
-    work_meter: Arc<OperationWorkMeter>,
-) -> Result<SwimlaneLayoutParts> {
-    kernel::layout_compound(
-        measured,
-        edges,
-        direction,
-        config,
-        spacing,
         use_bpmn_drawn_size.then_some(BPMN_OUTLINE_SIZE),
         work_meter,
     )
