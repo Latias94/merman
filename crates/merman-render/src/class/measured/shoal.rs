@@ -1,3 +1,4 @@
+use crate::Result;
 use crate::class::{ClassDiagramModel, ClassRenderConfig, normalize_dir};
 use crate::graph_layout::canonical::theme_routing_style;
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
@@ -8,7 +9,6 @@ use crate::graph_layout::ir::{
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::math::MathRenderer;
 use crate::text::TextMeasurer;
-use crate::{Error, Result};
 use indexmap::IndexSet;
 use kurbo::Insets;
 use merman_model::presentation::PresentationConfig;
@@ -19,9 +19,8 @@ use merman_render_graph::class::{
     },
 };
 use merman_theme_contract::v2::EdgeStyle;
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::borrow::Cow;
-use std::collections::hash_map::Entry;
 
 /// Class identities and paint profiles parallel the dense arrays in the measured IR.
 pub(in crate::class) struct ShoalMeasurement<'a> {
@@ -69,12 +68,8 @@ pub(in crate::class) fn measure_for_shoal<'a>(
         node_ids: Vec::new(),
         group_ids: Vec::new(),
         profiles: Vec::new(),
-        endpoints: FxHashMap::default(),
-        namespaces: model
-            .namespaces()
-            .map(|(_, ns)| ns.namespace.id.as_str())
-            .collect(),
-        invalid_parents: FxHashMap::default(),
+        node_slots: FxHashMap::default(),
+        group_slots: FxHashMap::default(),
         edges: IndexSet::default(),
         settings,
         neo: render.uses_neo_look(),
@@ -96,18 +91,12 @@ pub(in crate::class) fn measure_for_shoal<'a>(
         node_ids,
         group_ids,
         profiles,
-        endpoints,
-        invalid_parents,
         edges,
         ..
     } = target;
-    work.charge_adapter(work.checked_mul(endpoints.len(), 2)?)?;
+    let items = work.checked_add(node_ids.len(), group_ids.len())?;
+    work.charge_adapter(work.checked_mul(items, 2)?)?;
     work.charge_adapter(work.checked_add(graph.edges.len(), model.relations().len())?)?;
-    if let Some(parent) = invalid_parents.values().next() {
-        return Err(Error::InvalidModel {
-            message: format!("Class parent `{parent}` is not a namespace"),
-        });
-    }
     Ok((
         ShoalMeasurement {
             graph,
@@ -128,9 +117,8 @@ struct ShoalInput<'a, 'op> {
     node_ids: Vec<&'a str>,
     group_ids: Vec<&'a str>,
     profiles: Vec<ShapePortProfile>,
-    endpoints: FxHashMap<&'a str, Endpoint>,
-    namespaces: FxHashSet<&'a str>,
-    invalid_parents: FxHashMap<&'a str, &'a str>,
+    node_slots: FxHashMap<&'a str, u32>,
+    group_slots: FxHashMap<&'a str, u32>,
     edges: IndexSet<NamedEdge<'a>, FxBuildHasher>,
     settings: &'op ClassLayoutSettings,
     neo: bool,
@@ -138,79 +126,82 @@ struct ShoalInput<'a, 'op> {
 }
 
 impl<'a> ShoalInput<'a, '_> {
-    fn endpoint(&mut self, id: &'a str, size: Option<(f64, f64)>) -> Result<Endpoint> {
-        let next_seq = self.endpoints.len();
-        let endpoint = match self.endpoints.entry(id) {
-            Entry::Occupied(entry) => {
-                let endpoint = *entry.get();
-                if let (Endpoint::Node(index), Some(size)) = (endpoint, size) {
-                    let index = index as usize;
-                    let measured = &mut self.graph.nodes[index];
-                    let (node, profile) =
-                        leaf_geometry(size, self.graph.direction, measured.seq, measured.parent);
-                    *measured = node;
-                    self.profiles[index] = profile;
-                }
-                endpoint
-            }
-            Entry::Vacant(entry) => {
-                let seq = dense_index(next_seq, self.work)?;
-                let endpoint = if self.namespaces.contains(id) {
-                    let index = dense_index(self.graph.groups.len(), self.work)?;
-                    self.graph
-                        .groups
-                        .push(namespace_geometry(self.settings, seq, None, None));
-                    self.group_ids.push(id);
-                    Endpoint::Group(index)
-                } else {
-                    let index = dense_index(self.graph.nodes.len(), self.work)?;
-                    let (node, profile) =
-                        leaf_geometry(size.unwrap_or((1.0, 1.0)), self.graph.direction, seq, None);
-                    self.graph.nodes.push(node);
-                    self.profiles.push(profile);
-                    self.node_ids.push(id);
-                    Endpoint::Node(index)
-                };
-                entry.insert(endpoint);
-                endpoint
-            }
-        };
-        Ok(endpoint)
+    fn next_sequence(&self) -> Result<u32> {
+        dense_index(
+            self.work
+                .checked_add(self.node_ids.len(), self.group_ids.len())?,
+            self.work,
+        )
     }
 
-    fn set_parent(&mut self, id: &'a str, child: Endpoint, parent: Option<&'a str>) -> Result<()> {
-        let Some(parent) = parent else { return Ok(()) };
-        // A forward parent reference reserves its sequence slot at first sight. The namespace
-        // inventory lets us reserve it directly in the correct dense array before measuring it.
-        let Endpoint::Group(group) = self.endpoint(parent, None)? else {
-            // A typed model's namespace key can differ from its payload ID. As in Graphlib, a
-            // later assignment for the same child replaces the parent before it is validated.
-            self.invalid_parents.insert(id, parent);
-            return Ok(());
-        };
-        self.invalid_parents.remove(id);
-        match child {
-            Endpoint::Node(index) => self.graph.nodes[index as usize].parent = Some(group),
-            Endpoint::Group(index) => self.graph.groups[index as usize].parent = Some(group),
+    fn group_slot(&mut self, id: &'a str) -> Result<u32> {
+        if let Some(&slot) = self.group_slots.get(id) {
+            return Ok(slot);
         }
-        Ok(())
+        // Reserve a forward parent at first reference so it keeps its sequence slot.
+        let slot = dense_index(self.graph.groups.len(), self.work)?;
+        let seq = self.next_sequence()?;
+        self.graph
+            .groups
+            .push(namespace_geometry(self.settings, seq, None, None));
+        self.group_ids.push(id);
+        self.group_slots.insert(id, slot);
+        Ok(slot)
+    }
+
+    fn push_node(&mut self, id: &'a str, size: (f64, f64), parent: Option<u32>) -> Result<u32> {
+        let slot = dense_index(self.graph.nodes.len(), self.work)?;
+        let (node, profile) =
+            leaf_geometry(size, self.graph.direction, self.next_sequence()?, parent);
+        self.graph.nodes.push(node);
+        self.profiles.push(profile);
+        self.node_ids.push(id);
+        self.node_slots.insert(id, slot);
+        Ok(slot)
+    }
+
+    fn relation_endpoint(&mut self, id: &'a str) -> Result<Endpoint> {
+        // ClassDB resolves authored relations to classes, including implicit class declarations.
+        // Detached models can also refer directly to a namespace with no corresponding leaf.
+        if let Some(&slot) = self.node_slots.get(id) {
+            Ok(Endpoint::Node(slot))
+        } else if let Some(&slot) = self.group_slots.get(id) {
+            Ok(Endpoint::Group(slot))
+        } else {
+            self.push_node(id, (1.0, 1.0), None).map(Endpoint::Node)
+        }
     }
 }
 
 impl<'a> MeasurementTarget<'a> for ShoalInput<'a, '_> {
+    fn shares_node_and_namespace_ids(&self) -> bool {
+        false
+    }
+
     fn namespace(&mut self, id: &'a str, parent: Option<&'a str>, title: (f64, f64)) -> Result<()> {
-        let endpoint = self.endpoint(id, None)?;
-        let Endpoint::Group(index) = endpoint else {
-            unreachable!("namespace identities are known before inserting endpoints");
-        };
-        let group = &mut self.graph.groups[index as usize];
-        *group = namespace_geometry(self.settings, group.seq, group.parent, label_size(title));
-        self.set_parent(id, endpoint, parent)
+        let slot = self.group_slot(id)?;
+        let parent = parent.map(|id| self.group_slot(id)).transpose()?;
+        let group = &mut self.graph.groups[slot as usize];
+        *group = namespace_geometry(self.settings, group.seq, parent, label_size(title));
+        Ok(())
     }
 
     fn node(&mut self, id: &'a str, parent: Option<&'a str>, size: (f64, f64)) -> Result<()> {
-        let endpoint = self.endpoint(id, Some(size))?;
-        self.set_parent(id, endpoint, parent)
+        let parent = parent.map(|id| self.group_slot(id)).transpose()?;
+        if let Some(&slot) = self.node_slots.get(id) {
+            let current = &mut self.graph.nodes[slot as usize];
+            let (node, profile) = leaf_geometry(
+                size,
+                self.graph.direction,
+                current.seq,
+                parent.or(current.parent),
+            );
+            *current = node;
+            self.profiles[slot as usize] = profile;
+        } else {
+            self.push_node(id, size, parent)?;
+        }
+        Ok(())
     }
 
     fn edge(
@@ -221,8 +212,8 @@ impl<'a> MeasurementTarget<'a> for ShoalInput<'a, '_> {
         size: (f64, f64),
         terminals: Option<RelationTerminals<'a>>,
     ) -> Result<()> {
-        let source = self.endpoint(from, None)?;
-        let target = self.endpoint(to, None)?;
+        let source = self.relation_endpoint(from)?;
+        let target = self.relation_endpoint(to)?;
         let (start_marker, end_marker) =
             terminals
                 .as_ref()
