@@ -1563,6 +1563,80 @@ BiRel(a, b, "Ping", "HTTPS")
 }
 
 #[test]
+fn c4_classic_positional_relation_description_keeps_upstream_siblings() {
+    assert_c4_classic_relation_siblings(
+        include_str!("../../../fixtures/c4/upstream_rel_override_and_style_spec.mmd"),
+        ["override", "[tech2]"],
+    );
+}
+
+#[test]
+fn c4_classic_named_relation_metadata_keeps_upstream_siblings() {
+    let source = r#"C4Context
+System(a, "Source")
+System(b, "Target")
+Rel(a, b, "Calls", "HTTPS", $descr="Inspect service", $link="/status")
+"#;
+    assert_c4_classic_relation_siblings(source, ["Calls", "[HTTPS]"]);
+}
+
+fn assert_c4_classic_relation_siblings(source: &str, labels: [&str; 2]) {
+    let svg = render_c4_svg_with_environment(source, &RenderEnvironment::deterministic());
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let shaft = document
+        .descendants()
+        .find(|node| {
+            node.has_tag_name("line")
+                && (node.has_attribute("marker-start") || node.has_attribute("marker-end"))
+        })
+        .unwrap();
+    let layer = shaft.parent_element().unwrap();
+    assert!(
+        layer.parent_element() == Some(document.root_element()),
+        "expected the line directly in the root relation layer"
+    );
+    let elements: Vec<_> = layer.children().filter(|node| node.is_element()).collect();
+    assert_eq!(elements.len(), 3);
+    assert_eq!(elements[0], shaft);
+    for (text, expected) in elements[1..].iter().zip(labels) {
+        assert!(text.has_tag_name("text"));
+        assert_eq!(svg_text_content(*text), expected);
+    }
+}
+
+fn c4_relation_metadata_svgs(source: &str) -> Vec<(&'static str, String)> {
+    let environment = RenderEnvironment::deterministic();
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(merman_render::theme::BuiltinPreset::Studio, None)
+        .unwrap();
+    let session = environment
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let artifact = family::prepare(
+        parsed.presentation(),
+        &LayoutOptions::headless_svg_defaults(),
+        session,
+    )
+    .unwrap();
+    let svg = artifact
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let mut cases = vec![("Theme v2", svg.svg().to_owned())];
+    if cfg!(feature = "layout-shoal") {
+        let source = format!("---\nconfig: {{layout: shoal}}\n---\n{source}");
+        cases.push((
+            "Shoal",
+            render_c4_svg_with_environment(&source, &environment),
+        ));
+    }
+    cases
+}
+
+#[test]
 fn c4_relation_links_keep_their_svg_navigation_policy() {
     let source = r#"C4Context
 System(a, "Source")
@@ -1572,17 +1646,13 @@ Rel(a, b, "Read runbook", $link="https://example.test/runbook?x=1&y=2#intro")
 Rel(b, a, "", $link="/status")
 Rel(b, c, "Unsafe URL", $link="javascript:void(0)")
 "#;
-    for prefix in c4_layout_prefixes() {
-        let svg = render_c4_svg_with_environment(
-            &format!("{prefix}{source}"),
-            &RenderEnvironment::deterministic(),
-        );
+    for (mode, svg) in c4_relation_metadata_svgs(source) {
         let document = roxmltree::Document::parse(&svg).unwrap();
         let links: Vec<_> = document
             .descendants()
             .filter(|node| node.has_tag_name("a"))
             .collect();
-        assert_eq!(links.len(), 2, "{prefix:?}");
+        assert_eq!(links.len(), 2, "{mode}");
         let href = |index: usize| {
             links[index]
                 .attribute(("http://www.w3.org/1999/xlink", "href"))
@@ -1608,17 +1678,13 @@ System(b, "Target")
 Rel(a, b, "Calls", $descr="Use & inspect <health>", $link="https://example.test/health")
 Rel(b, a, "", $descr="Return traffic")
 "#;
-    for prefix in c4_layout_prefixes() {
-        let svg = render_c4_svg_with_environment(
-            &format!("{prefix}{source}"),
-            &RenderEnvironment::deterministic(),
-        );
+    for (mode, svg) in c4_relation_metadata_svgs(source) {
         let document = roxmltree::Document::parse(&svg).unwrap();
         let titles: Vec<_> = document
             .descendants()
             .filter(|node| node.has_tag_name("title"))
             .collect();
-        assert_eq!(titles.len(), 2, "{prefix:?}");
+        assert_eq!(titles.len(), 2, "{mode}");
         for (title, (expected, parent)) in titles
             .into_iter()
             .zip([("Use & inspect <health>", "a"), ("Return traffic", "g")])

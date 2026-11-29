@@ -1815,7 +1815,10 @@ pub fn render_c4_diagram_svg_typed(
             marker_start.then_some(arrowend),
             marker_end.then_some(arrowhead),
         ];
-        let metadata_end = if let Some(source) = model.rels.get(idx) {
+        // Mermaid's compatibility layer appends relation shafts and text directly.
+        let metadata_end = if (is_shoal || native.is_some())
+            && let Some(source) = model.rels.get(idx)
+        {
             open_relation_metadata(&mut out, source)?
         } else {
             ""

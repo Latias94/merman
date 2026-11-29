@@ -78,8 +78,10 @@ and route geometry independent of that request. Shoal uses its regular placement
 requested position collides with ink or is too far from its shaft.
 
 Deployment nodes use solid outlines, and logical boundaries use dashed outlines. External cards
-have dashed outlines in Shoal and with Theme v2. Relationship links use the shared sanitized SVG
-navigation policy, and descriptions appear as SVG titles, including on uncaptioned relationships.
+have dashed outlines in Shoal and with Theme v2. These modes render relationship links using the
+shared sanitized SVG navigation policy and emit descriptions as SVG titles, including on
+uncaptioned relationships. The classic Mermaid-compatible renderer emits shafts and text as
+siblings, with relationship links and descriptions retained in the semantic model.
 
 Owners: [C4 parser](../../crates/merman-core-graph/src/c4/parse.rs),
 [C4 layout](../../crates/merman-render-graph/src/c4/layout.rs),
