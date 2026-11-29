@@ -1,6 +1,7 @@
 use super::*;
 use crate::dagre::{
-    charge_edge_endpoint_insertions, copy_cluster, extract_descendants,
+    adjust_flowchart_clusters_and_edges, charge_edge_endpoint_insertions,
+    child_id_snapshot_work_upper_bound, copy_cluster, extract_descendants,
     flowchart_find_non_cluster_child, remove_node_work_upper_bound,
 };
 use merman_model::families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility};
@@ -185,6 +186,118 @@ fn compound_graph() -> Graph<NodeLabel, EdgeLabel, GraphLabel> {
 }
 
 #[test]
+fn dagre_cluster_rewrite_keeps_hints_on_the_surviving_occurrences() {
+    const OUTGOING: &str = "cluster-cyclic-special-0";
+    const INCOMING: &str = "cluster-cyclic-special-2";
+    fn graph_with_collisions() -> Graph<NodeLabel, EdgeLabel, GraphLabel> {
+        let mut graph = compound_graph();
+        graph.set_parent("inside", "cluster");
+        for (from, to, key, ordinal) in [
+            ("cluster", "outside", OUTGOING, 0),
+            ("inside", "outside", OUTGOING, 1),
+            ("cluster", "outside", OUTGOING, 2),
+            ("outside", "cluster", INCOMING, 3),
+        ] {
+            let mut label = EdgeLabel {
+                owner_index: Some(ordinal),
+                ..Default::default()
+            };
+            label.extras.insert(
+                "caller".into(),
+                serde_json::json!({ "occurrence": ordinal }),
+            );
+            graph.set_edge_named(from, to, Some(key), Some(label));
+        }
+        graph
+    }
+
+    let loop_segment = |owner_index, order| {
+        Some(FlowchartSelfLoopSegmentMeta {
+            logical_edge_id: "shared-authored-id",
+            owner_index,
+            node_id: "cluster",
+            order,
+        })
+    };
+    let mut occurrences = [
+        DagreEdgeOccurrence::new(4, loop_segment(4, 0)),
+        DagreEdgeOccurrence::new(5, None),
+        DagreEdgeOccurrence::new(6, loop_segment(6, 0)),
+        DagreEdgeOccurrence::new(6, loop_segment(6, 2)),
+    ];
+    let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+    let legacy_meter = Arc::new(OperationWorkMeter::new(policy));
+    let mut legacy_work = OperationLayoutWorkControl::new(Arc::clone(&legacy_meter));
+    let mut legacy = graph_with_collisions();
+    let original = legacy
+        .edge_mut("cluster", "outside", Some(OUTGOING))
+        .unwrap();
+    original.extras.insert("fromCluster".into(), "old".into());
+    original
+        .extras
+        .insert("toCluster".into(), "caller-retained".into());
+    let legacy_external =
+        adjust_flowchart_clusters_and_edges(&mut legacy, &mut legacy_work).unwrap();
+    assert_eq!(legacy_external.get("cluster"), Some(&true));
+
+    let used = legacy_meter.used();
+    let typed_meter = Arc::new(OperationWorkMeter::new(
+        policy
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, used)
+            .unwrap(),
+    ));
+    let mut typed_work = OperationLayoutWorkControl::new(Arc::clone(&typed_meter));
+    let mut typed = graph_with_collisions();
+    let typed_external =
+        adjust_dagre_clusters_and_edges(&mut typed, &mut occurrences, &mut typed_work).unwrap();
+    assert_eq!(typed_external, legacy_external);
+    assert_eq!(typed_meter.used(), used);
+    assert!(occurrences[..2].iter().all(|occurrence| {
+        occurrence.from_cluster.is_none() && occurrence.to_cluster.is_none()
+    }));
+
+    let outgoing = EdgeKey::new("inside", "outside", Some(OUTGOING));
+    let incoming = EdgeKey::new("outside", "inside", Some(INCOMING));
+    assert_eq!(typed.edge_keys(), [outgoing.clone(), incoming.clone()]);
+    assert_eq!(typed.edge_keys(), legacy.edge_keys());
+    for (key, ordinal, order, from, to) in [
+        (outgoing, 2, 0, Some("cluster"), None),
+        (incoming, 3, 2, None, Some("cluster")),
+    ] {
+        let typed_label = typed.edge_by_key(&key).unwrap();
+        let legacy_label = legacy.edge_by_key(&key).unwrap();
+        assert_eq!(dagre_edge_occurrence_index(typed_label), Some(ordinal));
+        assert_eq!(typed_label.owner_index, legacy_label.owner_index);
+        assert_eq!(typed_label.extras.len(), 1);
+        assert_eq!(typed_label.extras["caller"], legacy_label.extras["caller"]);
+        let occurrence = dagre_edge_occurrence(&occurrences, typed_label).unwrap();
+        assert_eq!(
+            occurrence.segment_key(),
+            FlowchartLayoutSegmentKey {
+                owner_index: 6,
+                self_loop_order: Some(order),
+            },
+        );
+        assert_eq!(occurrence.from_cluster.as_deref(), from);
+        assert_eq!(occurrence.to_cluster.as_deref(), to);
+        assert_eq!(
+            legacy_label
+                .extras
+                .get("fromCluster")
+                .and_then(serde_json::Value::as_str),
+            from
+        );
+        assert_eq!(
+            legacy_label
+                .extras
+                .get("toCluster")
+                .and_then(serde_json::Value::as_str),
+            to.or(Some("caller-retained"))
+        );
+    }
+}
+
+#[test]
 fn dagre_cluster_copy_keeps_edge_owner_and_extras() {
     let mut graph = compound_graph();
     for id in ["root", "a", "b", "outside"] {
@@ -295,15 +408,12 @@ fn dagre_edge_owner_index_overflow_is_a_sticky_layout_resource_error() {
     ));
     let mut work_control = OperationLayoutWorkControl::new(Arc::clone(&meter));
     let max = u32::MAX as usize;
+    assert_eq!(checked_dagre_edge_ordinal(0, &work_control).unwrap(), 0);
     assert_eq!(
-        checked_flowchart_edge_owner_index(0, &work_control).unwrap(),
-        0
-    );
-    assert_eq!(
-        checked_flowchart_edge_owner_index(max, &work_control).unwrap(),
+        checked_dagre_edge_ordinal(max, &work_control).unwrap(),
         u32::MAX
     );
-    let error = checked_flowchart_edge_owner_index(max + 1, &work_control).unwrap_err();
+    let error = checked_dagre_edge_ordinal(max + 1, &work_control).unwrap_err();
     let Error::ResourceLimitExceeded(limit) = error else {
         panic!("expected ResourceLimitExceeded, got {error}");
     };
@@ -325,8 +435,7 @@ fn dagre_edge_owner_index_overflow_preserves_cancellation() {
         control,
     ));
     let work_control = OperationLayoutWorkControl::new(Arc::clone(&meter));
-    let error =
-        checked_flowchart_edge_owner_index(u32::MAX as usize + 1, &work_control).unwrap_err();
+    let error = checked_dagre_edge_ordinal(u32::MAX as usize + 1, &work_control).unwrap_err();
     let Error::Cancelled(cancelled) = error else {
         panic!("expected structured operation cancellation, got {error}");
     };
@@ -484,8 +593,8 @@ fn flowchart_third_self_loop_segment_uses_mermaid_11_16_graph_key() {
     };
     let meta = FlowchartSelfLoopSegmentMeta {
         owner_index: 0,
-        logical_edge_id: "L_A_A_0".to_string(),
-        node_id: "A".to_string(),
+        logical_edge_id: "L_A_A_0",
+        node_id: "A",
         order: 2,
     };
 

@@ -259,8 +259,21 @@ pub fn adjust_flowchart_clusters_and_edges(
     graph: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
     work_control: &mut OperationLayoutWorkControl,
 ) -> Result<std::collections::HashMap<String, bool>> {
-    use serde_json::Value;
+    adjust_flowchart_clusters_and_edges_with(graph, work_control, |label, from, to| {
+        if let Some(from) = from {
+            label.extras.insert("fromCluster".to_string(), from.into());
+        }
+        if let Some(to) = to {
+            label.extras.insert("toCluster".to_string(), to.into());
+        }
+    })
+}
 
+fn adjust_flowchart_clusters_and_edges_with(
+    graph: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    work_control: &mut OperationLayoutWorkControl,
+    mut record_cluster_hints: impl FnMut(&mut EdgeLabel, Option<String>, Option<String>),
+) -> Result<HashMap<String, bool>> {
     fn is_descendant(
         node_id: &str,
         cluster_id: &str,
@@ -405,26 +418,30 @@ pub fn adjust_flowchart_clusters_and_edges(
         // and therefore cycle-breaking determinism in Dagre's acyclic pass.
         let _ = graph.remove_edge_key(&ek);
 
-        if v != ek.v {
+        let from_cluster = if v != ek.v {
             if let Some(parent) = graph.parent(&v)
                 && let Some(entry) = cluster_db.get_mut(parent)
             {
                 entry.external_connections = true;
             }
-            edge_label
-                .extras
-                .insert("fromCluster".to_string(), Value::String(ek.v.clone()));
-        }
+            Some(ek.v)
+        } else {
+            None
+        };
 
-        if w != ek.w {
+        let to_cluster = if w != ek.w {
             if let Some(parent) = graph.parent(&w)
                 && let Some(entry) = cluster_db.get_mut(parent)
             {
                 entry.external_connections = true;
             }
-            edge_label
-                .extras
-                .insert("toCluster".to_string(), Value::String(ek.w.clone()));
+            Some(ek.w)
+        } else {
+            None
+        };
+
+        if from_cluster.is_some() || to_cluster.is_some() {
+            record_cluster_hints(&mut edge_label, from_cluster, to_cluster);
         }
 
         graph.set_edge_named(v, w, ek.name, Some(edge_label));

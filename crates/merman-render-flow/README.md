@@ -8,8 +8,10 @@ admitted classic diagrams. See the [SVG output guide](../../docs/rendering/SVG_O
 for backend, shape, label, and subgraph support. Edge geometry queries use the same prepared routes
 and label positions as SVG.
 
-The Dagre and ELK adapters prepare, solve, and project layout in this crate. Flow also prepares,
-solves, and projects the measured Swimlane graph. The standalone `layout-swimlane` feature accepts
+The Dagre and ELK adapters prepare, solve, and project layout in this crate. The Dagre adapter
+keeps typed edge identities, self-loop segments, and cluster endpoints in the renderer. The
+solver carries only their index. Flow also prepares, solves, and projects the measured Swimlane
+graph. The standalone `layout-swimlane` feature accepts
 already measured Flow, ER, or Mindmap geometry without enabling SVG styling or curve dependencies.
 `merman-render` selects and admits the backend,
 supplies the host's measurement, icon, and math services, and applies final SVG output policy.

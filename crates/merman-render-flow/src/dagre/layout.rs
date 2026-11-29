@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use dugong::graphlib::{Graph, GraphOptions, is_javascript_array_index};
+use dugong::graphlib::{EdgeKey, Graph, GraphOptions, is_javascript_array_index};
 use dugong::{EdgeLabel, GraphLabel, LabelPos, NodeLabel};
 use indexmap::IndexMap;
 use merman_model::{
@@ -22,11 +22,10 @@ use merman_render_core::{
         literal_label::FlowchartSvgWidthMode, measure_wrapped_markdown_with_inline_styles,
     },
 };
-use serde_json::Value;
 
 use self::placement::{PlaceGraphInputs, PlaceGraphOutputs, place_graph};
 use super::{
-    adjust_flowchart_clusters_and_edges, charge_node_insertion_ordering, checked_n_log_n,
+    adjust_flowchart_clusters_and_edges_with, charge_node_insertion_ordering, checked_n_log_n,
     extract_clusters_recursively, lowest_common_parent, node_id_snapshot_work_upper_bound,
     normalize_dir, ordered_key_update_work_upper_bound, rank_dir_from_flow, toggled_dir,
 };
@@ -256,22 +255,18 @@ fn compute_effective_dir_by_id(
     Ok(memo)
 }
 
-const SELF_LOOP_ID_EXTRA: &str = "selfLoopId";
-const SELF_LOOP_NODE_EXTRA: &str = "selfLoopNode";
-const SELF_LOOP_ORDER_EXTRA: &str = "selfLoopOrder";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FlowchartSelfLoopSegmentMeta {
-    logical_edge_id: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FlowchartSelfLoopSegmentMeta<'a> {
+    logical_edge_id: &'a str,
     owner_index: usize,
-    node_id: String,
+    node_id: &'a str,
     order: u8,
 }
 
-struct FlowchartLayoutEdgeCandidate {
+struct FlowchartLayoutEdgeCandidate<'a> {
     edge: LayoutEdge,
     owner_index: usize,
-    self_loop: Option<FlowchartSelfLoopSegmentMeta>,
+    self_loop: Option<FlowchartSelfLoopSegmentMeta<'a>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -280,18 +275,34 @@ struct FlowchartLayoutSegmentKey {
     self_loop_order: Option<u8>,
 }
 
-impl FlowchartLayoutSegmentKey {
-    fn new(owner_index: usize, self_loop: Option<&FlowchartSelfLoopSegmentMeta>) -> Self {
+struct DagreEdgeOccurrence<'a> {
+    owner_index: usize,
+    self_loop: Option<FlowchartSelfLoopSegmentMeta<'a>>,
+    from_cluster: Option<String>,
+    to_cluster: Option<String>,
+}
+
+impl<'a> DagreEdgeOccurrence<'a> {
+    fn new(owner_index: usize, self_loop: Option<FlowchartSelfLoopSegmentMeta<'a>>) -> Self {
         Self {
             owner_index,
-            self_loop_order: self_loop.map(|meta| meta.order),
+            self_loop,
+            from_cluster: None,
+            to_cluster: None,
+        }
+    }
+
+    fn segment_key(&self) -> FlowchartLayoutSegmentKey {
+        FlowchartLayoutSegmentKey {
+            owner_index: self.owner_index,
+            self_loop_order: self.self_loop.map(|meta| meta.order),
         }
     }
 }
 
 fn flowchart_layout_edge_key(
     edge: &FlowEdge,
-    self_loop: Option<&FlowchartSelfLoopSegmentMeta>,
+    self_loop: Option<&FlowchartSelfLoopSegmentMeta<'_>>,
 ) -> String {
     match self_loop {
         Some(meta) => format!("{}-cyclic-special-{}", meta.node_id, meta.order),
@@ -299,74 +310,82 @@ fn flowchart_layout_edge_key(
     }
 }
 
-fn annotate_flowchart_self_loop_segment(
-    label: &mut EdgeLabel,
-    meta: &FlowchartSelfLoopSegmentMeta,
-) {
-    let extras = &mut *label.extras;
-    extras.insert(
-        SELF_LOOP_ID_EXTRA.to_string(),
-        Value::String(meta.logical_edge_id.clone()),
-    );
-    extras.insert(
-        SELF_LOOP_NODE_EXTRA.to_string(),
-        Value::String(meta.node_id.clone()),
-    );
-    extras.insert(SELF_LOOP_ORDER_EXTRA.to_string(), Value::from(meta.order));
-}
-
-fn checked_flowchart_edge_owner_index(
-    owner_index: usize,
+fn checked_dagre_edge_ordinal(
+    ordinal: usize,
     work_control: &OperationLayoutWorkControl,
 ) -> Result<u32> {
-    let Ok(index) = u32::try_from(owner_index) else {
+    let Ok(index) = u32::try_from(ordinal) else {
         work_control.checkpoint()?;
         return Err(work_control.record_arithmetic_overflow().into());
     };
     Ok(index)
 }
 
-fn flowchart_edge_owner_index(label: &EdgeLabel) -> Option<usize> {
+fn dagre_edge_occurrence_index(label: &EdgeLabel) -> Option<usize> {
     usize::try_from(label.owner_index?).ok()
 }
 
-fn flowchart_layout_segment_key(label: &EdgeLabel) -> Option<FlowchartLayoutSegmentKey> {
-    let owner_index = flowchart_edge_owner_index(label)?;
-    let self_loop_order = label
-        .extras
-        .get(SELF_LOOP_ORDER_EXTRA)
-        .and_then(Value::as_u64)
-        .and_then(|order| u8::try_from(order).ok());
-    Some(FlowchartLayoutSegmentKey {
-        owner_index,
-        self_loop_order,
+fn dagre_edge_occurrence<'rows, 'model>(
+    occurrences: &'rows [DagreEdgeOccurrence<'model>],
+    label: &EdgeLabel,
+) -> Option<&'rows DagreEdgeOccurrence<'model>> {
+    occurrences.get(dagre_edge_occurrence_index(label)?)
+}
+
+fn adjust_dagre_clusters_and_edges(
+    graph: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    occurrences: &mut [DagreEdgeOccurrence<'_>],
+    work_control: &mut OperationLayoutWorkControl,
+) -> Result<HashMap<String, bool>> {
+    adjust_flowchart_clusters_and_edges_with(graph, work_control, |label, from, to| {
+        let Some(occurrence) =
+            dagre_edge_occurrence_index(label).and_then(|index| occurrences.get_mut(index))
+        else {
+            return;
+        };
+        if from.is_some() {
+            occurrence.from_cluster = from;
+        }
+        if to.is_some() {
+            occurrence.to_cluster = to;
+        }
     })
 }
 
-fn flowchart_self_loop_segment_meta(label: &EdgeLabel) -> Option<FlowchartSelfLoopSegmentMeta> {
-    let logical_edge_id = label.extras.get(SELF_LOOP_ID_EXTRA)?.as_str()?.to_string();
-    let node_id = label
-        .extras
-        .get(SELF_LOOP_NODE_EXTRA)?
-        .as_str()?
-        .to_string();
-    let order = u8::try_from(label.extras.get(SELF_LOOP_ORDER_EXTRA)?.as_u64()?).ok()?;
-    Some(FlowchartSelfLoopSegmentMeta {
-        logical_edge_id,
-        owner_index: flowchart_edge_owner_index(label)?,
-        node_id,
-        order,
-    })
+fn snapshot_dagre_root_edge_keys(
+    graph: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    occurrences: &[DagreEdgeOccurrence<'_>],
+    edge_keys: &mut HashMap<FlowchartLayoutSegmentKey, EdgeKey>,
+    work_control: &mut OperationLayoutWorkControl,
+) -> Result<()> {
+    let edge_snapshot_work =
+        work_control.checked_add(graph.edge_slot_count(), graph.edge_count())?;
+    work_control.charge_adapter(edge_snapshot_work)?;
+    edge_keys.clear();
+    for key in graph.edge_keys() {
+        if key.name.is_none() {
+            continue;
+        }
+        let Some(occurrence) = graph
+            .edge_by_key(&key)
+            .and_then(|label| dagre_edge_occurrence(occurrences, label))
+        else {
+            continue;
+        };
+        edge_keys.insert(occurrence.segment_key(), key);
+    }
+    Ok(())
 }
 
-fn merge_flowchart_self_loop_segments(
+fn merge_flowchart_self_loop_segments<'model>(
     model_edges: &[FlowEdge],
     layout_nodes: &[LayoutNode],
     rankdir: &str,
-    layout_edges: Vec<FlowchartLayoutEdgeCandidate>,
-) -> Vec<FlowchartLayoutEdgeCandidate> {
+    layout_edges: Vec<FlowchartLayoutEdgeCandidate<'model>>,
+) -> Vec<FlowchartLayoutEdgeCandidate<'model>> {
     let mut output = Vec::with_capacity(layout_edges.len());
-    let mut segments_by_owner: IndexMap<usize, Vec<FlowchartLayoutEdgeCandidate>> = IndexMap::new();
+    let mut segments_by_owner: IndexMap<usize, Vec<FlowchartLayoutEdgeCandidate<'model>>> =
+        IndexMap::new();
     for candidate in layout_edges {
         if candidate.self_loop.is_some() {
             segments_by_owner
@@ -413,7 +432,7 @@ fn merge_flowchart_self_loop_segments(
             output.extend(segments);
             continue;
         };
-        let node_id = first_meta.node_id.as_str();
+        let node_id = first_meta.node_id;
         let Some(node) = nodes_by_id.get(node_id).copied() else {
             output.extend(segments);
             continue;
@@ -496,7 +515,7 @@ fn render_edge_label_for_layout<'a>(
     model: &'a FlowchartRenderModelRef<'_>,
     semantic_index: usize,
     edge: &'a FlowEdge,
-    self_loop: Option<&FlowchartSelfLoopSegmentMeta>,
+    self_loop: Option<&FlowchartSelfLoopSegmentMeta<'_>>,
 ) -> Option<&'a str> {
     if self_loop.is_some() {
         edge.label.as_deref()
@@ -509,7 +528,7 @@ fn edge_label_is_non_empty(
     model: &FlowchartRenderModelRef<'_>,
     semantic_index: usize,
     edge: &FlowEdge,
-    self_loop: Option<&FlowchartSelfLoopSegmentMeta>,
+    self_loop: Option<&FlowchartSelfLoopSegmentMeta<'_>>,
 ) -> bool {
     render_edge_label_for_layout(model, semantic_index, edge, self_loop)
         .is_some_and(|text| !text.is_empty())
@@ -593,9 +612,7 @@ fn layout_flowchart_with_model(
     work_control.charge_adapter(derived_render_edges)?;
     let mut render_edges: Vec<std::borrow::Cow<'_, FlowEdge>> =
         Vec::with_capacity(derived_render_edges);
-    let mut render_edge_self_loop_meta: Vec<Option<FlowchartSelfLoopSegmentMeta>> =
-        Vec::with_capacity(derived_render_edges);
-    let mut render_edge_owner_indices = Vec::with_capacity(derived_render_edges);
+    let mut edge_occurrences = Vec::with_capacity(derived_render_edges);
     let mut self_loop_label_node_ids: Vec<String> = Vec::new();
     let mut self_loop_label_node_id_set: std::collections::HashSet<String> =
         std::collections::HashSet::new();
@@ -604,8 +621,7 @@ fn layout_flowchart_with_model(
     for (edge_index, projected) in projected_edges {
         if projected.from != projected.to {
             render_edges.push(projected.into_render_edge());
-            render_edge_self_loop_meta.push(None);
-            render_edge_owner_indices.push(edge_index);
+            edge_occurrences.push(DagreEdgeOccurrence::new(edge_index, None));
             continue;
         }
 
@@ -644,23 +660,22 @@ fn layout_flowchart_with_model(
         .enumerate()
         {
             let meta = Some(FlowchartSelfLoopSegmentMeta {
-                logical_edge_id: edge.id.clone(),
+                logical_edge_id: edge.id.as_str(),
                 owner_index: edge_index,
-                node_id: edge.from.clone(),
+                node_id: edge.from.as_str(),
                 order: order as u8,
             });
+            let occurrence = DagreEdgeOccurrence::new(edge_index, meta);
             let slot = first_slot
                 .map(|first| work_control.checked_add(first, order))
                 .transpose()?
                 .unwrap_or(render_edges.len());
             if slot == render_edges.len() {
                 render_edges.push(std::borrow::Cow::Owned(segment));
-                render_edge_owner_indices.push(edge_index);
-                render_edge_self_loop_meta.push(meta);
+                edge_occurrences.push(occurrence);
             } else {
                 render_edges[slot] = std::borrow::Cow::Owned(segment);
-                render_edge_owner_indices[slot] = edge_index;
-                render_edge_self_loop_meta[slot] = meta;
+                edge_occurrences[slot] = occurrence;
             }
         }
     }
@@ -1292,25 +1307,25 @@ fn layout_flowchart_with_model(
     };
 
     work_control.charge_adapter(render_edges.len())?;
-    for ((e, self_loop_meta), edge_owner_index) in render_edges
-        .iter()
-        .zip(&render_edge_self_loop_meta)
-        .zip(&render_edge_owner_indices)
-    {
-        // Mermaid 11.16 stores helper identity as edge metadata. The graph key is intentionally
-        // node-scoped, so a later parallel self-loop overwrites the earlier triple in Graphlib.
-        let edge_key = flowchart_layout_edge_key(e, self_loop_meta.as_ref());
-        let owner_index = checked_flowchart_edge_owner_index(*edge_owner_index, work_control)?;
+    for (ordinal, (edge, occurrence)) in render_edges.iter().zip(&edge_occurrences).enumerate() {
+        // Keep Mermaid's node-scoped helper keys so Graphlib overwrites earlier triples.
+        // The label ordinal follows that physical occurrence, not its semantic owner.
+        let self_loop_meta = occurrence.self_loop.as_ref();
+        let edge_key = flowchart_layout_edge_key(edge, self_loop_meta);
+        let edge_owner_index = occurrence.owner_index;
+        checked_dagre_edge_ordinal(edge_owner_index, work_control)?;
+        let occurrence_ordinal = checked_dagre_edge_ordinal(ordinal, work_control)?;
 
-        let from = e.from.clone();
-        let to = e.to.clone();
+        let from = edge.from.clone();
+        let to = edge.to.clone();
 
-        if edge_label_is_non_empty(model, *edge_owner_index, e, self_loop_meta.as_ref()) {
+        let has_label = edge_label_is_non_empty(model, edge_owner_index, edge, self_loop_meta);
+        let (width, height) = if has_label {
             let label_text =
-                render_edge_label_for_layout(model, *edge_owner_index, e, self_loop_meta.as_ref())
+                render_edge_label_for_layout(model, edge_owner_index, edge, self_loop_meta)
                     .unwrap_or_default();
-            let label_type = e.label_type.as_deref().unwrap_or("text");
-            let edge_key_identity = FlowchartEdgeKey::new(*edge_owner_index);
+            let label_type = edge.label_type.as_deref().unwrap_or("text");
+            let edge_key_identity = FlowchartEdgeKey::new(edge_owner_index);
             let edge_text_style = edge_style_plan
                 .edge_label_text_style_for(edge_key_identity, edge_label_base_style)?;
             let metrics = if label_type == "markdown" && edge_wrap_mode != WrapMode::HtmlLike {
@@ -1322,12 +1337,11 @@ fn layout_flowchart_with_model(
                     edge_wrap_mode,
                 )
             } else if edge_wrap_mode == WrapMode::SvgLike {
-                let render_id = self_loop_meta
-                    .as_ref()
-                    .map_or(e.id.as_str(), |meta| meta.logical_edge_id.as_str());
+                let render_id =
+                    self_loop_meta.map_or(edge.id.as_str(), |meta| meta.logical_edge_id);
                 measure_flowchart_svg_label_for_layout_with_metrics_and_source_style(
                     svg_label_sidecar,
-                    Some(FlowchartSvgLabelOwner::Edge(*edge_owner_index)),
+                    Some(FlowchartSvgLabelOwner::Edge(edge_owner_index)),
                     Some(render_id),
                     FlowchartLabelMetricsRequest {
                         measurer,
@@ -1347,8 +1361,8 @@ fn layout_flowchart_with_model(
             } else {
                 measure_flowchart_svg_label_for_layout_with_source_style(
                     svg_label_sidecar,
-                    Some(FlowchartSvgLabelOwner::Edge(*edge_owner_index)),
-                    Some(e.id.as_str()),
+                    Some(FlowchartSvgLabelOwner::Edge(edge_owner_index)),
+                    Some(edge.id.as_str()),
                     FlowchartLabelMetricsRequest {
                         measurer,
                         raw_label: label_text,
@@ -1363,7 +1377,7 @@ fn layout_flowchart_with_model(
                     FlowchartSvgWidthMode::Bbox,
                 )
             };
-            let (label_width, label_height) = if edge_html_labels {
+            if edge_html_labels {
                 (metrics.width.max(1.0), metrics.height.max(1.0))
             } else {
                 // Mermaid's SVG edge-labels include a padded background rect (+2px left/right and
@@ -1372,67 +1386,41 @@ fn layout_flowchart_with_model(
                     (metrics.width + 4.0).max(1.0),
                     (metrics.height + 4.0).max(1.0),
                 )
-            };
-
-            let minlen = e.length.max(1);
-            let mut el = EdgeLabel {
-                width: label_width,
-                height: label_height,
-                labelpos: LabelPos::C,
-                // Dagre layout defaults `labeloffset` to 10 when unspecified.
-                labeloffset: 10.0,
-                minlen,
-                weight: 1.0,
-                owner_index: Some(owner_index),
-                ..Default::default()
-            };
-            if let Some(meta) = self_loop_meta {
-                annotate_flowchart_self_loop_segment(&mut el, meta);
             }
-            g.set_edge_named(from, to, Some(edge_key), Some(el));
         } else {
-            let mut el = EdgeLabel {
-                width: 0.0,
-                height: 0.0,
+            (0.0, 0.0)
+        };
+        g.set_edge_named(
+            from,
+            to,
+            Some(edge_key),
+            Some(EdgeLabel {
+                width,
+                height,
                 labelpos: LabelPos::C,
                 // Dagre layout defaults `labeloffset` to 10 when unspecified.
                 labeloffset: 10.0,
-                minlen: e.length.max(1),
+                minlen: edge.length.max(1),
                 weight: 1.0,
-                owner_index: Some(owner_index),
+                owner_index: Some(occurrence_ordinal),
                 ..Default::default()
-            };
-            if let Some(meta) = self_loop_meta {
-                annotate_flowchart_self_loop_segment(&mut el, meta);
-            }
-            g.set_edge_named(from, to, Some(edge_key), Some(el));
-        }
+            }),
+        );
     }
 
     let external_connections_by_id = if has_subgraphs {
-        adjust_flowchart_clusters_and_edges(&mut g, work_control)?
+        adjust_dagre_clusters_and_edges(&mut g, &mut edge_occurrences, work_control)?
     } else {
         std::collections::HashMap::new()
     };
 
-    let mut edge_endpoints_by_segment: HashMap<FlowchartLayoutSegmentKey, (String, String)> =
-        HashMap::new();
-    let mut edge_key_by_segment: HashMap<FlowchartLayoutSegmentKey, String> = HashMap::new();
-    let edge_snapshot_work = work_control.checked_add(g.edge_slot_count(), g.edge_count())?;
-    work_control.charge_adapter(edge_snapshot_work)?;
-    for ek in g.edge_keys() {
-        let Some(edge_key) = ek.name.as_deref() else {
-            continue;
-        };
-        let Some(label) = g.edge_by_key(&ek) else {
-            continue;
-        };
-        let Some(segment_key) = flowchart_layout_segment_key(label) else {
-            continue;
-        };
-        edge_key_by_segment.insert(segment_key, edge_key.to_string());
-        edge_endpoints_by_segment.insert(segment_key, (ek.v.clone(), ek.w.clone()));
-    }
+    let mut edge_key_by_segment = HashMap::new();
+    snapshot_dagre_root_edge_keys(
+        &g,
+        &edge_occurrences,
+        &mut edge_key_by_segment,
+        work_control,
+    )?;
 
     let mut extracted_graphs: std::collections::HashMap<
         String,
@@ -1454,23 +1442,12 @@ fn layout_flowchart_with_model(
         )?;
         // Cluster extraction can rebind a cross-boundary edge to the cluster node. Refresh root
         // endpoints after extraction so output lookup uses the surviving nodes.
-        let edge_snapshot_work = work_control.checked_add(g.edge_slot_count(), g.edge_count())?;
-        work_control.charge_adapter(edge_snapshot_work)?;
-        edge_key_by_segment.clear();
-        edge_endpoints_by_segment.clear();
-        for ek in g.edge_keys() {
-            let Some(edge_key) = ek.name.as_deref() else {
-                continue;
-            };
-            let Some(label) = g.edge_by_key(&ek) else {
-                continue;
-            };
-            let Some(segment_key) = flowchart_layout_segment_key(label) else {
-                continue;
-            };
-            edge_key_by_segment.insert(segment_key, edge_key.to_string());
-            edge_endpoints_by_segment.insert(segment_key, (ek.v, ek.w));
-        }
+        snapshot_dagre_root_edge_keys(
+            &g,
+            &edge_occurrences,
+            &mut edge_key_by_segment,
+            work_control,
+        )?;
     }
 
     // Mermaid's flowchart-v2 renderer inserts node DOM elements in pinned Graphlib
@@ -1999,30 +1976,7 @@ fn layout_flowchart_with_model(
     let mut leaf_rects: std::collections::HashMap<String, Rect> = std::collections::HashMap::new();
     let mut base_pos: std::collections::HashMap<String, (f64, f64)> =
         std::collections::HashMap::new();
-    let mut edge_override_points: std::collections::HashMap<
-        FlowchartLayoutSegmentKey,
-        Vec<LayoutPoint>,
-    > = std::collections::HashMap::new();
-    let mut edge_override_label: std::collections::HashMap<
-        FlowchartLayoutSegmentKey,
-        Option<LayoutLabel>,
-    > = std::collections::HashMap::new();
-    let mut edge_override_from_cluster: std::collections::HashMap<
-        FlowchartLayoutSegmentKey,
-        Option<String>,
-    > = std::collections::HashMap::new();
-    let mut edge_override_to_cluster: std::collections::HashMap<
-        FlowchartLayoutSegmentKey,
-        Option<String>,
-    > = std::collections::HashMap::new();
-    let mut edge_override_endpoints: std::collections::HashMap<
-        FlowchartLayoutSegmentKey,
-        (String, String),
-    > = std::collections::HashMap::new();
-    let mut edge_override_self_loop_meta: std::collections::HashMap<
-        FlowchartLayoutSegmentKey,
-        FlowchartSelfLoopSegmentMeta,
-    > = std::collections::HashMap::new();
+    let mut edge_overrides = HashMap::new();
     let leaf_node_id_work = work_control.checked_add(
         model.nodes.len(),
         work_control.checked_add(self_loop_label_node_ids.len(), empty_subgraph_ids.len())?,
@@ -2053,18 +2007,14 @@ fn layout_flowchart_with_model(
             subgraph_ids: &cluster_subgraph_ids,
             leaf_node_ids: &leaf_node_ids,
             styled_clusters: &styled_clusters,
+            edge_occurrences: &edge_occurrences,
         };
         let mut place_graph_outputs = PlaceGraphOutputs {
             base_pos: &mut base_pos,
             leaf_rects: &mut leaf_rects,
             cluster_rects_from_graph: &mut cluster_rects_from_graph,
             extracted_clusters: &mut extracted_clusters,
-            edge_override_points: &mut edge_override_points,
-            edge_override_label: &mut edge_override_label,
-            edge_override_from_cluster: &mut edge_override_from_cluster,
-            edge_override_to_cluster: &mut edge_override_to_cluster,
-            edge_override_endpoints: &mut edge_override_endpoints,
-            edge_override_self_loop_meta: &mut edge_override_self_loop_meta,
+            edge_overrides: &mut edge_overrides,
         };
         place_graph(
             &g,
@@ -2081,16 +2031,21 @@ fn layout_flowchart_with_model(
     work_control.charge_adapter(render_edges.len())?;
     let labeled_edges: std::collections::HashSet<usize> = render_edges
         .iter()
-        .zip(&render_edge_self_loop_meta)
-        .zip(&render_edge_owner_indices)
-        .filter(|((edge, self_loop), owner_index)| {
-            edge_label_is_non_empty(model, **owner_index, edge.as_ref(), self_loop.as_ref())
+        .zip(&edge_occurrences)
+        .filter(|(edge, occurrence)| {
+            edge_label_is_non_empty(
+                model,
+                occurrence.owner_index,
+                edge.as_ref(),
+                occurrence.self_loop.as_ref(),
+            )
         })
-        .map(|(_, owner_index)| *owner_index)
+        .map(|(_, occurrence)| occurrence.owner_index)
         .collect();
 
     fn collect_extra_children(
         graph: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
+        occurrences: &[DagreEdgeOccurrence<'_>],
         labeled_edges: &std::collections::HashSet<usize>,
         implicit_root: Option<&str>,
         out: &mut std::collections::HashMap<String, Vec<String>>,
@@ -2103,9 +2058,10 @@ fn layout_flowchart_with_model(
             let Some(label) = graph.edge_by_key(&ek) else {
                 continue;
             };
-            let Some(owner_index) = flowchart_edge_owner_index(label) else {
+            let Some(occurrence) = dagre_edge_occurrence(occurrences, label) else {
                 continue;
             };
+            let owner_index = occurrence.owner_index;
             if !labeled_edges.contains(&owner_index) {
                 continue;
             }
@@ -2126,13 +2082,21 @@ fn layout_flowchart_with_model(
         Ok(())
     }
 
-    collect_extra_children(&g, &labeled_edges, None, &mut extra_children, work_control)?;
+    collect_extra_children(
+        &g,
+        &edge_occurrences,
+        &labeled_edges,
+        None,
+        &mut extra_children,
+        work_control,
+    )?;
     for cluster_id in &extracted_order {
         let cg = extracted_graphs
             .get(cluster_id)
             .expect("the extraction order references an extracted graph");
         collect_extra_children(
             cg,
+            &edge_occurrences,
             &labeled_edges,
             Some(cluster_id.as_str()),
             &mut extra_children,
@@ -2799,125 +2763,78 @@ fn layout_flowchart_with_model(
         work_control.checked_add(root_edge_point_work, extracted_edge_point_work)?,
     )?;
     work_control.charge_adapter(edge_projection_work)?;
-    for ((e, expected_self_loop_meta), owner_index) in render_edges
-        .iter()
-        .zip(&render_edge_self_loop_meta)
-        .zip(&render_edge_owner_indices)
-    {
-        let segment_key =
-            FlowchartLayoutSegmentKey::new(*owner_index, expected_self_loop_meta.as_ref());
-        let (
-            points,
-            label_pos,
-            mut from_cluster,
-            mut to_cluster,
-            layout_from,
-            layout_to,
-            actual_self_loop_meta,
-        ) = if let Some(points) = edge_override_points.get(&segment_key) {
-            let from_cluster = edge_override_from_cluster
-                .get(&segment_key)
-                .cloned()
-                .unwrap_or(None);
-            let to_cluster = edge_override_to_cluster
-                .get(&segment_key)
-                .cloned()
-                .unwrap_or(None);
-            (
-                points.clone(),
-                edge_override_label
-                    .get(&segment_key)
-                    .cloned()
-                    .unwrap_or(None),
-                from_cluster,
-                to_cluster,
-                edge_override_endpoints
-                    .get(&segment_key)
-                    .map(|(from, _)| from.clone())
-                    .unwrap_or_else(|| e.from.clone()),
-                edge_override_endpoints
-                    .get(&segment_key)
-                    .map(|(_, to)| to.clone())
-                    .unwrap_or_else(|| e.to.clone()),
-                edge_override_self_loop_meta.get(&segment_key).cloned(),
-            )
-        } else {
-            let Some((v, w)) = edge_endpoints_by_segment.get(&segment_key).cloned() else {
-                continue;
+    for (edge, expected_occurrence) in render_edges.iter().zip(&edge_occurrences) {
+        let segment_key = expected_occurrence.segment_key();
+        let (points, label_pos, layout_from, layout_to, actual_occurrence) =
+            if let Some(placed) = edge_overrides.get(&segment_key) {
+                let Some(occurrence) = edge_occurrences.get(placed.occurrence_index) else {
+                    continue;
+                };
+                (
+                    placed.points.clone(),
+                    placed.label.clone(),
+                    placed.endpoints.0.clone(),
+                    placed.endpoints.1.clone(),
+                    occurrence,
+                )
+            } else {
+                let Some(key) = edge_key_by_segment.get(&segment_key) else {
+                    continue;
+                };
+                let Some(label) = g.edge_by_key(key) else {
+                    continue;
+                };
+                let Some(occurrence) = dagre_edge_occurrence(&edge_occurrences, label) else {
+                    continue;
+                };
+                let points = label
+                    .points
+                    .iter()
+                    .map(|p| LayoutPoint { x: p.x, y: p.y })
+                    .collect::<Vec<_>>();
+                let label_pos = match (label.x, label.y) {
+                    (Some(x), Some(y)) if label.width > 0.0 || label.height > 0.0 => {
+                        Some(LayoutLabel {
+                            x,
+                            y,
+                            width: label.width,
+                            height: label.height,
+                        })
+                    }
+                    _ => None,
+                };
+                (points, label_pos, key.v.clone(), key.w.clone(), occurrence)
             };
-            let Some(edge_key) = edge_key_by_segment.get(&segment_key).map(String::as_str) else {
-                continue;
-            };
-            let Some(label) = g.edge(&v, &w, Some(edge_key)) else {
-                continue;
-            };
-            let from_cluster = label
-                .extras
-                .get("fromCluster")
-                .and_then(|v| v.as_str().map(|s| s.to_string()));
-            let to_cluster = label
-                .extras
-                .get("toCluster")
-                .and_then(|v| v.as_str().map(|s| s.to_string()));
-            let points = label
-                .points
-                .iter()
-                .map(|p| LayoutPoint { x: p.x, y: p.y })
-                .collect::<Vec<_>>();
-            let label_pos = match (label.x, label.y) {
-                (Some(x), Some(y)) if label.width > 0.0 || label.height > 0.0 => {
-                    Some(LayoutLabel {
-                        x,
-                        y,
-                        width: label.width,
-                        height: label.height,
-                    })
-                }
-                _ => None,
-            };
-            let self_loop_meta = flowchart_self_loop_segment_meta(label);
-            (
-                points,
-                label_pos,
-                from_cluster,
-                to_cluster,
-                v,
-                w,
-                self_loop_meta,
-            )
-        };
 
         // Graphlib identifies a multiedge by (v, w, name). Parallel self-loops reuse all three
         // helper keys, so the later logical edge overwrites the earlier triple. Only materialize
         // the helper segments whose metadata survived that overwrite.
-        if expected_self_loop_meta.is_some()
-            && actual_self_loop_meta.as_ref() != expected_self_loop_meta.as_ref()
+        let actual_self_loop_meta = actual_occurrence.self_loop;
+        if expected_occurrence.self_loop.is_some()
+            && actual_self_loop_meta != expected_occurrence.self_loop
         {
             continue;
         }
 
-        // Match Mermaid's dagre adapter: self-loop special edges on group nodes are annotated with
-        // `fromCluster` / `toCluster` so downstream renderers can clip routes to the cluster
-        // boundary.
-        if cluster_subgraph_ids.contains(e.from.as_str())
-            && actual_self_loop_meta
-                .as_ref()
-                .is_some_and(|meta| meta.order == 0)
+        // Match Mermaid's Dagre adapter: the first and last helper segments of a group self-loop
+        // carry the cluster hints used to clip the route to the visible boundary.
+        let mut from_cluster = actual_occurrence.from_cluster.clone();
+        let mut to_cluster = actual_occurrence.to_cluster.clone();
+        if cluster_subgraph_ids.contains(edge.from.as_str())
+            && actual_self_loop_meta.is_some_and(|meta| meta.order == 0)
         {
-            from_cluster = Some(e.from.clone());
+            from_cluster = Some(edge.from.clone());
         }
-        if cluster_subgraph_ids.contains(e.to.as_str())
-            && actual_self_loop_meta
-                .as_ref()
-                .is_some_and(|meta| meta.order == 2)
+        if cluster_subgraph_ids.contains(edge.to.as_str())
+            && actual_self_loop_meta.is_some_and(|meta| meta.order == 2)
         {
-            to_cluster = Some(e.to.clone());
+            to_cluster = Some(edge.to.clone());
         }
 
         out_edge_candidates.push(FlowchartLayoutEdgeCandidate {
-            owner_index: *owner_index,
+            owner_index: expected_occurrence.owner_index,
             edge: LayoutEdge {
-                id: e.id.clone(),
+                id: edge.id.clone(),
                 from: layout_from,
                 to: layout_to,
                 from_cluster,

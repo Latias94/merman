@@ -7,8 +7,8 @@ use merman_render_core::{
 };
 
 use super::{
-    FlowchartLayoutSegmentKey, FlowchartSelfLoopSegmentMeta, Rect, StyledClusterGeometry,
-    flowchart_layout_segment_key, flowchart_self_loop_segment_meta,
+    DagreEdgeOccurrence, FlowchartLayoutSegmentKey, Rect, StyledClusterGeometry,
+    dagre_edge_occurrence_index,
 };
 use crate::dagre::{child_id_snapshot_work_upper_bound, node_id_snapshot_work_upper_bound};
 
@@ -18,6 +18,7 @@ pub(super) struct PlaceGraphInputs<'a> {
     pub(super) subgraph_ids: &'a std::collections::HashSet<&'a str>,
     pub(super) leaf_node_ids: &'a std::collections::HashSet<String>,
     pub(super) styled_clusters: &'a HashMap<String, StyledClusterGeometry>,
+    pub(super) edge_occurrences: &'a [DagreEdgeOccurrence<'a>],
 }
 
 #[derive(Clone, Copy)]
@@ -27,23 +28,19 @@ pub(super) struct PlacedRecursiveCluster {
     pub(super) base_width: f64,
 }
 
+pub(super) struct PlacedDagreEdge {
+    pub(super) points: Vec<LayoutPoint>,
+    pub(super) label: Option<LayoutLabel>,
+    pub(super) endpoints: (String, String),
+    pub(super) occurrence_index: usize,
+}
+
 pub(super) struct PlaceGraphOutputs<'a> {
     pub(super) base_pos: &'a mut std::collections::HashMap<String, (f64, f64)>,
     pub(super) leaf_rects: &'a mut std::collections::HashMap<String, Rect>,
     pub(super) cluster_rects_from_graph: &'a mut std::collections::HashMap<String, Rect>,
     pub(super) extracted_clusters: &'a mut HashMap<String, PlacedRecursiveCluster>,
-    pub(super) edge_override_points:
-        &'a mut std::collections::HashMap<FlowchartLayoutSegmentKey, Vec<LayoutPoint>>,
-    pub(super) edge_override_label:
-        &'a mut std::collections::HashMap<FlowchartLayoutSegmentKey, Option<LayoutLabel>>,
-    pub(super) edge_override_from_cluster:
-        &'a mut std::collections::HashMap<FlowchartLayoutSegmentKey, Option<String>>,
-    pub(super) edge_override_to_cluster:
-        &'a mut std::collections::HashMap<FlowchartLayoutSegmentKey, Option<String>>,
-    pub(super) edge_override_endpoints:
-        &'a mut std::collections::HashMap<FlowchartLayoutSegmentKey, (String, String)>,
-    pub(super) edge_override_self_loop_meta:
-        &'a mut std::collections::HashMap<FlowchartLayoutSegmentKey, FlowchartSelfLoopSegmentMeta>,
+    pub(super) edge_overrides: &'a mut HashMap<FlowchartLayoutSegmentKey, PlacedDagreEdge>,
 }
 
 pub(super) fn place_graph(
@@ -169,10 +166,13 @@ pub(super) fn place_graph(
             let Some(lbl) = frame.graph.edge_by_key(&ek) else {
                 continue;
             };
-            let Some(segment_key) = flowchart_layout_segment_key(lbl) else {
+            let Some(occurrence_index) = dagre_edge_occurrence_index(lbl) else {
                 continue;
             };
-            let owner_index = segment_key.owner_index;
+            let Some(occurrence) = inputs.edge_occurrences.get(occurrence_index) else {
+                continue;
+            };
+            let owner_index = occurrence.owner_index;
 
             if let (Some(x), Some(y)) = (lbl.x, lbl.y)
                 && (lbl.width > 0.0 || lbl.height > 0.0)
@@ -205,24 +205,15 @@ pub(super) fn place_graph(
                     }
                     _ => None,
                 };
-                out.edge_override_points.insert(segment_key, points);
-                out.edge_override_label.insert(segment_key, label_pos);
-                let from_cluster = lbl
-                    .extras
-                    .get("fromCluster")
-                    .and_then(|v| v.as_str().map(|s| s.to_string()));
-                let to_cluster = lbl
-                    .extras
-                    .get("toCluster")
-                    .and_then(|v| v.as_str().map(|s| s.to_string()));
-                out.edge_override_from_cluster
-                    .insert(segment_key, from_cluster);
-                out.edge_override_to_cluster.insert(segment_key, to_cluster);
-                out.edge_override_endpoints
-                    .insert(segment_key, (ek.v.clone(), ek.w.clone()));
-                if let Some(meta) = flowchart_self_loop_segment_meta(lbl) {
-                    out.edge_override_self_loop_meta.insert(segment_key, meta);
-                }
+                out.edge_overrides.insert(
+                    occurrence.segment_key(),
+                    PlacedDagreEdge {
+                        points,
+                        label: label_pos,
+                        endpoints: (ek.v, ek.w),
+                        occurrence_index,
+                    },
+                );
             }
         }
 
