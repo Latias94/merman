@@ -53,8 +53,7 @@ impl CylinderBody {
         )
     ))]
     pub(crate) fn vertical_scene_path(
-        width: f64,
-        height: f64,
+        &self,
         position: kurbo::Point,
     ) -> (
         kurbo::Rect,
@@ -62,13 +61,12 @@ impl CylinderBody {
     ) {
         use merman_render_core::paint_scene::ScenePathCommand;
 
-        let body = Self::vertical(width, height);
-        let left = position.x - body.rx;
-        let right = position.x + body.rx;
-        let top = position.y - body.h / 2.0;
-        let bottom = position.y + body.h / 2.0;
+        let left = position.x - self.rx;
+        let right = position.x + self.rx;
+        let top = position.y - self.h / 2.0;
+        let bottom = position.y + self.h / 2.0;
         let rim = |end| ScenePathCommand::ArcTo {
-            radii: [body.rx, body.ry],
+            radii: [self.rx, self.ry],
             large_arc: false,
             clockwise: false,
             end,
@@ -82,7 +80,7 @@ impl CylinderBody {
             ScenePathCommand::LineTo([right, top]),
         ];
         (
-            kurbo::Rect::new(left, top - body.ry, right, bottom + body.ry),
+            kurbo::Rect::new(left, top - self.ry, right, bottom + self.ry),
             commands,
         )
     }
@@ -142,7 +140,7 @@ impl CylinderBody {
     }
 
     #[cfg(feature = "canonical-edge-paint")]
-    pub(super) fn silhouette(&self) -> Option<BezPath> {
+    pub(crate) fn silhouette(&self) -> Option<BezPath> {
         let path = BezPath::from_svg(&self.outer_path()).ok()?;
         Some(Affine::translate(self.translation()) * path)
     }
