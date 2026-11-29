@@ -948,6 +948,10 @@ tooling skip, never a comparator allowance. Owners:
 
 ## State
 
+Shoal can turn horizontal State diagrams in a narrow `FitWidth` layout. Fork and join
+bars follow the resulting flow axis, and note wrappers preserve the authored side of
+their hosts. The width trial reserves the State viewport margin and the selected canvas inset.
+
 State IDs, descriptions, style payloads and corresponding editor selections use the selected
 ECMAScript trim set. Literal NEL remains part of an identity and its relationship, note and link
 targets; BOM remains boundary whitespace. Empty accessibility blocks preserve earlier values,
