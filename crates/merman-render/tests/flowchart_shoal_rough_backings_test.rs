@@ -45,6 +45,136 @@ fn is_backing(node: &Node<'_, '_>) -> bool {
 }
 
 #[test]
+fn shoal_split_shape_paths_composite_fill_stroke_and_opacity_once() {
+    use merman_render_core::mermaid_style::visit_parsed_style_declarations;
+
+    let shapes = [
+        "win-pane",
+        "div-rect",
+        "notch-pent",
+        "lined-document",
+        "stacked-document",
+        "tag-rect",
+        "bolt",
+        "triangle",
+        "odd",
+    ];
+    let mut body = String::from(
+        "classDef ink fill:#e84436,fill-opacity:0.35,stroke:#223344,stroke-opacity:0.8,opacity:0.6\n",
+    );
+    for (index, shape) in shapes.iter().enumerate() {
+        writeln!(body, "n{index}@{{ shape: {shape}, label: 'Shape' }}").unwrap();
+        writeln!(body, "class n{index} ink").unwrap();
+    }
+    body.push_str("style n0 fill:#fa3200,stroke-width:3px\n");
+
+    for html in [false, true] {
+        let svg = render_with_config(&format!("  layout: shoal\n  htmlLabels: {html}"), &body);
+        let doc = Document::parse(&svg).unwrap();
+        for (index, shape) in shapes.iter().enumerate() {
+            let wrapper = node(&doc, &format!("n{index}"));
+            let has_decl = |element: Node<'_, '_>, property: &str, value: &str| {
+                let mut matches = false;
+                visit_parsed_style_declarations(element.attribute("style").unwrap_or(""), |decl| {
+                    if decl.property() == property {
+                        matches = decl.value() == value && decl.important();
+                    }
+                });
+                matches
+            };
+            let mut fills = 0;
+            let mut outlines = 0;
+            for path in wrapper
+                .descendants()
+                .filter(|node| node.has_tag_name("path"))
+            {
+                if path.attribute("stroke") == Some("none") {
+                    fills += 1;
+                    let fill = if index == 0 { "#fa3200" } else { "#e84436" };
+                    assert!(has_decl(path, "stroke", "none"), "{html} {shape}");
+                    assert!(has_decl(path, "fill", fill), "{html} {shape}");
+                    assert!(has_decl(path, "fill-opacity", "0.35"), "{html} {shape}");
+                } else if path.attribute("fill") == Some("none") {
+                    outlines += 1;
+                    assert!(has_decl(path, "fill", "none"), "{html} {shape}");
+                    assert!(has_decl(path, "stroke", "#223344"), "{html} {shape}");
+                    assert!(has_decl(path, "stroke-opacity", "0.8"), "{html} {shape}");
+                    if index == 0 {
+                        assert!(has_decl(path, "stroke-width", "3px"), "{html} {shape}");
+                    }
+                } else {
+                    continue;
+                }
+                assert!(has_decl(path, "opacity", "1"), "{html} {shape}");
+                assert_eq!(
+                    path.ancestors()
+                        .filter(|&layer| has_decl(layer, "opacity", "0.6"))
+                        .count(),
+                    1,
+                    "{html} {shape}"
+                );
+            }
+            assert!(fills > 0 && fills == outlines, "{html} {shape}");
+        }
+    }
+}
+
+#[test]
+fn shoal_split_shape_paths_preserve_opacity_variables_and_resets() {
+    use merman_render_core::mermaid_style::visit_parsed_style_declarations;
+
+    for html in [false, true] {
+        let config = format!("  layout: shoal\n  htmlLabels: {html}");
+        let declarations = |style: &str| {
+            let mut result = Vec::new();
+            visit_parsed_style_declarations(style, |decl| {
+                result.push((decl.property().to_owned(), decl.value().to_owned()));
+            });
+            result
+        };
+        for (source, group_declarations) in [
+            (
+                "--alpha:0.25,opacity:var(--alpha)",
+                vec![("--alpha", "0.25"), ("opacity", "var(--alpha)")],
+            ),
+            ("opacity:0.25,all:unset", Vec::new()),
+        ] {
+            let body = format!("A@{{ shape: win-pane, label: A }}\nstyle A {source}\n");
+            let svg = render_with_config(&config, &body);
+            let doc = Document::parse(&svg).unwrap();
+            let group = node(&doc, "A")
+                .descendants()
+                .find(|node| node.attribute("class") == Some("basic label-container outer-path"))
+                .unwrap();
+            let style = declarations(group.attribute("style").unwrap_or(""));
+            assert_eq!(
+                style
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str()))
+                    .collect::<Vec<_>>(),
+                group_declarations,
+                "{source}"
+            );
+            for path in group.children().filter(|node| node.has_tag_name("path")) {
+                let declarations = declarations(path.attribute("style").unwrap());
+                let mut cascade = declarations.iter().filter_map(|(key, value)| {
+                    matches!(key.as_str(), "opacity" | "all").then_some(value.as_str())
+                });
+                assert_eq!(
+                    cascade.next_back(),
+                    Some(if group_declarations.is_empty() {
+                        "unset"
+                    } else {
+                        "1"
+                    }),
+                    "{source}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn shoal_hand_drawn_shapes_clip_the_hatch_to_each_backing() {
     let shapes = [
         "shape: bow-rect",

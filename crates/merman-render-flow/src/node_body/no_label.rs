@@ -20,8 +20,8 @@ use crate::{
 };
 
 use super::{
-    NodeBodyGeometry, NodeBodySvg, basic::write_rough_circle_paths, circle_outline, escape_attr,
-    fmt, write_raw_filled_stroked_path,
+    NodeBodyGeometry, NodeBodySvg, PathLayerStyles, basic::write_rough_circle_paths,
+    circle_outline, escape_attr, fmt, write_raw_filled_stroked_path,
 };
 
 const SMALL_CIRCLE_DIAMETER: f64 = 14.0;
@@ -139,6 +139,7 @@ pub fn try_write_no_label(
                 .timed_rough(|geometry| roughjs_circle_path_d(5.0, geometry.randomness))
                 .unwrap_or_else(|| "M0,0".to_string());
 
+            let styles = body.path_layer_styles();
             out.push_str(r#"<g class="outer-path""#);
             write_small_state_shadow_attr(
                 out,
@@ -146,27 +147,26 @@ pub fn try_write_no_label(
                 body.geometry.width,
                 compatibility.look.as_str(),
                 compatibility.small_state_shadow,
-                "",
+                styles.group_style(),
             );
             out.push('>');
-            let _ = write!(
+            let stroke = (2.0, body.geometry.stroke_dasharray);
+            styles.write(
                 out,
-                r##"<path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="2" fill="none" stroke-dasharray="{}" style="{}"/><g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="2" fill="none" stroke-dasharray="{}" style="{}"/></g></g>"##,
-                outer_d,
-                escape_attr(body.fill_color),
-                escape_attr(body.style),
-                outer_d,
-                escape_attr(line_color),
-                escape_attr(body.geometry.stroke_dasharray),
-                escape_attr(body.style),
-                inner_d,
-                escape_attr(inner_fill),
-                escape_attr(body.style),
-                inner_d,
-                escape_attr(inner_fill),
-                escape_attr(body.geometry.stroke_dasharray),
-                escape_attr(body.style),
+                (&outer_d, body.fill_color),
+                (&outer_d, line_color),
+                stroke,
+                false,
             );
+            out.push_str("<g>");
+            styles.write(
+                out,
+                (&inner_d, inner_fill),
+                (&inner_d, inner_fill),
+                stroke,
+                false,
+            );
+            out.push_str("</g></g>");
             true
         }
         // Flowchart v2 fork/join (no label; uses `lineColor` fill/stroke).
@@ -189,18 +189,19 @@ pub fn try_write_no_label(
                     })
                 })
                 .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()));
-            let _ = write!(
+            let styles = body.path_layer_styles();
+            let _ = write!(out, "<g{}>", styles.group_attr());
+            styles.write(
                 out,
-                r##"<g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g>"##,
-                fill_d,
-                escape_attr(line_color),
-                escape_attr(body.style),
-                stroke_d,
-                escape_attr(line_color),
-                fmt(body.geometry.stroke_width as f64),
-                escape_attr(body.geometry.stroke_dasharray),
-                escape_attr(body.style),
+                (&fill_d, line_color),
+                (&stroke_d, line_color),
+                (
+                    f64::from(body.geometry.stroke_width),
+                    body.geometry.stroke_dasharray,
+                ),
+                false,
             );
+            out.push_str("</g>");
             true
         }
         // Flowchart v2 "rendering-elements" alias for state diagram choice pseudo-state.
@@ -211,18 +212,10 @@ pub fn try_write_no_label(
             let fill_d = r#"M0 14 C3.0797827916219833 10.920217208378016, 6.159565583243967 7.840434416756033, 14 0 C9.445017992146312 -4.554982007853687, 4.890035984292625 -9.109964015707375, 0 -14 C-4.69590768981725 -9.30409231018275, -9.3918153796345 -4.608184620365501, -14 0 C-10.594632213003933 3.4053677869960666, -7.189264426007867 6.810735573992133, 0 14"#;
             let stroke_d = r#"M0 14 C2.800062938220799 11.1999370617792, 5.600125876441598 8.399874123558401, 14 0 M0 14 C3.0989264858886605 10.901073514111339, 6.197852971777321 7.802147028222679, 14 0 M14 0 C10.954967711679636 -3.045032288320363, 7.909935423359274 -6.090064576640726, 0 -14 M14 0 C10.242459432967006 -3.757540567032993, 6.484918865934014 -7.515081134065986, 0 -14 M0 -14 C-3.0194146709516647 -10.980585329048335, -6.038829341903329 -7.961170658096671, -14 0 M0 -14 C-5.262776161544025 -8.737223838455975, -10.52555232308805 -3.47444767691195, -14 0 M-14 0 C-9.98466955255717 4.01533044744283, -5.96933910511434 8.03066089488566, 0 14 M-14 0 C-8.907272248156367 5.092727751843632, -3.8145444963127364 10.185455503687264, 0 14"#;
 
-            let _ = write!(
-                out,
-                r##"<g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g>"##,
-                fill_d,
-                escape_attr(body.fill_color),
-                escape_attr(body.style),
-                stroke_d,
-                escape_attr(body.stroke_color),
-                fmt(body.geometry.stroke_width as f64),
-                escape_attr(body.geometry.stroke_dasharray),
-                escape_attr(body.style),
-            );
+            let styles = body.path_layer_styles();
+            let _ = write!(out, "<g{}>", styles.group_attr());
+            body.write_solid_path_layers(out, (fill_d, stroke_d), &styles, false);
+            out.push_str("</g>");
             true
         }
         // Flowchart v2 lightning bolt (Communication link). Mermaid clears `node.label` and does
@@ -234,43 +227,29 @@ pub fn try_write_no_label(
             let (fill_d, stroke_d) = body
                 .solid_path_pair(&path_data)
                 .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()));
+            let styles = body.path_layer_styles();
             let _ = write!(
                 out,
-                r#"<g class="outer-path" transform="translate({},{})"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g>"#,
+                r#"<g class="outer-path" transform="translate({},{})"{}>"#,
                 fmt(-width / 2.0),
                 fmt(-height),
-                escape_attr(&fill_d),
-                escape_attr(body.fill_color),
-                escape_attr(body.style),
-                escape_attr(&stroke_d),
-                escape_attr(body.stroke_color),
-                fmt(body.geometry.stroke_width as f64),
-                escape_attr(body.geometry.stroke_dasharray),
-                escape_attr(body.style),
+                styles.group_attr(),
             );
+            body.write_solid_path_layers(out, (&fill_d, &stroke_d), &styles, false);
+            out.push_str("</g>");
             true
         }
         // Flowchart v2 filled circle (junction). Mermaid clears `node.label` and does not emit a
         // label group. Note that even in non-handDrawn mode Mermaid still uses RoughJS circle
         // paths (roughness=0), which have a slightly asymmetric bbox in Chromium.
         "f-circ" | "junction" | "filled-circle" => {
-            let effective_style = style.junction_style;
-
             let d = body
                 .timed_rough(|geometry| roughjs_circle_path_d(14.0, geometry.randomness))
                 .unwrap_or_else(|| "M0,0".into());
-            let _ = write!(
-                out,
-                r##"<g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g>"##,
-                escape_attr(&d),
-                escape_attr(body.fill_color),
-                escape_attr(effective_style),
-                escape_attr(&d),
-                escape_attr(body.stroke_color),
-                fmt(body.geometry.stroke_width as f64),
-                escape_attr(body.geometry.stroke_dasharray),
-                escape_attr(effective_style),
-            );
+            let styles = PathLayerStyles::new(style.junction_style, body.rough_backing.is_some());
+            let _ = write!(out, "<g{}>", styles.group_attr());
+            body.write_solid_path_layers(out, (&d, &d), &styles, false);
+            out.push_str("</g>");
             true
         }
         // Flowchart v2 crossed circle (summary). Mermaid clears `node.label` and does not emit a
@@ -287,26 +266,12 @@ pub fn try_write_no_label(
                 .solid_path_pair(&line_path)
                 .unwrap_or_else(|| ("".to_string(), "M0,0".to_string()));
 
-            let _ = write!(
-                out,
-                r##"<g class="outer-path"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/><g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g></g>"##,
-                escape_attr(&circle_d),
-                escape_attr(body.fill_color),
-                escape_attr(body.style),
-                escape_attr(&circle_d),
-                escape_attr(body.stroke_color),
-                fmt(body.geometry.stroke_width as f64),
-                escape_attr(body.geometry.stroke_dasharray),
-                escape_attr(body.style),
-                escape_attr(&line_fill_d),
-                escape_attr(body.fill_color),
-                escape_attr(body.style),
-                escape_attr(&line_stroke_d),
-                escape_attr(body.stroke_color),
-                fmt(body.geometry.stroke_width as f64),
-                escape_attr(body.geometry.stroke_dasharray),
-                escape_attr(body.style),
-            );
+            let styles = body.path_layer_styles();
+            let _ = write!(out, r#"<g class="outer-path"{}>"#, styles.group_attr());
+            body.write_solid_path_layers(out, (&circle_d, &circle_d), &styles, false);
+            out.push_str("<g>");
+            body.write_solid_path_layers(out, (&line_fill_d, &line_stroke_d), &styles, false);
+            out.push_str("</g></g>");
             true
         }
         _ => false,

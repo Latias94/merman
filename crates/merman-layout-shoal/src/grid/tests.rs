@@ -604,6 +604,61 @@ fn nested_and_empty_groups_pack_disjointly_and_keep_border_stitches() {
 }
 
 #[test]
+fn junction_wires_follow_the_group_contacts_retained_by_the_border_port_budget() {
+    let mut connection = edge(0, 1, Side::Right, Side::Left);
+    connection.source = GroupId(1).into();
+    connection.target = GroupId(2).into();
+    let mut inner = GroupSpec::new(1);
+    inner.parent = Some(GroupId(0));
+    let graph = Graph {
+        direction: Direction::Right,
+        nodes: vec![node(0, Some(1)), node(1, Some(2))],
+        groups: vec![GroupSpec::new(0), inner, GroupSpec::new(2)],
+        edges: vec![connection],
+        ..Default::default()
+    };
+    let anchors = [[
+        Some(GroupPortAnchor::Junction(NodeId(0))),
+        Some(GroupPortAnchor::Junction(NodeId(1))),
+    ]];
+
+    for cap in [0, 1] {
+        let mut options = Options {
+            routing: RoutingStyle::Orthogonal,
+            ..Default::default()
+        };
+        options.caps.max_border_ports = cap;
+        let layout = layout_with_group_port_anchors(
+            &graph,
+            PlacementHints::default(),
+            &anchors,
+            &options,
+            &mut NoopWorkControl,
+        )
+        .unwrap();
+        assert_eq!(layout.geometry.border_stitches.len(), cap);
+        let [source, target] = &layout.junction_wires[0].points;
+        let edge = &layout.geometry.edges[0];
+        if cap == 0 {
+            assert!(source.is_empty());
+            assert_eq!(
+                layout.geometry.truncated_routes[0].source,
+                GroupId(0).into()
+            );
+        } else {
+            assert_eq!(at(source[0]), layout.geometry.nodes[0].center());
+            assert_eq!(at(*source.last().unwrap()), at(edge.points[0]));
+            assert!(layout.geometry.truncated_routes.is_empty());
+        }
+        assert_eq!(at(target[0]), at(*edge.points.last().unwrap()));
+        assert_eq!(
+            at(*target.last().unwrap()),
+            layout.geometry.nodes[1].center()
+        );
+    }
+}
+
+#[test]
 fn card_captions_clear_other_scopes_and_stay_near_their_relationships() {
     let mut graph = Graph {
         direction: Direction::Right,

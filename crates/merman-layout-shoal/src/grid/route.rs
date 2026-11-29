@@ -18,6 +18,13 @@ use crate::{
 
 const SNAP_EPS: f64 = 1e-9;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Contact {
+    Seated,
+    JunctionCenter,
+    WiredGroup,
+}
+
 #[derive(Clone, Copy)]
 struct Site {
     owner: usize,
@@ -35,6 +42,13 @@ struct Site {
     projected_contact: Option<(usize, [f64; 2])>,
     straight: bool,
     scope: usize,
+    contact: Contact,
+}
+
+impl Site {
+    fn needs_interior_clearance(self) -> bool {
+        self.inner || self.contact == Contact::WiredGroup
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -67,6 +81,7 @@ struct Plan {
     sites: Vec<Site>,
     scopes: Vec<Vec<Part>>,
     paths: Vec<Vec<Slot>>,
+    junction_wires: Vec<(EdgeId, [Option<Slot>; 2])>,
     truncated: Vec<TruncatedRoute>,
     border_ports_left: usize,
 }
@@ -126,6 +141,7 @@ impl Plan {
             sites: Vec::new(),
             scopes: filled(scopes, Vec::new())?,
             paths: reserved(edges)?,
+            junction_wires: Vec::new(),
             truncated: Vec::new(),
             border_ports_left: context.options.caps.max_border_ports,
         })
@@ -193,11 +209,20 @@ impl Plan {
             inner: false,
         }; 2];
         let anchors = ends.map(|item| anchor(context.graph, context.drawing, item));
+        let group_ports = if let Gutters::Architecture(_, ports) = gutters {
+            ports.get(edge).copied().unwrap_or_default()
+        } else {
+            [None; 2]
+        };
+        let mut wires = [None; 2];
         for (end, (&item, &side)) in ends.iter().zip(&sides).enumerate() {
             work.visit(1)?;
             let from_rect = rect(context.drawing, item);
             let [from, other] = [anchors[end], anchors[1 - end]];
             let inner = item == scope_item;
+            let group_port = group_ports[end].filter(|_| item == projection.ends[end]);
+            let child = group_port
+                .map(|port| anchor(context.graph, context.drawing, port.node().0 as usize));
             let offset = match hints[end] {
                 PortSideHint::FixedOffset { offset, .. } if item == projection.ends[end] => {
                     Some(offset)
@@ -221,7 +246,7 @@ impl Plan {
                 Site {
                     owner: item,
                     side,
-                    preferred: cross(side, other),
+                    preferred: cross(side, child.unwrap_or(other)),
                     tie_preferred: cross(side, other),
                     offset,
                     inner,
@@ -234,9 +259,53 @@ impl Plan {
                     projected_contact: None,
                     straight: false,
                     scope: if inner { scope } else { h.parent[item] },
+                    contact: if matches!(group_port, Some(GroupPortAnchor::Junction(_))) {
+                        Contact::WiredGroup
+                    } else {
+                        Contact::Seated
+                    },
                 },
                 inner,
             )?;
+            if let (Some(GroupPortAnchor::Junction(node)), Some(center)) = (group_port, child) {
+                let group = item - h.node_count;
+                let terminal = self.sites[terminals[end].site];
+                let junction = self.site(
+                    Site {
+                        owner: node.0 as usize,
+                        offset: None,
+                        inner: false,
+                        marker: MarkerMetrics::default(),
+                        at: center,
+                        scope: group,
+                        contact: Contact::JunctionCenter,
+                        ..terminal
+                    },
+                    false,
+                )?;
+                // Both parts use the authored group port. It consumes no extra intermediate port.
+                let boundary = End {
+                    inner: true,
+                    ..terminals[end]
+                };
+                let (from, to) = if end == 0 {
+                    (junction, boundary)
+                } else {
+                    (boundary, junction)
+                };
+                wires[end] = Some(self.leg(
+                    group,
+                    Part {
+                        edge,
+                        from,
+                        to,
+                        labels: [None; 3],
+                    },
+                )?);
+            }
+        }
+        if wires.iter().any(Option::is_some) {
+            push(&mut self.junction_wires, (EdgeId(edge as u32), wires))?;
         }
         let mut incoming = 0;
         let mut contacts = terminals;
@@ -302,6 +371,7 @@ impl Plan {
                         projected_contact,
                         straight: false,
                         scope: h.parent[group],
+                        contact: Contact::Seated,
                     },
                     true,
                 )?;
@@ -404,7 +474,12 @@ impl Plan {
 fn site_order(sites: &[Site], work: &mut Work<'_>) -> LayoutResult<Vec<usize>> {
     let mut indices = reserved(sites.len())?;
     work.charge(sites.len())?;
-    indices.extend(0..sites.len());
+    indices.extend(
+        sites
+            .iter()
+            .enumerate()
+            .filter_map(|(i, site)| (site.contact != Contact::JunctionCenter).then_some(i)),
+    );
     sort_sites(sites, &mut indices, work)?;
     Ok(indices)
 }
@@ -642,7 +717,7 @@ impl Routing<'_> {
                 }
             }
             let mut next = cursor + 1;
-            let mut inner = first.inner;
+            let mut inner = first.needs_interior_clearance();
             let mut reach = first.marker.length;
             let mut marker_width = if first.marker.length > 0.0 {
                 first.marker.width
@@ -656,7 +731,7 @@ impl Routing<'_> {
                 if site.owner != first.owner || site.side != first.side {
                     break;
                 }
-                inner |= site.inner;
+                inner |= site.needs_interior_clearance();
                 reach = reach.max(site.marker.length);
                 if site.marker.length > 0.0 {
                     marker_width = marker_width.max(site.marker.width);
@@ -740,7 +815,7 @@ impl Routing<'_> {
             let span = count.saturating_sub(1) as f64;
             let marker_pitch = if on_card {
                 marked[first.side as usize]
-            } else if on_node {
+            } else if !card_grid || on_node {
                 marker_width
             } else {
                 0.0
@@ -792,7 +867,11 @@ impl Routing<'_> {
             let mut group_slots = GroupSlots {
                 range: [lo, hi],
                 count,
-                pitch: self.options.spacing.port_pitch,
+                pitch: if card_grid {
+                    self.options.spacing.port_pitch
+                } else {
+                    measured_pitch
+                },
                 split: None,
             };
             if let Some(gap) = self.border_title_gap(first.owner, first.side, inner) {
@@ -1196,7 +1275,7 @@ fn snap_collinear_sites(
         work.charge(sites.len())?;
         for (i, site) in sites.iter().enumerate() {
             work.visit(1)?;
-            if site.side.axis() == axis {
+            if site.side.axis() == axis && site.contact != Contact::JunctionCenter {
                 indices.push(i);
             }
         }
@@ -1227,14 +1306,14 @@ fn snap_collinear_sites(
 }
 
 pub(crate) enum Gutters<'a> {
-    Architecture(&'a [Vec<f64>; 2]),
+    Architecture(&'a [Vec<f64>; 2], &'a [[Option<GroupPortAnchor>; 2]]),
     CardGrid(&'a [[Vec<f64>; 2]]),
 }
 
 impl Gutters<'_> {
     fn tracks(&self, scope: usize) -> [&[f64]; 2] {
         let axes = match *self {
-            Self::Architecture(axes) => axes,
+            Self::Architecture(axes, _) => axes,
             Self::CardGrid(scopes) => &scopes[scope],
         };
         axes.each_ref().map(Vec::as_slice)
@@ -1366,11 +1445,11 @@ pub(crate) fn draw(
     drawing: &mut LayoutOutput,
     gutters: Gutters<'_>,
     work: &mut Work<'_>,
-) -> LayoutResult<()> {
+) -> LayoutResult<Vec<JunctionWires>> {
     let card_grid = matches!(gutters, Gutters::CardGrid(_));
     let boundary_channels = card_grid && !graph.groups.is_empty();
     let architecture_channels =
-        matches!(gutters, Gutters::Architecture(_)) && graph.groups.len() > 1;
+        matches!(gutters, Gutters::Architecture(..)) && graph.groups.len() > 1;
     let mut plan = {
         let context = Routing {
             graph,
@@ -1494,8 +1573,16 @@ pub(crate) fn draw(
             let mut recorded = 0;
             for part in parts {
                 work.visit(1)?;
-                let from = plan.sites[part.from.site];
-                let to = plan.sites[part.to.site];
+                let mut from = plan.sites[part.from.site];
+                let mut to = plan.sites[part.to.site];
+                let junction_wire = from.contact == Contact::JunctionCenter
+                    || to.contact == Contact::JunctionCenter;
+                if junction_wire {
+                    for site in [&mut from, &mut to] {
+                        site.marker = MarkerMetrics::default();
+                        site.reach = 0.0;
+                    }
+                }
                 let start = context.lead(from, part.from.inner);
                 let end = context.lead(to, part.to.inner);
                 let gutter_span = GutterSpan {
@@ -1535,7 +1622,8 @@ pub(crate) fn draw(
                     )?
                 {
                     Some(copy_points(&fan)?)
-                } else if options.routing == crate::RoutingStyle::Polyline
+                } else if !junction_wire
+                    && options.routing == crate::RoutingStyle::Polyline
                     && {
                         // Caption placement seats labels on orthogonal runs of the full route.
                         let edge = &graph.edges[part.edge];
@@ -1657,8 +1745,12 @@ pub(crate) fn draw(
                             ..gutter_span
                         },
                         [
-                            part.from.inner && from.marker == MarkerMetrics::default(),
-                            part.to.inner && to.marker == MarkerMetrics::default(),
+                            !junction_wire
+                                && part.from.inner
+                                && from.marker == MarkerMetrics::default(),
+                            !junction_wire
+                                && part.to.inner
+                                && to.marker == MarkerMetrics::default(),
                         ],
                         scope_bounds,
                         work,
@@ -1730,14 +1822,43 @@ pub(crate) fn draw(
             reversed_for_ranking: false,
         });
     }
+    work.charge(plan.junction_wires.len())?;
+    let mut junction_wires = reserved(plan.junction_wires.len())?;
+    for &(edge, slots) in &plan.junction_wires {
+        work.visit(1)?;
+        junction_wires.push(JunctionWires {
+            edge,
+            points: slots.map(|slot| {
+                slot.map_or_else(Vec::new, |slot| {
+                    std::mem::take(&mut routed[slot.scope][slot.index])
+                })
+            }),
+        });
+    }
     drop(routed);
     if has_captions {
-        captions::place(&context, &plan, &mut routes, card_grid, work)?;
+        captions::place(
+            &context,
+            &plan,
+            &mut routes,
+            &junction_wires,
+            card_grid,
+            work,
+        )?;
     }
     drawing.edges = routes;
     drawing.border_stitches = stitches;
     let origin = normalize(graph, drawing, work)?;
-    if matches!(gutters, Gutters::Architecture(_))
+    for wires in &mut junction_wires {
+        for points in &mut wires.points {
+            work.visit(points.len())?;
+            for point in points {
+                point.x -= origin.x;
+                point.y -= origin.y;
+            }
+        }
+    }
+    if matches!(gutters, Gutters::Architecture(..))
         && options.bus_routing
         && options.routing == crate::RoutingStyle::Orthogonal
         && edges.len() >= crate::ortho::comb::MIN_DEGREE
@@ -1757,7 +1878,7 @@ pub(crate) fn draw(
         }
     }
     drawing.truncated_routes = plan.truncated;
-    Ok(())
+    Ok(junction_wires)
 }
 
 fn normalize(
@@ -1957,6 +2078,7 @@ mod tests {
             projected_contact: None,
             straight: false,
             scope: 0,
+            contact: Contact::Seated,
         };
         // Site 0 lies 5e-10 left of node 1's left edge (`x = 100.0`); snapping site 1 to site 0
         // would push site 1 outside node 1's owning face `[100.0, 140.0]`.

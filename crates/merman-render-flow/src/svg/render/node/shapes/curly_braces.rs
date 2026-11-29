@@ -256,10 +256,12 @@ pub(in crate::svg::render::node) fn render_curly_brace_comment(
         .unwrap_or_else(|| "M0,0".to_string())
     };
 
+    let styles = crate::node_body::PathLayerStyles::new(common.style, common.canonical_axis);
     let _ = write!(
         out,
-        r##"<g class="text" transform="translate({},0)">"##,
+        r##"<g class="text" transform="translate({},0)"{}>"##,
         fmt(geometry.group_tx),
+        styles.group_attr(),
     );
     for path in geometry.paths {
         #[cfg(feature = "layout-shoal")]
@@ -280,6 +282,8 @@ pub(in crate::svg::render::node) fn render_curly_brace_comment(
         let d = stroke_d(&path);
         if path.visible {
             out.push_str("<g>");
+        } else if common.canonical_axis {
+            out.push_str(r#"<g opacity="0">"#);
         } else {
             out.push_str(r#"<g stroke-opacity="0">"#);
         }
@@ -290,7 +294,7 @@ pub(in crate::svg::render::node) fn render_curly_brace_comment(
             escape_attr(common.stroke_color),
             fmt_display(common.stroke_width as f64),
             escape_attr(common.stroke_dasharray),
-            escape_attr(common.style),
+            escape_attr(styles.outline_style()),
         );
         out.push_str("</g>");
     }

@@ -44,28 +44,16 @@ pub(in crate::svg::render::node) fn render_manual_file(
             )
         })
     {
+        let body = super::body_svg(common, details);
+        let styles = body.path_layer_styles();
         let _ = write!(
             out,
-            r#"<g transform="translate({},{})" class="outer-path">"#,
+            r#"<g transform="translate({},{})" class="outer-path"{}>"#,
             fmt_display(-h / 2.0),
-            fmt_display(h / 2.0)
+            fmt_display(h / 2.0),
+            styles.group_attr(),
         );
-        let _ = write!(
-            out,
-            r#"<path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/>"#,
-            escape_attr_display(&fill_d),
-            escape_attr_display(common.fill_color),
-            escape_attr_display(common.style)
-        );
-        let _ = write!(
-            out,
-            r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/>"#,
-            escape_attr_display(&stroke_d),
-            escape_attr_display(common.stroke_color),
-            fmt_display(common.stroke_width as f64),
-            escape_attr_display(common.stroke_dasharray),
-            escape_attr_display(common.style)
-        );
+        body.write_solid_path_layers(out, (&fill_d, &stroke_d), &styles, false);
         out.push_str("</g>");
     } else {
         let _ = write!(
@@ -127,27 +115,15 @@ pub(in crate::svg::render::node) fn render_manual_input(
             )
         })
     {
+        let body = super::body_svg(common, details);
+        let styles = body.path_layer_styles();
         let _ = write!(
             out,
-            r#"<g class="basic label-container  outer-path" transform="translate(0,{})">"#,
-            fmt(h / 4.0)
+            r#"<g class="basic label-container  outer-path" transform="translate(0,{})"{}>"#,
+            fmt(h / 4.0),
+            styles.group_attr(),
         );
-        let _ = write!(
-            out,
-            r#"<path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/>"#,
-            escape_attr_display(&fill_d),
-            escape_attr_display(common.fill_color),
-            escape_attr_display(common.style)
-        );
-        let _ = write!(
-            out,
-            r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/>"#,
-            escape_attr_display(&stroke_d),
-            escape_attr_display(common.stroke_color),
-            fmt_display(common.stroke_width as f64),
-            escape_attr_display(common.stroke_dasharray),
-            escape_attr_display(common.style)
-        );
+        body.write_solid_path_layers(out, (&fill_d, &stroke_d), &styles, false);
         out.push_str("</g>");
     } else {
         let _ = write!(

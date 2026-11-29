@@ -1,5 +1,6 @@
 mod geometry;
 mod measure;
+mod routes;
 #[cfg(test)]
 mod tests;
 
@@ -10,7 +11,7 @@ use crate::architecture_metrics::{
 };
 use crate::config::config_f64;
 use crate::graph_layout::Marker;
-use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance};
+use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance, RouteContours};
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
     Axis, Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Point,
@@ -39,10 +40,11 @@ use rustc_hash::FxHashMap;
 
 pub(crate) use measure::ArchitectureShoalText;
 use measure::TEXT_CLEARANCE;
+use routes::ArchitectureRoutes;
 
 #[derive(Debug)]
 pub(crate) struct ArchitectureShoalGeometry {
-    pub(crate) routes: CanonicalRoutes,
+    pub(crate) routes: ArchitectureRoutes,
     pub(crate) groups: Vec<ArchitectureShoalGroup>,
     pub(crate) service_titles: Vec<Option<ArchitectureShoalTitle>>,
     pub(crate) junction_diameters: Vec<f64>,
@@ -54,7 +56,7 @@ pub(crate) struct ArchitectureShoalGeometry {
 
 impl ArchitectureShoalGeometry {
     pub(crate) fn placement(&self) -> &GraphPlacement {
-        &self.routes.placement
+        self.routes.placement()
     }
 }
 
@@ -395,6 +397,7 @@ pub(crate) fn layout_architecture_shoal(
     }
 
     let mut edges = Vec::with_capacity(m);
+    let mut group_ports = None;
     let mut sides = Vec::with_capacity(m);
     let mut edge_labels = Vec::with_capacity(m);
     let mut bottom_degree = vec![0usize; n];
@@ -404,16 +407,29 @@ pub(crate) fn layout_architecture_shoal(
     let mut junction_faces = vec![[(0usize, false); 4]; n];
     for edge in &model.edges {
         work.charge_adapter(work.checked_add(edge.lhs_id.len(), edge.rhs_id.len())?)?;
-        let source = endpoint(
-            &parents,
-            node_index(&node_indices, &edge.lhs_id)?,
-            edge.lhs_group,
-        );
-        let target = endpoint(
-            &parents,
-            node_index(&node_indices, &edge.rhs_id)?,
-            edge.rhs_group,
-        );
+        let lhs = node_index(&node_indices, &edge.lhs_id)?;
+        let rhs = node_index(&node_indices, &edge.rhs_id)?;
+        let source = endpoint(&parents, lhs, edge.lhs_group);
+        let target = endpoint(&parents, rhs, edge.rhs_group);
+        let group_anchor = |endpoint, node: u32| {
+            matches!(endpoint, Endpoint::Group(_)).then(|| {
+                if model.nodes[node as usize].node_type == ArchitectureNodeKind::Junction {
+                    grid::GroupPortAnchor::Junction(NodeId(node))
+                } else {
+                    grid::GroupPortAnchor::Service(NodeId(node))
+                }
+            })
+        };
+        let anchors = [group_anchor(source, lhs), group_anchor(target, rhs)];
+        if group_ports.is_none() && anchors.iter().any(Option::is_some) {
+            work.charge_adapter(m)?;
+            let mut ports = Vec::with_capacity(m);
+            ports.resize(edges.len(), [None; 2]);
+            group_ports = Some(ports);
+        }
+        if let Some(ports) = &mut group_ports {
+            ports.push(anchors);
+        }
         let pair = (side(edge.lhs_dir)?, side(edge.rhs_dir)?);
         for (end, port, arrow) in [
             (source, pair.0, edge.lhs_into),
@@ -643,12 +659,16 @@ pub(crate) fn layout_architecture_shoal(
             }
         }
     }
-    let geometry = crate::layout_work::measure_layout_solve!(grid::layout_with_placement_hints(
+    let grid::GroupPortLayout {
+        geometry,
+        junction_wires,
+    } = crate::layout_work::measure_layout_solve!(grid::layout_with_group_port_anchors(
         &measured,
         grid::PlacementHints {
             alignments: &alignments,
             junctions: &junctions,
         },
+        group_ports.as_deref().unwrap_or_default(),
         &options,
         &mut work,
     ))
@@ -673,21 +693,26 @@ pub(crate) fn layout_architecture_shoal(
             geometry::node_ink(body, title.as_ref(), size)
         })
         .collect();
+    let group_radius = native.map_or(0.0, |style| style.group_radius);
     geometry::flatten_top_corridors(
         &graph,
         &mut solved,
         &painted_nodes,
-        (&profiles, native.map_or(0.0, |style| style.group_radius)),
-        style.font_size,
-        edge_stroke_outset,
+        (&profiles, group_radius),
+        (style.font_size, edge_stroke_outset),
+        &junction_wires,
         &mut work,
     )?;
     // Reserve enough space for a shaft, its marker, and the painted corners at a scope border.
-    let route_outset = edge_stroke_outset
-        + arrow
-            .max(10.0)
-            .max(native.map_or(0.0, |style| style.group_radius));
-    geometry::compact_empty_groups(&graph, &mut solved, node_spacing, route_outset, &mut work)?;
+    let route_outset = edge_stroke_outset + arrow.max(10.0).max(group_radius);
+    geometry::compact_empty_groups(
+        &graph,
+        &mut solved,
+        &junction_wires,
+        node_spacing,
+        route_outset,
+        &mut work,
+    )?;
     let placement = placement::placement_for_solved(
         &graph,
         &solved,
@@ -839,16 +864,30 @@ pub(crate) fn layout_architecture_shoal(
         bounds.max_x = bounds.max_x.max(solved.bounds.width);
         bounds.max_y = bounds.max_y.max(solved.bounds.height);
     }
-    let mut routes = CanonicalRoutes::from_solved(
+    let mut canonical = CanonicalRoutes::from_solved(
         &graph,
         &solved,
         &profiles,
-        |_| native.map_or(0.0, |style| style.group_radius),
+        |_| group_radius,
         layout.edges.iter().map(|edge| edge.id.as_str()),
         CaptionClearance::AvoidWithPaintedNodes(&painted_nodes),
         &mut work,
     )?;
-    routes.placement = placement;
+    canonical.placement = placement;
+    let routes = ArchitectureRoutes::new(
+        canonical,
+        RouteContours {
+            solved: &solved,
+            profiles: &profiles,
+        },
+        &layout.edges,
+        junction_wires,
+        (
+            group_radius,
+            (options.spacing.edge.max(1.0) / 2.0 - edge_stroke_outset).max(0.0),
+        ),
+        &mut work,
+    )?;
     let retained = work.checked_add(
         retained,
         work.checked_mul(

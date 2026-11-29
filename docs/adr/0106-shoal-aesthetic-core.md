@@ -111,6 +111,10 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   faces can adopt a shared crossbar using surplus work. The grid router requires an unmarked hub,
   compatible hub offsets, distinct leaf tracks, and clearance for every span, corner, and leaf
   marker. It replaces the whole fan together.
+- Architecture group endpoints retain their authored child as a placement anchor. The grid
+  router projects a service's row or column onto the group face. A junction contributes a routed
+  interior shaft that meets the exterior shaft at the same group contact. The exterior shaft
+  retains its marker positions, and the SVG viewport includes both parts.
 - Grid captions share a drawing-wide obstacle scene. C4 wraps long relationship captions and seats
   technology rows using measured text extents. Card gutters budget those extents along both axes.
   Parallel labeled relations between the same boundaries reserve extra room on the first natural-width

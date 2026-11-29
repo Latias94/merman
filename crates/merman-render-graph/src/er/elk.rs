@@ -1,8 +1,9 @@
 //! ELK graph construction and projection of solved ER geometry.
 
 use super::{
-    ErLayoutSettings, ErPreparedLabels, ErPreparedRelationshipLabel, calc_label_position,
-    er_layout_bounds, er_marker_id, er_rel_idx_from_edge_id, er_subgraph_title_metrics,
+    ErEndpointAliases, ErLayoutSettings, ErPreparedLabels, ErPreparedRelationshipLabel,
+    calc_label_position, er_layout_bounds, er_marker_id, er_rel_idx_from_edge_id,
+    er_subgraph_title_metrics,
 };
 use merman_layout_elk as elk;
 use merman_model::families::er::{ErDiagramModel, ErEntity, ErSubgraph};
@@ -273,6 +274,11 @@ fn er_elk_graph(
     prepared_labels: &ErPreparedLabels,
     work_control: &mut Option<&mut OperationLayoutWorkControl>,
 ) -> Result<elk::Graph> {
+    let aliases = ErEndpointAliases::new(model, |units| {
+        work_control
+            .as_deref_mut()
+            .map_or(Ok(()), |work| work.charge_adapter(units))
+    })?;
     let subgraph_ids: HashSet<&str> = model
         .subgraphs
         .iter()
@@ -380,10 +386,8 @@ fn er_elk_graph(
         elk_adapter::apply_cyclic_entry_constraints(
             &mut nodes,
             model.relationships.iter().map(|relationship| {
-                (
-                    relationship.entity_a.as_str(),
-                    relationship.entity_b.as_str(),
-                )
+                let [source, target] = aliases.ends(relationship);
+                (source, target)
             }),
             work_control,
         )?;
@@ -395,9 +399,8 @@ fn er_elk_graph(
         .collect::<std::collections::HashSet<_>>();
     let mut edges = Vec::with_capacity(model.relationships.len());
     for (index, relationship) in model.relationships.iter().enumerate() {
-        if !node_ids.contains(relationship.entity_a.as_str())
-            || !node_ids.contains(relationship.entity_b.as_str())
-        {
+        let [source, target] = aliases.ends(relationship);
+        if !node_ids.contains(source) || !node_ids.contains(target) {
             return Err(Error::InvalidModel {
                 message: format!(
                     "relationship references missing ER nodes: {} -> {}",
@@ -411,8 +414,8 @@ fn er_elk_graph(
             .unwrap_or_default();
         edges.push(elk::Edge {
             id: format!("er-rel-{index}"),
-            source: relationship.entity_a.clone(),
-            target: relationship.entity_b.clone(),
+            source: source.to_owned(),
+            target: target.to_owned(),
             label: (!relationship.role_a.is_empty()).then_some(elk::Label {
                 width: label_width,
                 height: label_height,

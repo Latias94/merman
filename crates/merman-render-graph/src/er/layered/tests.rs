@@ -179,11 +179,11 @@ fn measure_groups_then_visible_tables_and_relationships_and_project_source_slots
 }
 
 #[test]
-fn an_unbound_relationship_from_a_hidden_table_requests_retry() {
+fn an_unbound_relationship_requests_retry() {
     let mut model = model();
     model
         .relationships
-        .insert(1, relationship("hidden", "entity-A-1", "UnboundRole"));
+        .insert(1, relationship("missing", "entity-A-1", "UnboundRole"));
     let config = serde_json::json!({"htmlLabels":false});
     let settings = settings(&model, &config);
     let work = Arc::new(OperationWorkMeter::new(

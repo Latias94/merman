@@ -825,28 +825,7 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
                     &mut paint_scratch,
                 )?;
                 if let Some(randomness) = &sketch {
-                    let path = &mut shaft.painted.path;
-                    let d = merman_render_core::rough_svg::constrained_rough_edge_path(
-                        &path.d,
-                        shaft.painted.markers,
-                        checkpoints.work_meter,
-                        randomness,
-                    )?;
-                    checkpoints.work_meter.charge(d.len())?;
-                    let bounds = merman_render_core::svg_bounds::svg_path_bounds_from_d(&d)
-                        .ok_or_else(|| merman_render_core::Error::InvalidModel {
-                            message: format!(
-                                "Architecture edge `{}` has no sketch bounds",
-                                shaft.edge.id
-                            ),
-                        })?;
-                    path.d = d;
-                    path.bounds = Bounds {
-                        min_x: bounds.min_x,
-                        min_y: bounds.min_y,
-                        max_x: bounds.max_x,
-                        max_y: bounds.max_y,
-                    };
+                    shaft.sketch(checkpoints.work_meter, randomness)?;
                 }
                 let (lhs, rhs) = shaft.arrows(&arrow_points);
                 let label = shaft.label(shoal.geometry, edge_idx);
