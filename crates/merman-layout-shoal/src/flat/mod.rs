@@ -355,7 +355,7 @@ fn prepare_component(
     expanded: &mut Expanded,
 ) -> LayoutResult<(acyclic::Orientation, u64)> {
     let orientation = expand_component(c, graph, options, work, expanded)?;
-    let crossings = order_component(expanded, c, &orientation, options, work)?;
+    let crossings = order_component(expanded, c, &orientation, graph, options, work)?;
     Ok((orientation, crossings))
 }
 
@@ -363,10 +363,16 @@ fn order_component(
     expanded: &mut Expanded,
     c: &Component,
     orientation: &acyclic::Orientation,
+    graph: &Graph,
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<u64> {
     expanded.exterior_lanes.clear();
+    if options.cycle_policy == crate::CyclePolicy::HybridAdaptive
+        && let Some(crossings) = order::compound_corridors(expanded, c, orientation, graph, work)?
+    {
+        return Ok(crossings);
+    }
     let mut crossings = if c.boundaries || c.pinned {
         order::constrained(expanded, c, None, options, work)?
     } else {
@@ -387,6 +393,7 @@ pub(crate) fn compound_order(
     groups: &[Option<crate::GroupId>],
     parents: &[Option<crate::GroupId>],
     options: &Options,
+    ordinal: bool,
     expanded: &mut Expanded,
     work: &mut Work<'_>,
 ) -> LayoutResult<(Vec<f64>, u64)> {
@@ -406,17 +413,32 @@ pub(crate) fn compound_order(
     let mut topology_options = *options;
     topology_options.inline_labels = false;
     expand_component(&c, graph, &topology_options, work, expanded)?;
+    expanded.exterior_lanes.clear();
     let crossings = order::constrained(expanded, &c, Some((groups, parents)), options, work)?;
-    let x = position::assign(expanded, &c, None, graph, options, work)?;
+    if !ordinal {
+        let x = position::assign(expanded, &c, None, graph, options, work)?;
+        return Ok((x, crossings));
+    }
+    // The proxy supplies order keys. All physical extents and exact contacts are solved
+    // by their owning frames, so a second four-way coordinate solve is unnecessary here.
+    work.charge(expanded.rank.len())?;
+    let mut x = filled(expanded.rank.len(), 0.0)?;
+    for row in &expanded.layers {
+        work.visit(row.len())?;
+        let middle = row.len().saturating_sub(1) as f64 * 0.5;
+        for (slot, &vertex) in row.iter().enumerate() {
+            x[vertex as usize] = slot as f64 - middle;
+        }
+    }
     Ok((x, crossings))
 }
 
-pub(crate) fn orientations(
+pub(crate) fn rank_spans(
     nodes: &[NodeSpec],
     edges: &[(usize, usize)],
     options: &Options,
     work: &mut Work<'_>,
-) -> LayoutResult<Vec<bool>> {
+) -> LayoutResult<Vec<i64>> {
     u32::try_from(nodes.len()).map_err(|_| WorkError::ArithmeticOverflow)?;
     u32::try_from(edges.len()).map_err(|_| WorkError::ArithmeticOverflow)?;
     work.charge(nodes.len())?;
@@ -449,12 +471,15 @@ pub(crate) fn orientations(
         work,
     )?;
     work.charge(edges.len())?;
-    let mut flipped = filled(edges.len(), false)?;
+    let mut spans = filled(edges.len(), 0)?;
     for link in &links {
         work.visit(1)?;
-        flipped[link.edge as usize] = ranks[link.from as usize] > ranks[link.to as usize];
+        let from = ranks[link.from as usize];
+        let to = ranks[link.to as usize];
+        let distance = to.abs_diff(from).min(i64::MAX as u64) as i64;
+        spans[link.edge as usize] = if from <= to { distance } else { -distance };
     }
-    Ok(flipped)
+    Ok(spans)
 }
 
 use crate::{EdgeGeometry, LayoutOutput, LayoutStats, PortSideHint, Rect, Side};
@@ -678,7 +703,7 @@ fn solve_component(
         .count();
     loop {
         expand::build(c, &orientation, graph, &local, &restored_labels, work, g)?;
-        let crossings = order_component(g, c, &orientation, &local, work)?;
+        let crossings = order_component(g, c, &orientation, graph, &local, work)?;
         let dummies = g.rank.len() - c.nodes.len();
         let fallbacks = g.direct.iter().filter(|&&direct| direct).count();
         let ranks = if options.capture_node_ranks {

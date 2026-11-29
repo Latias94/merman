@@ -1,5 +1,7 @@
 mod geometry;
 mod measure;
+#[cfg(test)]
+mod tests;
 
 use super::ArchitectureGroupThemePlan;
 use crate::architecture_metrics::{
@@ -43,6 +45,7 @@ pub(crate) struct ArchitectureShoalGeometry {
     pub(crate) routes: CanonicalRoutes,
     pub(crate) groups: Vec<ArchitectureShoalGroup>,
     pub(crate) service_titles: Vec<Option<ArchitectureShoalTitle>>,
+    pub(crate) junction_diameters: Vec<f64>,
     pub(crate) edge_labels: Vec<Option<ArchitectureShoalText>>,
     pub(crate) edge_stroke_outset: f64,
     pub(crate) route_style: RouteStyle,
@@ -67,6 +70,66 @@ pub(crate) struct ArchitectureShoalGroup {
 pub(crate) struct ArchitectureShoalTitle {
     pub(crate) anchor: Point,
     pub(crate) text: ArchitectureShoalText,
+}
+
+#[derive(Clone, Copy, Default)]
+struct JunctionShape {
+    size: Size,
+    radius: f64,
+}
+
+impl JunctionShape {
+    fn measure(faces: &[(usize, bool); 4], arrow: f64, pitch: f64) -> Self {
+        let intervals = |side: Side| {
+            let (degree, marked) = faces[side as usize];
+            if marked { degree.saturating_sub(1) } else { 0 }
+        };
+        let across = intervals(Side::Top).max(intervals(Side::Bottom));
+        let down = intervals(Side::Left).max(intervals(Side::Right));
+        if across == 0 && down == 0 {
+            let degree = faces.iter().map(|face| face.0).sum::<usize>();
+            return if degree >= 3 || faces.iter().any(|face| face.1) {
+                let radius = (arrow * 0.3).min(4.0);
+                Self {
+                    size: Size {
+                        width: 2.0 * radius,
+                        height: 2.0 * radius,
+                    },
+                    radius,
+                }
+            } else {
+                Self::default()
+            };
+        }
+
+        const THICKNESS: f64 = 8.0;
+        const MAX_LENGTH: f64 = 56.0;
+        const MAX_TWO_AXIS_SIZE: f64 = 24.0;
+        // Reserve straight faces for the markers and keep a junction compact even
+        // when contacts share several faces. Dense faces can compress their pitch.
+        let limit = if across > 0 && down > 0 {
+            MAX_TWO_AXIS_SIZE
+        } else {
+            MAX_LENGTH
+        };
+        let extent = |intervals| (THICKNESS + intervals as f64 * pitch).min(limit);
+        Self {
+            size: Size {
+                width: extent(across),
+                height: extent(down),
+            },
+            radius: THICKNESS / 2.0,
+        }
+    }
+
+    fn profile(self) -> ShapePortProfile {
+        ShapePortProfile::rounded_rectangle(
+            self.size.width,
+            self.size.height,
+            self.radius,
+            self.radius,
+        )
+    }
 }
 
 struct Header {
@@ -231,6 +294,7 @@ pub(crate) fn layout_architecture_shoal(
         RouteStyle::from_theme(style.edge_style())
     });
     let edge_stroke_outset = binding.edge_stroke_outset();
+    let marker_port_width = arrow + 2.0 * edge_stroke_outset.max(1.0);
     // The deterministic measurer can supply a neutral middle baseline. Leave half an em for
     // differences in the browser's x-height and keep the visible shaft outside that allowance.
     let label_clearance = (style.font_size / 2.0 + edge_stroke_outset).max(TEXT_CLEARANCE);
@@ -336,8 +400,8 @@ pub(crate) fn layout_architecture_shoal(
     let mut bottom_degree = vec![0usize; n];
     let mut has_top_port = vec![false; n];
     let mut has_bottom_marker = vec![false; n];
-    let mut junction_degree = vec![0usize; n];
-    let mut junction_has_incoming = vec![false; n];
+    let face_index = |side: Side| side as usize;
+    let mut junction_faces = vec![[(0usize, false); 4]; n];
     for edge in &model.edges {
         work.charge_adapter(work.checked_add(edge.lhs_id.len(), edge.rhs_id.len())?)?;
         let source = endpoint(
@@ -366,8 +430,9 @@ pub(crate) fn layout_architecture_shoal(
                     Side::Left | Side::Right => {}
                 }
                 if model.nodes[index].node_type == ArchitectureNodeKind::Junction {
-                    junction_degree[index] += 1;
-                    junction_has_incoming[index] |= arrow == Some(true);
+                    let (degree, marked) = &mut junction_faces[index][face_index(port)];
+                    *degree += 1;
+                    *marked |= arrow == Some(true);
                 }
             }
         }
@@ -408,9 +473,13 @@ pub(crate) fn layout_architecture_shoal(
     let mut titles = Vec::with_capacity(n);
     let mut bottom_pitch = vec![None; n];
     let mut bottom_ordinal = vec![0; n];
-    let junction_radius = (arrow * 0.3).min(4.0);
-    let junction_diameter = 2.0 * junction_radius;
-    let show_junction = |index| junction_degree[index] >= 3 || junction_has_incoming[index];
+    let junction_pitch = merman_layout_shoal::Spacing::default()
+        .port_pitch
+        .max(marker_port_width);
+    let junction_shapes: Vec<_> = junction_faces
+        .iter()
+        .map(|faces| JunctionShape::measure(faces, arrow, junction_pitch))
+        .collect();
     for (index, node) in model.nodes.iter().enumerate() {
         work.charge_adapter(1)?;
         let junction = node.node_type == ArchitectureNodeKind::Junction;
@@ -424,21 +493,16 @@ pub(crate) fn layout_architecture_shoal(
             },
             |style| style.radius,
         );
-        // Keep the measured routing box for junction leads and clip visible junction contacts
-        // to the dot.
-        let profile = if show_junction(index) {
-            ShapePortProfile::rounded_rectangle(
-                junction_diameter,
-                junction_diameter,
-                junction_radius,
-                junction_radius,
-            )
-        } else if junction {
-            ShapePortProfile::rectangle(0.0, 0.0)
+        // Keep the measured routing box for junction leads and clip the terminals
+        // to the visible junction contour.
+        let shape = junction_shapes[index];
+        let profile = if junction {
+            shape.profile()
         } else {
             ShapePortProfile::rounded_rectangle(icon, icon, radius, radius)
         };
-        let span = profile.port_span(Side::Top);
+        let vertical_port_span = profile.port_span(Side::Top);
+        let horizontal_port_span = profile.port_span(Side::Left);
         let title = if junction {
             None
         } else {
@@ -451,14 +515,14 @@ pub(crate) fn layout_architecture_shoal(
             )?
         };
         let half = icon / 2.0;
-        let mut w = half;
-        let mut h = half;
+        let mut w = icon.max(shape.size.width) / 2.0;
+        let mut h = icon.max(shape.size.height) / 2.0;
         let title = title.map(|text| {
             let anchor = if bottom_degree[index] == 0 {
                 Point { x: 0.0, y: half }
             } else {
                 let intervals = (bottom_degree[index] - 1) as f64;
-                let pitch = (arrow + TEXT_CLEARANCE).min(span / intervals.max(1.0));
+                let pitch = (arrow + TEXT_CLEARANCE).min(vertical_port_span / intervals.max(1.0));
                 bottom_pitch[index] = Some(pitch);
                 if bottom_degree[index] == 1 && !has_top_port[index] {
                     // A single bottom stem can leave the title centered above the icon.
@@ -496,8 +560,8 @@ pub(crate) fn layout_architecture_shoal(
             contour,
             seq: sequence(index, &work)?,
             parent: parents[index],
-            port_span: Some(span),
-            perpendicular_port_span: Some(span),
+            port_span: Some(horizontal_port_span),
+            perpendicular_port_span: Some(vertical_port_span),
             anchor_y: Some(h),
         });
     }
@@ -507,7 +571,12 @@ pub(crate) fn layout_architecture_shoal(
             if let Endpoint::Node(id) = endpoint {
                 let index = id as usize;
                 if model.nodes[index].node_type == ArchitectureNodeKind::Junction {
-                    return PortSideHint::FixedOffset { side, offset: 0.0 };
+                    let (degree, marked) = junction_faces[index][face_index(side)];
+                    return if marked && degree > 1 {
+                        PortSideHint::Side(side)
+                    } else {
+                        PortSideHint::FixedOffset { side, offset: 0.0 }
+                    };
                 }
                 if side == Side::Bottom
                     && let Some(pitch) = bottom_pitch[index]
@@ -540,7 +609,7 @@ pub(crate) fn layout_architecture_shoal(
     let input = Placement {
         width: if execution.adaptation == crate::LayoutAdaptation::FitWidth {
             merman_layout_shoal::WidthPolicy::FitWidth {
-                max_width: execution.container_width,
+                max_width: (execution.container_width - 2.0 * binding.padding_px).max(1.0),
                 allow_turn: false,
                 turn_breakpoint: 0.0,
                 fold_wide_ranks: false,
@@ -559,7 +628,15 @@ pub(crate) fn layout_architecture_shoal(
     let mut options = input.options_for(&graph);
     options.spacing.edge = options.spacing.edge.max(2.0 * edge_stroke_outset);
     options.spacing.end_label_across = label_clearance;
-    let measured = project_input(&graph, &input, &mut work)?;
+    let mut measured = project_input(&graph, &input, &mut work)?;
+    for edge in &mut measured.edges {
+        work.charge_adapter(1)?;
+        for marker in [&mut edge.start_marker, &mut edge.end_marker] {
+            if marker.width > 0.0 {
+                marker.width = marker_port_width;
+            }
+        }
+    }
     let geometry = crate::layout_work::measure_layout_solve!(grid::layout_with_control(
         &measured,
         &alignments,
@@ -576,12 +653,13 @@ pub(crate) fn layout_architecture_shoal(
         .zip(&titles)
         .enumerate()
         .map(|(index, ((node, &body), title))| {
-            let size = if show_junction(index) {
-                junction_diameter
-            } else if node.node_type == ArchitectureNodeKind::Junction {
-                0.0
+            let size = if node.node_type == ArchitectureNodeKind::Junction {
+                junction_shapes[index].size
             } else {
-                icon
+                Size {
+                    width: icon,
+                    height: icon,
+                }
             };
             geometry::node_ink(body, title.as_ref(), size)
         })
@@ -632,17 +710,21 @@ pub(crate) fn layout_architecture_shoal(
             title.anchor.y += center.y;
             retained = work.checked_add(retained, title.text.checked_retained_bytes(&work)?)?;
         }
-        let size = if show_junction(index) {
-            junction_diameter
+        let shape = junction_shapes[index];
+        let size = if shape.radius > 0.0 {
+            shape.size
         } else {
-            icon
+            Size {
+                width: icon,
+                height: icon,
+            }
         };
         layout.nodes.push(LayoutNode {
             id: node.id.clone(),
-            x: center.x - size / 2.0,
-            y: center.y - size / 2.0,
-            width: size,
-            height: size,
+            x: center.x - size.width / 2.0,
+            y: center.y - size.height / 2.0,
+            width: size.width,
+            height: size.height,
             is_cluster: false,
             label_width: title.as_ref().map(|title| title.text.size().width),
             label_height: title.as_ref().map(|title| title.text.size().height),
@@ -776,12 +858,21 @@ pub(crate) fn layout_architecture_shoal(
         retained,
         work.checked_mul(groups.capacity(), size_of::<ArchitectureShoalGroup>())?,
     )?;
+    let junction_diameters: Vec<_> = junction_shapes
+        .into_iter()
+        .map(|shape| 2.0 * shape.radius)
+        .collect();
+    let retained = work.checked_add(
+        retained,
+        work.checked_mul(junction_diameters.capacity(), size_of::<f64>())?,
+    )?;
     Ok((
         layout,
         ArchitectureShoalGeometry {
             routes,
             groups,
             service_titles: titles,
+            junction_diameters,
             edge_labels,
             edge_stroke_outset,
             route_style,

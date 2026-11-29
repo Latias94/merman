@@ -5,7 +5,7 @@ use crate::geom::{Bounds, Bvh, BvhEntry};
 use crate::work::{LayoutResult, Work, push, reserved};
 use crate::{
     Axis, EdgeGeometry, EdgeSpec, Graph, KnotKind, LayoutError, MarkerMetrics, Options, Point,
-    PortSideHint, Rect, RoutePoint, RoutingStyle, Side, WorkError,
+    PortSideHint, Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side, WorkError,
 };
 use std::ops::ControlFlow::{Break, Continue};
 
@@ -129,15 +129,16 @@ impl Run {
     ) -> Option<Self> {
         let spacing = options.spacing;
         let pitch = spacing.min_port_pitch.max(MARKER_PITCH * face.width);
+        let node = &c.nodes[hub];
+        let compact_stadium = node.contour == ShapeContourHint::Stadium && face.count >= 3;
         if face.held
-            || face.marked < 2
+            || (face.marked < 2 && !compact_stadium)
             || !pitch.is_finite()
             || (face.count == 2 && face.right - face.left >= pitch)
         {
             return None;
         }
         let rect = drawing.nodes[hub];
-        let node = &c.nodes[hub];
         let usable_span = |size: f64, measured: Option<f64>| {
             measured
                 .unwrap_or((size - 2.0 * spacing.corner_clearance).max(0.0))
@@ -906,7 +907,6 @@ fn spread_faces(
             && spec.target_port == PortSideHint::Auto
             && c.nodes[link.from as usize].anchor_y.is_none()
             && c.nodes[link.to as usize].anchor_y.is_none()
-            && spec.label.is_none()
             && spec.start_label.is_none()
             && spec.end_label.is_none();
         for (node, end) in [(link.from, End::Source), (link.to, End::Target)] {
@@ -915,6 +915,11 @@ fn spread_faces(
                 Side::Top => &mut faces[node as usize][End::Target as usize],
                 _ => continue,
             };
+            // A stadium can use its long faces for overflow. Clearance includes the
+            // unchanged caption rectangles before admitting any terminal edit.
+            let movable = movable
+                && (spec.label.is_none()
+                    || c.nodes[node as usize].contour == ShapeContourHint::Stadium);
             face.add(end.point(&edge.points, 0).x, end.marker(spec), movable);
         }
     }
@@ -1031,6 +1036,8 @@ fn spread_faces(
                 continue;
             }
             proposed.clear();
+            // A route can keep its contact while its lead needs to clear the new seats.
+            // Validate the full run so every lead uses the proposed geometry together.
             for ((&i, tail), seat) in run
                 .edges
                 .iter()
@@ -1038,9 +1045,6 @@ fn spread_faces(
                 .zip(seats(&run, tails, rect, left, options))
             {
                 let (id, edge) = &drawing.edges[i];
-                if seat == (run.end.side(edge), point(run.end.point(&edge.points, 0))) {
-                    continue;
-                }
                 let Some(edit) = Edit::new(
                     &run,
                     tail,

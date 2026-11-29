@@ -45,12 +45,13 @@ impl C4NativeStyle {
 pub fn measure_c4_relation_label(
     rel: &mut C4RelLayout,
     ctx: &C4Measurement<'_>,
+    fit_width: bool,
 ) -> Result<Option<(Rect, Vec2)>> {
     let font = ctx.typography.message_font();
-    let mut ink = relation_ink(&mut rel.label, font, false, ctx)?;
+    let mut ink = relation_ink(&mut rel.label, font, false, fit_width, ctx)?;
     if let Some(techn) = &mut rel.techn
         && !techn.text.trim().is_empty()
-        && let Some(technology) = relation_ink(techn, font, true, ctx)?
+        && let Some(technology) = relation_ink(techn, font, true, fit_width, ctx)?
     {
         // The blocks are centered on their own baselines. Use the last message row and
         // first technology row's measured extents to leave the same gap for every row count.
@@ -75,6 +76,7 @@ fn relation_ink(
     block: &mut C4TextBlockLayout,
     font: &C4PreparedFont,
     technology: bool,
+    fit_width: bool,
     ctx: &C4Measurement<'_>,
 ) -> Result<Option<Rect>> {
     let size = font.css_font_size_px.expect("C4 relationship font size");
@@ -90,7 +92,7 @@ fn relation_ink(
         (&block.text, &font.measurement_style)
     };
     let measure = |text: &str| {
-        text_ink(text, 0.0, size, style, ctx.measurer, |units| {
+        text_ink(text, 0.0, size, style, ctx.measurer, fit_width, |units| {
             Ok(ctx.work.charge(units)?)
         })
     };
@@ -172,6 +174,7 @@ pub(super) fn boundary_title_footprint(
             font.css_font_size_px.expect("C4 boundary font size"),
             &font.measurement_style,
             measurer,
+            false,
             &mut charge,
         )
     };
@@ -198,6 +201,7 @@ fn text_ink(
     font_size: f64,
     style: &TextStyle,
     measurer: &dyn TextMeasurer,
+    include_overhang: bool,
     mut charge: impl FnMut(usize) -> Result<()>,
 ) -> Result<Option<Rect>> {
     if style.font_size <= 0.0 {
@@ -218,6 +222,16 @@ fn text_ink(
             continue;
         }
         let half_width = measurer.measure_svg_tspan_text_bbox_width_px(content, style) / 2.0;
+        let (left, right) = if include_overhang {
+            // SVG centers the advance. Italic and other glyph outlines can extend
+            // past the symmetric tspan box that a narrow caption seat has reserved.
+            charge(content.len().saturating_add(1))?;
+            let (left, right) =
+                measurer.measure_svg_text_bbox_x_with_ascii_overhang(content, style);
+            (left.max(half_width), right.max(half_width))
+        } else {
+            (half_width, half_width)
+        };
         let height = measurer.measure_svg_tspan_text_bbox_height_px(content, style);
         let middle = measurer.measure_svg_raw_text_middle_bbox_y_offset_px(content, style);
         let (top, bottom) = middle.map_or_else(
@@ -230,10 +244,73 @@ fn text_ink(
             |top| (top, top + height),
         );
         let at = y + c4_text_row_offset(row, rows.len(), font_size);
-        let row = Rect::new(-half_width, at + top, half_width, at + bottom);
+        let row = Rect::new(-left, at + top, right, at + bottom);
         if row.width() > 0.0 && row.height() > 0.0 {
             ink = union(ink, Some(row));
         }
     }
     Ok(ink)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_render_core::{
+        resources::{OperationWorkMeter, RenderResourcePolicy},
+        text::TextMetrics,
+    };
+    use serde_json::json;
+
+    struct OverhangingCaption;
+
+    impl TextMeasurer for OverhangingCaption {
+        fn measure(&self, _text: &str, _style: &TextStyle) -> TextMetrics {
+            TextMetrics {
+                width: 20.0,
+                height: 12.0,
+                line_count: 1,
+            }
+        }
+
+        fn measure_svg_text_bbox_x_with_ascii_overhang(
+            &self,
+            _text: &str,
+            style: &TextStyle,
+        ) -> (f64, f64) {
+            (
+                10.0,
+                if style.font_style.as_deref() == Some("italic") {
+                    16.0
+                } else {
+                    10.0
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn narrow_c4_caption_reserves_the_italic_glyph_overhang() {
+        let model = serde_json::from_value(json!({
+            "rels": [{"from": "a", "to": "b", "type": "rel", "label": "Persists rows", "techn": "SQL/TLS"}]
+        }))
+        .unwrap();
+        let config = super::super::test_config(json!({}));
+        let typography = C4TypographyThemePlan::resolve(None, &config, &model);
+        let settings = super::super::C4ConfigView::new(config.as_value()).layout_settings();
+        let work = OperationWorkMeter::new(RenderResourcePolicy::constrained());
+        let ctx = C4Measurement {
+            typography: &typography,
+            conf: &settings,
+            measurer: &OverhangingCaption,
+            work: &work,
+        };
+        let mut relation =
+            super::super::measure_c4_relation(&model.rels[0], 0, "C4Container", &ctx, true)
+                .unwrap();
+        let (cutout, _) = measure_c4_relation_label(&mut relation, &ctx, true)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!((cutout.x0, cutout.x1), (-12.0, 18.0));
+    }
 }

@@ -1,7 +1,9 @@
 use super::*;
+use crate::geom::{Bounds, Bvh, BvhEntry};
 use crate::work::push;
 use crate::{MarkerMetrics, Options};
 use fit::blocks;
+use std::ops::ControlFlow;
 
 pub(super) fn opposite(side: Side) -> Side {
     match side {
@@ -194,6 +196,7 @@ impl Walls {
         RouteWalls {
             fixed_count: self.boxes.len(),
             walls: self,
+            straight_seams: None,
         }
     }
 }
@@ -201,9 +204,108 @@ impl Walls {
 struct RouteWalls {
     walls: Walls,
     fixed_count: usize,
+    straight_seams: Option<Bvh<SeamWall>>,
+}
+
+struct SeamWall {
+    rect: Rect,
+    marker: Option<(usize, Contact)>,
+}
+
+fn foreign_marker(
+    index: usize,
+    pair: [Contact; 2],
+    owner: usize,
+    marker: Contact,
+    rect: Rect,
+) -> bool {
+    index != owner
+        && !pair.iter().any(|port| {
+            port.side == marker.side
+                && match marker.side.axis() {
+                    Axis::Vertical => {
+                        port.at.y == marker.at.y
+                            && port.at.x >= rect.x
+                            && port.at.x <= rect.x + rect.width
+                    }
+                    Axis::Horizontal => {
+                        port.at.x == marker.at.x
+                            && port.at.y >= rect.y
+                            && port.at.y <= rect.y + rect.height
+                    }
+                }
+        })
 }
 
 impl RouteWalls {
+    fn clear_straight_seam(
+        &mut self,
+        index: usize,
+        pair: [Contact; 2],
+        title: Option<Rect>,
+        title_margin: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let [start, end] = pair.map(|port| port.at);
+        if title.is_some_and(|title| {
+            let mut bounds = Bounds::of(title);
+            for axis in [&mut bounds.x, &mut bounds.y] {
+                axis[0] -= title_margin;
+                axis[1] += title_margin;
+            }
+            bounds.overlaps_strictly(Bounds::between(start, end))
+        }) {
+            return Ok(false);
+        }
+        if self.straight_seams.is_none() {
+            let Walls { boxes, markers, .. } = &self.walls;
+            let count = self
+                .fixed_count
+                .checked_add(markers.len())
+                .ok_or(WorkError::ArithmeticOverflow)?;
+            work.charge(count)?;
+            let mut items = reserved(count)?;
+            items.extend(
+                boxes[..self.fixed_count]
+                    .iter()
+                    .copied()
+                    .map(|rect| SeamWall { rect, marker: None }),
+            );
+            items.extend(markers.iter().map(|&(index, port, rect)| SeamWall {
+                rect,
+                marker: Some((index, port)),
+            }));
+            self.straight_seams = Some(Bvh::build_with_work(
+                items,
+                |item| Bounds::of(item.rect),
+                work,
+            )?);
+        }
+        let query = Bounds::between(start, end);
+        let clear = self
+            .straight_seams
+            .as_ref()
+            .unwrap()
+            .visit(|entry| -> LayoutResult<_> {
+                work.visit(1)?;
+                Ok(match entry {
+                    BvhEntry::Node(bounds) => {
+                        ControlFlow::Continue(bounds.overlaps_strictly(query))
+                    }
+                    BvhEntry::Item(wall)
+                        if blocks(wall.rect, start, end)
+                            && wall.marker.is_none_or(|(owner, marker)| {
+                                foreign_marker(index, pair, owner, marker, wall.rect)
+                            }) =>
+                    {
+                        ControlFlow::Break(())
+                    }
+                    BvhEntry::Item(_) => ControlFlow::Continue(true),
+                })
+            })?;
+        Ok(clear.is_continue())
+    }
+
     fn for_leg(
         &mut self,
         index: usize,
@@ -228,23 +330,7 @@ impl RouteWalls {
             .map_err(|_| LayoutError::AllocationLimit)?;
         for &(owner, marker, rect) in markers.iter() {
             work.visit(1)?;
-            if index != owner
-                && !pair.iter().any(|port| {
-                    port.side == marker.side
-                        && match marker.side.axis() {
-                            Axis::Vertical => {
-                                port.at.y == marker.at.y
-                                    && port.at.x >= rect.x
-                                    && port.at.x <= rect.x + rect.width
-                            }
-                            Axis::Horizontal => {
-                                port.at.x == marker.at.x
-                                    && port.at.y >= rect.y
-                                    && port.at.y <= rect.y + rect.height
-                            }
-                        }
-                })
-            {
+            if foreign_marker(index, pair, owner, marker, rect) {
                 boxes.push(rect);
             }
         }
@@ -861,6 +947,49 @@ fn boundary_leg(
         let at = point(edge.points[index_in_route]);
         if at != outer.at {
             let dummy = Contact { at, side };
+            let length = distance(at, outer.at);
+            if cross(side, at) == cross(side, outer.at)
+                && towards(at, side, length) == outer.at
+                && length >= markers[border]
+                && walls.clear_straight_seam(
+                    index,
+                    [dummy, outer],
+                    title,
+                    fit.title_margin(),
+                    work,
+                )?
+            {
+                let axis = side.axis();
+                let port = RoutePoint::new(outer.at.x, outer.at.y, axis);
+                work.charge(if border == 0 {
+                    edge.points.len() + 1
+                } else {
+                    1
+                })?;
+                edge.points
+                    .try_reserve(1)
+                    .map_err(|_| LayoutError::AllocationLimit)?;
+                if border == 0 {
+                    edge.points[0].axis = axis;
+                    edge.points.insert(0, port);
+                } else {
+                    edge.points.push(port);
+                }
+                if options.routing == crate::RoutingStyle::Curved
+                    && let Some(title) = title
+                {
+                    guard_title_corner(
+                        &mut edge.points,
+                        border,
+                        side,
+                        title,
+                        wire.title_clearance(border, fit.title_margin()),
+                        work,
+                    )?;
+                }
+                edge.ports = ports;
+                return Ok(edge);
+            }
             let (blockers, protected_title) =
                 walls.for_leg(index, [dummy, outer], title, fit.title_margin(), work)?;
             if options.routing == crate::RoutingStyle::Curved

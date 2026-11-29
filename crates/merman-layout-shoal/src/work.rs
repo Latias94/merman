@@ -194,12 +194,29 @@ impl<'a> Work<'a> {
         self.check()
     }
 
+    pub(crate) fn capture_editor_choice<T>(
+        &mut self,
+        draw: impl FnOnce(&mut Self) -> LayoutResult<T>,
+    ) -> LayoutResult<(T, bool)> {
+        let previous = std::mem::take(&mut self.editor_choice);
+        let result = draw(self);
+        let chosen = std::mem::replace(&mut self.editor_choice, previous);
+        Ok((result?, chosen))
+    }
+
     /// Bounds a comparison by the work already spent and leaves the same headroom for the caller.
     pub(crate) fn compare<T>(
         &mut self,
         draw: impl FnOnce(&mut Work<'_>) -> LayoutResult<T>,
     ) -> LayoutResult<Option<T>> {
         self.finish()?;
+        if self.optional_limit.is_some() {
+            // A nested redraw belongs to the enclosing trial. Keep its charges and
+            // cancellation in that trial instead of giving it a fresh allowance.
+            let drawing = draw(self)?;
+            self.finish()?;
+            return Ok(Some(drawing));
+        }
         let limit = self.total;
         let Some(headroom) = limit.checked_mul(2) else {
             return Ok(None);
@@ -279,6 +296,20 @@ mod tests {
 
         let interrupted = work.compare(|_| Err::<(), _>(WorkError::Interrupted.into()));
         assert_eq!(interrupted, Err(LayoutError::Work(WorkError::Interrupted)));
+        assert_eq!(work.finish(), Ok(()));
+    }
+
+    #[test]
+    fn nested_comparisons_spend_the_enclosing_allowance() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        work.charge(5).unwrap();
+        let result = work.compare(|trial| {
+            trial.charge(3)?;
+            trial.compare(|nested| nested.charge(2))?;
+            trial.charge(1)
+        });
+        assert_eq!(result, Ok(None));
         assert_eq!(work.finish(), Ok(()));
     }
 

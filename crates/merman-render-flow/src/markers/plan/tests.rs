@@ -55,7 +55,7 @@ fn bpmn_markers_keep_their_source_viewports_no_fill_and_no_neo_margin_variant() 
         FlowchartMarkerBase::HollowCircleEnd,
     ] {
         let reference = plan
-            .register_reference(base, Some(&color), true, &work)
+            .register_reference(base, Some(&color), true, Default::default(), &work)
             .unwrap();
         assert!(!reference.margin);
         let (key, raw_color) = plan.variant(reference.variant_index.unwrap());
@@ -342,6 +342,7 @@ fn colored_marker_shapes_only_add_color_identity_and_paint_to_base_bytes() {
             margin,
             color_id: "_2468ac".to_string(),
             mode: FlowchartMarkerVariantMode::Source,
+            point_width: Default::default(),
         };
         let mut actual = String::new();
         push_extra_marker(
@@ -828,6 +829,7 @@ fn marker_admission_stops_before_resolving_the_next_occurrence() {
             adaptive_ink: None,
             surfaces: &[],
             margin: false,
+            point_width: Default::default(),
         })
     });
     let error = FlowchartMarkerEmissionPlan::prepare(

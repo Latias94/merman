@@ -279,27 +279,27 @@ fn unsized_orientation_preserves_loop_occurrences_and_matches_both_full_fas_poli
         let drawing = crate::layout(&graph, &options).unwrap();
         let mut meter = Meter::default();
         let mut work = Work::new(&mut meter);
-        let result = orientations(&graph.nodes, &pairs, &options, &mut work).unwrap();
+        let result = rank_spans(&graph.nodes, &pairs, &options, &mut work).unwrap();
         work.finish().unwrap();
         assert!(
             drawing
                 .edges
                 .iter()
                 .map(|e| e.reversed_for_ranking)
-                .eq(result.iter().copied())
+                .eq(result.iter().map(|&span| span < 0))
         );
-        assert!(!result[0] && !result[4] && !result[5]);
+        assert_eq!((result[0], result[4], result[5]), (0, 0, 1));
         let mut limit = Meter {
             used: 0,
             left: Some(meter.used - 1),
         };
         let mut work = Work::new(&mut limit);
         let clipped =
-            orientations(&graph.nodes, &pairs, &options, &mut work).and_then(|_| work.finish());
+            rank_spans(&graph.nodes, &pairs, &options, &mut work).and_then(|_| work.finish());
         assert_eq!(clipped, Err(LayoutError::Work(WorkError::Interrupted)));
     }
     assert!(matches!(
-        orientations(
+        rank_spans(
             &graph.nodes,
             &[(99, 99)],
             &Options::default(),

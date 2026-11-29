@@ -68,11 +68,13 @@ fn shoal_hand_drawn_box(
     work_meter: &OperationWorkMeter,
     randomness: &RoughRandomness,
 ) -> Result<(String, Option<String>)> {
+    // RoughJS scales bowing with side length relative to 200px. Cap its contribution
+    // so wide cards still meet their routes close to the measured rectangle.
+    let longest_side = (right - left).max(bottom - top);
     let mut options = OptionsBuilder::default()
         .randomness(randomness.clone())
         .roughness(0.7)
-        .bowing(0.0)
-        .max_randomness_offset(0.9)
+        .bowing((200.0 / longest_side.max(200.0)) as f32)
         .preserve_vertices(true)
         .disable_multi_stroke(true)
         .build()
@@ -99,8 +101,9 @@ fn shoal_hand_drawn_box(
         let mut d = ops_to_compact_svg_path_d(&outline);
         d.push('Z');
 
-        options.bowing = Some(1.0);
-        options.disable_multi_stroke = Some(false);
+        // A little jitter gives the divider a pencil stroke without a second bowed line.
+        options.bowing = Some(0.0);
+        options.max_randomness_offset = Some(0.9);
         let divider = divider_y
             .map(|y| {
                 roughr::renderer::line_with_control(left, y, right, y, &mut options, control)
@@ -1710,6 +1713,46 @@ mod tests {
     use super::*;
     use merman_model::families::requirement::{RequirementElement, RequirementNode};
     use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
+
+    #[cfg(feature = "layout-shoal")]
+    #[test]
+    fn shoal_hand_drawn_box_has_a_visible_sketch_and_one_divider_stroke() {
+        use kurbo::{BezPath, ParamCurve, Point};
+        use roughr::core::{RoughJsSeed, RoughMathRandom};
+
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::constrained());
+        let draw = |seed| {
+            shoal_hand_drawn_box(
+                [-100.0, -80.0, 100.0, 80.0],
+                Some(-20.0),
+                &meter,
+                &RoughRandomness::new(RoughJsSeed::new(seed), RoughMathRandom::new(1)),
+            )
+            .unwrap()
+        };
+        let (outline, divider) = draw(73.0);
+        assert_ne!(outline, draw(74.0).0);
+        let outline = BezPath::from_svg(&outline).unwrap();
+        let sides: Vec<_> = outline.segments().collect();
+        assert_eq!(sides.len(), 6);
+        let max_bow = sides
+            .iter()
+            .map(|side| {
+                let axis = side.end() - side.start();
+                axis.cross(side.eval(0.5) - side.start()).abs() / axis.hypot()
+            })
+            .fold(0.0, f64::max);
+        assert!((0.6..=2.0).contains(&max_bow), "outline bow is {max_bow}px");
+
+        let divider = BezPath::from_svg(&divider.unwrap()).unwrap();
+        let strokes: Vec<_> = divider.segments().collect();
+        assert_eq!(strokes.len(), 1);
+        for point in [Point::new(-100.0, -20.0), Point::new(100.0, -20.0)] {
+            assert!(sides.iter().any(|side| side.start() == point));
+        }
+        assert_eq!(strokes[0].start(), Point::new(-100.0, -20.0));
+        assert_eq!(strokes[0].end(), Point::new(100.0, -20.0));
+    }
 
     #[test]
     fn requirement_color_css_serializes_the_look_as_a_css_string_inside_xml() {

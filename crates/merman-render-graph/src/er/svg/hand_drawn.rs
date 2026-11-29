@@ -72,7 +72,10 @@ impl HandDrawn<'_> {
         let mut options = OptionsBuilder::default()
             .randomness(self.randomness.clone())
             .roughness(0.7)
+            .bowing(0.0)
+            .max_randomness_offset(0.9)
             .preserve_vertices(true)
+            .disable_multi_stroke(true)
             .build()
             .expect("valid ER hand-drawn divider options");
         let stroke = controlled::generate(self.work_meter, OperationPhase::Emit, |control| {
@@ -80,5 +83,46 @@ impl HandDrawn<'_> {
         })?;
         out.push_str(&ops_to_compact_svg_path_d(&stroke));
         out.checkpoint()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kurbo::{BezPath, ParamCurve, PathEl};
+    use merman_render_core::resources::RenderResourcePolicy;
+    use roughr::core::{RoughJsSeed, RoughMathRandom};
+
+    #[test]
+    fn table_dividers_are_single_seeded_strokes_with_bounded_wobble() {
+        let work_meter = OperationWorkMeter::new(RenderResourcePolicy::constrained());
+        let randomness = RoughRandomness::new(RoughJsSeed::new(73.0), RoughMathRandom::new(1));
+        let draw = HandDrawn {
+            work_meter: &work_meter,
+            randomness: &randomness,
+        };
+        let mut path = String::new();
+        let horizontal = [Point::new(0.0, 12.0), Point::new(300.0, 12.0)];
+        let vertical = [Point::new(31.0, 12.0), Point::new(31.0, 120.0)];
+        for [from, to] in [horizontal, vertical] {
+            draw.write_divider(&mut path, from, to).unwrap();
+        }
+        let path = BezPath::from_svg(&path).unwrap();
+        assert!(matches!(
+            path.elements(),
+            [
+                PathEl::MoveTo(_),
+                PathEl::CurveTo(..),
+                PathEl::MoveTo(_),
+                PathEl::CurveTo(..)
+            ]
+        ));
+        for (segment, [from, to]) in path.segments().zip([horizontal, vertical]) {
+            assert_eq!(segment.start(), from);
+            assert_eq!(segment.end(), to);
+            let axis = to - from;
+            let deviation = axis.cross(segment.eval(0.5) - from).abs() / axis.hypot();
+            assert!((0.0..=0.5).contains(&deviation), "{deviation}");
+        }
     }
 }

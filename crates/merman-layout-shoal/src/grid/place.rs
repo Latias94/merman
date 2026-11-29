@@ -188,6 +188,73 @@ struct Placement<'a> {
 }
 
 impl Placement<'_> {
+    fn center_fans(&mut self, scope: usize, work: &mut Work<'_>) -> LayoutResult<()> {
+        let mut peers = Vec::new();
+        for &item in &self.occupied.items {
+            work.visit(1)?;
+            let incident = &self.links[item];
+            if item >= self.hierarchy.node_count || incident.len() < 3 {
+                continue;
+            }
+            let links = &self.hierarchy.scopes[scope].links;
+            let face = |link: Link| link.sides[usize::from(link.items[0] != item)];
+            let side = face(links[incident[0]]);
+            let (axis, sign) = normal(side);
+            let cross = 1 - axis;
+            let mut block = self.blocks[item];
+            peers.clear();
+            for &index in incident {
+                work.visit(1)?;
+                let link = links[index];
+                let peer = link.items[usize::from(link.items[0] == item)];
+                let other = self.blocks[peer];
+                let facing = if sign > 0 {
+                    block.end(axis) <= other.at[axis]
+                } else {
+                    other.end(axis) <= block.at[axis]
+                };
+                if link.declared
+                    || face(link) != side
+                    || link.sides[0] == link.sides[1]
+                    || normal(link.sides[0]).0 != normal(link.sides[1]).0
+                    || !facing
+                {
+                    peers.clear();
+                    break;
+                }
+                push(
+                    &mut peers,
+                    (other.at[cross] + (other.size[cross] - 1) / 2, peer),
+                )?;
+            }
+            work.charge_sort(peers.len())?;
+            peers.sort_unstable();
+            work.visit(peers.len())?;
+            peers.dedup();
+            if peers.len() < 3 {
+                continue;
+            }
+            // The median minimizes total sideways travel while all declared faces stay fixed.
+            let median = peers[(peers.len() - 1) / 2].0;
+            let upper = peers[peers.len() / 2].0;
+            let center = block.at[cross] + (block.size[cross] - 1) / 2;
+            block.at[cross] += center.clamp(median, upper) - center;
+            if block == self.blocks[item] {
+                continue;
+            }
+            work.visit(self.occupied.items.len())?;
+            if self
+                .occupied
+                .items
+                .iter()
+                .all(|&other| other == item || !block.overlaps(self.blocks[other]))
+            {
+                self.blocks[item] = block.checked()?;
+            }
+        }
+        Ok(())
+    }
+
     fn follow(&mut self, from: usize, link: Link, work: &mut Work<'_>) -> LayoutResult<()> {
         work.visit(1)?;
         let a = usize::from(link.items[0] != from);
@@ -306,6 +373,7 @@ impl Placement<'_> {
                     next_link = 0;
                 }
             }
+            self.center_fans(id, work)?;
             let mut low = [0; 2];
             let mut high = [0; 2];
             for &item in &self.occupied.items {

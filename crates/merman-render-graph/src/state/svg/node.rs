@@ -272,7 +272,7 @@ pub(super) fn render_state_node_svg(
                     details.leaf_roughjs_unique.insert(key);
                 }
                 let path_d = ctx.rough_cache.get_or_build_circle(key, || {
-                    ctx.rough_circle_path(14.0)
+                    ctx.rough_start_circle_path(14.0)
                         .unwrap_or_else(|| "M0,0".to_string())
                 });
                 if let Some(start) = rough_start {

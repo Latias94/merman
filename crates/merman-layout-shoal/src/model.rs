@@ -546,10 +546,10 @@ pub struct Graph {
     /// Root groups that form swimlanes, in physical left-to-right or top-to-bottom order.
     /// Each root group must appear exactly once and every node must belong to a lane through
     /// its parent chain. Callers can assign loose items to a synthetic root group in this list.
-    /// An empty list uses ordinary graph layout. Lanes use [`crate::WidthPolicy::Natural`] and
-    /// center their measured title on the start side of the graph's flow. The padding on that
-    /// side is the minimum thickness reserved for the header. Nested groups use their usual
-    /// direction, title placement and intermediate border contacts.
+    /// An empty list uses ordinary graph layout. A lane centers its measured title on the
+    /// start side of the graph's flow and reserves at least that side's padding for the header.
+    /// [`crate::WidthPolicy::FitWidth`] may turn the lane grid and transpose its header and minima.
+    /// Nested groups use their usual direction, title placement and intermediate border contacts.
     /// Edges to a lane shell are routed against its final box and do not rank lane contents.
     pub lane_order: Vec<GroupId>,
 }

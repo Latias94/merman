@@ -13,9 +13,9 @@ use super::{
 #[cfg(feature = "layout-grid")]
 use crate::class_style::FlowchartPreparedClassShell;
 use crate::{
-    class_style::FlowchartClassDefinitions, projection::FlowchartEdgeKey,
-    source_style::FlowchartSourceFacetStatus, stylesheet::flowchart_classdef_cssom_string,
-    theme::FlowchartCompatibilityBinding,
+    class_style::FlowchartClassDefinitions, markers::FlowchartPointMarkerWidth,
+    projection::FlowchartEdgeKey, source_style::FlowchartSourceFacetStatus,
+    stylesheet::flowchart_classdef_cssom_string, theme::FlowchartCompatibilityBinding,
 };
 use indexmap::IndexMap;
 use merman_model::families::flowchart::{FlowEdge, FlowchartModel};
@@ -397,14 +397,19 @@ impl FlowchartEdgeStylePlan {
                     work_meter.check_svg_append(usize::MAX, 1)?;
                     unreachable!("overflowing edge source-style projection must be rejected")
                 };
-                let source_stroke_width_status = if hand_drawn {
-                    FlowchartSourceFacetStatus::Absent
+                let (source_stroke_width_status, source_stroke_width_value) = if hand_drawn {
+                    let declared = emission.inline_stroke_width();
+                    let width = declared.flatten();
+                    (
+                        FlowchartSourceFacetStatus::from_parts(declared.is_some(), width.is_some()),
+                        width,
+                    )
                 } else {
-                    emission.source_stroke_width_status()
+                    (
+                        emission.source_stroke_width_status(),
+                        emission.admitted_stroke_width_value(),
+                    )
                 };
-                let source_stroke_width_value = (!hand_drawn)
-                    .then(|| emission.admitted_stroke_width_value())
-                    .flatten();
                 let artifact = Arc::new(FlowchartEdgeStyleArtifact {
                     source_stroke_width_status,
                     source_stroke_width_value,
@@ -619,6 +624,18 @@ impl FlowchartEdgeStylePlan {
 
     pub(crate) fn marker_uses_margin_for(&self, key: FlowchartEdgeKey, neo: bool) -> Result<bool> {
         Ok(neo && !self.animation_for(key)?.is_active())
+    }
+
+    pub(crate) fn point_marker_width_for(
+        &self,
+        key: FlowchartEdgeKey,
+    ) -> Result<FlowchartPointMarkerWidth> {
+        Ok(self
+            .occurrence(key)?
+            .artifact
+            .source_stroke_width_value
+            .map(FlowchartPointMarkerWidth::new)
+            .unwrap_or_default())
     }
 
     pub fn edge_label_text_style_for<'a>(
