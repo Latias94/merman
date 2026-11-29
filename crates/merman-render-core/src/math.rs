@@ -67,6 +67,16 @@ use std::sync::Mutex;
 /// - side-effect free (no global mutations),
 /// - non-panicking (return `None` to decline handling).
 pub trait MathRenderer: std::fmt::Debug {
+    #[doc(hidden)]
+    fn prepare_renderer_owned_label(
+        &self,
+        _request: PrepareMathLabelRequest<'_>,
+        _work: &std::sync::Arc<crate::resources::OperationWorkMeter>,
+    ) -> Result<Option<std::sync::Arc<PreparedMathLabel>>, crate::resources::OperationWorkError>
+    {
+        Ok(None)
+    }
+
     /// Attempts to render math fragments within an HTML label string.
     ///
     /// If the renderer declines to handle the input, it should return `None`.
@@ -390,8 +400,8 @@ pub fn mark_math_html_native_unavailable(mut html: String) -> String {
 
 /// Pure-Rust math renderer backed by RaTeX.
 ///
-/// Standalone formulas supply intrinsic metrics. The shared label measurement combines those
-/// metrics with surrounding prose and other formulas on the same line.
+/// Formula-only rows combine intrinsic SVG metrics here. Labels with prose use the shared
+/// mixed-label measurement path.
 #[cfg(feature = "math")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RatexMathRenderer;
@@ -405,25 +415,42 @@ struct RatexMathMetrics {
 }
 
 #[cfg(feature = "math")]
+#[derive(Default)]
+struct RatexMathLineMetrics {
+    width: f64,
+    height: f64,
+}
+
+#[cfg(feature = "math")]
+impl RatexMathLineMetrics {
+    /// Adds a formula's extent and returns its starting offset in the row.
+    fn append(&mut self, width: f64, height: f64) -> f64 {
+        let x = self.width;
+        self.width += width;
+        self.height = self.height.max(height);
+        x
+    }
+}
+
+#[cfg(feature = "math")]
 impl RatexMathRenderer {
     fn measure_math_only_label(text: &str, empty_line_height_em: f64) -> Option<RatexMathMetrics> {
         let lines = prepared::compiled_ratex_math_only_lines(text)?;
         let mut width_em: f64 = 0.0;
         let mut height_em: f64 = 0.0;
-        let mut line_count = 0usize;
-        for line in lines {
-            match line {
-                prepared::ClassifiedPureMathLine::Formula(formula) => {
-                    let (line_width_em, line_height_em) =
-                        prepared::measure_compiled_ratex_formula(&formula)?;
-                    width_em = width_em.max(line_width_em);
-                    height_em += line_height_em;
-                }
-                prepared::ClassifiedPureMathLine::Empty => {
-                    height_em += empty_line_height_em.max(1.0);
-                }
+        let line_count = lines.len();
+        for formulas in lines {
+            if formulas.is_empty() {
+                height_em += empty_line_height_em.max(1.0);
+                continue;
             }
-            line_count += 1;
+            let mut row = RatexMathLineMetrics::default();
+            for formula in formulas {
+                let (width, height) = prepared::measure_compiled_ratex_formula(&formula)?;
+                row.append(width, height);
+            }
+            width_em = width_em.max(row.width);
+            height_em += row.height;
         }
         Some(RatexMathMetrics {
             width_em,
@@ -479,6 +506,20 @@ impl RatexMathRenderer {
 
 #[cfg(feature = "math")]
 impl MathRenderer for RatexMathRenderer {
+    fn prepare_renderer_owned_label(
+        &self,
+        request: PrepareMathLabelRequest<'_>,
+        work: &std::sync::Arc<crate::resources::OperationWorkMeter>,
+    ) -> Result<Option<std::sync::Arc<PreparedMathLabel>>, crate::resources::OperationWorkError>
+    {
+        Ok(
+            match ConfiguredMathBackend::CompiledRatex.prepare(request, work)? {
+                MathPreparationOutcome::Prepared(label) => Some(label),
+                MathPreparationOutcome::Unavailable(_) => None,
+            },
+        )
+    }
+
     fn render_html_label(&self, text: &str, _config: &PresentationConfig) -> Option<String> {
         if !text.contains("$$") {
             return None;
@@ -1016,18 +1057,14 @@ mod tests {
         assert_eq!(
             prepared::compiled_ratex_math_only_lines("$$x$$</BR > $$y$$<bR\u{feff}/>$$z$$"),
             Some(vec![
-                prepared::ClassifiedPureMathLine::Formula("x".to_string()),
-                prepared::ClassifiedPureMathLine::Formula("y".to_string()),
-                prepared::ClassifiedPureMathLine::Formula("z".to_string()),
+                vec!["x".to_string()],
+                vec!["y".to_string()],
+                vec!["z".to_string()],
             ])
         );
         assert_eq!(
             prepared::compiled_ratex_math_only_lines("$$x$$<br></br>$$y$$"),
-            Some(vec![
-                prepared::ClassifiedPureMathLine::Formula("x".to_string()),
-                prepared::ClassifiedPureMathLine::Empty,
-                prepared::ClassifiedPureMathLine::Formula("y".to_string()),
-            ])
+            Some(vec![vec!["x".to_string()], vec![], vec!["y".to_string()]])
         );
         assert!(
             prepared::compiled_ratex_math_only_lines("$$x$$<brx>$$y$$").is_none(),
@@ -1311,7 +1348,7 @@ mod tests {
                 "{label}"
             );
         }
-        for label in ["value: $$x$$", "$$x$$ $$y$$"] {
+        for label in ["value: $$x$$", "$$x$$ &nbsp; $$y$$"] {
             assert!(
                 renderer.render_html_label(label, &config).is_some(),
                 "{label}"

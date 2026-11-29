@@ -250,17 +250,7 @@ fn render_flowchart_node_label_with_wrapper(
         common.node_styles,
     );
     // Only authored FlowDB nodes carry minWidth; subgraph titles retain their own sizing.
-    let min_width = ctx
-        .nodes_by_id
-        .get(common.node_id)
-        .filter(|_| !ctx.subgraphs_by_id.contains_key(common.node_id))
-        .map_or(0.0, |node| {
-            crate::node_geometry::flowchart_node_label_min_width(
-                label.text,
-                node.layout_shape.as_deref(),
-                ctx.config,
-            )
-        });
+    let min_width = ctx.node_label_min_width(common.node_id, label.text);
     let label_group_class = if common.shape == "note" {
         "label noteLabel"
     } else {

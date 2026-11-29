@@ -296,6 +296,27 @@ mod tests {
     }
 
     #[test]
+    fn html5_svg_long_attribute_values_fit_the_bounded_tokenizer_charge() {
+        let policy = RenderResourcePolicy::trusted_native()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 125_000)
+            .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        let parse_work = Cell::new(0);
+        let sink = HtmlSanitizeSink::new(usize::MAX, &meter, &parse_work, OperationPhase::Layout);
+        let config = merman_model::config::MermaidConfig::from_value(serde_json::json!({
+            "htmlLabels": true,
+            "securityLevel": "strict",
+        }));
+        let path = format!(r#"<path d="M0 0{}"></path>"#, "L1 1".repeat(1_000));
+        let prefix = r#"<div><b>Value</b><svg xmlns="http://www.w3.org/2000/svg">"#;
+        let input = format!("{prefix}{path}{path}</svg></div>");
+
+        let projected = merman_markup::sanitize::sanitize_xhtml_with_sink(&input, &config, &sink)
+            .expect("both strict sanitizer passes fit the layout work ceiling");
+        assert_eq!(projected, input);
+    }
+
+    #[test]
     fn html5_internal_scans_keep_the_callers_resource_error() {
         let formatting = (0..512)
             .map(|index| format!("<b data-i=\"{index}\">"))
@@ -303,10 +324,14 @@ mod tests {
         let attributes = (0..512)
             .map(|index| format!(" data-a{index}=\"x\""))
             .collect::<String>();
+        let adjacent_attributes = (0..512)
+            .map(|index| format!(r#"a{index}="""#))
+            .collect::<String>();
         let inputs = [
             format!("{}label{}", "<div>".repeat(4096), "</div>".repeat(4096)),
             format!("{formatting}label{}", "</b>".repeat(512)),
             format!("<span{attributes}>label</span>"),
+            format!("<span {adjacent_attributes}>label</span>"),
         ];
         for phase in [OperationPhase::Layout, OperationPhase::Emit] {
             for input in &inputs {

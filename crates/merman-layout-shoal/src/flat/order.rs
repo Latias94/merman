@@ -1310,6 +1310,15 @@ pub(super) fn constrained_lanes(
     publish::<true>(g, &c.nodes, options, &mut rules, work)
 }
 
+pub(super) fn count_ordered(g: &Expanded, work: &mut Work<'_>) -> LayoutResult<u64> {
+    let ports = Ports {
+        source: Face::new(g, false, work)?,
+        target: Face::new(g, true, work)?,
+    };
+    let order = Order::from_rows(g, &ports, work)?;
+    crossings(&order, &ports, &mut Fenwick::default(), work)
+}
+
 fn publish<const LIMITED: bool>(
     g: &mut Expanded,
     nodes: &[NodeSpec],

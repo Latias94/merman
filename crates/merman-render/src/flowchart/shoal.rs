@@ -257,7 +257,7 @@ fn measure(
         let dir = parent.map_or(direction, |group| groups.directions[group as usize]);
         let shape =
             super::resolve_flowchart_shape(node.layout_shape.as_deref().unwrap_or("squareRect"))?;
-        let (mut size, prepared_radii) = measurement.node_with_rectangle_radii(
+        let (size, prepared_radii) = measurement.node_with_rectangle_radii(
             node,
             FlowchartSvgLabelOwner::Node(ordinal),
             direction_name(dir),
@@ -265,9 +265,6 @@ fn measure(
             prepared_theme,
             |units| work.charge_adapter(units),
         )?;
-        if native.is_some() && shape == super::FlowchartShape::Diamond {
-            size.widen_decision(measurement.settings.node_padding);
-        }
         let geometry = size.geometry;
         let layout_node = layout_node(&node.id, size);
         let rectangle_radii = match shape {

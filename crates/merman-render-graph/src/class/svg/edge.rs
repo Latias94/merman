@@ -944,7 +944,10 @@ pub(super) fn render_class_edge_labels<O: SvgOutput>(
             edge_dom_id_buf.as_str(),
             label_text,
             e.label.as_ref(),
-            ctx.prepared_labels.edges_by_id.get(e.id.as_str()),
+            (
+                ctx.prepared_labels.edges_by_id.get(e.id.as_str()),
+                ctx.prepared_labels.edge_math.get(e.id.as_str()),
+            ),
             label_center
                 .as_ref()
                 .map_or((0.0, 0.0), |center| (center.x, center.y)),
@@ -1013,7 +1016,10 @@ fn render_class_edge_label_group<O: SvgOutput>(
     dom_id: &str,
     label_text: &str,
     label: Option<&LayoutLabel>,
-    prepared_svg_label: Option<&crate::class::ClassPreparedSvgEdgeLabel>,
+    (prepared_svg_label, math): (
+        Option<&crate::class::ClassPreparedSvgEdgeLabel>,
+        Option<&crate::class::ClassPreparedMath>,
+    ),
     (center_x, center_y): (f64, f64),
     ctx: &ClassEdgeGroupsRenderContext<'_>,
 ) -> merman_render_core::Result<()> {
@@ -1088,7 +1094,7 @@ fn render_class_edge_label_group<O: SvgOutput>(
                     include_p: true,
                     extra_span_class: None,
                     span_style: background_style.as_deref(),
-                    prepared_xhtml: None,
+                    prepared_xhtml: math.map(|formula| formula.label.browser_xhtml()),
                     mermaid_config: ctx.mermaid_config,
                     math_renderer: ctx.math_renderer,
                 },
