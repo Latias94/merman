@@ -58,9 +58,11 @@ fn radar_binding_resolves_style_roles() {
     assert_eq!(radar.curve_opacity, 0.9);
     assert_eq!(radar.curve_stroke_width, 6.0);
     let series = RadarSeriesPaintPlan::baseline(&cfg, &FALLBACK_C_SCALE);
-    let series_colors = series.colors();
-    assert_eq!(series_colors[0], "#303030");
-    assert_eq!(series_colors[11], "hsl(210, 100%, 76.2745098039%)");
+    let paints = series.paints(14).collect::<Vec<_>>();
+    assert_eq!(paints[0], ("#303030", "#303030"));
+    assert_eq!(paints[11].0, "hsl(210, 100%, 76.2745098039%)");
+    assert_eq!(paints[12], paints[0]);
+    assert_eq!(paints[13], paints[1]);
 }
 
 #[test]
@@ -84,6 +86,8 @@ fn radar_binding_uses_default_style_roles() {
     assert_eq!(radar.curve_opacity, 0.5);
     assert_eq!(radar.curve_stroke_width, 2.0);
     let series = RadarSeriesPaintPlan::baseline(&cfg, &FALLBACK_C_SCALE);
-    let series_colors = series.colors();
-    assert_eq!(series_colors[0], "hsl(240, 100%, 76.2745098039%)");
+    assert_eq!(
+        series.paints(0).next().unwrap().0,
+        "hsl(240, 100%, 76.2745098039%)"
+    );
 }

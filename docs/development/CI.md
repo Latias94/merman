@@ -272,13 +272,10 @@ pixel area, so tall or wide moderate-area diagrams can be measured without allow
 screenshot memory.
 
 Reviewed residuals are recorded in `fixtures/_verification/root-viewport-residuals.json`.
-The out-of-domain XYChart extrapolation binds both SVG SHA-256 values and a versioned fingerprint
-of the live Chromium decision facts: root dimensions, paint status, capture policy, indeterminate
-reasons, and maximum structural overflow depth on each edge. That decision fingerprint deliberately
-excludes raw screenshot pixels and browser patch identity. The Mermaid 12.4 reference moved the
-horizontal axis and bar coordinates. Chromium measured the same top overflow depths, 1,150 CSS px
-locally and 1,147 CSS px upstream. The local SVG hash and decision fingerprint still matched, so
-only the upstream SVG hash changed in the receipt.
+Each receipt binds both SVG SHA-256 values and a versioned fingerprint of the live Chromium
+decision facts, including root dimensions, paint status, capture policy, indeterminate reasons,
+and the maximum structural overflow depth on each edge. XYChart now clips out-of-domain bars to
+the plot and passes containment for the fixture that previously required an exact receipt.
 
 The Flowchart title 029 display-font residual additionally binds an exact paired audit fingerprint:
 both roots, geometry, painted and structural overflow, capture state, structural pixel hashes, and
