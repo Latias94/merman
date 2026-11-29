@@ -138,6 +138,7 @@ impl QuadrantNativeStyle {
     }
 
     pub(super) fn apply_layout(&self, cfg: &mut QuadrantChartLayoutSettings) {
+        cfg.point_labels_follow_radius = true;
         cfg.title_font_size = self.title_size.unwrap_or(cfg.title_font_size);
         cfg.x_axis_label_font_size = self.x_axis_size.unwrap_or(cfg.x_axis_label_font_size);
         cfg.y_axis_label_font_size = self.y_axis_size.unwrap_or(cfg.y_axis_label_font_size);

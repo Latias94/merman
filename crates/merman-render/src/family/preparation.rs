@@ -743,11 +743,12 @@ fn prepare_radar_family<'parsed>(
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
     let native = execution.native_family_theme();
     let fallback_c_scale = std::array::from_fn(crate::svg::render_theme::default_c_scale);
-    let (layout, style) = crate::radar::prepare_radar_diagram(
+    let (layout, style) = crate::radar::prepare_radar_diagram_with_text_measurer(
         model,
         &meta.effective_config,
         native,
         &fallback_c_scale,
+        execution.text_measurer(),
         execution.work_meter_ref(),
     )?;
     Ok(BuiltinFamilyArtifact::Radar(Box::new(
