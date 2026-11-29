@@ -1,11 +1,13 @@
 //! Projects the prepared State artifact and operation environment into the graph writer.
 
 use crate::Result;
-use crate::graph_layout::RouteContract;
 use crate::model::StateDiagramLayout;
+use crate::state::StateRoutes;
 use merman_model::{families::state::StateDiagramRenderModel, family::DiagramFamilyId};
 use merman_render_core::{root_svg::RootedSvg, text::TextMeasurer};
-use merman_render_graph::state::{StateLabelSidecar, StateStylePlan, StateSvgContext};
+use merman_render_graph::state::{
+    StateLabelSidecar, StateStylePlan, StateSvgContext, StateSvgRoute,
+};
 
 use super::SvgExecution;
 
@@ -67,7 +69,7 @@ pub(super) fn render_state_diagram_svg_model(
     layout: &StateDiagramLayout,
     model: &StateDiagramRenderModel,
     label_sidecar: &StateLabelSidecar,
-    route_contract: &RouteContract,
+    routes: &StateRoutes,
     style_plan: &StateStylePlan,
     effective_config: &serde_json::Value,
     diagram_title: Option<&str>,
@@ -75,33 +77,25 @@ pub(super) fn render_state_diagram_svg_model(
     options: &SvgExecution<'_>,
 ) -> Result<RootedSvg> {
     #[cfg(feature = "layout-shoal")]
-    let canonical_routes = route_contract.canonical_routes().map(|routes| {
-        state_canonical_edge_painter(
-            routes,
-            style_plan.compatibility().native_edge_style(),
-            options.work_meter(),
-        )
-    });
+    let canonical_painter;
+    let route = match routes {
+        StateRoutes::Prepared(plan) => StateSvgRoute::Prepared(plan),
+        #[cfg(feature = "layout-shoal")]
+        StateRoutes::Canonical(routes) => {
+            canonical_painter = state_canonical_edge_painter(
+                routes,
+                style_plan.compatibility().native_edge_style(),
+                options.work_meter(),
+            );
+            StateSvgRoute::Canonical(&canonical_painter)
+        }
+    };
 
     let diagram_id = options.diagram_id_or("merman");
     let context = StateSvgContext {
         diagram_id,
         viewport: options.root_viewport(DiagramFamilyId::STATE, diagram_id),
-        elk_parity: route_contract.is_elk_parity(),
-        #[cfg(feature = "layout-grid")]
-        grid: match route_contract {
-            RouteContract::Grid(paint) => Some(*paint),
-            _ => None,
-        },
-        #[cfg(feature = "layout-layered")]
-        layered: match route_contract {
-            RouteContract::StateLayered(paint) => Some(paint.as_ref()),
-            _ => None,
-        },
-        #[cfg(feature = "layout-shoal")]
-        canonical_routes: canonical_routes
-            .as_ref()
-            .map(|paint| paint as &merman_render_graph::state::StateCanonicalEdgePainter<'_>),
+        route,
         work_meter: options.work_meter(),
         operation: options.family.session().operation_context(),
         render_seed: options.seed(),
@@ -211,7 +205,7 @@ mod tests {
                         &layout,
                         model,
                         &labels,
-                        &crate::graph_layout::RouteContract::ElkParity,
+                        &StateRoutes::Prepared(merman_render_graph::state::StateRoutePlan::Elk),
                         &plan,
                         &config,
                         None,

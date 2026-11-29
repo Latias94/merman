@@ -68,7 +68,7 @@ mod request_overlay {
     fn assert_result_contract(result: &BindingOperationResult) {
         assert_eq!(
             result.data(),
-            br#"{"type":"info","showInfo":true}"#,
+            br#"{"showInfo":true,"type":"info"}"#,
             "fixed semantic JSON bytes"
         );
         let metadata: Value =

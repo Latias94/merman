@@ -19,10 +19,10 @@ third-party-bundle = true
 default = []
 diagram-block = [
     "dep:base64", "dep:indexmap", "dep:kurbo", "dep:merman-markup", "dep:merman-model",
-    "dep:merman-render-core", "dep:merman-theme-contract", "dep:roxmltree", "dep:roughr",
+    "dep:merman-render-core", "dep:merman-theme-contract", "dep:roughr",
     "dep:ryu-js", "dep:serde", "dep:serde_json", "merman-markup/color", "merman-markup/html",
     "merman-model/diagram-block", "merman-render-core/html", "merman-render-core/root-svg",
-    "merman-render-core/rough-svg", "merman-render-core/svg-edge-parity",
+    "merman-render-core/rough-svg", "merman-render-core/svg-edge-parity", "merman-render-core/svg-parse",
     "merman-render-core/theme-elevation", "merman-render-core/xhtml-labels",
 ]
 diagram-cynefin = ["dep:cssparser", "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:ryu-js", "dep:serde", "dep:serde_json", "merman-model/diagram-cynefin", "merman-render-core/root-svg", "merman-render-core/text-layout"]
@@ -56,7 +56,6 @@ merman-markup = { workspace = true, optional = true }
 merman-model = { workspace = true, features = ["presentation-data"], optional = true }
 merman-render-core = { workspace = true, features = ["css-style", "svg-output"], optional = true }
 merman-theme-contract = { workspace = true, optional = true }
-roxmltree = { workspace = true, optional = true }
 roughr = { workspace = true, optional = true }
 ryu-js = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }

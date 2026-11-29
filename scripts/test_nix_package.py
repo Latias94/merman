@@ -172,6 +172,11 @@ class NixPackageContractTests(unittest.TestCase):
         self.assertIn('top = if segments == [ ] then "" else builtins.head segments;', text)
         self.assertNotRegex(text, r"buildFeatures\s*=\s*\[")
 
+    def test_package_keeps_bundled_aws_lc_under_nixpkgs_system_library_hook(self) -> None:
+        text = PACKAGE_PATH.read_text(encoding="utf-8")
+        self.assertIn("dontCargoUseSystemLibs = true;", text)
+        self.assertIn('AWS_LC_SYS_USE_SYSTEM = "0";', text)
+
     def test_flake_is_thin_and_lock_is_immutable(self) -> None:
         flake = FLAKE_PATH.read_text(encoding="utf-8")
         self.assertNotIn("./nix/package.nix", flake)

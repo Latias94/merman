@@ -2,10 +2,11 @@ use super::constraint_projection::{
     apply_constraints_to_displacements, handle_constraints_pre_layout,
 };
 use super::constraints::ConstraintRuntime;
+use super::repulsion::calc_repulsion_force;
 use super::repulsion_grid::RepulsionGrid;
 use super::{
-    FcoseRandom, SimGraph, SimNode, SpringEmbedderContext, WorkControl, calc_repulsion_force,
-    imath_sign, rect_intersection_points_no_overlap_check, rects_intersect, spectral,
+    FcoseRandom, SimGraph, SimNode, SpringEmbedderContext, WorkControl, imath_sign,
+    rect_intersection_points_no_overlap_check, rects_intersect, spectral,
 };
 use crate::error::WorkFailure;
 use crate::work::admit_dynamic_work;

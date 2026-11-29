@@ -18,27 +18,42 @@ use crate::projection::FlowchartEdgeKey;
         feature = "layout-shoal"
     )
 ))]
-pub(super) fn compact_classic_point_end(
+pub(super) fn compact_point_marker(
     color: merman_render_core::paint_scene::SceneColor,
-) -> merman_render_core::paint_scene::SceneMarker<'static> {
+    start: bool,
+    style: MarkerStyle,
+    native_commands: Option<&[merman_render_core::paint_scene::ScenePathCommand]>,
+) -> merman_render_core::paint_scene::SceneMarker<'_> {
     use merman_render_core::paint_scene::{
         SceneBox, SceneMarker, SceneMarkerOrient, SceneMarkerUnits, ScenePaint, ScenePathCommand,
         SceneStroke,
     };
 
-    use crate::markers::{CLASSIC_POINT_END_VIEW_BOX, flowchart_marker_shape_spec};
-
-    use crate::markers::FlowchartMarkerBase;
+    use crate::markers::{
+        CLASSIC_POINT_END_VIEW_BOX, FlowchartMarkerBase, flowchart_marker_shape_spec,
+    };
 
     const WIDTH: f64 = CLASSIC_POINT_END_VIEW_BOX[0];
     const HEIGHT: f64 = CLASSIC_POINT_END_VIEW_BOX[1];
-    const COMMANDS: [ScenePathCommand; 4] = [
+    const END: [ScenePathCommand; 4] = [
         ScenePathCommand::MoveTo([0.0, 0.0]),
         ScenePathCommand::LineTo([WIDTH, HEIGHT / 2.0]),
         ScenePathCommand::LineTo([0.0, HEIGHT]),
         ScenePathCommand::Close,
     ];
-    let spec = flowchart_marker_shape_spec(FlowchartMarkerBase::PointEnd, false);
+    const START: [ScenePathCommand; 4] = [
+        ScenePathCommand::MoveTo([0.0, HEIGHT / 2.0]),
+        ScenePathCommand::LineTo([WIDTH, HEIGHT]),
+        ScenePathCommand::LineTo([WIDTH, 0.0]),
+        ScenePathCommand::Close,
+    ];
+    let (base, classic_commands) = if start {
+        (FlowchartMarkerBase::PointStart, &START)
+    } else {
+        (FlowchartMarkerBase::PointEnd, &END)
+    };
+    let spec = flowchart_marker_shape_spec(base, false);
+    let open = style == MarkerStyle::Open;
     SceneMarker {
         view_box: Some(SceneBox {
             x: 0.0,
@@ -51,10 +66,10 @@ pub(super) fn compact_classic_point_end(
         height: spec.viewport.size[1],
         units: SceneMarkerUnits::UserSpaceOnUse,
         orient: SceneMarkerOrient::Auto,
-        round_stroke: false,
-        commands: &COMMANDS,
+        round_stroke: open,
+        commands: native_commands.unwrap_or(classic_commands),
         paint: ScenePaint {
-            fill: Some(color),
+            fill: (!open).then_some(color),
             stroke: Some(SceneStroke {
                 color,
                 width: 1.0,

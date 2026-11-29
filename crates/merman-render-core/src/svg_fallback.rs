@@ -18,6 +18,7 @@ use crate::svg_scan::{
     find_with_checkpoints, start_tag_name,
 };
 use crate::svg_xml::SvgStructureMetrics;
+use crate::svg_xml::inline_projection::InlineXml;
 use crate::text::TextMeasurer;
 use merman_model::OperationPhase;
 use std::collections::HashSet;
@@ -950,45 +951,47 @@ fn writer_owned_fallback_text_filter<'a, E>(
     // The annotation requests projection, not admission. Require its real HTML application;
     // the downstream exporter still verifies the actual SVG definition and filtered glyphs.
     checkpoint()?;
-    let Ok(document) = roxmltree::Document::parse(inner) else {
+    let Ok(document) = InlineXml::read(inner, false) else {
         return Ok(None);
     };
     checkpoint()?;
-    let div = document.root_element();
-    let mut children = div.children().filter(|node| node.is_element());
+    let div = document.root();
+    let mut children = div.child_elements();
     let Some(span) = children.next() else {
         return Ok(None);
     };
     if children.next().is_some()
-        || !div.has_tag_name("div")
-        || div.attribute("class") != Some("labelBkg")
-        || !span.has_tag_name("span")
-        || span.attribute("class") != Some("edgeLabel")
+        || div.name() != "div"
+        || div.first_attribute_with_local_name("class") != Some("labelBkg")
+        || span.name() != "span"
+        || span.first_attribute_with_local_name("class") != Some("edgeLabel")
     {
         return Ok(None);
     }
-    let mut children = span.children().filter(|node| node.is_element());
+    let mut children = span.child_elements();
     let Some(paragraph) = children.next() else {
         return Ok(None);
     };
     let expected_style = format!("background:transparent;filter:{reference};");
     if children.next().is_some()
-        || !paragraph.has_tag_name("p")
+        || paragraph.name() != "p"
         || paragraph.attributes().len() != 1
-        || paragraph.attribute("style") != Some(expected_style.as_str())
+        || paragraph.first_attribute_with_local_name("style") != Some(expected_style.as_str())
     {
         return Ok(None);
     }
     for outer in [div, span] {
         if outer
             .attributes()
-            .any(|attribute| !matches!(attribute.name(), "class" | "style"))
+            .any(|attribute| !matches!(attribute.name, "class" | "style"))
         {
             return Ok(None);
         }
         let mut bounded = true;
         crate::mermaid_style::visit_style_declaration_boundaries_with_checkpoints(
-            outer.attribute("style").unwrap_or_default(),
+            outer
+                .first_attribute_with_local_name("style")
+                .unwrap_or_default(),
             checkpoint,
             |boundary| {
                 let raw = boundary.raw();
@@ -1018,25 +1021,26 @@ fn writer_owned_fallback_text_filter<'a, E>(
             return Ok(None);
         }
     }
-    for node in document.descendants() {
+    let rejected_text = div
+        .first_non_whitespace_text_ordinal()
+        .into_iter()
+        .chain(span.first_non_whitespace_text_ordinal())
+        .min();
+    let structural_elements = [div.index(), span.index(), paragraph.index()];
+    let mut elements = document.elements().peekable();
+    for ordinal in 0..=document.last_document_ordinal() {
         checkpoint()?;
-        if node.is_element() && node.tag_name().namespace() != Some("http://www.w3.org/1999/xhtml")
-        {
+        if rejected_text == Some(ordinal) {
             return Ok(None);
         }
-        if node == div || node == span || node == paragraph || node.is_root() {
+        let Some(node) = elements.next_if(|node| node.document_ordinal() == ordinal) else {
             continue;
-        }
-        if node.is_element()
-            && (!matches!(node.tag_name().name(), "span" | "br") || node.attributes().len() != 0)
-        {
+        };
+        if node.namespace() != Some("http://www.w3.org/1999/xhtml") {
             return Ok(None);
         }
-        if node.is_text()
-            && node.text().is_some_and(|text| !text.trim().is_empty())
-            && node
-                .parent()
-                .is_some_and(|parent| parent == div || parent == span || parent.is_root())
+        if !structural_elements.contains(&node.index())
+            && (!matches!(node.name(), "span" | "br") || node.attributes().len() != 0)
         {
             return Ok(None);
         }

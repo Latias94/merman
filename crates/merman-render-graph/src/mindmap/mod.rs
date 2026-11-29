@@ -4,14 +4,15 @@ use merman_model::presentation::PresentationConfig;
 use merman_model::{OperationControl, OperationControlResult};
 use merman_render_core::config::config_f64_css_px;
 use merman_render_core::{
-    Bounds, Error, LayoutCluster, LayoutEdge, LayoutNode, LayoutPoint, RenderCapability, Result,
-    SwimlaneLaneLayout, config, html,
+    Bounds, Error, LayoutCluster, LayoutEdge, LayoutNode, RenderCapability, Result, config, html,
     layout_work::OperationLayoutWorkControl,
     math::{self, MathRenderer},
     mermaid_style::native_typography::unsupported_retained_html_style,
     resources::{self, OperationWorkMeter, RenderResourcePolicy},
+    swimlane::OutlineSizeResolver,
     text::{
         self, TextMeasurer, TextStyle, WrapMode, create_text_html::FlowchartLabelMetricsRequest,
+        html_label_layout::CreateTextLayoutPolicy,
     },
 };
 use merman_theme_contract::v2::FamilyTheme;
@@ -82,24 +83,6 @@ pub struct MindmapDiagramLayout {
     pub swimlane_lanes: Vec<LayoutCluster>,
 }
 
-/// The existing Mermaid label measurement used when Mindmap HTML contains math.
-pub type MindmapMathLabelMetrics = fn(FlowchartLabelMetricsRequest<'_>) -> text::TextMetrics;
-
-/// Geometry returned by the shared Swimlane loader for already-measured Mindmap nodes.
-pub struct MindmapSwimlaneGeometry {
-    pub nodes: Vec<LayoutNode>,
-    pub edge_points: rustc_hash::FxHashMap<String, Vec<LayoutPoint>>,
-    pub lanes: Vec<SwimlaneLaneLayout>,
-    pub bounds: Option<Bounds>,
-}
-
-pub type MindmapSwimlaneSolver = fn(
-    &[(&LayoutNode, &str)],
-    &[LayoutEdge],
-    &PresentationConfig,
-    Arc<OperationWorkMeter>,
-) -> Result<MindmapSwimlaneGeometry>;
-
 /// The facade selects a Mermaid loader before preparing the family.
 pub enum MindmapLayoutBackend<'a> {
     TidyTree,
@@ -113,7 +96,7 @@ pub enum MindmapLayoutBackend<'a> {
     Dagre,
     #[cfg(feature = "layout-cytoscape")]
     CoseBilkent,
-    Swimlane(MindmapSwimlaneSolver),
+    Swimlane(Option<OutlineSizeResolver>),
     #[cfg(feature = "layout-elk")]
     Elk {
         algorithm: merman_layout_elk::Algorithm,
@@ -126,7 +109,7 @@ pub struct MindmapLayoutContext<'a> {
     pub backend: MindmapLayoutBackend<'a>,
     pub text_measurer: &'a dyn TextMeasurer,
     pub math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
-    pub measure_math_label: MindmapMathLabelMetrics,
+    pub create_text_layout: CreateTextLayoutPolicy,
     pub work_meter: &'a Arc<OperationWorkMeter>,
 }
 
@@ -442,7 +425,7 @@ fn mindmap_label_bbox_px(
         &config,
         None,
         Some(&prepared.xhtml),
-        |_| unreachable!("test label does not contain math"),
+        CreateTextLayoutPolicy::NominalImages,
     )
     .expect("measure prepared test label")
 }
@@ -459,7 +442,7 @@ fn mindmap_label_bbox_px_with_math(
     config: &PresentationConfig,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     prepared_xhtml: Option<&str>,
-    measure_math_label: MindmapMathLabelMetrics,
+    create_text_layout: CreateTextLayoutPolicy,
 ) -> Result<(f64, f64)> {
     if !config::config_effective_html_labels(config.as_value()) {
         let source = mindmap_svg_label_source(text);
@@ -500,7 +483,7 @@ fn mindmap_label_bbox_px_with_math(
         capability: RenderCapability::Math,
         diagram_type: "mindmap".to_string(),
     })?;
-    let metrics = measure_math_label(FlowchartLabelMetricsRequest {
+    let metrics = create_text_layout.measure(FlowchartLabelMetricsRequest {
         measurer,
         raw_label: mindmap_label_text_for_layout(text),
         label_type: "markdown",
@@ -609,12 +592,7 @@ fn mindmap_node_dimensions_px(
 
 fn compute_bounds(nodes: &[LayoutNode], edges: &[LayoutEdge]) -> Option<Bounds> {
     let corners = nodes.iter().flat_map(|node| {
-        let half_width = node.width / 2.0;
-        let half_height = node.height / 2.0;
-        [
-            (node.x - half_width, node.y - half_height),
-            (node.x + half_width, node.y + half_height),
-        ]
+        Bounds::from_center(node.x, node.y, node.width, node.height).corner_points()
     });
     let points = edges
         .iter()
@@ -762,7 +740,7 @@ fn prepare_mindmap_attempt(
             config,
             math_renderer,
             prepared_labels.xhtml_for(&n.id),
-            context.measure_math_label,
+            context.create_text_layout,
         )?;
         let (width, height, label_width, label_height) = mindmap_node_dimensions_from_label_bbox(
             n,
@@ -819,8 +797,8 @@ fn prepare_mindmap_attempt(
                 layered::layout(model, nodes, &edge_indices, config, &work_meter)?;
             (layout, MindmapEdgeRouting::Layered(paint))
         }
-        MindmapLayoutBackend::Swimlane(solve) => (
-            registered::swimlane(model, nodes, config, work_meter, *solve)?,
+        MindmapLayoutBackend::Swimlane(outline) => (
+            registered::swimlane(model, nodes, config, work_meter, *outline)?,
             MindmapEdgeRouting::Swimlane,
         ),
         #[cfg(feature = "layout-dagre")]

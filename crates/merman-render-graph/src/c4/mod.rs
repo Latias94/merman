@@ -510,6 +510,7 @@ fn c4_wrap_source_word_lines(
 }
 
 mod layout;
+mod preparation;
 #[cfg(feature = "layout-shoal")]
 mod routed;
 #[cfg(feature = "layout-shoal")]
@@ -517,17 +518,16 @@ mod routed_text;
 mod svg;
 mod text_paint;
 mod typography;
-pub use layout::layout_c4_diagram_typed;
 #[cfg(feature = "layout-shoal")]
 pub use layout::{
     C4Measurement, measure_c4_relation, measure_c4_shape, prepare_c4_boundary_layout,
 };
+pub use preparation::{C4Preparation, C4PreparedArtifact};
 #[cfg(feature = "layout-shoal")]
 pub use routed::{C4RoutedGeometry, C4RoutedRelation};
 #[cfg(feature = "layout-shoal")]
 pub use routed_text::{SHAFT_CLEARANCE, measure_c4_relation_label, title_ink};
 pub use svg::{C4SvgContext, render_c4_diagram_svg_typed};
-pub use text_paint::C4TextPaintPlan;
 pub use typography::C4TypographyThemePlan;
 
 #[cfg(test)]

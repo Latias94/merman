@@ -24,8 +24,7 @@ pub(crate) use merman_model::families::flowchart::{FlowchartModel, FlowchartRend
 
 pub(crate) use class_style::FlowchartClassDefinitions;
 pub(crate) use merman_render_flow::projection::{
-    FlowchartEdgeOwners, FlowchartEdgeTransportPlan, FlowchartRenderModelRef,
-    project_flowchart_edge,
+    FlowchartEdgeOwners, FlowchartRenderModelRef, project_flowchart_edge,
 };
 pub(crate) use native_theme::FlowchartPreparedTheme;
 

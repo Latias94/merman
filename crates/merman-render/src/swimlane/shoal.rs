@@ -1,6 +1,5 @@
 //! Map prepared Swimlane labels and ownership to one shared rank grid.
 
-use super::config::SwimlaneConfig;
 use super::prepare::{normalize_direction, synthetic_node};
 use super::working::{WorkingLayout, WorkingNode, WorkingNodeKind};
 use crate::flowchart::{
@@ -23,6 +22,7 @@ use merman_model::presentation::PresentationConfig;
 use merman_render_core::route_types::Marker;
 use merman_render_flow::node_geometry::contour as flow_contour;
 use merman_render_flow::projection::{FlowchartEdgeKey, ProjectedFlowchartEdge};
+use merman_render_flow::swimlane::config::SwimlaneConfig;
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 

@@ -1,11 +1,10 @@
 //! Admission and static projection for Mermaid Step edge animations.
 
+use crate::svg_xml::SVG_NAMESPACE;
+use crate::svg_xml::inline_projection::{InlineElement, InlineXml};
 use crate::{Error, Result};
-use roxmltree::{Document, Node, NodeId};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-
-const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 
 fn reject() -> Error {
     Error::svg_postprocess(
@@ -18,21 +17,21 @@ fn require(condition: bool) -> Result<()> {
     if condition { Ok(()) } else { Err(reject()) }
 }
 
-fn attribute<'a>(node: Node<'a, '_>, name: &str) -> Result<&'a str> {
-    node.attribute(name).ok_or_else(reject)
+fn attribute<'a>(node: InlineElement<'a, '_>, name: &str) -> Result<&'a str> {
+    node.first_attribute_with_local_name(name)
+        .ok_or_else(reject)
 }
 
-fn attributes(node: Node<'_, '_>, names: &[&str]) -> Result<()> {
+fn attributes(node: InlineElement<'_, '_>, names: &[&str]) -> Result<()> {
     require(
         node.attributes()
-            .all(|attribute| attribute.namespace().is_none() && names.contains(&attribute.name())),
+            .all(|attribute| attribute.namespace.is_none() && names.contains(&attribute.name)),
     )
 }
 
-fn is_svg(node: Node<'_, '_>, name: &str) -> bool {
-    node.tag_name().name() == name
+fn is_svg(node: InlineElement<'_, '_>, name: &str) -> bool {
+    node.name() == name
         && node
-            .tag_name()
             .namespace()
             .is_none_or(|namespace| namespace == SVG_NAMESPACE)
 }
@@ -58,19 +57,12 @@ fn seconds(value: &str) -> Result<f64> {
     number(value.strip_suffix('s').ok_or_else(reject)?)
 }
 
-fn children<'a, 'input>(node: Node<'a, 'input>) -> Result<Vec<Node<'a, 'input>>> {
-    let mut children = Vec::new();
-    for child in node.children() {
-        if child.is_element() {
-            children.push(child);
-        } else if child.is_text() {
-            require(child.text().is_none_or(|text| text.trim().is_empty()))?;
-        }
-    }
-    Ok(children)
+fn children<'a, 'input>(node: InlineElement<'a, 'input>) -> Result<Vec<InlineElement<'a, 'input>>> {
+    require(!node.has_non_whitespace_text())?;
+    Ok(node.child_elements().collect())
 }
 
-fn validate_transform(node: Node<'_, '_>, motion: &str, duration: &str) -> Result<()> {
+fn validate_transform(node: InlineElement<'_, '_>, motion: &str, duration: &str) -> Result<()> {
     require(is_svg(node, "animateTransform"))?;
     attributes(
         node,
@@ -165,30 +157,31 @@ fn validate_path(
     require(coordinate(park_x) == Some(x) && coordinate(park_y) == Some(y))
 }
 
-pub fn validate(
-    document: &Document<'_>,
+pub(crate) fn validate(
+    document: &InlineXml<'_>,
     checkpoint: &mut dyn FnMut() -> Result<()>,
-) -> Result<HashSet<NodeId>> {
+) -> Result<HashSet<usize>> {
     checkpoint()?;
     let mut allowed = HashSet::new();
     let mut ids = HashMap::new();
-    let root = document.root_element();
-    let mut forbidden_containers = vec![false; document.descendants().len()];
-    for node in document.descendants().filter(Node::is_element) {
+    let root = document.root();
+    let mut forbidden_containers = vec![false; document.len()];
+    for node in document.elements() {
         checkpoint()?;
         let inherited = node
             .parent()
-            .is_some_and(|parent| forbidden_containers[parent.id().get_usize()]);
-        forbidden_containers[node.id().get_usize()] =
-            inherited || (node != root && (is_svg(node, "svg") || is_svg(node, "foreignObject")));
-        if let Some(id) = node.attribute("id") {
+            .is_some_and(|parent| forbidden_containers[parent.index()]);
+        forbidden_containers[node.index()] = inherited
+            || (node.index() != root.index()
+                && (is_svg(node, "svg") || is_svg(node, "foreignObject")));
+        if let Some(id) = node.first_attribute_with_local_name("id") {
             *ids.entry(id).or_insert(0usize) += 1;
         }
     }
     let mut common_timing = None;
     for dot in document
-        .descendants()
-        .filter(|node| node.attribute("class") == Some("edge-step-dot"))
+        .elements()
+        .filter(|node| node.first_attribute_with_local_name("class") == Some("edge-step-dot"))
     {
         checkpoint()?;
         require(is_svg(dot, "circle"))?;
@@ -205,20 +198,23 @@ pub fn validate(
             ],
         )?;
         require(attribute(dot, "r")? == "4" && attribute(dot, "aria-hidden")? == "true")?;
-        let parent = dot.parent_element().ok_or_else(reject)?;
+        let parent = dot.parent().ok_or_else(reject)?;
         require(
             is_svg(parent, "g")
-                && parent.attribute("class").is_some_and(|classes| {
-                    classes
-                        .split_ascii_whitespace()
-                        .any(|class| class == "edgePaths")
-                }),
+                && parent
+                    .first_attribute_with_local_name("class")
+                    .is_some_and(|classes| {
+                        classes
+                            .split_ascii_whitespace()
+                            .any(|class| class == "edgePaths")
+                    }),
         )?;
-        require(!forbidden_containers[dot.id().get_usize()])?;
-        let highlight = dot.prev_sibling_element().ok_or_else(reject)?;
+        require(!forbidden_containers[dot.index()])?;
+        let highlight = dot.previous_element().ok_or_else(reject)?;
         require(
             is_svg(highlight, "path")
-                && highlight.attribute("class") == Some("edge-step-highlight"),
+                && highlight.first_attribute_with_local_name("class")
+                    == Some("edge-step-highlight"),
         )?;
         attributes(
             highlight,
@@ -244,11 +240,11 @@ pub fn validate(
                 && attribute(highlight, "stroke-opacity")? == "0.6"
                 && attribute(highlight, "pointer-events")? == "none",
         )?;
-        let edge = highlight.prev_sibling_element().ok_or_else(reject)?;
+        let edge = highlight.previous_element().ok_or_else(reject)?;
         require(
             is_svg(edge, "path")
-                && edge.attribute("data-edge") == Some("true")
-                && edge.attribute("id").is_some(),
+                && edge.first_attribute_with_local_name("data-edge") == Some("true")
+                && edge.first_attribute_with_local_name("id").is_some(),
         )?;
         let step = number(attribute(dot, "data-step")?)?;
         require(
@@ -314,39 +310,39 @@ pub fn validate(
         require(
             attribute(highlight, "d")? == path && attribute(highlight, "transform")? == parked,
         )?;
-        if let Some(fill) = dot.attribute("fill") {
+        if let Some(fill) = dot.first_attribute_with_local_name("fill") {
             require(
-                dot.attribute("stroke") == Some("none")
-                    && highlight.attribute("stroke") == Some(fill),
+                dot.first_attribute_with_local_name("stroke") == Some("none")
+                    && highlight.first_attribute_with_local_name("stroke") == Some(fill),
             )?;
         } else {
             require(
-                dot.attribute("stroke").is_none()
-                    && highlight.attribute("stroke") == Some("currentColor"),
+                dot.first_attribute_with_local_name("stroke").is_none()
+                    && highlight.first_attribute_with_local_name("stroke") == Some("currentColor"),
             )?;
         }
         validate_path(path, parked, checkpoint)?;
         validate_transform(dot_children[1], motion_id, duration_text)?;
         validate_transform(highlight_children[0], motion_id, duration_text)?;
         allowed.extend([
-            dot.id(),
-            highlight.id(),
-            motion.id(),
-            dot_children[1].id(),
-            highlight_children[0].id(),
+            dot.index(),
+            highlight.index(),
+            motion.index(),
+            dot_children[1].index(),
+            highlight_children[0].index(),
         ]);
     }
-    for node in document.descendants().filter(Node::is_element) {
+    for node in document.elements() {
         checkpoint()?;
-        let name = node.tag_name().name();
+        let name = node.name();
         if matches!(
             name.to_ascii_lowercase().as_str(),
             "animatemotion" | "animatetransform"
         ) || node
-            .attribute("class")
+            .first_attribute_with_local_name("class")
             .is_some_and(|class| matches!(class, "edge-step-dot" | "edge-step-highlight"))
         {
-            require(allowed.contains(&node.id()))?;
+            require(allowed.contains(&node.index()))?;
         }
     }
     Ok(allowed)
@@ -362,16 +358,17 @@ pub fn project_admitted_static<'a>(
         return Ok(svg);
     }
     checkpoint()?;
-    let document = Document::parse(&svg).map_err(|_| reject())?;
+    let document = InlineXml::read(&svg, false).map_err(|_| reject())?;
     let allowed = validate(&document, checkpoint)?;
     let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
-    for node in document.descendants().filter(Node::is_element) {
+    for node in document.elements() {
         checkpoint()?;
-        if (allowed.contains(&node.id())
+        if (allowed.contains(&node.index())
             && node
-                .attribute("class")
+                .first_attribute_with_local_name("class")
                 .is_some_and(|class| matches!(class, "edge-step-dot" | "edge-step-highlight")))
-            || (is_svg(node, "style") && node.attribute("class") == Some("edge-step-style"))
+            || (is_svg(node, "style")
+                && node.first_attribute_with_local_name("class") == Some("edge-step-style"))
         {
             let range = node.range();
             require(range.start < range.end && svg.get(range.clone()).is_some())?;
@@ -398,4 +395,54 @@ pub fn project_admitted_static<'a>(
     output.push_str(svg.get(cursor..).ok_or_else(reject)?);
     checkpoint()?;
     Ok(Cow::Owned(output))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_model::{CancelReason, OperationCancelled, OperationPhase};
+
+    #[test]
+    fn step_style_omission_uses_original_bom_utf8_and_nested_ranges() {
+        let source = concat!(
+            "\u{feff}<svg xmlns:s='http://www.w3.org/2000/sv&#103;' xmlns:m='urn:meta'>\r\n<text>前</text>",
+            "<s:style m:class='edge-step-style'><s:style class='edge-step-style'/></s:style>",
+            "<text>后</text>\r\n</svg>",
+        );
+        let output = project_admitted_static(Cow::Borrowed(source), &mut || Ok(())).unwrap();
+        assert!(matches!(output, Cow::Owned(_)));
+        assert_eq!(
+            output,
+            "\u{feff}<svg xmlns:s='http://www.w3.org/2000/sv&#103;' xmlns:m='urn:meta'>\r\n<text>前</text><text>后</text>\r\n</svg>"
+        );
+
+        let source = "<svg>no Step marker";
+        assert!(matches!(
+            project_admitted_static(Cow::Borrowed(source), &mut || panic!("fast-path checkpoint"))
+                .unwrap(),
+            Cow::Borrowed(value) if value == source
+        ));
+    }
+
+    #[test]
+    fn step_projection_replays_cancellation_before_publishing_byte_edits() {
+        let source = "<svg><style class='edge-step-style'/></svg>";
+        let mut checkpoints = 0;
+        let cancel = || {
+            Error::Cancelled(OperationCancelled {
+                phase: OperationPhase::Postprocess,
+                reason: CancelReason::Requested,
+            })
+        };
+        let output = project_admitted_static(Cow::Borrowed(source), &mut || {
+            checkpoints += 1;
+            if checkpoints == 10 {
+                Err(cancel())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(checkpoints, 10);
+        assert!(matches!(output, Err(Error::Cancelled(_))));
+    }
 }

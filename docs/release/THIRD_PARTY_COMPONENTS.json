@@ -944,7 +944,6 @@
         "crates/merman-model/src",
         "crates/merman-markup/src",
         "crates/merman-render/src",
-        "crates/merman-render-graph/src/architecture/renderer/svg/icons.rs",
         "crates/merman-render-charts/src",
         "crates/merman-render-core/src",
         "crates/merman-render-flow/src",

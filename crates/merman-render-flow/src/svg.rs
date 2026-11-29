@@ -1,5 +1,7 @@
 //! Complete SVG emission for admitted Flow-family layouts.
 
+use std::sync::Arc;
+
 #[cfg(any(feature = "canonical-edge-paint", test))]
 use merman_model::families::flowchart::FlowEdge;
 use merman_model::runtime::OperationContext;
@@ -213,7 +215,7 @@ pub struct FlowchartSvgServices<'a> {
     pub diagram_id: SvgId<'a>,
     pub root_viewport: RootViewportContext<'a>,
     pub operation: &'a OperationContext,
-    pub work_meter: &'a OperationWorkMeter,
+    pub work_meter: &'a Arc<OperationWorkMeter>,
     pub render_seed: u64,
     pub timing: RenderTiming,
     pub measurer: &'a dyn TextMeasurer,

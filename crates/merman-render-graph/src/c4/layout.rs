@@ -1041,7 +1041,7 @@ pub fn measure_c4_relation(
 }
 
 /// Lays out a typed C4 render model without a compatibility-JSON round trip.
-pub fn layout_c4_diagram_typed(
+pub(super) fn layout_c4_diagram_typed(
     model: &C4DiagramModel,
     effective_config: &Value,
     typography: &super::C4TypographyThemePlan,

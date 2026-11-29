@@ -30,9 +30,9 @@ pub fn render_state_diagram_svg_model(
     measurer: &dyn TextMeasurer,
     options: &StateSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
-    let elk_parity = options.elk_parity;
+    let elk_parity = options.route.elk_parity();
     #[cfg(feature = "layout-shoal")]
-    let canonical_routes = options.canonical_routes;
+    let canonical_routes = options.route.canonical_routes();
     let timing = options.timing;
     let mut timings = super::timing::RenderTimings::default();
     let total_timer = timing.start();
@@ -142,7 +142,9 @@ pub fn render_state_diagram_svg_model(
     // (see `dataFetcher.ts` + dagre renderer `graph.nodes()` iteration). Our semantic model's
     // `nodes` already preserves that first-seen insertion order, so use it directly.
     #[cfg(feature = "layout-layered")]
-    let layered_routes = options.layered.and_then(|paint| paint.routes.as_ref());
+    let layered_paint = options.route.layered();
+    #[cfg(feature = "layout-layered")]
+    let layered_routes = layered_paint.and_then(|paint| paint.routes.as_ref());
     #[cfg(not(feature = "layout-layered"))]
     let uses_layered = false;
     #[cfg(feature = "layout-layered")]
@@ -150,7 +152,9 @@ pub fn render_state_diagram_svg_model(
     #[cfg(not(feature = "layout-grid"))]
     let uses_grid = false;
     #[cfg(feature = "layout-grid")]
-    let uses_grid = options.grid.is_some();
+    let grid_paint = options.route.grid();
+    #[cfg(feature = "layout-grid")]
+    let uses_grid = grid_paint.is_some();
     let node_order: Vec<&str> = if uses_layered {
         layout
             .clusters
@@ -355,7 +359,7 @@ pub fn render_state_diagram_svg_model(
     }
 
     #[cfg(feature = "layout-grid")]
-    if let Some(settings) = options.grid {
+    if let Some(settings) = grid_paint {
         ctx.grid_edges = Some(grid::prepare_edges(&ctx, settings)?);
     }
     #[cfg(feature = "layout-layered")]
@@ -386,7 +390,7 @@ pub fn render_state_diagram_svg_model(
     let root_context = &options.viewport;
     let mut root_chrome = root_svg::RootChrome::new(diagram_id, "stateDiagram");
     #[cfg(feature = "layout-layered")]
-    if options.layered.is_some_and(|paint| paint.routes.is_none()) {
+    if layered_paint.is_some_and(|paint| paint.routes.is_none()) {
         root_chrome.extra_attrs = &[("data-layout-fallback", "dagre")];
     }
     root_chrome.class = Some("statediagram");

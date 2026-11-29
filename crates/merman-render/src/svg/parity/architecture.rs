@@ -1,12 +1,7 @@
 //! Bridges the operation environment and canonical routes to the Architecture writer.
 
-use crate::{
-    DiagramFamilyId, Result, architecture::ArchitectureGroupThemePlan,
-    model::ArchitectureDiagramLayout,
-};
-use merman_model::{
-    families::architecture::ArchitectureDiagramModel, presentation::PresentationConfig,
-};
+use crate::{DiagramFamilyId, Result, family::ArchitectureFamilyArtifact};
+use merman_model::presentation::PresentationConfig;
 use merman_render_core::root_svg::RootedSvg;
 use merman_render_graph::architecture::{self, ArchitectureSvgContext};
 
@@ -15,37 +10,36 @@ use super::SvgExecution;
 #[cfg(all(test, feature = "layout-shoal"))]
 mod shoal_tests;
 
-pub(super) fn render_architecture_diagram_svg_typed_with_config(
-    layout: &ArchitectureDiagramLayout,
-    model: &ArchitectureDiagramModel,
+pub(super) fn render(
+    artifact: &ArchitectureFamilyArtifact<'_>,
     effective_config: &PresentationConfig,
-    group_theme: &ArchitectureGroupThemePlan,
-    #[cfg(feature = "layout-shoal")] shoal_geometry: Option<
-        &crate::architecture::ArchitectureShoalGeometry,
-    >,
     options: &SvgExecution<'_>,
 ) -> Result<RootedSvg> {
     let diagram_id = options.diagram_id_or("architecture");
-    let context = ArchitectureSvgContext {
+    let context = ArchitectureSvgContext::new(
         diagram_id,
-        viewport: options.root_viewport(DiagramFamilyId::ARCHITECTURE, diagram_id),
-        work_meter: options.work_meter(),
-        text_measurer: options.text_measurer(),
-        icon_registry: options.icon_registry(),
-        timing: options.timing(),
-        #[cfg(feature = "layout-shoal")]
-        operation: options.family.session().operation_context(),
-        #[cfg(feature = "layout-shoal")]
-        canvas_background: options.family.session().canvas_background(),
-        #[cfg(feature = "layout-shoal")]
-        canonical: shoal_geometry
-            .map(|geometry| geometry as &dyn architecture::ArchitectureCanonicalSvg),
+        options.root_viewport(DiagramFamilyId::ARCHITECTURE, diagram_id),
+        options.work_meter(),
+        options.text_measurer(),
+        options.icon_registry(),
+        options.timing(),
+    );
+    #[cfg(feature = "layout-shoal")]
+    let context = match artifact.shoal() {
+        Some(geometry) => {
+            let session = options.family.session();
+            context.with_shoal(
+                geometry,
+                session.operation_context(),
+                session.canvas_background(),
+            )
+        }
+        None => context,
     };
     architecture::render_architecture_diagram_svg_typed_with_config(
-        layout,
-        model,
+        artifact.pair().layout(),
+        artifact.pair().semantic(),
         effective_config,
-        group_theme,
         &context,
     )
 }

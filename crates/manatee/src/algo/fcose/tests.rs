@@ -1,3 +1,4 @@
+use super::repulsion;
 use super::repulsion_grid::RepulsionGrid;
 use super::spring_embedder::{for_each_owner_local_pair, owner_local_pair_work};
 use super::{
@@ -3087,12 +3088,12 @@ fn overlap_separation_treats_nearly_equal_centers_as_equal() {
     let a = node_at(0.0, 0.0, 80.0, 80.0);
     let y_aligned = node_at(20.0, 1e-12, 80.0, 80.0);
     assert_eq!(
-        super::decide_directions_for_overlapping_nodes(&a, &y_aligned),
+        repulsion::decide_directions_for_overlapping_nodes(&a, &y_aligned),
         (-1.0, 1.0)
     );
 
     let near_same_center = node_at(1e-12, 1e-12, 80.0, 80.0);
-    let (dx, dy) = super::calc_separation_amount(&a, &near_same_center, 0.0);
+    let (dx, dy) = repulsion::calc_separation_amount(&a, &near_same_center, 0.0);
     assert!(
         (dx + 40.0).abs() < 1e-9 && (dy + 40.0).abs() < 1e-9,
         "expected exact-center separation direction, got ({dx}, {dy})"
@@ -3109,7 +3110,7 @@ fn overlap_separation_uses_cached_centers_for_slope_only() {
     for (cached_b_x, cached_b_y, expected_x, expected_y) in
         [(5.0, 0.0, 1.5_f64, 2.75_f64), (4.0, 1.0, 4.25, 2.25)]
     {
-        let (dx, dy) = super::calc_separation_amount_with_centers(
+        let (dx, dy) = repulsion::calc_separation_amount_with_centers(
             &a, &b, 0.25, 6.0, 2.0, cached_b_x, cached_b_y,
         );
         assert_eq!(

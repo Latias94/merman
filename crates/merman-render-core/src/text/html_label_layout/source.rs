@@ -9,6 +9,23 @@ use crate::text::{
     literal_label::{FlowchartSvgLabelSource, FlowchartSvgWidthMode},
 };
 
+/// Selects image sizing for createText labels with default geometry.
+#[derive(Debug, Clone, Copy)]
+pub enum CreateTextLayoutPolicy {
+    NominalImages,
+    IntrinsicImages,
+}
+
+impl CreateTextLayoutPolicy {
+    pub fn measure(self, request: FlowchartLabelMetricsRequest<'_>) -> crate::text::TextMetrics {
+        measure_flowchart_label_for_layout(
+            request,
+            HtmlTextGeometryDeclarations::default(),
+            matches!(self, Self::IntrinsicImages),
+        )
+    }
+}
+
 /// Measures a raw createText label, including its optional host math and HTML projection.
 /// The caller supplies whether its diagram family supports intrinsic raster image sizing.
 pub fn measure_flowchart_label_for_layout(

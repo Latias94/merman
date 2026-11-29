@@ -120,12 +120,39 @@ pub type RequirementCanonicalEdgePainter<'a> =
 
 /// Supplies the composed viewport, ID projection and operation ledger to the balanced writer.
 pub struct RequirementSvgContext<'a> {
-    pub diagram_id: SvgId<'a>,
-    pub viewport: root_svg::RootViewportContext<'a>,
-    pub work_meter: &'a OperationWorkMeter,
-    pub rough_randomness: &'a RoughRandomness,
+    diagram_id: SvgId<'a>,
+    viewport: root_svg::RootViewportContext<'a>,
+    work_meter: &'a OperationWorkMeter,
+    rough_randomness: &'a RoughRandomness,
     #[cfg(feature = "layout-shoal")]
-    pub canonical_routes: Option<&'a RequirementCanonicalEdgePainter<'a>>,
+    canonical_routes: Option<&'a RequirementCanonicalEdgePainter<'a>>,
+}
+
+impl<'a> RequirementSvgContext<'a> {
+    pub fn new(
+        diagram_id: SvgId<'a>,
+        viewport: root_svg::RootViewportContext<'a>,
+        work_meter: &'a OperationWorkMeter,
+        rough_randomness: &'a RoughRandomness,
+    ) -> Self {
+        Self {
+            diagram_id,
+            viewport,
+            work_meter,
+            rough_randomness,
+            #[cfg(feature = "layout-shoal")]
+            canonical_routes: None,
+        }
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub fn with_canonical_routes(
+        mut self,
+        painter: &'a RequirementCanonicalEdgePainter<'a>,
+    ) -> Self {
+        self.canonical_routes = Some(painter);
+        self
+    }
 }
 
 fn requirement_color_id(border_colors: &[String], color_index: usize) -> Option<String> {

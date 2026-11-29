@@ -222,10 +222,47 @@ mod graphical {
                 .with_limit(InputResourceLimitId::MaxSourceBytes, 2)
                 .unwrap(),
         );
-        assert!(matches!(
+        for result in [
+            renderer.render_svg(FLOWCHART),
             renderer.render_svg_with(FLOWCHART, SvgRequest::default(), OperationControl::new()),
-            Err(RenderError::ResourceLimitExceeded(error))
-                if error.id == "max_source_bytes" && error.maximum == 2
+        ] {
+            assert!(matches!(
+                result,
+                Err(RenderError::ResourceLimitExceeded(error))
+                    if error.id == "max_source_bytes" && error.maximum == 2
+            ));
+        }
+    }
+
+    #[test]
+    fn graphical_helpers_keep_the_svg_input_ceiling_without_a_builder_input_policy() {
+        let input = InputResourcePolicy::default()
+            .with_limit(InputResourceLimitId::MaxSourceBytes, 1)
+            .unwrap();
+        let renderer = builder()
+            .with_render_resource_policy(RenderResourcePolicy::default().with_input_policy(input))
+            .build()
+            .unwrap()
+            .with_parse_options(ParseOptions::lenient())
+            .with_resource_policy(
+                input
+                    .with_limit(InputResourceLimitId::MaxSourceBytes, 2)
+                    .unwrap(),
+            );
+        let request = renderer.default_svg_request();
+        for result in [
+            renderer.render_svg("  "),
+            renderer.render_svg_with("  ", request.clone(), OperationControl::new()),
+        ] {
+            assert!(matches!(
+                result,
+                Err(RenderError::ResourceLimitExceeded(error))
+                    if error.id == "max_source_bytes" && error.maximum == 1
+            ));
+        }
+        assert!(matches!(
+            renderer.render(RenderRequest::svg("  ", OperationControl::new(), request)),
+            Ok(RenderOutput::Svg(None))
         ));
     }
 
@@ -386,15 +423,19 @@ mod graphical {
 
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     #[test]
-    fn renderer_builder_renders_each_enabled_binary_target() {
-        let source = format!(
-            "---\nconfig:\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n---\n{FLOWCHART}"
+    fn renderer_builder_keeps_binary_targets_on_parity_with_a_compact_svg_default() {
+        let source = concat!(
+            "---\nconfig:\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n---\n",
+            "flowchart LR\nA[\" \"] --> B[\" \"]",
         );
-        let renderer = builder().build().unwrap();
+        let renderer = builder()
+            .with_output_profile(merman::svg::SvgOutputProfile::NativeCompact)
+            .build()
+            .unwrap();
         #[cfg(feature = "png")]
         assert!(
             renderer
-                .render_png(&source)
+                .render_png(source)
                 .unwrap()
                 .bytes()
                 .starts_with(b"\x89PNG\r\n\x1a\n")
@@ -402,7 +443,7 @@ mod graphical {
         #[cfg(feature = "jpeg")]
         assert!(
             renderer
-                .render_jpeg(&source)
+                .render_jpeg(source)
                 .unwrap()
                 .bytes()
                 .starts_with(b"\xff\xd8")
@@ -410,7 +451,7 @@ mod graphical {
         #[cfg(feature = "pdf")]
         assert!(
             renderer
-                .render_pdf(&source)
+                .render_pdf(source)
                 .unwrap()
                 .bytes()
                 .starts_with(b"%PDF-")
@@ -436,13 +477,22 @@ mod graphical {
 
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     #[test]
-    fn renderer_builder_binary_with_inherits_input_limits() {
+    fn renderer_builder_binary_helpers_meet_both_input_policies() {
         let maximum = FLOWCHART.len() - 1;
         let input = InputResourcePolicy::default()
+            .with_limit(InputResourceLimitId::MaxSourceBytes, FLOWCHART.len())
+            .unwrap();
+        let stricter = input
             .with_limit(InputResourceLimitId::MaxSourceBytes, maximum)
             .unwrap();
-        let renderer = builder().with_input_resource_policy(input).build().unwrap();
+        let renderer = builder()
+            .with_input_resource_policy(input)
+            .build()
+            .unwrap()
+            .with_resource_policy(stricter);
         let errors = [
+            #[cfg(feature = "png")]
+            renderer.render_png(FLOWCHART).err(),
             #[cfg(feature = "png")]
             renderer
                 .render_png_with(
@@ -455,6 +505,8 @@ mod graphical {
                 )
                 .err(),
             #[cfg(feature = "jpeg")]
+            renderer.render_jpeg(FLOWCHART).err(),
+            #[cfg(feature = "jpeg")]
             renderer
                 .render_jpeg_with(
                     FLOWCHART,
@@ -465,6 +517,8 @@ mod graphical {
                     OperationControl::new(),
                 )
                 .err(),
+            #[cfg(feature = "pdf")]
+            renderer.render_pdf(FLOWCHART).err(),
             #[cfg(feature = "pdf")]
             renderer
                 .render_pdf_with(
@@ -525,6 +579,18 @@ fn renderer_builder_ascii_uses_the_same_request_and_keeps_terminal_color_opt_in(
     };
     assert!(!expert.text.contains("\x1b["));
     assert!(matches!(
+        renderer.render_ascii(""),
+        Err(RenderError::NoDiagram)
+    ));
+    assert!(matches!(
+        renderer.render_ascii_with(
+            "flowchart TD\nA[unterminated",
+            renderer.default_ascii_request(),
+            OperationControl::new(),
+        ),
+        Err(RenderError::Parse(_))
+    ));
+    assert!(matches!(
         renderer
             .with_parse_options(ParseOptions::lenient())
             .render_ascii(""),
@@ -558,6 +624,23 @@ fn renderer_builder_ascii_with_keeps_input_limits_and_honors_operation_control()
             Err(RenderError::ResourceLimitExceeded(error))
                 if error.id == "max_source_bytes" && error.maximum == maximum as u64
                     && error.provenance.as_ref().is_some_and(|receipt| receipt.domain == OperationResourceDomain::Input)
+        ));
+    }
+
+    let stricter = maximum - 1;
+    let renderer = renderer.with_resource_policy(
+        input
+            .with_limit(InputResourceLimitId::MaxSourceBytes, stricter)
+            .unwrap(),
+    );
+    for result in [
+        renderer.render_ascii(FLOWCHART),
+        renderer.render_ascii_with(FLOWCHART, request.clone(), OperationControl::new()),
+    ] {
+        assert!(matches!(
+            result,
+            Err(RenderError::ResourceLimitExceeded(error))
+                if error.id == "max_source_bytes" && error.maximum == stricter as u64
         ));
     }
 

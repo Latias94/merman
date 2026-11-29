@@ -20,7 +20,7 @@ use merman_theme_contract::v2::{Elevation, FamilyTheme};
 use rustc_hash::FxHashMap;
 
 use super::{
-    StateDiagramLayout, state_edge_label_xhtml as state_edge_label_html,
+    StateDiagramLayout, StateRoutePlan, state_edge_label_xhtml as state_edge_label_html,
     state_measured_svg_text_label, state_native_svg_text_label, state_node_label_html_with_style,
     state_node_label_plain_html, state_node_label_text, state_svg_text_label,
     state_value_to_label_text,
@@ -80,17 +80,51 @@ pub type StateCanonicalEdgePainter<'a> = dyn for<'points> Fn(
     ) -> Result<StateCanonicalEdge<'points>>
     + 'a;
 
+#[derive(Clone, Copy)]
+pub enum StateSvgRoute<'a> {
+    Prepared(&'a StateRoutePlan),
+    #[cfg(feature = "layout-shoal")]
+    Canonical(&'a StateCanonicalEdgePainter<'a>),
+}
+
+impl<'a> StateSvgRoute<'a> {
+    fn elk_parity(self) -> bool {
+        #[cfg(feature = "layout-elk")]
+        return matches!(self, Self::Prepared(StateRoutePlan::Elk));
+        #[cfg(not(feature = "layout-elk"))]
+        false
+    }
+
+    #[cfg(feature = "layout-grid")]
+    fn grid(self) -> Option<merman_render_core::graph_layout::mermaid_grid::GridPaint> {
+        match self {
+            Self::Prepared(StateRoutePlan::Grid(paint)) => Some(*paint),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "layout-layered")]
+    fn layered(self) -> Option<&'a super::StateLayeredPaint> {
+        match self {
+            Self::Prepared(StateRoutePlan::Layered(paint)) => Some(paint.as_ref()),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    fn canonical_routes(self) -> Option<&'a StateCanonicalEdgePainter<'a>> {
+        match self {
+            Self::Prepared(_) => None,
+            Self::Canonical(painter) => Some(painter),
+        }
+    }
+}
+
 /// Host-owned ID, viewport policy, and operation controls used by the complete writer.
 pub struct StateSvgContext<'a> {
     pub diagram_id: SvgDiagramId<'a>,
     pub viewport: root_svg::RootViewportContext<'a>,
-    pub elk_parity: bool,
-    #[cfg(feature = "layout-grid")]
-    pub grid: Option<merman_render_core::graph_layout::mermaid_grid::GridPaint>,
-    #[cfg(feature = "layout-layered")]
-    pub layered: Option<&'a super::StateLayeredPaint>,
-    #[cfg(feature = "layout-shoal")]
-    pub canonical_routes: Option<&'a StateCanonicalEdgePainter<'a>>,
+    pub route: StateSvgRoute<'a>,
     pub work_meter: &'a OperationWorkMeter,
     pub operation: &'a OperationContext,
     pub render_seed: u64,

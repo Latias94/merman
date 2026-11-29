@@ -7,6 +7,8 @@ use merman_render_core::icon_registry::{
     IconIdScopePrefix, IconRenderRequest, mermaid_unknown_icon_svg, render_icon,
 };
 use merman_render_core::rough_svg::{RoughRectSpec, roughjs_paths_for_rect};
+use merman_render_core::svg_xml::prepared_fragment::{self, FragmentEvent};
+use std::ops::Range;
 
 pub(super) fn write_dagre_helper(
     out: &mut impl SvgOutput,
@@ -582,33 +584,229 @@ fn annotate_folded_stereotype(out: &mut impl SvgOutput, start: usize) -> Result<
     // without reparsing the entire diagram or depending on literal label content.
     out.checkpoint()?;
     let fragment = &out.as_str()[start..];
-    let document = roxmltree::Document::parse(fragment).map_err(|error| Error::InvalidModel {
-        message: format!("invalid prepared Usecase stereotype label: {error}"),
-    })?;
-    if let Some(span) = document
-        .descendants()
-        .find(|node| node.has_tag_name("span") && node.attribute("class") == Some("nodeLabel"))
-    {
-        let container = span
-            .children()
-            .find(|node| node.has_tag_name("p"))
-            .unwrap_or(span);
-        if let Some(text) = container.first_child().filter(|node| node.is_text()) {
-            let range = text.range();
+    let annotation =
+        folded_stereotype_annotation(fragment).map_err(|error| Error::InvalidModel {
+            message: format!("invalid prepared Usecase stereotype label: {error}"),
+        })?;
+    match annotation {
+        Some(StereotypeAnnotation::Html(range)) => {
             let open = start + range.start;
             let close = start + range.end;
             out.replace_range(close..close, "</span>")?;
             out.replace_range(open..open, "<span class=\"usecase-stereotype\">")?;
         }
-    } else if let Some(span) = document
-        .descendants()
-        .find(|node| node.has_tag_name("tspan") && node.children().any(|child| child.is_text()))
-        && let Some(attribute) = span
-            .attributes()
-            .find(|attribute| attribute.name() == "class")
-    {
-        let insertion = start + attribute.range_value().end;
-        out.replace_range(insertion..insertion, " usecase-stereotype")?;
+        Some(StereotypeAnnotation::Svg(class_end)) => {
+            let insertion = start + class_end;
+            out.replace_range(insertion..insertion, " usecase-stereotype")?;
+        }
+        None => {}
     }
     Ok(())
+}
+
+enum StereotypeAnnotation {
+    Html(Range<usize>),
+    Svg(usize),
+}
+
+struct FirstChild {
+    depth: usize,
+    open: bool,
+    seen: bool,
+    text: Option<Range<usize>>,
+}
+
+impl FirstChild {
+    fn new(depth: usize, empty: bool) -> Self {
+        Self {
+            depth,
+            open: !empty,
+            seen: false,
+            text: None,
+        }
+    }
+
+    fn is_parent_of(&self, depth: usize) -> bool {
+        self.open && depth == self.depth + 1
+    }
+
+    fn observe(&mut self, depth: usize, event: &FragmentEvent<'_>) {
+        if matches!(event, FragmentEvent::End(_)) {
+            if depth == self.depth {
+                self.open = false;
+            }
+        } else if !self.seen && self.is_parent_of(depth) {
+            self.seen = true;
+            if let FragmentEvent::Text(range) = event {
+                self.text = Some(range.clone());
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SvgWord {
+    depth: usize,
+    name_end: usize,
+    class_end: Option<usize>,
+}
+
+fn folded_stereotype_annotation(fragment: &str) -> Result<Option<StereotypeAnnotation>> {
+    let mut node_label: Option<FirstChild> = None;
+    let mut paragraph: Option<FirstChild> = None;
+    let mut open_tspans: Vec<SvgWord> = Vec::new();
+    let mut first_word: Option<SvgWord> = None;
+
+    prepared_fragment::visit(fragment, Some("class"), &mut |depth, event| {
+        if let Some(label) = &mut node_label {
+            label.observe(depth, &event);
+        }
+        if let Some(paragraph) = &mut paragraph {
+            paragraph.observe(depth, &event);
+        }
+        match event {
+            FragmentEvent::Start(tag) => {
+                if node_label.is_none()
+                    && tag.local_name == "span"
+                    && tag
+                        .attribute
+                        .as_ref()
+                        .is_some_and(|attribute| attribute.value == "nodeLabel")
+                {
+                    node_label = Some(FirstChild::new(depth, tag.empty));
+                } else if tag.local_name == "p"
+                    && paragraph.is_none()
+                    && node_label
+                        .as_ref()
+                        .is_some_and(|label| label.is_parent_of(depth))
+                {
+                    paragraph = Some(FirstChild::new(depth, tag.empty));
+                } else if node_label.is_none() && tag.local_name == "tspan" && !tag.empty {
+                    open_tspans.try_reserve(1)?;
+                    open_tspans.push(SvgWord {
+                        depth,
+                        name_end: tag.name_end,
+                        class_end: tag.attribute.map(|attribute| attribute.value_end),
+                    });
+                }
+            }
+            FragmentEvent::End(_) => {
+                if open_tspans.last().is_some_and(|tag| depth == tag.depth) {
+                    open_tspans.pop();
+                }
+            }
+            FragmentEvent::Text(_) => {
+                if let Some(tag) = open_tspans.last()
+                    && depth == tag.depth + 1
+                    && first_word.is_none_or(|first| tag.name_end < first.name_end)
+                {
+                    first_word = Some(*tag);
+                }
+            }
+            FragmentEvent::Other => {}
+        }
+        Ok(())
+    })?;
+
+    Ok(if let Some(container) = paragraph.or(node_label) {
+        container.text.map(StereotypeAnnotation::Html)
+    } else {
+        first_word
+            .and_then(|word| word.class_end)
+            .map(StereotypeAnnotation::Svg)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
+
+    #[test]
+    fn folded_stereotype_preserves_the_dom_edit_positions() {
+        for (fragment, expected) in [
+            (
+                "<g xmlns:h='urn:h'><h:span h:class='nodeLab&#101;l'>before<div><p>nested</p></div><h:p>甲&amp;乙<![CDATA[tail]]>after</h:p><p>second</p></h:span></g>",
+                "<g xmlns:h='urn:h'><h:span h:class='nodeLab&#101;l'>before<div><p>nested</p></div><h:p><span class=\"usecase-stereotype\">甲&amp;乙</span><![CDATA[tail]]>after</h:p><p>second</p></h:span></g>",
+            ),
+            (
+                "<g><span class='nodeLabel'><p><![CDATA[甲&乙]]>&#32;after</p></span></g>",
+                "<g><span class='nodeLabel'><p><span class=\"usecase-stereotype\"><![CDATA[甲&乙]]></span>&#32;after</p></span></g>",
+            ),
+            (
+                "<g><span class='nodeLabel'>&#x7532;&amp;before<br/>after</span></g>",
+                "<g><span class='nodeLabel'><span class=\"usecase-stereotype\">&#x7532;&amp;before</span><br/>after</span></g>",
+            ),
+            (
+                "<g><tspan class='before'>SVG</tspan><span class='nodeLabel'><p><!--gap-->HTML</p><p>second</p></span></g>",
+                "<g><tspan class='before'>SVG</tspan><span class='nodeLabel'><p><!--gap-->HTML</p><p>second</p></span></g>",
+            ),
+            (
+                "<g><tspan class='outer'><tspan class='inner'>inner</tspan>tail</tspan></g>",
+                "<g><tspan class='outer usecase-stereotype'><tspan class='inner'>inner</tspan>tail</tspan></g>",
+            ),
+            (
+                "<g xmlns:s='urn:s'><tspan class='outer'><s:tspan s:class \t= 'a &amp; b'><![CDATA[]]></s:tspan><tspan class='next'>next</tspan></tspan></g>",
+                "<g xmlns:s='urn:s'><tspan class='outer'><s:tspan s:class \t= 'a &amp; b usecase-stereotype'><![CDATA[]]></s:tspan><tspan class='next'>next</tspan></tspan></g>",
+            ),
+            (
+                "<g><tspan>missing class</tspan><tspan class='next'>next</tspan></g>",
+                "<g><tspan>missing class</tspan><tspan class='next'>next</tspan></g>",
+            ),
+        ] {
+            let prefix = "<!--图-->";
+            let mut output = format!("{prefix}{fragment}");
+            annotate_folded_stereotype(&mut output, prefix.len()).unwrap();
+            assert_eq!(output, format!("{prefix}{expected}"));
+            roxmltree::Document::parse(&output).unwrap();
+        }
+    }
+
+    #[test]
+    fn folded_stereotype_keeps_xml_and_sink_failure_order() {
+        let malformed = "<g><span class='nodeLabel'><p>first</p></span><p>&nbsp;</p></g>";
+        let mut output = malformed.to_owned();
+        assert!(matches!(
+            annotate_folded_stereotype(&mut output, 0),
+            Err(Error::InvalidModel { message })
+                if message.starts_with("invalid prepared Usecase stereotype label:")
+        ));
+        assert_eq!(output, malformed);
+
+        let meter = OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxSvgBytes, malformed.len() - 1)
+                .unwrap(),
+        );
+        let mut output = BoundedSvgOutput::new(&meter);
+        output.push_str(malformed);
+        assert!(matches!(
+            annotate_folded_stereotype(&mut output, 0),
+            Err(Error::ResourceLimitExceeded(limit)) if limit.limit == "max_svg_bytes"
+        ));
+
+        let fragment = "<g><span class='nodeLabel'><p>甲</p></span></g>";
+        let closed = "<g><span class='nodeLabel'><p>甲</span></p></span></g>";
+        let expected = "<g><span class='nodeLabel'><p><span class=\"usecase-stereotype\">甲</span></p></span></g>";
+        for bound in [closed.len(), expected.len() - 1, expected.len()] {
+            let meter = OperationWorkMeter::new(
+                RenderResourcePolicy::unbounded_for_trusted_input()
+                    .with_limit(ResourceLimitId::MaxSvgBytes, bound)
+                    .unwrap(),
+            );
+            let mut output = BoundedSvgOutput::new(&meter);
+            output.push_str(fragment);
+            if bound == expected.len() {
+                annotate_folded_stereotype(&mut output, 0).unwrap();
+                assert_eq!(output.as_str(), expected);
+            } else {
+                assert!(matches!(
+                    annotate_folded_stereotype(&mut output, 0),
+                    Err(Error::ResourceLimitExceeded(limit))
+                        if limit.limit == "max_svg_bytes" && limit.actual == expected.len()
+                ));
+                assert_eq!(output.as_str(), closed);
+            }
+        }
+    }
 }

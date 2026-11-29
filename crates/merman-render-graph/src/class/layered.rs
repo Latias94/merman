@@ -14,12 +14,12 @@ use merman_render_core::{
     layout_work::OperationLayoutWorkControl,
     math::MathRenderer,
     resources::OperationWorkMeter,
-    text::TextMeasurer,
+    text::{TextMeasurer, html_label_layout::CreateTextLayoutPolicy},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
-use super::measured::{MeasureInterfaceLabel, MeasurementTarget, RelationTerminals, measure_into};
+use super::measured::{MeasurementTarget, RelationTerminals, measure_into};
 use super::{
     ClassDiagramLayout, ClassDiagramModel, ClassPreparedLabels, ClassRenderConfig, ClassRenderItem,
     ClassRenderRoot, ClassRenderRootId, ClassRenderTree, EdgeTerminalMetrics,
@@ -55,7 +55,7 @@ pub fn layout(
     measurer: &dyn TextMeasurer,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     render: &ClassRenderConfig,
-    measure_interface_label: MeasureInterfaceLabel,
+    interface_text_layout: CreateTextLayoutPolicy,
     work_control: &OperationLayoutWorkControl,
     work: &OperationWorkMeter,
 ) -> Result<Option<(ClassDiagramLayout, ClassPreparedLabels)>> {
@@ -78,7 +78,7 @@ pub fn layout(
         math_renderer,
         render,
         false,
-        measure_interface_label,
+        interface_text_layout,
         Some(work_control),
         &mut measured,
     )?;

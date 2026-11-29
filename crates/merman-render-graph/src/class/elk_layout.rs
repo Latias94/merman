@@ -1,6 +1,6 @@
 //! Class ELK graph projection, seeded solving, and terminal layout.
 
-use super::measured::{MeasureInterfaceLabel, MeasuredClassDiagram, measure_class_diagram};
+use super::measured::{MeasuredClassDiagram, measure_class_diagram};
 use super::{
     ClassDiagramLayout, ClassDiagramModel, ClassPreparedLabels, ClassRenderConfig, ClassRenderItem,
     ClassRenderRoot, ClassRenderRootId, ClassRenderTree, EdgeTerminalMetrics, Rect, TerminalPos,
@@ -20,7 +20,7 @@ use merman_render_core::elk_edge_geometry::{self as geometry, Outline, Shape};
 use merman_render_core::graph_layout::{Direction, elk_geometry, elk_terminal_jogs};
 use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::math::MathRenderer;
-use merman_render_core::text::TextMeasurer;
+use merman_render_core::text::{TextMeasurer, html_label_layout::CreateTextLayoutPolicy};
 use merman_render_core::{
     Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result,
 };
@@ -44,7 +44,7 @@ pub fn layout(
     operation_seed: elk::ElkOperationSeed,
     algorithm: elk::Algorithm,
     render_config: &ClassRenderConfig,
-    measure_interface_label: MeasureInterfaceLabel,
+    interface_text_layout: CreateTextLayoutPolicy,
     work_control: &mut OperationLayoutWorkControl,
 ) -> Result<(ClassDiagramLayout, ClassPreparedLabels)> {
     let settings = render_config.layout_settings();
@@ -55,7 +55,7 @@ pub fn layout(
         math_renderer,
         render_config,
         true,
-        measure_interface_label,
+        interface_text_layout,
         Some(work_control),
     )?;
     let prepared_labels = std::mem::take(&mut measured.prepared_labels);

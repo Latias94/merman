@@ -711,19 +711,3 @@ fn util_map_values_creates_an_object_with_the_same_keys() {
     assert_eq!(ages.get("fred").copied(), Some(40));
     assert_eq!(ages.get("pebbles").copied(), Some(1));
 }
-
-#[test]
-fn util_map_values_can_take_a_property_name() {
-    let users: BTreeMap<String, serde_json::Value> = [
-        ("fred".to_string(), json!({ "user": "fred", "age": 40 })),
-        (
-            "pebbles".to_string(),
-            json!({ "user": "pebbles", "age": 1 }),
-        ),
-    ]
-    .into();
-
-    let ages = util::map_values_prop(&users, "age");
-    assert_eq!(ages.get("fred").cloned(), Some(json!(40)));
-    assert_eq!(ages.get("pebbles").cloned(), Some(json!(1)));
-}

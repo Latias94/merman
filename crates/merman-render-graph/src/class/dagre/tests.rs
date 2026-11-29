@@ -1,9 +1,15 @@
-use super::super::measured::{MeasuredGraph, MeasuredNode};
-use super::{ClassLayoutGraph, class_cluster_candidates, project_graph};
+use super::super::measured::{MeasuredEdge, MeasuredGraph, MeasuredNode};
+use super::{
+    ClassLayoutGraph, EdgeTerminalMetrics, OperationLayoutWorkControl, class_cluster_candidates,
+    layout_prepared, prepare_graph, project_debug_graph, project_layout_graph,
+};
 use dugong::graphlib::{Graph, GraphOptions};
 use dugong::{EdgeLabel, GraphLabel, NodeLabel};
 use indexmap::IndexMap;
 use merman_render_core::graph_layout::Direction;
+use merman_render_core::resources::{OperationWorkMeter, RenderResourcePolicy};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 #[test]
 fn forward_namespace_parents_do_not_reorder_declared_children() {
@@ -33,11 +39,87 @@ fn forward_namespace_parents_do_not_reorder_declared_children() {
         },
     );
 
-    let graph = project_graph(measured);
+    let graph = project_debug_graph(measured).unwrap();
     assert_eq!(graph.node_ids(), ["Child", "Parent", "Sibling", "Root"]);
     assert_eq!(graph.children("Root"), ["Sibling", "Parent"]);
     assert_eq!(graph.parent("Child"), Some("Parent"));
     assert_eq!(graph.parent("Parent"), Some("Root"));
+}
+
+#[test]
+fn class_dagre_preserves_typed_terminals_through_extraction_and_keeps_debug_extras() {
+    let input = || {
+        let mut measured = MeasuredGraph {
+            direction: Direction::Down,
+            nodesep: 50.0,
+            ranksep: 50.0,
+            nodes: IndexMap::new(),
+            parents: IndexMap::new(),
+            edges: IndexMap::new(),
+        };
+        for id in ["Start", "End"] {
+            measured.set_node(
+                id.into(),
+                MeasuredNode {
+                    width: 40.0,
+                    height: 20.0,
+                    ..Default::default()
+                },
+            );
+            measured.set_parent(id.into(), "Namespace".into());
+        }
+        measured.set_edge(
+            "Start".into(),
+            "End".into(),
+            "relation".into(),
+            MeasuredEdge {
+                width: 0.0,
+                height: 0.0,
+                terminals: Some(EdgeTerminalMetrics {
+                    start_left: Some((12.0, 8.0)),
+                    start_right: Some((f64::INFINITY, 10.0)),
+                    end_left: Some((0.0, 7.0)),
+                    end_right: None,
+                    start_marker: f64::NAN,
+                    end_marker: 8.0,
+                    #[cfg(feature = "layout-elk")]
+                    start_arrow_type: None,
+                    #[cfg(feature = "layout-elk")]
+                    end_arrow_type: None,
+                }),
+            },
+        );
+        measured
+    };
+    let debug = project_debug_graph(input()).unwrap();
+    let diagnostic = debug.edge("Start", "End", Some("relation")).unwrap();
+    assert_eq!(diagnostic.owner_index, None);
+    assert_eq!(diagnostic.extras["startLeft"]["width"].as_f64(), Some(12.0));
+    assert!(diagnostic.extras["startRight"]["width"].is_null());
+    assert!(diagnostic.extras["startMarker"].is_null());
+
+    let mut work = OperationLayoutWorkControl::new(Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    )));
+    let mut metrics = Vec::new();
+    let layout = project_layout_graph(input(), &mut metrics, &work).unwrap();
+    let edge = layout.edge("Start", "End", Some("relation")).unwrap();
+    assert_eq!(edge.owner_index, Some(0));
+    assert_eq!(metrics.len(), 1);
+    assert_eq!(metrics[0].start_left, Some((12.0, 8.0)));
+    assert_eq!(metrics[0].start_right, None);
+    assert_eq!(metrics[0].end_left, None);
+    assert_eq!(metrics[0].start_marker, 0.0);
+    assert_eq!(metrics[0].end_marker, 8.0);
+
+    let mut prepared = prepare_graph(Box::new(layout)).unwrap();
+    assert!(prepared.graphs.len() > 1);
+    let mut roots = Vec::new();
+    let (fragments, _) =
+        layout_prepared(&mut prepared, &HashMap::new(), &mut roots, &mut work).unwrap();
+    assert_eq!(fragments.edges.len(), 1);
+    assert_eq!(fragments.edges[0].0.id, "relation");
+    assert_eq!(fragments.edges[0].1, Some(0));
 }
 
 fn class_candidate_test_graph(edges: &[(&str, &str)]) -> ClassLayoutGraph {

@@ -97,6 +97,8 @@ impl FlowchartPreparedClassShell {
                 fill: shape.contains_key("fill"),
                 stroke_width: shape.contains_key("stroke-width"),
                 radius: shape.contains_key("rx") || shape.contains_key("ry"),
+                #[cfg(feature = "layout-shoal")]
+                resets_properties: shape.contains_key("all"),
             },
         }
     }
@@ -119,6 +121,8 @@ pub struct FlowchartShellPaint {
     pub fill: bool,
     pub stroke_width: bool,
     pub radius: bool,
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) resets_properties: bool,
 }
 
 #[derive(Debug, Default)]

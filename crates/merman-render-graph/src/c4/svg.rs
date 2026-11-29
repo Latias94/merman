@@ -6,8 +6,6 @@ use merman_model::{
     families::c4::{C4Boundary, C4DiagramModel, C4Shape},
     runtime::OperationContext,
 };
-#[cfg(not(feature = "layout-shoal"))]
-use merman_render_core::text::DeterministicTextMeasurer;
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::text::svg_text_vertical_extents_px;
 use merman_render_core::{
@@ -22,7 +20,8 @@ use merman_render_core::{
     svg_css::{PreparedLookDefs, SvgId, available_local_svg_id, scoped_svg_id, scoped_svg_url},
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
     text::{
-        TextMeasurer, line_break::split_mermaid_common_br_lines, svg_title_bbox_vertical_extents_px,
+        DeterministicTextMeasurer, TextMeasurer, line_break::split_mermaid_common_br_lines,
+        svg_title_bbox_vertical_extents_px,
     },
     xml::{escape_attr, escape_attr_display, escape_xml, escape_xml_display},
 };
@@ -31,11 +30,11 @@ use merman_theme_contract::v2::EdgeLabelBackground;
 use merman_theme_contract::v2::{Color, EdgeStyle, MarkerStyle};
 
 use super::{
-    C4_ELEMENT_TYPES, C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP,
-    C4ClusterThemePlan, C4ConfigView, C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape,
-    C4PersonOutline, C4ShapeLayout, C4TextBlockLayout, C4TextPaintPlan, C4TypographyThemePlan,
-    c4_cap_radius, c4_node_shape, c4_relation_markers, c4_relation_offset, c4_text_row_offset,
-    geometry::C4TextRenderPlan, typography::C4PreparedFont,
+    C4_ELEMENT_TYPES, C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP, C4ConfigView,
+    C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape, C4PersonOutline, C4PreparedArtifact,
+    C4ShapeLayout, C4TextBlockLayout, C4TypographyThemePlan, c4_cap_radius, c4_node_shape,
+    c4_relation_markers, c4_relation_offset, c4_text_row_offset, geometry::C4TextRenderPlan,
+    typography::C4PreparedFont,
 };
 #[cfg(feature = "layout-shoal")]
 use super::{C4BoundaryLayout, C4RoutedGeometry};
@@ -301,14 +300,15 @@ fn c4_boundary_title_background_bounds(
     sections: &[(Option<&C4TextBlockLayout>, &C4PreparedFont, &str)],
     label_origin: Point2D<f64>,
     context: &C4SvgContext<'_>,
-    #[cfg(feature = "layout-shoal")] routed: Option<(&C4BoundaryLayout, &C4TypographyThemePlan)>,
+    #[cfg(feature = "layout-shoal")] routed: (&C4BoundaryLayout, &C4TypographyThemePlan),
 ) -> Result<Option<Box2D<f64>>> {
     #[cfg(feature = "layout-shoal")]
-    if let Some((boundary, typography)) = routed {
+    if let Some(shoal) = &context.shoal {
+        let (boundary, typography) = routed;
         return Ok(super::routed_text::boundary_title_footprint(
             boundary,
             typography,
-            context.text_measurer,
+            shoal.text_measurer,
             |units| Ok(context.work_meter.charge_emit_work(units)?),
         )?
         .map(|rect| {
@@ -318,10 +318,10 @@ fn c4_boundary_title_background_bounds(
             )
         }));
     }
-    #[cfg(feature = "layout-shoal")]
-    let measurer = context.text_measurer;
-    #[cfg(not(feature = "layout-shoal"))]
-    let measurer = DeterministicTextMeasurer::default();
+    let fallback_measurer = DeterministicTextMeasurer::default();
+    let measurer = context
+        .legacy_boundary_measurer
+        .unwrap_or(&fallback_measurer);
 
     let mut ink: Option<Box2D<f64>> = None;
     for &(block, font, _) in sections {
@@ -343,12 +343,14 @@ fn c4_boundary_title_background_bounds(
         {
             let width = measurer.measure_svg_tspan_text_bbox_width_px(line, style);
             let height = measurer.measure_svg_tspan_text_bbox_height_px(line, style);
-            // Compatibility builds without the render measurer still have layout's text metrics.
-            #[cfg(not(feature = "layout-shoal"))]
-            let (width, height) = (
-                width.max(block.width),
-                height.max(block.height / block.line_count.max(1) as f64),
-            );
+            let (width, height) = if context.legacy_boundary_measurer.is_none() {
+                (
+                    width.max(block.width),
+                    height.max(block.height / block.line_count.max(1) as f64),
+                )
+            } else {
+                (width, height)
+            };
             let (top, bottom) = measurer
                 .measure_svg_raw_text_middle_bbox_y_offset_px(line, style)
                 .map_or(
@@ -1036,34 +1038,82 @@ fn c4_write_unified_shape(
     out.checkpoint()
 }
 
-/// The projected SVG identity, root policy, and resources of the current operation.
-pub struct C4SvgContext<'a> {
-    pub diagram_id: SvgId<'a>,
-    pub viewport: RootViewportContext<'a>,
-    pub canvas_background: Option<Color>,
-    pub work_meter: &'a OperationWorkMeter,
-    pub operation: &'a OperationContext,
-    #[cfg(feature = "layout-shoal")]
-    pub text_measurer: &'a dyn TextMeasurer,
+#[cfg(feature = "layout-shoal")]
+struct C4ShoalSvgContext<'a> {
+    routes: &'a C4RoutedGeometry,
+    text_measurer: &'a dyn TextMeasurer,
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "The SVG writer takes the layout, source model, and resolved styles separately."
-)]
+/// The projected SVG identity, root policy, and resources of the current operation.
+pub struct C4SvgContext<'a> {
+    diagram_id: SvgId<'a>,
+    viewport: RootViewportContext<'a>,
+    canvas_background: Option<Color>,
+    work_meter: &'a OperationWorkMeter,
+    operation: &'a OperationContext,
+    legacy_boundary_measurer: Option<&'a dyn TextMeasurer>,
+    #[cfg(feature = "layout-shoal")]
+    shoal: Option<C4ShoalSvgContext<'a>>,
+}
+
+impl<'a> C4SvgContext<'a> {
+    pub fn new(
+        diagram_id: SvgId<'a>,
+        viewport: RootViewportContext<'a>,
+        canvas_background: Option<Color>,
+        work_meter: &'a OperationWorkMeter,
+        operation: &'a OperationContext,
+    ) -> Self {
+        Self {
+            diagram_id,
+            viewport,
+            canvas_background,
+            work_meter,
+            operation,
+            legacy_boundary_measurer: None,
+            #[cfg(feature = "layout-shoal")]
+            shoal: None,
+        }
+    }
+
+    pub fn with_legacy_boundary_measurer(mut self, text_measurer: &'a dyn TextMeasurer) -> Self {
+        self.legacy_boundary_measurer = Some(text_measurer);
+        self
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub fn with_shoal(
+        mut self,
+        routes: &'a C4RoutedGeometry,
+        text_measurer: &'a dyn TextMeasurer,
+    ) -> Self {
+        self.shoal = Some(C4ShoalSvgContext {
+            routes,
+            text_measurer,
+        });
+        self
+    }
+}
+
+/// Renders C4 with its prepared layout and terminal paint.
 pub fn render_c4_diagram_svg_typed(
-    layout: &C4DiagramLayout,
+    artifact: &C4PreparedArtifact,
     model: &C4DiagramModel,
     effective_config: &serde_json::Value,
     diagram_title: Option<&str>,
-    typography_theme: &C4TypographyThemePlan,
-    cluster_theme: &C4ClusterThemePlan,
-    text_paint: &C4TextPaintPlan,
-    #[cfg(feature = "layout-shoal")] shoal: Option<&C4RoutedGeometry>,
     context: C4SvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
+    let layout = artifact.layout();
+    let C4PreparedArtifact {
+        typography_theme,
+        cluster_theme,
+        text_paint,
+        ..
+    } = artifact;
     let diagram_id = context.diagram_id;
     let native = typography_theme.native_style();
+    #[cfg(feature = "layout-shoal")]
+    let shoal = context.shoal.as_ref();
     #[cfg(feature = "layout-shoal")]
     let is_shoal = shoal.is_some();
     #[cfg(not(feature = "layout-shoal"))]
@@ -1129,9 +1179,9 @@ pub fn render_c4_diagram_svg_typed(
         height + extra_vert_for_title + 2.0 * hand_drawn_outset,
     );
     #[cfg(feature = "layout-shoal")]
-    let root_bounds = if is_shoal && let Some(title) = &title {
+    let root_bounds = if let (Some(shoal), Some(title)) = (shoal, &title) {
         context.work_meter.charge(title.len())?;
-        let measurer = context.text_measurer;
+        let measurer = shoal.text_measurer;
         let style = typography_theme.title_text_style();
         let (left, right) = measurer.measure_svg_title_bbox_x(title, &style);
         let (ascent, descent) = svg_text_vertical_extents_px(
@@ -1525,7 +1575,7 @@ pub fn render_c4_diagram_svg_typed(
                 }
                 #[cfg(feature = "layout-shoal")]
                 let title_left = shoal
-                    .and_then(|geometry| geometry.boundary_title_x.get(index).copied().flatten())
+                    .and_then(|shoal| shoal.routes.boundary_title_x.get(index).copied().flatten())
                     .map_or(b.x, |center| center - b.width / 2.0);
                 #[cfg(not(feature = "layout-shoal"))]
                 let title_left = b.x;
@@ -1553,7 +1603,7 @@ pub fn render_c4_diagram_svg_typed(
                         Point2D::new(title_left + b.width / 2.0, b.y),
                         &context,
                         #[cfg(feature = "layout-shoal")]
-                        is_shoal.then_some((b, typography_theme)),
+                        (b, typography_theme),
                     )?
                 {
                     let viewport = Box2D::new(
@@ -1691,8 +1741,9 @@ pub fn render_c4_diagram_svg_typed(
 
         #[cfg(feature = "layout-shoal")]
         let canonical = shoal
-            .map(|geometry| {
-                geometry
+            .map(|shoal| {
+                shoal
+                    .routes
                     .relations
                     .get(idx)
                     .ok_or_else(|| Error::InvalidModel {

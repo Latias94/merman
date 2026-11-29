@@ -140,7 +140,7 @@ pub fn state_canonical_marker(
     arrow_type_end: &str,
     compatibility: &crate::state::StateCompatibilityPlan,
 ) -> merman_render_core::route_types::Marker {
-    if !matches!(arrow_type_end.trim(), "arrow_barb" | "arrow_barb_neo") {
+    if crate::state::transition_end_barb(arrow_type_end).is_none() {
         return Default::default();
     }
     let barb = StateBarb::for_look(compatibility.is_neo());

@@ -420,10 +420,34 @@ impl SemanticParser {
         control: &OperationControl,
         context: &merman_model::runtime::OperationContext,
     ) -> OperationControlResult<Result<Option<ParsedSemanticDiagram>>> {
+        self.parse_diagram_in_context_sync(input, options, control, context, false)
+    }
+
+    /// Returns no diagram when detection finds no match without suppressing family errors.
+    #[doc(hidden)]
+    pub fn parse_detected_semantic_model_in_context_sync(
+        &self,
+        input: &str,
+        options: crate::ParseOptions,
+        control: &OperationControl,
+        context: &merman_model::runtime::OperationContext,
+    ) -> OperationControlResult<Result<Option<ParsedSemanticDiagram>>> {
+        self.parse_diagram_in_context_sync(input, options, control, context, true)
+    }
+
+    fn parse_diagram_in_context_sync(
+        &self,
+        input: &str,
+        options: crate::ParseOptions,
+        control: &OperationControl,
+        context: &merman_model::runtime::OperationContext,
+        allow_missing_diagram: bool,
+    ) -> OperationControlResult<Result<Option<ParsedSemanticDiagram>>> {
         use crate::preprocess::{
             DirectiveRecoveryMode, preprocess_builtin_semantic_with_directive_recovery_controlled,
         };
 
+        let missing_is_none = allow_missing_diagram || options.suppress_errors;
         control.checkpoint_at(crate::OperationPhase::Admission)?;
         let control = control.for_phase(crate::OperationPhase::Parse);
         control.checkpoint()?;
@@ -438,7 +462,7 @@ impl SemanticParser {
                 input, None, recovery, &control,
             )? {
                 Ok(pre) => pre,
-                Err(Error::DetectType(_)) if options.suppress_errors => return Ok(Ok(None)),
+                Err(Error::DetectType(_)) if missing_is_none => return Ok(Ok(None)),
                 Err(error) => return Ok(Err(error)),
             };
             if pre.code().trim_start().starts_with("---") {
@@ -447,7 +471,7 @@ impl SemanticParser {
             let diagram_type =
                 match crate::detect::detect_builtin_precleaned_controlled(pre.code(), &control)? {
                     Ok(fact) => fact.id,
-                    Err(Error::DetectType(_)) if options.suppress_errors => return Ok(Ok(None)),
+                    Err(Error::DetectType(_)) if missing_is_none => return Ok(Ok(None)),
                     Err(error) => return Ok(Err(error)),
                 };
             Ok(self

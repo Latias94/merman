@@ -31,7 +31,7 @@ use super::{
 };
 use crate::{
     projection::FlowchartRenderEdgeRef,
-    style::compiled::flowchart_label_div_style_prefix,
+    style::compiled::{FlowchartCompiledStyles, flowchart_label_div_style_prefix},
     svg_label::{FlowchartSvgLabelOwner, FlowchartSvgLabelRenderPlan, OptionalStyleAttr},
 };
 
@@ -75,15 +75,11 @@ pub fn write_ordinary_edge_label<'a>(
     let edge_wrap_style = ctx.text_style;
     let edge_metrics_style = ctx.metrics_style(key, source_label_empty)?;
     let base_label_style = compiled_label_styles.label_style.as_str();
-    let adaptive_label_ink = sampled_backdrop
-        .filter(|_| {
-            !compiled_label_styles.has_source_label_foreground()
-                && !has_explicit_css_color(base_label_style)
-        })
-        .and_then(|backdrop| {
-            let default_ink = edge_label_background::literal_fill(ctx.default_text_color)?;
-            edge_label_background::adaptive_text_ink(backdrop, default_ink)
-        });
+    let adaptive_label_ink = adaptive_edge_label_ink(
+        compiled_label_styles,
+        sampled_backdrop,
+        ctx.default_text_color,
+    );
     let effective_label_style: Cow<'_, str> = match adaptive_label_ink {
         Some(ink) if base_label_style.is_empty() => Cow::Owned(format!("color:{ink} !important;")),
         Some(ink) => Cow::Owned(format!("{base_label_style};color:{ink} !important;")),
@@ -323,6 +319,19 @@ fn has_explicit_css_color(style: &str) -> bool {
         }
     });
     found
+}
+
+pub(crate) fn adaptive_edge_label_ink(
+    style: &FlowchartCompiledStyles,
+    backdrop: Option<Color>,
+    default_ink: &str,
+) -> Option<&'static str> {
+    let backdrop = backdrop?;
+    if style.has_source_label_foreground() || has_explicit_css_color(&style.label_style) {
+        return None;
+    }
+    let default_ink = edge_label_background::literal_fill(default_ink)?;
+    edge_label_background::adaptive_text_ink(backdrop, default_ink)
 }
 
 pub(super) fn flowchart_svg_edge_label_text_style<'a>(

@@ -6,7 +6,11 @@ Graph container APIs used by `dugong` (port of `@dagrejs/graphlib`).
 
 > **Implementation dependency:** applications should use [`merman`](https://crates.io/crates/merman) for Mermaid rendering. This crate is the Graphlib compatibility layer behind `dugong`, not an independently versioned general graph library.
 
-Its scope is deliberately small: directed and undirected storage, compound parent/child graphs, named multigraph edges, JSON-compatible graph shapes, and the helper algorithms exposed through `dugong_graphlib::alg`.
+Its scope is deliberately small: directed and undirected storage, compound parent/child graphs, named multigraph edges, and the helper algorithms exposed through `dugong_graphlib::alg`.
+
+Enable the `json` Cargo feature for `dugong_graphlib::json` and the Serde implementations on `GraphOptions`. Graph storage and algorithms do not require Serde or `serde_json`.
+
+Run the adapter tests with `cargo nextest run --locked -p dugong-graphlib --features json --test json_test`.
 
 The current upstream baseline is [`@dagrejs/graphlib` v2.2.4](https://github.com/dagrejs/graphlib/tree/v2.2.4), pinned to commit `380d5efa1f4ab0904539f046bdba583d14ac2add`. Repository maintainers track the authoritative checkout in [`tools/upstreams/REPOS.lock.json`](https://github.com/Latias94/merman/blob/main/tools/upstreams/REPOS.lock.json).
 

@@ -37,6 +37,6 @@ mod shoal;
 
 #[cfg(feature = "layout-dagre")]
 pub use dagre_debug::debug_build_state_diagram_dagre_graph;
-pub(crate) use layout::prepare_state_diagram;
+pub(crate) use layout::{StateRoutes, prepare_state_diagram};
 #[cfg(feature = "layout-dagre")]
 pub use merman_render_graph::state::debug_extract_state_diagram_cluster_graph;

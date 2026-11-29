@@ -9,6 +9,8 @@ Source checkout:
 
 This ledger tracks direct Graphlib source-test ports. It is not a completion percentage: many
 Graphlib behaviors are also indirectly exercised by the Dagre tests in `crates/dugong/tests`.
+Run the independent JSON adapter tests with
+`cargo nextest run --locked -p dugong-graphlib --features json --test json_test`.
 
 ## Current Source Inventory
 

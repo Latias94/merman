@@ -2,13 +2,19 @@
 
 The `diagram-flowchart`, `diagram-swimlane`, and `diagram-agentflow` selectors enable the shared
 Flow renderer. It owns config and theme binding, shape and label geometry, source styles,
-native typography admission, and complete Mermaid SVG emission. Flowchart can also emit the NativeCompact profile with
-`native-compact` and either `layout-dagre` or `layout-elk`. The ELK path accepts two-point sections
-with `elk.lineHops: false` in the classic ungrouped pilot with plain single-line rectangle labels
-and unlabeled edges. Edge geometry queries use the same prepared routes and label positions as SVG.
+native typography admission, and complete Mermaid SVG emission. With `native-compact` and one of
+`layout-dagre`, `layout-elk`, or `layout-shoal`, Flowchart can also emit standalone compact SVG for
+admitted classic diagrams. See the [SVG output guide](../../docs/rendering/SVG_OUTPUT_PIPELINE.md#native-compact-svg)
+for backend, shape, label, and subgraph support. Edge geometry queries use the same prepared routes
+and label positions as SVG.
 
-The Dagre and ELK adapters prepare, solve, and project layout in this crate. Flow also prepares,
-solves, and projects the measured Swimlane graph. `merman-render` selects and admits the backend,
+The Dagre and ELK adapters prepare, solve, and project layout in this crate. The Dagre adapter
+keeps typed edge identities, self-loop segments, and cluster endpoints in the renderer. The
+solver carries only their index. Flow owns Swimlane source preparation and the BPMN outline
+policy. The measured solver and layout projection live in `merman-render-core`, which ER and
+Mindmap use directly. Flow's `layout-swimlane` feature forwards the kernel without enabling SVG
+styling or curve dependencies.
+`merman-render` selects and admits the backend,
 supplies the host's measurement, icon, and math services, and applies final SVG output policy.
 The Shoal solver and bridge retain their separate ownership and supply canonical routes for Flow
 to paint.

@@ -153,19 +153,13 @@ fn er_redux_colors_follow_entity_insertion_ids() {
     .expect("resolve baseline ER entity theme");
     let diagram_id = SvgId::new("er-colors").unwrap();
     let rough_randomness = RoughRandomness::new(RoughJsSeed::new(1.0), RoughMathRandom::new(1));
+    let route = ErRoutePlan::Dagre;
     let context = ErSvgContext {
         diagram_id,
         viewport: root_svg::RootViewportContext::new(DiagramFamilyId::ER, diagram_id),
         canvas_background: None,
         canvas_has_texture: false,
-        elk_parity: false,
-        swimlane: false,
-        #[cfg(feature = "layout-grid")]
-        grid: None,
-        #[cfg(feature = "layout-layered")]
-        layered: None,
-        #[cfg(feature = "layout-shoal")]
-        canonical_routes: None,
+        route: ErSvgRoute::Prepared(&route),
         work_meter: &work_meter,
         rough_randomness: &rough_randomness,
         include_edges: true,

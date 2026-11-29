@@ -1084,6 +1084,105 @@ fn compaction_preserves_compound_object_keys_order() {
 }
 
 #[test]
+fn try_map_edge_labels_preserves_graph_slots_and_order() {
+    for directed in [true, false] {
+        let mut graph: Graph<String, String, &str> = Graph::new(GraphOptions {
+            multigraph: true,
+            compound: true,
+            directed,
+        });
+        graph.set_graph("graph value");
+        graph.set_default_node_label_with_id(|id| format!("node:{id}"));
+        graph.set_default_edge_label(|| panic!("the input edge factory must not be used"));
+        for id in ["left", "right", "alpha", "vacant", "2", "beta", "1", "tail"] {
+            graph.ensure_node(id);
+        }
+        graph.set_node("alpha", "authored".to_string());
+        graph.set_parent("alpha", "left");
+        graph.set_parent("2", "right");
+        graph.set_parent("beta", "left");
+        graph.set_parent("1", "right");
+        graph.set_parent("alpha", "left");
+        let vacant_ix = graph.node_ix("vacant").unwrap();
+        assert!(graph.remove_node("vacant"));
+
+        graph.set_edge_named("alpha", "beta", Some("removed"), Some("drop".to_string()));
+        graph.set_edge_with_label("alpha", "tail", "go".to_string());
+        graph.set_edge_named("alpha", "beta", Some("first"), Some("one".to_string()));
+        graph.set_edge_named("alpha", "beta", Some("second"), Some("last".to_string()));
+        assert!(graph.remove_edge("alpha", "beta", Some("removed")));
+        graph.prepare_adjacency_cache();
+
+        let mut seen = Vec::new();
+        let mut mapped = graph
+            .try_map_edge_labels(|label| {
+                let length = label.len();
+                seen.push(label);
+                Ok::<_, ()>(length)
+            })
+            .expect("map live edge labels");
+
+        assert_eq!(seen, ["go", "one", "last"]);
+        assert_eq!(*mapped.graph(), "graph value");
+        assert!(mapped.is_compound());
+        assert!(mapped.is_multigraph());
+        assert_eq!(mapped.is_directed(), directed);
+        assert_eq!(mapped.node_slot_count(), 8);
+        assert_eq!(mapped.node_id_by_ix(vacant_ix), None);
+        assert_eq!(mapped.node("alpha").map(String::as_str), Some("authored"));
+        assert_eq!(mapped.children_root(), ["left", "right", "tail"]);
+        assert_eq!(mapped.children("left"), ["beta", "alpha"]);
+        assert_eq!(mapped.child_order_slot_count("left"), 3);
+        assert_eq!(mapped.children("right"), ["1", "2"]);
+        assert_eq!(mapped.edge_slot_count(), 4);
+        assert_eq!(mapped.edge_key_by_ix(0), None);
+        assert!(mapped.is_adjacency_cache_current());
+        assert_eq!(mapped.neighbors("alpha"), ["beta", "tail"]);
+        assert_eq!(
+            mapped
+                .out_edges("alpha", None)
+                .iter()
+                .map(|key| (
+                    key.w.as_str(),
+                    key.name.as_deref(),
+                    *mapped.edge_by_key(key).unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("tail", None, 2),
+                ("beta", Some("first"), 3),
+                ("beta", Some("second"), 4)
+            ]
+        );
+
+        mapped.set_edge("tail", "new");
+        assert_eq!(mapped.node("new").map(String::as_str), Some("node:new"));
+        assert_eq!(mapped.edge("tail", "new", None), Some(&0));
+    }
+}
+
+#[test]
+fn try_map_edge_labels_returns_the_first_error() {
+    let mut graph: Graph<(), i32, ()> = Graph::new(GraphOptions::default());
+    for (target, label) in [("first", 1), ("second", 2), ("third", 3)] {
+        graph.set_edge_with_label("source", target, label);
+    }
+
+    let mut seen = Vec::new();
+    let result = graph.try_map_edge_labels(|label| {
+        seen.push(label);
+        if label == 2 {
+            Err("stop")
+        } else {
+            Ok(i64::from(label))
+        }
+    });
+
+    assert_eq!(result.err(), Some("stop"));
+    assert_eq!(seen, [1, 2]);
+}
+
+#[test]
 fn filter_nodes_replays_parent_links_in_pinned_object_keys_node_order() {
     let mut g: Graph<(), (), ()> = Graph::new(GraphOptions {
         compound: true,

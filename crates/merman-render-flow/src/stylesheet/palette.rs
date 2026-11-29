@@ -71,6 +71,23 @@ impl<'a> ContainerPalette<'a> {
             .and_then(|index| self.backgrounds[index].as_str())
     }
 
+    pub(crate) fn inlines_flowchart_cluster_fill(&self, canonical_axis: bool) -> bool {
+        canonical_axis && self.color_count() > 0
+    }
+
+    #[cfg(all(
+        feature = "diagram-flowchart",
+        feature = "native-compact",
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal"
+        )
+    ))]
+    pub(crate) fn border_color(&self, slot: usize) -> Option<&str> {
+        self.borders.get(slot).and_then(Value::as_str)
+    }
+
     pub fn slot_for_ordinal(&self, diagram_type: &str, ordinal: usize) -> Option<usize> {
         let count = self.color_count();
         (count > 0).then(|| {

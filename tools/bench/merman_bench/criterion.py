@@ -31,8 +31,16 @@ from .pipeline_fixtures import PIPELINE, sync_pipeline_fixtures
 
 ROOT = Path(__file__).resolve().parents[3]
 _LIST_LINE = re.compile(r"^(?P<bench>[A-Za-z0-9_.:/-]+):\s*benchmark\s*$")
-_BINDINGS_NON_CORPUS_GROUPS = frozenset(
-    {"theme_compile_preset", "theme_export_preset", "theme_resolve", "theme_catalog"}
+_BINDINGS_THEME_BENCHES = frozenset(
+    {
+        "theme_compile_preset/studio",
+        "theme_compile_preset/cyberpunk",
+        "theme_export_preset/studio",
+        "theme_export_preset/cyberpunk",
+        "theme_resolve/studio",
+        "theme_resolve/cyberpunk",
+        "theme_catalog/reused_engine",
+    }
 )
 
 
@@ -60,10 +68,6 @@ def _pipeline_lane_groups(
         for alias in lane.history_aliases:
             historical[lane_selector_group(alias)] = lane.id
 
-    if not current:
-        raise PipelineBenchListError(
-            "schema-v2 corpus has no native-criterion lanes for the enabled features"
-        )
     overlap = sorted(set(current) & set(historical))
     if overlap:
         raise PipelineBenchListError(
@@ -111,16 +115,19 @@ def validate_pipeline_bench_list(
     enabled_features: Sequence[str] = (
         "all-diagrams", "svg", "compat-json", "editor-facts", "layout-dagre"
     ),
-    non_corpus_groups: frozenset[str] = frozenset(),
+    fixed_benches: frozenset[str] = frozenset(),
 ) -> dict[str, object]:
     current, historical = _pipeline_lane_groups(
         corpus,
         enabled_features=frozenset(enabled_features),
     )
+    if not current and not fixed_benches:
+        raise PipelineBenchListError(
+            "schema-v2 corpus has no native-criterion lanes for the enabled features"
+        )
+
     benches = parse_criterion_bench_list(output)
-    benches = tuple(
-        bench for bench in benches if bench.rpartition("/")[0] not in non_corpus_groups
-    )
+    fixed_groups = {bench.rsplit("/", 1)[0] for bench in fixed_benches}
     fixture_names = {fixture.name for fixture in corpus.fixtures}
     if any("/" in name for name in fixture_names):
         raise PipelineBenchListError("corpus fixture names must not contain '/' for Criterion")
@@ -133,6 +140,9 @@ def validate_pipeline_bench_list(
                 f"Criterion benchmark has no group/fixture boundary: {bench!r}"
             )
         group, fixture = bench.rsplit("/", 1)
+        if group in fixed_groups:
+            # Fixed IDs still participate in the exact comparison below.
+            continue
         groups.add(group)
         if fixture not in fixture_names:
             unknown_fixtures.append(bench)
@@ -155,15 +165,17 @@ def validate_pipeline_bench_list(
             f"compiled Criterion list contains fixtures absent from corpus: {sorted(unknown_fixtures)}"
         )
 
-    expected_benches = _expected_pipeline_benches(
+    corpus_benches = _expected_pipeline_benches(
         corpus,
         current_groups=current,
     )
-    missing_benches = sorted(expected_benches - set(benches))
-    unexpected_benches = sorted(set(benches) - expected_benches)
+    expected_benches = corpus_benches | fixed_benches
+    listed_benches = set(benches)
+    missing_benches = sorted(expected_benches - listed_benches)
+    unexpected_benches = sorted(listed_benches - expected_benches)
     if missing_benches or unexpected_benches:
         raise PipelineBenchListError(
-            "compiled Criterion benchmarks differ from the corpus/lane product: "
+            "compiled Criterion benchmarks differ from the expected IDs: "
             f"missing={missing_benches}, unexpected={unexpected_benches}"
         )
 
@@ -174,9 +186,8 @@ def validate_pipeline_bench_list(
         and lane_selector_group(lane.selector) in current
     ]
     declared_contracts = {lane.evidence_contract for lane in active_native_lanes}
-    if declared_contracts == {None}:
-        requires_receipts = False
-    else:
+    receipt_count = 0
+    if declared_contracts - {None}:
         matching_contracts = {
             contract
             for contract, output_kinds in _PREFLIGHT_OUTPUT_KINDS_BY_CONTRACT.items()
@@ -189,15 +200,12 @@ def validate_pipeline_bench_list(
                 f"expected={sorted(matching_contracts)}, "
                 f"actual={sorted(repr(value) for value in declared_contracts)}"
             )
-        requires_receipts = True
-    receipt_count = 0
-    if requires_receipts:
         try:
             receipts = parse_preflight_receipts(output)
         except RuntimeError as error:
             raise PipelineBenchListError(str(error)) from error
-        missing_receipts = sorted(set(benches) - set(receipts))
-        unexpected_receipts = sorted(set(receipts) - set(benches))
+        missing_receipts = sorted(corpus_benches - receipts.keys())
+        unexpected_receipts = sorted(receipts.keys() - corpus_benches)
         if missing_receipts or unexpected_receipts:
             raise PipelineBenchListError(
                 "compiled Criterion preflight receipts differ from the bench list: "
@@ -302,8 +310,8 @@ def verify_compiled_pipeline(
         corpus,
         "\n".join((listed.stdout, listed.stderr)),
         enabled_features=features,
-        non_corpus_groups=(
-            _BINDINGS_NON_CORPUS_GROUPS
+        fixed_benches=(
+            _BINDINGS_THEME_BENCHES
             if (package, bench) == ("merman-bindings-core", "bindings")
             else frozenset()
         ),

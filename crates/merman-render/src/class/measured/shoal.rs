@@ -87,7 +87,7 @@ pub(in crate::class) fn measure_for_shoal<'a>(
         math_renderer,
         render,
         false,
-        crate::graph_label::flowchart_label_metrics_for_layout,
+        crate::graph_label::FAMILY_CREATE_TEXT_LAYOUT,
         Some(work),
         &mut target,
     )?;

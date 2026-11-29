@@ -241,7 +241,11 @@ fn prepare<'a>(
         };
         Some(
             axis.clearance
-                .resolve_with(ctx.work_meter, || obstacles(ctx))?
+                .resolve_with_phase(
+                    ctx.work_meter,
+                    super::super::paint::edge_paint_phase(ctx),
+                    || obstacles(ctx),
+                )?
                 .for_edge(
                     key.semantic_index(),
                     route.endpoints,

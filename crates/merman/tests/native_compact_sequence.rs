@@ -25,6 +25,132 @@ sequenceDiagram
     Note over Server: Plain note
 "#;
 
+#[cfg(feature = "native-compact")]
+const TITLED: &str = r##"---
+title: "Frontmatter #lt; title & scope"
+config:
+  look: classic
+  theme: default
+  themeVariables:
+    fontFamily: "Title Root, serif"
+    fontSize: 29px
+    textColor: "#123456"
+---
+sequenceDiagram
+    accTitle: Accessible name
+    Client->>Server: Request
+"##;
+
+#[cfg(feature = "native-compact")]
+const NUMBERED: &str = r##"---
+config:
+  look: classic
+  theme: default
+  themeVariables:
+    signalColor: "#345678"
+    sequenceNumberColor: "#DCBA98"
+---
+sequenceDiagram
+    participant Client
+    participant Server
+    activate Client
+    activate Client
+    Client->>Server: Before numbering
+    autonumber 10.01 .01
+    Client->>Server: Start decimal
+    opt Counting only signals
+        Note over Server: This does not consume a number
+        Server-->>Client: Next decimal
+    end
+    autonumber off
+    Client->>Server: Hidden decimal
+    deactivate Client
+    autonumber
+    Client->>Server: Continue after hidden signal
+    autonumber 999999 0
+    Server<<-->>Client: Restart with retained step
+    deactivate Client
+    autonumber 0
+    Server-->>Client: Keep start and reset step
+    Client->>Server: After default step
+    autonumber 8
+    Server-->>Client: One digit
+"##;
+
+const STANDARD_FRAMES: &str = r#"---
+config:
+  look: classic
+  theme: default
+---
+sequenceDiagram
+    opt Cached
+        par Read
+            Client->>Server: Lookup
+        and Notify
+            Server-->>Client: Notify
+        end
+        Note over Server: After parallel
+    end
+    critical Write
+        Client->>Server: Save
+    option Rollback
+        break Failed
+            Server-->>Client: Stop
+        end
+        Client->>Server: Retry
+    option Audit
+        Server-->>Client: Record
+    end
+"#;
+
+const SELF_MESSAGES: &str = r#"---
+config:
+  look: classic
+  theme: default
+  sequence:
+    rightAngles: false
+    messageAlign: right
+---
+sequenceDiagram
+    participant Client
+    participant Service
+    activate Client
+    autonumber 11 .5
+    Client->>Client: Prepare<br>loop
+    Client<<-->>Client: Poll
+    autonumber off
+    Client->Client: Record
+    deactivate Client
+    Client->>Service: Transfer
+"#;
+
+#[cfg(feature = "native-compact")]
+const FRAMED_RECTS: &str = r##"---
+config:
+  look: classic
+  theme: default
+  themeVariables:
+    rectBkgColor: "#213243"
+  sequence:
+    labelBoxHeight: 4
+---
+sequenceDiagram
+    opt Parent
+        rect rgba(237, 18, 8, 0.5)
+            critical Nested
+                rect
+                    Client->>Server: Request
+                end
+            option Other
+                Server-->>Client: Fallback
+            end
+        end
+    end
+    rect rgb(8, 150, 70)
+        Client->>Server: Second
+    end
+"##;
+
 fn standalone(source: &str, request: SvgRequest) -> Result<SvgOutput, RenderError> {
     let output =
         Renderer::new().render(RenderRequest::svg(source, OperationControl::new(), request))?;
@@ -51,14 +177,25 @@ fn compact_unsupported(error: RenderError) -> &'static str {
 
 #[test]
 fn default_sequence_svg_matches_explicit_mermaid_parity() {
-    let default = standalone(SEQUENCE, SvgRequest::default()).unwrap();
-    let parity = standalone(
-        SEQUENCE,
-        SvgRequest::default().with_output_profile(SvgOutputProfile::MermaidV12Parity),
-    )
-    .unwrap();
-    assert_eq!(default.svg(), parity.svg());
-    assert!(parity.svg().contains("<style"));
+    for source in [SEQUENCE, STANDARD_FRAMES, SELF_MESSAGES] {
+        let default = standalone(source, SvgRequest::default()).unwrap();
+        let parity = standalone(
+            source,
+            SvgRequest::default().with_output_profile(SvgOutputProfile::MermaidV12Parity),
+        )
+        .unwrap();
+        assert_eq!(default.svg(), parity.svg());
+        assert!(parity.svg().contains("<style"));
+    }
+}
+
+#[cfg(feature = "native-compact")]
+fn assert_no_css_or_html(root: roxmltree::Node<'_, '_>) {
+    assert!(
+        !root
+            .descendants()
+            .any(|node| node.has_tag_name("foreignObject") || node.has_tag_name("style"))
+    );
 }
 
 #[cfg(feature = "native-compact")]
@@ -66,6 +203,321 @@ fn positive_attribute(node: roxmltree::Node<'_, '_>, name: &str) -> bool {
     node.attribute(name)
         .and_then(|value| value.parse::<f64>().ok())
         .is_some_and(|value| value.is_finite() && value > 0.0)
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_projects_visible_title_separately_from_accessibility_metadata() {
+    use merman::theme::{Color, ThemeCompiler, ThemeSelection};
+
+    let source_title = TITLED.replace("    accTitle:", "    title In-source title\n    accTitle:");
+    let native = ThemeCompiler::new()
+        .compile_json(
+            br##"{
+                "schema_version": 2, "extends": "paper",
+                "roles": {"text.title": "#2468AC"},
+                "typography": {
+                    "serif": ["Display Serif", "serif"], "title_family": "serif",
+                    "base_size_px": 24, "title_weight": 650
+                }
+            }"##,
+            None,
+        )
+        .map(ThemeSelection::compiled)
+        .unwrap();
+
+    for (source, expected, native) in [
+        (TITLED, "Frontmatter < title & scope", None),
+        (source_title.as_str(), "In-source title", Some(native)),
+    ] {
+        let mut compact_request = compact_request();
+        let mut parity_request = SvgRequest::default();
+        if let Some(theme) = &native {
+            compact_request = compact_request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT);
+            parity_request = parity_request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT);
+        }
+        let compact = standalone(source, compact_request).unwrap();
+        let parity = standalone(source, parity_request).unwrap();
+        let compact = roxmltree::Document::parse(compact.svg()).unwrap();
+        let parity = roxmltree::Document::parse(parity.svg()).unwrap();
+        let root = compact.root_element();
+        let parity_root = parity.root_element();
+        assert_no_css_or_html(root);
+        assert_eq!(root.attribute("viewBox"), parity_root.attribute("viewBox"));
+
+        let accessible = root
+            .children()
+            .find(|node| node.has_tag_name("title"))
+            .unwrap();
+        assert_eq!(accessible.text(), Some("Accessible name"));
+        assert_eq!(
+            root.attribute("aria-labelledby"),
+            accessible.attribute("id")
+        );
+        let annotation = root
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .last()
+            .unwrap();
+        assert_eq!(annotation.attribute("data-scene-role"), Some("annotation"));
+        let visible = annotation.first_element_child().unwrap();
+        assert!(visible.has_tag_name("text"));
+        assert_eq!(visible.text(), Some(expected));
+        let original = parity_root
+            .children()
+            .find(|node| node.has_tag_name("text") && node.text() == Some(expected))
+            .unwrap();
+        for attribute in ["x", "y"] {
+            assert_eq!(visible.attribute(attribute), original.attribute(attribute));
+        }
+        assert_eq!(visible.attribute("text-anchor"), Some("start"));
+        assert_eq!(visible.attribute("dominant-baseline"), Some("alphabetic"));
+        let [family, size, weight, fill] = if native.is_some() {
+            [r#""Display Serif", serif"#, "24px", "650", "#2468AC"]
+        } else {
+            [r#""Title Root", serif"#, "29px", "400", "#123456"]
+        };
+        for (attribute, value) in [
+            ("font-family", family),
+            ("font-size", size),
+            ("font-weight", weight),
+            ("fill", fill),
+        ] {
+            assert_eq!(visible.attribute(attribute), Some(value));
+        }
+    }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_badges_keep_parity_counter_positions_and_paint() {
+    use merman::theme::{Color, ThemeCompiler, ThemeSelection};
+
+    let forced = NUMBERED.replace(
+        "  theme: default\n",
+        "  theme: default\n  fontFamily: 'Badge Face, serif'\n  fontWeight: 700\n  sequence:\n    showSequenceNumbers: true\n",
+    );
+    let native = ThemeCompiler::new()
+        .compile_json(
+            br##"{
+                "schema_version": 2, "extends": "paper",
+                "roles": {"stroke.connector": "#E3D7CB"},
+                "typography": {
+                    "mono": ["Badge Mono", "monospace"], "body_family": "mono",
+                    "base_size_px": 24, "label_weight": 650
+                }
+            }"##,
+            None,
+        )
+        .map(ThemeSelection::compiled)
+        .unwrap();
+    let visible: &[&str] = &[
+        "10.01",
+        "10.02",
+        "10.04",
+        "999999",
+        "999999.01",
+        "1000000.01",
+        "8",
+    ];
+    let always: &[&str] = &[
+        "1",
+        "10.01",
+        "10.02",
+        "10.03",
+        "10.04",
+        "999999",
+        "999999.01",
+        "1000000.01",
+        "8",
+    ];
+    for (source, native, expected, family, weight, badge, ink) in [
+        (
+            NUMBERED,
+            None,
+            visible,
+            "sans-serif",
+            "400",
+            "#345678",
+            "#DCBA98",
+        ),
+        (
+            forced.as_str(),
+            None,
+            always,
+            r#""Badge Face", serif"#,
+            "700",
+            "#345678",
+            "#DCBA98",
+        ),
+        (
+            NUMBERED,
+            Some(native),
+            visible,
+            r#""Badge Mono", monospace"#,
+            "650",
+            "#E3D7CB",
+            "#000000",
+        ),
+    ] {
+        let mut compact_request = compact_request();
+        let mut parity_request = SvgRequest::default();
+        if let Some(theme) = &native {
+            compact_request = compact_request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT);
+            parity_request = parity_request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT);
+        }
+        let compact = standalone(source, compact_request).unwrap();
+        let parity = standalone(source, parity_request).unwrap();
+        let compact = roxmltree::Document::parse(compact.svg()).unwrap();
+        let parity = roxmltree::Document::parse(parity.svg()).unwrap();
+        let root = compact.root_element();
+        assert_no_css_or_html(root);
+
+        let badges = root
+            .children()
+            .filter(|node| node.attribute("data-scene-role") == Some("edge"))
+            .map(|group| {
+                group
+                    .children()
+                    .filter(roxmltree::Node::is_element)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|children| children.len() > 1)
+            .collect::<Vec<_>>();
+        let parity_labels = parity
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("sequenceNumber"))
+            .collect::<Vec<_>>();
+        let parity_centers = parity
+            .descendants()
+            .filter(|node| {
+                node.has_tag_name("line")
+                    && node
+                        .attribute("marker-start")
+                        .is_some_and(|url| url.ends_with("-sequencenumber)"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(badges.len(), expected.len());
+        assert_eq!(parity_labels.len(), expected.len());
+        assert_eq!(parity_centers.len(), expected.len());
+
+        let active_client_left = root
+            .children()
+            .filter(|node| node.attribute("data-scene-role") == Some("activation"))
+            .filter_map(|node| node.first_element_child())
+            .map(|node| node.attribute("x").unwrap().parse::<f64>().unwrap())
+            .reduce(f64::min)
+            .unwrap();
+        for (((items, original), center), &number) in badges
+            .iter()
+            .zip(parity_labels)
+            .zip(parity_centers)
+            .zip(expected)
+        {
+            let [shaft, circle, text] = items.as_slice() else {
+                panic!("expected a shaft followed by its badge and number");
+            };
+            assert!(shaft.has_tag_name("path"));
+            assert!(circle.has_tag_name("circle"));
+            assert_eq!(circle.attribute("cx"), center.attribute("x1"));
+            assert_eq!(circle.attribute("cy"), center.attribute("y1"));
+            assert_eq!(circle.attribute("r"), Some("12"));
+            assert_eq!(circle.attribute("fill"), Some(badge));
+            assert!(text.has_tag_name("text"));
+            assert_eq!(text.text(), Some(number));
+            assert_eq!(text.text(), original.text());
+            for attribute in ["x", "y", "font-size", "text-anchor"] {
+                assert_eq!(text.attribute(attribute), original.attribute(attribute));
+            }
+            assert_eq!(text.attribute("font-family"), Some(family));
+            assert_eq!(text.attribute("font-weight"), Some(weight));
+            assert_eq!(text.attribute("fill"), Some(ink));
+            if number == "10.01" {
+                assert_eq!(
+                    circle.attribute("cx").unwrap().parse::<f64>().unwrap(),
+                    active_client_left + 1.0,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_fits_non_self_autonumber_badges_with_zero_margins() {
+    use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+
+    const SOURCE: &str = "\
+---
+config:
+  look: classic
+  theme: default
+  sequence:
+    width: 12
+    wrapPadding: 0
+    diagramMarginX: 0
+    diagramMarginY: 0
+    mirrorActors: false
+---
+sequenceDiagram
+    participant A
+    participant B
+    autonumber 9
+    A->>B: X
+    B-->>A: Y
+";
+    let output = standalone(SOURCE, compact_request()).unwrap();
+    let document = roxmltree::Document::parse(output.svg()).unwrap();
+    let root = document.root_element();
+    let [left, top, width, height]: [f64; 4] = root
+        .attribute("viewBox")
+        .unwrap()
+        .split_ascii_whitespace()
+        .map(|value| value.parse().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let badges = root
+        .descendants()
+        .filter(|node| node.has_tag_name("circle"))
+        .collect::<Vec<_>>();
+    assert_eq!(badges.len(), 2);
+    for badge in badges {
+        let [center_x, center_y, radius] =
+            ["cx", "cy", "r"].map(|key| badge.attribute(key).unwrap().parse::<f64>().unwrap());
+        assert!(center_x - radius >= left && center_x + radius <= left + width);
+        assert!(center_y - radius >= top && center_y + radius <= top + height);
+    }
+
+    let elements = root
+        .descendants()
+        .filter(roxmltree::Node::is_element)
+        .count();
+    let with_element_cap = |maximum| {
+        let mut request = compact_request();
+        request.environment = request.environment.with_resource_policy(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxSvgElements, maximum)
+                .unwrap(),
+        );
+        standalone(SOURCE, request)
+    };
+    assert_eq!(with_element_cap(elements).unwrap().svg(), output.svg());
+    assert!(matches!(
+        with_element_cap(elements - 1),
+        Err(RenderError::ResourceLimitExceeded(limit))
+            if limit.id == "max_svg_elements"
+                && limit.maximum == (elements - 1) as u64
+                && limit.actual == elements as u64
+    ));
 }
 
 #[cfg(feature = "native-compact")]
@@ -79,11 +531,7 @@ fn compact_sequence_has_visible_svg_and_locally_scoped_markers() {
         let root = document.root_element();
         assert!(root.has_tag_name(("http://www.w3.org/2000/svg", "svg")));
         assert_eq!(root.attribute("id"), Some(diagram_id));
-        assert!(
-            !root
-                .descendants()
-                .any(|node| node.has_tag_name("foreignObject") || node.has_tag_name("style"))
-        );
+        assert_no_css_or_html(root);
 
         let find_text = |label: &str| {
             root.descendants()
@@ -134,6 +582,268 @@ fn compact_sequence_has_visible_svg_and_locally_scoped_markers() {
                     .is_some_and(|parent| parent.has_tag_name("defs"))
         }));
     }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_projects_standard_frames_in_close_order() {
+    let compact = standalone(STANDARD_FRAMES, compact_request()).unwrap();
+    let parity = standalone(STANDARD_FRAMES, SvgRequest::default()).unwrap();
+    let compact = roxmltree::Document::parse(compact.svg()).unwrap();
+    let parity = roxmltree::Document::parse(parity.svg()).unwrap();
+    let root = compact.root_element();
+    assert_no_css_or_html(root);
+    let roles = root
+        .children()
+        .filter_map(|node| node.attribute("data-scene-role"))
+        .filter(|role| matches!(*role, "cluster" | "note"))
+        .collect::<Vec<_>>();
+    assert_eq!(roles, ["cluster", "note", "cluster", "cluster", "cluster"]);
+
+    let compact_frames = root
+        .children()
+        .filter(|node| node.attribute("data-scene-role") == Some("cluster"))
+        .collect::<Vec<_>>();
+    let parity_frames = parity
+        .root_element()
+        .children()
+        .filter(|node| node.attribute("data-et") == Some("control-structure"))
+        .collect::<Vec<_>>();
+    let expected: &[(&[&str], usize)] = &[
+        (&["par", "[Read]", "[Notify]"], 1),
+        (&["opt", "[Cached]"], 0),
+        (&["break", "[Failed]"], 0),
+        (&["critical", "[Write]", "[Rollback]", "[Audit]"], 2),
+    ];
+    assert_eq!(compact_frames.len(), expected.len());
+    assert_eq!(parity_frames.len(), expected.len());
+    for ((frame, parity_frame), &(labels, sections)) in
+        compact_frames.into_iter().zip(parity_frames).zip(expected)
+    {
+        let text = frame
+            .children()
+            .filter(|node| node.has_tag_name("text"))
+            .filter_map(|node| node.text())
+            .collect::<Vec<_>>();
+        assert_eq!(text, labels);
+        let paths = frame
+            .children()
+            .filter(|node| node.has_tag_name("path"))
+            .collect::<Vec<_>>();
+        let lines = parity_frame
+            .children()
+            .filter(|node| node.has_tag_name("line"))
+            .collect::<Vec<_>>();
+        assert_eq!(paths.len(), 5 + sections);
+        assert_eq!(lines.len(), 4 + sections);
+        for (index, (path, line)) in paths.into_iter().zip(lines).enumerate() {
+            let [x1, y1, x2, y2] =
+                ["x1", "y1", "x2", "y2"].map(|name| line.attribute(name).unwrap());
+            assert_eq!(
+                path.attribute("d").unwrap(),
+                format!("M{x1} {y1} L{x2} {y2}")
+            );
+            assert_eq!(
+                path.attribute("stroke-dasharray"),
+                Some(if index < 4 { "2 2" } else { "3 3" }),
+            );
+        }
+    }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_paints_rects_and_native_frames_beneath_the_actors() {
+    use merman::theme::{Color, ThemeCompiler, ThemeSelection};
+
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br##"{
+                "schema_version": 2, "extends": "paper",
+                "typography": {
+                    "base_size_px": 23, "label_weight": 650,
+                    "body_family": "mono", "mono": ["Frame Mono", "monospace"]
+                },
+                "roles": {
+                    "surface.container": "#A1B2C3", "stroke.border": "#603254",
+                    "surface.emphasis": "#244466", "text.on_emphasis": "#F0F1F2",
+                    "text.primary": "#143256"
+                },
+                "form": {"elevation": "flat", "container_radius": 9, "stroke_width": 3.5}
+            }"##,
+            None,
+        )
+        .map(ThemeSelection::compiled)
+        .unwrap();
+
+    for native in [None, Some(theme)] {
+        let mut compact_request = compact_request();
+        let mut parity_request = SvgRequest::default();
+        if let Some(theme) = &native {
+            compact_request = compact_request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT);
+            parity_request = parity_request
+                .with_native_theme(theme.clone())
+                .with_background(Color::TRANSPARENT);
+        }
+        let compact = standalone(FRAMED_RECTS, compact_request).unwrap();
+        let parity = standalone(FRAMED_RECTS, parity_request).unwrap();
+        let compact = roxmltree::Document::parse(compact.svg()).unwrap();
+        let parity = roxmltree::Document::parse(parity.svg()).unwrap();
+        let root = compact.root_element();
+        assert_no_css_or_html(root);
+        let first_group = root.children().find(|node| node.has_tag_name("g")).unwrap();
+        assert_eq!(first_group.attribute("data-scene-role"), Some("depth"));
+        assert_eq!(first_group.attribute("aria-hidden"), Some("true"));
+        let backgrounds = first_group
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .collect::<Vec<_>>();
+        let original_backgrounds = parity
+            .root_element()
+            .children()
+            .filter(|node| {
+                node.has_tag_name("rect")
+                    && matches!(
+                        node.attribute("class"),
+                        Some("rect" | "merman-sequence-frame-surface")
+                    )
+            })
+            .collect::<Vec<_>>();
+        let expected_fills: &[&str] = if native.is_some() {
+            &["#089646", "#A1B2C3", "#ED1208", "#A1B2C3", "#A1B2C3"]
+        } else {
+            &["#089646", "#ED1208", "#213243"]
+        };
+        assert_eq!(backgrounds.len(), expected_fills.len());
+        assert_eq!(backgrounds.len(), original_backgrounds.len());
+        for ((rect, original), &fill) in backgrounds
+            .into_iter()
+            .zip(original_backgrounds)
+            .zip(expected_fills)
+        {
+            assert!(rect.has_tag_name("rect"));
+            assert_eq!(rect.attribute("fill"), Some(fill));
+            assert_eq!(rect.attribute("stroke"), None);
+            assert_eq!(
+                rect.attribute("fill-opacity"),
+                (fill == "#ED1208").then_some("0.5")
+            );
+            for attribute in ["x", "y", "width", "height", "rx"] {
+                assert_eq!(rect.attribute(attribute), original.attribute(attribute));
+            }
+        }
+
+        if native.is_some() {
+            let frame = root
+                .children()
+                .find(|node| node.attribute("data-scene-role") == Some("cluster"))
+                .unwrap();
+            let paths = frame
+                .children()
+                .filter(|node| node.has_tag_name("path"))
+                .collect::<Vec<_>>();
+            let [border, .., keyword_box] = paths.as_slice() else {
+                panic!("expected a frame outline and keyword box");
+            };
+            for path in [border, keyword_box] {
+                assert_eq!(path.attribute("stroke"), Some("#603254"));
+                assert_eq!(path.attribute("stroke-width"), Some("3.5"));
+            }
+            assert_eq!(keyword_box.attribute("fill"), Some("#244466"));
+            for (label, fill) in [
+                ("critical", "#F0F1F2"),
+                ("[Nested]", "#143256"),
+                ("[Other]", "#143256"),
+            ] {
+                let text = frame
+                    .children()
+                    .find(|node| node.has_tag_name("text") && node.text() == Some(label))
+                    .unwrap();
+                assert_eq!(text.attribute("fill"), Some(fill));
+                assert_eq!(text.attribute("font-size"), Some("23px"));
+                assert_eq!(text.attribute("font-weight"), Some("650"));
+                assert_eq!(
+                    text.attribute("font-family"),
+                    Some(r#""Frame Mono", monospace"#)
+                );
+            }
+            let original_frame = parity
+                .root_element()
+                .children()
+                .find(|node| node.attribute("data-et") == Some("control-structure"))
+                .unwrap();
+            let original_points = original_frame
+                .children()
+                .find(|node| node.has_tag_name("polygon"))
+                .unwrap()
+                .attribute("points")
+                .unwrap();
+            let coordinates = original_points
+                .split([',', ' '])
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>();
+            let [x1, y1, x2, y2, x3, y3, x4, y4, x5, y5] = coordinates.as_slice() else {
+                panic!("expected the five-point keyword box");
+            };
+            assert_eq!(
+                keyword_box.attribute("d").unwrap(),
+                format!("M{x1} {y1} L{x2} {y2} L{x3} {y3} L{x4} {y4} L{x5} {y5} Z")
+            );
+        }
+    }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_rejects_unresolved_rect_paint_without_falling_back() {
+    use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+
+    let source = FRAMED_RECTS.replace("#213243", "currentColor");
+    assert!(
+        standalone(&source, SvgRequest::default())
+            .unwrap()
+            .svg()
+            .contains(r#"fill="currentColor""#)
+    );
+    let mut limited = compact_request();
+    limited.environment = limited.environment.with_resource_policy(
+        RenderResourcePolicy::interactive()
+            .with_limit(ResourceLimitId::MaxSvgElements, 1)
+            .unwrap(),
+    );
+    for request in [compact_request(), limited] {
+        let error = standalone(&source, request).map(|_| ()).unwrap_err();
+        assert_eq!(compact_unsupported(error), "unresolved-paint");
+    }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_admits_an_unpainted_rect_background() {
+    let source = "\
+---
+config:
+  look: classic
+  theme: default
+---
+sequenceDiagram
+rect none
+A->>B: Send
+end";
+    let svg = standalone(source, compact_request()).unwrap();
+    let document = roxmltree::Document::parse(svg.svg()).unwrap();
+    let background = document
+        .root_element()
+        .children()
+        .find(|node| node.attribute("data-scene-role") == Some("depth"))
+        .unwrap()
+        .first_element_child()
+        .unwrap();
+    assert!(background.has_tag_name("rect"));
+    assert_eq!(background.attribute("fill"), Some("none"));
+    assert_eq!(background.attribute("stroke"), None);
 }
 
 #[cfg(feature = "native-compact")]
@@ -212,8 +922,8 @@ fn compact_sequence_transparent_canvas_rejects_blurred_elevation() {
 fn compact_sequence_rejects_instead_of_falling_back_to_parity() {
     let (source, reason_fragment) = if cfg!(feature = "native-compact") {
         (
-            "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\n    Client->>Client: Self message\n",
-            Some("self-message"),
+            "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\n    Client-xClient: Self message with unsupported marker\n",
+            Some("signal-marker"),
         )
     } else {
         (SEQUENCE, None)
@@ -282,14 +992,25 @@ fn compact_sequence_rejects_non_standalone_or_custom_pipeline() {
 #[test]
 fn compact_sequence_admits_exact_svg_bytes_but_rejects_one_less() {
     use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+    use merman::theme::{BuiltinPreset, ThemeSelection};
 
     let framed =
         format!("{SEQUENCE}    loop Retry\n        Client->>Server: Send again\n    end\n");
-    for source in [SEQUENCE, framed.as_str()] {
-        let expected = standalone(source, compact_request()).unwrap();
+    let titled_and_numbered =
+        TITLED.replace("    Client->>", "    autonumber 10.01 .01\n    Client->>");
+    let theme = ThemeSelection::preset(BuiltinPreset::Prism, None);
+    for (source, request) in [
+        (SEQUENCE, compact_request()),
+        (framed.as_str(), compact_request()),
+        (STANDARD_FRAMES, compact_request()),
+        (FRAMED_RECTS, compact_request().with_native_theme(theme)),
+        (titled_and_numbered.as_str(), compact_request()),
+        (SELF_MESSAGES, compact_request()),
+    ] {
+        let expected = standalone(source, request.clone()).unwrap();
         let bytes = expected.svg().len();
         let with_limit = |limit| {
-            let mut request = compact_request();
+            let mut request = request.clone();
             request.environment = request.environment.with_resource_policy(
                 RenderResourcePolicy::unbounded_for_trusted_input()
                     .with_limit(ResourceLimitId::MaxSvgBytes, limit)
@@ -308,5 +1029,150 @@ fn compact_sequence_admits_exact_svg_bytes_but_rejects_one_less() {
         assert_eq!(limit.id, "max_svg_bytes");
         assert_eq!(limit.maximum, (bytes - 1) as u64);
         assert!(limit.actual > limit.maximum);
+    }
+}
+
+#[cfg(feature = "native-compact")]
+#[test]
+fn compact_sequence_self_messages_keep_prepared_geometry_and_badges() {
+    use merman::theme::{Color, ThemeCompiler, ThemeSelection};
+
+    let native = ThemeCompiler::new()
+        .compile_json(
+            br##"{
+                "schema_version": 2, "extends": "paper",
+                "roles": {"stroke.connector": "#345678"},
+                "form": {"connector_width": 3.5, "marker_style": "open"}
+            }"##,
+            None,
+        )
+        .map(ThemeSelection::compiled)
+        .unwrap();
+    let orthogonal = SELF_MESSAGES.replace("rightAngles: false", "rightAngles: true");
+    for source in [SELF_MESSAGES, orthogonal.as_str()] {
+        for native in [None, Some(&native)] {
+            let mut compact_request = compact_request();
+            let mut parity_request = SvgRequest::default();
+            if let Some(theme) = native {
+                compact_request = compact_request
+                    .with_native_theme(theme.clone())
+                    .with_background(Color::TRANSPARENT);
+                parity_request = parity_request
+                    .with_native_theme(theme.clone())
+                    .with_background(Color::TRANSPARENT);
+            }
+            let compact = standalone(source, compact_request).unwrap();
+            let parity = standalone(source, parity_request).unwrap();
+            let compact = roxmltree::Document::parse(compact.svg()).unwrap();
+            let parity = roxmltree::Document::parse(parity.svg()).unwrap();
+            let root = compact.root_element();
+            assert_no_css_or_html(root);
+            assert_eq!(
+                root.attribute("viewBox"),
+                parity.root_element().attribute("viewBox")
+            );
+            let edges = root
+                .children()
+                .filter(|group| group.attribute("data-scene-role") == Some("edge"))
+                .collect::<Vec<_>>();
+            let loops = parity
+                .descendants()
+                .filter(|node| {
+                    node.has_tag_name("path") && node.attribute("data-et") == Some("message")
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(edges.len(), 4);
+            assert_eq!(loops.len(), 3);
+            let marker = root
+                .descendants()
+                .find(|node| node.has_tag_name("marker"))
+                .unwrap();
+            let marker_url = format!("url(#{})", marker.attribute("id").unwrap());
+            if native.is_some() {
+                let tip = marker.first_element_child().unwrap();
+                assert_eq!(tip.attribute("fill"), Some("none"));
+                assert_eq!(tip.attribute("stroke"), Some("#345678"));
+            }
+            for (index, (edge, original)) in edges.iter().zip(loops).enumerate() {
+                let shaft = edge.first_element_child().unwrap();
+                let reference = original.attribute("d").unwrap();
+                let tokens = reference.split_ascii_whitespace().collect::<Vec<_>>();
+                let expected = match tokens.as_slice() {
+                    ["M", origin, "C", first, second, end] => format!(
+                        "M{} C{} {} {}",
+                        origin.replace(',', " "),
+                        first.replace(',', " "),
+                        second.replace(',', " "),
+                        end.replace(',', " "),
+                    ),
+                    ["M", origin, "H", outer_x, "V", end_y, "H", end_x] => {
+                        let (_, origin_y) = origin.split_once(',').unwrap();
+                        format!(
+                            "M{} L{outer_x} {origin_y} L{outer_x} {end_y} L{end_x} {end_y}",
+                            origin.replace(',', " "),
+                        )
+                    }
+                    _ => panic!("unexpected parity self-message path {reference}"),
+                };
+                assert_eq!(shaft.attribute("d"), Some(expected.as_str()));
+                let width = if native.is_some() { "3.5" } else { "1.5" };
+                assert_eq!(shaft.attribute("stroke-width"), Some(width));
+                assert_eq!(
+                    shaft.attribute("stroke-dasharray"),
+                    (index == 1).then_some("3 3"),
+                );
+                for endpoint in ["marker-start", "marker-end"] {
+                    assert_eq!(
+                        shaft.attribute(endpoint),
+                        original.attribute(endpoint).map(|_| marker_url.as_str()),
+                    );
+                }
+                let number = ["11", "11.5"].get(index).copied();
+                let circle = edge.children().find(|node| node.has_tag_name("circle"));
+                let text = edge.children().find(|node| node.has_tag_name("text"));
+                assert_eq!(text.and_then(|node| node.text()), number);
+                assert_eq!(circle.is_some(), number.is_some());
+                if let Some(text) = text {
+                    let parity_number = parity
+                        .descendants()
+                        .find(|node| {
+                            node.attribute("class") == Some("sequenceNumber")
+                                && node.text() == number
+                        })
+                        .unwrap();
+                    for attr in ["x", "y", "font-size"] {
+                        assert_eq!(text.attribute(attr), parity_number.attribute(attr));
+                    }
+                    assert_eq!(
+                        circle.unwrap().attribute("cx"),
+                        parity_number.attribute("x")
+                    );
+                }
+            }
+            let labels = root
+                .children()
+                .filter(|group| group.attribute("data-scene-role") == Some("edge-label"))
+                .flat_map(|group| group.children().filter(roxmltree::Node::is_element))
+                .collect::<Vec<_>>();
+            let parity_labels = parity
+                .descendants()
+                .filter(|node| node.attribute("class") == Some("messageText"))
+                .collect::<Vec<_>>();
+            assert_eq!(labels.len(), 5);
+            assert_eq!(labels.len(), parity_labels.len());
+            for (label, parity_label) in labels.into_iter().zip(parity_labels) {
+                assert_eq!(label.text(), parity_label.text());
+                for attr in ["x", "y", "text-anchor", "dominant-baseline"] {
+                    assert_eq!(label.attribute(attr), parity_label.attribute(attr));
+                }
+                assert_eq!(parity_label.attribute("dy"), Some("1em"));
+                assert_eq!(
+                    label.attribute("dy"),
+                    label
+                        .attribute("font-size")
+                        .and_then(|size| size.strip_suffix("px")),
+                );
+            }
+        }
     }
 }

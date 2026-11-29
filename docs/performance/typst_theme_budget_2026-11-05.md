@@ -300,3 +300,40 @@ three published-artifact ceilings use 3% headroom, rounded up to 1,000 bytes.
 The job completed artifact optimization and reached the size gate before the
 package verification and runtime smoke. The publish recipe keeps the existing
 feature set and compression settings.
+
+## Non-math XML and renderer ownership refactors, 2026-11-29
+
+A local Linux publish build at `a76770d06357530fd320c9aeab3ebb51a0c56af7` used Rust
+1.100.0, Binaryen 133, and wasm-tools 1.263.0. Its production dependency closure
+and all four size checks passed under the existing budgets.
+
+| Metric | Linux measurement | Ceiling |
+| --- | ---: | ---: |
+| Raw | 23,657,055 | 24,000,000 |
+| Stripped | 11,688,140 | 11,956,000 |
+| Gzip | 4,541,782 | 4,645,000 |
+| Brotli | 3,306,085 | 3,384,000 |
+
+The final artifact has SHA-256
+`507c0790c5e3fd2ebad820e8d3fd4b5c8f8c75ffdcd450686e73e560a7460592`.
+Typst 0.15.1 compiled all 25 smoke fixtures and produced the nine expected
+failure diagnostics. Typst 0.15.0 compiled its 12 supported smoke fixtures and
+produced the same nine expected diagnostics.
+
+The function-names subsection accounted for 9,414,086 raw bytes (39.79%). It is
+removed by the publish strip step, so that figure does not measure its effect
+on compressed publication sizes. The measurements above do not change the budgets.
+
+## Renderer ownership closeout, 2026-11-29
+
+The Linux `typst-package` job built the publish artifact at
+`b836e4c0ede00236b9218bc7dc1a5453e3bdb646`. The exact dependency closure and
+all four size checks passed. Typst 0.15.1 compiled 25 fixtures and returned the
+nine expected diagnostics. [PR 399 Typst job](https://github.com/Latias94/merman/actions/runs/46253119709/job/141315724563)
+
+| Metric | Linux measurement | Ceiling |
+| --- | ---: | ---: |
+| Raw | 23,612,594 | 24,000,000 |
+| Stripped | 11,663,202 | 11,956,000 |
+| Gzip | 4,546,380 | 4,645,000 |
+| Brotli | 3,310,965 | 3,384,000 |

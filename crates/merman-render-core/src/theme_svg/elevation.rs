@@ -42,7 +42,7 @@ pub fn bounds(elevation: &Elevation, surface: Rect) -> Rect {
     })
 }
 
-/// A filter-free shadow stack that can be painted with compact scene rectangles.
+/// A filter-free shadow stack that can be painted with compact scene contours.
 #[cfg(feature = "paint-scene")]
 #[derive(Clone, Copy)]
 pub struct HardShadows<'a>(&'a Elevation);
@@ -70,21 +70,12 @@ impl<'a> HardShadows<'a> {
         )
     }
 
-    pub fn rectangles(
-        self,
-        surface: SceneBox,
-        radius: f64,
-    ) -> impl Iterator<Item = SceneRect> + 'a {
-        visible_layers(self.0).map(move |layer| {
+    pub fn layers(self) -> impl Iterator<Item = (kurbo::Vec2, ScenePaint)> + 'a {
+        visible_layers(self.0).map(|layer| {
             let [red, green, blue, alpha] = layer.color.channels().map(f64::from);
-            SceneRect {
-                bounds: SceneBox {
-                    x: surface.x + layer.dx,
-                    y: surface.y + layer.dy,
-                    ..surface
-                },
-                radius,
-                paint: ScenePaint {
+            (
+                kurbo::Vec2::new(layer.dx, layer.dy),
+                ScenePaint {
                     fill: Some(SceneColor {
                         red,
                         green,
@@ -93,7 +84,23 @@ impl<'a> HardShadows<'a> {
                     }),
                     stroke: None,
                 },
-            }
+            )
+        })
+    }
+
+    pub fn rectangles(
+        self,
+        surface: SceneBox,
+        radius: f64,
+    ) -> impl Iterator<Item = SceneRect> + 'a {
+        self.layers().map(move |(offset, paint)| SceneRect {
+            bounds: SceneBox {
+                x: surface.x + offset.x,
+                y: surface.y + offset.y,
+                ..surface
+            },
+            radius,
+            paint,
         })
     }
 }

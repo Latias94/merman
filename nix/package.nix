@@ -93,6 +93,7 @@ buildRustPackage rec {
     profile.cargo.target.name
   ];
 
+  dontCargoUseSystemLibs = true;
   AWS_LC_SYS_USE_SYSTEM = "0";
 
   doCheck = false;

@@ -1,9 +1,9 @@
 //! Supplies the selected route and operation environment to the graph renderer.
 
-use crate::{DiagramFamilyId, Result, graph_layout::RouteContract, model::ErDiagramLayout};
+use crate::{DiagramFamilyId, Result, er::ErRoutes, model::ErDiagramLayout};
 use merman_model::{families::er::ErDiagramModel, presentation::PresentationConfig};
 use merman_render_core::{root_svg::RootedSvg, text::TextMeasurer};
-use merman_render_graph::er::{self, ErEntityThemePlan, ErSvgContext};
+use merman_render_graph::er::{self, ErEntityThemePlan, ErSvgContext, ErSvgRoute};
 use merman_theme_contract::v2::{Paint, Texture};
 
 use super::super::SvgExecution;
@@ -47,7 +47,7 @@ fn er_canonical_edge_painter<'a>(
 )]
 pub(crate) fn render_er_diagram_svg_model(
     layout: &ErDiagramLayout,
-    route_contract: &RouteContract,
+    routes: &ErRoutes,
     model: &ErDiagramModel,
     entity_theme: &ErEntityThemePlan,
     effective_config: &PresentationConfig,
@@ -59,9 +59,15 @@ pub(crate) fn render_er_diagram_svg_model(
     let binding = entity_theme.css_binding();
     let work_meter = options.work_meter();
     #[cfg(feature = "layout-shoal")]
-    let canonical_routes = route_contract
-        .canonical_routes()
-        .map(|routes| er_canonical_edge_painter(routes, binding, work_meter));
+    let canonical_painter;
+    let route = match routes {
+        ErRoutes::Prepared(plan) => ErSvgRoute::Prepared(plan),
+        #[cfg(feature = "layout-shoal")]
+        ErRoutes::Canonical(routes) => {
+            canonical_painter = er_canonical_edge_painter(routes, binding, work_meter);
+            ErSvgRoute::Canonical(&canonical_painter)
+        }
+    };
     let rough_randomness =
         options.rough_randomness(binding.render_settings.hand_drawn_seed, "render.er.roughjs");
     let session = options.family.session();
@@ -86,22 +92,7 @@ pub(crate) fn render_er_diagram_svg_model(
         viewport: options.root_viewport(DiagramFamilyId::ER, diagram_id),
         canvas_background,
         canvas_has_texture,
-        elk_parity: route_contract.is_elk_parity(),
-        swimlane: matches!(route_contract, RouteContract::Swimlane),
-        #[cfg(feature = "layout-grid")]
-        grid: match route_contract {
-            RouteContract::Grid(paint) => Some(*paint),
-            _ => None,
-        },
-        #[cfg(feature = "layout-layered")]
-        layered: match route_contract {
-            RouteContract::ErLayered(paint) => Some(paint.as_ref()),
-            _ => None,
-        },
-        #[cfg(feature = "layout-shoal")]
-        canonical_routes: canonical_routes
-            .as_ref()
-            .map(|paint| paint as &er::ErCanonicalEdgePainter<'_>),
+        route,
         work_meter,
         rough_randomness: &rough_randomness,
         include_edges: options.debug.include_edges,

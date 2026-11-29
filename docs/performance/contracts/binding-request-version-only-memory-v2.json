@@ -18,7 +18,7 @@
   },
   "semantic_response": {
     "scale_field": "operation_calls",
-    "operation_output_sha256": "5c5a3cdbe1f692c630006b4c365f348d93d8afd6ea99ecf45d8d2e10524acf53",
+    "operation_output_sha256": "01ba5cdf9e0bda8d9c7ff65ca2e156e7f4576ee56639cb9880f451856c3f89ef",
     "zero_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "operation": {
       "kind": "binding-operation-result-v1",
@@ -26,7 +26,7 @@
       "media_type": "application/json",
       "result_data_bytes": 31,
       "result_metadata_bytes": 126,
-      "result_data_sha256": "471b942eb8877b2ee7c38b86567b13f79fba101df1e5b4767b3421a200e0ad3f",
+      "result_data_sha256": "560f3a08a9824de553df3f46a2583b0374eb1dc7b36bbbd6cb7e3aef24862a72",
       "result_metadata_sha256": "5662eba44530c1a9bf01f352dd84496fb368c9522757c479f735526d200a9e29"
     },
     "zero": {

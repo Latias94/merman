@@ -295,7 +295,7 @@ fn dagre_linear_typed_route_clips_rectangles_fixes_corners_and_offsets_marker() 
 }
 
 #[test]
-fn dagre_linear_typed_route_keeps_layout_cancellation_and_refuses_labeled_edges() {
+fn dagre_linear_typed_route_keeps_layout_cancellation_for_labeled_edges() {
     with_source(
         &format!("{DAGRE_LINEAR_CONFIG}flowchart LR\nA -->|label| B"),
         true,
@@ -309,10 +309,12 @@ fn dagre_linear_typed_route_keeps_layout_cancellation_and_refuses_labeled_edges(
                     assert!(
                         prepare_edge_routes(ctx, edges, hierarchy, false)?.contains_key(&edge.key)
                     );
-                    assert!(
+                    let route =
                         prepare_dagre_linear_edge_route(ctx, edge, hierarchy, &mut scratch)?
-                            .is_none()
-                    );
+                            .expect("Dagre linear shaft with a label");
+                    assert!(route.points.len() >= 2);
+                    #[cfg(feature = "native-compact")]
+                    assert!(route.label.is_some());
                     let before_cancel = ctx.work_meter.used();
                     ctx.work_meter.control().cancel();
                     assert!(matches!(

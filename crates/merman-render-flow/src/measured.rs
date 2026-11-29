@@ -14,6 +14,7 @@ use merman_render_core::{
     Result,
     config::mermaid_config_diagram_look,
     math::MathRenderer,
+    mermaid_style::ParsedStyleDeclaration,
     text::{
         TextMeasurer, TextStyle, WrapMode, create_text_html::FlowchartLabelMetricsRequest,
         literal_label::FlowchartSvgWidthMode, measure_wrapped_markdown_with_inline_styles,
@@ -26,8 +27,6 @@ use merman_render_core::{
 ))]
 use merman_render_core::{config::config_diagram_look, text::TextMetrics};
 
-#[cfg(feature = "layout-shoal")]
-use crate::node_geometry::PreparedFlowchartNodeGeometry;
 #[cfg(any(
     feature = "layout-grid",
     feature = "layout-layered",
@@ -46,13 +45,20 @@ use crate::{
     projection::{FlowchartEdgeKey, FlowchartRenderModelRef},
     style::{
         FlowchartEdgeStylePlan, flowchart_apply_html_node_class_box_metrics,
-        flowchart_node_layout_style,
+        flowchart_node_layout_style_with_observer,
     },
     svg_label::{
         FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder,
         measure_flowchart_svg_label_for_layout_with_metrics_and_source_style,
         measure_flowchart_svg_label_for_layout_with_source_style,
     },
+};
+#[cfg(feature = "layout-shoal")]
+use crate::{
+    node_geometry::PreparedFlowchartNodeGeometry,
+    shapes::FlowchartShape,
+    style::node::{RectangleRadiusSources, prepare_shoal_rectangle_radii},
+    theme::FlowchartPreparedTheme,
 };
 
 pub struct MeasuredLabel {
@@ -333,7 +339,52 @@ impl<'a> FlowchartMeasurement<'a> {
         node: &FlowNode,
         owner: FlowchartSvgLabelOwner,
         direction: &str,
+        charge: impl FnMut(usize) -> Result<()>,
+    ) -> Result<MeasuredNode> {
+        self.node_with_style_observer(node, owner, direction, charge, |_| {})
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub fn node_with_rectangle_radii(
+        &self,
+        node: &FlowNode,
+        owner: FlowchartSvgLabelOwner,
+        direction: &str,
+        shape: FlowchartShape,
+        theme: &FlowchartPreparedTheme,
         mut charge: impl FnMut(usize) -> Result<()>,
+    ) -> Result<(MeasuredNode, Option<(f64, f64)>)> {
+        if !matches!(
+            shape,
+            FlowchartShape::Process | FlowchartShape::RoundedRectangle
+        ) {
+            return self
+                .node(node, owner, direction, charge)
+                .map(|node| (node, None));
+        }
+        let mut sources = RectangleRadiusSources::default();
+        let measured =
+            self.node_with_style_observer(node, owner, direction, &mut charge, |declaration| {
+                sources.observe(declaration)
+            })?;
+        let radii = prepare_shoal_rectangle_radii(
+            shape,
+            sources,
+            theme,
+            self.effective_config,
+            self.class_defs,
+            charge,
+        )?;
+        Ok((measured, radii))
+    }
+
+    fn node_with_style_observer(
+        &self,
+        node: &FlowNode,
+        owner: FlowchartSvgLabelOwner,
+        direction: &str,
+        mut charge: impl FnMut(usize) -> Result<()>,
+        observe_style: impl FnMut(&ParsedStyleDeclaration<'_>),
     ) -> Result<MeasuredNode> {
         let raw_label = self.model.node_label_for_render(node).unwrap_or(&node.id);
         let wrapping_width =
@@ -355,11 +406,12 @@ impl<'a> FlowchartMeasurement<'a> {
         )?;
         let node_base = self.label_base_style(self.settings.node_wrap_mode);
         let node_parent = structural.apply_to_parent(std::borrow::Cow::Borrowed(node_base));
-        let (mut node_text_style, rectangle_size) = flowchart_node_layout_style(
+        let (mut node_text_style, rectangle_size) = flowchart_node_layout_style_with_observer(
             node_parent.as_ref(),
             &self.model.class_defs,
             &node.classes,
             &node.styles,
+            observe_style,
         );
         structural.apply_to_content(&mut node_text_style.style);
         let svg_width_mode = flowchart_node_svg_width_mode(

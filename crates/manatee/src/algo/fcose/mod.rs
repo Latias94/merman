@@ -1,15 +1,16 @@
 #![allow(clippy::needless_range_loop)]
 
-use super::geometry::{self, Rect, RectOverlap};
-use crate::algo::FcoseOptions;
+use super::geometry::{self, Rect};
 use crate::error::{Error, Result, WorkFailure};
-use crate::graph::{Anchor, BoundsExtras, Graph, LayoutRect, LayoutResult, Point};
-use rustc_hash::FxHashMap;
+use crate::graph::{Anchor, BoundsExtras, LayoutRect, Point};
 
 mod compound_topology;
 mod constraint_projection;
 mod constraints;
+mod graph_adapter;
+mod random;
 mod relocation;
+mod repulsion;
 mod repulsion_grid;
 mod spectral;
 mod spring_embedder;
@@ -26,86 +27,21 @@ use constraint_projection::{
 use constraints::Constraints;
 #[cfg(test)]
 use constraints::RelConstraint;
+use random::{
+    FcoseRandom, advance_random_with_work_control, new_fcose_random, reset_fcose_random_for_run,
+};
+#[cfg(test)]
+use random::{Mulberry32, XorShift64Star, advance_random};
 #[cfg(test)]
 use repulsion_grid::{
     RepulsionGridCells, RepulsionGridPlan, RepulsionGridStorageKind, implicit_grid_work_units,
 };
 
 pub use crate::work::{NoopWorkControl, WorkControl};
+pub use graph_adapter::{layout, layout_with_random_policy};
+pub use random::{FcoseRandomPolicy, FcoseRandomSource};
 pub use work_plan::FcoseIterationSchedule;
 use work_plan::{FcoseConstraintWorkShape, FcoseWorkPlan};
-
-const GEOMETRY_EPSILON: f64 = 1e-9;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FcoseRandomSource {
-    #[default]
-    XorShift64Star,
-    Mulberry32,
-}
-
-/// Randomness policy for an FCoSE layout invocation.
-///
-/// This is separate from [`FcoseOptions`] and [`IndexedFcoseOptions`] so callers that construct
-/// those public option types with struct literals remain source-compatible as new random modes are
-/// added.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct FcoseRandomPolicy {
-    source: FcoseRandomSource,
-    seed: u64,
-    seed_offset: Option<usize>,
-    reset_seed_each_run: bool,
-}
-
-impl FcoseRandomPolicy {
-    /// Use a deterministic seed for every layout invocation.
-    pub const fn seeded(source: FcoseRandomSource, seed: u64) -> Self {
-        Self {
-            source,
-            seed,
-            seed_offset: None,
-            reset_seed_each_run: false,
-        }
-    }
-
-    /// Override the number of random values consumed before the first FCoSE draw.
-    pub const fn with_seed_offset(mut self, seed_offset: usize) -> Self {
-        self.seed_offset = Some(seed_offset);
-        self
-    }
-
-    /// Restart a deterministic random stream before each FCoSE rerun.
-    ///
-    pub const fn with_reset_seed_each_run(mut self, reset: bool) -> Self {
-        self.reset_seed_each_run = reset;
-        self
-    }
-
-    /// Return the configured PRNG implementation.
-    pub const fn source(self) -> FcoseRandomSource {
-        self.source
-    }
-
-    /// Return the required deterministic seed.
-    pub const fn seed(self) -> u64 {
-        self.seed
-    }
-
-    /// Return the explicit pre-layout draw offset, if one was configured.
-    pub const fn seed_offset(self) -> Option<usize> {
-        self.seed_offset
-    }
-
-    /// Return whether deterministic streams restart before each rerun.
-    pub const fn resets_seed_each_run(self) -> bool {
-        self.reset_seed_each_run
-    }
-
-    const fn xorshift(seed: u64) -> Self {
-        Self::seeded(FcoseRandomSource::XorShift64Star, seed)
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct IndexedGraph {
@@ -289,38 +225,6 @@ pub struct IndexedLayoutResult {
     pub compound_bounds: Vec<LayoutRect>,
 }
 
-pub fn layout(graph: &Graph, opts: &FcoseOptions) -> Result<LayoutResult> {
-    layout_with_random_policy(graph, opts, FcoseRandomPolicy::xorshift(opts.random_seed))
-}
-
-/// Lay out a graph with an explicit random policy while preserving [`FcoseOptions`]' stable
-/// struct-literal API.
-pub fn layout_with_random_policy(
-    graph: &Graph,
-    opts: &FcoseOptions,
-    random_policy: FcoseRandomPolicy,
-) -> Result<LayoutResult> {
-    graph.validate()?;
-
-    let (indexed_graph, indexed_opts) = graph_to_indexed(graph, opts);
-    let indexed = layout_indexed_with_random_policy(&indexed_graph, &indexed_opts, random_policy)?;
-
-    let mut positions: std::collections::BTreeMap<String, Point> =
-        std::collections::BTreeMap::new();
-    for (idx, n) in graph.nodes.iter().enumerate() {
-        if let Some(p) = indexed.node_positions.get(idx).copied() {
-            positions.insert(n.id.clone(), p);
-        }
-    }
-    for (idx, c) in graph.compounds.iter().enumerate() {
-        if let Some(p) = indexed.compound_positions.get(idx).copied() {
-            positions.insert(c.id.clone(), p);
-        }
-    }
-
-    Ok(LayoutResult { positions })
-}
-
 pub fn layout_indexed(
     graph: &IndexedGraph,
     opts: &IndexedFcoseOptions,
@@ -390,10 +294,8 @@ pub fn layout_indexed_with_random_policy_and_work_control<W: WorkControl + ?Size
         edge_count,
         opts.rerun,
     )?;
-    let random_seed_offset = random_policy
-        .seed_offset
-        .or(opts.random_seed_offset)
-        .unwrap_or(usize::from(opts.randomize));
+    let random_seed_offset =
+        random_policy.effective_seed_offset(opts.random_seed_offset, opts.randomize);
     let prepared_constraints = if shape.may_collapse_zero_gap() {
         let setup_work = shape.setup_work_units(schedule)?;
         work_control.check(setup_work)?;
@@ -410,7 +312,7 @@ pub fn layout_indexed_with_random_policy_and_work_control<W: WorkControl + ?Size
         node_count,
         shape,
         random_seed_offset,
-        random_policy.reset_seed_each_run,
+        random_policy.resets_seed_each_run(),
     )?;
     // Admit the predictable schedule before building the simulation. For rows that could
     // collapse, a non-consuming setup check protected classification and normalization.
@@ -593,131 +495,6 @@ fn validate_indexed_layout_result(result: &IndexedLayoutResult) -> Result<()> {
     Ok(())
 }
 
-fn graph_to_indexed(graph: &Graph, opts: &FcoseOptions) -> (IndexedGraph, IndexedFcoseOptions) {
-    let mut node_id_to_idx: FxHashMap<&str, usize> = FxHashMap::default();
-    node_id_to_idx.reserve(graph.nodes.len().saturating_mul(2));
-    let mut compound_id_to_idx: FxHashMap<&str, usize> = FxHashMap::default();
-    compound_id_to_idx.reserve(graph.compounds.len().saturating_mul(2));
-    let mut element_id_to_idx: FxHashMap<&str, usize> = FxHashMap::default();
-    element_id_to_idx.reserve((graph.nodes.len() + graph.compounds.len()).saturating_mul(2));
-
-    for (idx, n) in graph.nodes.iter().enumerate() {
-        node_id_to_idx.insert(n.id.as_str(), idx);
-        element_id_to_idx.insert(n.id.as_str(), idx);
-    }
-    for (idx, c) in graph.compounds.iter().enumerate() {
-        compound_id_to_idx.insert(c.id.as_str(), idx);
-        element_id_to_idx.insert(c.id.as_str(), graph.nodes.len() + idx);
-    }
-
-    let indexed_graph = IndexedGraph {
-        nodes: graph
-            .nodes
-            .iter()
-            .map(|n| IndexedNode {
-                parent: n
-                    .parent
-                    .as_deref()
-                    .and_then(|p| compound_id_to_idx.get(p).copied()),
-                width: n.width,
-                height: n.height,
-                x: n.x,
-                y: n.y,
-                bounds_extras: n.bounds_extras,
-            })
-            .collect(),
-        edges: graph
-            .edges
-            .iter()
-            .filter_map(|e| {
-                let source = node_id_to_idx.get(e.source.as_str()).copied()?;
-                let target = node_id_to_idx.get(e.target.as_str()).copied()?;
-                Some(IndexedEdge {
-                    source,
-                    target,
-                    label_width: e.label_width,
-                    label_height: e.label_height,
-                    source_anchor: e.source_anchor,
-                    target_anchor: e.target_anchor,
-                    curve_style_segments: false,
-                    ideal_length: e.ideal_length,
-                    elasticity: e.elasticity,
-                })
-            })
-            .collect(),
-        compounds: graph
-            .compounds
-            .iter()
-            .map(|c| IndexedCompound {
-                parent: c
-                    .parent
-                    .as_deref()
-                    .and_then(|p| compound_id_to_idx.get(p).copied()),
-            })
-            .collect(),
-    };
-
-    let indexed_opts = IndexedFcoseOptions {
-        random_seed: opts.random_seed,
-        random_seed_offset: opts.random_seed_offset,
-        rerun: opts.rerun,
-        randomize: opts.randomize,
-        node_separation: opts.node_separation,
-        num_iter: opts.num_iter,
-        default_edge_length: opts.default_edge_length,
-        alignment_constraint: opts.alignment_constraint.as_ref().map(|a| {
-            IndexedAlignmentConstraint {
-                horizontal: map_string_align_lists(&a.horizontal, &element_id_to_idx),
-                vertical: map_string_align_lists(&a.vertical, &element_id_to_idx),
-            }
-        }),
-        relative_placement_constraint: opts
-            .relative_placement_constraint
-            .iter()
-            .map(|r| IndexedRelativePlacementConstraint {
-                left: r
-                    .left
-                    .as_deref()
-                    .and_then(|id| element_id_to_idx.get(id).copied()),
-                right: r
-                    .right
-                    .as_deref()
-                    .and_then(|id| element_id_to_idx.get(id).copied()),
-                top: r
-                    .top
-                    .as_deref()
-                    .and_then(|id| element_id_to_idx.get(id).copied()),
-                bottom: r
-                    .bottom
-                    .as_deref()
-                    .and_then(|id| element_id_to_idx.get(id).copied()),
-                gap: r.gap,
-            })
-            .collect(),
-        compound_padding: opts.compound_padding,
-        relocate_center: opts.relocate_center,
-    };
-
-    (indexed_graph, indexed_opts)
-}
-
-fn map_string_align_lists(
-    groups: &[Vec<String>],
-    element_id_to_idx: &FxHashMap<&str, usize>,
-) -> Vec<Vec<usize>> {
-    let mut out: Vec<Vec<usize>> = Vec::new();
-    for g in groups {
-        let idxs: Vec<usize> = g
-            .iter()
-            .filter_map(|id| element_id_to_idx.get(id.as_str()).copied())
-            .collect();
-        if idxs.len() > 1 {
-            out.push(idxs);
-        }
-    }
-    out
-}
-
 #[derive(Debug, Clone)]
 struct SimNode {
     parent: Option<usize>,
@@ -884,7 +661,6 @@ impl OwnerBounds {
 impl SimGraph {
     const DEFAULT_EDGE_LENGTH: f64 = 50.0;
     const DEFAULT_SPRING_STRENGTH: f64 = 0.45;
-    const DEFAULT_REPULSION_STRENGTH: f64 = 4500.0;
     const DEFAULT_GRAPH_MARGIN: f64 = 15.0; // layout-base `LayoutConstants.DEFAULT_GRAPH_MARGIN`
     const EMPTY_COMPOUND_NODE_SIZE: f64 = 40.0; // layout-base `LayoutConstants.EMPTY_COMPOUND_NODE_SIZE`
 
@@ -1286,144 +1062,12 @@ impl SimGraph {
     }
 }
 
-#[derive(Debug, Clone)]
-enum FcoseRandom {
-    XorShift64Star(XorShift64Star),
-    Mulberry32(Mulberry32),
-}
-
-impl FcoseRandom {
-    fn next_f64_signed(&mut self) -> f64 {
-        (self.next_f64_unit() * 2.0) - 1.0
-    }
-
-    fn next_f64_unit(&mut self) -> f64 {
-        match self {
-            Self::XorShift64Star(rng) => rng.next_f64_unit(),
-            Self::Mulberry32(rng) => rng.next_f64_unit(),
-        }
-    }
-
-    fn next_usize(&mut self, upper: usize) -> usize {
-        if upper <= 1 {
-            return 0;
-        }
-        let idx = (self.next_f64_unit() * (upper as f64)).floor() as usize;
-        idx.min(upper - 1)
-    }
-}
-
-fn new_fcose_random(policy: FcoseRandomPolicy) -> FcoseRandom {
-    match policy.source {
-        FcoseRandomSource::XorShift64Star => {
-            FcoseRandom::XorShift64Star(XorShift64Star::new(policy.seed))
-        }
-        FcoseRandomSource::Mulberry32 => {
-            FcoseRandom::Mulberry32(Mulberry32::new(policy.seed as u32))
-        }
-    }
-}
-
-fn advance_random(rng: &mut FcoseRandom, count: usize) {
-    for _ in 0..count {
-        let _ = rng.next_f64_unit();
-    }
-}
-
-fn advance_random_with_work_control<W: WorkControl + ?Sized>(
-    rng: &mut FcoseRandom,
-    count: usize,
-    work_control: &mut W,
-) -> std::result::Result<(), WorkFailure> {
-    if count > 0 {
-        work_control.charge(count)?;
-    }
-    advance_random(rng, count);
-    Ok(())
-}
-
-fn reset_fcose_random_for_run<W: WorkControl + ?Sized>(
-    rng: &mut FcoseRandom,
-    policy: FcoseRandomPolicy,
-    run_idx: usize,
-    seed_offset: usize,
-    work_control: &mut W,
-) -> std::result::Result<bool, WorkFailure> {
-    if run_idx == 0 || !policy.reset_seed_each_run {
-        return Ok(false);
-    }
-    // Admission precedes both resetting the stream and consuming the configured offset, so a
-    // rejected rerun cannot partially mutate caller-observable deterministic state.
-    if seed_offset > 0 {
-        work_control.charge(seed_offset)?;
-    }
-    *rng = new_fcose_random(policy);
-    advance_random(rng, seed_offset);
-    Ok(true)
-}
-
-#[derive(Debug, Clone)]
-struct XorShift64Star {
-    state: u64,
-}
-
-impl XorShift64Star {
-    fn new(seed: u64) -> Self {
-        Self { state: seed.max(1) }
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.state;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.state = x;
-        x.wrapping_mul(0x2545F4914F6CDD1D_u64)
-    }
-
-    fn next_f64_unit(&mut self) -> f64 {
-        // Map to [0, 1) with 53 bits of precision.
-        let u = self.next_u64() >> 11;
-        (u as f64) / ((1u64 << 53) as f64)
-    }
-}
-
-#[derive(Debug, Clone)]
-struct Mulberry32 {
-    state: u32,
-}
-
-impl Mulberry32 {
-    fn new(seed: u32) -> Self {
-        Self { state: seed }
-    }
-
-    fn next_f64_unit(&mut self) -> f64 {
-        self.state = self.state.wrapping_add(0x6d2b_79f5);
-        let mut value = self.state;
-        value = (value ^ (value >> 15)).wrapping_mul(value | 1);
-        value ^= value.wrapping_add((value ^ (value >> 7)).wrapping_mul(value | 61));
-        let output = value ^ (value >> 14);
-        f64::from(output) / 4_294_967_296.0
-    }
-}
-
 #[cfg(test)]
 mod tests;
 
 #[inline]
 fn rects_intersect(a: &SimNode, b: &SimNode) -> bool {
     a.rect().intersects(b.rect())
-}
-
-#[inline]
-fn definitely_less(a: f64, b: f64) -> bool {
-    a + GEOMETRY_EPSILON < b
-}
-
-#[inline]
-fn nearly_equal(a: f64, b: f64) -> bool {
-    (a - b).abs() <= GEOMETRY_EPSILON
 }
 
 #[cfg(test)]
@@ -1454,187 +1098,4 @@ fn rect_intersection_points_no_overlap_check(a: &SimNode, b: &SimNode) -> (f64, 
         (a.center_x(), a.center_y()),
         (b.center_x(), b.center_y()),
     )
-}
-
-#[inline]
-fn calc_repulsion_force_overlapping(
-    a: &SimNode,
-    b: &SimNode,
-    separation_buffer: f64,
-    a_center_x: f64,
-    a_center_y: f64,
-    b_center_x: f64,
-    b_center_y: f64,
-) -> (f64, f64) {
-    let (ox, oy) = calc_separation_amount_with_centers(
-        a,
-        b,
-        separation_buffer,
-        a_center_x,
-        a_center_y,
-        b_center_x,
-        b_center_y,
-    );
-    let repulsion_fx = 2.0 * ox;
-    let repulsion_fy = 2.0 * oy;
-
-    // layout-base: scale overlap separation by a children constant so large compounds move
-    // more slowly than leaves (and to reduce oscillation).
-    let denom = (a.no_of_children + b.no_of_children).max(1.0);
-    let children_constant = (a.no_of_children * b.no_of_children) / denom;
-
-    // Return a force delta to be applied as:
-    // - nodeA += rfx/rfy
-    // - nodeB -= rfx/rfy
-    (
-        -children_constant * repulsion_fx,
-        -children_constant * repulsion_fy,
-    )
-}
-
-#[inline]
-fn calc_repulsion_force_non_overlapping_from_points(
-    min_repulsion_dist: f64,
-    children_product: f64,
-    ax: f64,
-    ay: f64,
-    bx: f64,
-    by: f64,
-) -> (f64, f64) {
-    let mut dx = bx - ax;
-    let mut dy = by - ay;
-
-    if dx.abs() < min_repulsion_dist {
-        dx = imath_sign(dx) * min_repulsion_dist;
-    }
-    if dy.abs() < min_repulsion_dist {
-        dy = imath_sign(dy) * min_repulsion_dist;
-    }
-
-    let dist_sq = dx * dx + dy * dy;
-    let dist = dist_sq.sqrt();
-    if dist_sq == 0.0 {
-        return (0.0, 0.0);
-    }
-
-    // layout-base:
-    // `(nodeA.nodeRepulsion/2 + nodeB.nodeRepulsion/2) * noOfChildrenA * noOfChildrenB / dist^2`.
-    // Default node repulsion is 4500 for both nodes.
-    let repulsion_force = SimGraph::DEFAULT_REPULSION_STRENGTH * children_product / dist_sq;
-    let repulsion_fx = repulsion_force * dx / dist;
-    let repulsion_fy = repulsion_force * dy / dist;
-    (-repulsion_fx, -repulsion_fy)
-}
-
-#[allow(clippy::too_many_arguments)]
-#[inline]
-fn calc_repulsion_force(
-    a: &SimNode,
-    b: &SimNode,
-    min_repulsion_dist: f64,
-    separation_buffer: f64,
-    a_center_x: f64,
-    a_center_y: f64,
-    b_center_x: f64,
-    b_center_y: f64,
-) -> (f64, f64) {
-    calc_repulsion_force_with_centers(
-        a,
-        b,
-        min_repulsion_dist,
-        separation_buffer,
-        a_center_x,
-        a_center_y,
-        b_center_x,
-        b_center_y,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-#[inline]
-fn calc_repulsion_force_with_centers(
-    a: &SimNode,
-    b: &SimNode,
-    min_repulsion_dist: f64,
-    separation_buffer: f64,
-    a_center_x: f64,
-    a_center_y: f64,
-    b_center_x: f64,
-    b_center_y: f64,
-) -> (f64, f64) {
-    if rects_intersect(a, b) {
-        calc_repulsion_force_overlapping(
-            a,
-            b,
-            separation_buffer,
-            a_center_x,
-            a_center_y,
-            b_center_x,
-            b_center_y,
-        )
-    } else {
-        let children_product = a.no_of_children * b.no_of_children;
-        let (ax, ay, bx, by) = rect_intersection_points_no_overlap_check(a, b);
-        calc_repulsion_force_non_overlapping_from_points(
-            min_repulsion_dist,
-            children_product,
-            ax,
-            ay,
-            bx,
-            by,
-        )
-    }
-}
-
-#[cfg(test)]
-fn calc_separation_amount(a: &SimNode, b: &SimNode, separation_buffer: f64) -> (f64, f64) {
-    calc_separation_amount_with_centers(
-        a,
-        b,
-        separation_buffer,
-        a.center_x(),
-        a.center_y(),
-        b.center_x(),
-        b.center_y(),
-    )
-}
-
-#[inline]
-fn calc_separation_amount_with_centers(
-    a: &SimNode,
-    b: &SimNode,
-    separation_buffer: f64,
-    a_center_x: f64,
-    a_center_y: f64,
-    b_center_x: f64,
-    b_center_y: f64,
-) -> (f64, f64) {
-    debug_assert!(rects_intersect(a, b));
-
-    // Direction uses the current node centers. The slope uses the caller's cached centers.
-    let directions = decide_directions_for_overlapping_nodes(a, b);
-    let overlap = RectOverlap::between(a.rect(), b.rect());
-
-    let center_dx = b_center_x - a_center_x;
-    let center_dy = b_center_y - a_center_y;
-    let mut slope = (center_dy / center_dx).abs();
-    if nearly_equal(center_dy, 0.0) && nearly_equal(center_dx, 0.0) {
-        slope = 1.0;
-    }
-
-    overlap.separation(slope, directions, separation_buffer)
-}
-
-fn decide_directions_for_overlapping_nodes(a: &SimNode, b: &SimNode) -> (f64, f64) {
-    let dir_x = if definitely_less(a.center_x(), b.center_x()) {
-        -1.0
-    } else {
-        1.0
-    };
-    let dir_y = if definitely_less(a.center_y(), b.center_y()) {
-        -1.0
-    } else {
-        1.0
-    };
-    (dir_x, dir_y)
 }

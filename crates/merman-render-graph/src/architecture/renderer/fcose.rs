@@ -1624,18 +1624,19 @@ fn architecture_cytoscape_service_bounds<'a>(
 }
 
 fn compute_bounds(nodes: &[LayoutNode], edges: &[LayoutEdge]) -> Option<Bounds> {
-    let mut pts: Vec<(f64, f64)> = Vec::new();
-    for n in nodes {
-        // Architecture renderer uses top-left anchored `translate(x, y)` for nodes.
-        pts.push((n.x, n.y));
-        pts.push((n.x + n.width, n.y + n.height));
-    }
-    for e in edges {
-        for p in &e.points {
-            pts.push((p.x, p.y));
-        }
-    }
-    Bounds::from_points(pts)
+    let top_left_node_corners = nodes.iter().flat_map(|node| {
+        architecture_bounds_from_layout_rect(manatee::graph::LayoutRect {
+            left: node.x,
+            top: node.y,
+            width: node.width,
+            height: node.height,
+        })
+        .corner_points()
+    });
+    let edge_points = edges
+        .iter()
+        .flat_map(|edge| edge.points.iter().map(|point| (point.x, point.y)));
+    Bounds::from_points(top_left_node_corners.chain(edge_points))
 }
 
 fn architecture_bounds_from_layout_rect(rect: manatee::graph::LayoutRect) -> Bounds {
@@ -1751,7 +1752,7 @@ fn admit_architecture_layout(
     })
 }
 
-pub fn layout_architecture_diagram_typed(
+pub(super) fn layout_architecture_diagram_typed(
     model: &ArchitectureDiagramModel,
     effective_config: &Value,
     text_measurer: &dyn TextMeasurer,

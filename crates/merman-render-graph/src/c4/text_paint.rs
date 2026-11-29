@@ -8,7 +8,7 @@ use super::C4DiagramLayout;
 
 /// Source-owned colors and theme fallbacks for each prepared layout occurrence.
 #[derive(Debug)]
-pub struct C4TextPaintPlan {
+pub(super) struct C4TextPaintPlan {
     elements: Vec<C4ElementTerminalPaint>,
     relations: Vec<C4RelationPaintOverride>,
     relationship_text: String,
@@ -32,7 +32,7 @@ struct C4RelationPaintOverride {
 }
 
 impl C4TextPaintPlan {
-    pub fn prepare(
+    pub(super) fn prepare(
         model: &C4DiagramModel,
         layout: &C4DiagramLayout,
         typography: &mut super::C4TypographyThemePlan,

@@ -62,9 +62,9 @@ all-diagrams = [
 diagram-architecture = ["merman-model/diagram-architecture", "dep:merman-render-graph", "merman-render-graph/diagram-architecture"]
 diagram-block = ["merman-model/diagram-block", "dep:merman-render-structured", "merman-render-structured/diagram-block", "merman-render-core/native-typography"]
 diagram-c4 = ["merman-model/diagram-c4", "dep:merman-render-graph", "merman-render-graph/diagram-c4"]
-diagram-class = ["merman-model/diagram-class", "dep:merman-render-graph", "merman-render-graph/diagram-class", "merman-render-core/resources-class", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "dep:indexmap", "merman-render-core/graph-layout", "merman-render-core/native-typography"]
+diagram-class = ["merman-model/diagram-class", "dep:merman-render-graph", "merman-render-graph/diagram-class", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "dep:indexmap", "merman-render-core/graph-layout", "merman-render-core/native-typography"]
 diagram-cynefin = ["merman-model/diagram-cynefin", "dep:merman-render-structured", "merman-render-structured/diagram-cynefin"]
-diagram-er = ["merman-model/diagram-er", "dep:merman-render-graph", "merman-render-graph/diagram-er", "dep:merman-render-flow", "merman-render-flow/layout-swimlane", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "merman-render-core/native-typography"]
+diagram-er = ["merman-model/diagram-er", "dep:merman-render-graph", "merman-render-graph/diagram-er", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "merman-render-core/native-typography"]
 diagram-event-modeling = ["merman-model/diagram-event-modeling", "dep:merman-render-structured", "merman-render-structured/diagram-event-modeling"]
 diagram-agentflow = ["merman-model/diagram-agentflow", "merman-render-core/icon-svg", "merman-render-core/resources-agentflow", "merman-render-core/theme-elevation", "merman-render-core/theme-label-background", "dep:merman-render-flow", "merman-render-flow/diagram-agentflow", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout"]
 diagram-usecase = ["merman-model/diagram-usecase", "dep:merman-render-graph", "merman-render-graph/diagram-usecase", "merman-render-core/icon-svg", "merman-render-core/theme-elevation", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "merman-render-core/native-typography"]
@@ -75,7 +75,7 @@ diagram-info = ["merman-model/diagram-info", "dep:merman-render-structured", "me
 diagram-ishikawa = ["merman-model/diagram-ishikawa", "dep:merman-render-structured", "merman-render-structured/diagram-ishikawa"]
 diagram-journey = ["merman-model/diagram-journey", "dep:merman-render-structured", "merman-render-structured/diagram-journey"]
 diagram-kanban = ["merman-model/diagram-kanban", "dep:merman-render-structured", "merman-render-structured/diagram-kanban", "markdown-labels"]
-diagram-mindmap = ["merman-model/diagram-mindmap", "dep:merman-render-graph", "merman-render-graph/diagram-mindmap", "dep:merman-render-flow", "merman-render-flow/layout-swimlane", "merman-render-core/resources-mindmap", "markdown-labels", "merman-render-core/native-typography"]
+diagram-mindmap = ["merman-model/diagram-mindmap", "dep:merman-render-graph", "merman-render-graph/diagram-mindmap", "merman-render-core/resources-mindmap", "markdown-labels", "merman-render-core/native-typography"]
 diagram-packet = ["merman-model/diagram-packet", "dep:merman-render-structured", "merman-render-structured/diagram-packet"]
 diagram-pie = ["merman-model/diagram-pie", "dep:merman-render-charts", "merman-render-charts/diagram-pie"]
 diagram-quadrant-chart = ["merman-model/diagram-quadrant-chart", "dep:merman-render-charts", "merman-render-charts/diagram-quadrant-chart"]
@@ -107,12 +107,16 @@ layout-elk = ["dep:merman-layout-elk", "merman-render-core/layout-elk", "merman-
 layout-grid = ["merman-render-flow?/layout-grid", "merman-render-graph?/layout-grid"]
 layout-layered = ["merman-render-flow?/layout-layered", "merman-render-graph?/layout-layered"]
 layout-shoal = ["dep:kurbo", "dep:merman-layout-shoal", "merman-render-core/shoal-bridge", "merman-render-flow?/layout-shoal", "merman-render-graph?/layout-shoal"]
-math = ["merman-render-core/math", "merman-render-sequence?/math"]
+math = [
+    "merman-render-core/math",
+    "merman-render-core/prepared-math-svg",
+    "merman-render-sequence?/math",
+]
 
 [dependencies]
 merman-model = { workspace = true, features = ["presentation-data", "compat-json", "html-entities"] }
 merman-render-charts = { workspace = true, optional = true }
-merman-render-core = { workspace = true, features = ["error-diagram", "euclid-geometry", "icon-registry", "prepared-math-svg", "svg-bounds", "svg-css-postprocess", "svg-fallback", "svg-identity", "svg-validation", "theme-svg"] }
+merman-render-core = { workspace = true, features = ["error-diagram", "euclid-geometry", "icon-registry", "math-labels", "svg-bounds", "svg-css-postprocess", "svg-fallback", "svg-identity", "svg-validation", "theme-svg"] }
 merman-render-flow = { workspace = true, optional = true }
 merman-render-graph = { workspace = true, optional = true }
 merman-render-sequence = { workspace = true, optional = true }

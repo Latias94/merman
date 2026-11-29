@@ -840,6 +840,96 @@ fn foreign_object_text_filter_keeps_background_outside_and_requires_the_real_ref
     }
 }
 
+const WRITER_TEXT_FILTER_TAG: &str =
+    r##"<foreignObject data-merman-fallback-text-filter="url(#glyph.dot)">"##;
+
+#[test]
+fn writer_text_filter_preserves_expanded_xhtml_and_first_local_attributes() {
+    let aliased = concat!(
+        r#"<h:div xmlns:h="http://www.w3.org/1999/xhtm&#108;" xmlns:m="urn:meta" "#,
+        r#"m:class="labelBkg" class="unused" m:style="display:table">"#,
+        r#"&#xA0;<h:span m:class="edgeLabel"><h:p "#,
+        r##"m:style="background:transparent&#59;filter:url(#glyph.dot);">"##,
+        r#"<h:span>Label<h:br/>text</h:span></h:p></h:span></h:div>"#,
+    );
+    let project = |inner: &str| {
+        super::writer_owned_fallback_text_filter(WRITER_TEXT_FILTER_TAG, inner, &mut || {
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+    };
+    assert_eq!(project(aliased), Some("url(#glyph.dot)"));
+    for declined in [
+        aliased.replace("xhtm&#108;", "svg"),
+        aliased.replace("<h:br/>", r#"<h:br xmlns:h="urn:foreign"/>"#),
+        aliased.replace("<h:br/>", "<h:BR/>"),
+        aliased.replace("<h:br/>", r#"<h:br m:class="unowned"/>"#),
+        aliased.replace(
+            r#"m:class="labelBkg" class="unused""#,
+            r#"class="unused" m:class="labelBkg""#,
+        ),
+        aliased.replace("&#xA0;", "&#x4E2D;"),
+        aliased.replace(
+            "</h:p></h:span>",
+            "</h:p><![CDATA[not whitespace]]></h:span>",
+        ),
+        aliased.replace("</h:span></h:div>", "</h:div>"),
+        format!("<?xml version='1.0'unknown='value'?>{aliased}"),
+    ] {
+        assert_eq!(project(&declined), None, "{declined}");
+    }
+}
+
+#[test]
+fn writer_text_filter_cancellation_respects_earliest_descendant_refusal() {
+    let source = concat!(
+        "\u{feff}<?probe prolog?><!-- before -->",
+        r#"<div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display:table">"#,
+        "\r\n&#32;<![CDATA[ ]]><!-- direct -->",
+        r#"<span class="edgeLabel" style="white-space:nowrap"><?probe inner?>"#,
+        r##"<p style="background:transparent;filter:url(#glyph.dot);">"##,
+        r#"A<![CDATA[B]]><span/>C<br/></p></span></div><!-- after -->"#,
+    );
+    let project = |inner: &str, stop: usize| {
+        let mut polls = 0usize;
+        let result =
+            super::writer_owned_fallback_text_filter(WRITER_TEXT_FILTER_TAG, inner, &mut || {
+                polls += 1;
+                if polls == stop { Err(stop) } else { Ok(()) }
+            });
+        (result, polls)
+    };
+    let document = xml_dom::Document::parse(source).unwrap();
+    let (result, total_polls) = project(source, usize::MAX);
+    assert_eq!(result, Ok(Some("url(#glyph.dot)")));
+    let before_descendants = total_polls - document.descendants().count();
+    for (declined, is_text) in [
+        (source.replace("&#32;", "&#x4E2D;"), true),
+        (
+            source.replace("<span/>C", r#"<span xmlns="urn:foreign"/>C"#),
+            false,
+        ),
+    ] {
+        let parsed = xml_dom::Document::parse(&declined).unwrap();
+        let rejected_at = parsed
+            .descendants()
+            .position(|node| {
+                if is_text {
+                    node.is_text() && node.text().is_some_and(|text| text.contains('中'))
+                } else {
+                    node.is_element() && node.tag_name().namespace() == Some("urn:foreign")
+                }
+            })
+            .unwrap();
+        let expected = before_descendants + rejected_at + 1;
+        assert_eq!(project(&declined, usize::MAX), (Ok(None), expected));
+        for stop in [before_descendants + 1, expected] {
+            assert_eq!(project(&declined, stop), (Err(stop), stop));
+        }
+        assert_eq!(project(&declined, expected + 1), (Ok(None), expected));
+    }
+}
+
 #[test]
 fn foreign_object_overlay_does_not_inherit_background_color_by_default() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><g style="background-color:#ff0000"><foreignObject x="10" y="20" width="30" height="24"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg"><p>Hello</p></div></foreignObject></g></svg>"#;

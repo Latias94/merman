@@ -1,14 +1,13 @@
 //! Class Dagre projection and compound namespace layout.
 
-use super::measured::{
-    MeasureInterfaceLabel, MeasuredClassDiagram, MeasuredGraph, measure_class_diagram,
-};
+use super::measured::{MeasuredClassDiagram, MeasuredGraph, measure_class_diagram};
 use super::{
     ClassDiagramLayout, ClassDiagramModel, ClassPreparedLabels, ClassRenderConfig, ClassRenderItem,
     ClassRenderRoot, ClassRenderRootId, ClassRenderTree, ClassTextThemePlan, EdgeTerminalMetrics,
     Rect, apply_class_terminal_labels, class_namespace_ids_in_decl_order, class_namespace_label,
     compute_bounds, normalize_dir, terminal_path_for_edge,
 };
+use crate::dagre_debug::{DagreDebugEdgeLabel, DagreDebugGraph};
 use dugong::graphlib::{Graph, GraphOptions};
 use dugong::{EdgeLabel, GraphLabel, LabelPos, NodeLabel, RankDir};
 use indexmap::IndexMap;
@@ -16,9 +15,9 @@ use merman_model::presentation::PresentationConfig;
 use merman_render_core::graph_layout::dagre_rankdir;
 use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::math::MathRenderer;
-use merman_render_core::text::TextMeasurer;
+use merman_render_core::text::{TextMeasurer, html_label_layout::CreateTextLayoutPolicy};
 use merman_render_core::{
-    Bounds, Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result,
+    Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result, layout_bounds,
 };
 use rustc_hash::FxHashMap;
 use serde_json::Value;
@@ -36,7 +35,7 @@ pub fn layout(
     measurer: &dyn TextMeasurer,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     render_config: &ClassRenderConfig,
-    measure_interface_label: MeasureInterfaceLabel,
+    interface_text_layout: CreateTextLayoutPolicy,
     work_control: &mut OperationLayoutWorkControl,
 ) -> Result<(ClassDiagramLayout, ClassPreparedLabels)> {
     let settings = render_config.layout_settings();
@@ -53,7 +52,7 @@ pub fn layout(
         math_renderer,
         render_config,
         false,
-        measure_interface_label,
+        interface_text_layout,
         Some(work_control),
     )?;
     let namespace_ids = class_namespace_ids_in_decl_order(model);
@@ -61,7 +60,9 @@ pub fn layout(
     let namespace_padding = settings.namespace_padding;
     let title_margin_top = settings.title_margin_top;
     let title_margin_bottom = settings.title_margin_bottom;
-    let mut prepared = prepare_graph(Box::new(project_graph(graph)))?;
+    let mut terminal_metrics = Vec::new();
+    let projected = project_layout_graph(graph, &mut terminal_metrics, work_control)?;
+    let mut prepared = prepare_graph(Box::new(projected))?;
     let mut render_roots = Vec::new();
     let (mut fragments, _) = layout_prepared(
         &mut prepared,
@@ -81,10 +82,16 @@ pub fn layout(
         })
         .collect();
 
-    for (edge, terminal_meta) in &mut fragments.edges {
-        let Some(meta) = terminal_meta.as_ref() else {
+    for (edge, terminal_index) in &mut fragments.edges {
+        let Some(index) = *terminal_index else {
             continue;
         };
+        let meta = usize::try_from(index)
+            .ok()
+            .and_then(|index| terminal_metrics.get(index))
+            .ok_or_else(|| Error::InvalidModel {
+                message: format!("missing Class Dagre terminal metrics for edge {}", edge.id),
+            })?;
         let points = if let (Some(from), Some(to)) = (
             node_rect_by_id.get(edge.from.as_str()).copied(),
             node_rect_by_id.get(edge.to.as_str()).copied(),
@@ -179,8 +186,8 @@ pub fn debug_build_graph(
     model: &ClassDiagramModel,
     effective_config: &PresentationConfig,
     measurer: &dyn TextMeasurer,
-    measure_interface_label: MeasureInterfaceLabel,
-) -> Result<ClassLayoutGraph> {
+    interface_text_layout: CreateTextLayoutPolicy,
+) -> Result<DagreDebugGraph> {
     let typography_theme = ClassTextThemePlan::resolve(None, effective_config);
     let render_config = ClassRenderConfig::resolve(effective_config, &typography_theme);
     let measured = measure_class_diagram(
@@ -190,13 +197,109 @@ pub fn debug_build_graph(
         None,
         &render_config,
         false,
-        measure_interface_label,
+        interface_text_layout,
         None,
     )?;
-    Ok(project_graph(measured.graph))
+    project_debug_graph(measured.graph)
 }
 
-fn project_graph(measured: MeasuredGraph) -> ClassLayoutGraph {
+fn project_layout_graph(
+    measured: MeasuredGraph,
+    metrics: &mut Vec<EdgeTerminalMetrics>,
+    work: &OperationLayoutWorkControl,
+) -> Result<ClassLayoutGraph> {
+    project_graph(measured, |mut label, meta| {
+        if let Some(meta) = meta {
+            bind_layout_terminal_metrics(&mut label, meta, metrics, work)?;
+        }
+        Ok(label)
+    })
+}
+
+fn bind_layout_terminal_metrics(
+    label: &mut EdgeLabel,
+    mut meta: EdgeTerminalMetrics,
+    metrics: &mut Vec<EdgeTerminalMetrics>,
+    work: &OperationLayoutWorkControl,
+) -> Result<()> {
+    for slot in [
+        &mut meta.start_left,
+        &mut meta.start_right,
+        &mut meta.end_left,
+        &mut meta.end_right,
+    ] {
+        *slot = slot.filter(|(width, height)| {
+            width.is_finite() && *width > 0.0 && height.is_finite() && *height > 0.0
+        });
+    }
+    if [
+        meta.start_left,
+        meta.start_right,
+        meta.end_left,
+        meta.end_right,
+    ]
+    .iter()
+    .all(Option::is_none)
+    {
+        return Ok(());
+    }
+    if !meta.start_marker.is_finite() {
+        meta.start_marker = 0.0;
+    }
+    if !meta.end_marker.is_finite() {
+        meta.end_marker = 0.0;
+    }
+
+    let Ok(index) = u32::try_from(metrics.len()) else {
+        work.checkpoint()?;
+        return Err(work.record_arithmetic_overflow().into());
+    };
+    if metrics.try_reserve(1).is_err() {
+        work.checkpoint()?;
+        return Err(Error::LayoutAllocationFailed { backend: "dagre" });
+    }
+    metrics.push(meta);
+    label.owner_index = Some(index);
+    Ok(())
+}
+
+fn project_debug_graph(measured: MeasuredGraph) -> Result<DagreDebugGraph> {
+    project_graph(measured, |layout, meta| {
+        Ok(DagreDebugEdgeLabel {
+            layout,
+            extras: meta.map(debug_terminal_metrics).unwrap_or_default().into(),
+        })
+    })
+}
+
+fn debug_terminal_metrics(meta: EdgeTerminalMetrics) -> BTreeMap<String, Value> {
+    let mut extras = BTreeMap::new();
+    for (key, metrics) in [
+        ("startLeft", meta.start_left),
+        ("startRight", meta.start_right),
+        ("endLeft", meta.end_left),
+        ("endRight", meta.end_right),
+    ] {
+        if let Some((width, height)) = metrics {
+            let dimensions = [
+                ("width".to_owned(), Value::from(width)),
+                ("height".to_owned(), Value::from(height)),
+            ];
+            extras.insert(
+                key.to_owned(),
+                Value::Object(dimensions.into_iter().collect()),
+            );
+        }
+    }
+    extras.insert("startMarker".to_string(), meta.start_marker.into());
+    extras.insert("endMarker".to_string(), meta.end_marker.into());
+    extras
+}
+
+fn project_graph<Label: Default + 'static>(
+    measured: MeasuredGraph,
+    mut project_label: impl FnMut(EdgeLabel, Option<EdgeTerminalMetrics>) -> Result<Label>,
+) -> Result<Graph<NodeLabel, Label, GraphLabel>> {
     let rankdir = dagre_rankdir(measured.direction);
 
     let mut graph = Graph::new(GraphOptions {
@@ -228,7 +331,7 @@ fn project_graph(measured: MeasuredGraph) -> ClassLayoutGraph {
         graph.set_parent(child, parent);
     }
     for ((source, target, id), edge) in measured.edges {
-        let mut label = EdgeLabel {
+        let label = EdgeLabel {
             width: edge.width,
             height: edge.height,
             labelpos: LabelPos::C,
@@ -237,31 +340,10 @@ fn project_graph(measured: MeasuredGraph) -> ClassLayoutGraph {
             weight: 1.0,
             ..Default::default()
         };
-        if let Some(meta) = &edge.terminals {
-            let extras = &mut *label.extras;
-            for (key, metrics) in [
-                ("startLeft", meta.start_left),
-                ("startRight", meta.start_right),
-                ("endLeft", meta.end_left),
-                ("endRight", meta.end_right),
-            ] {
-                if let Some((width, height)) = metrics {
-                    let dimensions = [
-                        ("width".to_owned(), Value::from(width)),
-                        ("height".to_owned(), Value::from(height)),
-                    ];
-                    extras.insert(
-                        key.to_owned(),
-                        Value::Object(dimensions.into_iter().collect()),
-                    );
-                }
-            }
-            extras.insert("startMarker".to_string(), meta.start_marker.into());
-            extras.insert("endMarker".to_string(), meta.end_marker.into());
-        }
+        let label = project_label(label, edge.terminals)?;
         graph.set_edge_named(source, target, Some(id), Some(label));
     }
-    graph
+    Ok(graph)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -660,43 +742,9 @@ fn extract_cluster_graph(
     Ok((sub, moved_set))
 }
 
-fn edge_terminal_metrics_from_extras(e: &EdgeLabel) -> EdgeTerminalMetrics {
-    let extras = &*e.extras;
-    let get_pair = |key: &str| -> Option<(f64, f64)> {
-        let obj = extras.get(key)?;
-        let w = obj.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let h = obj.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        if w > 0.0 && h > 0.0 {
-            Some((w, h))
-        } else {
-            None
-        }
-    };
-    let start_marker = extras
-        .get("startMarker")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    let end_marker = extras
-        .get("endMarker")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    EdgeTerminalMetrics {
-        start_left: get_pair("startLeft"),
-        start_right: get_pair("startRight"),
-        end_left: get_pair("endLeft"),
-        end_right: get_pair("endRight"),
-        start_marker,
-        end_marker,
-        #[cfg(feature = "layout-elk")]
-        start_arrow_type: None,
-        #[cfg(feature = "layout-elk")]
-        end_arrow_type: None,
-    }
-}
-
 struct LayoutFragments {
     nodes: IndexMap<String, LayoutNode>,
-    edges: Vec<(LayoutEdge, Option<EdgeTerminalMetrics>)>,
+    edges: Vec<(LayoutEdge, Option<u32>)>,
     render_root_id: ClassRenderRootId,
 }
 
@@ -970,14 +1018,7 @@ fn layout_prepared_node(
             stroke_dasharray: None,
         };
 
-        let terminals = edge_terminal_metrics_from_extras(e);
-        let has_terminals = terminals.start_left.is_some()
-            || terminals.start_right.is_some()
-            || terminals.end_left.is_some()
-            || terminals.end_right.is_some();
-        let terminal_meta = if has_terminals { Some(terminals) } else { None };
-
-        fragments.edges.push((edge, terminal_meta));
+        fragments.edges.push((edge, e.owner_index));
     }
 
     let mut child_roots = extracted_fragments
@@ -1061,25 +1102,12 @@ fn layout_prepared_node(
         fragments.edges.extend(sub_frag.edges);
     }
 
-    let mut points: Vec<(f64, f64)> = Vec::new();
-    for n in fragments.nodes.values() {
-        let r = Rect::from_center(n.x, n.y, n.width, n.height);
-        points.push((r.min_x(), r.min_y()));
-        points.push((r.max_x(), r.max_y()));
-    }
-    for (e, _t) in &fragments.edges {
-        for p in &e.points {
-            points.push((p.x, p.y));
-        }
-        if let Some(l) = &e.label {
-            let r = Rect::from_center(l.x, l.y, l.width, l.height);
-            points.push((r.min_x(), r.min_y()));
-            points.push((r.max_x(), r.max_y()));
-        }
-    }
-    let bounds = Bounds::from_points(points)
-        .map(|b| Rect::from_min_max(b.min_x, b.min_y, b.max_x, b.max_y))
-        .unwrap_or_else(|| Rect::from_min_max(0.0, 0.0, 0.0, 0.0));
+    let bounds = layout_bounds(
+        fragments.nodes.values(),
+        fragments.edges.iter().map(|(edge, _)| edge),
+    )
+    .map(|bounds| Rect::from_min_max(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y))
+    .unwrap_or_else(|| Rect::from_min_max(0.0, 0.0, 0.0, 0.0));
 
     Ok((fragments, bounds))
 }

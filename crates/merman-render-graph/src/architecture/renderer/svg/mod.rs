@@ -1,5 +1,7 @@
 //! Complete SVG emission from the paired Architecture semantic and layout artifacts.
 
+#[cfg(feature = "layout-shoal")]
+use merman_model::runtime::OperationContext;
 use merman_render_core::icon_registry::IconRegistry;
 use merman_render_core::{
     Result,
@@ -11,6 +13,8 @@ use merman_render_core::{
     text::TextMeasurer,
     xml::{escape_attr_into, escape_xml_into},
 };
+#[cfg(feature = "layout-shoal")]
+use merman_theme_contract::v2::Color;
 
 #[cfg(feature = "layout-shoal")]
 mod canonical;
@@ -36,18 +40,58 @@ pub use render::render_architecture_diagram_svg_typed_with_config;
 /// Host-owned context for a single Architecture render. The viewport and diagram ID share the
 /// same operation projection.
 pub struct ArchitectureSvgContext<'a> {
-    pub diagram_id: SvgDiagramId<'a>,
-    pub viewport: RootViewportContext<'a>,
-    pub work_meter: &'a OperationWorkMeter,
-    pub text_measurer: &'a dyn TextMeasurer,
-    pub icon_registry: Option<&'a IconRegistry>,
-    pub timing: RenderTiming,
+    diagram_id: SvgDiagramId<'a>,
+    viewport: RootViewportContext<'a>,
+    work_meter: &'a OperationWorkMeter,
+    text_measurer: &'a dyn TextMeasurer,
+    icon_registry: Option<&'a IconRegistry>,
+    timing: RenderTiming,
     #[cfg(feature = "layout-shoal")]
-    pub operation: &'a merman_model::runtime::OperationContext,
+    shoal: Option<ArchitectureShoalSvgContext<'a>>,
+}
+
+#[cfg(feature = "layout-shoal")]
+struct ArchitectureShoalSvgContext<'a> {
+    geometry: &'a dyn ArchitectureCanonicalSvg,
+    operation: &'a OperationContext,
+    canvas_background: Option<Color>,
+}
+
+impl<'a> ArchitectureSvgContext<'a> {
+    pub const fn new(
+        diagram_id: SvgDiagramId<'a>,
+        viewport: RootViewportContext<'a>,
+        work_meter: &'a OperationWorkMeter,
+        text_measurer: &'a dyn TextMeasurer,
+        icon_registry: Option<&'a IconRegistry>,
+        timing: RenderTiming,
+    ) -> Self {
+        Self {
+            diagram_id,
+            viewport,
+            work_meter,
+            text_measurer,
+            icon_registry,
+            timing,
+            #[cfg(feature = "layout-shoal")]
+            shoal: None,
+        }
+    }
+
     #[cfg(feature = "layout-shoal")]
-    pub canvas_background: Option<merman_theme_contract::v2::Color>,
-    #[cfg(feature = "layout-shoal")]
-    pub canonical: Option<&'a dyn ArchitectureCanonicalSvg>,
+    pub fn with_shoal(
+        mut self,
+        geometry: &'a dyn ArchitectureCanonicalSvg,
+        operation: &'a OperationContext,
+        canvas_background: Option<Color>,
+    ) -> Self {
+        self.shoal = Some(ArchitectureShoalSvgContext {
+            geometry,
+            operation,
+            canvas_background,
+        });
+        self
+    }
 }
 
 /// Non-billing terminal replay shared by Architecture SVG emission passes.

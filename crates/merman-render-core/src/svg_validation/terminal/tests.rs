@@ -1316,6 +1316,7 @@ fn rejects_dtd_processing_instructions_and_malformed_xml() {
         "<svg 1bad=\"value\"/>",
         "<svg bad:name:again=\"value\"/>",
         "<svg value=\"&unknown;\"/>",
+        "<svg value=\"&nbsp;\"/>",
         "<svg value=\"one\" value=\"two\"/>",
         "<svg xmlns:a=\"urn:x\" xmlns:b=\"urn:x\" a:id=\"one\" b:id=\"two\"/>",
         "<![CDATA[ ]]><svg/>",
