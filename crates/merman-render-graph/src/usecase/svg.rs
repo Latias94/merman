@@ -1415,7 +1415,7 @@ pub fn render_usecase_diagram_svg_model(
                 let holes = captions.shaft_holes(
                     path,
                     painted.paint_bounds,
-                    css_binding.connector_width / 2.0,
+                    painted.stroke_radius,
                     Vec2::ZERO,
                     options.work_meter,
                 )?;

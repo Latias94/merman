@@ -8,6 +8,8 @@ pub struct UsecasePaintedEdge {
     pub points: Vec<LayoutPoint>,
     pub markers: [Option<UsecaseMarker>; 2],
     pub paint_bounds: Rect,
+    /// Half the effective shaft stroke width used to paint the route.
+    pub stroke_radius: f64,
 }
 
 pub(super) fn write_marker(
