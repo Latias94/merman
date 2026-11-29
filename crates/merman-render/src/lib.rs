@@ -616,12 +616,9 @@ impl<'a> LayoutExecution<'a> {
 
     #[cfg(feature = "layout-elk")]
     pub(crate) fn elk_operation_seed(&self) -> merman_layout_elk::ElkOperationSeed {
-        // The ELK source port applies its own stable ELK-specific domain and graph-path
-        // derivation. This token merely keeps every ELK random boundary tied to one immutable
-        // render operation.
-        merman_layout_elk::ElkOperationSeed::from_operation_seed(
-            self.family.session().render_seed(),
-        )
+        merman_render_core::layout_backend::elk_operation_seed(Some(
+            self.family.session().operation_context(),
+        ))
     }
 }
 

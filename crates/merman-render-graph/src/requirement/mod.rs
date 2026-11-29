@@ -33,6 +33,7 @@ mod html_label;
 #[cfg(feature = "layout-layered")]
 mod layered;
 mod native_theme;
+mod preparation;
 mod source_typography;
 mod svg;
 mod theme;
@@ -41,13 +42,10 @@ mod typography_admission;
 pub use config::RequirementConfigView;
 pub use css_binding::RequirementCssBinding;
 use css_binding::requirement_color_indices;
-#[cfg(feature = "layout-grid")]
-pub use grid::layout as layout_grid;
 use html_label::RequirementHtmlLabel;
 pub use html_label::sanitize_label_with_sink;
-#[cfg(feature = "layout-layered")]
-pub use layered::layout as layout_layered;
 use native_theme::RequirementNativeStyle;
+pub use preparation::{RequirementLayoutRequest, prepare_layout};
 pub use source_typography::RequirementNodeTypography;
 #[cfg(feature = "layout-shoal")]
 pub use svg::{RequirementCanonicalEdge, RequirementCanonicalEdgePainter};
@@ -62,7 +60,7 @@ pub struct RequirementDiagramLayout {
     pub bounds: Option<Bounds>,
 }
 
-pub fn requirement_layout_work_units(model: &RequirementDiagramModel) -> usize {
+fn requirement_layout_work_units(model: &RequirementDiagramModel) -> usize {
     let source_node_count = model
         .requirements
         .len()
@@ -1145,11 +1143,6 @@ fn bounds_for_nodes_edges(nodes: &[LayoutNode], edges: &[LayoutEdge]) -> Option<
         max_y,
     })
 }
-
-#[cfg(feature = "layout-dagre")]
-pub use dagre::layout as layout_dagre;
-#[cfg(feature = "layout-elk")]
-pub use elk::layout as layout_elk;
 
 #[cfg(test)]
 fn test_config(value: serde_json::Value) -> merman_model::presentation::PresentationConfig {

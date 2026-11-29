@@ -83,10 +83,9 @@ pub(crate) use merman_render_flow::graph::{AxisRoutes, RouteTopology};
     feature = "diagram-class",
     feature = "diagram-er",
     feature = "diagram-flowchart",
-    feature = "diagram-requirement",
+    all(feature = "diagram-requirement", feature = "layout-shoal"),
     feature = "diagram-state",
-    feature = "diagram-swimlane",
-    feature = "diagram-usecase"
+    feature = "diagram-swimlane"
 ))]
 pub(crate) enum RouteContract {
     #[default]
@@ -114,7 +113,17 @@ pub(crate) enum RouteContract {
     ErLayered(std::sync::Arc<merman_render_graph::er::ErLayeredPaint>),
     #[cfg(all(feature = "diagram-state", feature = "layout-layered"))]
     StateLayered(std::sync::Arc<merman_render_graph::state::StateLayeredPaint>),
-    #[cfg(feature = "layout-elk")]
+    #[cfg(all(
+        feature = "layout-elk",
+        any(
+            feature = "diagram-agentflow",
+            feature = "diagram-class",
+            feature = "diagram-er",
+            feature = "diagram-flowchart",
+            feature = "diagram-state",
+            feature = "diagram-swimlane"
+        )
+    ))]
     ElkParity,
     #[cfg(all(
         feature = "layout-grid",
@@ -151,8 +160,7 @@ pub(crate) enum RouteContract {
             feature = "diagram-class",
             feature = "diagram-er",
             feature = "diagram-requirement",
-            feature = "diagram-state",
-            feature = "diagram-usecase"
+            feature = "diagram-state"
         )
     ))]
     CanonicalGraph(std::sync::Arc<canonical::CanonicalRoutes>),
@@ -163,10 +171,9 @@ pub(crate) enum RouteContract {
     feature = "diagram-class",
     feature = "diagram-er",
     feature = "diagram-flowchart",
-    feature = "diagram-requirement",
+    all(feature = "diagram-requirement", feature = "layout-shoal"),
     feature = "diagram-state",
-    feature = "diagram-swimlane",
-    feature = "diagram-usecase"
+    feature = "diagram-swimlane"
 ))]
 impl RouteContract {
     #[cfg(any(

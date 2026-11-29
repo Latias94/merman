@@ -36,6 +36,9 @@ pub mod icon_registry;
 mod layout;
 #[cfg(feature = "resources")]
 #[doc(hidden)]
+pub mod layout_backend;
+#[cfg(feature = "resources")]
+#[doc(hidden)]
 pub mod layout_work;
 #[cfg(feature = "math-labels")]
 #[doc(hidden)]

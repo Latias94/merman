@@ -37,19 +37,15 @@ mod marker;
 mod measure;
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 mod parity_routes;
+mod preparation;
 mod svg;
 mod theme;
 
-#[cfg(feature = "layout-elk")]
-pub use elk::prepare as prepare_elk;
-#[cfg(feature = "layout-grid")]
-pub use grid::prepare as prepare_grid;
-#[cfg(feature = "layout-layered")]
-pub use layered::{UsecaseLayeredError, prepare as prepare_layered};
 #[cfg(feature = "layout-shoal")]
 pub use marker::UsecaseMarker;
 #[cfg(any(feature = "layout-elk", feature = "layout-shoal"))]
 pub use measure::spacing as configured_usecase_spacing;
+pub use preparation::UsecasePreparation;
 #[cfg(feature = "layout-shoal")]
 pub use svg::{UsecaseCanonicalSvg, UsecaseEdgePainter, UsecasePaintedEdge};
 pub use svg::{UsecaseSvgContext, render_usecase_diagram_svg_model};
@@ -231,7 +227,14 @@ pub struct UsecasePrepared {
 }
 
 impl UsecasePrepared {
-    pub fn new(
+    #[cfg(any(
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-grid",
+        feature = "layout-layered",
+        feature = "layout-shoal"
+    ))]
+    fn new(
         measured: UsecaseMeasured,
         layout: UsecaseDiagramLayout,
         edge_paths: HashMap<String, Vec<LayoutPoint>>,
@@ -254,7 +257,7 @@ impl UsecasePrepared {
     }
 
     #[cfg(all(feature = "layout-layered", feature = "layout-dagre"))]
-    pub fn mark_layered_dagre_fallback(&mut self) {
+    fn mark_layered_dagre_fallback(&mut self) {
         self.layered = Some(layered::Paint::DagreFallback);
     }
 
@@ -277,7 +280,7 @@ impl UsecasePrepared {
     }
 }
 
-pub fn prepare_usecase_measurements(
+fn prepare_usecase_measurements(
     model: &UsecaseDiagramModel,
     config: &PresentationConfig,
     native: Option<&FamilyTheme>,
@@ -314,7 +317,7 @@ fn resolve_css(
 }
 
 #[cfg(feature = "layout-dagre")]
-pub fn layout_dagre(
+fn layout_dagre(
     model: &UsecaseDiagramModel,
     config: &Value,
     measured: &mut UsecaseMeasured,
@@ -330,7 +333,7 @@ pub fn layout_dagre(
 }
 
 #[cfg(feature = "layout-dagre")]
-pub fn prepare_dagre(
+fn prepare_dagre(
     model: &UsecaseDiagramModel,
     config: &Value,
     mut measured: UsecaseMeasured,

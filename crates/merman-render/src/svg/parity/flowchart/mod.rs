@@ -80,8 +80,7 @@ fn svg_layout(layout: &FlowchartLayout) -> FlowchartSvgLayout<'_> {
                 feature = "diagram-class",
                 feature = "diagram-er",
                 feature = "diagram-requirement",
-                feature = "diagram-state",
-                feature = "diagram-usecase"
+                feature = "diagram-state"
             )
         ))]
         RouteContract::CanonicalGraph(_) => FlowchartSvgRoute::Legacy,

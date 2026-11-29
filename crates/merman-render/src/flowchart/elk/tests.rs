@@ -2,6 +2,7 @@ use super::projection::{align_degenerate_node_to_anchor, mermaid_elk_paint_order
 use super::*;
 use crate::elk_options::layout_options as elk_layout_options;
 use crate::flowchart::FlowchartSvgLabelOwner;
+use crate::layout_backend::ElkRootAlgorithm;
 use crate::model::{LayoutCluster, LayoutNode};
 use crate::text::{TextStyle, WrapMode};
 use indexmap::IndexMap;
@@ -284,7 +285,7 @@ fn elk_cluster_title_keeps_complete_prepared_math_height() {
         &FlowchartRenderContext::default(),
         &FlowchartClassDefinitions::new(&model.class_defs),
         &config,
-        ElkRootAlgorithm::for_diagnostic(&config).algorithm(),
+        diagnostic_elk_algorithm(&config).algorithm(),
         &measurer,
         None,
         Some(&builder),
@@ -373,7 +374,7 @@ A -->|boundary| D
         render_context,
         &FlowchartClassDefinitions::new(&model.class_defs),
         &config,
-        ElkRootAlgorithm::for_diagnostic(&config).algorithm(),
+        diagnostic_elk_algorithm(&config).algorithm(),
         &measurer,
         None,
         Some(&builder),
@@ -466,7 +467,7 @@ fn elk_adapter_binds_prepared_labels_to_original_semantic_indices() {
         &FlowchartRenderContext::default(),
         &FlowchartClassDefinitions::new(&model.class_defs),
         &config,
-        ElkRootAlgorithm::for_diagnostic(&config).algorithm(),
+        diagnostic_elk_algorithm(&config).algorithm(),
         &measurer,
         None,
         Some(&builder),

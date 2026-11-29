@@ -11,6 +11,7 @@ pub(crate) fn layout_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout_backend::diagnostic_elk_algorithm;
     use merman_layout_elk::Algorithm;
     use serde_json::json;
 
@@ -27,7 +28,7 @@ mod tests {
         ] {
             let config = json!({"layout": name});
             assert_eq!(
-                layout_options(&config, ElkRootAlgorithm::for_diagnostic(&config)).algorithm,
+                layout_options(&config, diagnostic_elk_algorithm(&config)).algorithm,
                 algorithm
             );
         }
