@@ -115,7 +115,10 @@ pub(super) fn layout(
         nodes.keys().map(|id| id.as_ref()),
         std::iter::empty(),
         execution,
-        Default::default(),
+        placement::Constraints {
+            allow_turn: true,
+            ..Default::default()
+        },
         &mut work,
     )?;
     let mut canonical_routes = CanonicalRoutes::from_solved(
