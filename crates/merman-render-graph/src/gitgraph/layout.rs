@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
+use euclid::{default::Point2D, point2};
 use merman_model::families::git_graph::{GitGraphCommit, GitGraphDiagramModel};
 use merman_render_core::{
     Bounds, Error, Result,
@@ -9,7 +11,7 @@ use merman_render_core::{
 
 use super::{
     GitGraphArrowLayout, GitGraphBranchLayout, GitGraphCommitLayout, GitGraphDiagramLayout,
-    GitGraphTypographyThemePlan,
+    GitGraphTypographyThemePlan, tags::PADDING_Y,
 };
 
 pub(super) fn resolve_gitgraph_title<'a>(
@@ -31,9 +33,11 @@ pub(super) fn resolve_gitgraph_title<'a>(
 const LAYOUT_OFFSET: f64 = 10.0;
 const COMMIT_STEP: f64 = 40.0;
 const DEFAULT_POS: f64 = 30.0;
+pub(super) const COMMIT_RADIUS: f64 = 10.0;
 pub(super) const REDUX_BRANCH_LABEL_PADDING_Y: f64 = 12.0;
 
 const COMMIT_TYPE_MERGE: i64 = 3;
+const ARROW_RADIUS: f64 = 20.0;
 
 pub(super) fn gitgraph_theme_is_redux_geometry(theme: &str) -> bool {
     matches!(
@@ -61,11 +65,7 @@ pub(super) fn gitgraph_lr_branch_spine_y(branch_pos: f64, use_redux_geometry: bo
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct CommitPosition {
-    x: f64,
-    y: f64,
-}
+type CommitPosition = Point2D<f64>;
 
 fn find_closest_parent<'a>(
     parents: &'a [String],
@@ -187,35 +187,161 @@ fn find_lane(y1: f64, y2: f64, lanes: &mut Vec<f64>, depth: usize) -> f64 {
     find_lane(y1, y2 - diff / 5.0, lanes, depth + 1)
 }
 
+struct ArrowRouting<'a> {
+    lanes: Vec<f64>,
+    direction: &'a str,
+    typography: &'a GitGraphTypographyThemePlan,
+}
+
+fn native_lr_tag_lead(typography: &GitGraphTypographyThemePlan, tags: &[String]) -> f64 {
+    let Some(native) = typography.native().filter(|_| !tags.is_empty()) else {
+        return 0.0;
+    };
+    let size = typography.native_tag_stack_size(tags);
+    LAYOUT_OFFSET
+        + size.lr_tip_offset()
+        + (native.stroke_width + native.connector_width) / 2.0
+        + PADDING_Y
+}
+
+fn native_arrow_path(
+    p1: CommitPosition,
+    p2: CommitPosition,
+    bypass: bool,
+    secondary_merge: bool,
+    lead: f64,
+    vertical: bool,
+    lanes: &mut Vec<f64>,
+) -> String {
+    if p1.x == p2.x || p1.y == p2.y {
+        return format!("M {} {} L {} {}", p1.x, p1.y, p2.x, p2.y);
+    }
+
+    let entry_x = p2.x - lead;
+    let points = if bypass {
+        // Occupancy is a branch-axis coordinate in every orientation.
+        if vertical {
+            let lane = find_lane(p1.x.min(p2.x), p1.x.max(p2.x), lanes, 0);
+            [p1, point2(lane, p1.y), point2(lane, p2.y), p2, p2]
+        } else {
+            let lane = find_lane(p1.y.min(p2.y), p1.y.max(p2.y), lanes, 0);
+            [
+                p1,
+                point2(p1.x, lane),
+                point2(entry_x, lane),
+                point2(entry_x, p2.y),
+                p2,
+            ]
+        }
+    } else if !vertical && secondary_merge {
+        [p1, point2(entry_x, p1.y), point2(entry_x, p2.y), p2, p2]
+    } else {
+        let corner = if vertical && !secondary_merge {
+            point2(p2.x, p1.y)
+        } else {
+            point2(p1.x, p2.y)
+        };
+        [p1, corner, p2, p2, p2]
+    };
+
+    let mut d = format!("M {} {}", p1.x, p1.y);
+    for points in points.windows(3) {
+        let [previous, corner, next] = [points[0], points[1], points[2]];
+        let incoming = corner - previous;
+        let outgoing = next - corner;
+        let turn = incoming.cross(outgoing);
+        if turn == 0.0 {
+            continue;
+        }
+        let in_len = incoming.length();
+        let out_len = outgoing.length();
+        let limit: f64 = if bypass || (lead > 0.0 && next == p2) {
+            // The terminal bend stays below the tag outline as it joins the commit's branch.
+            COMMIT_RADIUS
+        } else {
+            ARROW_RADIUS
+        };
+        // Consecutive corners share a leg, so each can consume at most half of it.
+        let radius = limit.min(in_len / 2.0).min(out_len / 2.0);
+        let start = corner - incoming * (radius / in_len);
+        let end = corner + outgoing * (radius / out_len);
+        let sweep = u8::from(turn > 0.0);
+        let _ = write!(
+            d,
+            " L {} {} A {radius} {radius}, 0, 0, {sweep}, {} {}",
+            start.x, start.y, end.x, end.y,
+        );
+    }
+    let _ = write!(d, " L {} {}", p2.x, p2.y);
+    d
+}
+
 fn draw_arrow(
     commit_a: &GitGraphCommit,
     commit_b: &GitGraphCommit,
     all_commits: &HashMap<&str, &GitGraphCommit>,
     commit_pos: &HashMap<&str, CommitPosition>,
     branch_index: &HashMap<&str, usize>,
-    lanes: &mut Vec<f64>,
-    dir: &str,
+    routing: &mut ArrowRouting<'_>,
 ) -> Option<GitGraphArrowLayout> {
+    let dir = routing.direction;
     let p1 = *commit_pos.get(commit_a.id.as_str())?;
     let p2 = *commit_pos.get(commit_b.id.as_str())?;
     let arrow_needs_rerouting = should_reroute_arrow(commit_a, commit_b, p1, p2, all_commits, dir);
-
-    let mut color_class_num = branch_index
-        .get(commit_b.branch.as_str())
+    let secondary_merge =
+        commit_b.commit_type == COMMIT_TYPE_MERGE && commit_b.parents.first() != Some(&commit_a.id);
+    let vertical = dir == "TB" || dir == "BT";
+    let towards_later_branch = if vertical { p1.x < p2.x } else { p1.y < p2.y };
+    let color_branch = if secondary_merge || (arrow_needs_rerouting && !towards_later_branch) {
+        &commit_a.branch
+    } else {
+        &commit_b.branch
+    };
+    let class_index = branch_index
+        .get(color_branch.as_str())
         .copied()
-        .unwrap_or(0);
-    if commit_b.commit_type == COMMIT_TYPE_MERGE
-        && commit_a
-            .id
-            .as_str()
-            .ne(commit_b.parents.first().map(|s| s.as_str()).unwrap_or(""))
-    {
-        color_class_num = branch_index
-            .get(commit_a.branch.as_str())
-            .copied()
-            .unwrap_or(color_class_num);
-    }
+        .unwrap_or(0) as i64;
+    let d = if routing.typography.native().is_some() {
+        let lead = if !vertical && towards_later_branch {
+            native_lr_tag_lead(routing.typography, &commit_b.tags)
+        } else {
+            0.0
+        };
+        native_arrow_path(
+            p1,
+            p2,
+            arrow_needs_rerouting,
+            secondary_merge,
+            lead,
+            vertical,
+            &mut routing.lanes,
+        )
+    } else {
+        classic_arrow_path(
+            p1,
+            p2,
+            arrow_needs_rerouting,
+            secondary_merge,
+            &mut routing.lanes,
+            dir,
+        )?
+    };
+    Some(GitGraphArrowLayout {
+        from: commit_a.id.clone(),
+        to: commit_b.id.clone(),
+        class_index,
+        d,
+    })
+}
 
+fn classic_arrow_path(
+    p1: CommitPosition,
+    p2: CommitPosition,
+    arrow_needs_rerouting: bool,
+    secondary_merge: bool,
+    lanes: &mut Vec<f64>,
+    dir: &str,
+) -> Option<String> {
     let mut line_def: Option<String> = None;
     if arrow_needs_rerouting {
         let arc = "A 10 10, 0, 0, 0,";
@@ -254,10 +380,6 @@ fn draw_arrow(
                     p2.y
                 ));
             } else {
-                color_class_num = branch_index
-                    .get(commit_a.branch.as_str())
-                    .copied()
-                    .unwrap_or(0);
                 line_def = Some(format!(
                     "M {} {} L {} {} {} {} {} L {} {} {} {} {} L {} {}",
                     p1.x,
@@ -296,10 +418,6 @@ fn draw_arrow(
                     p2.y
                 ));
             } else {
-                color_class_num = branch_index
-                    .get(commit_a.branch.as_str())
-                    .copied()
-                    .unwrap_or(0);
                 line_def = Some(format!(
                     "M {} {} L {} {} {} {} {} L {} {} {} {} {} L {} {}",
                     p1.x,
@@ -337,10 +455,6 @@ fn draw_arrow(
                 p2.y
             ));
         } else {
-            color_class_num = branch_index
-                .get(commit_a.branch.as_str())
-                .copied()
-                .unwrap_or(0);
             line_def = Some(format!(
                 "M {} {} L {} {} {} {} {} L {} {} {} {} {} L {} {}",
                 p1.x,
@@ -367,13 +481,7 @@ fn draw_arrow(
 
         if dir == "TB" {
             if p1.x < p2.x {
-                if commit_b.commit_type == COMMIT_TYPE_MERGE
-                    && commit_a.id.as_str().ne(commit_b
-                        .parents
-                        .first()
-                        .map(|s| s.as_str())
-                        .unwrap_or(""))
-                {
+                if secondary_merge {
                     line_def = Some(format!(
                         "M {} {} L {} {} {} {} {} L {} {}",
                         p1.x,
@@ -403,13 +511,7 @@ fn draw_arrow(
             }
 
             if p1.x > p2.x {
-                if commit_b.commit_type == COMMIT_TYPE_MERGE
-                    && commit_a.id.as_str().ne(commit_b
-                        .parents
-                        .first()
-                        .map(|s| s.as_str())
-                        .unwrap_or(""))
-                {
+                if secondary_merge {
                     line_def = Some(format!(
                         "M {} {} L {} {} {} {} {} L {} {}",
                         p1.x,
@@ -443,13 +545,7 @@ fn draw_arrow(
             }
         } else if dir == "BT" {
             if p1.x < p2.x {
-                if commit_b.commit_type == COMMIT_TYPE_MERGE
-                    && commit_a.id.as_str().ne(commit_b
-                        .parents
-                        .first()
-                        .map(|s| s.as_str())
-                        .unwrap_or(""))
-                {
+                if secondary_merge {
                     line_def = Some(format!(
                         "M {} {} L {} {} {} {} {} L {} {}",
                         p1.x,
@@ -479,13 +575,7 @@ fn draw_arrow(
             }
 
             if p1.x > p2.x {
-                if commit_b.commit_type == COMMIT_TYPE_MERGE
-                    && commit_a.id.as_str().ne(commit_b
-                        .parents
-                        .first()
-                        .map(|s| s.as_str())
-                        .unwrap_or(""))
-                {
+                if secondary_merge {
                     line_def = Some(format!(
                         "M {} {} L {} {} {} {} {} L {} {}",
                         p1.x,
@@ -519,13 +609,7 @@ fn draw_arrow(
             }
         } else {
             if p1.y < p2.y {
-                if commit_b.commit_type == COMMIT_TYPE_MERGE
-                    && commit_a.id.as_str().ne(commit_b
-                        .parents
-                        .first()
-                        .map(|s| s.as_str())
-                        .unwrap_or(""))
-                {
+                if secondary_merge {
                     line_def = Some(format!(
                         "M {} {} L {} {} {} {} {} L {} {}",
                         p1.x,
@@ -555,13 +639,7 @@ fn draw_arrow(
             }
 
             if p1.y > p2.y {
-                if commit_b.commit_type == COMMIT_TYPE_MERGE
-                    && commit_a.id.as_str().ne(commit_b
-                        .parents
-                        .first()
-                        .map(|s| s.as_str())
-                        .unwrap_or(""))
-                {
+                if secondary_merge {
                     line_def = Some(format!(
                         "M {} {} L {} {} {} {} {} L {} {}",
                         p1.x,
@@ -596,13 +674,7 @@ fn draw_arrow(
         }
     }
 
-    let d = line_def?;
-    Some(GitGraphArrowLayout {
-        from: commit_a.id.clone(),
-        to: commit_b.id.clone(),
-        class_index: color_class_num as i64,
-        d,
-    })
+    line_def
 }
 
 pub(super) fn layout_gitgraph_diagram_typed(
@@ -628,11 +700,27 @@ pub(super) fn layout_gitgraph_diagram_typed(
     let parallel_commits =
         cfg_bool(effective_config, &["gitGraph", "parallelCommits"]).unwrap_or(false);
     let use_redux_geometry = typography_theme.css_binding().use_redux_geometry;
+    let native = typography_theme.native();
+    let vertical = direction == "TB" || direction == "BT";
 
     // Upstream gitGraph uses SVG `getBBox()` probes for branch label widths and heights while the
     // `drawText(...)` nodes inherit Mermaid's global font config. Preparation resolves that
     // inheritance once so layout and the terminal stylesheet cannot diverge.
     let label_style = typography_theme.branch_label_style();
+    let mut tag_branch_gaps: HashMap<&str, f64> = HashMap::new();
+    if let Some(native) = native.filter(|_| vertical) {
+        for commit in model
+            .commits
+            .iter()
+            .filter(|commit| !commit.tags.is_empty())
+        {
+            let size = typography_theme.native_tag_stack_size(&commit.tags);
+            let reach = size.vertical_right_reach(native.stroke_width, commit.tags.len());
+            let gap = reach + ARROW_RADIUS + native.stroke_width + PADDING_Y;
+            let branch_gap = tag_branch_gaps.entry(&commit.branch).or_default();
+            *branch_gap = branch_gap.max(gap);
+        }
+    }
 
     let mut branches: Vec<GitGraphBranchLayout> = Vec::new();
     let mut branch_pos: HashMap<&str, f64> = HashMap::new();
@@ -662,13 +750,10 @@ pub(super) fn layout_gitgraph_diagram_typed(
             bbox_height: bbox_h.max(0.0),
         });
 
-        pos += 50.0
+        let branch_gap = 50.0
             + if rotate_commit_label { 40.0 } else { 0.0 }
-            + if direction == "TB" || direction == "BT" {
-                bbox_w.max(0.0) / 2.0
-            } else {
-                0.0
-            };
+            + if vertical { bbox_w.max(0.0) / 2.0 } else { 0.0 };
+        pos += branch_gap.max(tag_branch_gaps.get(b.name.as_str()).copied().unwrap_or(0.0));
     }
 
     let commits_by_id: HashMap<&str, &GitGraphCommit> =
@@ -679,6 +764,12 @@ pub(super) fn layout_gitgraph_diagram_typed(
 
     let mut sorted_keys: Vec<&str> = commit_order.iter().map(|c| c.id.as_str()).collect();
     let mirror_parallel_bt_axis = direction == "BT" && parallel_commits;
+    let parent_direction = if mirror_parallel_bt_axis && native.is_some() {
+        // The native BT pass still places commits in chronological order before mirroring.
+        "TB"
+    } else {
+        &direction
+    };
     if direction == "BT" && !mirror_parallel_bt_axis {
         sorted_keys.reverse();
     }
@@ -696,7 +787,7 @@ pub(super) fn layout_gitgraph_diagram_typed(
         if parallel_commits {
             if !commit.parents.is_empty() {
                 if let Some(closest_parent) =
-                    find_closest_parent(&commit.parents, &direction, &commit_pos)
+                    find_closest_parent(&commit.parents, parent_direction, &commit_pos)
                     && let Some(parent_position) = commit_pos.get(closest_parent)
                 {
                     if mirror_parallel_bt_axis {
@@ -707,7 +798,7 @@ pub(super) fn layout_gitgraph_diagram_typed(
                         let current_position = commit_pos
                             .get(commit.id.as_str())
                             .copied()
-                            .unwrap_or(CommitPosition { x: 0.0, y: 0.0 });
+                            .unwrap_or_else(|| point2(0.0, 0.0));
                         cur_pos = current_position.y - COMMIT_STEP;
                     } else {
                         cur_pos = parent_position.x + COMMIT_STEP;
@@ -718,18 +809,35 @@ pub(super) fn layout_gitgraph_diagram_typed(
             }
         }
 
-        let pos_with_offset = if direction == "BT" && parallel_commits {
-            cur_pos
-        } else {
-            cur_pos + LAYOUT_OFFSET
-        };
         let Some(branch_lane) = branch_pos.get(commit.branch.as_str()).copied() else {
             return Err(Error::InvalidModel {
                 message: format!("unknown branch for commit {}: {}", commit.id, commit.branch),
             });
         };
 
-        let (x, y) = if direction == "TB" || direction == "BT" {
+        if !vertical {
+            let lead = native_lr_tag_lead(typography_theme, &commit.tags);
+            if lead > 0.0 {
+                let y = gitgraph_lr_branch_spine_y(branch_lane, use_redux_geometry);
+                for parent in commit
+                    .parents
+                    .iter()
+                    .filter_map(|id| commit_pos.get(id.as_str()))
+                {
+                    if parent.y < y {
+                        // Leave room outside the tag tip for the turn and the source bullet.
+                        cur_pos = cur_pos.max(parent.x + lead + COMMIT_RADIUS - LAYOUT_OFFSET);
+                    }
+                }
+            }
+        }
+
+        let pos_with_offset = if mirror_parallel_bt_axis {
+            cur_pos
+        } else {
+            cur_pos + LAYOUT_OFFSET
+        };
+        let (x, y) = if vertical {
             (branch_lane, pos_with_offset)
         } else {
             (
@@ -737,7 +845,7 @@ pub(super) fn layout_gitgraph_diagram_typed(
                 gitgraph_lr_branch_spine_y(branch_lane, use_redux_geometry),
             )
         };
-        commit_pos.insert(commit.id.as_str(), CommitPosition { x, y });
+        commit_pos.insert(commit.id.as_str(), point2(x, y));
 
         commits.push(GitGraphCommitLayout {
             id: commit.id.clone(),
@@ -778,7 +886,7 @@ pub(super) fn layout_gitgraph_diagram_typed(
         }
     }
 
-    let mut lanes: Vec<f64> = if show_branches {
+    let lanes: Vec<f64> = if show_branches {
         branches
             .iter()
             .map(|branch| {
@@ -791,6 +899,11 @@ pub(super) fn layout_gitgraph_diagram_typed(
             .collect()
     } else {
         Vec::new()
+    };
+    let mut routing = ArrowRouting {
+        lanes,
+        direction: &direction,
+        typography: typography_theme,
     };
 
     let mut arrows: Vec<GitGraphArrowLayout> = Vec::new();
@@ -807,8 +920,7 @@ pub(super) fn layout_gitgraph_diagram_typed(
                 &commits_by_id,
                 &commit_pos,
                 &branch_index,
-                &mut lanes,
-                &direction,
+                &mut routing,
             ) {
                 if typography_theme.native().is_none() {
                     a.class_index = typography_theme
@@ -845,7 +957,11 @@ pub(super) fn layout_gitgraph_diagram_typed(
     }
 
     for c in &commits {
-        let r = if use_redux_geometry { 7.0 } else { 10.0 };
+        let r = if use_redux_geometry {
+            7.0
+        } else {
+            COMMIT_RADIUS
+        };
         min_x = min_x.min(c.x - r);
         min_y = min_y.min(c.y - r);
         max_x = max_x.max(c.x + r);

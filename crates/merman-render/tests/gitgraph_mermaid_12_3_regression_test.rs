@@ -1,3 +1,4 @@
+use kurbo::{Affine, BezPath, Line, PathSeg, Point, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::families::git_graph::GitGraphDiagramModel;
 use merman_model::presentation::RenderSemanticModel;
@@ -8,6 +9,7 @@ use merman_render::model::GitGraphDiagramLayout;
 use merman_render::svg::{
     SvgDebugOptions, SvgOutputPolicy, SvgPipeline, SvgPipelinePreset, SvgRenderOptions,
 };
+use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
 use serde_json::{Value, json};
 
 fn inspect(source: &str) -> (GitGraphDiagramModel, GitGraphDiagramLayout, String) {
@@ -18,6 +20,21 @@ fn inspect_with_pipeline(
     source: &str,
     pipeline: Option<&SvgPipeline>,
 ) -> (GitGraphDiagramModel, GitGraphDiagramLayout, String) {
+    inspect_with_theme(source, pipeline, None)
+}
+
+fn inspect_native(source: &str) -> (GitGraphDiagramModel, GitGraphDiagramLayout, String) {
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    inspect_with_theme(source, None, Some(NativeTheme::new(theme)))
+}
+
+fn inspect_with_theme(
+    source: &str,
+    pipeline: Option<&SvgPipeline>,
+    theme: Option<NativeTheme>,
+) -> (GitGraphDiagramModel, GitGraphDiagramLayout, String) {
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .expect("parse GitGraph")
@@ -27,10 +44,16 @@ fn inspect_with_pipeline(
     };
     let model = model.clone();
     let presentation = parsed.into_presentation();
+    let environment = RenderEnvironment::deterministic();
+    let session = match theme {
+        Some(theme) => environment.begin_session_with_native_theme(theme),
+        None => environment.begin_session(),
+    }
+    .unwrap();
     let artifact = family::prepare(
         &presentation,
         &LayoutOptions::headless_svg_defaults(),
-        RenderEnvironment::deterministic().begin_session().unwrap(),
+        session,
     )
     .expect("prepare GitGraph");
     let projection = artifact.layout_json().expect("GitGraph layout JSON");
@@ -67,6 +90,234 @@ fn has_class(node: roxmltree::Node<'_, '_>, class: &str) -> bool {
             .split_ascii_whitespace()
             .any(|candidate| candidate == class)
     })
+}
+
+fn svg_arrow(
+    document: &roxmltree::Document<'_>,
+    layout: &GitGraphDiagramLayout,
+    from: &str,
+    to: &str,
+) -> BezPath {
+    let arrow = layout
+        .arrows
+        .iter()
+        .find(|arrow| arrow.from == from && arrow.to == to)
+        .unwrap();
+    let path = document
+        .descendants()
+        .find(|node| has_class(*node, "arrow") && node.attribute("d") == Some(&arrow.d))
+        .unwrap();
+    BezPath::from_svg(path.attribute("d").unwrap()).unwrap()
+}
+
+fn tag_polygons(document: &roxmltree::Document<'_>) -> impl Iterator<Item = Vec<Point>> {
+    document
+        .descendants()
+        .filter(|node| has_class(*node, "tag-label-bkg"))
+        .map(|node| {
+            let transform: svgtypes::Transform =
+                node.attribute("transform").unwrap_or("").parse().unwrap();
+            let transform = Affine::new([
+                transform.a,
+                transform.b,
+                transform.c,
+                transform.d,
+                transform.e,
+                transform.f,
+            ]);
+            svgtypes::PointsParser::from(node.attribute("points").unwrap())
+                .map(|point| transform * Point::from(point))
+                .collect()
+        })
+}
+
+fn assert_arrow_clears_tag(path: &BezPath, points: &[Point]) {
+    for (&start, &end) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let side = Line::new(start, end);
+        assert!(
+            path.segments()
+                .all(|segment| segment.intersect_line(side).is_empty()),
+            "route intersects the tag polygon {points:?}: {}",
+            path.to_svg()
+        );
+    }
+}
+
+#[test]
+fn native_vertical_bypass_uses_the_free_branch_midpoint() {
+    let main = "W".repeat(55);
+    for direction in ["TB", "BT"] {
+        let source = configured(
+            json!({"gitGraph": {"rotateCommitLabel": false, "mainBranchName": main}}),
+            &format!(
+                "gitGraph {direction}:\ncommit id:\"root\"\nbranch a\ncommit id:\"a1\"\n\
+                 checkout {main}\ncommit id:\"m1\"\ncheckout a\ncommit id:\"a2\"\n\
+                 merge {main} id:\"joined\"\n"
+            ),
+        );
+        let (_, layout, svg) = inspect_native(&source);
+        let parent = layout.commits.iter().find(|c| c.id == "m1").unwrap();
+        let merge = layout.commits.iter().find(|c| c.id == "joined").unwrap();
+        let midpoint = parent.x.midpoint(merge.x);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let path = svg_arrow(&document, &layout, "m1", "joined");
+        assert!(
+            path.segments()
+                .any(|segment| matches!(segment, PathSeg::Line(line)
+                    if (line.p0.x - midpoint).abs() < 1e-6 && (line.p1.x - midpoint).abs() < 1e-6
+                )),
+            "{direction}: expected bypass at x={midpoint}, got {}",
+            path.to_svg()
+        );
+    }
+}
+
+const TAGGED_MERGE_HISTORY: &str = concat!(
+    "commit id:\"base\"\nbranch side\ncommit id:\"fork\"\ncheckout main\n",
+    "commit id:\"mainline\"\ncheckout side\nmerge main id:\"join\"",
+);
+
+#[test]
+fn native_lr_routes_approach_from_beside_the_measured_tag() {
+    let cases = [
+        (TAGGED_MERGE_HISTORY, "mainline", "join", "release"),
+        (
+            TAGGED_MERGE_HISTORY,
+            "mainline",
+            "join",
+            "stable release package migration window",
+        ),
+        (
+            "commit id:\"base\"\nbranch side\ncommit id:\"fork\"",
+            "base",
+            "fork",
+            "stable release package migration window",
+        ),
+    ];
+    for (history, from, to, tag) in cases {
+        let source = format!("gitGraph\n{history} tag:\"{tag}\"\n");
+        let (_, layout, svg) = inspect_native(&source);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let path = svg_arrow(&document, &layout, from, to);
+        let points = tag_polygons(&document).next().unwrap();
+        assert_arrow_clears_tag(&path, &points);
+        let parent = layout.commits.iter().find(|c| c.id == from).unwrap();
+        let child = layout.commits.iter().find(|c| c.id == to).unwrap();
+        let bounds = path.bounding_box();
+        assert!(bounds.x0 >= parent.x - 1e-6 && bounds.x1 <= child.x + 1e-6);
+    }
+}
+
+#[test]
+fn native_parallel_vertical_merges_advance_past_both_parents() {
+    for direction in ["TB", "BT"] {
+        let source = configured(
+            json!({"gitGraph": {"parallelCommits": true, "rotateCommitLabel": false}}),
+            &format!(
+                "gitGraph {direction}:\n{}\n",
+                TAGGED_MERGE_HISTORY.replace("checkout side", "commit id:\"main2\"\ncheckout side")
+            ),
+        );
+        let (_, layout, svg) = inspect_native(&source);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let merge = layout.commits.iter().find(|c| c.id == "join").unwrap();
+        for parent in ["fork", "main2"] {
+            let commit = layout.commits.iter().find(|c| c.id == parent).unwrap();
+            let progress = if direction == "BT" {
+                commit.y - merge.y
+            } else {
+                merge.y - commit.y
+            };
+            assert!(
+                progress > 0.0,
+                "{direction}: {parent} at {}, join at {}",
+                commit.y,
+                merge.y
+            );
+            let bounds = svg_arrow(&document, &layout, parent, "join").bounding_box();
+            assert!(bounds.y0 >= commit.y.min(merge.y) - 1e-6);
+            assert!(bounds.y1 <= commit.y.max(merge.y) + 1e-6);
+        }
+    }
+}
+
+#[test]
+fn native_title_margin_clears_the_emitted_tags() {
+    let source = concat!(
+        "---\ntitle: Release history\nconfig: {gitGraph: {titleTopMargin: 6}}\n---\n",
+        "gitGraph\ncommit id:\"base\" tag:\"release\"\n",
+    );
+    let (_, _, svg) = inspect_native(source);
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let title = document
+        .descendants()
+        .find(|node| has_class(*node, "gitTitleText"))
+        .unwrap();
+    let baseline = title.attribute("y").unwrap().parse::<f64>().unwrap();
+    let tag_top = tag_polygons(&document)
+        .next()
+        .unwrap()
+        .iter()
+        .map(|p| p.y)
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        baseline + 6.0 <= tag_top,
+        "title baseline {baseline}, tag top {tag_top}"
+    );
+}
+
+#[test]
+fn native_vertical_tag_stacks_stay_inside_their_branch_gap() {
+    for direction in ["TB", "BT"] {
+        let source = format!(
+            "gitGraph {direction}:\n{TAGGED_MERGE_HISTORY} \
+             tag:\"release\" tag:\"second\" tag:\"third\"\nbranch next\ncommit id:\"next1\"\n"
+        );
+        let (_, layout, svg) = inspect_native(&source);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let merge = layout.commits.iter().find(|c| c.id == "join").unwrap();
+        let next = layout.commits.iter().find(|c| c.id == "next1").unwrap();
+        let outgoing = svg_arrow(&document, &layout, "join", "next1");
+        let polygons = tag_polygons(&document).collect::<Vec<_>>();
+        assert_eq!(polygons.len(), 3);
+        let mut previous_normal_min = f64::INFINITY;
+        for polygon in polygons {
+            assert_arrow_clears_tag(&outgoing, &polygon);
+            assert!(
+                polygon.iter().all(|p| merge.x < p.x && p.x < next.x),
+                "{direction}: tag crosses a branch axis: {polygon:?}"
+            );
+            // Project onto the normal to the 45-degree tag baseline.
+            assert!(polygon.iter().all(|p| p.y - p.x < previous_normal_min));
+            previous_normal_min = polygon
+                .iter()
+                .map(|p| p.y - p.x)
+                .fold(f64::INFINITY, f64::min);
+        }
+    }
+}
+
+#[test]
+fn cherry_pick_keeps_mermaid_class_and_uses_native_branch_ink() {
+    let source = concat!(
+        "gitGraph\ncommit id:\"base\"\nbranch side\ncommit id:\"fork\"\n",
+        "checkout main\ncherry-pick id:\"fork\" tag:\"release\"\n",
+    );
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let ink = theme.family("gitGraph").data.ink(0).to_string();
+    let (_, _, classic) = inspect(source);
+    let (_, _, native) = inspect_with_theme(source, None, Some(NativeTheme::new(theme)));
+    for (svg, fill) in [(classic, None), (native, Some(ink.as_str()))] {
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let outline = document
+            .descendants()
+            .find(|node| node.has_tag_name("circle") && has_class(*node, "commit-cherry-pick"))
+            .unwrap();
+        assert_eq!(outline.attribute("fill"), fill);
+        assert!(!has_class(outline, "commit0"));
+    }
 }
 
 fn branch_history(count: usize) -> String {
