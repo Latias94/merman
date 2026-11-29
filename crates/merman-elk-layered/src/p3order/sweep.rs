@@ -272,6 +272,14 @@ impl BarycenterSweepWork<'_> {
         charge_barycenter_work(self.control, units)
     }
 
+    fn model_order_control(&mut self) -> Option<&mut dyn WorkControl> {
+        match self.allowance {
+            BarycenterSweepAllowance::Prepaid => None,
+            BarycenterSweepAllowance::Deferred { .. }
+            | BarycenterSweepAllowance::Computed { .. } => Some(&mut *self.control),
+        }
+    }
+
     /// Price the single graph before its first reordering. Its sweeps preserve layer
     /// membership, constraints and reference counts, so later attempts reuse the price.
     fn sweep_units(
@@ -642,8 +650,13 @@ impl HierarchySweep {
         if should_set_first_layer_order {
             work.charge(first_layer_work)?;
             self.with_barycenter_heuristic(root, info_index, |heuristic, graph, order| {
-                heuristic.set_first_layer_order(graph, order, is_forward_sweep);
-            });
+                heuristic.set_first_layer_order(
+                    graph,
+                    order,
+                    is_forward_sweep,
+                    &mut work.model_order_control(),
+                )
+            })?;
         } else {
             is_forward_sweep = first_try_with_initial_order;
         }
@@ -655,7 +668,8 @@ impl HierarchySweep {
             is_forward_sweep,
             true,
             first_try_with_initial_order,
-        );
+            &mut work.model_order_control(),
+        )?;
 
         work.charge(work.count)?;
         let mut crossings_in_graph = self.count_current_crossing_score(
@@ -684,7 +698,8 @@ impl HierarchySweep {
                 is_forward_sweep,
                 false,
                 false,
-            );
+                &mut work.model_order_control(),
+            )?;
             work.charge(work.count)?;
             crossings_in_graph = self.count_current_crossing_score(
                 root,
@@ -709,10 +724,11 @@ impl HierarchySweep {
         forward: bool,
         first_sweep: bool,
         try_with_initial_order: bool,
-    ) -> bool {
+        model_order_work: &mut Option<&mut dyn WorkControl>,
+    ) -> Result<bool, WorkError> {
         let length = self.infos[info_index].current_node_order.len();
         if length == 0 {
-            return false;
+            return Ok(false);
         }
 
         self.with_barycenter_heuristic(root, info_index, |heuristic, graph, order| {
@@ -733,8 +749,10 @@ impl HierarchySweep {
             let free_layer_index = index as usize;
             let first_sweep_for_heuristic = first_sweep && !try_with_initial_order;
             let should_debug = self.debug_trace.is_some();
-            let layer_debug =
-                self.with_barycenter_heuristic(root, info_index, |heuristic, graph, order| {
+            let layer_debug = self.with_barycenter_heuristic(
+                root,
+                info_index,
+                |heuristic, graph, order| -> Result<_, WorkError> {
                     let graph_id = graph.id.clone();
                     let before = if should_debug {
                         Some(debug_barycenter_layer(
@@ -751,7 +769,8 @@ impl HierarchySweep {
                         free_layer_index,
                         forward,
                         first_sweep_for_heuristic,
-                    );
+                        model_order_work,
+                    )?;
                     let after = if before.is_some() {
                         Some(debug_barycenter_layer(
                             graph,
@@ -767,7 +786,7 @@ impl HierarchySweep {
                         free_layer_index,
                         forward,
                     );
-                    before
+                    Ok(before
                         .zip(after)
                         .map(|(before, after)| HierarchySweepLayerDebug {
                             graph_id,
@@ -781,8 +800,9 @@ impl HierarchySweep {
                                 }),
                             before,
                             after,
-                        })
-                });
+                        }))
+                },
+            )?;
             if let Some(layer_debug) = layer_debug
                 && let Some(trace) = self.debug_trace.as_mut()
             {
@@ -795,7 +815,7 @@ impl HierarchySweep {
         }
 
         self.changed.insert(info_index);
-        improved
+        Ok(improved)
     }
 
     fn sweep_reducing_crossings_greedy(
@@ -908,9 +928,10 @@ impl HierarchySweep {
                             root,
                             child_info_index,
                             |heuristic, graph, order| {
-                                heuristic.set_first_layer_order(graph, order, forward);
+                                heuristic.set_first_layer_order(graph, order, forward, &mut None)
                             },
-                        );
+                        )
+                        .expect("the compound processor prepaid child model-order work");
                     }
                     CrossMinType::OneSidedGreedySwitch | CrossMinType::TwoSidedGreedySwitch => {
                         let mut heuristic = GreedySwitchHeuristic::new(self.cross_min_type);
@@ -925,13 +946,16 @@ impl HierarchySweep {
         }
 
         let improved = match self.cross_min_type {
-            CrossMinType::Barycenter => self.sweep_reducing_crossings_barycenter(
-                root,
-                child_info_index,
-                forward,
-                first_sweep,
-                false,
-            ),
+            CrossMinType::Barycenter => self
+                .sweep_reducing_crossings_barycenter(
+                    root,
+                    child_info_index,
+                    forward,
+                    first_sweep,
+                    false,
+                    &mut None,
+                )
+                .expect("the compound processor prepaid child sweep work"),
             CrossMinType::OneSidedGreedySwitch | CrossMinType::TwoSidedGreedySwitch => {
                 let mut heuristic = GreedySwitchHeuristic::new(self.cross_min_type);
                 self.sweep_reducing_crossings_greedy(
@@ -1353,11 +1377,17 @@ impl BarycenterHeuristic {
         }
     }
 
-    fn set_first_layer_order(&mut self, graph: &LGraph, order: &mut [Vec<usize>], forward: bool) {
+    fn set_first_layer_order(
+        &mut self,
+        graph: &LGraph,
+        order: &mut [Vec<usize>],
+        forward: bool,
+        model_order_work: &mut Option<&mut dyn WorkControl>,
+    ) -> Result<(), WorkError> {
         let Some(layer) = order.get_mut(first_index(forward, order.len())) else {
-            return;
+            return Ok(());
         };
-        self.minimize_layer(graph, layer, false, true, forward);
+        self.minimize_layer(graph, layer, false, true, forward, model_order_work)
     }
 
     fn minimize_crossings(
@@ -1367,7 +1397,8 @@ impl BarycenterHeuristic {
         free_layer_index: usize,
         forward: bool,
         is_first_sweep: bool,
-    ) {
+        model_order_work: &mut Option<&mut dyn WorkControl>,
+    ) -> Result<(), WorkError> {
         if !is_first_layer(order, free_layer_index, forward) {
             let fixed_layer_index = if forward {
                 free_layer_index - 1
@@ -1393,7 +1424,8 @@ impl BarycenterHeuristic {
             pre_ordered,
             false,
             forward,
-        );
+            model_order_work,
+        )
     }
 
     fn minimize_layer(
@@ -1403,7 +1435,8 @@ impl BarycenterHeuristic {
         pre_ordered: bool,
         randomize: bool,
         forward: bool,
-    ) {
+        model_order_work: &mut Option<&mut dyn WorkControl>,
+    ) -> Result<(), WorkError> {
         if randomize {
             self.randomize_barycenters(layer);
         } else {
@@ -1413,7 +1446,7 @@ impl BarycenterHeuristic {
 
         if layer.len() > 1 {
             if self.force_node_model_order {
-                self.insertion_sort_by_model_order(graph, layer);
+                self.insertion_sort_by_model_order(graph, layer, model_order_work)?;
             } else {
                 layer.sort_by(|left, right| {
                     let left = self.states.get(left).and_then(|state| state.barycenter);
@@ -1423,22 +1456,36 @@ impl BarycenterHeuristic {
                 resolve_forster_constraints(graph, layer, &mut self.states);
             }
         }
+        Ok(())
     }
 
-    fn insertion_sort_by_model_order(&mut self, graph: &LGraph, layer: &mut [usize]) {
-        for index in 1..layer.len() {
+    fn insertion_sort_by_model_order(
+        &mut self,
+        graph: &LGraph,
+        layer: &mut [usize],
+        work: &mut Option<&mut dyn WorkControl>,
+    ) -> Result<(), WorkError> {
+        let result = (1..layer.len()).try_for_each(|index| {
             let node = layer[index];
             let mut insert_at = index;
             while insert_at > 0
-                && self.compare_model_order_nodes(graph, layer[insert_at - 1], node)
+                && self.compare_model_order_nodes(graph, layer[insert_at - 1], node, work)?
                     == std::cmp::Ordering::Greater
             {
-                layer[insert_at] = layer[insert_at - 1];
                 insert_at -= 1;
             }
-            layer[insert_at] = node;
-        }
+            if insert_at < index {
+                // The search reads the same predecessors as insertion by shifting.
+                // Commit the whole placement after admission so a failure leaves a permutation.
+                if let Some(control) = work.as_mut() {
+                    charge_barycenter_work(*control, index - insert_at + 1)?;
+                }
+                layer[insert_at..=index].rotate_right(1);
+            }
+            Ok(())
+        });
         self.relations.clear();
+        result
     }
 
     fn compare_model_order_nodes(
@@ -1446,7 +1493,11 @@ impl BarycenterHeuristic {
         graph: &LGraph,
         first: usize,
         second: usize,
-    ) -> std::cmp::Ordering {
+        work: &mut Option<&mut dyn WorkControl>,
+    ) -> Result<std::cmp::Ordering, WorkError> {
+        if let Some(control) = work.as_mut() {
+            charge_barycenter_work(*control, 1)?;
+        }
         if [first, second].into_iter().any(|node| {
             matches!(
                 graph.layerless_nodes[node].layer_constraint,
@@ -1454,10 +1505,10 @@ impl BarycenterHeuristic {
                     | crate::options::LayerConstraint::LastSeparate
             )
         }) {
-            return std::cmp::Ordering::Equal;
+            return Ok(std::cmp::Ordering::Equal);
         }
         if let Some(ordering) = self.transitive_ordering(first, second) {
-            return ordering;
+            return Ok(ordering);
         }
 
         if let (Some(first_order), Some(second_order)) = (
@@ -1466,16 +1517,16 @@ impl BarycenterHeuristic {
         ) {
             let ordering = first_order.cmp(&second_order);
             if ordering != std::cmp::Ordering::Equal {
-                self.update_model_order_associations(first, second, ordering);
-                return ordering;
+                self.update_model_order_associations(first, second, ordering, work)?;
+                return Ok(ordering);
             }
         }
 
         let first_barycenter = self.states.get(&first).and_then(|state| state.barycenter);
         let second_barycenter = self.states.get(&second).and_then(|state| state.barycenter);
         let ordering = compare_barycenters(first_barycenter, second_barycenter);
-        self.update_model_order_associations(first, second, ordering);
-        ordering
+        self.update_model_order_associations(first, second, ordering, work)?;
+        Ok(ordering)
     }
 
     fn transitive_ordering(&self, first: usize, second: usize) -> Option<std::cmp::Ordering> {
@@ -1487,12 +1538,19 @@ impl BarycenterHeuristic {
         first: usize,
         second: usize,
         ordering: std::cmp::Ordering,
-    ) {
-        match ordering {
-            std::cmp::Ordering::Less => self.relations.update(first, second),
-            std::cmp::Ordering::Greater => self.relations.update(second, first),
-            std::cmp::Ordering::Equal => {}
+        work: &mut Option<&mut dyn WorkControl>,
+    ) -> Result<(), WorkError> {
+        let (bigger, smaller) = match ordering {
+            std::cmp::Ordering::Less => (first, second),
+            std::cmp::Ordering::Greater => (second, first),
+            std::cmp::Ordering::Equal => return Ok(()),
+        };
+        if let Some(control) = work.as_mut() {
+            let units = self.relations.update_work(bigger, smaller, *control)?;
+            charge_barycenter_work(*control, units)?;
         }
+        self.relations.update(bigger, smaller);
+        Ok(())
     }
 
     fn randomize_barycenters(&mut self, nodes: &[usize]) {
@@ -2035,7 +2093,8 @@ fn minimize_crossings_with_counter(
             graph,
             &mut graph_info.current_node_order,
             is_forward_sweep,
-        );
+            &mut Some(&mut *work_control),
+        )?;
     } else {
         is_forward_sweep = first_try_with_initial_order;
     }
@@ -2121,7 +2180,8 @@ fn sweep_reducing_crossings(
             free_layer_index,
             forward,
             first_sweep,
-        );
+            &mut Some(&mut *work_control),
+        )?;
         heuristic
             .port_distributor
             .distribute_ports_while_sweeping_with_work_control(

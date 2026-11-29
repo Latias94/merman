@@ -98,16 +98,8 @@ pub(super) fn barycenter_layer_work(graph: &LGraph, layer: &[usize]) -> Result<u
             work = checked_sum([work, port.incoming_edges.len(), port.outgoing_edges.len()])?;
         }
     }
-    if graph.options.force_node_model_order {
-        // Only this layer participates in insertion sorting and transitive relation updates.
-        work = checked_add(
-            work,
-            checked_mul(
-                pairs,
-                checked_sum([checked_mul(pairs, 4)?, checked_mul(nodes, 8)?, 16])?,
-            )?,
-        )?;
-    } else {
+    // Forced insertion owns its comparison, relation and placement charges.
+    if !graph.options.force_node_model_order {
         // Forster's layout-unit discovery scans the layer for adjacent normal nodes.
         work = checked_add(work, checked_mul(pairs, 2)?)?;
         if constraints > 0 || has_layout_units {
