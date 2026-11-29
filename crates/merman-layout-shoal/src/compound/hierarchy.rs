@@ -254,15 +254,25 @@ impl AuthoredLevels {
 
 // Width turns honor authored directions even where the natural trial inherited a crossed scope.
 pub(crate) fn authored_directions(
-    groups: &[GroupSpec],
-    root_direction: Direction,
+    graph: &Graph,
     work: &mut Work<'_>,
 ) -> LayoutResult<AuthoredLevels> {
+    let groups = &graph.groups;
+    let root_direction = graph.direction;
     let parents = normalize_parents(groups, work)?;
     work.charge(parents.len())?;
     let mut directions = reserved(parents.len())?;
     directions.extend(groups.iter().map(|group| group.direction));
     directions.push(Some(root_direction));
+    // Lane shells are flattened into the root. Nested groups inherit the root flow
+    // through the shell, including when the source supplied a shell direction.
+    for lane in &graph.lane_order {
+        work.visit(1)?;
+        let direction = directions[..groups.len()].get_mut(lane.0 as usize).ok_or(
+            LayoutError::InvalidInput("swimlane is outside the group array"),
+        )?;
+        *direction = Some(root_direction);
+    }
     let mut path = Vec::new();
     for start in 0..groups.len() {
         work.visit(1)?;

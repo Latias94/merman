@@ -448,7 +448,10 @@ fn port_profile(node: &StateNode, size: Size, style_plan: &StateStylePlan) -> Sh
         .and_then(StateNodeStylePlan::radius_override);
     match node.shape.as_str() {
         "stateStart" | "stateEnd" => ShapePortProfile::ellipse(width, height),
-        "choice" => ShapePortProfile::diamond(width, height),
+        "choice" => ShapePortProfile::diamond(width, height)
+            // Spread contacts as far as the midpoint of each sloped face.
+            .with_port_span(Side::Top, width / 2.0)
+            .with_port_span(Side::Left, height / 2.0),
         "rect" | "rectWithTitle" | "note" => {
             let default_radius = match node.shape.as_str() {
                 "rect" if style_plan.compatibility().diagram_look() == "handDrawn" => 5.0,
@@ -600,8 +603,104 @@ mod tests {
     use super::*;
     use crate::environment::RenderEnvironment;
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use kurbo::{BezPath, ParamCurve};
+    use kurbo::{BezPath, ParamCurve, PathEl};
     use merman_core::{MermaidEngine, ParseOptions};
+
+    fn render_hand_drawn_choice(direction: &str) -> String {
+        let source = format!(
+            "---\nconfig:\n  layout: shoal\n  look: handDrawn\n  handDrawnSeed: 73\n---\n\
+             stateDiagram-v2\ndirection {direction}\n[*] --> Active\nstate Active {{\n\
+             [*] --> Ready\n}}\nstate Check <<choice>>\nActive --> Check : shutdown\n\
+             Check --> Active : retry\nCheck --> [*]\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        crate::family::prepare(
+            &parsed,
+            &crate::LayoutOptions::headless_svg_defaults(),
+            RenderEnvironment::deterministic().begin_session().unwrap(),
+        )
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap()
+        .svg()
+        .to_owned()
+    }
+
+    #[test]
+    fn hand_drawn_starts_share_one_closed_fill_and_stroke_contour() {
+        let svg = render_hand_drawn_choice("TB");
+        let document = crate::xml_dom::Document::parse(&svg).unwrap();
+        let starts: Vec<_> = document
+            .descendants()
+            .filter(|node| {
+                node.attribute("data-id")
+                    .is_some_and(|id| id.ends_with("_start"))
+            })
+            .collect();
+        assert_eq!(starts.len(), 2);
+        for node in starts {
+            let paths: Vec<_> = node
+                .descendants()
+                .filter_map(|node| node.attribute("d"))
+                .collect();
+            assert_eq!(paths.len(), 2);
+            assert_eq!(paths[0], paths[1]);
+            let path = BezPath::from_svg(paths[0]).unwrap();
+            assert_eq!(paths[0].matches('M').count(), 1);
+            assert_eq!(path.elements().last(), Some(&PathEl::ClosePath));
+            for (x, y) in [(7.0, 0.0), (0.0, 7.0), (-7.0, 0.0), (0.0, -7.0)] {
+                assert!(
+                    path.segments()
+                        .any(|segment| segment.start() == (x, y).into())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn choice_spreads_opposing_transitions_along_the_diamond() {
+        for direction in ["TB", "LR"] {
+            let svg = render_hand_drawn_choice(direction);
+            let document = crate::xml_dom::Document::parse(&svg).unwrap();
+            let choice = document
+                .descendants()
+                .find(|node| node.attribute("data-id") == Some("Check"))
+                .unwrap();
+            let center: svgtypes::Transform =
+                choice.attribute("transform").unwrap().parse().unwrap();
+            let points = |id| {
+                let path = document
+                    .descendants()
+                    .find(|node| node.has_tag_name("path") && node.attribute("data-id") == Some(id))
+                    .unwrap();
+                serde_json::from_slice::<Vec<LayoutPoint>>(
+                    &STANDARD
+                        .decode(path.attribute("data-points").unwrap())
+                        .unwrap(),
+                )
+                .unwrap()
+            };
+            let incoming = points("edge2").pop().unwrap();
+            let outgoing = points("edge3").remove(0);
+            for point in [&incoming, &outgoing] {
+                let distance = (point.x - center.e).abs() + (point.y - center.f).abs();
+                assert!((distance - 14.0).abs() < 1e-6, "{direction} {point:?}");
+            }
+            let spread = if direction == "TB" {
+                incoming.x - outgoing.x
+            } else {
+                incoming.y - outgoing.y
+            };
+            assert!(
+                spread.abs() >= 8.0,
+                "{direction} choice port separation is {spread}px"
+            );
+        }
+    }
 
     #[test]
     fn neo_group_endpoint_and_stitch_reach_the_painted_corner() {

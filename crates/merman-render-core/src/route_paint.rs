@@ -227,24 +227,25 @@ fn step_level(
     style: RouteStyle,
     from: f64,
     to: f64,
-    markers: (Option<Marker>, Option<Marker>),
+    terminals: (Option<&Terminal>, Option<&Terminal>),
+    existing_level: Option<f64>,
 ) -> f64 {
     let delta = to - from;
     let sign = delta.signum();
     let trims = (
-        markers.0.map_or(0.0, |m| m.trim),
-        markers.1.map_or(0.0, |m| m.trim),
+        terminals.0.map_or(0.0, |end| end.marker.trim),
+        terminals.1.map_or(0.0, |end| end.marker.trim),
     );
     let available = (delta.abs() - trims.0 - trims.1).max(0.0);
     let inset = STEP_INSET.min(available / 4.0);
     let offset = match style {
         RouteStyle::StepBefore => trims.0 + inset,
         RouteStyle::StepAfter => delta.abs() - trims.1 - inset,
-        _ => delta.abs() * 0.5,
+        _ => existing_level.map_or(delta.abs() * 0.5, |level| sign * (level - from)),
     };
-    let reserved = |m: Option<Marker>| m.map_or(0.0, |m| m.trim + m.lead(false));
-    let lo = reserved(markers.0);
-    let hi = delta.abs() - reserved(markers.1);
+    let reserved = |end: Option<&Terminal>| end.map_or(0.0, |end| end.marker.trim + end.lead());
+    let lo = reserved(terminals.0);
+    let hi = delta.abs() - reserved(terminals.1);
     from + sign
         * if lo <= hi {
             offset.clamp(lo, hi)
@@ -253,38 +254,86 @@ fn step_level(
         }
 }
 
+#[derive(Clone, Copy)]
+struct StepCrossbar {
+    from: f64,
+    level: f64,
+    to: f64,
+    axis: Axis,
+}
+
+impl StepCrossbar {
+    fn from_knots(knots: &[RoutePoint]) -> Option<Self> {
+        let [a, b, c, d] = *knots else { return None };
+        if a.x == b.x && b.y == c.y && c.x == d.x {
+            Some(Self {
+                from: a.y,
+                level: b.y,
+                to: d.y,
+                axis: Axis::Vertical,
+            })
+        } else if a.y == b.y && b.x == c.x && c.y == d.y {
+            Some(Self {
+                from: a.x,
+                level: b.x,
+                to: d.x,
+                axis: Axis::Horizontal,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn follows(self, normal: Vec2) -> bool {
+        let sign = match self.axis {
+            Axis::Horizontal => normal.x,
+            Axis::Vertical => normal.y,
+        };
+        sign * (self.level - self.from) > 0.0 && sign * (self.to - self.level) > 0.0
+    }
+}
+
 /// v13 moves an existing four-point step only when its crossbar lies between the ends,
 /// both endpoints are real terminals (not a compound border stitch), and the relocated
 /// segments remain clear of obstacles.
 fn move_step(
     style: RouteStyle,
     knots: &mut [RoutePoint],
-    markers: (Marker, Marker),
+    crossbar: StepCrossbar,
+    terminals: (&Terminal, &Terminal),
     clearance: Option<EdgeClearance<'_>>,
-) {
-    let [a, b, c, d] = *knots else { return };
-    if style == RouteStyle::Step {
-        return;
-    }
-    let (from, level, to, vertical) = if a.x == b.x && b.y == c.y && c.x == d.x {
-        (a.y, b.y, d.y, true)
-    } else if a.y == b.y && b.x == c.x && c.y == d.y {
-        (a.x, b.x, d.x, false)
-    } else {
-        return;
-    };
+) -> Result<(), RoutePaintError> {
+    let [a, b, c, d] = *knots else { return Ok(()) };
+    let StepCrossbar {
+        from,
+        level,
+        to,
+        axis,
+    } = crossbar;
+    let shortened = terminals.0.lead_limit.is_finite();
     let sign = (to - from).signum();
-    if sign * (level - from) <= markers.0.trim || sign * (to - level) <= markers.1.trim {
-        return;
+    if !shortened
+        && (!matches!(style, RouteStyle::StepBefore | RouteStyle::StepAfter)
+            || sign * (level - from) <= terminals.0.marker.trim
+            || sign * (to - level) <= terminals.1.marker.trim)
+    {
+        return Ok(());
     }
-    let level = step_level(style, from, to, (Some(markers.0), Some(markers.1)));
+    let ends = (Some(terminals.0), Some(terminals.1));
+    let next_level = step_level(style, from, to, ends, Some(level));
+    if (next_level - level).abs() <= ALIGN_EPS {
+        return Ok(());
+    }
     let (mut next_b, mut next_c) = (b, c);
-    if vertical {
-        next_b.y = level;
-        next_c.y = level;
-    } else {
-        next_b.x = level;
-        next_c.x = level;
+    match axis {
+        Axis::Horizontal => {
+            next_b.x = next_level;
+            next_c.x = next_level;
+        }
+        Axis::Vertical => {
+            next_b.y = next_level;
+            next_c.y = next_level;
+        }
     }
     if let Some(clearance) = clearance {
         let candidate = [a, next_b, next_c, d];
@@ -292,18 +341,25 @@ fn move_step(
             .windows(2)
             .any(|seg| clearance.blocks_line(position(seg[0]), position(seg[1])))
         {
-            return;
+            if shortened
+                && (step_level(RouteStyle::Step, from, to, ends, Some(level)) - level).abs()
+                    > ALIGN_EPS
+            {
+                return Err(RoutePaintError::NoClearDetour);
+            }
+            return Ok(());
         }
     }
     knots[1] = next_b;
     knots[2] = next_c;
+    Ok(())
 }
 
 fn steps(
     out: &mut Vec<RoutePoint>,
     style: RouteStyle,
     route: &[RoutePoint],
-    markers: (Option<Marker>, Option<Marker>),
+    terminals: (Option<&Terminal>, Option<&Terminal>),
     clearance: Option<EdgeClearance<'_>>,
 ) {
     out.clear();
@@ -313,9 +369,9 @@ fn steps(
         let [a, b] = [pair[0], pair[1]];
         if !aligned(position(a), position(b)) {
             let ends = (
-                if i == 0 { markers.0 } else { None },
+                if i == 0 { terminals.0 } else { None },
                 if i + 2 == route.len() {
-                    markers.1
+                    terminals.1
                 } else {
                     None
                 },
@@ -331,11 +387,11 @@ fn steps(
             ) {
                 let (p, q) = match b.axis {
                     Axis::Vertical => {
-                        let y = step_level(candidate, a.y, b.y, ends);
+                        let y = step_level(candidate, a.y, b.y, ends, None);
                         (RoutePoint { y, ..a }, RoutePoint { y, ..b })
                     }
                     Axis::Horizontal => {
-                        let x = step_level(candidate, a.x, b.x, ends);
+                        let x = step_level(candidate, a.x, b.x, ends, None);
                         (RoutePoint { x, ..a }, RoutePoint { x, ..b })
                     }
                 };
@@ -1197,11 +1253,13 @@ fn draw_body<E>(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 struct Terminal {
     tip: Point,
     normal: Vec2,
     marker: Marker,
     smooth: bool,
+    lead_limit: f64,
 }
 
 impl Marker {
@@ -1229,6 +1287,7 @@ impl Terminal {
             normal: outward(side),
             marker,
             smooth,
+            lead_limit: f64::INFINITY,
         }
     }
 
@@ -1241,7 +1300,7 @@ impl Terminal {
     }
 
     fn lead(&self) -> f64 {
-        self.marker.lead(self.smooth)
+        self.marker.lead(self.smooth).min(self.lead_limit)
     }
 
     fn covers(&self, knot: RoutePoint) -> bool {
@@ -1628,6 +1687,54 @@ fn draw_section<E>(
             .then_some(())
             .ok_or(RoutePaintError::InvalidGeometry.into());
     }
+    let mut start = terminals.0.copied();
+    let mut end = terminals.1.copied();
+    let crossbar = if style.stepped() || style == RouteStyle::Linear {
+        StepCrossbar::from_knots(route)
+    } else {
+        None
+    };
+    if let (Some(start), Some(end)) = (&mut start, &mut end)
+        && start.normal == -end.normal
+        && (route.len() == 2 || crossbar.is_some_and(|step| step.follows(start.normal)))
+    {
+        let gap = (end.shaft_end() - start.shaft_end()).dot(start.normal);
+        // The two marker footprints consume the same runway. A reversed shaft would put both
+        // SVG markers on the wrong side of their reference points.
+        let on_axis = (end.tip - start.tip).cross(start.normal).abs() <= ALIGN_EPS;
+        if gap < 0.0 || gap == 0.0 && on_axis {
+            return Err(RoutePaintError::InvalidGeometry.into());
+        }
+        let required = start.marker.depth + end.marker.depth;
+        if on_axis {
+            // Opposed markers can share this one straight segment up to its full length.
+            if gap < start.marker.depth.max(end.marker.depth) {
+                return Err(RoutePaintError::InvalidGeometry.into());
+            }
+            let blocked = (style.stepped() || style == RouteStyle::Linear)
+                && clearance.is_some_and(|guard| guard.blocks_line(pen.at, end.shaft_end()));
+            if !blocked {
+                pen.start_path(2, RouteStyle::Linear)?;
+                return pen.line(end.shaft_end());
+            }
+            if gap <= required {
+                return Err(RoutePaintError::NoClearDetour.into());
+            }
+        }
+        if start.lead() + end.lead() >= gap {
+            let free_run = gap - required;
+            if free_run < 0.0 {
+                return Err(RoutePaintError::InvalidGeometry.into());
+            }
+            start.lead_limit = start.marker.depth + free_run / 4.0;
+            end.lead_limit = end.marker.depth + free_run / 4.0;
+        }
+    }
+
+    let terminals = (start.as_ref(), end.as_ref());
+    if let (Some(step), (Some(start), Some(end))) = (crossbar, terminals) {
+        move_step(style, route, step, (start, end), clearance)?;
+    }
     if style.stepped() {
         if style != RouteStyle::Step
             && terminals.0.is_none()
@@ -1637,49 +1744,11 @@ fn draw_section<E>(
             route.clear();
             route.extend(path);
         }
-        let markers = (
-            terminals.0.map(|end| end.marker),
-            terminals.1.map(|end| end.marker),
-        );
-        if terminals.0.is_some() && terminals.1.is_some() {
-            move_step(
-                style,
-                route,
-                (markers.0.unwrap_or_default(), markers.1.unwrap_or_default()),
-                clearance,
-            );
-        }
         if has_offset_leg(route) {
-            steps(body, style, route, markers, clearance);
+            steps(body, style, route, terminals, clearance);
             std::mem::swap(route, body);
         }
     }
-
-    let last = route.len() - 1;
-    if last == 1
-        && let (Some(start), Some(end)) = terminals
-        && start.normal == -end.normal
-    {
-        let gap = (end.shaft_end() - start.shaft_end()).dot(start.normal);
-        // The two marker footprints consume the same runway. A reversed shaft would put both
-        // SVG markers on the wrong side of their reference points.
-        if gap < 0.0 {
-            return Err(RoutePaintError::InvalidGeometry.into());
-        }
-        if aligned(start.tip, end.tip)
-            && (end.tip - start.tip).dot(start.normal) > 0.0
-            && (!(style.stepped() || style == RouteStyle::Linear)
-                || clearance.is_none_or(|guard| !guard.blocks_line(pen.at, end.shaft_end())))
-        {
-            // Opposed markers can share this one straight segment up to its full length.
-            if gap < start.lead().max(end.lead()) {
-                return Err(RoutePaintError::InvalidGeometry.into());
-            }
-            pen.start_path(2, RouteStyle::Linear)?;
-            return pen.line(end.shaft_end());
-        }
-    }
-
     prepare_body(route, body, terminals);
     // With different endpoint sides, inserting a normal shaft can create an offset leg even
     // on a previously orthogonal route. Step renderers must still emit only axis-aligned legs.
@@ -3139,6 +3208,180 @@ mod tests {
         assert!(paint(&[h(0.0, 0.0), h(5.0, 0.0)]).is_err());
         assert!(paint(&[h(0.0, 0.0), h(19.0, 0.0)]).is_err());
         assert!(paint(&[h(-f64::MAX, 2.0), h(f64::MAX, 1.0)]).is_err());
+    }
+
+    #[test]
+    fn short_opposing_marker_leads_keep_the_sweep_forward() {
+        let markers = (marker(2.0, 3.0), marker(2.0, 3.0));
+        for (points, sides, across) in [
+            ([h(0.0, 0.0), h(12.0, 0.0)], (Side::Right, Side::Left), 0.0),
+            ([h(0.0, 0.0), h(12.0, 9.0)], (Side::Right, Side::Left), 9.0),
+            ([h(12.0, 0.0), h(0.0, 9.0)], (Side::Left, Side::Right), 9.0),
+        ] {
+            let route = build_svg_path(
+                &points,
+                sides,
+                RouteStyle::Curved,
+                markers,
+                CurveTerminals::Smooth,
+                &[],
+                None,
+            )
+            .unwrap();
+            let path = BezPath::from_svg(&route.d).unwrap();
+            let forward = if sides.0 == Side::Right { 1.0 } else { -1.0 };
+            let first = path.segments().next().unwrap();
+            let last = path.segments().last().unwrap();
+            assert!((first.end().x - first.start().x) * forward >= markers.0.depth);
+            assert!((last.end().x - last.start().x) * forward >= markers.1.depth);
+            assert_eq!(path.segments().last().unwrap().end().y, across);
+            assert!(
+                path.segments().all(|segment| {
+                    (segment.end().x - segment.start().x) * forward > 0.0
+                        && (0..10).all(|step| {
+                            let at = f64::from(step) / 10.0;
+                            (segment.eval(at + 0.1).x - segment.eval(at).x) * forward > 0.0
+                        })
+                }),
+                "{}",
+                route.d
+            );
+            assert!((route.bounds.min_x - 2.0).abs() < 1e-9);
+            assert!((route.bounds.max_x - 10.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn short_opposing_marker_steps_keep_the_terminal_legs_forward() {
+        let markers = (marker(2.0, 3.0), marker(2.0, 3.0));
+        let mut scratch = RoutePaintScratch::default();
+        for (style, points, sides) in [
+            (
+                RouteStyle::Step,
+                [h(0., 0.), h(4., 0.), v(4., 9.), h(12., 9.)],
+                (Side::Right, Side::Left),
+            ),
+            (
+                RouteStyle::StepBefore,
+                [v(0., 0.), v(0., 8.), h(9., 8.), v(9., 12.)],
+                (Side::Bottom, Side::Top),
+            ),
+            (
+                RouteStyle::StepAfter,
+                [h(12., 0.), h(8., 0.), v(8., 9.), h(0., 9.)],
+                (Side::Left, Side::Right),
+            ),
+        ] {
+            let normal = outward(sides.0);
+            for points in [&[points[0], points[3]][..], points.as_slice()] {
+                scratch.record_segments();
+                let route = RoutePaintRequest {
+                    points,
+                    sides,
+                    style,
+                    markers,
+                    curve_terminals: CurveTerminals::Fixed,
+                    stitches: &[],
+                    clearance: None,
+                }
+                .paint_solved_svg(&mut scratch)
+                .unwrap();
+                let segments = scratch.segments();
+                let first = segments.first().unwrap();
+                let last = segments.last().unwrap();
+                assert_eq!(first.start(), position(points[0]) + normal * markers.0.trim);
+                assert_eq!(
+                    last.end(),
+                    position(*points.last().unwrap()) - normal * markers.1.trim
+                );
+                assert!((first.end() - first.start()).dot(normal) >= markers.0.depth);
+                assert!((last.end() - last.start()).dot(normal) >= markers.1.depth);
+                assert!(
+                    segments.iter().all(|segment| {
+                        let (a, b) = (segment.start(), segment.end());
+                        matches!(segment, PathSeg::Line(_))
+                            && aligned(a, b)
+                            && (b - a).dot(normal) >= 0.0
+                    }),
+                    "{style:?}: {}",
+                    route.d,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn solved_short_axis_shaft_recovers_when_only_a_soft_obstacle_blocks_it() {
+        let points = [h(0., 0.), h(12., 0.)];
+        let endpoints = (Endpoint::Node(0), Endpoint::Node(1));
+        let blockers = [
+            (Rect::new(5., -1., 7., 1.), ObstacleOwner::EdgeLabel(1)),
+            marker_obstacle(1, Endpoint::Node(2), h(5., 0.), Side::Right, marker(0., 2.)).unwrap(),
+        ];
+        let mut scratch = RoutePaintScratch::default();
+        for blocker in blockers {
+            let tree = Clearance::new(vec![blocker]).unwrap();
+            let guard = tree.for_edge(0, endpoints, Vec2::ZERO, 0.);
+            for style in [
+                RouteStyle::Linear,
+                RouteStyle::Step,
+                RouteStyle::StepBefore,
+                RouteStyle::StepAfter,
+            ] {
+                let request = RoutePaintRequest {
+                    points: &points,
+                    sides: (Side::Right, Side::Left),
+                    style,
+                    markers: (marker(2., 5.), marker(2., 4.)),
+                    curve_terminals: CurveTerminals::Fixed,
+                    stitches: &[],
+                    clearance: Some(guard),
+                };
+                assert!(matches!(
+                    request.paint_svg(&mut scratch),
+                    Err(RoutePaintError::NoClearDetour)
+                ));
+                let route = request.paint_solved_svg(&mut scratch).unwrap();
+                assert_eq!(route.d, "M2,0L10,0", "{style:?}");
+                let mut commands = Vec::new();
+                request
+                    .paint_solved_commands(&mut scratch, &mut commands, |command, commands| {
+                        commands.push(command);
+                        Ok::<_, Infallible>(())
+                    })
+                    .unwrap();
+                assert_eq!(
+                    commands,
+                    [
+                        RouteCommand::MoveTo(Point::new(2., 0.)),
+                        RouteCommand::LineTo(Point::new(10., 0.)),
+                    ]
+                );
+                let impossible = RoutePaintRequest {
+                    markers: (marker(2., 9.), request.markers.1),
+                    ..request
+                };
+                assert!(matches!(
+                    impossible.paint_solved_svg(&mut scratch),
+                    Err(RoutePaintError::InvalidGeometry)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn opposing_unmarked_ports_can_share_a_perpendicular_span() {
+        let route = build_svg_path(
+            &[h(5.0, 0.0), h(5.0, 32.0)],
+            (Side::Right, Side::Left),
+            RouteStyle::Curved,
+            (Marker::default(), Marker::default()),
+            CurveTerminals::Smooth,
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(route.d, "M5,0L5,32");
     }
 
     #[test]

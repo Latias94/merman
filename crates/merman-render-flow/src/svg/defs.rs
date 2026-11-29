@@ -1,7 +1,9 @@
 //! Bind Flowchart marker inputs from the prepared edge styles and layout paint.
 
+#[cfg(any(feature = "canonical-edge-paint", test))]
+use crate::markers::FlowchartPointMarkerWidth;
 use crate::markers::{FlowchartEdgeMarkers, FlowchartMarkerEmissionPlan};
-use merman_theme_contract::v2::MarkerStyle;
+use merman_theme_contract::v2::{Color, MarkerStyle};
 
 use super::edge_fill::FlowchartEdgeFillPlan;
 use super::{FlowchartHierarchyPlan, FlowchartRenderCtx, Result};
@@ -67,15 +69,18 @@ pub(super) fn measure_marker(
     base: Option<crate::markers::FlowchartMarkerBase>,
     setback: Option<f64>,
     margin: bool,
+    point_width: FlowchartPointMarkerWidth,
 ) -> merman_render_core::route_types::Marker {
     use crate::markers::flowchart_marker_shape_spec;
 
     let Some(base) = base else {
         return Default::default();
     };
-    let viewport = flowchart_marker_shape_spec(base, margin).viewport;
+    let spec = flowchart_marker_shape_spec(base, margin);
+    let viewport = spec.viewport_for(point_width);
+    let extra_trim = viewport.point_tip_outset(base) - spec.viewport.point_tip_outset(base);
     merman_render_core::route_types::Marker {
-        trim: setback.unwrap_or_default(),
+        trim: setback.unwrap_or_default() + extra_trim,
         depth: viewport.size[0].max(viewport.rotation_radius()),
         width: viewport.size[1],
     }
@@ -89,22 +94,45 @@ pub(super) fn prepare_flowchart_markers<'a>(
     let look = ctx.compatibility.look;
     let hand_drawn = look.is_hand_drawn();
     let neo = look.is_neo();
+    let canonical = ctx.layout.route_contract.is_canonical_axis();
     let marker_style = ctx
         .native
         .map_or(MarkerStyle::Classic, |native| native.form.marker_style);
     let edges = hierarchy.ordered_edges().iter().copied().map(|edge| {
         bind_marker_path_sources_for(ctx, hierarchy, edge.key)?;
-        let source_color = ctx
-            .edge_style_plan
-            .edge_for(edge.key)?
-            .edge_marker_color(hand_drawn);
+        let style = ctx.edge_style_plan.edge_for(edge.key)?;
+        let source = if canonical {
+            style.source_edge_stroke(hand_drawn)
+        } else {
+            style.edge_marker_color(hand_drawn)
+        };
+        let authored_ink = if let Some(stroke) = source.filter(|_| canonical) {
+            ctx.work_meter.charge(stroke.len().div_ceil(64))?;
+            let stroke = stroke.trim();
+            if stroke.eq_ignore_ascii_case("none") {
+                Some(Color::TRANSPARENT)
+            } else {
+                merman_model::css_color::parse(stroke).map(|color| {
+                    let [r, g, b, a] = color.rgba.to_rgba8();
+                    Color::rgba(r, g, b, a)
+                })
+            }
+        } else {
+            None
+        };
         let margin = ctx.edge_style_plan.marker_uses_margin_for(edge.key, neo)?;
+        let point_width = if canonical {
+            ctx.edge_style_plan.point_marker_width_for(edge.key)?
+        } else {
+            Default::default()
+        };
         Ok(FlowchartEdgeMarkers {
             edge,
-            source_color,
-            adaptive_ink: fill_plan.ink(edge.key),
+            source_color: source,
+            adaptive_ink: fill_plan.ink(edge.key).or(authored_ink),
             surfaces: fill_plan.layers(edge.key),
             margin,
+            point_width,
         })
     });
     FlowchartMarkerEmissionPlan::prepare(

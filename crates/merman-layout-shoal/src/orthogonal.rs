@@ -19,6 +19,16 @@ pub(crate) fn refine(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
+    refine_with(graph, drawing, options, work, |_| Ok(None))
+}
+
+pub(crate) fn refine_with(
+    graph: &Graph,
+    drawing: &mut LayoutOutput,
+    options: &Options,
+    work: &mut Work<'_>,
+    prepare: impl FnOnce(&mut Work<'_>) -> LayoutResult<Option<Graph>>,
+) -> LayoutResult<()> {
     if options.routing != RoutingStyle::Orthogonal
         || !options.global_orthogonal
         || options.caps.max_ortho_grid_nodes == 0
@@ -27,7 +37,10 @@ pub(crate) fn refine(
     {
         return Ok(());
     }
-    let trial = work.compare(|trial| measured_refinement(graph, drawing, options, trial));
+    let trial = work.compare(|trial| {
+        let prepared = prepare(trial)?;
+        measured_refinement(prepared.as_ref().unwrap_or(graph), drawing, options, trial)
+    });
     let Some(Some((changes, crossings))) = (match trial {
         Ok(result) => result,
         // The original drawing already passed validation, even if optional clearance arithmetic

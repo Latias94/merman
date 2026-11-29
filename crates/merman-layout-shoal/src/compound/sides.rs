@@ -24,9 +24,10 @@ pub(super) fn assign(
     hierarchy: &Hierarchy,
     options: &Options,
     work: &mut Work<'_>,
-) -> LayoutResult<Vec<Side>> {
+) -> LayoutResult<(Vec<Side>, Option<Vec<bool>>)> {
     work.charge(hierarchy.borders.len())?;
     let mut sides = filled(hierarchy.borders.len(), Side::Top)?;
+    let mut root_returns = None;
     for (index, border) in hierarchy.borders.iter().enumerate() {
         let (start, end) = flow_sides(hierarchy.levels[border.level].direction);
         let edge = graph.edges[border.edge];
@@ -101,9 +102,32 @@ pub(super) fn assign(
             legs.clone()
                 .map(|leg| (index(leg.source), index(leg.target))),
         );
-        let reversed = flat::orientations(&nodes, &links, options, work)?;
-        for (leg, reversed) in legs.zip(reversed) {
-            let (outgoing, incoming) = if reversed { (start, end) } else { (end, start) };
+        let spans = flat::rank_spans(&nodes, &links, options, work)?;
+        // The forward proxy can drop return edges and caption ranks when each root
+        // contact stitches directly to its tier. With nested seams, their order also
+        // depends on routes and captions inside the intervening frames.
+        if level_id == graph.groups.len()
+            && hierarchy.lanes.is_none()
+            && hierarchy.depth == 1
+            && options.cycle_policy == crate::CyclePolicy::HybridAdaptive
+            && level.items.len() > 1
+            && serial_groups(
+                hierarchy,
+                level,
+                legs.clone().zip(spans.iter().copied()),
+                work,
+            )?
+        {
+            work.charge(graph.edges.len())?;
+            let mut returns = filled(graph.edges.len(), false)?;
+            for (leg, &span) in legs.clone().zip(&spans) {
+                work.visit(1)?;
+                returns[leg.edge] = span < -1;
+            }
+            root_returns = Some(returns);
+        }
+        for (leg, span) in legs.zip(spans) {
+            let (outgoing, incoming) = if span < 0 { (start, end) } else { (end, start) };
             for (terminal, side) in [(leg.source, outgoing), (leg.target, incoming)] {
                 if let Terminal::Item(_, Some(port)) = terminal {
                     sides[port] = side;
@@ -111,5 +135,81 @@ pub(super) fn assign(
             }
         }
     }
-    Ok(sides)
+    Ok((sides, root_returns))
+}
+
+fn serial_groups<'a>(
+    hierarchy: &Hierarchy,
+    level: &super::hierarchy::Level,
+    spans: impl Iterator<Item = (&'a super::hierarchy::Leg, i64)>,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    use Terminal::Item;
+
+    work.charge(level.items.len())?;
+    let mut peers = filled(level.items.len(), [None; 2])?;
+    let mut gaps = 0;
+    for (leg, span) in spans {
+        work.visit(1)?;
+        let (Item(from @ Endpoint::Group(_), Some(_)), Item(to @ Endpoint::Group(_), Some(_))) =
+            (leg.source, leg.target)
+        else {
+            return Ok(false);
+        };
+        if span < -1 {
+            continue;
+        }
+        if span != 1 {
+            return Ok(false);
+        }
+        let (from, to) = (hierarchy.item_slot(from), hierarchy.item_slot(to));
+        if peers[from][0].is_some_and(|next| next != to)
+            || peers[to][1].is_some_and(|previous| previous != from)
+        {
+            return Ok(false);
+        }
+        if peers[from][0].is_none() {
+            gaps += 1;
+            peers[from][0] = Some(to);
+            peers[to][1] = Some(from);
+        }
+    }
+    Ok(gaps + 1 == level.items.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EdgeSpec, GroupId, GroupSpec, NodeId, NoopWorkControl};
+
+    #[test]
+    fn nested_seams_keep_the_measured_proxy_order() {
+        let mut graph = Graph {
+            groups: (0..3).map(GroupSpec::new).collect(),
+            nodes: (0..3)
+                .map(|index| {
+                    let mut node = NodeSpec::new(Size::default(), index);
+                    node.parent = Some(GroupId(index));
+                    node
+                })
+                .collect(),
+            edges: [(0, 1), (1, 2), (2, 0)]
+                .map(|(from, to)| EdgeSpec::new(NodeId(from).into(), NodeId(to).into()))
+                .to_vec(),
+            ..Default::default()
+        };
+        let options = Options::default();
+        let returns = |graph: &Graph| {
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let hierarchy = super::super::hierarchy::build(graph, &options, &mut work).unwrap();
+            assign(graph, &hierarchy, &options, &mut work).unwrap().1
+        };
+        assert!(returns(&graph).is_some_and(|edges| edges.into_iter().any(|long| long)));
+        let mut nested = GroupSpec::new(3);
+        nested.parent = Some(GroupId(1));
+        graph.groups.push(nested);
+        graph.nodes[1].parent = Some(GroupId(3));
+        assert_eq!(returns(&graph), None);
+    }
 }

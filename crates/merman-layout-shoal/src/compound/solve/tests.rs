@@ -117,6 +117,7 @@ fn measured_parallel_ports_enter_flat_as_boundary_ranks_and_perpendicular_ports_
         sides: &sides,
         items: &[Some(9.), None, None],
         ports: &hints,
+        ordered_by_editor: false,
     };
     let (local, wires) = measure(0, &pass, &[], &mut work).unwrap();
     assert_eq!(local.direction, Direction::Right);
@@ -176,7 +177,7 @@ fn parent_and_child_legs_use_the_same_resolved_contacts_in_all_directions() {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
-        let sides = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
+        let (sides, _) = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
         let ports = vec![None; sides.len()];
         let pass = Pass {
             graph: &graph,
@@ -185,6 +186,7 @@ fn parent_and_child_legs_use_the_same_resolved_contacts_in_all_directions() {
             sides: &sides,
             items: &[None; 4],
             ports: &ports,
+            ordered_by_editor: false,
         };
         let mut frames: Vec<Option<Frame>> = (0..3).map(|_| None).collect();
         let mut expanded = Expanded::default();
@@ -368,7 +370,7 @@ fn a_caption_on_an_ancestor_boundary_does_not_replace_the_nested_member_route() 
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
     let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
-    let sides = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
+    let (sides, _) = sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
     let pass = Pass {
         graph: &graph,
         hierarchy: &hierarchy,
@@ -376,6 +378,7 @@ fn a_caption_on_an_ancestor_boundary_does_not_replace_the_nested_member_route() 
         sides: &sides,
         items: &[None; 3],
         ports: &[None; 4],
+        ordered_by_editor: false,
     };
     let (inner, wires) = measure(1, &pass, &[], &mut work).unwrap();
     assert_eq!(inner.edges.len(), 2);

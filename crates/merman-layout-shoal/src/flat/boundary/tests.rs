@@ -75,7 +75,11 @@ fn true_ports_share_extreme_ranks_on_disconnected_islands_and_survive_both_fas_p
             let (orientation, _) =
                 prepare_component(&components[0], &graph, &options, &mut work, &mut g).unwrap();
             assert_eq!(orientation.cyclic_sccs, 1);
-            let flips = flat::orientations(&graph.nodes, &pairs, &options, &mut work).unwrap();
+            let flips: Vec<_> = flat::rank_spans(&graph.nodes, &pairs, &options, &mut work)
+                .unwrap()
+                .into_iter()
+                .map(|span| span < 0)
+                .collect();
             assert_eq!(&flips[..7], orientation.reversed);
             assert_eq!(&flips[3..], [true, false, false, true, false]);
             assert_eq!(g.layers[0], [4, 5]);
@@ -121,7 +125,7 @@ fn boundary_normalization_preserves_large_minimum_spans_and_rejects_same_face_ar
     assert_eq!(g.logical_rank, [0, span, 2 * span]);
     graph.nodes[2].boundary = Some(BoundaryRank::Start);
     assert!(matches!(
-        flat::orientations(&graph.nodes, &[(2, 0)], &options, &mut work),
+        flat::rank_spans(&graph.nodes, &[(2, 0)], &options, &mut work),
         Err(crate::LayoutError::InvalidInput(_))
     ));
 }

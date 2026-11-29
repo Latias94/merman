@@ -1,11 +1,13 @@
 use super::{ErConfigView, ErNativeStyle, ErRenderSettings};
 use merman_markup::theme_color::{ColorChannel, ColorError, ThemeColor, rgba};
+use merman_model::presentation::PresentationConfig;
 use merman_render_core::config::{
     self, ConfigLookup, config_bool, config_diagram_look, config_f64_css_px, config_string,
     config_string_vec, value_at,
 };
 use merman_render_core::svg_css::PreparedCommonCss;
-use merman_theme_contract::v2::FamilyTheme;
+use merman_theme_contract::v2::{Color, FamilyTheme};
+use std::borrow::Cow;
 
 #[derive(Debug)]
 pub struct ErCssBinding {
@@ -114,6 +116,33 @@ impl ErCssBinding {
 
     pub(super) fn source_fill_owns_odd_rows(&self) -> bool {
         self.source_fill_owns_odd_rows
+    }
+
+    pub(super) fn shoal_relationship_label_surface<'a>(
+        &self,
+        config: &'a PresentationConfig,
+        canvas: Option<Color>,
+    ) -> Option<Cow<'a, str>> {
+        if self.native.is_some() || config.get_str("theme") != Some("redux-dark-color") {
+            return None;
+        }
+        for path in [
+            "themeVariables.erEdgeLabelBackground",
+            "themeVariables.edgeLabelBackground",
+        ] {
+            if config.explicit_config_owns_path(path)
+                && let Some(paint) = config.get_str(path)
+            {
+                return Some(Cow::Borrowed(paint));
+            }
+        }
+        canvas
+            .map(|color| Cow::Owned(color.to_string()))
+            .or_else(|| {
+                config
+                    .get_str("themeVariables.background")
+                    .map(Cow::Borrowed)
+            })
     }
 
     pub fn resolve(config: &(impl ConfigLookup + ?Sized)) -> Self {

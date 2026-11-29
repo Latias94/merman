@@ -34,6 +34,8 @@ pub struct FlowchartCompiledStyles {
     stroke_source: Option<Arc<FlowchartStyleDeclaration>>,
     inline_stroke_source: Option<Arc<FlowchartStyleDeclaration>>,
     pub stroke_width: Option<String>,
+    // The outer option records whether the inline cascade declares a stroke width.
+    inline_stroke_width: Option<Option<f32>>,
     pub stroke_dasharray: Option<String>,
     radius_sources: [Option<Arc<FlowchartStyleDeclaration>>; 2],
     has_source_filter: bool,
@@ -413,6 +415,10 @@ impl FlowchartCompiledStyles {
         self.stroke_width
             .as_deref()
             .and_then(admitted_flowchart_source_stroke_width)
+    }
+
+    pub(super) fn inline_stroke_width(&self) -> Option<Option<f32>> {
+        self.inline_stroke_width
     }
 
     /// An important declaration on the path outranks generated structural class CSS.
@@ -848,6 +854,9 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
     let fill_opacity = opacity("fill-opacity") * opacity("opacity");
     let stroke = value("stroke");
     let stroke_width = value("stroke-width");
+    let inline_stroke_width = inline_semantic
+        .get("stroke-width")
+        .map(|decl| admitted_flowchart_source_stroke_width(decl.prepared.value()));
     let stroke_dasharray = value("stroke-dasharray");
     let radius_sources = [source("rx").cloned(), source("ry").cloned()];
     let has_source_filter = source("filter").is_some();
@@ -886,6 +895,7 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
         stroke_source,
         inline_stroke_source,
         stroke_width,
+        inline_stroke_width,
         stroke_dasharray,
         radius_sources,
         has_source_filter,

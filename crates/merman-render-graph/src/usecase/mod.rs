@@ -361,6 +361,112 @@ pub(crate) fn create_text_source(text: &str, kind: UsecaseLabelType) -> std::bor
     }
 }
 
+fn shoal_html_labels(config: &PresentationConfig) -> bool {
+    cfg!(feature = "layout-shoal")
+        && config.get_str("layout") == Some("shoal")
+        && config.as_value().get("htmlLabels").and_then(Value::as_bool) != Some(false)
+}
+
+fn label_source(
+    text: &str,
+    kind: UsecaseLabelType,
+    authored_html: bool,
+) -> std::borrow::Cow<'_, str> {
+    if authored_html && kind == UsecaseLabelType::Text {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        create_text_source(text, kind)
+    }
+}
+
+/// Reserializes admitted HTML as XHTML without interpreting entity-authored tags as markup.
+fn html_text_label_fragment(
+    sanitized: &str,
+    charge: &mut impl FnMut(usize) -> Result<()>,
+) -> Result<String> {
+    charge(sanitized.len().max(1))?;
+    let paragraph = format!("<p>{sanitized}</p>");
+    charge(paragraph.len())?;
+    if let Some(xhtml) = merman_markup::sanitize::html_fragment_to_xhtml(&paragraph) {
+        charge(xhtml.len().max(1))?;
+        if let Some(fragment) = xhtml_text_line_breaks(xhtml) {
+            return Ok(fragment);
+        }
+    }
+
+    let mut fallback = String::from("<p>");
+    write_html_text_lines(&mut fallback, sanitized);
+    fallback.push_str("</p>");
+    Ok(fallback)
+}
+
+fn xhtml_text_line_breaks(xhtml: String) -> Option<String> {
+    if !xhtml.contains(['\n', '\r']) && !xhtml.contains("\\n") {
+        return Some(xhtml);
+    }
+
+    const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
+    const ROOT: &str = r#"<div xmlns="http://www.w3.org/1999/xhtml">"#;
+    let wrapped = format!("{ROOT}{xhtml}</div>");
+    let document = roxmltree::Document::parse(&wrapped).ok()?;
+    let mut fragment = String::new();
+    let mut start = ROOT.len();
+    let mut foreign_end = start;
+    // Copy the serialization around the changed text nodes verbatim. A foreign subtree
+    // can contain XHTML integration points, so skip its entire source range.
+    for node in document.root_element().descendants().skip(1) {
+        let range = node.range();
+        if range.start < foreign_end {
+            continue;
+        }
+        if node.is_element() && node.tag_name().namespace() != Some(XHTML_NS) {
+            foreign_end = range.end;
+        } else if node.is_text()
+            && let Some(text) = node.text()
+            && (text.contains('\n') || text.contains("\\n"))
+        {
+            fragment.push_str(&wrapped[start..range.start]);
+            write_html_text_lines(&mut fragment, text);
+            start = range.end;
+        }
+    }
+    if start == ROOT.len() {
+        return Some(xhtml);
+    }
+    fragment.push_str(&wrapped[start..ROOT.len() + xhtml.len()]);
+    Some(fragment)
+}
+
+fn write_html_text_lines(out: &mut String, text: &str) {
+    for (index, line) in normalize_plain_label_line_breaks(text)
+        .split('\n')
+        .enumerate()
+    {
+        if index > 0 {
+            out.push_str("<br/>");
+        }
+        merman_render_core::xml::escape_xml_serialized_text_into(out, line);
+    }
+}
+
+fn accessible_html_text(
+    sanitized: &str,
+    mut charge: impl FnMut(usize) -> Result<()>,
+) -> Result<String> {
+    charge(sanitized.len().max(1))?;
+    if !sanitized.contains(['<', '&', '\n', '\r']) && !sanitized.contains("\\n") {
+        return Ok(sanitized.to_owned());
+    }
+    let fragment = html_text_label_fragment(sanitized, &mut charge)?;
+    charge(fragment.len().max(1))?;
+    let lines = merman_render_core::text::line_break::mermaid_html_breaks_to_newlines(&fragment);
+    Ok(
+        merman_render_core::text::mermaid_xhtml_label_text_content(&lines)
+            .unwrap_or_else(|| sanitized.to_owned())
+            .replace('\n', " "),
+    )
+}
+
 fn sanitize_source_label(
     text: &str,
     kind: UsecaseLabelType,
@@ -370,6 +476,7 @@ fn sanitize_source_label(
     if cfg!(feature = "layout-shoal")
         && config.get_str("layout") == Some("shoal")
         && kind == UsecaseLabelType::Text
+        && !shoal_html_labels(config)
         && let std::borrow::Cow::Owned(decoded) =
             merman_render_core::entities::decode_svg_text_content_entities(&text)
     {
@@ -385,9 +492,13 @@ pub fn requires_math(
     if config.as_value().get("htmlLabels").and_then(Value::as_bool) == Some(false) {
         return false;
     }
-    let has_math = |(text, kind): (&str, UsecaseLabelType)| {
+    let has_math = |text: &str, kind, authored_html| {
         let sanitized = merman_markup::sanitize::sanitize_text(text, config.as_config());
-        merman_render_core::math::contains_delimited_math(&create_text_source(&sanitized, kind))
+        merman_render_core::math::contains_delimited_math(&label_source(
+            &sanitized,
+            kind,
+            authored_html,
+        ))
     };
     let mut labels = model
         .nodes
@@ -416,7 +527,8 @@ pub fn requires_math(
                 .as_deref()
                 .map(|text| (text, edge.label_type.unwrap_or_default()))
         }));
-    if labels.any(has_math) {
+    let authored_html = shoal_html_labels(config);
+    if labels.any(|(text, kind)| has_math(text, kind, authored_html)) {
         return true;
     }
     // JSON cells show the complete leaf path, not each object key in isolation.
@@ -425,10 +537,11 @@ pub fn requires_math(
         .iter()
         .map(|node| (node, &node.value, String::new()))
         .collect();
+    let literal_has_math = |text: &str| has_math(text, UsecaseLabelType::Text, false);
     while let Some((node, value, path)) = pending.pop() {
         let display_has_math = |text: &str| {
             node.display_string(text)
-                .is_ok_and(|text| has_math((&text, UsecaseLabelType::Text)))
+                .is_ok_and(|text| literal_has_math(&text))
         };
         match value {
             Value::Array(values)
@@ -437,7 +550,7 @@ pub fn requires_math(
                         .iter()
                         .all(|value| !value.is_array() && !value.is_object()) =>
             {
-                if has_math((&path, UsecaseLabelType::Text))
+                if literal_has_math(&path)
                     || values
                         .iter()
                         .filter_map(Value::as_str)
@@ -466,13 +579,78 @@ pub fn requires_math(
                 }));
             }
             _ => {
-                if has_math((&path, UsecaseLabelType::Text))
-                    || value.as_str().is_some_and(display_has_math)
-                {
+                if literal_has_math(&path) || value.as_str().is_some_and(display_has_math) {
                     return true;
                 }
             }
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_label_breaks_only_xhtml_text_nodes() {
+        let config = crate::test_support::presentation_config(serde_json::json!({
+            "htmlLabels": true,
+            "securityLevel": "strict"
+        }));
+        let source = concat!(
+            "<span style='color:red;\\nfont-weight:bold'>Hi\\n&lt;b&gt;\nAgain</span>",
+            "<a title='a\nb'>Info</a>",
+            "<svg><text>svg\\ntext\nstays</text></svg>",
+            "<strong>Last&#10;line</strong>"
+        );
+        let sanitized = merman_markup::sanitize::sanitize_text(source, config.as_config());
+        let fragment = html_text_label_fragment(&sanitized, &mut |_| Ok(())).unwrap();
+        let doc = roxmltree::Document::parse(&fragment).unwrap();
+        let element = |name| {
+            doc.descendants()
+                .find(|node| node.has_tag_name(name))
+                .unwrap()
+        };
+        let span = element("span");
+        assert_eq!(
+            span.attribute("style"),
+            Some("color:red;\\nfont-weight:bold")
+        );
+        assert_eq!(element("a").attribute("title"), Some("a\nb"));
+        assert_eq!(span.children().filter(|n| n.has_tag_name("br")).count(), 2);
+        assert!(
+            span.children()
+                .any(|n| n.is_text() && n.text() == Some("<b>"))
+        );
+        let svg = element("svg");
+        assert_eq!(
+            svg.tag_name().namespace(),
+            Some("http://www.w3.org/2000/svg")
+        );
+        assert!(!svg.descendants().any(|node| node.has_tag_name("br")));
+        assert_eq!(element("text").text(), Some("svg\\ntext\nstays"));
+        assert_eq!(
+            element("strong")
+                .children()
+                .filter(|n| n.has_tag_name("br"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            accessible_html_text("first\\n<strong>second</strong>", |_| Ok(())).unwrap(),
+            "first second"
+        );
+    }
+
+    #[test]
+    fn html_label_conversion_failure_keeps_escaped_text() {
+        // An admitted custom HTML tag can still have a name that XML cannot serialize.
+        let sanitized = "<label:part>first\\nsecond</label:part>";
+        let fragment = html_text_label_fragment(sanitized, &mut |_| Ok(())).unwrap();
+        assert_eq!(
+            fragment,
+            "<p>&lt;label:part&gt;first<br/>second&lt;/label:part&gt;</p>"
+        );
+    }
 }

@@ -720,6 +720,7 @@ fn finish(
         ports: Vec::new(),
         stats: drawing.stats,
         lane_shells: lane_geometry.rects,
+        editor_choice: false,
     };
     extent.normalize(&mut frame, work)?;
     Ok(frame)
@@ -809,7 +810,7 @@ pub(super) fn root(
         &drawing,
         graph,
         &wires,
-        &owners,
+        (&owners, &placed),
         &mut shells,
         ctx.options,
         work,
@@ -817,7 +818,9 @@ pub(super) fn root(
     if widened {
         for (column, shell) in columns.iter_mut().zip(&shells) {
             work.visit(1)?;
-            *column = shell.column(axes);
+            if !shell.boundary_only {
+                column.padding = axes.cross.map(|side| shell.padding[side as usize]);
+            }
         }
         (drawing, placed) = flat::lanes::run(
             graph,

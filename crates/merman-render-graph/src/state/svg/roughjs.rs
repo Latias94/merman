@@ -27,6 +27,39 @@ impl StateRenderCtx<'_> {
         self.uses_canonical_routes() && self.style_plan.compatibility().is_hand_drawn()
     }
 
+    pub(super) fn rough_start_circle_path(&self, diameter: f64) -> Option<String> {
+        #[cfg(feature = "layout-shoal")]
+        if self.uses_shoal_hand_drawn() {
+            let radius = diameter / 2.0;
+            let mut path = format!("M{radius} 0");
+            for end in [(0.0, radius), (-radius, 0.0), (0.0, -radius), (radius, 0.0)] {
+                append_minor_circular_arc(&mut path, radius, end, true);
+            }
+
+            // One contour shares its four cardinal contacts with the routed circle.
+            let mut options = shoal_hand_drawn_options(&self.hand_drawn_seed)?;
+            options.max_randomness_offset = Some(0.5);
+            options.preserve_vertices = Some(true);
+            options.disable_multi_stroke = Some(true);
+            let mut outline =
+                controlled::generate(self.work_meter, OperationPhase::Emit, |control| {
+                    let segments =
+                        roughr::points_on_path::normalized_path_with_control(&path, control)?;
+                    roughr::renderer::svg_normalized_segments_with_control::<f64>(
+                        &segments,
+                        &mut options,
+                        control,
+                    )
+                })
+                .ok()?;
+            join_solid_fill(&mut outline);
+            let mut d = ops_to_compact_svg_path_d(&outline);
+            d.push('Z');
+            return Some(d);
+        }
+        roughjs_circle_path_d(diameter, &self.hand_drawn_seed)
+    }
+
     pub(super) fn rough_circle_path(&self, diameter: f64) -> Option<String> {
         #[cfg(feature = "layout-shoal")]
         if self.uses_shoal_hand_drawn() {

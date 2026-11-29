@@ -11,9 +11,10 @@ use rustc_hash::FxHashMap;
 #[cfg(test)]
 use super::flowchart_marker_shape_spec;
 use super::{
-    FlowchartMarkerBase, FlowchartMarkerVariantKey, FlowchartMarkerVariantMode, base_marker_count,
-    flowchart_edge_marker_end_base, flowchart_edge_marker_start_base, push_base_markers,
-    push_colored_marker, write_flowchart_marker_id_xml,
+    FlowchartMarkerBase, FlowchartMarkerVariantKey, FlowchartMarkerVariantMode,
+    FlowchartPointMarkerWidth, base_marker_count, flowchart_edge_marker_end_base,
+    flowchart_edge_marker_start_base, push_base_markers, push_colored_marker,
+    write_flowchart_marker_id_xml,
 };
 use crate::document::FlowchartDocumentScope;
 use crate::projection::{FlowchartEdgeKey, FlowchartRenderEdgeRef};
@@ -78,6 +79,7 @@ pub struct FlowchartEdgeMarkers<'a> {
     pub adaptive_ink: Option<Color>,
     pub surfaces: &'a [FlowchartMarkerSurface],
     pub margin: bool,
+    pub point_width: FlowchartPointMarkerWidth,
 }
 
 /// Occurrence references and marker definitions admitted for one document and operation.
@@ -146,19 +148,21 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
                 adaptive_ink,
                 surfaces,
                 margin,
+                point_width,
             } = inputs?;
             let adaptive_hex = adaptive_ink.map(|ink| ink.to_string());
             let color = adaptive_hex
                 .as_deref()
                 .map(FlowchartMarkerColor::Adaptive)
                 .or_else(|| source_color.map(FlowchartMarkerColor::Source));
-            plan.register_edge_with_identity(edge.key, edge.edge, color, margin)?;
+            plan.register_edge_with_identity(edge.key, edge.edge, color, margin, point_width)?;
             for surface in surfaces {
                 let hex = surface.color.to_string();
                 let references = plan.prepare_references(
                     edge.edge,
                     Some(FlowchartMarkerColor::Adaptive(&hex)),
                     margin,
+                    point_width,
                 )?;
                 plan.surface_occurrences
                     .insert((edge.key, surface.clip), references);
@@ -182,8 +186,9 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
         edge: &FlowEdge,
         marker_color: Option<FlowchartMarkerColor<'_>>,
         margin: bool,
+        point_width: FlowchartPointMarkerWidth,
     ) -> Result<()> {
-        let references = self.prepare_references(edge, marker_color, margin)?;
+        let references = self.prepare_references(edge, marker_color, margin, point_width)?;
         if self.edge_occurrences.insert(key, references).is_some() {
             return Err(Error::InvalidModel {
                 message: format!(
@@ -200,6 +205,7 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
         edge: &FlowEdge,
         marker_color: Option<FlowchartMarkerColor<'_>>,
         margin: bool,
+        point_width: FlowchartPointMarkerWidth,
     ) -> Result<FlowchartEdgeMarkerReferences> {
         let work_meter = self.work_meter;
         let diagram_id = self.diagram_id;
@@ -215,10 +221,26 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
             None
         };
         let start = start_base
-            .map(|base| self.register_reference(base, prepared_color.as_ref(), margin, work_meter))
+            .map(|base| {
+                self.register_reference(
+                    base,
+                    prepared_color.as_ref(),
+                    margin,
+                    point_width,
+                    work_meter,
+                )
+            })
             .transpose()?;
         let end = end_base
-            .map(|base| self.register_reference(base, prepared_color.as_ref(), margin, work_meter))
+            .map(|base| {
+                self.register_reference(
+                    base,
+                    prepared_color.as_ref(),
+                    margin,
+                    point_width,
+                    work_meter,
+                )
+            })
             .transpose()?;
         let mut references = FlowchartEdgeMarkerReferences {
             start,
@@ -264,6 +286,7 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
             edge,
             marker_color.map(FlowchartMarkerColor::Source),
             false,
+            FlowchartPointMarkerWidth::default(),
         )
     }
 
@@ -272,19 +295,19 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
         base: FlowchartMarkerBase,
         marker_color: Option<&PreparedFlowchartMarkerColor<'_>>,
         margin: bool,
+        point_width: FlowchartPointMarkerWidth,
         work_meter: &OperationWorkMeter,
     ) -> Result<FlowchartMarkerReference> {
         work_meter.charge(1)?;
         self.bpmn_markers |= !base.supports_margin();
         let margin = margin && base.supports_margin();
-        let Some(marker_color) = marker_color else {
-            return Ok(FlowchartMarkerReference {
-                base,
-                margin,
-                variant_index: None,
-            });
+        let marker_color = marker_color.filter(|color| !color.id.is_empty());
+        let point_width = if base.point_start().is_some() {
+            point_width
+        } else {
+            FlowchartPointMarkerWidth::default()
         };
-        if marker_color.id.is_empty() {
+        if marker_color.is_none() && point_width == FlowchartPointMarkerWidth::default() {
             return Ok(FlowchartMarkerReference {
                 base,
                 margin,
@@ -295,15 +318,19 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
         let key = FlowchartMarkerVariantKey {
             base,
             margin,
-            color_id: marker_color.id.clone(),
-            mode: marker_color.mode,
+            color_id: marker_color
+                .map(|color| color.id.clone())
+                .unwrap_or_default(),
+            mode: marker_color.map_or(FlowchartMarkerVariantMode::Source, |color| color.mode),
+            point_width,
         };
         let variant_index = if let Some(index) = self.variants.get_index_of(&key) {
             index
         } else {
             work_meter.charge(1)?;
             let index = self.variants.len();
-            let replaced = self.variants.insert(key, marker_color.raw.to_string());
+            let raw = marker_color.map_or("", |color| color.raw);
+            let replaced = self.variants.insert(key, raw.to_owned());
             debug_assert!(replaced.is_none());
             index
         };
@@ -474,9 +501,7 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
         diagram_type: &str,
         reference: FlowchartMarkerReference,
     ) {
-        let color_id = reference
-            .variant_index
-            .map(|index| self.variant(index).0.color_id.as_str());
+        let variant = reference.variant_index.map(|index| self.variant(index).0);
         let _ = write!(out, r#" marker-{position}="url(#"#);
         write_flowchart_marker_id_xml(
             out,
@@ -484,7 +509,8 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
             diagram_type,
             reference.base,
             reference.margin,
-            color_id,
+            variant.map(|key| key.color_id.as_str()),
+            variant.map(|key| key.point_width).unwrap_or_default(),
         );
         let _ = out.write_str(r#")""#);
     }
@@ -563,7 +589,9 @@ fn push_extra_marker(
 ) {
     let raw_color = raw_color.trim_end_matches(';');
     let normalized_color;
-    let color = if security_level_loose {
+    let color = if raw_color.is_empty() {
+        None
+    } else if security_level_loose {
         Some(raw_color)
     } else {
         normalized_color =

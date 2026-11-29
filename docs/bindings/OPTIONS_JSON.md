@@ -535,7 +535,7 @@ The terminal-grid budget is resource policy, not an ASCII presentation option. S
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `layout.adaptation` | `"none"` or `"fit-width"` | `"none"` | Explicit placement adaptation for Kanban and Shoal Flowchart or Agentflow. Query `supported_layout_adaptation_ids` on the SVG plan. |
+| `layout.adaptation` | `"none"` or `"fit-width"` | `"none"` | Explicit placement adaptation for Kanban and Shoal diagrams that support responsive placement. Query `supported_layout_adaptation_ids` on the SVG plan for the selected family and backend. |
 | `layout.container_width` | positive finite number | renderer default | Available width of the host layout container in CSS pixels. |
 | `layout.container_height` | positive finite number | renderer default | Available height of the host layout container in CSS pixels. |
 | `layout.screen_available_width` | positive finite number | `layout.container_width` | Browser `screen.availWidth` in CSS pixels. This is distinct because Mermaid's C4 renderer uses the available screen width rather than the owning container width. |
