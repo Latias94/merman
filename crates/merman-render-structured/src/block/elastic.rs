@@ -1,4 +1,4 @@
-//! Reserve routing room in the placed grid before resolving final shape contours.
+//! Place the Shoal Block grid and reserve routing room before resolving final contours.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
@@ -128,6 +128,7 @@ fn routing_markers(edge: &BlockEdge) -> [Marker; 2] {
 }
 
 pub(super) struct Spacing {
+    padding: f64,
     pitch: f64,
     margin: f64,
     native_radii: Option<(f64, f64)>,
@@ -135,12 +136,14 @@ pub(super) struct Spacing {
 
 impl Spacing {
     pub(super) fn new(
+        padding: f64,
         edge_spacing: f64,
         css: &BlockCssThemeBinding,
         native_radii: Option<(f64, f64)>,
     ) -> Self {
         let stroke = css.edge_stroke_width_px.unwrap_or(2.0).max(0.0);
         Self {
+            padding,
             pitch: edge_spacing.max(stroke + 6.0),
             margin: stroke.max(super::SHOAL_CAPTION_OUTSET),
             native_radii,
@@ -168,7 +171,9 @@ impl Cell {
     }
 }
 
+#[derive(Default)]
 struct Row {
+    height: f64,
     top: f64,
     bottom: f64,
     bodies: Vec<usize>,
@@ -179,6 +184,7 @@ struct Scope {
     rows: Vec<Row>,
     row_room: Vec<f64>,
     column_end: f64,
+    top_inset: f64,
 }
 
 impl Scope {
@@ -240,20 +246,12 @@ impl Grid {
                 let (column, row) = calculate_block_position(block.columns, position)?;
                 let span = filled_columns(child_block.width_in_columns, block.columns, position);
                 position += span;
-                let top = child_block.y - child_block.height / 2.0;
-                let bottom = child_block.y + child_block.height / 2.0;
                 if previous_row != Some(row) {
-                    scope.rows.push(Row {
-                        top,
-                        bottom,
-                        bodies: Vec::new(),
-                    });
+                    scope.rows.push(Row::default());
                     previous_row = Some(row);
                 }
                 let row_index = scope.rows.len() - 1;
                 let row = &mut scope.rows[row_index];
-                row.top = row.top.min(top);
-                row.bottom = row.bottom.max(bottom);
                 let columns = [column, column + span];
                 grid.cells[child] = Cell {
                     parent,
@@ -268,7 +266,6 @@ impl Grid {
                     row.bodies.push(child);
                 }
             }
-            scope.measure_row_room();
             stack.extend(block.children.iter().rev().copied());
         }
         Ok(grid)
@@ -749,20 +746,24 @@ fn search_work(len: usize) -> usize {
 fn required_extra(uses: &mut [GapUse], work: &OperationWorkMeter) -> Result<f64> {
     work.charge(uses.len().saturating_mul(search_work(uses.len())))?;
     uses.sort_unstable_by_key(|usage| usage.across);
-    let mut active = BinaryHeap::new();
+    let mut active = BinaryHeap::<Reverse<(u64, usize)>>::new();
     let mut needed: f64 = 0.0;
     let mut tracks = 0;
     let mut room = f64::INFINITY;
     let mut caption: f64 = 0.0;
+    let mut active_caption = 0.0;
     let mut runway: f64 = 0.0;
     let mut pitch: f64 = 0.0;
     let mut needs_room = false;
     // Independent runs along the same gap share its width. Only overlapping runs need parallel tracks.
-    for usage in uses {
+    for (index, usage) in uses.iter().enumerate() {
         work.checkpoint(merman_model::OperationPhase::Layout)?;
         let [start, end] = usage.across;
-        while active.peek().is_some_and(|&Reverse(end)| end <= start) {
+        while let Some(&Reverse((end, previous))) = active.peek()
+            && end <= start
+        {
             active.pop();
+            active_caption -= uses[previous].caption;
         }
         if active.is_empty() {
             if needs_room || tracks > 1 {
@@ -771,14 +772,16 @@ fn required_extra(uses: &mut [GapUse], work: &OperationWorkMeter) -> Result<f64>
             tracks = 0;
             room = f64::INFINITY;
             caption = 0.0;
+            active_caption = 0.0;
             runway = 0.0;
             pitch = 0.0;
             needs_room = false;
         }
-        active.push(Reverse(end));
+        active.push(Reverse((end, index)));
         tracks = tracks.max(active.len());
         room = room.min(usage.room);
-        caption = caption.max(usage.caption);
+        active_caption += usage.caption;
+        caption = caption.max(active_caption);
         runway = runway.max(usage.runway);
         pitch = pitch.max(usage.pitch);
         needs_room |= usage.needs_room;
@@ -789,7 +792,7 @@ fn required_extra(uses: &mut [GapUse], work: &OperationWorkMeter) -> Result<f64>
     Ok(needed)
 }
 
-pub(super) fn expand(
+pub(super) fn place(
     root: usize,
     records: &mut [SizedBlock],
     edges: &[BlockEdge],
@@ -798,10 +801,11 @@ pub(super) fn expand(
     geometry: impl Fn(&SizedBlock) -> Result<BlockShapeGeometry>,
     work: &OperationWorkMeter,
 ) -> Result<()> {
+    let mut grid = Grid::new(root, records, work)?;
+    placement::place(root, records, &mut grid, spacing.padding, work)?;
     if measured.is_empty() {
         return Ok(());
     }
-    let mut grid = Grid::new(root, records, work)?;
     let mut gaps = BTreeMap::new();
     let mut channels = HashMap::new();
     let mut uses = BTreeMap::<Gap, Vec<GapUse>>::new();
@@ -943,5 +947,5 @@ pub(super) fn expand(
     if gaps.is_empty() && !grows_ports {
         return Ok(());
     }
-    placement::reflow(root, records, grid, gaps, work)
+    placement::reflow(root, records, &grid, gaps, work)
 }

@@ -300,19 +300,41 @@ impl BlockShapeGeometry {
     }
 
     #[doc(hidden)]
-    pub fn label_offset(&self, block_type: &str, shoal: bool) -> LayoutPoint {
-        // Shoal arrows have their polygon origin at the center of the label-bearing shaft.
-        if shoal
-            && block_type == "block_arrow"
-            && let BlockShapeBoundary::Polygon { translation, .. } = &self.boundary
-        {
-            return translation.clone();
-        }
-        LayoutPoint {
-            x: self.label_offset_x(block_type),
-            y: 0.0,
+    pub fn label_offset(
+        &self,
+        block_type: &str,
+        label_height: f64,
+        shoal_padding: Option<f64>,
+    ) -> LayoutPoint {
+        match (&self.boundary, shoal_padding) {
+            (
+                BlockShapeBoundary::Rectangle {
+                    kind: BlockRectangleKind::Composite,
+                    height,
+                    ..
+                },
+                Some(padding),
+            ) if label_height > 0.0 => LayoutPoint {
+                x: 0.0,
+                y: -height / 2.0 + composite_title_inset(padding) + label_height / 2.0,
+            },
+            (BlockShapeBoundary::Polygon { translation, .. }, Some(_))
+                if block_type == "block_arrow" =>
+            {
+                // Shoal arrows have their polygon origin at the center of the label-bearing shaft.
+                translation.clone()
+            }
+            _ => LayoutPoint {
+                x: self.label_offset_x(block_type),
+                y: 0.0,
+            },
         }
     }
+}
+
+pub(super) fn composite_title_inset(padding: f64) -> f64 {
+    // Leave room for the title and stroke even in a zero-padding grid.
+    padding.max(4.0)
 }
 
 fn polygon_face_coordinate(
@@ -1957,7 +1979,7 @@ mod tests {
             assert_eq!(boundary_size(&single.boundary), intrinsic);
             assert_eq!(boundary_size(&wide.boundary), (240.0, intrinsic.1));
             for geometry in [single, wide] {
-                let offset = geometry.label_offset("block_arrow", true);
+                let offset = geometry.label_offset("block_arrow", 24.0, Some(8.0));
                 assert_eq!((offset.x, offset.y), label_offset);
             }
         }
@@ -1969,7 +1991,7 @@ mod tests {
         let directions = ["right".to_string(), "up".to_string()];
         let geometry = geometry_in_slot("block_arrow", &directions, 3.0, settings);
         assert_eq!(geometry.rendered_extents(), (-120.0, -22.0, 120.0, 22.0));
-        let offset = geometry.label_offset("block_arrow", true);
+        let offset = geometry.label_offset("block_arrow", 24.0, Some(8.0));
         assert_eq!((offset.x, offset.y), (-6.0, 6.0));
         assert_eq!(geometry.face_contact(Side::Right, 6.0).unwrap().x, 120.0);
         assert_eq!(geometry.face_contact(Side::Top, -6.0).unwrap().y, -22.0);
@@ -1978,7 +2000,7 @@ mod tests {
         let directions = ["x".to_string(), " y ".to_string(), "up".to_string()];
         let geometry = geometry_in_slot("block_arrow", &directions, 1.0, settings);
         assert_eq!(geometry.rendered_extents(), (-52.0, -28.0, 52.0, 28.0));
-        let offset = geometry.label_offset("block_arrow", true);
+        let offset = geometry.label_offset("block_arrow", 24.0, Some(8.0));
         assert_eq!((offset.x, offset.y), (0.0, 0.0));
         for (side, expected) in [
             (Side::Left, (-52.0, 0.0)),
@@ -2000,7 +2022,7 @@ mod tests {
             let geometry = geometry_in_slot("block_arrow", &directions, 3.0, settings);
             assert_eq!(geometry.rendered_extents(), (-120.0, -20.0, 120.0, 20.0));
             assert_eq!(geometry.face_contact(Side::Top, 0.0).unwrap().y, -10.0);
-            let offset = geometry.label_offset("block_arrow", false);
+            let offset = geometry.label_offset("block_arrow", 24.0, None);
             assert_eq!((offset.x, offset.y), (0.0, 0.0));
         }
     }

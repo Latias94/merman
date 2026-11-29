@@ -924,6 +924,7 @@ fn fixed_walls(
     model: &BlockDiagramRenderModel,
     layout: &BlockDiagramLayout,
     bounds: &[Rect],
+    padding: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<Vec<Wall>>> {
     work.charge_adapter(model.blocks_flat.len())?;
@@ -954,7 +955,7 @@ fn fixed_walls(
             && let Some(width) = node.label_width.filter(|&w| w > 0.0)
             && let Some(height) = node.label_height.filter(|&h| h > 0.0)
         {
-            let offset = shape.label_offset(source.block_type, true);
+            let offset = shape.label_offset(source.block_type, height, Some(padding));
             walls.push(Wall {
                 rect: Rect::from_center_size(
                     (node.x + offset.x, node.y + offset.y),
@@ -1126,7 +1127,8 @@ pub(super) fn prepare(
             Ok(shape_box(shape))
         })
         .collect::<Result<Vec<_>>>()?;
-    let Some(mut walls) = fixed_walls(model, layout, &bounds, &mut work)? else {
+    let Some(mut walls) = fixed_walls(model, layout, &bounds, typography.padding(), &mut work)?
+    else {
         return Ok(Vec::new());
     };
     let stroke_width = typography

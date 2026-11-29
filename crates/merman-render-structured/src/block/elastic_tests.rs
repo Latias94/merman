@@ -50,6 +50,37 @@ fn assert_near(actual: f64, expected: f64) {
 }
 
 #[test]
+fn tall_composites_do_not_set_the_height_of_leaf_only_rows() {
+    let (legacy, shoal) = layouts(
+        "block\ncolumns 2\nblock:Group\ncolumns 1\nOne Two Three\nend\nSide\nA B\nA --> B\n",
+        &DeterministicTextMeasurer::default(),
+    );
+    assert_near(node(&legacy, "A").height, node(&legacy, "Side").height);
+    assert_near(node(&shoal, "A").height, node(&shoal, "One").height);
+    assert!(node(&shoal, "A").height < node(&shoal, "Side").height);
+    assert_near(row_gap(&shoal, "Group", "A"), 8.0);
+}
+
+#[test]
+fn simultaneous_captions_add_their_room_without_growing_disjoint_runs() {
+    let grid = "block\ncolumns 3\nA B C\nD E F\n";
+    let measurer = DeterministicTextMeasurer::default();
+    let with_edges = |edges| layouts(&format!("{grid}{edges}"), &measurer).1;
+    let one = with_edges("A -- \"Alpha\" --> D\nD --> A\n");
+    let two = with_edges("A -- \"Alpha\" --> D\nD -- \"Beta<br/>second line\" --> A\n");
+    let disjoint = with_edges(
+        "A -- \"Alpha\" --> D\nD -- \"Beta<br/>second line\" --> A\nC -- \"Gamma\" --> F\n",
+    );
+    let added_height = two.edges[1].label.as_ref().unwrap().height;
+    assert_near(
+        row_gap(&two, "A", "D") - row_gap(&one, "A", "D"),
+        added_height,
+    );
+    assert_near(row_gap(&disjoint, "A", "D"), row_gap(&two, "A", "D"));
+    assert_near(col_gap(&two, "A", "B"), 8.0);
+}
+
+#[test]
 fn nested_bidirectional_captions_grow_their_own_gap_and_only_the_containing_tracks() {
     let (legacy, elastic) = layouts(
         "block\n\

@@ -1011,7 +1011,11 @@ pub fn render_block_diagram_svg_model_with_theme(
         } else {
             let label_w = n.label_width.unwrap_or(0.0).max(0.0);
             let label_h = n.label_height.unwrap_or(0.0).max(0.0);
-            let offset = geometry.label_offset(node.block_type, options.shoal);
+            let offset = geometry.label_offset(
+                node.block_type,
+                label_h,
+                options.shoal.then(|| typography_theme.padding()),
+            );
             (
                 offset.x - label_w / 2.0,
                 offset.y - label_h / 2.0,
