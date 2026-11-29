@@ -6,8 +6,17 @@ use quick_xml::events::BytesStart;
 use quick_xml::events::Event;
 #[cfg(feature = "math")]
 use quick_xml::{Reader, Writer};
+#[cfg(feature = "math")]
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+
+// RaTeX parses authored alpha as an 8-bit channel. Reserve the float immediately
+// below 1 for the browser's inherited foreground.
+// RaTeX rounds raster glyph opacity to six decimals, keeping those glyphs opaque.
+pub(super) const INHERITED_FOREGROUND: ratex_types::Color =
+    ratex_types::Color::new(0.0, 0.0, 0.0, 0.99999994);
+const INHERITED_FOREGROUND_RGBA: &str = "rgba(0,0,0,0.99999994)";
 
 const PAINT_DEFAULTS: &[(&str, &str)] = &[
     ("fill", "black"),
@@ -48,7 +57,7 @@ fn valid_property(name: &str, value: &str) -> bool {
     let finite = || value.parse::<f64>().ok().filter(|value| value.is_finite());
     match name {
         "fill" | "stroke" => {
-            value == "none"
+            matches!(value, "none" | "currentColor")
                 || ((value.starts_with("rgb(") || value.starts_with("rgba("))
                     && merman_markup::theme_color::ThemeColor::parse(value).is_ok())
         }
@@ -111,7 +120,7 @@ pub(crate) fn primitive_paint_style(element: &BytesStart<'_>) -> Option<String> 
             continue;
         }
         let value = values.get(property).map_or(default, String::as_str);
-        // Shape classDefs use !important. Formula paint has already resolved its own foreground.
+        // Keep shape classDefs from overriding the formula's primitive paint.
         if !style.is_empty() {
             style.push(';');
         }
@@ -131,6 +140,7 @@ pub(super) struct RenderedFormula {
 pub(super) fn render(
     display_list: &ratex_types::DisplayList,
     root_width: f64,
+    inherit_foreground: bool,
 ) -> Option<RenderedFormula> {
     let options = ratex_svg::SvgOptions {
         font_size: 1.0,
@@ -139,7 +149,10 @@ pub(super) fn render(
         embed_glyphs: true,
         font_dir: String::new(),
     };
-    let svg = own_primitive_paint(&ratex_svg::render_to_svg(display_list, &options))?;
+    let svg = own_primitive_paint(
+        &ratex_svg::render_to_svg(display_list, &options),
+        inherit_foreground,
+    )?;
     let recover_horizontal = root_width < 0.01;
     let mut logical_bounds = kurbo::Rect::new(
         0.0,
@@ -280,7 +293,7 @@ fn fit_resolved_ink(
 }
 
 #[cfg(feature = "math")]
-fn own_primitive_paint(svg: &str) -> Option<String> {
+fn own_primitive_paint(svg: &str, inherit_foreground: bool) -> Option<String> {
     let mut reader = Reader::from_str(svg);
     reader.config_mut().check_end_names = true;
     let mut writer = Writer::new(Vec::with_capacity(svg.len()));
@@ -299,6 +312,19 @@ fn own_primitive_paint(svg: &str) -> Option<String> {
                 } else {
                     if depth != 1 || tag.try_get_attribute("style").ok()?.is_some() {
                         return None;
+                    }
+                    if inherit_foreground {
+                        let mut inherited = BytesStart::new(tag.name().as_ref().to_owned());
+                        for attribute in tag.attributes().with_checks(true) {
+                            let mut attribute = attribute.ok()?;
+                            if matches!(attribute.key.as_ref(), "fill" | "stroke")
+                                && attribute.value.as_ref() == INHERITED_FOREGROUND_RGBA
+                            {
+                                attribute.value = Cow::Borrowed("currentColor");
+                            }
+                            inherited.push_attribute(attribute);
+                        }
+                        tag = inherited;
                     }
                     let style = primitive_paint_style(&tag)?;
                     tag.push_attribute(("style", style.as_str()));
@@ -334,7 +360,7 @@ mod tests {
         let options =
             ratex_layout::LayoutOptions::default().with_style(ratex_types::MathStyle::Display);
         let layout = ratex_layout::layout(&ast, &options);
-        render(&ratex_layout::to_display_list(&layout), layout.width).unwrap()
+        render(&ratex_layout::to_display_list(&layout), layout.width, false).unwrap()
     }
 
     fn assert_same_metric_viewport(latex: &str, katex: &str) -> RenderedFormula {
@@ -495,7 +521,7 @@ mod tests {
             r#"<image href="data:image/png;base64,AAAA" width="1" height="1" opacity="0.5"/>"#,
             "</svg>",
         );
-        let owned = own_primitive_paint(input).expect("fixed backend vocabulary");
+        let owned = own_primitive_paint(input, false).expect("fixed backend vocabulary");
         let before = roxmltree::Document::parse(input).unwrap();
         let after = roxmltree::Document::parse(&owned).unwrap();
         let children: Vec<_> = after
@@ -563,7 +589,7 @@ mod tests {
                 items,
                 ..list.clone()
             };
-            let rendered = render(&list, 1.0).unwrap();
+            let rendered = render(&list, 1.0, false).unwrap();
             assert_eq!((rendered.width_em, rendered.height_em), (1.0, 1.0));
             assert!(rendered.svg.contains(r#"viewBox="0 0 1 1""#));
         }
@@ -632,7 +658,7 @@ mod tests {
                 height: 0.0,
                 depth: 0.0,
             };
-            let rendered = render(&list, list.width).unwrap();
+            let rendered = render(&list, list.width, false).unwrap();
             let svg = rendered.svg;
             let document = roxmltree::Document::parse(&svg).unwrap();
             let root = document.root_element();
@@ -665,10 +691,10 @@ mod tests {
             r#"<path fill="rgb(0,0,0)" fill="rgb(255,0,0)"/>"#,
         ] {
             assert!(
-                own_primitive_paint(&format!("<svg>{body}</svg>")).is_none(),
+                own_primitive_paint(&format!("<svg>{body}</svg>"), false).is_none(),
                 "{body}"
             );
         }
-        assert!(own_primitive_paint("<svg></svg><svg></svg>").is_none());
+        assert!(own_primitive_paint("<svg></svg><svg></svg>", false).is_none());
     }
 }

@@ -65,12 +65,12 @@ pub(super) fn write_css(
         font.font_family.as_deref().unwrap_or("sans-serif"),
         fmt(font.font_size)
     );
+    let _ = write!(css, "#{id} .edgeLabel{{color:{text}}}");
     if canonical {
         let _ = write!(
             css,
             "#{id} .usecase-json-title,#{id} .usecase-json-key,#{id} .usecase-json-value,#{id} .usecase-json-table text{{stroke:none}}"
         );
-        let _ = write!(css, "#{id} .edgeLabel{{color:{text}}}");
         let _ = write!(
             css,
             "#{id} .edgeLabel.usecase-panel-caption,#{id} .usecase-panel-caption .labelBkg,#{id} .usecase-panel-caption .edgeLabel,#{id} .edgeLabel.usecase-panel-caption p{{background-color:transparent}}"

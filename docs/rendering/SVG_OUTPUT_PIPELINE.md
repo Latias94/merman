@@ -117,22 +117,25 @@ let svg = Renderer::new().render_svg_with(
   Normal, dotted, and thick shafts support no arrowhead, a point at the end, or a point at each
   end. Other endpoint styles and authored edge paint still require parity output.
   Stadiums use a smooth capsule from the family's measured dimensions rather than the parity
-  writer's RoughJS path.
+  writer's RoughJS path. With Shoal, the capsule uses the final solved dimensions, including room
+  reserved for crowded ports.
   - With `layout-dagre`, select `layout: dagre` and set `flowchart.curve: linear` to reuse clipped
     linear routes, including cross-subgraph routes and their adjusted labels.
   - With `layout-elk`, select `layout: elk`, keep the default `rounded` curve, and set
     `elk.lineHops: false`. The producer reuses clipped, straight edges from two-point ELK sections.
   - With `layout-shoal`, select `layout: shoal` and use `linear`, `basis`, or `rounded` for the
     curve. The compact writer consumes the canonical shaft commands, including cubic segments,
-    rounded corners, and marker setback. Both SVG profiles subtract the union of intersecting
-    caption boxes from each shaft and preserve arrowheads at the cutout boundary. On a transparent
-    Theme v2 canvas, automatic captions use the resolved surface tone at 88% opacity with corner
-    radii up to 10 px. Shoal uses resolved rectangle radii when reserving parallel contacts.
+    rounded corners, and marker setback. The profiles share the Shoal surface contrast plan for
+    shafts and arrowheads that pass through subgraphs. Both subtract the union of intersecting
+    caption boxes from each shaft and preserve arrowheads at the cutout boundary. On a translucent
+    or transparent Theme v2 canvas, automatic captions use the resolved surface tone at 88% opacity
+    with corner radii up to 10 px. Shoal uses resolved rectangle radii when reserving parallel contacts.
     Compact still rejects a contour that would move a prepared port's point of contact.
 - Both producers support Theme v2 arrow styles for their admitted edges and hard shadow layers
   on rectangular nodes. Flowchart also paints hard shadows for stadium, diamond, and circle
-  nodes using the same contours as their foregrounds. Cylinders and hexagons have no shadow
-  silhouette in this family. A fully transparent canvas suppresses theme canvas textures. A
+  nodes using the same contours as their foregrounds. With Shoal, cylinders and hexagons also
+  cast hard shadows from their closed outlines. The viewport contains the offset layers. A fully
+  transparent canvas suppresses theme canvas textures. A
   visible textured canvas or a blurred elevation still requires the parity producer. Flowchart
   also rejects non-solid Theme v2 fills for subgraphs and emphasis shapes when those fills would
   be used.
