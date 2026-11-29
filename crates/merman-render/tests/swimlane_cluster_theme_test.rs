@@ -540,7 +540,7 @@ E[Dispatch the result before validation]";
     ] {
         let config = json!({
             "layout":"shoal", "theme":"forest", "look":look, "handDrawnSeed":7,
-            "htmlLabels":false, "flowchart":{"nodeSpacing":8,"rankSpacing":50,"htmlLabels":false}
+            "htmlLabels":false, "flowchart":{"nodeSpacing":50,"rankSpacing":50,"htmlLabels":false}
         });
         let (svg, layout) = with_artifact(source, config, theme, None, |artifact| {
             let layout: SwimlaneLayout = serde_json::from_value(
@@ -575,8 +575,11 @@ E[Dispatch the result before validation]";
             }),
             "{look}: expected visibly rough ink between the straight terminal shafts",
         );
-        let foreign = element("edge5", "edge");
-        let shaft = BezPath::from_svg(foreign.attribute("d").unwrap()).unwrap();
+        let foreign: Vec<_> = doc
+            .descendants()
+            .filter(|node| node.attribute("data-et") == Some("edge") && *node != host)
+            .map(|node| BezPath::from_svg(node.attribute("d").unwrap()).unwrap())
+            .collect();
         let plate = element("edge4", "edge-label")
             .prev_sibling_element()
             .unwrap();
@@ -590,13 +593,15 @@ E[Dispatch the result before validation]";
             (number("width"), number("height")),
         );
         let intersects = |rect: Rect| {
+            // Forest's ordinary shaft stroke is 1 px wide.
+            let rect = rect.inflate(0.5, 0.5);
             let corners = [
                 rect.origin(),
                 Point::new(rect.x1, rect.y0),
                 Point::new(rect.x1, rect.y1),
                 Point::new(rect.x0, rect.y1),
             ];
-            shaft.segments().any(|segment| {
+            foreign.iter().flat_map(BezPath::segments).any(|segment| {
                 [segment.start(), segment.end()]
                     .iter()
                     .any(|&point| rect.contains(point))
@@ -626,8 +631,9 @@ E[Dispatch the result before validation]";
             let unseated = Rect::from_center_size((label.x, label.y), painted.size());
             assert!(
                 intersects(unseated),
-                "the layout anchor would overlap painted ink"
+                "expected the layout anchor {unseated:?} to exercise the reseating pass"
             );
+            assert_ne!(unseated.center(), painted.center());
         }
     }
 }

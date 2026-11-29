@@ -2,17 +2,21 @@
 
 use super::allocation_error;
 use crate::label_rect::LabelRect;
+use crate::usecase::measure::UsecaseHtmlContent;
 use merman_model::{
-    OperationPhase, families::usecase::UsecaseLabelType, presentation::PresentationConfig,
+    OperationPhase, families::usecase::UsecaseLabelType, family::DiagramFamilyId,
+    presentation::PresentationConfig,
 };
 use merman_render_core::{
     LayoutLabel, Result,
     config::{config_bool, config_f64},
     graph_layout::{Rect, Size},
     html::html_label_overflow_attr,
+    layout_work::OperationLayoutWorkControl,
     math::{
-        MathLabelMetricsRequest, MathRenderer, math_label_metrics_for_layout,
-        render_math_html_label,
+        MathLabelMetricsRequest, MathRenderer, PrepareMathLabelRequest, PreparedMathLabel,
+        PreparedMathOccurrenceId, contains_delimited_math, mark_math_html_native_unavailable,
+        math_label_metrics_for_layout, render_math_html_label,
     },
     number_format::canonical_number as fmt,
     resources::{OperationWorkMeter, PreparedTextRetainedReservation},
@@ -77,6 +81,8 @@ impl<'a> GridLabels<'a> {
         edge_slot: usize,
         source: &str,
         kind: UsecaseLabelType,
+        foreground: &str,
+        control: &OperationLayoutWorkControl,
     ) -> Result<()> {
         if source.is_empty() {
             return Ok(());
@@ -96,7 +102,23 @@ impl<'a> GridLabels<'a> {
             .preflight_prepared_text_retained_bytes(owner_bytes)?;
         let source = super::super::create_text_source(source, kind);
         let (body, box_, bytes) = if self.html {
-            if let Some(fragment) = render_math_html_label(&source, self.config, self.math_renderer)
+            if let Some(formula) =
+                self.prepare_math(edge_slot, &source, foreground, owner_bytes, control)?
+            {
+                let metrics = formula.metrics();
+                let content = UsecaseHtmlContent::Formula(formula);
+                let bytes = content.retained_bytes();
+                (
+                    GridLabelBody::Math {
+                        content,
+                        metrics,
+                        wrapping_width: self.wrapping_width,
+                    },
+                    centered(metrics),
+                    bytes,
+                )
+            } else if let Some(fragment) =
+                render_math_html_label(&source, self.config, self.math_renderer)
             {
                 let metrics = math_label_metrics_for_layout(MathLabelMetricsRequest {
                     measurer: self.measurer,
@@ -116,10 +138,12 @@ impl<'a> GridLabels<'a> {
                         16.0,
                     )
                 });
-                let bytes = fragment.capacity();
+                let content =
+                    UsecaseHtmlContent::Plain(mark_math_html_native_unavailable(fragment));
+                let bytes = content.retained_bytes();
                 (
                     GridLabelBody::Math {
-                        fragment,
+                        content,
                         metrics,
                         wrapping_width: self.wrapping_width,
                     },
@@ -197,6 +221,41 @@ impl<'a> GridLabels<'a> {
         Ok(())
     }
 
+    fn prepare_math(
+        &self,
+        edge_slot: usize,
+        source: &str,
+        foreground: &str,
+        owner_bytes: usize,
+        control: &OperationLayoutWorkControl,
+    ) -> Result<Option<Arc<PreparedMathLabel>>> {
+        let Some(renderer) = self
+            .math_renderer
+            .filter(|_| contains_delimited_math(source))
+        else {
+            return Ok(None);
+        };
+        let occurrence = PreparedMathOccurrenceId::indexed(
+            DiagramFamilyId::USECASE,
+            "grid-edge-label",
+            edge_slot,
+        );
+        control.prepare_renderer_owned_math_label(
+            renderer,
+            PrepareMathLabelRequest::flowchart(
+                source,
+                self.config,
+                self.font,
+                foreground,
+                Some(self.wrapping_width),
+                WrapMode::HtmlLike,
+            )
+            .with_text_measurer(self.measurer)
+            .with_occurrence_id(&occurrence)
+            .with_owner_retained_bytes(owner_bytes),
+        )
+    }
+
     pub(in crate::usecase) fn finish(self) -> Vec<GridLabel> {
         self.labels
     }
@@ -214,7 +273,7 @@ pub(in crate::usecase) struct GridLabel {
 enum GridLabelBody {
     Html(LabelRect),
     Math {
-        fragment: String,
+        content: UsecaseHtmlContent,
         metrics: TextMetrics,
         wrapping_width: f64,
     },
@@ -226,6 +285,13 @@ enum GridLabelBody {
 }
 
 impl GridLabel {
+    pub(in crate::usecase) fn formula(&self) -> Option<&Arc<PreparedMathLabel>> {
+        match &self.body {
+            GridLabelBody::Math { content, .. } => content.formula(),
+            _ => None,
+        }
+    }
+
     pub(in crate::usecase) fn size(&self) -> Size {
         let rect = self.bounds();
         Size {
@@ -282,7 +348,7 @@ impl GridLabel {
                 out.push_str("</g>");
             }
             GridLabelBody::Math {
-                fragment,
+                content,
                 metrics,
                 wrapping_width,
             } => {
@@ -304,7 +370,7 @@ impl GridLabel {
                     let _ = write!(out, " width: {}px;", fmt(*wrapping_width));
                 }
                 out.push_str(r#""><span class="nodeLabel">"#);
-                out.push_str(fragment);
+                out.push_str(content.xhtml());
                 out.push_str("</span></div></foreignObject>");
             }
             GridLabelBody::Html(_) => unreachable!(),
@@ -338,9 +404,16 @@ mod tests {
         let font = TextStyle::default();
         let measurer = DeterministicTextMeasurer::default();
         let mut labels = GridLabels::new(&config, &font, false, &measurer, None, &meter);
+        let control = OperationLayoutWorkControl::new(Arc::clone(&meter));
         for slot in 0..3 {
             labels
-                .measure(slot, "ordinary words", UsecaseLabelType::Text)
+                .measure(
+                    slot,
+                    "ordinary words",
+                    UsecaseLabelType::Text,
+                    "#000",
+                    &control,
+                )
                 .unwrap();
         }
         let retained = labels.finish();

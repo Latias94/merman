@@ -72,6 +72,28 @@ fn contrast_ink(ink: Color, background: Color) -> String {
     .to_string()
 }
 
+fn canvas_for_contrast(theme: &FamilyTheme, override_color: Option<Color>) -> Color {
+    let canvas = theme.roles.canvas.first_color();
+    let painted = override_color.unwrap_or(canvas);
+    if painted.channels()[3] == u8::MAX {
+        return painted;
+    }
+    let ink = theme.roles.text_primary;
+    let black = Color::rgb(0, 0, 0);
+    let white = Color::rgb(255, 255, 255);
+    let host = if ink.contrast(white) >= ink.contrast(black) {
+        white
+    } else {
+        black
+    };
+    let matte = if override_color.is_some() {
+        canvas.composite(host, 1.0)
+    } else {
+        host
+    };
+    painted.composite(matte, 1.0)
+}
+
 pub(super) fn apply_paints(
     binding: &mut VennCssBinding,
     theme: &FamilyTheme,
@@ -83,7 +105,7 @@ pub(super) fn apply_paints(
     use VennAreaPaintBinding::{Circle, Intersection};
 
     let roles = &theme.roles;
-    let base = canvas.unwrap_or_else(|| roles.canvas.first_color());
+    let base = canvas_for_contrast(theme, canvas);
     let owns = |path: &str| config.explicit_config_owns_path(path);
     let owns_text = owns("themeVariables.textColor");
     if !owns("themeVariables.vennTitleTextColor") && !owns("themeVariables.titleColor") {

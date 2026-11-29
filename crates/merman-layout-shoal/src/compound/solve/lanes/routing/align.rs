@@ -327,7 +327,8 @@ impl Scene<'_> {
             }
             let mut adjusted = contacts;
             adjusted[moved].at = face(rect, side, dock);
-            let Some(straight) = self.propose(edge, wire, (slots, rects), adjusted, &[], work)?
+            let Some(straight) =
+                self.propose(edge, wire, (slots, rects), (adjusted, &[]), false, work)?
             else {
                 continue;
             };
@@ -365,10 +366,10 @@ pub(in crate::compound::solve::lanes) fn align(
     nodes: &mut [Rect],
     lanes: &Lanes<'_>,
     frames: &[Option<Frame>],
-    wires: &mut [Wire],
+    (wires, draw_work): (&mut [Wire], usize),
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    let Some(plans) = work.compare(|work| {
+    let Some(plans) = work.compare_with_limit(Some(draw_work), |work| {
         let axes = lanes.axes;
         let mut candidates = Vec::new();
         for (id, wire) in wires.iter().enumerate() {
@@ -411,7 +412,7 @@ pub(in crate::compound::solve::lanes) fn align(
             graph,
             nodes,
             spacing: &ctx.options.spacing,
-            occupied: occupied(ctx, graph, nodes, lanes, frames, wires, work)?,
+            occupied: occupied(ctx, graph, nodes, lanes, frames, (wires, &[]), work)?,
         };
         let mut plans = reserved(candidates.len())?;
         let mut bounds = Vec::new();
@@ -761,7 +762,11 @@ mod tests {
             node: 35.0,
             ..Spacing::default()
         };
-        let blocker = |owner, bounds| Occupied { owner, bounds };
+        let blocker = |owner, bounds| Occupied {
+            owner,
+            bounds,
+            paint: Paint::Box,
+        };
         let body = || blocker(Owner::Body(2), Bounds::of(nodes[2]));
         let stroke = || blocker(Owner::Wire(2), Bounds::of(rect(181.0, 24.0, 0.0, 12.0)));
         let trial = |top, items| {

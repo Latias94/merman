@@ -731,19 +731,8 @@ fn parse_and_serialize_with_callbacks(
         while !text.is_char_boundary(end) {
             end -= 1;
         }
-        // The tokenizer checks each new attribute against the attributes already
-        // present on its unfinished tag, before it emits any token or TreeSink call.
-        // Prepay a conservative quadratic byte-work envelope for the current token;
-        // completed tokens reset it, so ordinary sequences of short tags stay linear.
         let next_pending = pending_token_bytes.saturating_add(end - cursor);
-        let token_work = next_pending
-            .saturating_mul(next_pending)
-            .div_ceil(WORK_BYTES_PER_UNIT)
-            .saturating_sub(
-                pending_token_bytes
-                    .saturating_mul(pending_token_bytes)
-                    .div_ceil(WORK_BYTES_PER_UNIT),
-            );
+        let token_work = tokenizer_attribute_work(pending_token_bytes, next_pending);
         parser.sink.inner.sink.charge_parse_work(token_work);
         parser.sink.inner.sink.flush_parse_work();
         if parser.sink.inner.sink.failed() {
@@ -803,6 +792,24 @@ fn parse_and_serialize_with_callbacks(
         return Ok(String::new());
     }
     sink.serialize(&mut state.nodes, root, cfg, output)
+}
+
+fn tokenizer_attribute_work(previous_bytes: usize, total_bytes: usize) -> usize {
+    // html5ever's finish_attribute scans earlier distinct interned names before any
+    // token callback. Attribute names need at least one source byte and a delimiter
+    // before the next name, including when malformed attributes abut a quote or slash.
+    // A lookup after b earlier bytes therefore scans at most ceil(b / 2) names. Allow
+    // a lookup on every byte, including duplicate attempts. Summing those per-byte
+    // bounds gives floor(bytes² / 4). Account for one more lookup per chunk for an
+    // attribute buffered at its start. Round up before feeding the chunk. Tree
+    // callbacks and input/storage have separate charges.
+    let prefix_bound = |bytes: usize| {
+        let bytes = bytes as u128;
+        (bytes / 2) * bytes.div_ceil(2)
+    };
+    let comparisons = prefix_bound(total_bytes) - prefix_bound(previous_bytes)
+        + previous_bytes.div_ceil(2) as u128;
+    usize::try_from(comparisons.div_ceil(WORK_BYTES_PER_UNIT as u128)).unwrap_or(usize::MAX)
 }
 
 fn qualified_name(name: &QualName) -> Cow<'_, str> {
@@ -1199,6 +1206,14 @@ fn serialize<S: SanitizeOutputSink>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tokenizer_attribute_work_covers_chunk_boundaries_and_large_sizes() {
+        assert_eq!(tokenizer_attribute_work(0, CHUNK_BYTES), 64);
+        assert_eq!(tokenizer_attribute_work(CHUNK_BYTES, CHUNK_BYTES * 2), 193);
+        assert!(tokenizer_attribute_work(usize::MAX - CHUNK_BYTES, usize::MAX) > usize::MAX / 2);
+        assert_eq!(tokenizer_attribute_work(0, usize::MAX), usize::MAX);
+    }
 
     #[test]
     fn parser_adapter_preserves_the_original_borrowed_error() {

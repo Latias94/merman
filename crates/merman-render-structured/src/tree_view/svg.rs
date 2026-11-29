@@ -120,13 +120,8 @@ pub fn render_tree_view_diagram_svg_model(
     out.push_str(r#"<g class="tree-view">"#);
     out.checkpoint()?;
     let mut next_node = 0usize;
-    let highlighted_node_count = layout
-        .nodes
-        .iter()
-        .filter(|node| is_tree_view_highlight_class(node.css_class.as_deref()))
-        .count();
     let mut width_before_highlight =
-        layout.total_width - highlighted_node_count as f64 * TREE_VIEW_HIGHLIGHT_WIDTH_GROWTH;
+        layout.total_width - super::highlight_allowance(&layout.nodes, theme);
     let node_context = TreeViewNodeRenderContext {
         layout,
         diagram_id,
@@ -197,7 +192,9 @@ fn push_tree_view_node(
             fmt(rect_width),
             fmt((node.height - 2.0).max(0.0))
         );
-        *width_before_highlight += TREE_VIEW_HIGHLIGHT_WIDTH_GROWTH;
+        if theme.native.is_none() {
+            *width_before_highlight += TREE_VIEW_HIGHLIGHT_WIDTH_GROWTH;
+        }
     } else if let Some(style) = &theme.native {
         let _ = write!(
             out,

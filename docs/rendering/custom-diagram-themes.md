@@ -33,6 +33,10 @@ For a classic Mermaid look, pass its name to CLI `--theme` or set `site_config.t
 
 Use `--background '#112233'` or `--background transparent` to replace the base of the diagram canvas. Theme textures remain visible over paint with nonzero opacity. A fully transparent canvas suppresses them. Raster and PDF matte settings belong to the destination output.
 
+The theme compiler checks title ink against both canvas and container surfaces. Native Gantt task
+labels choose ink against the painted row and bar opacity. Transparent Venn diagrams evaluate area
+ink against the transparent canvas reference, including partially opaque area fills.
+
 Direct PNG, JPEG, and PDF renders use a known opaque destination color when choosing automatic Pie percentage ink over a translucent canvas. Automatic ink considers the full canvas gradient. Standalone SVG and reusable rendered documents choose their ink during SVG rendering using the theme appearance and canvas.
 
 Set `canvas.padding_px` in an appearance to add space around the diagram inside the SVG viewport. The canvas paint and textures fill the expanded area.

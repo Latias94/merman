@@ -217,6 +217,7 @@ pub struct ClassRenderConfig {
     pub(crate) native_style: Option<super::ClassNativeStyle>,
     pub(crate) diagram_use_html_labels: bool,
     pub(crate) edge_use_html_labels: bool,
+    pub(crate) label_ink: String,
     pub(crate) line_height: f64,
     pub(crate) class_padding: f64,
     pub(crate) viewport_padding: f64,
@@ -245,6 +246,7 @@ impl ClassRenderConfig {
             native_style: None,
             diagram_use_html_labels,
             edge_use_html_labels,
+            label_ink: typography.css_binding().class_text.clone(),
             line_height,
             class_padding: config.render_class_padding(),
             // The unified Class renderer passes a fixed padding to setupViewPortForSVG.

@@ -27,6 +27,13 @@ pub(super) struct Frame {
     pub(super) stats: LayoutStats,
     pub(super) lane_shells: Vec<(Rect, Option<Point>)>,
     pub(super) editor_choice: bool,
+    lane_retirement: Option<lanes::Retirement>,
+}
+
+impl Frame {
+    pub(super) fn can_retire_lane_waypoints(&self) -> bool {
+        self.lane_retirement.is_some()
+    }
 }
 
 #[derive(Debug)]
@@ -581,5 +588,32 @@ pub(super) fn level(
         stats: drawing.stats,
         lane_shells: Vec::new(),
         editor_choice: false,
+        lane_retirement: None,
     })
+}
+
+pub(super) fn redraw_lane_root(
+    ctx: &Pass<'_>,
+    frames: &[Option<Frame>],
+    expanded: &mut Expanded,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Frame>> {
+    let root = ctx.graph.groups.len();
+    let Some((membership, plan)) = ctx.hierarchy.lanes.as_ref().zip(
+        frames[root]
+            .as_ref()
+            .and_then(|frame| frame.lane_retirement.as_ref()),
+    ) else {
+        return Ok(None);
+    };
+    let (graph, wires) = measure(root, ctx, frames, work)?;
+    lanes::redraw(
+        ctx,
+        membership,
+        &graph,
+        frames,
+        (wires, plan),
+        expanded,
+        work,
+    )
 }

@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use merman_model::{OperationPhase, families::gantt::GanttDiagramRenderModel, time::LocalTimeZone};
 use merman_render_core::{
     Result,
-    config::{ConfigLookup, json_bool, value_at},
+    config::{ConfigLookup, config_string, json_bool, value_at},
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg,
@@ -11,13 +11,14 @@ use merman_render_core::{
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
     xml::{escape_attr, escape_xml},
 };
+use merman_theme_contract::v2::Color;
 
 mod css;
 
 use self::css::gantt_css;
 use super::{
     GanttAxisTickLayout, GanttDiagramLayout, GanttNativeStyle, GanttStyle,
-    gantt_section_class_suffix, label_state_classes, start_of_day_ms,
+    gantt_section_class_suffix, label_state_classes, native_theme::literal_color, start_of_day_ms,
 };
 
 fn gantt_scale_time_round(ms: i64, min_ms: i64, max_ms: i64, range: f64) -> f64 {
@@ -214,6 +215,23 @@ fn render_gantt_rows(
         out.push_str("</g>");
     }
     out.checkpoint()
+}
+
+fn legacy_outside_ink(
+    css: &super::GanttCssBinding,
+    config: &dyn ConfigLookup,
+    canvas: Option<Color>,
+) -> Option<Color> {
+    let backdrop = canvas
+        .filter(|color| color.channels()[3] == u8::MAX)
+        .or_else(|| {
+            let paint = config_string(config, &["themeVariables", "background"])?;
+            literal_color(&paint).filter(|color| color.channels()[3] == u8::MAX)
+        })?;
+    let active = literal_color(&css.task_text_dark_color)?;
+    let outside = literal_color(&css.task_text_outside_color)?;
+    let contrast = |ink: Color| ink.composite(backdrop, 1.0).contrast(backdrop);
+    (contrast(active) < 4.5 && contrast(outside) >= 4.5).then_some(outside)
 }
 
 /// Host-owned SVG, clock, and resource inputs for Gantt emission.
@@ -432,8 +450,9 @@ pub fn render_gantt_svg(
                     escape_attr(fill),
                     escape_attr(stroke),
                 );
-                if native.bar_wireframe && !task.milestone && !task.vert {
-                    out.push_str(r#" fill-opacity="0.28""#);
+                let opacity = native.task_opacity(task);
+                if opacity < 1.0 {
+                    let _ = write!(&mut out, r#" fill-opacity="{}""#, fmt(opacity));
                 }
                 if task.milestone {
                     let _ = write!(
@@ -461,6 +480,26 @@ pub fn render_gantt_svg(
             out.checkpoint()?;
         }
 
+        let row_paints = if let Some(native) = native {
+            context.work_meter.charge_emit_work(layout.rows.len())?;
+            layout
+                .rows
+                .iter()
+                .map(|row| (row.index, (row, native.row_fill(&row.class))))
+                .collect::<std::collections::HashMap<_, _>>()
+        } else {
+            Default::default()
+        };
+        let legacy_outside = native
+            .is_none()
+            .then(|| {
+                legacy_outside_ink(
+                    style.css_binding(),
+                    effective_config,
+                    style.canvas_background(),
+                )
+            })
+            .flatten();
         for &(task_index, t) in &tasks_in_draw_order {
             let base_class = &t.label.class;
             let mut task_type_class = String::new();
@@ -496,11 +535,29 @@ pub fn render_gantt_svg(
                 y = fmt(t.label.y),
             );
             if let Some((native, task)) = native.zip(semantic_task) {
+                let row = row_paints.get(&t.order).and_then(|&(row, fill)| {
+                    (t.label.x >= row.x && t.label.x <= row.x + row.width).then_some(fill)
+                });
                 let _ = write!(
                     &mut out,
                     r#" fill="{}""#,
-                    escape_attr(native.task_ink(task, &class))
+                    escape_attr(
+                        native
+                            .task_ink(task, &class, row, style.canvas_background())
+                            .as_ref()
+                    )
                 );
+            } else if let Some(ink) = legacy_outside
+                && semantic_task.is_some_and(|task| task.active && !task.done && !task.vert)
+                && class
+                    .split_ascii_whitespace()
+                    .any(|class| matches!(class, "taskTextOutsideLeft" | "taskTextOutsideRight"))
+                && !class
+                    .split_ascii_whitespace()
+                    .any(|class| class == "clickable")
+            {
+                // The legacy active rule is important even for the outside label.
+                let _ = write!(&mut out, r#" style="fill:{ink}!important""#);
             }
             context.work_meter.checkpoint(OperationPhase::Emit)?;
             if preserve_task_text_height {
