@@ -40,28 +40,15 @@ pub(super) fn write(
             geometry.randomness,
         )
     }) {
+        let styles = svg.path_layer_styles();
         let _ = write!(
             out,
-            r#"<g transform="translate({},{})" class="basic label-container outer-path">"#,
+            r#"<g transform="translate({},{})" class="basic label-container outer-path"{}>"#,
             fmt(rect_offset / 2.0),
-            fmt(rect_offset / 2.0)
+            fmt(rect_offset / 2.0),
+            styles.group_attr(),
         );
-        let _ = write!(
-            out,
-            r#"<path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/>"#,
-            escape_attr(&fill_d),
-            escape_attr(svg.fill_color),
-            escape_attr(svg.style)
-        );
-        let _ = write!(
-            out,
-            r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/>"#,
-            escape_attr(&stroke_d),
-            escape_attr(svg.stroke_color),
-            fmt(svg.geometry.stroke_width as f64),
-            escape_attr(svg.geometry.stroke_dasharray),
-            escape_attr(svg.style)
-        );
+        svg.write_solid_path_layers(out, (&fill_d, &stroke_d), &styles, false);
         out.push_str("</g>");
     } else if svg.geometry.hand_drawn {
         let _ = write!(

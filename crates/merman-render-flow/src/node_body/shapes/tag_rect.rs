@@ -101,26 +101,16 @@ pub(super) fn render_tag_rect(
         })
         .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()));
 
+    let styles = svg.path_layer_styles();
     let _ = write!(
         out,
-        r##"<g class="basic label-container outer-path"><g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g>"##,
-        escape_attr(&rect_fill_d),
-        escape_attr(svg.fill_color),
-        escape_attr(svg.style),
-        escape_attr(&rect_stroke_d),
-        escape_attr(svg.stroke_color),
-        fmt_display(svg.geometry.stroke_width as f64),
-        escape_attr(svg.geometry.stroke_dasharray),
-        escape_attr(svg.style),
-        escape_attr(&tag_fill_d),
-        escape_attr(svg.fill_color),
-        escape_attr(svg.style),
-        escape_attr(&tag_stroke_d),
-        escape_attr(svg.stroke_color),
-        fmt_display(svg.geometry.stroke_width as f64),
-        escape_attr(svg.geometry.stroke_dasharray),
-        escape_attr(svg.style),
+        r#"<g class="basic label-container outer-path"{}><g>"#,
+        styles.group_attr()
     );
+    svg.write_solid_path_layers(out, (&rect_fill_d, &rect_stroke_d), &styles, false);
+    out.push_str("</g>");
+    svg.write_solid_path_layers(out, (&tag_fill_d, &tag_stroke_d), &styles, false);
+    out.push_str("</g>");
 }
 
 fn prepare_tag_rect_geometry(neo: bool, metrics: TextMetrics, padding: f64) -> (String, String) {

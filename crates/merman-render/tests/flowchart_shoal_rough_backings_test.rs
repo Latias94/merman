@@ -45,6 +45,81 @@ fn is_backing(node: &Node<'_, '_>) -> bool {
 }
 
 #[test]
+fn shoal_split_shape_paths_composite_fill_stroke_and_opacity_once() {
+    use merman_render_core::mermaid_style::visit_parsed_style_declarations;
+
+    let shapes = [
+        "win-pane",
+        "div-rect",
+        "notch-pent",
+        "lined-document",
+        "stacked-document",
+        "tag-rect",
+        "bolt",
+        "triangle",
+        "odd",
+    ];
+    let mut body = String::from(
+        "classDef ink fill:#e84436,fill-opacity:0.35,stroke:#223344,stroke-opacity:0.8,opacity:0.6\n",
+    );
+    for (index, shape) in shapes.iter().enumerate() {
+        writeln!(body, "n{index}@{{ shape: {shape}, label: 'Shape' }}").unwrap();
+        writeln!(body, "class n{index} ink").unwrap();
+    }
+    body.push_str("style n0 fill:#fa3200,stroke-width:3px\n");
+
+    for html in [false, true] {
+        let svg = render_with_config(&format!("  layout: shoal\n  htmlLabels: {html}"), &body);
+        let doc = Document::parse(&svg).unwrap();
+        for (index, shape) in shapes.iter().enumerate() {
+            let wrapper = node(&doc, &format!("n{index}"));
+            let has_decl = |element: Node<'_, '_>, property: &str, value: &str| {
+                let mut matches = false;
+                visit_parsed_style_declarations(element.attribute("style").unwrap_or(""), |decl| {
+                    if decl.property() == property {
+                        matches = decl.value() == value && decl.important();
+                    }
+                });
+                matches
+            };
+            let mut fills = 0;
+            let mut outlines = 0;
+            for path in wrapper
+                .descendants()
+                .filter(|node| node.has_tag_name("path"))
+            {
+                if path.attribute("stroke") == Some("none") {
+                    fills += 1;
+                    let fill = if index == 0 { "#fa3200" } else { "#e84436" };
+                    assert!(has_decl(path, "stroke", "none"), "{html} {shape}");
+                    assert!(has_decl(path, "fill", fill), "{html} {shape}");
+                    assert!(has_decl(path, "fill-opacity", "0.35"), "{html} {shape}");
+                } else if path.attribute("fill") == Some("none") {
+                    outlines += 1;
+                    assert!(has_decl(path, "fill", "none"), "{html} {shape}");
+                    assert!(has_decl(path, "stroke", "#223344"), "{html} {shape}");
+                    assert!(has_decl(path, "stroke-opacity", "0.8"), "{html} {shape}");
+                    if index == 0 {
+                        assert!(has_decl(path, "stroke-width", "3px"), "{html} {shape}");
+                    }
+                } else {
+                    continue;
+                }
+                assert!(has_decl(path, "opacity", "1"), "{html} {shape}");
+                assert_eq!(
+                    path.ancestors()
+                        .filter(|&layer| has_decl(layer, "opacity", "0.6"))
+                        .count(),
+                    1,
+                    "{html} {shape}"
+                );
+            }
+            assert!(fills > 0 && fills == outlines, "{html} {shape}");
+        }
+    }
+}
+
+#[test]
 fn shoal_hand_drawn_shapes_clip_the_hatch_to_each_backing() {
     let shapes = [
         "shape: bow-rect",

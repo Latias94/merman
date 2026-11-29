@@ -1,7 +1,6 @@
 //! Child SVG for the Flowchart divided rectangle and shaded process.
 
 use merman_render_core::{
-    number_format::canonical_number as fmt,
     rough_svg::{
         closed_path_d_from_points,
         paths::{
@@ -129,31 +128,18 @@ impl RectangleWithDivider {
             })
             .unwrap_or_else(|| (path.clone(), path));
 
-        // Join the literal at compile time to retain the original sink append boundaries.
-        macro_rules! write_polygon_group {
-            ($group_style:literal) => {
-                write!(
-                    out,
-                    concat!(
-                        r#"<g class="basic label-container outer-path""#,
-                        $group_style,
-                        r#"><path d="{}" stroke="none" stroke-width="0" fill="{}" fill-rule="evenodd" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g>"#,
-                    ),
-                    escape_attr(&fill_d),
-                    escape_attr(body.fill_color),
-                    escape_attr(body.style),
-                    escape_attr(&stroke_d),
-                    escape_attr(body.stroke_color),
-                    fmt(body.geometry.stroke_width as f64),
-                    escape_attr(body.geometry.stroke_dasharray),
-                    escape_attr(body.style),
-                )
-            };
+        let styles = body.path_layer_styles();
+        if matches!(self, Self::Shaded) && body.rough_backing.is_none() {
+            out.push_str(r#"<g class="basic label-container outer-path" style="">"#);
+        } else {
+            let _ = write!(
+                out,
+                r#"<g class="basic label-container outer-path"{}>"#,
+                styles.group_attr()
+            );
         }
-        let _ = match self {
-            Self::Divided { .. } => write_polygon_group!(""),
-            Self::Shaded => write_polygon_group!(r#" style="""#),
-        };
+        body.write_solid_path_layers(out, (&fill_d, &stroke_d), &styles, true);
+        out.push_str("</g>");
     }
 
     /// Advances the layout-phase Rough stream and updates the existing label's placement.

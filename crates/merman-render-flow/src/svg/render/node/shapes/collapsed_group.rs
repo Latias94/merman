@@ -102,14 +102,17 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
             )
         })
         .unwrap_or(path);
+        let body = super::body_svg(common, details);
+        let styles = body.path_layer_styles();
         let _ = write!(
             out,
-            r#"<g class="basic label-container {class}"><path class="merman-rough-outline" d="{}" fill="none" stroke="{}" stroke-width="{}" stroke-dasharray="{}" style="{}"/></g>"#,
+            r#"<g class="basic label-container {class}"{}><path class="merman-rough-outline" d="{}" fill="none" stroke="{}" stroke-width="{}" stroke-dasharray="{}" style="{}"/></g>"#,
+            styles.group_attr(),
             escape_attr(&outline),
             escape_attr(common.stroke_color),
             fmt_display(f64::from(common.stroke_width)),
             escape_attr(common.stroke_dasharray),
-            escape_attr(common.style),
+            escape_attr(styles.outline_style()),
         );
         return geometry;
     }
@@ -132,18 +135,21 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
                 )
             })
         {
+            let body = super::body_svg(common, details);
+            let styles = body.path_layer_styles();
             let _ = write!(
                 out,
-                r#"<g class="basic label-container {class}"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g>"#,
-                escape_attr(&fill_d),
-                escape_attr(fill),
-                escape_attr(common.style),
-                escape_attr(&stroke_d),
-                escape_attr(border),
-                fmt_display(effective_stroke_width as f64),
-                escape_attr(common.stroke_dasharray),
-                escape_attr(common.style),
+                r#"<g class="basic label-container {class}"{}>"#,
+                styles.group_attr(),
             );
+            styles.write(
+                out,
+                (&fill_d, fill),
+                (&stroke_d, border),
+                (f64::from(effective_stroke_width), common.stroke_dasharray),
+                false,
+            );
+            out.push_str("</g>");
         } else {
             let _ = write!(
                 out,
