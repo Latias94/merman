@@ -180,49 +180,114 @@ pub struct SwimlaneEdgeLayout {
     pub curve: String,
 }
 
-/// Bound measured nodes and edge paths in traversal order, charging each retained part.
+/// Bounds centered nodes, edge paths, and central edge labels after the caller admits the work.
+pub fn layout_bounds<'a>(
+    nodes: impl IntoIterator<Item = &'a LayoutNode>,
+    edges: impl IntoIterator<Item = &'a LayoutEdge>,
+) -> Option<Bounds> {
+    match layout_bounds_with_charge(nodes, edges, |_| Ok::<(), std::convert::Infallible>(())) {
+        Ok(bounds) => bounds,
+        Err(never) => match never {},
+    }
+}
+
+/// Bounds centered nodes, edge paths, and central edge labels, charging each retained part.
 pub fn measure_layout_bounds<E>(
     nodes: &[LayoutNode],
     edges: &[LayoutEdge],
-    mut charge: impl FnMut(usize) -> std::result::Result<(), E>,
+    charge: impl FnMut(usize) -> Result<(), E>,
 ) -> std::result::Result<Option<Bounds>, E> {
-    fn include(bounds: &mut Option<Bounds>, x: f64, y: f64) {
-        let Some(bounds) = bounds.as_mut() else {
-            *bounds = Some(Bounds {
-                min_x: x,
-                min_y: y,
-                max_x: x,
-                max_y: y,
-            });
-            return;
-        };
-        bounds.min_x = bounds.min_x.min(x);
-        bounds.min_y = bounds.min_y.min(y);
-        bounds.max_x = bounds.max_x.max(x);
-        bounds.max_y = bounds.max_y.max(y);
-    }
+    layout_bounds_with_charge(nodes, edges, charge)
+}
 
+fn layout_bounds_with_charge<'a, E>(
+    nodes: impl IntoIterator<Item = &'a LayoutNode>,
+    edges: impl IntoIterator<Item = &'a LayoutEdge>,
+    mut charge: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<Bounds>, E> {
     let mut bounds = None;
-    for n in nodes {
+    for node in nodes {
         charge(2)?;
-        let hw = n.width / 2.0;
-        let hh = n.height / 2.0;
-        include(&mut bounds, n.x - hw, n.y - hh);
-        include(&mut bounds, n.x + hw, n.y + hh);
+        Bounds::accumulate_points(
+            &mut bounds,
+            Bounds::from_center(node.x, node.y, node.width, node.height).corner_points(),
+        );
     }
-    for e in edges {
+    for edge in edges {
         charge(1)?;
-        charge(e.points.len())?;
-        for p in &e.points {
-            include(&mut bounds, p.x, p.y);
-        }
-        if let Some(l) = &e.label {
+        charge(edge.points.len())?;
+        Bounds::accumulate_points(
+            &mut bounds,
+            edge.points.iter().map(|point| (point.x, point.y)),
+        );
+        if let Some(label) = &edge.label {
             charge(2)?;
-            let hw = l.width / 2.0;
-            let hh = l.height / 2.0;
-            include(&mut bounds, l.x - hw, l.y - hh);
-            include(&mut bounds, l.x + hw, l.y + hh);
+            Bounds::accumulate_points(
+                &mut bounds,
+                Bounds::from_center(label.x, label.y, label.width, label.height).corner_points(),
+            );
         }
     }
     Ok(bounds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_bounds_preserve_central_label_geometry_and_charge_order() {
+        let nodes = [LayoutNode {
+            id: "node".into(),
+            x: 10.0,
+            y: 20.0,
+            width: 12.0,
+            height: 8.0,
+            is_cluster: false,
+            label_width: None,
+            label_height: None,
+        }];
+        let edges = [LayoutEdge {
+            id: "edge".into(),
+            from: "node".into(),
+            to: "node".into(),
+            from_cluster: None,
+            to_cluster: None,
+            points: vec![LayoutPoint { x: -5.0, y: 10.0 }],
+            label: Some(LayoutLabel {
+                x: 20.0,
+                y: 35.0,
+                width: 6.0,
+                height: 4.0,
+            }),
+            start_label_left: Some(LayoutLabel {
+                x: 200.0,
+                y: 200.0,
+                width: 20.0,
+                height: 20.0,
+            }),
+            start_label_right: None,
+            end_label_left: None,
+            end_label_right: None,
+            start_marker: None,
+            end_marker: None,
+            stroke_dasharray: None,
+        }];
+        let expected = Some(Bounds {
+            min_x: -5.0,
+            min_y: 10.0,
+            max_x: 23.0,
+            max_y: 37.0,
+        });
+        assert_eq!(layout_bounds(&nodes, &edges), expected);
+        assert_eq!(layout_bounds(&[], &[]), None);
+
+        let mut charges = Vec::new();
+        let measured = measure_layout_bounds(&nodes, &edges, |units| {
+            charges.push(units);
+            Ok::<_, ()>(())
+        });
+        assert_eq!(measured, Ok(expected));
+        assert_eq!(charges, [2, 1, 1, 2]);
+    }
 }

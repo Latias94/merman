@@ -121,13 +121,13 @@ mod xml_chars;
 mod xml_namespace;
 
 pub use geometry::{Bounds, LayoutPoint};
-#[doc(hidden)]
-pub use layout::measure_layout_bounds;
 pub use layout::{EdgePaintGeometry, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode};
 #[doc(hidden)]
 pub use layout::{
     SwimlaneDirection, SwimlaneEdgeLayout, SwimlaneLaneLayout, SwimlaneNodeLayout,
     SwimlaneTitleRect,
 };
+#[doc(hidden)]
+pub use layout::{layout_bounds, measure_layout_bounds};
 #[cfg(feature = "resources")]
 pub use render_error::{Error, RenderCapability, RenderCapabilityPolicy, Result};

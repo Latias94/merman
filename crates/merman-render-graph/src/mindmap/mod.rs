@@ -609,12 +609,7 @@ fn mindmap_node_dimensions_px(
 
 fn compute_bounds(nodes: &[LayoutNode], edges: &[LayoutEdge]) -> Option<Bounds> {
     let corners = nodes.iter().flat_map(|node| {
-        let half_width = node.width / 2.0;
-        let half_height = node.height / 2.0;
-        [
-            (node.x - half_width, node.y - half_height),
-            (node.x + half_width, node.y + half_height),
-        ]
+        Bounds::from_center(node.x, node.y, node.width, node.height).corner_points()
     });
     let points = edges
         .iter()

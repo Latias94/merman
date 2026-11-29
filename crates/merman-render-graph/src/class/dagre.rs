@@ -18,7 +18,7 @@ use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::math::MathRenderer;
 use merman_render_core::text::TextMeasurer;
 use merman_render_core::{
-    Bounds, Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result,
+    Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result, layout_bounds,
 };
 use rustc_hash::FxHashMap;
 use serde_json::Value;
@@ -1061,25 +1061,12 @@ fn layout_prepared_node(
         fragments.edges.extend(sub_frag.edges);
     }
 
-    let mut points: Vec<(f64, f64)> = Vec::new();
-    for n in fragments.nodes.values() {
-        let r = Rect::from_center(n.x, n.y, n.width, n.height);
-        points.push((r.min_x(), r.min_y()));
-        points.push((r.max_x(), r.max_y()));
-    }
-    for (e, _t) in &fragments.edges {
-        for p in &e.points {
-            points.push((p.x, p.y));
-        }
-        if let Some(l) = &e.label {
-            let r = Rect::from_center(l.x, l.y, l.width, l.height);
-            points.push((r.min_x(), r.min_y()));
-            points.push((r.max_x(), r.max_y()));
-        }
-    }
-    let bounds = Bounds::from_points(points)
-        .map(|b| Rect::from_min_max(b.min_x, b.min_y, b.max_x, b.max_y))
-        .unwrap_or_else(|| Rect::from_min_max(0.0, 0.0, 0.0, 0.0));
+    let bounds = layout_bounds(
+        fragments.nodes.values(),
+        fragments.edges.iter().map(|(edge, _)| edge),
+    )
+    .map(|bounds| Rect::from_min_max(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y))
+    .unwrap_or_else(|| Rect::from_min_max(0.0, 0.0, 0.0, 0.0));
 
     Ok((fragments, bounds))
 }

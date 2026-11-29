@@ -10,21 +10,41 @@ pub struct Bounds {
 
 impl Bounds {
     pub fn from_points(points: impl IntoIterator<Item = (f64, f64)>) -> Option<Self> {
-        let mut it = points.into_iter();
-        let (x0, y0) = it.next()?;
-        let mut b = Self {
-            min_x: x0,
-            min_y: y0,
-            max_x: x0,
-            max_y: y0,
+        let mut points = points.into_iter();
+        let (first_x, first_y) = points.next()?;
+        let mut bounds = Self {
+            min_x: first_x,
+            min_y: first_y,
+            max_x: first_x,
+            max_y: first_y,
         };
-        for (x, y) in it {
-            b.min_x = b.min_x.min(x);
-            b.min_y = b.min_y.min(y);
-            b.max_x = b.max_x.max(x);
-            b.max_y = b.max_y.max(y);
+        bounds.extend_points(points);
+        Some(bounds)
+    }
+
+    pub(crate) fn accumulate_points(
+        bounds: &mut Option<Self>,
+        points: impl IntoIterator<Item = (f64, f64)>,
+    ) {
+        match bounds {
+            Some(bounds) => bounds.extend_points(points),
+            None => *bounds = Self::from_points(points),
         }
-        Some(b)
+    }
+
+    fn extend_points(&mut self, points: impl IntoIterator<Item = (f64, f64)>) {
+        for (x, y) in points {
+            self.min_x = self.min_x.min(x);
+            self.min_y = self.min_y.min(y);
+            self.max_x = self.max_x.max(x);
+            self.max_y = self.max_y.max(y);
+        }
+    }
+
+    /// Returns the two stored corners in reduction order.
+    #[doc(hidden)]
+    pub fn corner_points(&self) -> [(f64, f64); 2] {
+        [(self.min_x, self.min_y), (self.max_x, self.max_y)]
     }
 
     /// Forms bounds by subtracting and adding half the dimensions at the center.

@@ -2122,49 +2122,35 @@ pub fn compute_bounds(
     edges: &[LayoutEdge],
     clusters: &[LayoutCluster],
 ) -> Option<Bounds> {
-    let mut points: Vec<(f64, f64)> = Vec::new();
-
-    for c in clusters {
-        let r = Rect::from_center(c.x, c.y, c.width, c.height);
-        points.push((r.min_x(), r.min_y()));
-        points.push((r.max_x(), r.max_y()));
-        let lr = Rect::from_center(
-            c.title_label.x,
-            c.title_label.y,
-            c.title_label.width,
-            c.title_label.height,
-        );
-        points.push((lr.min_x(), lr.min_y()));
-        points.push((lr.max_x(), lr.max_y()));
-    }
-
-    for n in nodes {
-        let r = Rect::from_center(n.x, n.y, n.width, n.height);
-        points.push((r.min_x(), r.min_y()));
-        points.push((r.max_x(), r.max_y()));
-    }
-
-    for e in edges {
-        for p in &e.points {
-            points.push((p.x, p.y));
-        }
-        for l in [
-            e.label.as_ref(),
-            e.start_label_left.as_ref(),
-            e.start_label_right.as_ref(),
-            e.end_label_left.as_ref(),
-            e.end_label_right.as_ref(),
+    let label_corners = |label: &LayoutLabel| {
+        Bounds::from_center(label.x, label.y, label.width, label.height).corner_points()
+    };
+    let cluster_corners = clusters.iter().flat_map(|cluster| {
+        Bounds::from_center(cluster.x, cluster.y, cluster.width, cluster.height)
+            .corner_points()
+            .into_iter()
+            .chain(label_corners(&cluster.title_label))
+    });
+    let node_corners = nodes.iter().flat_map(|node| {
+        Bounds::from_center(node.x, node.y, node.width, node.height).corner_points()
+    });
+    let edge_points = edges.iter().flat_map(|edge| {
+        let labels = [
+            edge.label.as_ref(),
+            edge.start_label_left.as_ref(),
+            edge.start_label_right.as_ref(),
+            edge.end_label_left.as_ref(),
+            edge.end_label_right.as_ref(),
         ]
         .into_iter()
         .flatten()
-        {
-            let r = Rect::from_center(l.x, l.y, l.width, l.height);
-            points.push((r.min_x(), r.min_y()));
-            points.push((r.max_x(), r.max_y()));
-        }
-    }
-
-    Bounds::from_points(points)
+        .flat_map(label_corners);
+        edge.points
+            .iter()
+            .map(|point| (point.x, point.y))
+            .chain(labels)
+    });
+    Bounds::from_points(cluster_corners.chain(node_corners).chain(edge_points))
 }
 
 #[cfg(test)]
