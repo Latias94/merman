@@ -103,8 +103,12 @@ pub(super) fn assign(
                 .map(|leg| (index(leg.source), index(leg.target))),
         );
         let spans = flat::rank_spans(&nodes, &links, options, work)?;
+        // The forward proxy can drop return edges and caption ranks when each root
+        // contact stitches directly to its tier. With nested seams, their order also
+        // depends on routes and captions inside the intervening frames.
         if level_id == graph.groups.len()
             && hierarchy.lanes.is_none()
+            && hierarchy.depth == 1
             && options.cycle_policy == crate::CyclePolicy::HybridAdaptive
             && level.items.len() > 1
             && serial_groups(
@@ -171,4 +175,41 @@ fn serial_groups<'a>(
         }
     }
     Ok(gaps + 1 == level.items.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EdgeSpec, GroupId, GroupSpec, NodeId, NoopWorkControl};
+
+    #[test]
+    fn nested_seams_keep_the_measured_proxy_order() {
+        let mut graph = Graph {
+            groups: (0..3).map(GroupSpec::new).collect(),
+            nodes: (0..3)
+                .map(|index| {
+                    let mut node = NodeSpec::new(Size::default(), index);
+                    node.parent = Some(GroupId(index));
+                    node
+                })
+                .collect(),
+            edges: [(0, 1), (1, 2), (2, 0)]
+                .map(|(from, to)| EdgeSpec::new(NodeId(from).into(), NodeId(to).into()))
+                .to_vec(),
+            ..Default::default()
+        };
+        let options = Options::default();
+        let returns = |graph: &Graph| {
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let hierarchy = super::super::hierarchy::build(graph, &options, &mut work).unwrap();
+            assign(graph, &hierarchy, &options, &mut work).unwrap().1
+        };
+        assert!(returns(&graph).is_some_and(|edges| edges.into_iter().any(|long| long)));
+        let mut nested = GroupSpec::new(3);
+        nested.parent = Some(GroupId(1));
+        graph.groups.push(nested);
+        graph.nodes[1].parent = Some(GroupId(3));
+        assert_eq!(returns(&graph), None);
+    }
 }

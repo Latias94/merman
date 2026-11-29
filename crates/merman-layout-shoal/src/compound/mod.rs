@@ -206,41 +206,91 @@ impl Frames {
         }) {
             return Ok(None);
         }
-        let trial = optional(work, |work| {
-            let Some(ports) = refine::port_hints(current, output, refine::PortOrder::Inner, work)?
-            else {
-                return Ok(None);
-            };
-            let adjusted = Pass {
-                ports: &ports,
-                ..*current
-            };
-            let crossings = output.stats.routed_crossings;
-            let candidate =
-                self.draw(&adjusted, Some(previous), expanded, Some(crossings), work)?;
-            work.visit(output.groups.len())?;
-            let titles_clear = output
-                .groups
-                .iter()
-                .zip(&candidate.output.groups)
-                .all(|(old, new)| old.title_struck || !new.title_struck);
-            Ok(
-                (titles_clear && candidate.output.stats.routed_crossings < crossings)
-                    .then_some(candidate),
-            )
-        });
-        trial.map(Option::flatten)
+        let Some(ports) = refine::port_hints(current, output, refine::PortOrder::Inner, work)?
+        else {
+            return Ok(None);
+        };
+        let adjusted = Pass {
+            ports: &ports,
+            ..*current
+        };
+        let crossings = output.stats.routed_crossings;
+        let candidate = self.draw(&adjusted, Some(previous), expanded, Some(crossings), work)?;
+        work.visit(output.groups.len())?;
+        let titles_clear = output
+            .groups
+            .iter()
+            .zip(&candidate.output.groups)
+            .all(|(old, new)| old.title_struck || !new.title_struck);
+        work.finish()?;
+        Ok(
+            (titles_clear && candidate.output.stats.routed_crossings < crossings)
+                .then_some(candidate),
+        )
     }
-}
 
-fn optional<T>(
-    work: &mut Work<'_>,
-    compare: impl FnOnce(&mut Work<'_>) -> LayoutResult<T>,
-) -> LayoutResult<Option<T>> {
-    match work.compare(compare) {
-        Ok(result) => Ok(result),
-        Err(LayoutError::AllocationLimit | LayoutError::InvalidInput(_)) => Ok(None),
-        Err(error) => Err(error),
+    fn refine(
+        &mut self,
+        drawing: &mut Drawing,
+        (first, independent): (&Pass<'_>, &Pass<'_>),
+        proxy_crossings: Option<u64>,
+        expanded: &mut Expanded,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let mut baseline = first;
+        let mut drawn_independently = false;
+        let crossings = drawing.output.stats.routed_crossings;
+        if proxy_crossings
+            .is_some_and(|proxy| crossings > proxy.saturating_add(proxy / 2).saturating_add(4))
+        {
+            let alternative =
+                self.draw(independent, Some(first), expanded, Some(crossings), work)?;
+            work.finish()?;
+            drawn_independently = true;
+            if alternative.output.stats.routed_crossings < crossings {
+                *drawing = alternative;
+                baseline = independent;
+            }
+        }
+        let mut port_keys: Option<Vec<Option<f64>>> = None;
+        for _ in 0..first.hierarchy.depth.min(4) {
+            let crossings = drawing.output.stats.routed_crossings;
+            if crossings == 0 {
+                break;
+            }
+            let current = Pass {
+                ports: port_keys.as_deref().unwrap_or(baseline.ports),
+                ..*baseline
+            };
+            // The cache follows the last trial even when its drawing was rejected.
+            let mut previous = if drawn_independently {
+                independent
+            } else {
+                &current
+            };
+            let outer =
+                refine::port_hints(&current, &drawing.output, refine::PortOrder::Outer, work)?;
+            let adjusted = outer.as_ref().map(|ports| Pass { ports, ..current });
+            if let Some(adjusted) = &adjusted {
+                let alternative =
+                    self.draw(adjusted, Some(previous), expanded, Some(crossings), work)?;
+                work.finish()?;
+                if alternative.output.stats.routed_crossings < crossings {
+                    *drawing = alternative;
+                    port_keys = outer;
+                    drawn_independently = false;
+                    continue;
+                }
+                previous = adjusted;
+            }
+            if let Some(candidate) =
+                self.try_inner_order(&current, previous, &drawing.output, expanded, work)?
+            {
+                *drawing = candidate;
+            }
+            break;
+        }
+        Ok(())
     }
 }
 
@@ -346,95 +396,40 @@ pub(super) fn run_with_topology(
         measure_crossings.then_some(u64::MAX),
         work,
     )?;
-    if !measure_crossings
+    let measure_optional = !measure_crossings
         && !drawing.editor_choice
         && options.width_policy == WidthPolicy::Natural
         && (order_ports
-            || (hierarchy.lanes.is_none() && seam_relax::eligible(options, &drawing.output)))
-    {
-        drawing.output.stats.routed_crossings = optional(work, |trial| {
-            refine::count_crossings(graph, &drawing.output, options.routing, u64::MAX, trial)
-        })?
-        .unwrap_or_default();
-    }
-    let mut baseline = &first;
-    let mut drawn_independently = false;
-    let crossings = drawing.output.stats.routed_crossings;
-    if order_ports
-        && ordered.as_ref().is_some_and(|h| {
-            crossings
-                > h.flat_crossings
-                    .saturating_add(h.flat_crossings / 2)
-                    .saturating_add(4)
-        })
-    {
-        let alternative = optional(work, |trial| {
-            frames.draw(&independent, Some(&first), expanded, Some(crossings), trial)
-        })?;
-        match alternative {
-            Some(alternative) => {
-                drawn_independently = true;
-                if alternative.output.stats.routed_crossings < crossings {
-                    drawing = alternative;
-                    baseline = &independent;
-                }
+            || (hierarchy.lanes.is_none() && seam_relax::eligible(options, &drawing.output)));
+    if measure_optional || (order_ports && drawing.output.stats.routed_crossings != 0) {
+        // Score and redraw within one allowance. Each accepted geometry has settled its
+        // charges, so a later declined redraw can leave that drawing in place.
+        let trial = work.compare(|trial| {
+            if measure_optional {
+                let crossings = refine::count_crossings(
+                    graph,
+                    &drawing.output,
+                    options.routing,
+                    u64::MAX,
+                    trial,
+                )?;
+                trial.finish()?;
+                drawing.output.stats.routed_crossings = crossings;
             }
-            // A partial trial may already have overwritten a cached level.
-            None => frames.levels.clear(),
-        }
-    }
-    if order_ports && !frames.levels.is_empty() {
-        let mut port_keys: Option<Vec<Option<f64>>> = None;
-        for _ in 0..hierarchy.depth.min(4) {
-            let crossings = drawing.output.stats.routed_crossings;
-            if crossings == 0 {
-                break;
+            if order_ports {
+                frames.refine(
+                    &mut drawing,
+                    (&first, &independent),
+                    ordered.as_ref().map(|hints| hints.flat_crossings),
+                    expanded,
+                    trial,
+                )?;
             }
-            let current = Pass {
-                ports: port_keys.as_deref().unwrap_or(baseline.ports),
-                ..*baseline
-            };
-            // The cache follows the last trial even when its drawing was rejected.
-            let mut previous = if drawn_independently {
-                &independent
-            } else {
-                &current
-            };
-            let Some((outer, alternative)) = optional(work, |trial| {
-                let outer =
-                    refine::port_hints(&current, &drawing.output, refine::PortOrder::Outer, trial)?;
-                let mut alternative = None;
-                if let Some(ports) = &outer {
-                    let adjusted = Pass { ports, ..current };
-                    alternative = Some(frames.draw(
-                        &adjusted,
-                        Some(previous),
-                        expanded,
-                        Some(crossings),
-                        trial,
-                    )?);
-                }
-                Ok((outer, alternative))
-            })?
-            else {
-                break;
-            };
-            let adjusted = outer.as_ref().map(|ports| Pass { ports, ..current });
-            if let (Some(adjusted), Some(alternative)) = (&adjusted, alternative) {
-                if alternative.output.stats.routed_crossings < crossings {
-                    drawing = alternative;
-                    port_keys = outer;
-                    drawn_independently = false;
-                    continue;
-                }
-                previous = adjusted;
-            }
-            if let Some(candidate) =
-                frames.try_inner_order(&current, previous, &drawing.output, expanded, work)?
-            {
-                drawing = candidate;
-            }
-            break;
+            Ok(())
+        });
+        match trial {
+            Ok(_) | Err(LayoutError::AllocationLimit | LayoutError::InvalidInput(_)) => {}
+            Err(error) => return Err(error),
         }
     }
     if options.width_policy == WidthPolicy::Natural {
