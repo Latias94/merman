@@ -320,7 +320,9 @@ fn compact_scene_admits_exact_bytes_and_keeps_the_first_terminal() {
             elements: 0,
         };
         writer.out.observe_operation().unwrap();
-        let Err(Error::ResourceLimitExceeded(first)) = writer.root(scene) else {
+        let Err(Error::ResourceLimitExceeded(first)) =
+            writer.root(scene, SceneEdgeLayers::default())
+        else {
             panic!("expected the SVG byte ceiling");
         };
         assert_eq!(first.phase, ResourceLimitPhase::SvgOutput);
@@ -358,6 +360,100 @@ fn compact_scene_honors_cumulative_id_projection() {
     assert!(
         matches!(projection.finish(), Err(Error::ResourceLimitExceeded(error)) if error.limit == "max_svg_bytes")
     );
+}
+
+#[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
+#[test]
+fn surface_overlays_reuse_the_shaft_window_and_preserve_both_marker_passes() {
+    with_sequence_paint(|reference| {
+        let commands = [
+            ScenePathCommand::MoveTo([0.0, 10.0]),
+            ScenePathCommand::LineTo([40.0, 10.0]),
+        ];
+        let path = ScenePath {
+            commands: &commands,
+            paint: ScenePaint {
+                fill: None,
+                stroke: Some(SceneStroke {
+                    color: INK,
+                    width: 4.0,
+                    dash: None,
+                }),
+            },
+            start_marker: None,
+            end_marker: Some(SceneMarkerRef(0)),
+        };
+        let items = [SceneItem::WindowedPath {
+            path,
+            window: SceneClipWindow {
+                frame: kurbo::Rect::new(-5.0, -10.0, 95.0, 60.0),
+                cutouts: &[kurbo::Rect::new(10.0, 5.0, 30.0, 25.0)],
+                separate_markers: true,
+            },
+        }];
+        let groups = [SceneGroup {
+            id: None,
+            role: SceneRole::Edge,
+            effects: None,
+            items: &items,
+        }];
+        let clips = [Some(SceneSurfaceClip {
+            bounds: VIEW_BOX,
+            radius: 4.0,
+        })];
+        let overlays = [SceneEdgeLayer {
+            clip: 0,
+            color: CANVAS,
+            start_marker: None,
+            end_marker: path.end_marker,
+        }];
+        let layers = SceneEdgeLayers {
+            clips: &clips,
+            paths: &[&overlays],
+        };
+        let scene = scene(reference.markers, &groups);
+        let render = |policy| {
+            write_svg_with_edge_layers(&scene, scope(), &OperationWorkMeter::new(policy), layers)
+        };
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let svg = render(policy).unwrap();
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let elements = doc
+            .descendants()
+            .filter(roxmltree::Node::is_element)
+            .count();
+        let paths: Vec<_> = doc
+            .descendants()
+            .filter(|node| node.has_tag_name("path") && node.attribute("d") == Some("M0 10 L40 10"))
+            .collect();
+        assert_eq!(paths.len(), 4);
+        for pair in paths.as_chunks::<2>().0 {
+            assert_eq!(
+                pair[0].attribute("clip-path"),
+                Some("url(#seq-main-scene-window-0-0)")
+            );
+            assert_eq!(pair[0].attribute("marker-end"), None);
+            assert_eq!(pair[1].attribute("clip-path"), None);
+            assert_eq!(
+                pair[1].attribute("marker-end"),
+                Some("url(#seq-main-scene-marker-0)")
+            );
+        }
+        assert_eq!(
+            paths[2].parent_element().unwrap().attribute("clip-path"),
+            Some("url(#seq-main-scene-surface-0)")
+        );
+        for (id, limit) in [
+            (ResourceLimitId::MaxSvgBytes, svg.len()),
+            (ResourceLimitId::MaxSvgElements, elements),
+        ] {
+            assert_eq!(render(policy.with_limit(id, limit).unwrap()).unwrap(), svg);
+            assert!(matches!(
+                render(policy.with_limit(id, limit - 1).unwrap()),
+                Err(Error::ResourceLimitExceeded(_))
+            ));
+        }
+    });
 }
 
 #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]

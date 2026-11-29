@@ -2,7 +2,7 @@
 
 use crate::projection::FlowchartEdgeKey;
 use kurbo::{BezPath, Line, ParamCurveExtrema, PathSeg, Point, Rect, Vec2};
-use merman_model::families::flowchart::FlowEdgeVisibility;
+use merman_model::{OperationPhase, families::flowchart::FlowEdgeVisibility};
 use merman_render_core::LayoutPoint;
 use merman_render_core::graph_layout::spatial::{Bvh, BvhEntry};
 use merman_render_core::resources::OperationWorkMeter;
@@ -64,6 +64,7 @@ fn overlaps_ink(
                         rect.inflate(outset, outset).to_rounded_rect(0.0),
                         0,
                         work,
+                        OperationPhase::Layout,
                     )?
             }
             Obstacle::Label(key) => !foreign_shaft_only && key != owner,

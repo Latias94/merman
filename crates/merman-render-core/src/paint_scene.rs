@@ -193,6 +193,28 @@ pub struct ScenePath<'a> {
     pub end_marker: Option<SceneMarkerRef>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SceneSurfaceClip {
+    pub bounds: SceneBox,
+    pub radius: f64,
+}
+
+/// An additional edge paint pass inside one of the scene's shared surface clips.
+#[derive(Debug, Clone, Copy)]
+pub struct SceneEdgeLayer {
+    pub clip: usize,
+    pub color: SceneColor,
+    pub start_marker: Option<SceneMarkerRef>,
+    pub end_marker: Option<SceneMarkerRef>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SceneEdgeLayers<'a> {
+    pub clips: &'a [Option<SceneSurfaceClip>],
+    /// When present, supplies one row for every item in `SceneRole::Edge` groups in paint order.
+    pub paths: &'a [&'a [SceneEdgeLayer]],
+}
+
 /// Keeps the shaft inside the frame and subtracts the union of the caption rectangles.
 #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
 #[derive(Debug, Clone, Copy)]
@@ -296,6 +318,16 @@ pub fn write_svg(
     diagram_id: SvgId<'_>,
     meter: &OperationWorkMeter,
 ) -> Result<String> {
+    write_svg_with_edge_layers(scene, diagram_id, meter, SceneEdgeLayers::default())
+}
+
+/// Emits the same compact scene with optional surface-aware passes for its edge paths.
+pub fn write_svg_with_edge_layers(
+    scene: &PaintScene<'_>,
+    diagram_id: SvgId<'_>,
+    meter: &OperationWorkMeter,
+    layers: SceneEdgeLayers<'_>,
+) -> Result<String> {
     let mut writer = SceneSvgWriter {
         out: BoundedSvgOutput::new(meter),
         meter,
@@ -304,7 +336,7 @@ pub fn write_svg(
         elements: 0,
     };
     writer.out.observe_operation()?;
-    writer.root(scene)?;
+    writer.root(scene, layers)?;
     writer.out.finish()
 }
 
@@ -347,7 +379,7 @@ impl SceneSvgWriter<'_, '_> {
         written.map_err(|_| self.output_error())
     }
 
-    fn root(&mut self, scene: &PaintScene<'_>) -> Result<()> {
+    fn root(&mut self, scene: &PaintScene<'_>, layers: SceneEdgeLayers<'_>) -> Result<()> {
         let viewport = scene.viewport;
         let scope = self.scope;
         let view_box = ViewBox::new(viewport.view_box)?;
@@ -387,21 +419,42 @@ impl SceneSvgWriter<'_, '_> {
             self.color("fill", fill)?;
             self.emit(format_args!("/>"))?;
         }
-        if !scene.markers.is_empty() {
+        if !scene.markers.is_empty() || !layers.clips.is_empty() {
             self.elements(1)?;
             self.emit(format_args!("<defs>"))?;
             for (index, marker) in scene.markers.iter().enumerate() {
                 self.marker(index, *marker)?;
             }
+            self.meter.charge_emit_work(layers.clips.len())?;
+            for (index, clip) in layers.clips.iter().enumerate() {
+                if let Some(clip) = clip {
+                    self.surface_clip(index, *clip)?;
+                }
+            }
             self.emit(format_args!("</defs>"))?;
         }
+        let mut edge_layers = (!layers.paths.is_empty()).then(|| layers.paths.iter().copied());
         for (index, group) in scene.groups.iter().enumerate() {
-            self.group(index, *group)?;
+            let group_layers = if matches!(group.role, SceneRole::Edge) {
+                edge_layers.as_mut()
+            } else {
+                None
+            };
+            self.group(index, *group, layers.clips, group_layers)?;
+        }
+        if edge_layers.is_some_and(|mut paths| paths.next().is_some()) {
+            return Err(invalid("edge layers refer to absent paths"));
         }
         self.emit(format_args!("</svg>"))
     }
 
-    fn group(&mut self, index: usize, group: SceneGroup<'_>) -> Result<()> {
+    fn group<'a>(
+        &mut self,
+        index: usize,
+        group: SceneGroup<'_>,
+        clips: &[Option<SceneSurfaceClip>],
+        mut edge_layers: Option<&mut impl Iterator<Item = &'a [SceneEdgeLayer]>>,
+    ) -> Result<()> {
         if group.items.is_empty() {
             self.meter.charge_emit_work(1)?;
             if let Some(effects) = group.effects {
@@ -436,19 +489,35 @@ impl SceneSvgWriter<'_, '_> {
         self.emit(format_args!(">"))?;
         for (item_index, item) in group.items.iter().enumerate() {
             self.elements(1)?;
+            let layers = if let Some(paths) = edge_layers.as_mut() {
+                paths
+                    .next()
+                    .ok_or_else(|| invalid("missing edge layer row"))?
+            } else {
+                &[]
+            };
             match *item {
                 SceneItem::Rect(rect) => self.rect(rect)?,
                 SceneItem::Circle(circle) => self.circle(circle)?,
                 SceneItem::Ellipse(ellipse) => self.ellipse(ellipse)?,
                 SceneItem::Polygon(polygon) => self.polygon(polygon)?,
-                SceneItem::Path(path) => self.path(path, None, false)?,
+                SceneItem::Path(path) => {
+                    self.path(path, None, false)?;
+                    self.edge_overlays(path, None, false, clips, layers)?;
+                    continue;
+                }
                 #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
                 SceneItem::WindowedPath { path, window } => {
                     let id = (index, item_index);
                     self.windowed_path(path, window, id)?;
+                    self.edge_overlays(path, Some(id), window.separate_markers, clips, layers)?;
+                    continue;
                 }
                 SceneItem::Text(text) => self.text(text)?,
                 SceneItem::TextRuns(text) => self.text_runs(text)?,
+            }
+            if !layers.is_empty() {
+                return Err(invalid("edge layers require a path"));
             }
         }
         self.emit(format_args!("</g>"))
@@ -462,6 +531,18 @@ impl SceneSvgWriter<'_, '_> {
         self.elements(3)?;
         self.emit(format_args!(
             r#"<defs><clipPath id="{scope}-scene-group-clip-{index}" clipPathUnits="userSpaceOnUse"><rect x="{left}" y="{top}" width="{width}" height="{height}"/></clipPath></defs>"#
+        ))
+    }
+
+    fn surface_clip(&mut self, index: usize, clip: SceneSurfaceClip) -> Result<()> {
+        validate_box(clip.bounds)?;
+        nonnegative(clip.radius)?;
+        let bounds = RectAttributes(clip.bounds);
+        let radius = canonical_number(clip.radius);
+        let scope = self.scope;
+        self.elements(2)?;
+        self.emit(format_args!(
+            r#"<clipPath id="{scope}-scene-surface-{index}" clipPathUnits="userSpaceOnUse"><rect {bounds} rx="{radius}"/></clipPath>"#
         ))
     }
 
@@ -581,7 +662,7 @@ impl SceneSvgWriter<'_, '_> {
     #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
     fn windowed_path(
         &mut self,
-        mut path: ScenePath<'_>,
+        path: ScenePath<'_>,
         window: SceneClipWindow<'_>,
         id: (usize, usize),
     ) -> Result<()> {
@@ -598,14 +679,54 @@ impl SceneSvgWriter<'_, '_> {
             window.cutouts,
             self.meter,
         )?;
-        let carrier = window.separate_markers.then_some(path);
+        self.path_with_window(path, Some(id), window.separate_markers)
+    }
+
+    fn path_with_window(
+        &mut self,
+        mut path: ScenePath<'_>,
+        id: Option<(usize, usize)>,
+        separate_markers: bool,
+    ) -> Result<()> {
+        let carrier = separate_markers.then_some(path);
         if carrier.is_some() {
             path.start_marker = None;
             path.end_marker = None;
         }
-        self.path(path, Some(id), false)?;
+        self.path(path, id, false)?;
         if let Some(carrier) = carrier {
             self.path(carrier, None, true)?;
+        }
+        Ok(())
+    }
+
+    fn edge_overlays(
+        &mut self,
+        path: ScenePath<'_>,
+        id: Option<(usize, usize)>,
+        separate_markers: bool,
+        clips: &[Option<SceneSurfaceClip>],
+        layers: &[SceneEdgeLayer],
+    ) -> Result<()> {
+        let scope = self.scope;
+        for layer in layers {
+            let clip = layer.clip;
+            if clips.get(clip).is_none_or(Option::is_none) {
+                return Err(invalid("edge layer refers to an absent surface clip"));
+            }
+            let mut path = path;
+            let Some(stroke) = &mut path.paint.stroke else {
+                return Err(invalid("edge layers require a stroke"));
+            };
+            stroke.color = layer.color;
+            path.start_marker = layer.start_marker;
+            path.end_marker = layer.end_marker;
+            self.elements(2 + usize::from(separate_markers))?;
+            self.emit(format_args!(
+                r##"<g aria-hidden="true" pointer-events="none" clip-path="url(#{scope}-scene-surface-{clip})">"##
+            ))?;
+            self.path_with_window(path, id, separate_markers)?;
+            self.emit(format_args!("</g>"))?;
         }
         Ok(())
     }
