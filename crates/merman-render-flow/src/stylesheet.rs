@@ -24,11 +24,15 @@ use crate::{
     theme::{FlowchartNativeStyle, FlowchartPreparedTheme},
 };
 
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+mod native_palette;
 mod palette;
 
 #[cfg(test)]
 mod document_tests;
 
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+pub use native_palette::lower_flowchart_palette_selectors;
 pub use palette::ContainerPalette;
 
 pub const TITLE_FONT_SIZE_PX: f64 = 18.0;
@@ -568,9 +572,10 @@ fn write_swimlane_css<DiagramId>(
             container, guide, emphasis, guide, on_emphasis, on_emphasis,
         );
     } else {
+        // Slot selectors are more specific than the legacy Swimlane border default.
         let _ = write!(
             out,
-            "#{id} .swimlane.cluster:not([data-color-id]) rect{{stroke:{cluster_border}!important;}}"
+            "#{id} .swimlane.cluster rect{{stroke:{cluster_border};}}"
         );
     }
 }

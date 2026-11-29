@@ -46,6 +46,8 @@ pub enum SvgPipelinePreset {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BuiltinSvgStage {
     ResolveTimelineMarkerReferences,
+    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    LowerFlowchartPaletteSelectors,
     PreparedMathProjection,
     StaticStepProjection,
     ForeignObjectFallback,
@@ -70,6 +72,25 @@ impl BuiltinSvgStage {
         match self {
             Self::ResolveTimelineMarkerReferences => {
                 let output = resolve_timeline_marker_references(svg, metadata, execution)?;
+                let changed = matches!(output, Cow::Owned(_));
+                Ok((output, changed))
+            }
+            #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+            Self::LowerFlowchartPaletteSelectors => {
+                if !matches!(
+                    metadata.family_id(),
+                    Some(crate::DiagramFamilyId::FLOWCHART | crate::DiagramFamilyId::SWIMLANE)
+                ) {
+                    return Ok((svg, false));
+                }
+                let Some(id) = metadata.svg_id() else {
+                    return Ok((svg, false));
+                };
+                let output = merman_render_flow::stylesheet::lower_flowchart_palette_selectors(
+                    svg,
+                    id,
+                    execution.work_meter(),
+                )?;
                 let changed = matches!(output, Cow::Owned(_));
                 Ok((output, changed))
             }
@@ -123,14 +144,17 @@ impl BuiltinSvgStage {
     }
 }
 
-// Timeline's upstream marker mismatch must be resolved while renderer-issued IDs are intact.
-// Host postprocessors, including ID rebasing, run after these stages.
+// Family-specific compatibility stages use renderer-issued IDs before host postprocessors run.
 pub(crate) fn builtin_stages_before_postprocessors(
     preset: SvgPipelinePreset,
 ) -> &'static [BuiltinSvgStage] {
     match preset {
         SvgPipelinePreset::Parity | SvgPipelinePreset::Readable => &[],
-        SvgPipelinePreset::ResvgSafe => &[BuiltinSvgStage::ResolveTimelineMarkerReferences],
+        SvgPipelinePreset::ResvgSafe => &[
+            BuiltinSvgStage::ResolveTimelineMarkerReferences,
+            #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+            BuiltinSvgStage::LowerFlowchartPaletteSelectors,
+        ],
     }
 }
 
@@ -202,7 +226,11 @@ mod tests {
         );
         assert_eq!(
             builtin_stages_before_postprocessors(SvgPipelinePreset::ResvgSafe),
-            &[BuiltinSvgStage::ResolveTimelineMarkerReferences]
+            &[
+                BuiltinSvgStage::ResolveTimelineMarkerReferences,
+                #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+                BuiltinSvgStage::LowerFlowchartPaletteSelectors,
+            ]
         );
         assert_eq!(builtin_stages_for_preset(SvgPipelinePreset::Parity), &[]);
         assert_eq!(
