@@ -36,11 +36,7 @@ pub(super) fn paint(
         origin_y,
         trace_enabled,
     } = request;
-    let Some(layout_edge) = ctx
-        .layout_edges_by_key
-        .get(&key)
-        .and_then(|edge| edge.materialized())
-    else {
+    let Some(layout_edge) = ctx.layout_edge(key).and_then(|edge| edge.materialized()) else {
         return Ok(None);
     };
     if layout_edge.points.len() < 2 {

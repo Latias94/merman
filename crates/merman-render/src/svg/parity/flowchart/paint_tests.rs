@@ -191,7 +191,7 @@ fn dagre_linear_typed_routes_match_parity_shafts_bounds_and_work() {
                             + edges
                                 .iter()
                                 .map(|edge| {
-                                    ctx.layout_edges_by_key[&edge.key].points().len().max(2)
+                                    ctx.layout_edge(edge.key).unwrap().points().len().max(2)
                                 })
                                 .sum::<usize>();
                         let before_parity = ctx.work_meter.used();

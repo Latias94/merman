@@ -46,7 +46,7 @@ pub(in crate::svg) fn render_flowchart_edge_path(
     // Trace collection recomputes the geometry before graph-wide postprocessing for diagnostics, but the emitted SVG
     // must still consume the post-processed cache. Enabling diagnostics must not alter rendering.
     let owned_geom = if cached_geom.is_none() || trace_enabled {
-        if let Some(layout_edge) = ctx.layout_edges_by_key.get(&key) {
+        if let Some(layout_edge) = ctx.layout_edge(key) {
             ctx.work_meter.charge_work(
                 layout_edge.points().len().max(2),
                 super::super::paint::edge_paint_phase(ctx),

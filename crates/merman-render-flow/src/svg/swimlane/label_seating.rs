@@ -140,11 +140,10 @@ pub(in crate::svg) fn reseat(
     for edge in &ctx.edge_order {
         work.charge(1)?;
         let key = edge.key;
-        if let Some((position, label)) = positions.get(&key).zip(
-            ctx.layout_edges_by_key
-                .get(&key)
-                .and_then(|edge| edge.label()),
-        ) && label.width > 0.0
+        if let Some((position, label)) = positions
+            .get(&key)
+            .zip(ctx.layout_edge(key).and_then(|edge| edge.label()))
+            && label.width > 0.0
             && label.height > 0.0
         {
             let center = Point::new(position.x, position.y);
