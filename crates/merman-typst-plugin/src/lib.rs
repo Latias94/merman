@@ -9,7 +9,7 @@ use merman_bindings_core::{
     CapabilityKey, MetadataKey, OperationKey, RuntimePolicyExposure, TargetKey,
     ValidatedArtifactContract,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const TYPST_RESULT_PAYLOAD_SCHEMA_VERSION: u32 = 1;
 pub const TYPST_RUNTIME_CATALOG_SCHEMA_VERSION: u32 =
