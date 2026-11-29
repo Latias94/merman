@@ -44,6 +44,7 @@ struct JourneyTextStyle<'a> {
     native_weight: Option<u16>,
     section_colour: Option<&'a str>,
     native_fill: Option<&'a str>,
+    prepared_lines: Option<&'a [String]>,
 }
 
 fn write_text_candidate(
@@ -67,8 +68,8 @@ fn write_text_candidate(
         native_weight,
         section_colour,
         native_fill,
+        prepared_lines,
     } = style;
-    let content_esc = escape_xml(content);
     let class_esc = escape_attr(class);
     let font_family_esc = escape_attr(task_font_family);
     let fill_esc = escape_attr(text_fill);
@@ -96,7 +97,7 @@ fn write_text_candidate(
             x = fmt(cx),
             y = fmt(cy + 5.0),
             class = class_esc,
-            text = content_esc,
+            text = escape_xml(content),
         );
         return out.checkpoint();
     }
@@ -119,15 +120,33 @@ fn write_text_candidate(
         );
         let _ = write!(
             out,
-            r#"<div class="{class}" xmlns="http://www.w3.org/1999/xhtml" style="display: table; height: 100%; width: 100%;"><div class="label" style="display: table-cell; text-align: center; vertical-align: middle;{native_font_style}{fill_style}">{text}</div></div>"#,
+            r#"<div class="{class}" xmlns="http://www.w3.org/1999/xhtml" style="display: table; height: 100%; width: 100%;"><div class="label" style="display: table-cell; text-align: center; vertical-align: middle;{native_font_style}{fill_style}">"#,
             class = class_esc,
-            text = content_esc
         );
-        out.push_str("</foreignObject>");
+        if let Some(lines) = prepared_lines {
+            for (index, line) in lines.iter().enumerate() {
+                if index > 0 {
+                    out.push_str("<br/>");
+                }
+                out.push_str(&escape_xml(line));
+                out.checkpoint()?;
+            }
+        } else {
+            out.push_str(&escape_xml(content));
+        }
+        out.push_str("</div></div></foreignObject>");
         out.checkpoint()?;
     }
 
-    let lines = split_html_br_lines(content);
+    let lines = prepared_lines.map_or_else(
+        || split_html_br_lines(content),
+        |lines| lines.iter().map(String::as_str).collect(),
+    );
+    let grouped =
+        placement == JourneyTextPlacement::Fo && prepared_lines.is_some() && lines.len() > 1;
+    if grouped {
+        out.push_str("<g>");
+    }
     let n = lines.len().max(1) as f64;
     for (i, line) in lines.into_iter().enumerate() {
         let line_esc = escape_xml(line);
@@ -173,6 +192,9 @@ fn write_text_candidate(
         out.checkpoint()?;
     }
 
+    if grouped {
+        out.push_str("</g>");
+    }
     if placement == JourneyTextPlacement::Fo {
         out.push_str("</switch>");
     }
@@ -413,6 +435,8 @@ pub fn render_journey_svg(
     }
 
     let native = style.native();
+    let native_text = style.native_text();
+    let actor_outline = escape_attr(native.map_or("#000", |style| style.border.as_str()));
     let render_settings = style.render_settings();
     let task_font_size = render_settings.task_text_style.font_size;
     let task_font_family = render_settings
@@ -519,7 +543,7 @@ pub fn render_journey_svg(
     for item in &layout.actor_legend {
         let _ = write!(
             &mut out,
-            r##"<circle cx="{cx}" cy="{cy}" class="actor-{pos}" fill="{fill}" stroke="#000" r="{r}"/>"##,
+            r#"<circle cx="{cx}" cy="{cy}" class="actor-{pos}" fill="{fill}" stroke="{actor_outline}" r="{r}"/>"#,
             cx = fmt(item.circle_cx),
             cy = fmt(item.circle_cy),
             pos = item.pos,
@@ -581,6 +605,9 @@ pub fn render_journey_svg(
                     native_weight: native.map(|style| style.label_weight),
                     section_colour,
                     native_fill: native_ink.as_deref(),
+                    prepared_lines: native_text
+                        .and_then(|text| text.section_lines.get(section_index))
+                        .map(Vec::as_slice),
                 },
                 style.text_color(),
             )?;
@@ -680,7 +707,7 @@ pub fn render_journey_svg(
         for c in &task.actor_circles {
             let _ = write!(
                 &mut out,
-                r##"<circle cx="{cx}" cy="{cy}" class="actor-{pos}" fill="{fill}" stroke="#000" r="{r}"><title>{title}</title></circle>"##,
+                r#"<circle cx="{cx}" cy="{cy}" class="actor-{pos}" fill="{fill}" stroke="{actor_outline}" r="{r}"><title>{title}</title></circle>"#,
                 cx = fmt(c.cx),
                 cy = fmt(c.cy),
                 pos = c.pos,
@@ -717,6 +744,13 @@ pub fn render_journey_svg(
                 native_weight: native.map(|style| style.label_weight),
                 section_colour,
                 native_fill: task_text_fill,
+                prepared_lines: native_text
+                    .and_then(|text| {
+                        usize::try_from(task.index)
+                            .ok()
+                            .and_then(|index| text.task_lines.get(index))
+                    })
+                    .map(Vec::as_slice),
             },
             style.text_color(),
         )?;

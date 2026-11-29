@@ -1,20 +1,28 @@
-use merman_model::presentation::PresentationConfig;
+use merman_model::{families::journey::JourneyTask, presentation::PresentationConfig};
 
 use merman_render_core::config::{
     config_font_family_css, config_theme_font_size_css_or_root_number_px_opt,
 };
 use merman_render_core::mermaid_style::font_family_css;
 use merman_render_core::svg_css::PreparedCommonCss;
-use merman_render_core::text::TextStyle;
+use merman_render_core::text::{TextMeasurer, TextStyle, wrap_text_lines_measurer};
 use merman_theme_contract::v2::FamilyTheme;
 
 use super::config::{JourneyConfigView, JourneyLayoutSettings, JourneyRenderSettings};
-use super::{JourneyCssBinding, JourneyNativeStyle};
+use super::{JourneyCssBinding, JourneyNativeStyle, JourneyTextPlacement};
 
 #[derive(Debug)]
 enum JourneyAppearance {
     Mermaid(JourneyCssBinding),
     Native(JourneyNativeStyle),
+}
+
+#[derive(Debug)]
+pub(super) struct JourneyNativeText {
+    pub(super) section_lines: Vec<Vec<String>>,
+    pub(super) task_lines: Vec<Vec<String>>,
+    pub(super) section_height: f64,
+    pub(super) task_height: f64,
 }
 
 /// Resolved Journey layout and SVG presentation.
@@ -25,6 +33,7 @@ pub struct JourneyStyle {
     layout_settings: JourneyLayoutSettings,
     render_settings: JourneyRenderSettings,
     font_size_px: f64,
+    native_text: Option<JourneyNativeText>,
 }
 
 impl JourneyStyle {
@@ -51,6 +60,7 @@ impl JourneyStyle {
             layout_settings: config_view.layout_settings(None),
             render_settings: config_view.render_settings(),
             font_size_px,
+            native_text: None,
         }
     }
 
@@ -61,7 +71,12 @@ impl JourneyStyle {
         let font_size_px = typography.base_size_px;
         let native = JourneyNativeStyle::new(theme, config);
         let layout_settings = config_view.layout_settings(Some(&native));
-        let render_settings = config_view.native_render_settings(theme, &family, font_size_px);
+        let render_settings = config_view.native_render_settings(
+            theme,
+            &family,
+            font_size_px,
+            config.explicit_config_owns_path("journey.textPlacement"),
+        );
         let common_css = PreparedCommonCss::with_resolved_typography(
             config,
             family,
@@ -74,7 +89,55 @@ impl JourneyStyle {
             layout_settings,
             render_settings,
             font_size_px,
+            native_text: None,
         }
+    }
+
+    pub(super) fn prepare_native_text(
+        &mut self,
+        tasks: &[JourneyTask],
+        measurer: &dyn TextMeasurer,
+    ) {
+        if self.native().is_none()
+            || self.render_settings.text_placement == JourneyTextPlacement::Old
+        {
+            return;
+        }
+        let layout = &self.layout_settings;
+        let style = &self.render_settings.task_text_style;
+        let padding = 2.0 * layout.box_text_margin;
+        let wrap = |text: &str, width: f64| {
+            wrap_text_lines_measurer(text, measurer, style, Some((width - padding).max(1.0)))
+        };
+        let row_height = |labels: &[Vec<String>]| {
+            labels.iter().fold(layout.cell_height, |height, lines| {
+                let line_height = lines.iter().fold(style.font_size, |height, line| {
+                    height.max(measurer.measure_svg_raw_text_bbox_height_px(line, style))
+                });
+                let rows = style.font_size * lines.len().saturating_sub(1) as f64;
+                height.max(line_height + rows + padding)
+            })
+        };
+        let task_lines: Vec<_> = tasks
+            .iter()
+            .map(|task| wrap(&task.task, layout.cell_width))
+            .collect();
+        let section_lines: Vec<_> = tasks
+            .chunk_by(|a, b| a.section == b.section)
+            .enumerate()
+            .filter(|(index, section)| *index != 0 || !section[0].section.is_empty())
+            .map(|(_, section)| wrap(&section[0].section, layout.section_width(section.len())))
+            .collect();
+        self.native_text = Some(JourneyNativeText {
+            section_height: row_height(&section_lines),
+            task_height: row_height(&task_lines),
+            section_lines,
+            task_lines,
+        });
+    }
+
+    pub(super) fn native_text(&self) -> Option<&JourneyNativeText> {
+        self.native_text.as_ref()
     }
 
     pub(crate) fn native(&self) -> Option<&JourneyNativeStyle> {

@@ -159,7 +159,8 @@ pub fn prepare_journey_diagram(
     native: Option<&FamilyTheme>,
     measurer: &dyn TextMeasurer,
 ) -> Result<(JourneyDiagramLayout, JourneyStyle)> {
-    let style = JourneyStyle::resolve(config, native);
+    let mut style = JourneyStyle::resolve(config, native);
+    style.prepare_native_text(&model.tasks, measurer);
     let layout = layout_journey_diagram_typed_with_resolved_typography(
         model,
         diagram_title,
@@ -282,8 +283,28 @@ fn layout_journey_diagram_typed_with_resolved_typography(
     }
 
     let left_margin = cfg.left_margin_base + max_actor_label_width;
-    let section_v_height = cfg.cell_height * 2.0 + cfg.diagram_margin_y;
-    let task_y = section_v_height;
+    let native = typography.native().is_some();
+    let (section_height, task_height) = typography
+        .native_text()
+        .map_or((cfg.cell_height, cfg.cell_height), |text| {
+            (text.section_height, text.task_height)
+        });
+    let section_y = 50.0;
+    let section_offset = if native {
+        cfg.cell_height.max(section_y)
+    } else {
+        cfg.cell_height
+    };
+    let task_y = section_height + section_offset + cfg.diagram_margin_y;
+    let mut axis_y = cfg.cell_height * 4.0;
+    let mut face_base = JOURNEY_FACE_BASE_Y_PX;
+    if native {
+        let row_growth = section_height + task_height - cfg.cell_height * 2.0;
+        axis_y = (axis_y + row_growth).max(task_y + task_height + cfg.diagram_margin_y);
+        face_base = face_base.max(axis_y + cfg.diagram_margin_y + JOURNEY_FACE_RADIUS_PX + 1.0);
+    }
+    let max_height = face_base + 5.0 * JOURNEY_FACE_SCORE_STEP_Y_PX;
+    let mut painted_bottom = axis_y + 2.0;
 
     let mut sections: Vec<JourneySectionLayout> = Vec::new();
     let mut tasks: Vec<JourneyTaskLayout> = Vec::new();
@@ -301,7 +322,7 @@ fn layout_journey_diagram_typed_with_resolved_typography(
         if is_new_section {
             (current_num, current_fill) = cfg.section_paint(section_number);
 
-            let mut count: i64 = 0;
+            let mut count = 0;
             for t in model.tasks.iter().skip(i) {
                 if t.section == task.section {
                     count += 1;
@@ -309,16 +330,13 @@ fn layout_journey_diagram_typed_with_resolved_typography(
                     break;
                 }
             }
-            let section_width =
-                cfg.cell_width * (count as f64) + cfg.diagram_margin_x * ((count - 1) as f64);
-
             sections.push(JourneySectionLayout {
                 section: task.section.to_string(),
                 num: current_num,
                 x,
-                y: 50.0,
-                width: section_width,
-                height: cfg.cell_height,
+                y: section_y,
+                width: cfg.section_width(count),
+                height: section_height,
                 fill: typography.native().map_or_else(
                     || current_fill.to_owned(),
                     |native| {
@@ -329,7 +347,7 @@ fn layout_journey_diagram_typed_with_resolved_typography(
                         )
                     },
                 ),
-                task_count: count,
+                task_count: count as i64,
             });
 
             last_section = task.section.to_string();
@@ -337,18 +355,28 @@ fn layout_journey_diagram_typed_with_resolved_typography(
         }
 
         let center_x = x + cfg.cell_width / 2.0;
-        let max_height = JOURNEY_FACE_BASE_Y_PX + 5.0 * JOURNEY_FACE_SCORE_STEP_Y_PX;
-        let score_is_nan = task.score_is_nan || task.score.is_nan();
-        let face_cy = if score_is_nan {
-            None
+        let mut score = if task.score_is_nan {
+            f64::NAN
         } else {
-            Some(JOURNEY_FACE_BASE_Y_PX + (5.0 - task.score) * JOURNEY_FACE_SCORE_STEP_Y_PX)
+            task.score
         };
-        let mouth = if score_is_nan {
-            JourneyMouthKind::Ambivalent
-        } else if task.score > 3.0 {
+        if native {
+            score = if score.is_nan() {
+                3.0
+            } else {
+                score.clamp(0.0, 5.0)
+            };
+        }
+        let face_cy =
+            (!score.is_nan()).then_some(face_base + (5.0 - score) * JOURNEY_FACE_SCORE_STEP_Y_PX);
+        if native && let Some(y) = face_cy {
+            painted_bottom = painted_bottom
+                .max(y + JOURNEY_FACE_RADIUS_PX + 1.0)
+                .max(max_height);
+        }
+        let mouth = if score > 3.0 {
             JourneyMouthKind::Smile
-        } else if task.score < 3.0 {
+        } else if score < 3.0 {
             JourneyMouthKind::Sad
         } else {
             JourneyMouthKind::Ambivalent
@@ -380,7 +408,7 @@ fn layout_journey_diagram_typed_with_resolved_typography(
             x,
             y: task_y,
             width: cfg.cell_width,
-            height: cfg.cell_height,
+            height: task_height,
             fill: typography.native().map_or_else(
                 || current_fill.to_owned(),
                 |native| native.task_fill(current_num as usize, current_fill, section_number != 0),
@@ -401,16 +429,17 @@ fn layout_journey_diagram_typed_with_resolved_typography(
         stopx = stopx.max(x + cfg.diagram_margin_x + cfg.task_margin);
     }
 
-    let mut stopy = (actors.len() as f64 * 50.0).max(if tasks.is_empty() {
-        0.0
-    } else {
-        JOURNEY_FACE_BASE_Y_PX + 5.0 * JOURNEY_FACE_SCORE_STEP_Y_PX
-    });
-    if typography.native().is_some() {
+    let mut stopy =
+        (actors.len() as f64 * 50.0).max(if tasks.is_empty() { 0.0 } else { max_height });
+    if native {
         stopy = stopy.max(legend_bottom);
+        painted_bottom = painted_bottom.max(legend_bottom);
     }
 
-    let height = (stopy - 0.0 + 2.0 * cfg.diagram_margin_y).max(1.0);
+    let mut height = (stopy + 2.0 * cfg.diagram_margin_y).max(1.0);
+    if native {
+        height = height.max(painted_bottom + JOURNEY_VIEWBOX_TOP_PAD_PX + cfg.diagram_margin_y);
+    }
     let chart_width = (left_margin + stopx + 2.0 * cfg.diagram_margin_x).max(1.0);
 
     let title = model
@@ -451,9 +480,9 @@ fn layout_journey_diagram_typed_with_resolved_typography(
 
     let activity_line = JourneyLineLayout {
         x1: left_margin,
-        y1: cfg.cell_height * 4.0,
+        y1: axis_y,
         x2: chart_width - left_margin - 4.0,
-        y2: cfg.cell_height * 4.0,
+        y2: axis_y,
     };
 
     Ok(JourneyDiagramLayout {
