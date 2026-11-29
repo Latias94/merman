@@ -30,9 +30,9 @@ pub(crate) use native_theme::FlowchartPreparedTheme;
 
 #[cfg(feature = "layout-shoal")]
 pub(crate) use crate::graph_label::flowchart_label_is_empty_for_render;
+pub(crate) use config::FlowchartBaseTypographyPlan;
 #[cfg(feature = "layout-shoal")]
 pub(crate) use config::FlowchartLayoutSettings;
-pub(crate) use config::{FlowchartBaseTypographyPlan, FlowchartConfigView};
 #[cfg(all(test, feature = "all-diagrams"))]
 pub(crate) use merman_render_core::text::literal_label::FlowchartSvgWidthMode;
 #[cfg(test)]

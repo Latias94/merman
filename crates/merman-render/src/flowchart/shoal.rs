@@ -2,10 +2,11 @@
 
 mod groups;
 
+use super::config::FlowchartConfigView;
 use super::measured::{FlowchartMeasurement, MeasuredNode as LeafSize};
 use super::{
-    FlowchartConfigView, FlowchartEdgeOwners, FlowchartPreparedTheme, FlowchartRenderModelRef,
-    FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder,
+    FlowchartEdgeOwners, FlowchartPreparedTheme, FlowchartRenderModelRef, FlowchartSvgLabelOwner,
+    FlowchartSvgLabelSidecarBuilder,
 };
 use crate::graph_layout::axis_clearance::AxisClearance;
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};

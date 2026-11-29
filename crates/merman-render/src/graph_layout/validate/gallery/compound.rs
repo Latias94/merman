@@ -1077,7 +1077,8 @@ impl Drawing {
             counts: Counts::default(),
             failures: Vec::new(),
         };
-        let settings = crate::flowchart::FlowchartConfigView::new(&self.config).layout_settings();
+        let settings = merman_render_flow::layout_config::FlowchartConfigView::new(&self.config)
+            .layout_settings();
         for (name, (kind, owner)) in bodies {
             let id = ids[name];
             let is_group = groups.contains_key(name) && !view.is_subgraph_collapsed(name);
