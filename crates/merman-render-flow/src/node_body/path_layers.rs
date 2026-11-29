@@ -34,24 +34,34 @@ impl<'a> PathLayerStyles<'a> {
 
         let mut fill = String::new();
         let mut outline = String::new();
+        let mut has_opacity = false;
+        let mut local_cascade = false;
         visit_parsed_style_declarations(style, |decl| {
             let append = |target: &mut String| {
                 let _ = write!(target, "{}:{};", decl.property_css(), decl.source_value());
             };
             match decl.property() {
-                "opacity" => append(&mut group),
                 "fill" | "fill-opacity" | "fill-rule" => append(&mut fill),
                 name if name == "stroke" || name.starts_with("stroke-") => append(&mut outline),
-                _ => {
+                name => {
+                    has_opacity |= name == "opacity";
+                    // A shorthand reset or a parent-dependent opacity must stay in its cascade.
+                    local_cascade |= name == "all"
+                        || (name == "opacity" && parent_dependent_opacity(decl.value()));
+                    if name == "opacity" || name.starts_with("--") {
+                        append(&mut group);
+                    }
                     append(&mut fill);
                     append(&mut outline);
                 }
             }
         });
-        if !group.is_empty() {
+        if has_opacity && !local_cascade {
             // The shape's group composites once even when a classDef also selects each path.
             fill.push_str("opacity:1 !important;");
             outline.push_str("opacity:1 !important;");
+        } else {
+            group.clear();
         }
         // Stylesheet selectors can override the paths' presentation attributes.
         fill.push_str(FILL_ONLY);
@@ -101,4 +111,10 @@ impl<'a> PathLayerStyles<'a> {
             escape_attr(&self.outline),
         );
     }
+}
+
+fn parent_dependent_opacity(value: &str) -> bool {
+    ["inherit", "revert", "revert-layer"]
+        .iter()
+        .any(|keyword| value.eq_ignore_ascii_case(keyword))
 }

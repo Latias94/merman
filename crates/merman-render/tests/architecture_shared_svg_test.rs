@@ -311,3 +311,95 @@ fn shoal_architecture_joins_group_ports_to_their_junctions_without_moving_arrows
         }
     }
 }
+
+#[test]
+fn shoal_architecture_sketch_keeps_the_outer_marker_runway_with_a_junction_wire() {
+    use base64::Engine as _;
+    use kurbo::{BezPath, PathSeg};
+    use merman_render::model::LayoutPoint;
+
+    let source = "---\nconfig: {layout: shoal, htmlLabels: false, handDrawnSeed: 17}\n---\n\
+        architecture-beta\n  group g(cloud)[Group]\n  junction bus in g\n\
+        service local(server)[Local] in g\n  service ext(server)[External]\n\
+        local:R -- L:bus\n  bus{group}:R <--> R:ext\n";
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"studio","form":{"edge_style":"sketch","marker_style":"classic"}}"#,
+            None,
+        )
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let rendered = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let edge = document
+        .descendants()
+        .find(|node| node.attribute("data-id") == Some("edge-1"))
+        .unwrap();
+    let points = base64::engine::general_purpose::STANDARD
+        .decode(edge.attribute("data-points").unwrap())
+        .unwrap();
+    let outer: Vec<LayoutPoint> = serde_json::from_slice(&points).unwrap();
+    let target = outer.last().unwrap();
+    let (lead, distance) = (outer[outer.len() - 2].x, 80.0 / 6.0);
+    let shoulder = target.x + distance;
+    assert!(lead > shoulder);
+    let shaft = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+    let approach: Vec<_> = shaft
+        .segments()
+        .filter_map(|segment| match segment {
+            PathSeg::Cubic(curve)
+                if (curve.p3.x - shoulder).abs() < 1e-7 && (curve.p3.y - target.y).abs() < 1e-7 =>
+            {
+                Some(curve)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(approach.len(), 2);
+    for curve in approach {
+        assert!((curve.p1.y - target.y).abs() < 1e-7, "{curve:?}");
+        assert!((curve.p2.y - target.y).abs() < 1e-7, "{curve:?}");
+    }
+}
+
+#[test]
+fn shoal_architecture_separates_wide_markers_projected_from_the_same_child() {
+    let source = "---\nconfig: {layout: shoal, htmlLabels: false, architecture: {iconSize: 160}}\n---\n\
+        architecture-beta\ngroup g\njunction j in g\nservice a(server)[A]\n\
+        service b(server)[B]\nalign column a b\nj{group}:R <-- L:a\nj{group}:R <-- L:b\n";
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let rendered = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let mut intervals = Vec::new();
+    for arrow in document
+        .descendants()
+        .filter(|node| node.attribute("class") == Some("arrow"))
+    {
+        let translation: svgtypes::Transform =
+            arrow.attribute("transform").unwrap().parse().unwrap();
+        let ys = svgtypes::PointsParser::from(arrow.attribute("points").unwrap())
+            .map(|(_, y)| y + translation.f);
+        intervals.push(ys.fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], y| {
+            [lo.min(y), hi.max(y)]
+        }));
+    }
+    assert_eq!(intervals.len(), 2);
+    intervals.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert!(intervals[0][1] < intervals[1][0], "{intervals:?}");
+}

@@ -861,11 +861,14 @@ fn tracks(
         } else {
             0.0
         };
-        let minimum = size_on(group.min_size, axis).max(header).max(if axis == 0 {
-            scope.caption.width + metrics.margin() * 2.0
-        } else {
-            0.0
-        });
+        let minimum = size_on(group.min_size, axis)
+            .max(size_on(scope.port_minimum, axis))
+            .max(header)
+            .max(if axis == 0 {
+                scope.caption.width + metrics.margin() * 2.0
+            } else {
+                0.0
+            });
         let content = base[last + 1] - base[first] - gap;
         current[1] += (minimum - content - current[0] - current[1]).max(0.0);
         if !current.into_iter().all(f64::is_finite) {

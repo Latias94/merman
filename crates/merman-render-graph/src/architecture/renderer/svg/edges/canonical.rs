@@ -8,10 +8,13 @@ use crate::architecture::ArchitectureDiagramLayout;
 use crate::architecture::metrics::ARCHITECTURE_SHOAL_CAPTION_PADDING;
 use base64::Engine as _;
 use merman_render_core::resources::OperationWorkMeter;
+use merman_render_core::rough_svg::constrained_rough_edge_path;
+use merman_render_core::svg_bounds::svg_path_bounds_from_d;
 use merman_render_core::svg_output::cutout;
 use merman_render_core::xml::escape_attr_into;
 use merman_render_core::{Bounds, Error, Result};
 use merman_render_core::{LayoutEdge, LayoutPoint, route_paint::CanonicalPaintScratch};
+use roughr::core::RoughRandomness;
 use std::borrow::Cow;
 
 pub(super) struct Shaft<'a> {
@@ -35,6 +38,42 @@ impl<'a> Shaft<'a> {
             })?;
         let painted = geometry.paint_edge(edge, work_meter, scratch)?;
         Ok(Self { edge, painted })
+    }
+
+    pub(super) fn sketch(
+        &mut self,
+        work: &OperationWorkMeter,
+        randomness: &RoughRandomness,
+    ) -> Result<()> {
+        let path = &mut self.painted.path;
+        // The canonical painter emits the exterior shaft first, then each unmarked junction wire.
+        let mut ends = path.d.match_indices('M').skip(1).map(|(at, _)| at);
+        let mut start = ends.next().unwrap_or(path.d.len());
+        let mut d =
+            constrained_rough_edge_path(&path.d[..start], self.painted.markers, work, randomness)?;
+        if start < path.d.len() {
+            for end in ends.chain(std::iter::once(path.d.len())) {
+                d.push_str(&constrained_rough_edge_path(
+                    &path.d[start..end],
+                    Default::default(),
+                    work,
+                    randomness,
+                )?);
+                start = end;
+            }
+        }
+        work.charge(d.len())?;
+        let bounds = svg_path_bounds_from_d(&d).ok_or_else(|| Error::InvalidModel {
+            message: format!("Architecture edge `{}` has no sketch bounds", self.edge.id),
+        })?;
+        path.d = d;
+        path.bounds = Bounds {
+            min_x: bounds.min_x,
+            min_y: bounds.min_y,
+            max_x: bounds.max_x,
+            max_y: bounds.max_y,
+        };
+        Ok(())
     }
 
     pub(super) fn write(

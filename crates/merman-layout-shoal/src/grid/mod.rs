@@ -153,6 +153,9 @@ pub fn layout_with_group_port_anchors(
         ];
         edges.push((projection, sides));
     }
+    if !group_ports.is_empty() {
+        hierarchy.reserve_group_faces(graph, group_ports, &edges, metrics, options, &mut work)?;
+    }
     // Same-side edges carry less placement information than facing or perpendicular ports.
     for alike in [false, true] {
         for (edge, &(projection, sides)) in edges.iter().enumerate() {
@@ -249,6 +252,7 @@ pub(crate) struct Scope {
     links: Vec<Link>,
     depth: usize,
     pub(crate) caption: Size,
+    pub(crate) port_minimum: Size,
 }
 
 pub(crate) struct Hierarchy {
@@ -259,6 +263,77 @@ pub(crate) struct Hierarchy {
 }
 
 impl Hierarchy {
+    fn reserve_group_faces(
+        &mut self,
+        graph: &Graph,
+        anchors: &[[Option<GroupPortAnchor>; 2]],
+        sides: &[(Projection, [Side; 2])],
+        metrics: Metrics,
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        work.charge(graph.groups.len())?;
+        let mut demand = filled(graph.groups.len(), [(0_usize, 0.0_f64); 4])?;
+        for ((edge, anchors), (_, sides)) in graph.edges.iter().zip(anchors).zip(sides) {
+            work.visit(1)?;
+            for (end, endpoint) in [edge.source, edge.target].into_iter().enumerate() {
+                let Endpoint::Group(id) = endpoint else {
+                    continue;
+                };
+                if anchors[end].is_none() {
+                    continue;
+                }
+                let (count, width) = &mut demand[id.0 as usize][sides[end] as usize];
+                *count = count.checked_add(1).ok_or(WorkError::ArithmeticOverflow)?;
+                let marker = [edge.start_marker, edge.end_marker][end];
+                *width = width.max(marker.width);
+            }
+        }
+        let clearance = options.spacing.corner_clearance.max(metrics.separation);
+        for ((faces, group), scope) in demand.into_iter().zip(&graph.groups).zip(&mut self.scopes) {
+            work.visit(1)?;
+            for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+                let (count, marker) = faces[side as usize];
+                if count < 2 || marker == 0.0 {
+                    continue;
+                }
+                let pitch = marker.max(options.spacing.port_pitch);
+                let contact_span = 2.0 * clearance.max(marker / 2.0) + (count - 1) as f64 * pitch;
+                let title = group.title.unwrap_or_default();
+                let (minimum, extra) = match side {
+                    Side::Top | Side::Bottom => {
+                        let title_span = if group.title.is_some()
+                            && place::is_top(group.title_position) == (side == Side::Top)
+                        {
+                            title.width + 2.0 * clearance
+                        } else {
+                            0.0
+                        };
+                        (&mut scope.port_minimum.width, title_span)
+                    }
+                    Side::Left | Side::Right if group.title.is_some() => {
+                        let padding = if place::is_top(group.title_position) {
+                            group.padding.top
+                        } else {
+                            group.padding.bottom
+                        };
+                        (
+                            &mut scope.port_minimum.height,
+                            title.height + padding.max(metrics.margin()) + metrics.separation,
+                        )
+                    }
+                    Side::Left | Side::Right => (&mut scope.port_minimum.height, 0.0),
+                };
+                let extent = contact_span + extra;
+                if !extent.is_finite() {
+                    return Err(WorkError::ArithmeticOverflow.into());
+                }
+                *minimum = minimum.max(extent);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn new(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<Self> {
         let root = graph.groups.len();
         let node_count = graph.nodes.len();

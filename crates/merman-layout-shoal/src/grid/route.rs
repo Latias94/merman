@@ -815,7 +815,7 @@ impl Routing<'_> {
             let span = count.saturating_sub(1) as f64;
             let marker_pitch = if on_card {
                 marked[first.side as usize]
-            } else if on_node {
+            } else if !card_grid || on_node {
                 marker_width
             } else {
                 0.0
@@ -867,7 +867,11 @@ impl Routing<'_> {
             let mut group_slots = GroupSlots {
                 range: [lo, hi],
                 count,
-                pitch: self.options.spacing.port_pitch,
+                pitch: if card_grid {
+                    self.options.spacing.port_pitch
+                } else {
+                    measured_pitch
+                },
                 split: None,
             };
             if let Some(gap) = self.border_title_gap(first.owner, first.side, inner) {
