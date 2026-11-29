@@ -290,17 +290,19 @@ fn zenuml_database_gets_a_theme_outline_and_actor_keeps_its_asset_stroke() {
         })),
     ));
     let source = "zenuml\n@Actor Alice\n@Database Data\nAlice->Data: Write\n";
-    let svg = resvg_svg(&renderer, source, SvgRequest::default())
-        .replacen(
-            r#"data-icon="actor""#,
-            r#"data-icon="actor" id="actor-icon""#,
-            1,
-        )
-        .replacen(
-            r#"data-icon="database""#,
-            r#"data-icon="database" id="database-icon""#,
-            1,
-        );
+    let mut svg = resvg_svg(&renderer, source, SvgRequest::default());
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let mut icons = ["actor", "database"].map(|kind| {
+        let icon = document
+            .descendants()
+            .find(|node| node.has_tag_name("g") && node.attribute("data-icon") == Some(kind))
+            .unwrap();
+        (icon.range().start + "<g".len(), kind)
+    });
+    icons.sort_by_key(|(position, _)| std::cmp::Reverse(*position));
+    for (position, kind) in icons {
+        svg.insert_str(position, &format!(r#" id="{kind}-icon""#));
+    }
     let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
     let database = paths_in(&tree, "database-icon");
     assert_eq!(database.len(), 1);
