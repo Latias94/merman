@@ -3,7 +3,7 @@ use merman_model::presentation::PresentationConfig;
 use merman_model::{OperationControl, OperationControlResult};
 
 use merman_render_core::config::ConfigLookup;
-use merman_theme_contract::v2::FamilyTheme;
+use merman_theme_contract::v2::{Color, FamilyTheme};
 
 use super::GanttNativeStyle;
 
@@ -70,6 +70,7 @@ fn native_text_is_nonempty(text: &str, control: &OperationControl) -> OperationC
 pub struct GanttStyle {
     css: GanttCssBinding,
     native: Option<GanttNativeStyle>,
+    canvas: Option<Color>,
 }
 
 impl GanttStyle {
@@ -80,13 +81,25 @@ impl GanttStyle {
                 Self {
                     css,
                     native: Some(native),
+                    canvas: None,
                 }
             }
             None => Self {
                 css: GanttCssBinding::new(config, &gantt_config_font_family_css(config)),
                 native: None,
+                canvas: None,
             },
         }
+    }
+
+    #[doc(hidden)]
+    pub fn with_canvas_background(mut self, canvas: Option<Color>) -> Self {
+        self.canvas = canvas;
+        self
+    }
+
+    pub(super) fn canvas_background(&self) -> Option<Color> {
+        self.canvas
     }
 
     pub(crate) fn native(&self) -> Option<&GanttNativeStyle> {
