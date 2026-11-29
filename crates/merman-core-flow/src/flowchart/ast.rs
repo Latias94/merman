@@ -165,6 +165,9 @@ pub struct SubgraphBlock {
     pub(super) statements: StatementList,
 }
 
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+pub(super) const SHAPE_DATA_CHECKPOINT_INTERVAL: usize = 128;
+
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub struct ShapeData {
@@ -248,7 +251,9 @@ struct StatementRecord {
 pub(super) struct StatementArena {
     records: Vec<StatementRecord>,
     construction_steps: usize,
-    has_subgraphs: bool,
+    subgraph_count: usize,
+    shape_data_chain_checkpoints: usize,
+    has_shape_data: bool,
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
@@ -289,7 +294,15 @@ impl StatementListBuilder {
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 impl StatementArena {
     pub(super) fn mark_subgraph(&mut self) {
-        self.has_subgraphs = true;
+        self.subgraph_count += 1;
+    }
+
+    pub(super) fn mark_shape_data(&mut self) {
+        self.has_shape_data = true;
+    }
+
+    pub(super) fn record_chain_node_count(&mut self, count: usize) {
+        self.shape_data_chain_checkpoints += count.div_ceil(SHAPE_DATA_CHECKPOINT_INTERVAL);
     }
 
     pub(super) fn checkpoint(
@@ -309,7 +322,18 @@ impl FlowchartAst {
     pub(super) fn flat_statement_count(&self) -> Option<usize> {
         // A failed push aborts parsing and EOF publishes only when every frame is closed.
         // With no nested bodies, every arena record was linked into this root.
-        (!self.statements.has_subgraphs).then_some(self.statements.records.len())
+        (self.statements.subgraph_count == 0).then_some(self.statements.records.len())
+    }
+
+    pub(super) fn shape_data_free_checkpoint_count(&self) -> Option<usize> {
+        if self.statements.has_shape_data {
+            return None;
+        }
+        // Each linked record yields an Enter and each completed subgraph also yields an Exit.
+        // Chain node polls restart for each chain. The collector has one final checkpoint.
+        let events = self.statements.records.len() + self.statements.subgraph_count;
+        let event_checkpoints = events.div_ceil(SHAPE_DATA_CHECKPOINT_INTERVAL);
+        Some(event_checkpoints + self.statements.shape_data_chain_checkpoints + 1)
     }
 
     pub fn walk(&self) -> impl Iterator<Item = StatementEvent<'_>> + '_ {

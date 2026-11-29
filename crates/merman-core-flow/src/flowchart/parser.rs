@@ -442,6 +442,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
                 unreachable!();
             };
             next = self.peek()?;
+            self.statements.mark_shape_data();
             Some(super::ShapeData {
                 yaml,
                 span: SourceSpan::new(start, end),
@@ -508,6 +509,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
 
         // Charge and expand only once the entire chain can reduce. A malformed later segment
         // therefore wins over maxEdges on an earlier segment, as it did in the old grammar.
+        let mut node_count = first.len();
         let mut node_groups = vec![first];
         let mut edge_groups = Vec::with_capacity(segments.len());
         for segment in segments {
@@ -515,8 +517,10 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
                 .last()
                 .expect("Flowchart chain starts with a node group");
             edge_groups.push(self.expand_edges(previous, &segment)?);
+            node_count += segment.target.len();
             node_groups.push(segment.target);
         }
+        self.statements.record_chain_node_count(node_count);
         Ok(Stmt::Chain {
             node_groups,
             edge_groups,
