@@ -85,6 +85,23 @@ impl BlockTypographyThemePlan {
         TransparentCanvasCaption::resolve(EdgeLabelBackground::Auto, canvas?, canvas?, tone)
     }
 
+    /// The additional painted label footprint considered by the final edge painter.
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub fn canvas_caption_outset(&self) -> f64 {
+        let has_backplate = self
+            .native
+            .as_ref()
+            .map_or(self.uses_default_compatibility_edge_background, |native| {
+                native.canvas_caption.is_some()
+            });
+        if has_backplate {
+            super::SHOAL_CAPTION_OUTSET
+        } else {
+            0.0
+        }
+    }
+
     pub fn css_binding(&self) -> &BlockCssThemeBinding {
         &self.css_binding
     }

@@ -102,15 +102,7 @@ pub fn layout_with_placement_hints(
             }
         }
     }
-    let (original, folded) = place::candidates(
-        graph,
-        &hierarchy,
-        hints.junctions,
-        metrics,
-        options,
-        &mut work,
-    )?;
-    let draw = |placement, work: &mut Work<'_>| -> LayoutResult<_> {
+    let draw = |placement: &mut place::PlacedGrid, work: &mut Work<'_>| -> LayoutResult<_> {
         let (mut drawing, tracks) =
             place::materialize(placement, graph, &hierarchy, metrics, options, work)?;
         route::draw(
@@ -126,14 +118,15 @@ pub fn layout_with_placement_hints(
         work.finish()?;
         Ok(drawing.into())
     };
-    for folded in folded.into_iter().rev().flatten() {
-        match draw(folded, &mut work) {
-            // Folding can shrink a face that supported a fixed offset in the original grid.
-            Err(LayoutError::InvalidInput(_)) => work.finish()?,
-            result => return result,
-        }
-    }
-    draw(original, &mut work)
+    place::fit(
+        graph,
+        &hierarchy,
+        hints.junctions,
+        metrics,
+        options,
+        draw,
+        &mut work,
+    )
 }
 
 const BAD_ENDPOINT: LayoutError =

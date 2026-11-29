@@ -69,7 +69,7 @@ pub(in crate::svg::parity) fn render_native_compact_flowchart_artifact(
     svg::render_native_compact(request, &services, standard_debug, trusted_theme_css)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
 pub(super) mod test_support {
     use super::*;
 

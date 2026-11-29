@@ -243,3 +243,70 @@ fn requirement_shoal_hand_draws_boxes_dividers_and_shafts_at_the_same_contacts()
         classic_shaft.segments().last().unwrap().end()
     );
 }
+
+#[cfg(feature = "diagram-requirement")]
+#[test]
+fn requirement_shoal_reserves_the_automatic_caption_between_the_outline_and_arrow() {
+    let source = "requirementDiagram\n\
+        element Suite {\n type: suite\n docref: tests/chaos.rs\n}\n\
+        requirement Delivery {\n id: REQ-1\n text: Deliver the report\n risk: high\n verifymethod: test\n}\n\
+        Suite - verifies -> Delivery\n";
+    let svg = render(source, "handDrawn", 73, Appearance::Dark);
+    let doc = Document::parse(&svg).unwrap();
+    let edge = doc
+        .descendants()
+        .find(|node| node.attribute("data-et") == Some("edge"))
+        .unwrap();
+    let shaft = geometry(edge);
+    let start = shaft.segments().next().unwrap().start();
+    let end = shaft.segments().last().unwrap().end();
+    let text = doc
+        .descendants()
+        .find(|node| node.is_text() && node.text() == Some("<<verifies>>"))
+        .unwrap();
+    let caption = text
+        .ancestors()
+        .find(|node| {
+            node.attribute("class") == Some("edgeLabel") && node.attribute("transform").is_some()
+        })
+        .unwrap();
+    let plate = caption.first_element_child().unwrap();
+    assert_eq!(
+        plate.attribute("class"),
+        Some("merman-edge-label-background")
+    );
+    let (_, y) = caption
+        .attribute("transform")
+        .unwrap()
+        .trim_start_matches("translate(")
+        .trim_end_matches(')')
+        .split_once(',')
+        .unwrap();
+    let y = y.trim().parse::<f64>().unwrap();
+    let top = y + plate.attribute("y").unwrap().parse::<f64>().unwrap();
+    let bottom = top + plate.attribute("height").unwrap().parse::<f64>().unwrap();
+    assert!(
+        top - start.y >= 2.0,
+        "caption starts {top} above a route from {start:?}"
+    );
+    let marker_ref = edge.attribute("marker-end").unwrap();
+    let marker_id = marker_ref
+        .strip_prefix("url(#")
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap();
+    let marker = doc
+        .descendants()
+        .find(|node| node.attribute("id") == Some(marker_id))
+        .unwrap();
+    let depth = marker
+        .attribute("markerWidth")
+        .unwrap()
+        .parse::<f64>()
+        .unwrap();
+    assert!(
+        bottom < end.y - depth,
+        "caption ends at {bottom}, marker starts at {}",
+        end.y - depth
+    );
+}

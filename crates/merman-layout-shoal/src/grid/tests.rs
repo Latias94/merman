@@ -368,6 +368,81 @@ fn fit_width_stacks_linked_groups_and_preserves_local_rows_and_ports() {
 }
 
 #[test]
+fn fit_width_counts_the_routed_overhang_and_discards_unused_margins() {
+    let mut graph = Graph {
+        direction: Direction::Right,
+        nodes: vec![node(0, None), node(1, None)],
+        edges: vec![edge(0, 1, Side::Right, Side::Left)],
+        ..Default::default()
+    };
+    let max_width = 175.0;
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        capture_node_ranks: true,
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: false,
+        },
+        ..Default::default()
+    };
+    let fit =
+        |graph: &Graph| layout_with_control(graph, &[], &options, &mut NoopWorkControl).unwrap();
+    let straight = solve(&graph, &[]);
+    assert_eq!(straight.bounds.width, 168.0);
+    assert_eq!(fit(&graph), straight);
+
+    graph.edges.push(edge(1, 1, Side::Right, Side::Right));
+    let natural = solve(&graph, &[]);
+    assert_eq!(natural.nodes, straight.nodes);
+    assert_eq!(natural.bounds.width, 182.0);
+    let fitted = fit(&graph);
+    assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
+    assert_eq!(fitted.nodes[0].x, fitted.nodes[1].x);
+    assert_eq!(fitted.edges[1].ports, (Side::Right, Side::Right));
+}
+
+#[test]
+fn compact_columns_charge_for_neighboring_groups_in_a_wide_row() {
+    let solve = |count| {
+        let graph = Graph {
+            nodes: (0..count).map(|id| node(id, Some(id))).collect(),
+            groups: (0..count).map(GroupSpec::new).collect(),
+            ..Default::default()
+        };
+        let alignments: Vec<_> = (1..count)
+            .map(|i| Alignment {
+                first: NodeId(i - 1),
+                next: NodeId(i),
+                axis: Axis::Horizontal,
+            })
+            .collect();
+        let options = Options {
+            width_policy: crate::WidthPolicy::FitWidth {
+                max_width: 1.0,
+                allow_turn: false,
+                turn_breakpoint: 0.0,
+                fold_wide_ranks: false,
+            },
+            ..Default::default()
+        };
+        let budget = 500_000;
+        let mut limit = Limit(budget);
+        let fitted = layout_with_control(&graph, &alignments, &options, &mut limit).unwrap();
+        for pair in fitted.groups.windows(2) {
+            let [left, right] = [pair[0].rect, pair[1].rect];
+            assert_eq!(left.y, right.y);
+            assert_eq!(right.x - left.x - left.width, 42.0);
+        }
+        budget - limit.0
+    };
+    let small = solve(128);
+    let large = solve(256);
+    assert!(large * 2 < small * 5, "{small} units grew to {large}");
+}
+
+#[test]
 fn compact_columns_contain_a_wide_child_on_a_shorter_row() {
     let mut parent = GroupSpec::new(0);
     parent.padding = crate::Insets {

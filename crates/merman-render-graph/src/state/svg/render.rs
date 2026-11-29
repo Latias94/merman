@@ -1,5 +1,7 @@
 use super::*;
 use merman_model::OperationPhase;
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::svg_output::cutout::{self, CaptionCutouts};
 use merman_render_core::{
     number_format::canonicalize_number,
     svg_bounds::svg_emitted_bounds_from_svg,
@@ -14,6 +16,213 @@ enum StateRenderPass {
     Complete,
     Depth,
     Foreground,
+}
+
+#[cfg(feature = "layout-shoal")]
+fn prepare_state_caption_cutouts(ctx: &StateRenderCtx<'_>) -> Result<Option<CaptionCutouts>> {
+    use merman_theme_contract::v2::EdgeLabelBackground;
+
+    let theme = ctx.style_plan.compatibility();
+    let paint = theme.native_edge_label_paint;
+    let plate = paint.and_then(|paint| paint.automatic_caption);
+    let cutout_labels = match paint {
+        Some(paint) => match paint.mode {
+            EdgeLabelBackground::Auto => paint.canvas.channels()[3] < u8::MAX,
+            EdgeLabelBackground::Canvas => paint.canvas.channels()[3] == 0,
+            EdgeLabelBackground::Pill => paint.node.channels()[3] == 0,
+            EdgeLabelBackground::Transparent => true,
+        },
+        None => cutout::is_transparent_paint(if ctx.html_labels {
+            &theme.edge_label_background
+        } else {
+            &theme.label_background
+        }),
+    };
+    if plate.is_none() && !cutout_labels {
+        return Ok(None);
+    }
+
+    // Auto may leave a label unbacked when the sampled composite surface is translucent.
+    let sampled_paint =
+        paint.filter(|paint| plate.is_none() && paint.mode == EdgeLabelBackground::Auto);
+    ctx.work_meter.charge_emit_work(ctx.edges.len())?;
+    let mut envelopes = Vec::new();
+    for edge in ctx.edges {
+        if edge.label.trim().is_empty()
+            || state_is_hidden(ctx, &edge.start)
+            || state_is_hidden(ctx, &edge.end)
+            || state_is_hidden(ctx, &edge.id)
+            || state_is_shadowed_self_loop_edge(ctx, edge)
+        {
+            continue;
+        }
+        let Some(label) = ctx
+            .layout_edges_by_id
+            .get(edge.id.as_str())
+            .and_then(|edge| edge.label.as_ref())
+        else {
+            continue;
+        };
+        let bounds = kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height));
+        if let Some(paint) = sampled_paint
+            && state_edge_label_fill(ctx, paint, bounds.center())?.channels()[3] == u8::MAX
+        {
+            continue;
+        }
+        envelopes.push(plate.map_or(bounds, |plate| plate.footprint(bounds)));
+    }
+    CaptionCutouts::new(envelopes, ctx.work_meter).map(Some)
+}
+
+#[cfg(all(test, feature = "layout-shoal"))]
+mod tests {
+    use super::*;
+    use kurbo::{BezPath, Point, Shape, Vec2};
+    use merman_model::{family::DiagramFamilyId, runtime::RuntimePolicy};
+    use merman_render_core::{
+        resources::RenderResourcePolicy, route_types::Marker, text::DeterministicTextMeasurer,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn state_classic_caption_paint_controls_foreign_cutouts_and_keeps_the_terminal() {
+        fn paint_edge<'a>(
+            edge: &LayoutEdge,
+            _: Vec2,
+            _: f64,
+            _: Option<&RoughRandomness>,
+            _: &'a mut CanonicalPaintScratch,
+        ) -> Result<StateCanonicalEdge<'a>> {
+            let [start, end] = edge.points.as_slice() else {
+                panic!("expected a straight test route");
+            };
+            Ok(StateCanonicalEdge {
+                d: format!("M{} {}L{} {}", start.x, start.y, end.x, end.y),
+                bounds: Bounds {
+                    min_x: start.x,
+                    min_y: start.y,
+                    max_x: end.x,
+                    max_y: end.y,
+                },
+                data_points: &[],
+                marker_points: [start.clone(), start.clone(), start.clone(), end.clone()],
+                end_marker: Marker {
+                    depth: 8.0,
+                    width: 8.0,
+                    trim: 0.0,
+                },
+                rough_d: None,
+            })
+        }
+
+        let layout: StateDiagramLayout = serde_json::from_value(json!({
+            "nodes": [], "clusters": [], "edges": [
+                {"id":"crossing","from":"A","to":"B","points":[{"x":0,"y":20},{"x":100,"y":20}]},
+                {"id":"middle","from":"C","to":"D","points":[{"x":30,"y":0},{"x":30,"y":40}],
+                 "label":{"x":30,"y":20,"width":18,"height":12}},
+                {"id":"near-tip","from":"E","to":"F","points":[{"x":94,"y":0},{"x":94,"y":40}],
+                 "label":{"x":94,"y":20,"width":8,"height":12}}
+            ]
+        }))
+        .unwrap();
+        let model = StateSvgModel {
+            edges: layout
+                .edges
+                .iter()
+                .map(|edge| StateSvgEdge {
+                    id: edge.id.clone(),
+                    start: edge.from.clone(),
+                    end: edge.to.clone(),
+                    label: if edge.label.is_some() {
+                        edge.id.clone()
+                    } else {
+                        String::new()
+                    },
+                    arrow_type_end: "arrow_barb".into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let operation = RuntimePolicy::deterministic().begin_operation().unwrap();
+        let diagram_id = SvgDiagramId::new("state-caption-test").unwrap();
+        let measurer = DeterministicTextMeasurer::default();
+        for html in [false, true] {
+            for (html_paint, svg_paint, clear_in_html) in [
+                ("none", "#ffffff", true),
+                ("#ffffff", "rgba(10, 20, 30, 0)", false),
+            ] {
+                let config = json!({"look":"classic", "htmlLabels":html, "themeVariables":{
+                    "edgeLabelBackground":html_paint, "labelBackgroundColor":svg_paint
+                }});
+                let style = crate::state::StateStylePlan::resolve_classic(&model, &config, false);
+                let work = OperationWorkMeter::new(RenderResourcePolicy::constrained());
+                let svg = render_state_diagram_svg_model(
+                    &layout,
+                    &model,
+                    &Default::default(),
+                    &style,
+                    &config,
+                    None,
+                    &measurer,
+                    &StateSvgContext {
+                        diagram_id,
+                        viewport: root_svg::RootViewportContext::new(
+                            DiagramFamilyId::STATE,
+                            diagram_id,
+                        ),
+                        route: StateSvgRoute::Canonical(&paint_edge),
+                        work_meter: &work,
+                        operation: &operation,
+                        render_seed: 1,
+                        timing: timing::RenderTiming::disabled(),
+                        include_edges: true,
+                        include_nodes: false,
+                        native_theme: None,
+                    },
+                )
+                .unwrap()
+                .into_string_for(DiagramFamilyId::STATE)
+                .unwrap();
+                let document = roxmltree::Document::parse(&svg).unwrap();
+                let shaft = document
+                    .descendants()
+                    .find(|node| {
+                        node.attribute("data-id") == Some("crossing") && node.has_tag_name("path")
+                    })
+                    .unwrap();
+                let clip = shaft.attribute("clip-path");
+                if html == clear_in_html {
+                    let id = clip
+                        .unwrap()
+                        .strip_prefix("url(#")
+                        .unwrap()
+                        .strip_suffix(')')
+                        .unwrap();
+                    let shape = document
+                        .descendants()
+                        .find(|node| node.attribute("id") == Some(id))
+                        .unwrap()
+                        .first_element_child()
+                        .unwrap();
+                    let clip = BezPath::from_svg(shape.attribute("d").unwrap()).unwrap();
+                    for point in [Point::new(30.0, 20.0), Point::new(94.0, 20.0)] {
+                        assert_eq!(clip.winding(point) % 2, 0);
+                    }
+                    assert_ne!(clip.winding(Point::new(100.0, 20.0)) % 2, 0);
+                    assert!(shaft.attribute("marker-end").is_none());
+                    let marker = shaft.next_sibling_element().unwrap();
+                    assert_eq!(marker.attribute("aria-hidden"), Some("true"));
+                    assert_eq!(marker.attribute("d"), shaft.attribute("d"));
+                    assert!(marker.attribute("marker-end").is_some());
+                    assert!(marker.attribute("clip-path").is_none());
+                } else {
+                    assert!(clip.is_none());
+                    assert!(shaft.attribute("marker-end").is_some());
+                }
+            }
+        }
+    }
 }
 
 #[allow(
@@ -378,40 +587,12 @@ pub fn render_state_diagram_svg_model(
     } else if !ctx.uses_flat_routes() {
         ctx.nested_roots = compute_state_nested_roots(&ctx);
     }
-    #[cfg(feature = "layout-shoal")]
-    if ctx.uses_canonical_routes()
-        && ctx.include_edges
-        && let Some(plate) = style_plan
-            .compatibility()
-            .native_edge_label_paint
-            .and_then(|paint| paint.automatic_caption)
-    {
-        ctx.work_meter.charge_emit_work(ctx.edges.len())?;
-        ctx.caption_cutouts = Some(merman_render_core::svg_output::cutout::CaptionCutouts::new(
-            ctx.edges.iter().filter_map(|edge| {
-                if edge.label.trim().is_empty()
-                    || state_is_hidden(&ctx, &edge.start)
-                    || state_is_hidden(&ctx, &edge.end)
-                    || state_is_hidden(&ctx, &edge.id)
-                    || state_is_shadowed_self_loop_edge(&ctx, edge)
-                {
-                    return None;
-                }
-                let label = ctx
-                    .layout_edges_by_id
-                    .get(edge.id.as_str())?
-                    .label
-                    .as_ref()?;
-                Some(plate.footprint(kurbo::Rect::from_center_size(
-                    (label.x, label.y),
-                    (label.width, label.height),
-                )))
-            }),
-            ctx.work_meter,
-        )?);
-    }
     if native.is_some() {
         ctx.composite_paints = composite_paint::prepare_composite_paints(&ctx)?;
+    }
+    #[cfg(feature = "layout-shoal")]
+    if ctx.uses_canonical_routes() && ctx.include_edges {
+        ctx.caption_cutouts = prepare_state_caption_cutouts(&ctx)?;
     }
 
     drop(_g_build_ctx);

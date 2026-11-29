@@ -531,8 +531,12 @@ class PlannerTests(unittest.TestCase):
                 "web",
             },
             "tools/bench/bench.py": {"core", "hygiene", "performance"},
-            "tools/audit/shoal_aesthetic_audit.py": {"hygiene"},
+            "tools/audit/shoal_aesthetic_audit.py": {"core", "hygiene"},
+            "tools/audit/shoal_svg_geometry.py": {"core", "hygiene"},
+            "tools/audit/run_shoal_stress_matrix.py": {"core", "hygiene"},
             "fixtures/_verification/shoal-stress/manifest.json": {"core", "hygiene"},
+            "fixtures/_verification/shoal-stress/mmd/S44_fitwidth_420_arch.mmd": {"core", "hygiene"},
+            "fixtures/_verification/shoal-stress/themes/studio_ortho.json": {"core", "hygiene"},
             "platforms/python/pyproject.toml": {"hygiene", "python"},
             "distribution/cli/registry-templates/scoop.template.json": {
                 "cli",
@@ -549,7 +553,7 @@ class PlannerTests(unittest.TestCase):
                 )
                 actual = {name for name, enabled in plan["owners"].items() if enabled}
                 self.assertEqual(actual, selected)
-                if path.startswith("fixtures/_verification/shoal-stress/"):
+                if path.startswith(("fixtures/_verification/shoal-stress/", "tools/audit/")):
                     self.assertFalse(plan["svg_parity"])
 
     def test_tree_sitter_grammar_mechanics_use_the_focused_owner(self) -> None:
@@ -1229,6 +1233,35 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         summary = evaluate_gate(owners, jobs)
         self.assertEqual(summary["selected"], [])
         self.assertEqual(summary["skipped"], sorted(jobs))
+
+    def test_required_feature_job_builds_and_audits_the_complete_shoal_corpus(self) -> None:
+        from scripts.test_release_workflow_security import workflow_job
+
+        ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = workflow_job(ci, "feature-contracts")
+        self.assertIn("runs-on: ubuntu-26.04", job)
+        steps = dict(step.split("\n", 1) for step in job.split("\n      - name: ")[1:])
+        build = steps["Build CLI for the Shoal stress corpus"]
+        self.assertEqual(build.split("run: >-\n", 1)[1].split(), [
+            "cargo", "build", "--locked", "-p", "merman-cli", "--bin", "merman-cli",
+            "--no-default-features", "--features", "all-diagrams,layout-shoal,native-fonts",
+        ])
+        self.assertNotIn("\n        if:", build)
+        audit = steps["Audit the Shoal stress corpus"]
+        self.assertIn("id: shoal-stress", audit)
+        self.assertEqual(audit.split("run: >-\n", 1)[1].split(), [
+            "python3", "-B", "tools/audit/run_shoal_stress_matrix.py",
+            "--cli", "target/debug/merman-cli", "--out-dir", "target/shoal-stress",
+            "--font-measurement", "deterministic",
+        ])
+        self.assertNotIn("\n        if:", audit)
+        upload = steps["Upload the Shoal stress report"]
+        self.assertIn("!cancelled() && (steps.shoal-stress.outcome == 'success' || steps.shoal-stress.outcome == 'failure')", upload)
+        self.assertIn("uses: actions/upload-artifact@", upload)
+        self.assertIn("path: target/shoal-stress/report.json", upload)
+        self.assertIn("if-no-files-found: error", upload)
+        self.assertLess(job.index(build), job.index(audit))
+        self.assertLess(job.index(audit), job.index(upload))
 
     def test_parser_differential_has_bounded_reference_and_independent_discovery_owners(self) -> None:
         from scripts.test_release_workflow_security import workflow_job

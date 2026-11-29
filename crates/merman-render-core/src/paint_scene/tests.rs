@@ -391,7 +391,14 @@ fn compact_scene_escapes_text_runs_and_subtracts_overlapping_windows_once() {
         SceneItem::WindowedPath {
             path: ScenePath {
                 commands: &commands,
-                paint: ScenePaint::default(),
+                paint: ScenePaint {
+                    fill: None,
+                    stroke: Some(SceneStroke {
+                        color: INK,
+                        width: 4.0,
+                        dash: None,
+                    }),
+                },
                 start_marker: None,
                 end_marker: Some(SceneMarkerRef(0)),
             },
@@ -419,9 +426,18 @@ fn compact_scene_escapes_text_runs_and_subtracts_overlapping_windows_once() {
     }];
     let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
     let svg = with_sequence_paint(|reference| {
-        write_svg(&scene(reference.markers, &groups), scope(), &meter).unwrap()
+        let markers = [SceneMarker {
+            units: SceneMarkerUnits::StrokeWidth,
+            ..reference.markers[0]
+        }];
+        write_svg(&scene(&markers, &groups), scope(), &meter).unwrap()
     });
     let parsed = roxmltree::Document::parse(&svg).unwrap();
+    let marker = parsed
+        .descendants()
+        .find(|node| node.has_tag_name("marker"))
+        .unwrap();
+    assert_eq!(marker.attribute("markerUnits"), Some("strokeWidth"));
     let group = parsed.root_element().last_element_child().unwrap();
     let clip = group
         .first_element_child()
@@ -446,6 +462,11 @@ fn compact_scene_escapes_text_runs_and_subtracts_overlapping_windows_once() {
     let marker_carrier = shaft.next_sibling_element().unwrap();
     assert_eq!(marker_carrier.attribute("d"), shaft.attribute("d"));
     assert_eq!(marker_carrier.attribute("stroke"), Some("none"));
+    assert_eq!(shaft.attribute("stroke-width"), Some("4"));
+    assert_eq!(
+        marker_carrier.attribute("stroke-width"),
+        shaft.attribute("stroke-width")
+    );
     assert_eq!(marker_carrier.attribute("aria-hidden"), Some("true"));
     assert_eq!(
         marker_carrier.attribute("marker-end"),

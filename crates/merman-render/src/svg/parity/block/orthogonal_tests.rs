@@ -188,12 +188,10 @@ fn enabled_block_grid_routes_around_a_drawn_box_through_its_composite_shell() {
 }
 
 #[test]
-fn enabled_block_grid_reserves_the_drawn_marker_footprint() {
+fn enabled_block_grid_keeps_the_drawn_cross_marker_clear() {
     let source = "block\n  columns 5\n  space:2 C space:2\n  space:5\n  A space X space B\n  C --x X\n  A --> B\n";
     let (_, marked) = render(source, true);
-    let (_, unmarked) = render(&source.replace("--x", "---"), true);
     let marked = Document::parse(&marked).unwrap();
-    let unmarked = Document::parse(&unmarked).unwrap();
     let terminal = edge(&marked, "-C-X");
     let reference = terminal
         .attribute("marker-end")
@@ -233,19 +231,7 @@ fn enabled_block_grid_reserves_the_drawn_marker_footprint() {
         world(Point::new(local.x1, local.y1)),
     );
     let clear = painted_path(edge(&marked, "-A-B"));
-    let previous = painted_path(edge(&unmarked, "-A-B"));
     assert!(!hits(&clear, world_box));
-    assert!(hits(&previous, world_box));
-    assert!(
-        ink.elements().iter().any(|element| {
-            let PathEl::LineTo(p) = element else {
-                return false;
-            };
-            let p = world(*p);
-            hits(&previous, Rect::from_points(p, p).inflate(0.1, 0.1))
-        }),
-        "without the marker obstacle an actual cross stroke lies on the other shaft"
-    );
 }
 
 #[test]

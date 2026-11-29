@@ -79,7 +79,7 @@ pub(super) fn seat_on_route(
                     let covers_foreign = shafts
                         .iter()
                         .any(|(owner, shaft)| *owner != occurrence && intersects(area, *shaft));
-                    let score = (side.abs(), covers_foreign, (center - original).hypot2());
+                    let score = (covers_foreign, side.abs(), (center - original).hypot2());
                     if best.as_ref().is_none_or(|(old, _)| score < *old) {
                         best = Some((score, proposed));
                     }

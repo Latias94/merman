@@ -101,7 +101,7 @@ pub(super) fn layout(
             target,
             min_rank_span: 1,
             weight: 1.0,
-            label: Some(edge.label_size),
+            label: Some(css_binding.shoal_caption_size(edge.label_size)),
             start_label: None,
             end_label: None,
             start_marker,
@@ -144,6 +144,12 @@ pub(super) fn layout(
     for (measured, edge) in measured_edges.into_iter().zip(solved.edges) {
         let identity = measured.identity();
         work.charge_adapter(work.checked_add(edge.points.len(), identity.name.len())?)?;
+        // Shoal seats the complete caption; the SVG writer applies the backing to the measured text.
+        let label = edge.label.map(|mut label| {
+            label.width = measured.label_size.width;
+            label.height = measured.label_size.height;
+            label
+        });
         layout_edges.push(
             identity.layout_edge(
                 edge.points
@@ -153,7 +159,7 @@ pub(super) fn layout(
                         y: point.y,
                     })
                     .collect(),
-                edge.label,
+                label,
             ),
         );
         prepared_edges.insert(identity.into_owned(), measured.plan);

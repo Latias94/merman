@@ -1,10 +1,12 @@
 #![cfg(all(feature = "diagram-block", feature = "layout-shoal"))]
 
+use base64::Engine as _;
 use kurbo::{BezPath, ParamCurve, Point, Rect, Shape, Vec2};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
+use merman_render::model::LayoutPoint;
 use merman_render::svg::SvgRenderOptions;
-use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
 use merman_render::{LayoutOptions, family};
 use roxmltree::{Document, Node};
 use serde_json::{Value, json};
@@ -19,21 +21,29 @@ const BLOCK: &str = r#"block
 
 fn render(body: &str, config: Value, mode: Option<&str>, canvas: Color) -> String {
     let source = format!("---\nconfig: {config}\n---\n{body}");
-    let parsed = MermaidEngine::new()
-        .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
-        .unwrap()
-        .unwrap();
-    let environment = RenderEnvironment::deterministic();
-    let session = if let Some(mode) = mode {
-        let theme = json!({
+    let theme = mode.map(|mode| {
+        let document = json!({
             "schema_version": 2,
             "extends": "paper",
             "form": { "edge_label_bg": mode },
         });
-        let theme = ThemeCompiler::new()
-            .compile_json(theme.to_string().as_bytes(), None)
-            .unwrap();
-        environment.begin_session_with_native_theme(NativeTheme::new(theme))
+        NativeTheme::new(
+            ThemeCompiler::new()
+                .compile_json(document.to_string().as_bytes(), None)
+                .unwrap(),
+        )
+    });
+    render_source(&source, theme, canvas)
+}
+
+fn render_source(source: &str, theme: Option<NativeTheme>, canvas: Color) -> String {
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let environment = RenderEnvironment::deterministic();
+    let session = if let Some(theme) = theme {
+        environment.begin_session_with_native_theme(theme)
     } else {
         environment.begin_session()
     }
@@ -120,11 +130,159 @@ fn rect_in_frame(box_node: Node<'_, '_>, origin: Point) -> Rect {
     )
 }
 
+fn block_node<'a, 'input>(document: &'a Document<'input>, id: &str) -> Node<'a, 'input> {
+    document
+        .descendants()
+        .find(|node| {
+            node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some(id)
+        })
+        .expect("Block node")
+}
+
+#[test]
+fn shoal_block_nested_edge_escapes_past_the_diamond_and_foreign_caption() {
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/S91_block_composite_nested_3deep_labeled.mmd"
+    );
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let svg = render_source(source, Some(NativeTheme::new(studio)), Color::TRANSPARENT);
+    let document = Document::parse(&svg).unwrap();
+    let shaft = edge(&document, "-A-E");
+    let encoded = shaft.attribute("data-points").unwrap();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    let points: Vec<LayoutPoint> = serde_json::from_slice(&decoded).unwrap();
+    assert!(
+        points
+            .windows(2)
+            .all(|pair| { pair[0].x == pair[1].x || pair[0].y == pair[1].y }),
+        "the nested edge has a diagonal fallback: {points:?}"
+    );
+
+    let gate = block_node(&document, "B");
+    let outline =
+        BezPath::from_svg(gate.first_element_child().unwrap().attribute("d").unwrap()).unwrap();
+    let start = caption_node(edge(&document, "-A-B"))
+        .parent_element()
+        .unwrap();
+    let plate = start.first_element_child().unwrap();
+    assert_eq!(
+        plate.attribute("class"),
+        Some("merman-edge-label-background")
+    );
+    let start = rect_in_frame(plate, Point::ORIGIN + translation(start));
+    let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+    for segment in path.segments() {
+        for sample in 0..=64 {
+            let point = segment.eval(f64::from(sample) / 64.0);
+            assert_eq!(
+                outline.winding(point - translation(gate)),
+                0,
+                "shaft enters Gate at {point:?}"
+            );
+            assert!(
+                !start.contains(point),
+                "shaft enters the start caption at {point:?}"
+            );
+        }
+    }
+    assert!(
+        shaft.attribute("marker-end").is_some()
+            || shaft.next_sibling_element().is_some_and(|node| {
+                node.attribute("d") == shaft.attribute("d")
+                    && node.attribute("marker-end").is_some()
+            })
+    );
+}
+
+#[test]
+fn shoal_block_bypass_keeps_visible_space_around_the_queue() {
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/S90_block_facing_all_shapes_tight.mmd"
+    );
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let svg = render_source(
+        source,
+        Some(NativeTheme::new(studio)),
+        Color::rgb(245, 247, 250),
+    );
+    let document = Document::parse(&svg).unwrap();
+    let queue = block_node(&document, "K");
+    let outline = queue.first_element_child().unwrap();
+    let clearance = 6.0;
+    let radius: f64 = outline.attribute("rx").unwrap().parse().unwrap();
+    let halo = rect_in_frame(outline, Point::ORIGIN + translation(queue))
+        .inflate(clearance, clearance)
+        .to_rounded_rect(radius + clearance);
+    let path = BezPath::from_svg(edge(&document, "-J-L").attribute("d").unwrap()).unwrap();
+    for segment in path.segments() {
+        for sample in 0..=64 {
+            let point = segment.eval(f64::from(sample) / 64.0);
+            assert!(
+                !halo.contains(point),
+                "skip approaches Queue within {clearance}px at {point:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn shoal_block_auto_caption_samples_the_composite_within_the_reserved_footprint() {
+    let source = "---\nconfig: {layout: shoal, block: {padding: 0}}\n---\n\
+                  block\ncolumns 5\nblock:Group:4\ncolumns 4\nA space:2 B\nend\nC\nspace:5\nD space:2 E F\n\
+                  A -- \"inside\" --> B\nD -- \"outside\" --> E\n";
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let roles = &studio.family("block").roles;
+    let [container, canvas] = [
+        roles.surface_container.first_color(),
+        roles.canvas.first_color(),
+    ];
+    assert_ne!(container, canvas);
+    let svg = render_source(source, Some(NativeTheme::new(studio)), Color::TRANSPARENT);
+    let document = Document::parse(&svg).unwrap();
+    for (id, expected) in [("-A-B", container), ("-D-E", canvas)] {
+        let shaft = edge(&document, id);
+        let label = caption_bounds(shaft, true);
+        let group = caption_node(shaft).parent_element().unwrap();
+        let plate = group.first_element_child().unwrap();
+        assert_eq!(
+            plate.attribute("class"),
+            Some("merman-edge-label-background")
+        );
+        assert_eq!(plate.attribute("fill"), Some(expected.to_string().as_str()));
+        let bounds = rect_in_frame(plate, Point::ORIGIN + translation(group));
+        for (actual, expected) in [bounds.x0, bounds.y0, bounds.x1, bounds.y1]
+            .into_iter()
+            .zip([
+                label.x0 - 2.0,
+                label.y0 - 2.0,
+                label.x1 + 2.0,
+                label.y1 + 2.0,
+            ])
+        {
+            assert!(
+                (actual - expected).abs() < 1e-8,
+                "{bounds:?} around {label:?}"
+            );
+        }
+        let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+        assert_cutout(shaft, &path, label);
+    }
+}
+
 fn assert_cutout(shaft: Node<'_, '_>, path: &BezPath, label: Rect) -> BezPath {
     assert!(
         path.segments().any(|segment| (0..=16)
             .any(|sample| { label.contains(segment.eval(f64::from(sample) / 16.0)) })),
-        "the fixture must have a shaft that crosses its caption"
+        "the fixture must have a shaft that crosses its caption. {} {path:?} vs {label:?}",
+        shaft.attribute("data-id").unwrap_or_default()
     );
     let clip = definition(shaft, "clip-path");
     assert!(clip.has_tag_name("clipPath"));

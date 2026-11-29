@@ -108,7 +108,7 @@ fn state_shoal_auto_transparent_caption_keeps_text_format_and_supports_cutout_on
 
     let source = "stateDiagram-v2\nstate Cluster {\nA --> B: inside\n}\nX --> Y: outside\n";
     for html in [false, true] {
-        for mode in ["auto", "transparent"] {
+        for mode in ["auto", "canvas", "transparent"] {
             let svg = render_with_canvas(
                 source,
                 json!({"layout":"shoal", "htmlLabels":html}),

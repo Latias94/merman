@@ -419,13 +419,19 @@ fn intrinsic_boundary_for(inputs: BlockShapeInputs<'_>) -> Option<BlockShapeBoun
             kind: BlockRectangleKind::Basic,
         },
         "space" => return None,
-        "circle" => BlockShapeBoundary::Circle {
-            // `circle.ts` uses half the label padding on each side.  Circle's positioned pass
-            // still derives its radius from the measured label, so the grid slot is not used.
-            radius: (label_width + padding).max(1.0) / 2.0,
-            width_attribute: (label_width + padding).max(1.0),
-            height_attribute: (label_width + padding).max(1.0),
-        },
+        "circle" => {
+            // Mermaid uses the label width. Shoal also reserves the text height so
+            // even a narrow label leaves usable contacts on the top and bottom.
+            let mut diameter = (label_width + padding).max(1.0);
+            if shape_settings.shoal {
+                diameter = diameter.max(label_height + padding);
+            }
+            BlockShapeBoundary::Circle {
+                radius: diameter / 2.0,
+                width_attribute: diameter,
+                height_attribute: diameter,
+            }
+        }
         "doublecircle" => {
             let outer_radius = (label_width / 2.0 + padding).max(1.0);
             BlockShapeBoundary::DoubleCircle {

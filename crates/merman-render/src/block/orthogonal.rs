@@ -23,7 +23,7 @@ use merman_render_core::route_paint::{
     TerminalContact,
 };
 use merman_render_structured::block::{
-    BlockEdgeMarkerGeometry, BlockLoopFootprint, BlockLoopPorts,
+    BlockEdgeMarkerGeometry, BlockLoopFootprint, BlockLoopPorts, SHOAL_CAPTION_OUTSET,
 };
 use merman_theme_contract::v2::EdgeStyle;
 use std::{
@@ -94,8 +94,19 @@ impl Wall {
         }
     }
 
-    fn obstacle(self) -> Obstacle {
-        let rect = self.rect;
+    fn outset(self, distance: f64) -> Self {
+        Self {
+            rect: self.rect.inflate(distance, distance),
+            ..self
+        }
+    }
+
+    fn obstacle(self, node_outset: f64) -> Obstacle {
+        let rect = if matches!(self.owner, ObstacleOwner::Node(_)) {
+            self.rect.inflate(node_outset, node_outset)
+        } else {
+            self.rect
+        };
         Obstacle {
             x: rect.x0,
             y: rect.y0,
@@ -963,57 +974,90 @@ fn fixed_walls(
     Ok(Some(walls))
 }
 
+fn active_caption_wall(
+    occurrence: usize,
+    caption: Option<&LayoutLabel>,
+    grid_label: Option<&LayoutLabel>,
+    solved: bool,
+    blocked_grid: bool,
+    fallback_to_grid_label: bool,
+) -> Option<Wall> {
+    let label = if solved {
+        caption.or_else(|| grid_label.filter(|_| fallback_to_grid_label))
+    } else {
+        grid_label.filter(|_| !blocked_grid)
+    };
+    label.map(|label| Wall::label(label, occurrence))
+}
+
 fn solve_requests(
-    requests: Vec<Request>,
+    mut requests: Vec<Request>,
     walls: &[Wall],
     edge_sep: f64,
     route_style: RouteStyle,
+    prefer_node_clearance: bool,
     solved: &mut [Option<SolvedRequest>],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
-    if requests.is_empty() {
-        return Ok(());
-    }
-    work.charge_adapter(work.checked_add(walls.len(), work.checked_mul(requests.len(), 2)?)?)?;
-    let walls: Vec<_> = walls
-        .iter()
-        .copied()
-        .chain(requests.iter().flat_map(Request::marker_walls).flatten())
-        .map(Wall::obstacle)
-        .collect();
-    let spans: Vec<_> = requests.iter().flat_map(Request::spans).collect();
-    work.charge_adapter(solved.len())?;
-    let tracks: Vec<_> = solved
-        .iter()
-        .flatten()
-        .map(|route| route.points.as_slice())
-        .collect();
-    let mut paths = route_separated_spans(
-        &walls,
-        None,
-        edge_sep,
-        (parallel_spacing(edge_sep / 2.0), &tracks),
-        &spans,
-        route_style.routing_style(),
-        work,
-    )
-    .map_err(|error| work.map_shoal_error(error))?
-    .into_iter();
-    for request in requests {
-        let first = paths.next().flatten();
-        let second = if request.label.is_some() {
-            paths.next().flatten()
-        } else {
-            Some(Vec::new())
-        };
-        if let (Some(first), Some(second)) = (first, second) {
-            work.charge_adapter(
-                work.checked_add(work.checked_add(first.len(), second.len())?, 2)?,
-            )?;
-            let occurrence = request.placement.occurrence;
-            let route = request.solve(first.into_iter().chain(second));
-            if simple_path(&route.points, work)? {
-                solved[occurrence] = Some(route);
+    let pitch = parallel_spacing(edge_sep / 2.0);
+    let extra = (pitch - edge_sep) / 2.0;
+    // A detour should use the available channel instead of tracing the ink halo.
+    // A tight authored grid can still keep a route with the ordinary minimum clearance.
+    let outsets = (prefer_node_clearance && extra > 0.0)
+        .then_some(extra)
+        .into_iter()
+        .chain([0.0]);
+    for node_outset in outsets {
+        if requests.is_empty() {
+            break;
+        }
+        work.charge_adapter(work.checked_add(walls.len(), work.checked_mul(requests.len(), 2)?)?)?;
+        let obstacles: Vec<_> = walls
+            .iter()
+            .copied()
+            .chain(requests.iter().flat_map(Request::marker_walls).flatten())
+            .map(|wall| wall.obstacle(node_outset))
+            .collect();
+        let spans: Vec<_> = requests.iter().flat_map(Request::spans).collect();
+        work.charge_adapter(solved.len())?;
+        let tracks: Vec<_> = solved
+            .iter()
+            .flatten()
+            .map(|route| route.points.as_slice())
+            .collect();
+        let mut paths = route_separated_spans(
+            &obstacles,
+            None,
+            edge_sep,
+            (pitch, &tracks),
+            &spans,
+            route_style.routing_style(),
+            work,
+        )
+        .map_err(|error| work.map_shoal_error(error))?
+        .into_iter();
+        for request in std::mem::take(&mut requests) {
+            let first = paths.next().flatten();
+            let second = if request.label.is_some() {
+                paths.next().flatten()
+            } else {
+                Some(Vec::new())
+            };
+            if let (Some(first), Some(second)) = (first, second) {
+                work.charge_adapter(
+                    work.checked_add(work.checked_add(first.len(), second.len())?, 2)?,
+                )?;
+                let occurrence = request.placement.occurrence;
+                let route = request.solve(first.into_iter().chain(second));
+                if simple_path(&route.points, work)? {
+                    solved[occurrence] = Some(route);
+                    continue;
+                }
+                if node_outset > 0.0 {
+                    requests.push(route.request);
+                }
+            } else if node_outset > 0.0 {
+                requests.push(request);
             }
         }
     }
@@ -1087,7 +1131,7 @@ pub(super) fn prepare(
         .edge_stroke_width_px
         .unwrap_or(2.0)
         .max(0.0);
-    let edge_sep = (stroke_width * 2.0).max(4.0);
+    let edge_sep = 2.0 * stroke_width.max(SHOAL_CAPTION_OUTSET);
     if !edge_sep.is_finite() {
         return Ok(Vec::new());
     }
@@ -1115,20 +1159,18 @@ pub(super) fn prepare(
         layout,
         &bounds,
         &walls,
-        margin,
+        (margin, route_style),
         &mut work,
     )?;
-    let loop_wall_start = walls.len();
     let mut placed_loops = HashSet::with_capacity(loop_plans.len());
     for (placement, plan) in &loop_plans {
         work.charge_adapter(1)?;
         placed_loops.insert(placement.occurrence);
-        for wall in plan.walls(placement.occurrence) {
+        for wall in plan.walls(placement.occurrence, 0.0) {
             work.charge_adapter(1)?;
             walls.push(wall);
         }
     }
-    let loop_wall_end = walls.len();
     let remaining: Vec<_>;
     let grid_placements = if placed_loops.is_empty() {
         &placements
@@ -1207,6 +1249,15 @@ pub(super) fn prepare(
             let half_width = marker.map_or(0.0, |marker| marker.routing.width / 2.0);
             let inset = (half_width + margin).max(minimum_pitch(margin) / 2.0);
             let pitch = (2.0 * half_width + margin).max(minimum_pitch(margin));
+            let title = if reserved.is_some() {
+                work.charge_adapter(walls.len())?;
+                walls
+                    .iter()
+                    .find(|wall| wall.owner == ObstacleOwner::GroupTitle(node))
+                    .map(|wall| wall.rect.inflate(margin, margin))
+            } else {
+                None
+            };
             for side in SIDES {
                 let face = face_span(bounds, side);
                 let retry = reserved
@@ -1221,11 +1272,29 @@ pub(super) fn prepare(
                     }
                     _ => None,
                 };
-                let retry = retry.chain(shoulders.into_iter().flatten());
-                for across in std::iter::once(None).chain(retry.map(Some)) {
+                // A narrow curved outline can have a usable port beside its text even
+                // when the center and all evenly spaced retries are covered by that text.
+                let beside_text = title.map(|rect| {
+                    let [lo, hi] = face_span(rect, side);
+                    [(lo - half_width).next_down(), (hi + half_width).next_up()]
+                });
+                let center = across_coordinate(centers[slot], side);
+                let contacts = std::iter::once(center)
+                    .chain(retry)
+                    .chain(shoulders.into_iter().flatten())
+                    .chain(beside_text.into_iter().flatten());
+                // The center, pitch stencil, and shoulders can coincide on narrow faces.
+                // Query each distinct contact before checking its marker and both elbows.
+                // One center, seven pitch samples, and two positions for each auxiliary pair.
+                let mut tried = [0.0; 1 + 7 + 2 + 2];
+                for (index, across) in contacts.enumerate() {
+                    if tried[..index].contains(&across) {
+                        continue;
+                    }
+                    tried[index] = across;
                     work.charge_adapter(contact_work(shape))?;
                     if let Some(terminal) =
-                        Terminal::new(shape, bounds, side, marker, margin, across)
+                        Terminal::new(shape, bounds, side, marker, margin, Some(across))
                         && terminal.clear(walls, node, margin, parallel_spacing(margin), work)?
                         && reserved.map_or(Ok(true), |reserved| {
                             reserved.clear(&terminal, node, margin, work)
@@ -1372,41 +1441,78 @@ pub(super) fn prepare(
             .total_cmp(&b.score())
             .then_with(|| a.placement.occurrence.cmp(&b.placement.occurrence))
     });
+    let (bypasses, direct): (Vec<_>, Vec<_>) = admitted
+        .into_iter()
+        .partition(|request| grid[request.placement.occurrence].blocked);
+    let draft_wall_start = seating_walls.len();
+    work.charge_adapter(work.checked_mul(bypasses.len(), 2)?)?;
+    seating_walls.extend(bypasses.iter().flat_map(Request::marker_walls).flatten());
     solve_requests(
-        admitted,
+        direct,
         &seating_walls,
         edge_sep,
         route_style,
+        false,
         &mut solved,
         &mut work,
     )?;
+    seating_walls.truncate(draft_wall_start);
+    work.charge_adapter(work.checked_mul(solved.len(), 2)?)?;
+    seating_walls.extend(
+        solved
+            .iter()
+            .flatten()
+            .filter(|route| !route.facing_lane)
+            .flat_map(|route| route.request.marker_walls())
+            .flatten(),
+    );
+    solve_requests(
+        bypasses,
+        &seating_walls,
+        edge_sep,
+        route_style,
+        true,
+        &mut solved,
+        &mut work,
+    )?;
+    seating_walls.truncate(draft_wall_start);
     fallback::restore(&mut solved, &grid, margin, &mut work)?;
     let rounded = matches!(route_style, RouteStyle::Rounded(_));
     let active_walls = |solved: &[Option<SolvedRequest>],
                         captions: &[Option<LayoutLabel>],
+                        fallback_to_grid_label: bool,
                         work: &mut OperationLayoutWorkControl|
      -> Result<Vec<Wall>> {
         work.charge_adapter(
             work.checked_add(node_wall_count, work.checked_mul(solved.len(), 3)?)?,
         )?;
+        let caption_outset = if fallback_to_grid_label {
+            typography.canvas_caption_outset()
+        } else {
+            0.0
+        };
         let mut walls = seating_walls[..node_wall_count].to_vec();
-        let loop_walls = &seating_walls[loop_wall_start..loop_wall_end];
-        work.charge_adapter(loop_walls.len())?;
-        walls.extend_from_slice(loop_walls);
+        for (placement, plan) in &loop_plans {
+            for wall in plan.walls(placement.occurrence, caption_outset) {
+                work.charge_adapter(1)?;
+                walls.push(wall);
+            }
+        }
         walls.extend(placements.iter().filter_map(|placement| {
             let occurrence = placement.occurrence;
             if placed_loops.contains(&occurrence) {
                 // The loop plan already reserved the caption at its new position.
                 return None;
             }
-            let label = if solved[occurrence].is_some() {
-                captions[occurrence].as_ref()
-            } else {
-                (!grid[occurrence].blocked)
-                    .then_some(layout.edges[placement.index].label.as_ref())
-                    .flatten()
-            };
-            label.map(|label| Wall::label(label, occurrence))
+            active_caption_wall(
+                occurrence,
+                captions[occurrence].as_ref(),
+                layout.edges[placement.index].label.as_ref(),
+                solved[occurrence].is_some(),
+                grid[occurrence].blocked,
+                fallback_to_grid_label,
+            )
+            .map(|wall| wall.outset(caption_outset))
         }));
         walls.extend(solved.iter().zip(&grid).flat_map(|(route, grid)| {
             route
@@ -1421,7 +1527,7 @@ pub(super) fn prepare(
         }
         Ok(walls)
     };
-    let mut label_walls = active_walls(&solved, &captions, &mut work)?;
+    let mut label_walls = active_walls(&solved, &captions, false, &mut work)?;
     let mut shafts = Vec::new();
     for route in solved.iter().flatten() {
         work.charge_adapter(route.points.len())?;
@@ -1486,6 +1592,7 @@ pub(super) fn prepare(
                 &repair_walls,
                 edge_sep,
                 route_style,
+                grid[occurrence].blocked,
                 &mut solved,
                 &mut work,
             )?;
@@ -1509,7 +1616,7 @@ pub(super) fn prepare(
         }
     }
     let clearance = if rounded {
-        let walls: Vec<_> = active_walls(&solved, &captions, &mut work)?
+        let walls: Vec<_> = active_walls(&solved, &captions, true, &mut work)?
             .into_iter()
             .map(|wall| (wall.rect, wall.owner))
             .collect();

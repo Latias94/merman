@@ -55,7 +55,11 @@ pub(super) struct LoopPlan {
 }
 
 impl LoopPlan {
-    pub(super) fn walls(&self, occurrence: usize) -> impl Iterator<Item = Wall> + '_ {
+    pub(super) fn walls(
+        &self,
+        occurrence: usize,
+        caption_outset: f64,
+    ) -> impl Iterator<Item = Wall> + '_ {
         self.marker_walls
             .iter()
             .chain(&self.shaft_walls)
@@ -63,7 +67,7 @@ impl LoopPlan {
             .chain(
                 self.caption
                     .as_ref()
-                    .map(|label| Wall::label(label, occurrence)),
+                    .map(|label| Wall::label(label, occurrence).outset(caption_outset)),
             )
     }
 }
@@ -116,7 +120,7 @@ pub(super) fn place(
     layout: &BlockDiagramLayout,
     bounds: &[Rect],
     walls: &[Wall],
-    margin: f64,
+    (margin, style): (f64, RouteStyle),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<(EdgePlacement, LoopPlan)>> {
     work.charge_adapter(placements.len())?;
@@ -161,6 +165,7 @@ pub(super) fn place(
             earlier: &plans,
             margin,
             stroke: BlockLoopFootprint::stroke(edge.thickness, margin),
+            style,
         };
         let ordered = ports.count > 1
             && matches!(shape.boundary, BlockShapeBoundary::Rectangle { width, height, radius, .. }
@@ -332,9 +337,13 @@ fn plan_exterior_loop(
         outline_work,
         margin,
         stroke,
+        style,
         ..
     } = *clearance;
-    let radius = BlockLoopFootprint::RADIUS;
+    let radius = match style {
+        RouteStyle::Rounded(radius) => radius,
+        _ => 0.0,
+    };
     let pitch = ports.pitch(margin);
     // Two face contacts and up to four outline probes per marker.
     let per_corner = work.checked_mul(outline_work, 1 + 4 * markers.iter().flatten().count())?;
@@ -467,7 +476,7 @@ fn plan_exterior_loop(
         let marker_walls = request.marker_walls().into_iter().flatten().collect();
         let solved = request.solve(inner.into_iter());
         work.charge_adapter(solved.points.len())?;
-        let Some(route) = solved.paint(RouteStyle::Rounded(radius), None, scratch)? else {
+        let Some(route) = solved.paint(style, None, scratch)? else {
             continue;
         };
         let reach = caption
@@ -503,6 +512,30 @@ fn plan_exterior_loop(
 }
 
 fn contains(shape: &BlockShapeGeometry, p: Point) -> bool {
+    if let BlockShapeBoundary::Polygon {
+        points,
+        translation,
+    } = &shape.boundary
+    {
+        let local = p - Vec2::new(
+            shape.allocated.x + translation.x,
+            shape.allocated.y + translation.y,
+        );
+        let mut winding = 0;
+        for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+            let (a, b) = (to_point(a), to_point(b));
+            let cross = (b - a).cross(local - a);
+            if cross == 0.0 && (local - a).dot(local - b) <= 0.0 {
+                return false;
+            }
+            if a.y <= local.y && local.y < b.y && cross > 0.0 {
+                winding += 1;
+            } else if b.y <= local.y && local.y < a.y && cross < 0.0 {
+                winding -= 1;
+            }
+        }
+        return winding != 0;
+    }
     shape
         .face_contact(Side::Top, p.x)
         .is_some_and(|top| p.y > top.y)
@@ -603,6 +636,7 @@ struct LoopClearance<'a> {
     earlier: &'a [(EdgePlacement, LoopPlan)],
     margin: f64,
     stroke: f64,
+    style: RouteStyle,
 }
 
 impl LoopClearance<'_> {
@@ -618,7 +652,7 @@ impl LoopClearance<'_> {
         let earlier_walls = self
             .earlier
             .iter()
-            .flat_map(|(placement, plan)| plan.walls(placement.occurrence));
+            .flat_map(|(placement, plan)| plan.walls(placement.occurrence, 0.0));
         for wall in self.walls.iter().copied().chain(earlier_walls) {
             work.charge_adapter(1)?;
             match wall.owner {
@@ -883,6 +917,33 @@ mod tests {
     }
 
     #[test]
+    fn a_concave_polygon_notch_remains_outside_the_loop_outline() {
+        let mut odd = shape(
+            40.0,
+            32.0,
+            BlockShapeBoundary::Polygon {
+                points: [
+                    (-20.0, -16.0),
+                    (-12.0, 0.0),
+                    (-20.0, 16.0),
+                    (20.0, 16.0),
+                    (20.0, -16.0),
+                ]
+                .map(|(x, y)| LayoutPoint { x, y })
+                .into(),
+                translation: LayoutPoint { x: 4.0, y: -2.0 },
+            },
+        );
+        odd.allocated.x = 30.0;
+        odd.allocated.y = 50.0;
+        let origin = Vec2::new(34.0, 48.0);
+        assert!(!contains(&odd, Point::new(-16.0, 0.0) + origin));
+        assert!(!contains(&odd, Point::new(-16.0, 8.0) + origin));
+        assert!(contains(&odd, Point::new(-16.0, 12.0) + origin));
+        assert!(contains(&odd, Point::new(-8.0, 0.0) + origin));
+    }
+
+    #[test]
     fn crowded_loop_keeps_a_visible_arc_and_a_chord_aligned_marker() {
         let shape = shape(
             48.24,
@@ -924,6 +985,7 @@ mod tests {
             earlier: &[],
             margin: 2.0,
             stroke: BlockLoopFootprint::stroke(edge.thickness, 2.0),
+            style: RouteStyle::Rounded(BASE_RADIUS),
         };
         let plan = plan_corner_loop(
             &mut node,
@@ -1005,6 +1067,7 @@ mod tests {
                     earlier: &[],
                     margin: 2.0,
                     stroke: BlockLoopFootprint::stroke(edge.thickness, 2.0),
+                    style: RouteStyle::Rounded(BASE_RADIUS),
                 };
                 let plan = plan_corner_loop(
                     &mut node,

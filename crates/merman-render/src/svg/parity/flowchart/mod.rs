@@ -2,9 +2,9 @@
 
 use super::*;
 use crate::model::FlowchartLayout;
-#[cfg(any(test, feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use crate::model::SwimlaneLayout;
-#[cfg(any(test, feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use merman_render_flow::svg::SwimlaneSvgLayout;
 use merman_render_flow::svg::{FlowchartSvgLayout, FlowchartSvgRoute, FlowchartSvgServices};
 
@@ -37,7 +37,7 @@ pub(super) use svg_emit::{flowchart_edge_geometry, render_flowchart_svg_artifact
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub(super) use swimlane::{render_swimlane_svg_artifact, swimlane_edge_geometry};
 
-#[cfg(all(test, feature = "layout-elk"))]
+#[cfg(all(test, feature = "diagram-flowchart", feature = "layout-elk"))]
 mod browser_measurement_tests;
 #[cfg(test)]
 mod edge_label_tests;
@@ -51,7 +51,7 @@ mod rough_geometry_tests;
 mod swimlane_points_tests;
 #[cfg(all(test, feature = "diagram-flowchart"))]
 mod viewbox_node_bounds_tests;
-#[cfg(test)]
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
 use merman_render_flow::layout_config as render_config;
 
 fn svg_layout(layout: &FlowchartLayout) -> FlowchartSvgLayout<'_> {
@@ -82,7 +82,7 @@ fn svg_layout(layout: &FlowchartLayout) -> FlowchartSvgLayout<'_> {
     }
 }
 
-#[cfg(any(test, feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 fn swimlane_svg_layout(layout: &SwimlaneLayout) -> SwimlaneSvgLayout<'_> {
     SwimlaneSvgLayout {
         direction: layout.direction,

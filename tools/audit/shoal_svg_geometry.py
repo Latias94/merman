@@ -71,8 +71,9 @@ def union_bounds(boxes):
     return min(left), min(top), max(right), max(bottom)
 
 
-def boxes_touch(a, b):
-    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+def boxes_touch(a, b, slack=0):
+    return (a[0] <= b[2] + slack and b[0] <= a[2] + slack
+            and a[1] <= b[3] + slack and b[1] <= a[3] + slack)
 
 
 def rectangle(box):
@@ -279,6 +280,10 @@ def parse_path(data, matrix, work):
             cmd = token
             scanner.pos += 1
         kind = cmd.upper()
+        if previous == "Z" and kind not in {"M", "Z"}:
+            # A drawing command after closepath starts at the closed subpath's origin.
+            origin = current
+            subpaths.append([])
         if kind == "M":
             current = origin = point()
             subpaths.append([])
@@ -338,6 +343,26 @@ def line_intersection(a, b, c, d):
     return None
 
 
+def collinear_overlap(a, b, c, d):
+    """Length shared by two collinear segments."""
+    heading = difference(b, a)
+    length = math.hypot(*heading)
+    if length <= EPSILON:
+        return 0.0
+    offsets = [difference(point, a) for point in (c, d)]
+    if any(abs(cross(heading, offset)) > EPSILON * length for offset in offsets):
+        return 0.0
+    start, end = sorted(dot(heading, offset) / length for offset in offsets)
+    return max(0.0, min(length, end) - max(0.0, start))
+
+
+def segment_gap(a, b, c, d):
+    if line_intersection(a, b, c, d) is not None:
+        return 0.0
+    return min(distance_to_segment(a, c, d), distance_to_segment(b, c, d),
+               distance_to_segment(c, a, b), distance_to_segment(d, a, b))
+
+
 class Fill:
     """One SVG fill with one winding rule, including implicitly closed subpaths."""
 
@@ -350,10 +375,10 @@ class Fill:
 
     def contains(self, point, work, boundary=True):
         x, y = point
-        if self.box is None or not (self.box[0] <= x <= self.box[2] and self.box[1] <= y <= self.box[3]):
+        if self.box is None or not boxes_touch((x, y, x, y), self.box, EPSILON):
             return False
         work.charge(len(self.sides))
-        if any(box[0] <= x <= box[2] and box[1] <= y <= box[3] and distance_to_segment(point, a, b) <= EPSILON
+        if any(boxes_touch((x, y, x, y), box, EPSILON) and distance_to_segment(point, a, b) <= EPSILON
                for a, b, box in self.sides):
             # Tiled cutouts may share an internal seam where both sides are outside.
             step = 4 * EPSILON
@@ -374,14 +399,14 @@ def line_in_region(a, b, fills, work, *, inside=True, boundary=True):
     """Intersect a line with the union of filled shapes, or subtract that union."""
     box = bounds((a, b))
     work.charge(len(fills))
-    shapes = [fill for fill in fills if fill.box is not None and boxes_touch(box, fill.box)]
+    shapes = [fill for fill in fills if fill.box is not None and boxes_touch(box, fill.box, EPSILON)]
     if not shapes:
         return [] if inside else [(a, b)]
     cuts = {0.0, 1.0}
     for fill in shapes:
         work.charge(len(fill.sides))
         for p, q, side_box in fill.sides:
-            if not boxes_touch(box, side_box):
+            if not boxes_touch(box, side_box, EPSILON):
                 continue
             hit = line_intersection(a, b, p, q)
             if hit is not None:
@@ -392,7 +417,10 @@ def line_in_region(a, b, fills, work, *, inside=True, boundary=True):
                     for point in (p, q):
                         cuts.add(max(0, min(1, (point[axis] - a[axis]) / (b[axis] - a[axis]))))
     result = []
+    length = math.dist(a, b)
     for start, end in pairwise(sorted(cuts)):
+        if (end - start) * length <= EPSILON:
+            continue
         middle = lerp(a, b, (start + end) / 2)
         present = any(fill.contains(middle, work, boundary) for fill in shapes)
         if present == inside:
@@ -400,7 +428,7 @@ def line_in_region(a, b, fills, work, *, inside=True, boundary=True):
     return result
 
 
-def visible_chains(paths, clips, work):
+def visible_chains(paths, clips, work, *, boundary=True):
     visible = []
     for path in paths:
         chain = None
@@ -409,7 +437,7 @@ def visible_chains(paths, clips, work):
                 continue
             pieces = [(start, end)]
             for region in clips:
-                pieces = [piece for a, b in pieces for piece in line_in_region(a, b, region, work)]
+                pieces = [piece for a, b in pieces for piece in line_in_region(a, b, region, work, boundary=boundary)]
             for a, b in pieces:
                 if math.dist(a, b) <= EPSILON:
                     continue

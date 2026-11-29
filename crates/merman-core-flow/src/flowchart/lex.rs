@@ -111,50 +111,114 @@ fn split_first_word(s: &str) -> Option<(&str, &str)> {
     Some((first, rest))
 }
 
-fn parse_styles_list(s: &str) -> Vec<String> {
-    // Used by `classDef` / `style` statements. Mermaid normalizes these style tokens by trimming
-    // whitespace around each comma-separated entry.
-    let placeholder = "\u{0000}";
-    let replaced = s.replace("\\,", placeholder);
-    replaced
-        .split(',')
-        .map(|p| p.replace(placeholder, ","))
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-        .collect()
+struct StyleSeparators<'a> {
+    source: &'a str,
+    cursor: usize,
+    depth: usize,
+    unclosed: [bool; 2],
 }
 
-fn parse_linkstyle_styles_list(s: &str) -> Vec<String> {
-    // Mermaid's Jison grammar preserves whitespace inside each style token (e.g. `, stroke: ...`
-    // becomes `" stroke: ..."`) and downstream FlowDB joins the style list verbatim via
-    // `styles.join(';')` (see `flow.jison` + `flowDb.updateLink(...)`).
-    //
-    // Keep raw spacing and escaped commas. Only split at commas outside CSS functions.
-    let placeholder = "\u{0000}";
-    let replaced = s.replace("\\,", placeholder);
-    let mut depth = 0usize;
-    let mut quote = None;
-    let mut escaped = false;
-    replaced
-        .split(|ch| {
-            if ch == ',' && depth == 0 {
-                return true;
+impl<'a> StyleSeparators<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            cursor: 0,
+            depth: 0,
+            unclosed: [false; 2],
+        }
+    }
+}
+
+impl Iterator for StyleSeparators<'_> {
+    type Item = (usize, u8);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let bytes = self.source.as_bytes();
+        let mut escaped = false;
+        while let Some(&byte) = bytes.get(self.cursor) {
+            let index = self.cursor;
+            self.cursor += 1;
+            if matches!(byte, b'\n' | b';') {
+                self.cursor = bytes.len();
+                return Some((index, byte));
+            }
+            if byte == b',' && self.depth == 0 && bytes[..index].last() != Some(&b'\\') {
+                return Some((index, byte));
             }
             if std::mem::take(&mut escaped) {
-                return false;
+                continue;
             }
-            match (quote, ch) {
-                (_, '\\') => escaped = true,
-                (Some(delimiter), ch) if ch == delimiter => quote = None,
-                (None, '\'' | '"') => quote = Some(ch),
-                (None, '(') => depth += 1,
-                (None, ')') => depth = depth.saturating_sub(1),
+            match byte {
+                b'\\' => escaped = true,
+                b'(' => self.depth += 1,
+                b')' => self.depth = self.depth.saturating_sub(1),
+                b'\'' | b'"' => {
+                    let slot = usize::from(byte == b'"');
+                    if self.unclosed[slot]
+                        || byte == b'\''
+                            && self.source[..index]
+                                .chars()
+                                .next_back()
+                                .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_'))
+                    {
+                        continue;
+                    }
+                    // Let an unmatched quote remain literal so subsequent declarations and
+                    // statements can still be recognized. Each matched string is skipped once.
+                    if let Some(end) = closing_style_quote(&bytes[self.cursor..], byte) {
+                        self.cursor += end + 1;
+                    } else {
+                        self.unclosed[slot] = true;
+                    }
+                }
                 _ => {}
             }
-            false
+        }
+        None
+    }
+}
+
+fn closing_style_quote(bytes: &[u8], delimiter: u8) -> Option<usize> {
+    let mut escaped = false;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if matches!(byte, b'\r' | b'\n') {
+            return None;
+        }
+        if !std::mem::take(&mut escaped) {
+            if byte == delimiter {
+                return Some(index);
+            }
+            escaped = byte == b'\\';
+        }
+    }
+    None
+}
+
+pub(super) fn style_statement_end(s: &str) -> usize {
+    StyleSeparators::new(s)
+        .find(|&(_, byte)| byte != b',')
+        .map_or(s.len(), |(index, _)| index)
+}
+
+fn parse_styles_list(s: &str, preserve_spacing: bool) -> Vec<String> {
+    // FlowDB checks the authored prefix of linkStyle tokens when adding `fill:none`.
+    // `style` and `classDef` keep the existing trimmed representation.
+    let mut start = 0;
+    StyleSeparators::new(s)
+        .take_while(|&(_, byte)| byte == b',')
+        .map(|(index, _)| index)
+        .chain(std::iter::once(s.len()))
+        .map(|end| {
+            let declaration = &s[start..end];
+            start = end + 1;
+            if preserve_spacing {
+                declaration
+            } else {
+                declaration.trim()
+            }
         })
-        .map(|p| p.replace(placeholder, ","))
         .filter(|p| !p.trim().is_empty())
+        .map(|p| p.replace("\\,", ","))
         .collect()
 }
 
@@ -162,7 +226,7 @@ pub(super) fn parse_style_stmt(rest: &str) -> std::result::Result<StyleStmt, Lex
     let Some((target, styles_raw)) = split_first_word(rest) else {
         return Err(LexError::new("Invalid style statement".to_string()));
     };
-    let styles = parse_styles_list(styles_raw);
+    let styles = parse_styles_list(styles_raw, false);
     Ok(StyleStmt {
         target: target.trim().to_string(),
         target_span: None,
@@ -185,7 +249,7 @@ pub(super) fn parse_classdef_stmt(rest: &str) -> std::result::Result<ClassDefStm
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
-    let styles = parse_styles_list(styles_raw);
+    let styles = parse_styles_list(styles_raw, false);
     Ok(ClassDefStmt {
         ids,
         #[cfg(feature = "editor-facts")]
@@ -854,11 +918,10 @@ pub(super) fn parse_link_style_stmt(
     }
 
     // Mermaid's `linkStyle ... interpolate <curve> ...` still tokenizes the styles list without the
-    // leading whitespace between the curve name and the first style token. Keep the whitespace
-    // inside comma-separated tokens (handled by `parse_linkstyle_styles_list`), but drop the
-    // leading separator spaces at the list boundary.
+    // leading whitespace between the curve name and the first style token. Keep the authored
+    // whitespace inside the list.
     p.skip_ws();
-    let styles = parse_linkstyle_styles_list(p.rest());
+    let styles = parse_styles_list(p.rest(), true);
     Ok(LinkStyleStmt {
         positions,
         interpolate,

@@ -799,6 +799,7 @@ impl<'input> Lexer<'input> {
     fn capture_directive_arguments(
         &mut self,
         leading_ids: usize,
+        style: bool,
     ) -> Result<(usize, &'input str, usize), LexError> {
         let start = self.pos;
         // Directive identifiers follow NODE_STRING lexing, where apostrophes are literal.
@@ -820,11 +821,16 @@ impl<'input> Lexer<'input> {
                 break;
             }
         }
-        Ok(self.capture_directive_payload(start))
+        if style {
+            Ok(self.capture_style_payload(start))
+        } else {
+            self.advance_to_stmt_end(true);
+            Ok((start, &self.input[start..self.pos], self.pos))
+        }
     }
 
-    fn capture_directive_payload(&mut self, start: usize) -> (usize, &'input str, usize) {
-        self.advance_to_stmt_end(true);
+    fn capture_style_payload(&mut self, start: usize) -> (usize, &'input str, usize) {
+        self.pos += lex::style_statement_end(&self.input[self.pos..]);
         (start, &self.input[start..self.pos], self.pos)
     }
 
@@ -978,7 +984,7 @@ impl<'input> Lexer<'input> {
         }
         self.pos += "style".len();
         self.skip_ws();
-        let (rest_start, rest, end) = match self.capture_directive_arguments(1) {
+        let (rest_start, rest, end) = match self.capture_directive_arguments(1, true) {
             Ok(args) => args,
             Err(error) => return Some(Err(error)),
         };
@@ -1034,7 +1040,7 @@ impl<'input> Lexer<'input> {
         }
         self.pos += "classDef".len();
         self.skip_ws();
-        let (_rest_start, rest, end) = match self.capture_directive_arguments(1) {
+        let (_rest_start, rest, end) = match self.capture_directive_arguments(1, true) {
             Ok(args) => args,
             Err(error) => return Some(Err(error)),
         };
@@ -1088,7 +1094,7 @@ impl<'input> Lexer<'input> {
         }
         self.pos += "class".len();
         self.skip_ws();
-        let (_rest_start, rest, end) = match self.capture_directive_arguments(2) {
+        let (_rest_start, rest, end) = match self.capture_directive_arguments(2, false) {
             Ok(args) => args,
             Err(error) => return Some(Err(error)),
         };
@@ -1243,7 +1249,7 @@ impl<'input> Lexer<'input> {
         }
         self.pos += "linkStyle".len();
         self.skip_ws();
-        let (rest_start, rest, end) = self.capture_directive_payload(self.pos);
+        let (rest_start, rest, end) = self.capture_style_payload(self.pos);
         match lex::parse_link_style_stmt(rest, rest_start) {
             Ok(stmt) => Some(Ok((start, Tok::LinkStyleStmt(stmt), end))),
             Err(e) => Some(Err(e)),

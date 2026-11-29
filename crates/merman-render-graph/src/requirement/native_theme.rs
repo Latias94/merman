@@ -1,10 +1,12 @@
 use merman_model::presentation::PresentationConfig;
-#[cfg(feature = "layout-shoal")]
-use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
 use merman_render_core::{
     config::{config_css_number_or_string, config_f64_css_absolute_px},
     mermaid_style::font_family_css,
     route_types::Marker,
+};
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::{
+    graph_layout::Size, theme_svg::edge_label_background::TransparentCanvasCaption,
 };
 use merman_theme_contract::v2::{Color, EdgeLabelBackground, EdgeStyle, FamilyTheme, MarkerStyle};
 
@@ -53,6 +55,24 @@ impl RequirementNativeStyle {
 impl RequirementCssBinding {
     pub fn edge_style(&self) -> Option<EdgeStyle> {
         self.native.as_ref().map(|style| style.edge_style)
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub fn shoal_caption_size(&self, label: Size) -> Size {
+        let plate = self
+            .native
+            .as_ref()
+            .and_then(|style| style.automatic_caption);
+        plate.map_or(label, |plate| {
+            let envelope = plate.footprint(kurbo::Rect::from_origin_size(
+                (0.0, 0.0),
+                (label.width, label.height),
+            ));
+            Size {
+                width: envelope.width(),
+                height: envelope.height(),
+            }
+        })
     }
 
     pub(crate) fn canonical_stroke_width(&self, config: &RequirementConfigView<'_>) -> f64 {

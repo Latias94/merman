@@ -30,6 +30,13 @@ SVG_WITH_INVALID_STYLE = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8
   <g style="stroke:rgb(239; 68; 68)"/>
   <path data-et="edge" data-id="one" d="M0 20 H80" fill="none" stroke="black"/>
 </svg>"""
+CONTINUITY = {"before": "S80a", "after": "S80b", "count_before": 48, "count_after": 49, "max_change": 0.25}
+
+
+def scene_svg(count, width=100, height=50):
+    decoys = b'<defs><g data-et="node"/></defs><foreignObject><g data-et="node"/></foreignObject>'
+    nodes = b'<g data-et="node"/>' * count
+    return SVG.replace(b"100 50", f"{width} {height}".encode()).replace(b"</svg>", decoys + nodes + b"</svg>")
 
 
 def png_chunk(kind, data=b""):
@@ -43,32 +50,42 @@ PNG = PNG_HEADER + PNG_IDAT + PNG_IEND
 
 
 class StressMatrixTests(unittest.TestCase):
-    def run_matrix(self, *args, budget_failure=False, svg=SVG, overrides=None, stderr=""):
+    def run_matrix(self, *args, svg=SVG, overrides=None, failures=None, stderr="",
+                   case_metadata=None, size_continuity=()):
         overrides = overrides or {}
+        failures = failures or {}
+        corpus_manifest = json.loads((matrix.CORPUS / "manifest.json").read_text(encoding="utf-8"))
+        manifest = {key: corpus_manifest[key] for key in ("constrained", "png_2x")}
+        manifest["cases"] = {
+            case_id: {**{key: value for key, value in case.items() if key not in {"audit", "required_coverage"}},
+                      **(case_metadata or {}).get(case_id, {})}
+            for case_id, case in corpus_manifest["cases"].items()
+        }
+        manifest["size_continuity"] = list(size_continuity)
 
         def render(command, _timeout):
             if command[1:] == ["--version"]:
                 return subprocess.CompletedProcess(command, 0, "merman-cli test\n", "")
             self.assertEqual(command[1], "render")
             output = Path(command[command.index("--output") + 1])
-            if (
-                budget_failure and output.name == "S88.svg" and output.parent.name == "deterministic"
-                and "constrained" in command
-            ):
-                return subprocess.CompletedProcess(
-                    command, 1, "", "max_layout_work_units actual=125004 maximum=125000"
-                )
             relative = output.relative_to(out_dir).as_posix()
+            if relative in failures:
+                return subprocess.CompletedProcess(command, 1, "", failures[relative])
             output.write_bytes(overrides.get(relative, PNG if output.suffix == ".png" else svg))
             return subprocess.CompletedProcess(command, 0, "", stderr)
 
         with tempfile.TemporaryDirectory() as temp:
             out_dir = Path(temp).resolve() / "matrix"
-            with patch.object(matrix, "run", side_effect=render), redirect_stdout(io.StringIO()):
+            (out_dir.parent / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with (
+                patch.object(matrix, "CORPUS", out_dir.parent),
+                patch.object(matrix, "run", side_effect=render),
+                redirect_stdout(io.StringIO()),
+            ):
                 exit_code = matrix.main(["--cli", sys.executable, "--out-dir", str(out_dir), *args])
             return exit_code, json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
 
-    def test_corpus_contains_the_round_six_cases_and_budget_witness(self):
+    def test_corpus_contains_the_fixed_cases_and_budget_witnesses(self):
         manifest = json.loads((matrix.CORPUS / "manifest.json").read_text(encoding="utf-8"))
         cases = manifest["cases"]
         stress_cases = {f"S{number}" for number in range(41, 99)} - {"S49", "S65", "S80"}
@@ -80,6 +97,10 @@ class StressMatrixTests(unittest.TestCase):
         for first, second in (("S46", "S84"), ("S49a", "S49b"), ("R2", "R2b")):
             self.assertEqual(cases[first]["input"], cases[second]["input"])
             self.assertNotEqual(cases[first]["args"], cases[second]["args"])
+        for case in ("S44", "S92"):
+            args = cases[case]["args"]
+            self.assertIn("--fit-width", args)
+            self.assertEqual(args[args.index("--width") + 1], "420")
 
     def test_renders_both_fonts_and_only_selected_pngs(self):
         exit_code, report = self.run_matrix("--case", "S42", "--case", "S49a", "--png")
@@ -107,6 +128,149 @@ class StressMatrixTests(unittest.TestCase):
         self.assertNotIn("--raster-fit-width", png["command"])
         self.assertNotIn("--raster-fit-height", png["command"])
 
+    def test_deterministic_filter_replays_the_complete_svg_corpus(self):
+        exit_code, report = self.run_matrix("--font-measurement", "deterministic")
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(set(report["summary"]["svg"]), {"deterministic"})
+        self.assertEqual(report["summary"]["svg"]["deterministic"]["completed"], 71)
+        self.assertEqual(report["summary"]["constrained"], {"attempted": 3, "rendered": 3})
+        self.assertEqual(len(report["results"]), 74)
+        for row in report["results"]:
+            self.assertEqual(row["font_measurement"], "deterministic")
+            self.assertNotIn("--font-system", row["command"])
+
+    def test_svg_font_filter_preserves_the_explicit_native_png_sample(self):
+        for font in ("deterministic", "native"):
+            with self.subTest(font=font):
+                exit_code, report = self.run_matrix("--font-measurement", font, "--case", "S42", "--png")
+                self.assertEqual(exit_code, 0)
+                self.assertEqual(
+                    [(row["format"], row["font_measurement"]) for row in report["results"]],
+                    [("svg", font), ("png", "native")],
+                )
+
+    def test_fit_width_checks_the_svg_view_box_and_reports_best_effort_overflow(self):
+        exit_code, report = self.run_matrix(
+            "--font-measurement", "deterministic", "--case", "S44", "--case", "S92", "--case", "S43",
+            overrides={
+                "svg/deterministic/S44.svg": SVG.replace(b"100 50", b"420 50"),
+                "svg/deterministic/S92.svg": SVG.replace(b"100 50", b'421 50" width="420'),
+                "svg/deterministic/S43.svg": SVG.replace(b"100 50", b"1500 50"),
+            },
+        )
+        self.assertEqual(exit_code, 2)
+        rows = {row["case"]: row for row in report["results"]}
+        self.assertEqual(rows["S44"]["status"], "audited")
+        self.assertEqual(rows["S44"]["fit_width"], {
+            "requested_width": 420, "actual_width": 420, "overflowed": False, "required": True,
+        })
+        self.assertEqual(rows["S92"]["status"], "render_failed")
+        self.assertIn("viewBox width 421", rows["S92"]["error"])
+        self.assertEqual(rows["S92"]["audit"]["counts"]["errors"], 0)
+        self.assertEqual(rows["S43"]["status"], "audited")
+        self.assertEqual(rows["S43"]["fit_width"], {
+            "requested_width": 500, "actual_width": 1500, "overflowed": True, "required": False,
+        })
+
+    def test_constrained_compares_bytes_to_the_trusted_native_svg_of_the_same_font(self):
+        native = SVG + b"\n<!-- native geometry -->"
+        different = SVG + b"\n<!-- different output with the same viewBox -->"
+        exit_code, report = self.run_matrix("--case", "S88", overrides={
+            "svg/native/S88.svg": native,
+            "constrained/native/S88.svg": native,
+            "constrained/deterministic/S88.svg": different,
+        })
+        self.assertEqual(exit_code, 2)
+        reference, failed, native_reference, native_candidate = report["results"]
+        self.assertEqual(failed["status"], "render_failed")
+        self.assertIn("differs from trusted-native", failed["error"])
+        self.assertEqual(failed["view_box"], reference["view_box"])
+        self.assertEqual(failed["trusted_native_sha256"], reference["sha256"])
+        self.assertEqual(native_candidate["status"], "rendered")
+        self.assertEqual(native_candidate["trusted_native_sha256"], native_reference["sha256"])
+        self.assertEqual(report["summary"]["constrained"], {"attempted": 2, "rendered": 1})
+
+    def test_constrained_keeps_the_svg_and_fails_when_the_reference_fails(self):
+        exit_code, report = self.run_matrix("--case", "S88", failures={
+            "svg/deterministic/S88.svg": "failed to render reference",
+        })
+        self.assertEqual(exit_code, 2)
+        reference, candidate, native_reference, native_candidate = report["results"]
+        self.assertEqual(reference["error"], "failed to render reference")
+        self.assertEqual(candidate["status"], "render_failed")
+        self.assertIn("trusted-native", candidate["error"])
+        self.assertEqual(candidate["sha256"], hashlib.sha256(SVG).hexdigest())
+        self.assertEqual(native_reference["status"], "audited")
+        self.assertEqual(native_candidate["status"], "rendered")
+
+    def test_trusted_svg_receives_case_witnesses_and_requires_coverage_per_row(self):
+        witnesses = {"stadiums": []}
+        with patch.object(aesthetic, "audit_tree", wraps=aesthetic.audit_tree) as audit_tree:
+            exit_code, report = self.run_matrix("--case", "S88", case_metadata={
+                "S88": {"audit": witnesses, "required_coverage": {"paint_attributes": 3}},
+            }, overrides={
+                f"{directory}/deterministic/S88.svg": SVG.replace(b"</svg>", b'<g fill="none"/></svg>')
+                for directory in ("svg", "constrained")
+            })
+        self.assertEqual(exit_code, 1)
+        self.assertEqual([call.kwargs.get("witnesses") for call in audit_tree.call_args_list],
+                         [witnesses, None, witnesses, None])
+        deterministic, _, native, _ = report["results"]
+        self.assertEqual(deterministic["audit"]["counts"]["errors"], 0)
+        self.assertEqual(native["audit"]["counts"]["errors"], 1)
+        issue = native["audit"]["issues"][0]
+        self.assertEqual((issue["rule"], issue["code"]), ("A08", "INSUFFICIENT_COVERAGE"))
+        self.assertEqual(issue["measurements"], {"check": "paint_attributes", "evaluated": 2, "minimum": 3})
+        self.assertEqual(report["summary"]["svg"]["native"]["counts"]["errors"], 1)
+
+    def test_size_continuity_measures_a_pair_once_per_font_and_fails_a_height_jump(self):
+        exit_code, report = self.run_matrix("--case", "S80a", "--case", "S80b", size_continuity=[CONTINUITY],
+                                          overrides={
+            "svg/deterministic/S80a.svg": scene_svg(48),
+            "svg/deterministic/S80b.svg": scene_svg(49, width=125),
+            "svg/native/S80a.svg": scene_svg(48, width=200, height=80),
+            "svg/native/S80b.svg": scene_svg(49, width=190, height=101),
+        })
+        self.assertEqual(exit_code, 1)
+        rows = {(row["case"], row["font_measurement"]): row for row in report["results"]}
+        for font in ("deterministic", "native"):
+            before, after = (rows[case, font] for case in ("S80a", "S80b"))
+            self.assertEqual((before["scene_node_count"], after["scene_node_count"]), (48, 49))
+            self.assertEqual(after["audit"]["coverage"]["A12"]["checks"]["size_continuity"]["evaluated"], 1)
+            coverage = report["summary"]["svg"][font]["coverage"]["A12"]["checks"]["size_continuity"]
+            self.assertEqual((coverage["evaluated"], coverage["skipped"]), (1, 0))
+        self.assertEqual(rows["S80b", "deterministic"]["size_continuity"][0]["status"], "passed")
+        native_after = rows["S80b", "native"]
+        self.assertEqual(native_after["size_continuity"][0]["height_change"], 0.2625)
+        self.assertIn("SIZE_CONTINUITY_CHANGE", {issue["code"] for issue in native_after["audit"]["issues"]})
+
+    def test_size_continuity_rejects_the_wrong_scene_node_increment(self):
+        exit_code, report = self.run_matrix(
+            "--case", "S80a", "--case", "S80b", "--font-measurement", "deterministic",
+            size_continuity=[CONTINUITY], svg=scene_svg(48),
+        )
+        self.assertEqual(exit_code, 1)
+        after = report["results"][-1]
+        self.assertEqual(after["size_continuity"][0]["count_after"], 48)
+        self.assertIn("SIZE_CONTINUITY_NODE_COUNT", {issue["code"] for issue in after["audit"]["issues"]})
+
+    def test_size_continuity_reports_a_filtered_or_failed_partner(self):
+        for args, failures, expected_exit, reason in (
+            ((), {}, 0, "Case S80b was excluded by --case"),
+            (("--case", "S80b"), {"svg/deterministic/S80b.svg": "failed to render"},
+             2, "Case S80b has no parsed trusted-native SVG"),
+        ):
+            with self.subTest(reason=reason):
+                exit_code, report = self.run_matrix(
+                    "--case", "S80a", "--font-measurement", "deterministic", *args,
+                    size_continuity=[CONTINUITY], svg=scene_svg(48), failures=failures,
+                )
+                self.assertEqual(exit_code, expected_exit)
+                evidence = report["results"][0]["size_continuity"][0]
+                self.assertEqual((evidence["status"], evidence["reason"]), ("skipped", reason))
+                coverage = report["summary"]["svg"]["deterministic"]["coverage"]["A12"]["checks"]["size_continuity"]
+                self.assertEqual(coverage, {"evaluated": 0, "skipped": 1, "status": "unmeasured", "reasons": {reason: 1}})
+
     def test_incomplete_png_chunks_fail_without_losing_later_rows(self):
         cases = {
             "24-byte header": PNG[:24],
@@ -129,7 +293,9 @@ class StressMatrixTests(unittest.TestCase):
                 self.assertEqual(report["results"][-1]["status"], "audited")
 
     def test_reports_budget_failure_without_losing_other_lanes(self):
-        exit_code, report = self.run_matrix("--case", "S88", "--case", "c4_8b_64c", budget_failure=True)
+        exit_code, report = self.run_matrix("--case", "S88", "--case", "c4_8b_64c", failures={
+            "constrained/deterministic/S88.svg": "max_layout_work_units actual=125004 maximum=125000",
+        })
         self.assertEqual(exit_code, 2)
         rows = report["results"]
         self.assertEqual(len(rows), 8)
@@ -154,7 +320,7 @@ class StressMatrixTests(unittest.TestCase):
             lane = report["summary"]["svg"][row["font_measurement"]]
             self.assertEqual((lane["files"], lane["attempted"]), (1, 1))
             self.assertGreater(lane["counts"]["by_rule"]["A08"], 0)
-            self.assertEqual(lane["coverage"]["A12"]["status"], "unmeasured")
+            self.assertEqual(lane["coverage"], audit["coverage"])
 
     def test_constrained_a08_errors_are_reported_and_fail_the_matrix(self):
         svg = SVG_WITH_INVALID_STYLE.replace(
@@ -234,7 +400,7 @@ class StressMatrixTests(unittest.TestCase):
         self.assertEqual(exit_code, 2)
         self.assertEqual(parser.call_count, 2)
         self.assertEqual([row["status"] for row in report["results"]],
-                         ["audit_failed", "rendered", "audited", "audit_failed"])
+                         ["audit_failed", "render_failed", "audited", "audit_failed"])
         for failed in (report["results"][0], report["results"][-1]):
             audit = failed["audit"]
             self.assertEqual(audit["failure"]["code"], "AUDIT_LIMIT")

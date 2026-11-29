@@ -7,7 +7,7 @@ use crate::ortho::{OrthoRequest, OrthoRouter, OrthoSegment};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, EdgeGeometry, EdgeSpec, Endpoint, Graph, LayoutError, LayoutOutput, MIN_MARKER_LEAD,
-    MarkerMetrics, Options, Point, Rect, RoutePoint, RoutingStyle, Side, Size,
+    MarkerMetrics, Options, Point, Rect, RoutePoint, RoutingStyle, Side, Size, Solved,
 };
 
 const MAX_ROUTES: usize = 256;
@@ -15,7 +15,7 @@ const MAX_BODIES: usize = 512;
 
 pub(crate) fn refine(
     graph: &Graph,
-    drawing: &mut LayoutOutput,
+    drawing: &mut Solved,
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
@@ -24,7 +24,7 @@ pub(crate) fn refine(
 
 pub(crate) fn refine_with(
     graph: &Graph,
-    drawing: &mut LayoutOutput,
+    drawing: &mut Solved,
     options: &Options,
     work: &mut Work<'_>,
     prepare: impl FnOnce(&mut Work<'_>) -> LayoutResult<Option<Graph>>,
@@ -50,13 +50,14 @@ pub(crate) fn refine_with(
     }) else {
         return Ok(());
     };
-    for (geometry, change) in drawing.edges.iter_mut().zip(changes) {
+    for (geometry, change) in drawing.output.edges.iter_mut().zip(changes) {
         if let Some(points) = change {
             geometry.points = points;
             geometry.corridor_clearance = 0.0;
         }
     }
-    drawing.stats.routed_crossings = crossings;
+    drawing.output.stats.routed_crossings = crossings;
+    drawing.exact_crossings = true;
     Ok(())
 }
 
@@ -64,16 +65,18 @@ type Changes = Vec<Option<Vec<RoutePoint>>>;
 
 fn measured_refinement(
     graph: &Graph,
-    drawing: &mut LayoutOutput,
+    solved: &mut Solved,
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<(Changes, u64)>> {
-    let (mut changes, removed) = route(graph, drawing, options, work)?;
+    let (mut changes, removed) = route(graph, &solved.output, options, work)?;
     if !changes.iter().any(Option::is_some) {
         return Ok(None);
     }
+    solved.measure_crossings(graph, options.routing, work)?;
+    let drawing = &mut solved.output;
     let before = drawing.stats.routed_crossings;
-    if graph.groups.is_empty() {
+    if graph.groups.is_empty() && graph.lane_order.is_empty() {
         return Ok(Some((changes, before.saturating_sub(removed))));
     }
     // Compound crossings have their own shared-terminal and interpolation semantics.
