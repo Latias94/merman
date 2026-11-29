@@ -268,6 +268,105 @@ fn shoal_state_preserves_the_inherited_direction_of_a_composite_with_a_note() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_state_concurrency_bars_reserve_room_for_the_busy_face() {
+    for (outer, inner, horizontal_bar) in [("LR", "TB", true), ("TB", "RL", false)] {
+        let source = format!(
+            "---\nconfig: {{layout: shoal}}\n---\nstateDiagram-v2\ndirection {outer}\n\
+             state Process {{\n direction {inner}\n state Split <<fork>>\n state Join <<join>>\n\
+             [*] --> Split\n Split --> A\n Split --> B\n Split --> C\n Split --> D\n\
+             A --> Join\n B --> Join\n C --> Join\n D --> Join\n Join --> [*]\n}}\n"
+        );
+        let layout = layout_state_from_text(&source);
+        for (id, outgoing) in [("Split", true), ("Join", false)] {
+            let node = layout.nodes.iter().find(|node| node.id == id).unwrap();
+            let length = if horizontal_bar {
+                node.width
+            } else {
+                node.height
+            };
+            let depth = if horizontal_bar {
+                node.height
+            } else {
+                node.width
+            };
+            assert!(length >= 4.0 * 40.0 + 16.0, "{inner} {node:?}");
+            assert_eq!(depth, 10.0);
+            let mut contacts: Vec<_> = layout
+                .edges
+                .iter()
+                .filter(|edge| {
+                    if outgoing {
+                        edge.from == id
+                    } else {
+                        edge.to == id
+                    }
+                })
+                .map(|edge| {
+                    let point = if outgoing {
+                        edge.points.first()
+                    } else {
+                        edge.points.last()
+                    }
+                    .unwrap();
+                    if horizontal_bar { point.x } else { point.y }
+                })
+                .collect();
+            contacts.sort_by(f64::total_cmp);
+            assert_eq!(contacts.len(), 4);
+            assert!(contacts.windows(2).all(|pair| pair[1] - pair[0] >= 8.0));
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn native_shoal_state_notes_sit_across_horizontal_flow() {
+    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    for flow in ["LR", "RL"] {
+        let source = format!(
+            "---\nconfig: {{layout: shoal}}\n---\nstateDiagram-v2\ndirection {flow}\n\
+             Idle --> Active\n Active --> Finished\n\
+             note right of Idle: Waiting for input\nnote left of Active: Work in progress\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap();
+        let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+        let layout: StateDiagramLayout = serde_json::from_value(
+            artifact.layout_json().unwrap()["layout"]["StateDiagramV2"].clone(),
+        )
+        .unwrap();
+        for (state, side) in [("Idle", 1.0), ("Active", -1.0)] {
+            let host = layout.nodes.iter().find(|node| node.id == state).unwrap();
+            let prefix = format!("{state}----note-");
+            let note = layout
+                .nodes
+                .iter()
+                .find(|node| node.id.starts_with(&prefix))
+                .unwrap();
+            assert!(
+                side * (note.y - host.y) > (note.height + host.height) / 2.0,
+                "{flow}, {state}"
+            );
+            assert!(
+                (note.x - host.x).abs() < (note.width + host.width) / 2.0,
+                "{flow}, {state}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_keeps_region_direction_and_draws_a_native_self_transition() {
     let source = "\
 ---
