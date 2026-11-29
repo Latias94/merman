@@ -134,13 +134,14 @@ pub fn flowchart_marker_metrics(
     merman_render_core::route_types::Marker,
     merman_render_core::route_types::Marker,
 ) {
-    flowchart_marker_variant_metrics(edge, false)
+    flowchart_marker_variant_metrics(edge, false, Default::default())
 }
 
 #[cfg(any(feature = "canonical-edge-paint", test))]
 fn flowchart_marker_variant_metrics(
     edge: &FlowEdge,
     margin: bool,
+    point_width: crate::markers::FlowchartPointMarkerWidth,
 ) -> (
     merman_render_core::route_types::Marker,
     merman_render_core::route_types::Marker,
@@ -151,11 +152,13 @@ fn flowchart_marker_variant_metrics(
             flowchart_edge_marker_start_base(edge),
             edge_path::marker_offset_for(start),
             margin,
+            point_width,
         ),
         defs::measure_marker(
             flowchart_edge_marker_end_base(edge),
             edge_path::marker_offset_for(end),
             margin,
+            point_width,
         ),
     )
 }
@@ -175,6 +178,7 @@ impl FlowchartEdgeStylePlan {
         Ok(flowchart_marker_variant_metrics(
             edge,
             self.marker_uses_margin_for(key, neo)?,
+            self.point_marker_width_for(key)?,
         ))
     }
 

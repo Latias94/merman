@@ -8,8 +8,13 @@ pub(in crate::svg) fn native_silhouette(
     node: &LayoutNode,
 ) -> Option<kurbo::BezPath> {
     let native = ctx.native?;
-    if matches!(native.elevation, merman_theme_contract::v2::Elevation::Flat)
-        || ctx.compatibility.look.is_hand_drawn()
+    use merman_theme_contract::v2::Elevation;
+    // A hard shadow can be part of an ordered stack with a blurred backing layer.
+    if matches!(native.elevation, Elevation::Flat)
+        || (ctx.compatibility.look.is_hand_drawn()
+            && !(ctx.layout.route_contract.is_canonical_axis()
+                && matches!(&native.elevation, Elevation::Shadows { layers }
+                    if layers.iter().any(|layer| layer.blur == 0.0))))
     {
         return None;
     }

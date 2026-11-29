@@ -12,6 +12,14 @@ pub fn er_css_with_resolved_typography<I>(diagram_id: I, values: &ErCssBinding) 
 where
     I: SvgDiagramIdValue,
 {
+    er_css(diagram_id, values, None)
+}
+
+fn er_css(
+    diagram_id: impl SvgDiagramIdValue,
+    values: &ErCssBinding,
+    relationship_label_surface: Option<&str>,
+) -> Result<String> {
     // Mirrors pinned Mermaid ER unified renderer stylesheet ordering (see `diagrams/er/styles.ts`
     // and shared base stylesheet).
     // Keep `:root` last (matches upstream fixtures).
@@ -27,8 +35,11 @@ where
     let title_color = &values.title_color;
     let node_text_color = &values.node_text_color;
     let tertiary_color = &values.tertiary_color;
-    let label_background = values.label_background.clone()?;
-    let edge_label_background = &values.edge_label_background;
+    let label_background = relationship_label_surface.map_or_else(
+        || values.label_background.as_deref().map_err(Clone::clone),
+        Ok,
+    )?;
+    let edge_label_background = relationship_label_surface.unwrap_or(&values.edge_label_background);
     let stroke_width = &values.stroke_width;
     let mut out = String::new();
     values.common.write_prefix(&mut out, id)?;
@@ -181,7 +192,7 @@ pub fn write_er_stylesheet(
     data_look: &str,
     binding: &ErCssBinding,
 ) -> Result<()> {
-    write_er_stylesheet_with_cluster_titles(out, diagram_id, data_look, binding, false)
+    write_er_stylesheet_with_cluster_titles(out, diagram_id, data_look, binding, false, None)
 }
 
 pub(super) fn write_er_stylesheet_with_cluster_titles(
@@ -190,8 +201,9 @@ pub(super) fn write_er_stylesheet_with_cluster_titles(
     data_look: &str,
     binding: &ErCssBinding,
     html_cluster_titles: bool,
+    relationship_label_surface: Option<&str>,
 ) -> Result<()> {
-    let css = er_css_with_resolved_typography(diagram_id, binding)?;
+    let css = er_css(diagram_id, binding, relationship_label_surface)?;
     let insertion_point = er_redux_color_css_insertion_point(&css, diagram_id);
 
     out.push_str("<style>");
@@ -245,9 +257,67 @@ pub(super) fn write_er_stylesheet_with_cluster_titles(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use merman_model::{
+        MermaidConfig, OperationControl,
+        presentation::{FrozenPresentationConfigParts, PresentationConfig},
+        resources::InputResourcePolicy,
+    };
     use merman_render_core::Error;
+    use merman_theme_contract::v2::Color;
     use serde_json::json;
-    use std::{fmt, ops::Range};
+    use std::{fmt, ops::Range, sync::Arc};
+
+    #[test]
+    fn shoal_redux_dark_color_relationship_labels_use_the_canvas_surface() {
+        let config = |explicit_paths: &[&str]| {
+            let values = MermaidConfig::from_value(json!({
+                "theme": "redux-dark-color",
+                "themeVariables": {
+                    "background": "#333",
+                    "erEdgeLabelBackground": "#16141F",
+                    "edgeLabelBackground": "#445566"
+                }
+            }));
+            let parts = FrozenPresentationConfigParts::new(values).with_explicit_config_paths(
+                Arc::new(explicit_paths.iter().copied().map(Arc::from).collect()),
+            );
+            PresentationConfig::try_from_frozen_parts_controlled(
+                parts,
+                &InputResourcePolicy::default(),
+                &OperationControl::new(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let defaults = config(&[]);
+        let binding = ErCssBinding::resolve(&defaults);
+        let surface = binding.shoal_relationship_label_surface(&defaults, None);
+        let css = er_css("er", &binding, surface.as_deref()).unwrap();
+        assert!(css.contains("#er .labelBkg{background-color:#333;}"));
+        assert!(css.contains("#er .edgeLabel{background-color:#333;}"));
+        assert!(css.contains("#er .edgeLabel .label rect{fill:#333;}"));
+        let legacy_css = er_css_with_resolved_typography("er", &binding).unwrap();
+        assert!(legacy_css.contains("#er .labelBkg{background-color:#16141F;}"));
+
+        let host = Some(Color::rgb(16, 32, 48));
+        assert_eq!(
+            binding
+                .shoal_relationship_label_surface(&defaults, host)
+                .as_deref(),
+            Some("#102030")
+        );
+        for (path, expected) in [
+            ("themeVariables.erEdgeLabelBackground", "#16141F"),
+            ("themeVariables.edgeLabelBackground", "#445566"),
+        ] {
+            assert_eq!(
+                binding
+                    .shoal_relationship_label_surface(&config(&[path]), host)
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+    }
 
     #[derive(Default)]
     struct RejectAfterFirstWrite {

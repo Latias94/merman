@@ -721,14 +721,24 @@ pub fn render_er_diagram_svg_model(
     let use_max_width = er_render_settings.use_max_width;
     let label_style = er_render_settings.label_style.clone();
     let edge_html_labels = entity_theme.relationship_html_labels();
+    let relationship_label_surface = if uses_canonical_routes {
+        binding.shoal_relationship_label_surface(effective_config, options.canvas_background)
+    } else {
+        None
+    };
     #[cfg(feature = "layout-shoal")]
     let cutout_labels = uses_canonical_routes
-        && cutout::is_transparent_paint(&binding.edge_label_background)
-        && (!edge_html_labels
-            || binding
-                .label_background
-                .as_ref()
-                .is_ok_and(|paint| cutout::is_transparent_paint(paint)));
+        && relationship_label_surface.as_deref().map_or_else(
+            || {
+                cutout::is_transparent_paint(&binding.edge_label_background)
+                    && (!edge_html_labels
+                        || binding
+                            .label_background
+                            .as_deref()
+                            .is_ok_and(cutout::is_transparent_paint))
+            },
+            cutout::is_transparent_paint,
+        );
     let swimlane_html_labels = ErConfigView::new(effective_config).swimlane_title_html_labels();
     let entity_wrap_mode = er_render_settings.entity_html_label_wrap_mode;
     let entity_measurement = er_render_settings.entity_measurement;
@@ -896,6 +906,7 @@ pub fn render_er_diagram_svg_model(
         data_look,
         binding,
         !clusters.is_empty() && (edge_html_labels || (is_swimlane_layout && swimlane_html_labels)),
+        relationship_label_surface.as_deref(),
     )?;
 
     // Mermaid wraps diagram content (defs + root) in a single `<g>` element.

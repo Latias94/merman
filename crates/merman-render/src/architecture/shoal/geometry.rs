@@ -3,7 +3,7 @@ use crate::Result;
 use crate::graph_layout::canonical::{PaintedNodeBounds, RouteContours};
 use crate::graph_layout::contour::ShapePortProfile;
 use crate::graph_layout::ir::{
-    Axis, Endpoint, MeasuredGraph, Point as LayoutPoint, Rect, Side, SolvedGraph,
+    Axis, Endpoint, MeasuredGraph, Point as LayoutPoint, Rect, Side, Size, SolvedGraph,
 };
 use crate::graph_layout::route_paint::marker_bounds;
 use crate::layout_work::OperationLayoutWorkControl;
@@ -273,11 +273,14 @@ pub(super) fn flatten_top_corridors(
 pub(super) fn node_ink(
     body: Rect,
     title: Option<&ArchitectureShoalTitle>,
-    painted_size: f64,
+    painted_size: Size,
 ) -> PaintedNodeBounds {
     let center = body.center();
     PaintedNodeBounds {
-        shape: InkRect::from_center_size((center.x, center.y), (painted_size, painted_size)),
+        shape: InkRect::from_center_size(
+            (center.x, center.y),
+            (painted_size.width, painted_size.height),
+        ),
         title: title.map(|title| {
             let ink = title.text.bounds_at(LayoutPoint {
                 x: center.x + title.anchor.x,

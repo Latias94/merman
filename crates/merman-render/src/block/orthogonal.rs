@@ -11,21 +11,23 @@ use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{BlockDiagramLayout, LayoutLabel, LayoutPoint};
 use crate::resources::OperationWorkMeter;
 use crate::svg::BaseEdgeMarkerKind;
-use kurbo::{Point, Rect, Vec2};
-use merman_layout_shoal::geom::{Bounds, BoundsIndex};
+use kurbo::{Line, Point, Rect, Vec2};
+use merman_layout_shoal::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use merman_layout_shoal::{
     OrthogonalSpan, Rect as Obstacle, RoutePoint, Side, Spacing, route_fixed_spans,
 };
 use merman_model::families::block::{BlockDiagramRenderModel, BlockEdge};
 use merman_render_core::graph_layout::{Endpoint, Marker};
 use merman_render_core::route_paint::{
-    self, Clearance, CurveTerminals, EdgeClearance, ObstacleOwner, RouteStyle, TerminalContact,
+    self, Clearance, CurveTerminals, EdgeClearance, ObstacleOwner, RoutePaintError, RouteStyle,
+    TerminalContact,
 };
 use merman_render_structured::block::BlockEdgeMarkerGeometry;
 use merman_theme_contract::v2::EdgeStyle;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::ControlFlow, sync::Arc};
 
 mod captions;
+mod facing;
 mod fallback;
 
 #[cfg(test)]
@@ -39,6 +41,12 @@ struct EdgePlacement {
     occurrence: usize,
     index: usize,
     bodies: [u32; 2],
+}
+
+impl EdgePlacement {
+    fn is_loop(self) -> bool {
+        self.bodies[0] == self.bodies[1]
+    }
 }
 
 fn edge_marker_geometry(edge: &BlockEdge, start: bool) -> Option<BlockEdgeMarkerGeometry> {
@@ -116,6 +124,20 @@ impl Terminal {
         let across = across.unwrap_or_else(|| across_coordinate(center, side));
         let contact = to_point(&shape.face_contact(side, across)?);
         let normal = normal(side);
+        if let Some(marker) = marker {
+            let [lo, hi] = face_span(bounds, side);
+            let inset = marker.routing.width / 2.0 + margin;
+            let face = match side {
+                Side::Top | Side::Left => bounds.origin(),
+                Side::Bottom | Side::Right => Point::new(bounds.x1, bounds.y1),
+            };
+            // A marker can overhang the end of a flat face without entering its own outline.
+            if !((lo + inset)..=(hi - inset)).contains(&across)
+                && (contact - face).dot(normal) < 0.0
+            {
+                return None;
+            }
+        }
         let marker_metrics = marker.map(|marker| marker.routing).unwrap_or_default();
         let depth = marker_metrics.trim + route_paint::LEAD.max(marker_metrics.depth);
         let mut anchor = contact + normal * (depth + margin);
@@ -332,6 +354,7 @@ impl Request {
         SolvedRequest {
             request: self,
             points,
+            facing_lane: false,
         }
     }
 }
@@ -339,21 +362,48 @@ impl Request {
 struct SolvedRequest {
     request: Request,
     points: Vec<RoutePoint>,
+    facing_lane: bool,
 }
 
 impl SolvedRequest {
+    fn facing_shafts(&self) -> impl Iterator<Item = Wall> + '_ {
+        let first = self.points[0];
+        let last = self.points[self.points.len() - 1];
+        let straight = self.points.iter().all(|point| point.y == first.y);
+        let leg = straight.then(|| Rect::from_points(knot_point(first), knot_point(last)));
+        let count = if straight { 0 } else { self.points.len() - 1 };
+        leg.into_iter()
+            .chain(
+                self.points
+                    .windows(2)
+                    .take(count)
+                    .map(|pair| Rect::from_points(knot_point(pair[0]), knot_point(pair[1]))),
+            )
+            .map(|rect| Wall {
+                rect,
+                owner: ObstacleOwner::EdgeLabel(self.request.placement.occurrence),
+            })
+    }
+
     fn paint(
         &self,
         style: RouteStyle,
         clearance: Option<EdgeClearance<'_>>,
         scratch: &mut route_paint::RoutePaintScratch,
-    ) -> Result<BlockOrthogonalRoute> {
+    ) -> Result<Option<BlockOrthogonalRoute>> {
         let [a, b] = &self.request.ends;
         let marker = |end: &Terminal| -> Marker {
             end.marker.map(|marker| marker.routing).unwrap_or_default()
         };
         let markers = (marker(a), marker(b));
-        let path = route_paint::RoutePaintRequest {
+        // These shoulders were checked against the real contours, inside their bounding boxes.
+        // Keep the checked line segments when rounding a corner would require a different guard.
+        let (style, clearance) = if self.facing_lane {
+            (RouteStyle::Step, None)
+        } else {
+            (style, clearance)
+        };
+        let painted = route_paint::RoutePaintRequest {
             points: &self.points,
             sides: (a.side, b.side),
             style,
@@ -362,16 +412,31 @@ impl SolvedRequest {
             stitches: &[],
             clearance: clearance.map(|guard| guard.with_terminal_contacts((a.contact, b.contact))),
         }
-        .paint_solved_svg(scratch)
-        .map_err(|error| crate::Error::InvalidModel {
-            message: format!("Block route {}: {error}", self.request.placement.occurrence),
-        })?;
-        Ok(BlockOrthogonalRoute {
+        .paint_svg(scratch);
+        let path = match painted {
+            Ok(path) => path,
+            Err(
+                RoutePaintError::InvalidGeometry
+                | RoutePaintError::NoClearDetour
+                | RoutePaintError::DetourBudgetExceeded,
+            ) => return Ok(None),
+            Err(
+                RoutePaintError::ClearanceAllocationFailed | RoutePaintError::ShaftAllocationFailed,
+            ) => {
+                return Err(crate::Error::LayoutAllocationFailed { backend: "shoal" });
+            }
+            Err(error) => {
+                return Err(crate::Error::InvalidModel {
+                    message: format!("Block route {}: {error}", self.request.placement.occurrence),
+                });
+            }
+        };
+        Ok(Some(BlockOrthogonalRoute {
             path: path.d,
             bounds: path.bounds,
             marker_refs: [a.reference, b.reference].map(layout_point),
             markers,
-        })
+        }))
     }
 }
 
@@ -442,6 +507,69 @@ fn intersects(a: Rect, b: Rect) -> bool {
     a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 }
 
+fn simple_path(points: &[RoutePoint], work: &mut OperationLayoutWorkControl) -> Result<bool> {
+    work.charge_adapter(points.len())?;
+    if points.len() < 2
+        || points.windows(3).any(|knots| {
+            let u = knot_point(knots[1]) - knot_point(knots[0]);
+            let v = knot_point(knots[2]) - knot_point(knots[1]);
+            u.cross(v) == 0.0 && u.dot(v) < 0.0
+        })
+    {
+        return Ok(false);
+    }
+    // An approach and departure are solved separately around a caption. Check the
+    // joined path, including its terminal leads, before publishing either span.
+    let legs = points
+        .windows(2)
+        .enumerate()
+        .map(|(i, pair)| {
+            let line = Line::new(knot_point(pair[0]), knot_point(pair[1]));
+            (i, line, Rect::from_points(line.p0, line.p1))
+        })
+        .collect();
+    let legs = Bvh::build_controlled(legs, |&(_, _, bounds)| rect_bounds(bounds), work)
+        .map_err(|error| work.map_shoal_error(error))?;
+    let touches = |a: Rect, b: Rect| a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+    for &(i, a, bounds) in &legs {
+        let hit = legs.visit(|entry| -> Result<ControlFlow<(), bool>> {
+            work.charge_adapter(1)?;
+            match entry {
+                BvhEntry::Node(Bounds {
+                    x: [x0, x1],
+                    y: [y0, y1],
+                }) => Ok(ControlFlow::Continue(touches(
+                    bounds,
+                    Rect::new(x0, y0, x1, y1),
+                ))),
+                BvhEntry::Item(&(j, b, other)) => {
+                    if j > i + 1 && touches(bounds, other) {
+                        let u = a.p1 - a.p0;
+                        let v = b.p1 - b.p0;
+                        let delta = b.p0 - a.p0;
+                        let determinant = u.cross(v);
+                        let meets = if determinant == 0.0 {
+                            delta.cross(u) == 0.0
+                        } else {
+                            let segment = 0.0..=1.0;
+                            segment.contains(&(delta.cross(v) / determinant))
+                                && segment.contains(&(delta.cross(u) / determinant))
+                        };
+                        if meets {
+                            return Ok(ControlFlow::Break(()));
+                        }
+                    }
+                    Ok(ControlFlow::Continue(true))
+                }
+            }
+        })?;
+        if hit.is_break() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn clear_pair(a: &Terminal, b: &Terminal, margin: f64) -> bool {
     if knot_point(a.contact) == knot_point(b.contact)
         || knot_point(a.anchor) == knot_point(b.anchor)
@@ -467,6 +595,30 @@ fn label_clears_markers(bridge: Rect, a: &Terminal, b: &Terminal) -> bool {
 fn backtracking_ends((a, a_side): Anchor, (b, b_side): Anchor) -> usize {
     let between = knot_point(b) - knot_point(a);
     usize::from(between.dot(normal(a_side)) < 0.0) + usize::from(between.dot(normal(b_side)) > 0.0)
+}
+
+fn has_clear_elbow(
+    (a, a_side): Anchor,
+    (b, b_side): Anchor,
+    walls: &[Wall],
+    margin: f64,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<bool> {
+    let [a, b] = [a, b].map(knot_point);
+    for elbow in [Point::new(a.x, b.y), Point::new(b.x, a.y)] {
+        if (elbow - a).dot(normal(a_side)) < 0.0 || (elbow - b).dot(normal(b_side)) < 0.0 {
+            continue;
+        }
+        work.charge_adapter(walls.len())?;
+        let legs = [Rect::from_points(a, elbow), Rect::from_points(elbow, b)];
+        if walls.iter().all(|wall| {
+            let halo = wall.rect.inflate(margin, margin);
+            legs.iter().all(|&leg| !intersects(leg, halo))
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn span_score(a: Anchor, b: Anchor) -> f64 {
@@ -804,7 +956,10 @@ fn solve_requests(
                 work.checked_add(work.checked_add(first.len(), second.len())?, 2)?,
             )?;
             let occurrence = request.placement.occurrence;
-            solved[occurrence] = Some(request.solve(first.into_iter().chain(second)));
+            let route = request.solve(first.into_iter().chain(second));
+            if simple_path(&route.points, work)? {
+                solved[occurrence] = Some(route);
+            }
         }
     }
     Ok(())
@@ -884,10 +1039,27 @@ pub(super) fn prepare(
     }
     let margin = edge_sep / 2.0;
     let node_wall_count = walls.len();
-    work.charge_adapter(model.edges.len())?;
+    work.charge_adapter(work.checked_mul(model.edges.len(), 2)?)?;
     let mut captions = vec![None; model.edges.len()];
+    let mut solved: Vec<_> = (0..model.edges.len()).map(|_| None).collect();
+    let mut reserved = Reservations::default();
+    facing::place(
+        &placements,
+        model,
+        layout,
+        &bounds,
+        &mut walls,
+        &mut reserved,
+        &mut captions,
+        &mut solved,
+        margin,
+        &mut work,
+    )?;
     for &placement in &placements {
         work.charge_adapter(1)?;
+        if solved[placement.occurrence].is_some() {
+            continue;
+        }
         let edge_layout = &layout.edges[placement.index];
         let proposed = captions::seat(edge_layout, placement, &bounds, &walls, margin, &mut work)?;
         if let Some(label) = proposed.as_ref().or(edge_layout.label.as_ref()) {
@@ -907,7 +1079,7 @@ pub(super) fn prepare(
     let choose_request = |placement: EdgePlacement,
                           walls: &[Wall],
                           reserved: Option<&Reservations>,
-                          recovery: bool,
+                          repairing: bool,
                           work: &mut OperationLayoutWorkControl|
      -> Result<Option<Request>> {
         let EdgePlacement {
@@ -967,15 +1139,20 @@ pub(super) fn prepare(
             let pitch = (2.0 * half_width + margin).max(minimum_pitch(margin));
             for side in SIDES {
                 let face = face_span(bounds, side);
-                let retry = (reserved.is_some() || recovery)
-                    .then(|| retry_contacts(face, inset, pitch))
+                let retry = reserved
                     .into_iter()
-                    .flatten();
-                let corners = recovery
-                    .then_some([face[0].next_up(), face[1].next_down()])
-                    .into_iter()
-                    .flatten();
-                for across in std::iter::once(None).chain(retry.chain(corners).map(Some)) {
+                    .flat_map(|_| retry_contacts(face, inset, pitch));
+                // A wide caption can cover every inset port while leaving a flat shoulder free.
+                let shoulders = match (&shape.boundary, repairing) {
+                    (BlockShapeBoundary::Rectangle { radius, .. }, true) => {
+                        let lo = (face[0] + radius).next_up();
+                        let hi = (face[1] - radius).next_down();
+                        (lo <= hi).then_some([lo, hi])
+                    }
+                    _ => None,
+                };
+                let retry = retry.chain(shoulders.into_iter().flatten());
+                for across in std::iter::once(None).chain(retry.map(Some)) {
                     work.charge_adapter(contact_work(shape))?;
                     if let Some(terminal) =
                         Terminal::new(shape, bounds, side, marker, margin, across)
@@ -984,7 +1161,19 @@ pub(super) fn prepare(
                             reserved.clear(&terminal, node, margin, work)
                         })?
                     {
-                        ends[slot].push(terminal);
+                        let mut elbows = [true; 2];
+                        for (clear, pass) in elbows.iter_mut().zip(&label_passes) {
+                            if let Some(pass) = pass {
+                                *clear = has_clear_elbow(
+                                    terminal.anchor(),
+                                    pass.0[slot],
+                                    walls,
+                                    margin,
+                                    work,
+                                )?;
+                            }
+                        }
+                        ends[slot].push((terminal, elbows));
                     }
                 }
             }
@@ -999,16 +1188,17 @@ pub(super) fn prepare(
         let pair = starts
             .iter()
             .enumerate()
-            .flat_map(|(a, start)| {
+            .flat_map(|(a, (start, start_elbows))| {
                 let passes = &label_passes;
                 finishes
                     .iter()
                     .enumerate()
-                    .filter(move |(_, end)| clear_pair(start, end, margin))
-                    .flat_map(move |(b, end)| {
+                    .filter(move |(_, (end, _))| clear_pair(start, end, margin))
+                    .flat_map(move |(b, (end, end_elbows))| {
                         passes
                             .iter()
-                            .filter(move |label| {
+                            .enumerate()
+                            .filter(move |(_, label)| {
                                 label.is_none_or(|pass| {
                                     label_clears_markers(
                                         pass.bridge().inflate(margin, margin),
@@ -1017,7 +1207,7 @@ pub(super) fn prepare(
                                     )
                                 })
                             })
-                            .map(move |&label| {
+                            .map(move |(p, &label)| {
                                 // Facing contacts are useful only when their runways do not pass
                                 // one another. Otherwise the straight painter loses its diagonal.
                                 let backtracking = label.is_none()
@@ -1027,14 +1217,22 @@ pub(super) fn prepare(
                                         + usize::from(
                                             facing[1].is_some_and(|side| side != end.side),
                                         );
-                                ((backtracking, away), score(start, end, label), a, b, label)
+                                let detours =
+                                    usize::from(!start_elbows[p]) + usize::from(!end_elbows[p]);
+                                (
+                                    (backtracking, detours, away),
+                                    score(start, end, label),
+                                    a,
+                                    b,
+                                    label,
+                                )
                             })
                     })
             })
             .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
         Ok(pair.map(|(_, _, a, b, label)| {
             let [mut starts, mut finishes] = ends;
-            let ends = [starts.swap_remove(a), finishes.swap_remove(b)];
+            let ends = [starts.swap_remove(a).0, finishes.swap_remove(b).0];
             Request {
                 placement,
                 ends,
@@ -1046,8 +1244,8 @@ pub(super) fn prepare(
     let mut candidate = vec![false; model.edges.len()];
     for &placement in &placements {
         work.charge_adapter(1)?;
-        let [from, to] = placement.bodies;
-        if from != to
+        if !placement.is_loop()
+            && solved[placement.occurrence].is_none()
             && let Some(request) = choose_request(placement, &walls, None, false, &mut work)?
         {
             candidate[placement.occurrence] = true;
@@ -1055,10 +1253,11 @@ pub(super) fn prepare(
         }
     }
     let mut seating_walls = walls;
+    work.charge_adapter(grid.len())?;
     seating_walls.extend(
         grid.iter()
-            .zip(candidate)
-            .filter(|(_, candidate)| !candidate)
+            .zip(candidate.into_iter().zip(&solved))
+            .filter(|(_, (candidate, route))| !candidate && route.is_none())
             .flat_map(|(grid, _)| grid.walls()),
     );
     spread_face_terminals(
@@ -1071,7 +1270,6 @@ pub(super) fn prepare(
     )?;
     let mut admitted = Vec::new();
     let mut rejected = Vec::new();
-    let mut reserved = Reservations::default();
     for request in requests {
         if request.clear(&seating_walls, &reserved, margin, &mut work)? {
             reserved.reserve(&request, margin, &mut work)?;
@@ -1103,8 +1301,6 @@ pub(super) fn prepare(
             .total_cmp(&b.score())
             .then_with(|| a.placement.occurrence.cmp(&b.placement.occurrence))
     });
-    work.charge_adapter(model.edges.len())?;
-    let mut solved: Vec<_> = (0..model.edges.len()).map(|_| None).collect();
     solve_requests(
         admitted,
         &seating_walls,
@@ -1115,12 +1311,15 @@ pub(super) fn prepare(
     )?;
     fallback::restore(&mut solved, &grid, margin, &mut work)?;
     let rounded = matches!(route_style, RouteStyle::Rounded(_));
-    work.charge_adapter(solved.len())?;
-    let needs_repair = solved
-        .iter()
-        .zip(&grid)
-        .any(|(route, grid)| route.is_none() && grid.blocked);
-    let (mut final_walls, fixed_count) = if rounded || needs_repair {
+    work.charge_adapter(placements.len())?;
+    let needs_repair = placements.iter().any(|placement| {
+        let occurrence = placement.occurrence;
+        !placement.is_loop() && solved[occurrence].is_none() && grid[occurrence].blocked
+    });
+    let active_walls = |solved: &[Option<SolvedRequest>],
+                        repairing: bool,
+                        work: &mut OperationLayoutWorkControl|
+     -> Result<Vec<Wall>> {
         work.charge_adapter(
             work.checked_add(node_wall_count, work.checked_mul(solved.len(), 3)?)?,
         )?;
@@ -1128,12 +1327,11 @@ pub(super) fn prepare(
         walls.extend(placements.iter().filter_map(|placement| {
             let occurrence = placement.occurrence;
             let mut label = layout.edges[placement.index].label.as_ref();
-            if solved[occurrence].is_some() || grid[occurrence].blocked {
+            if solved[occurrence].is_some() || (repairing && grid[occurrence].blocked) {
                 label = captions[occurrence].as_ref().or(label);
             }
             label.map(|label| Wall::label(label, occurrence))
         }));
-        let fixed_count = walls.len();
         walls.extend(solved.iter().zip(&grid).flat_map(|(route, grid)| {
             route
                 .as_ref()
@@ -1141,47 +1339,46 @@ pub(super) fn prepare(
                 .into_iter()
                 .flatten()
         }));
-        (walls, fixed_count)
-    } else {
-        (Vec::new(), 0)
+        for route in solved.iter().flatten().filter(|route| route.facing_lane) {
+            work.charge_adapter(route.points.len())?;
+            walls.extend(route.facing_shafts());
+        }
+        Ok(walls)
     };
     if needs_repair {
+        let mut final_walls = active_walls(&solved, true, &mut work)?;
+        // Failed and restored requests no longer own their draft ports or runways.
+        work.charge_adapter(solved.len())?;
+        let mut reserved = Reservations::default();
+        for route in solved.iter().flatten() {
+            reserved.reserve(&route.request, margin, &mut work)?;
+        }
         work.charge_adapter(placements.len())?;
         for &placement in &placements {
             let occurrence = placement.occurrence;
-            if solved[occurrence].is_some() || !grid[occurrence].blocked {
+            if placement.is_loop() || solved[occurrence].is_some() || !grid[occurrence].blocked {
                 continue;
             }
-            for count in [final_walls.len(), fixed_count] {
-                if let Some(request) =
-                    choose_request(placement, &final_walls[..count], None, true, &mut work)?
-                {
-                    solve_requests(
-                        vec![request],
-                        &final_walls[..count],
-                        edge_sep,
-                        route_style,
-                        &mut solved,
-                        &mut work,
-                    )?;
-                }
-                if solved[occurrence].is_some() {
-                    break;
-                }
+            if let Some(request) =
+                choose_request(placement, &final_walls, Some(&reserved), true, &mut work)?
+            {
+                solve_requests(
+                    vec![request],
+                    &final_walls,
+                    edge_sep,
+                    route_style,
+                    &mut solved,
+                    &mut work,
+                )?;
             }
-            let route = solved[occurrence]
-                .as_ref()
-                .ok_or_else(|| crate::Error::InvalidModel {
-                    message: format!(
-                        "Block edge {} has no clear grid fallback",
-                        model.edges[occurrence].id
-                    ),
-                })?;
-            final_walls.extend(route.request.marker_walls().into_iter().flatten());
+            if let Some(route) = &solved[occurrence] {
+                reserved.reserve(&route.request, margin, &mut work)?;
+                final_walls.extend(route.request.marker_walls().into_iter().flatten());
+            }
         }
     }
     let clearance = if rounded {
-        let walls: Vec<_> = final_walls
+        let walls: Vec<_> = active_walls(&solved, false, &mut work)?
             .into_iter()
             .map(|wall| (wall.rect, wall.owner))
             .collect();
@@ -1199,8 +1396,11 @@ pub(super) fn prepare(
     let mut routes: Vec<_> = (0..model.edges.len()).map(|_| None).collect();
     let mut updates = Vec::new();
     let mut scratch = route_paint::RoutePaintScratch::default();
-    for solved in solved.into_iter().flatten() {
-        let placement = solved.request.placement;
+    let mut paint_declined = false;
+    for slot in &mut solved {
+        let Some(route) = slot else { continue };
+        work.charge_adapter(route.points.len())?;
+        let placement = route.request.placement;
         let [from, to] = placement.bodies.map(Endpoint::Node);
         let guard = clearance.as_ref().map(|clearance| {
             clearance.for_edge(
@@ -1210,8 +1410,23 @@ pub(super) fn prepare(
                 stroke_width / 2.0,
             )
         });
-        let route = solved.paint(route_style, guard, &mut scratch)?;
-        work.charge_adapter(solved.points.len())?;
+        let painted = route.paint(route_style, guard, &mut scratch)?;
+        if painted.is_none() {
+            *slot = None;
+            paint_declined = true;
+        }
+        routes[placement.occurrence] = painted;
+    }
+    if paint_declined {
+        fallback::restore(&mut solved, &grid, margin, &mut work)?;
+    }
+    work.charge_adapter(solved.len())?;
+    for (solved, painted) in solved.into_iter().zip(&mut routes) {
+        let Some(solved) = solved else {
+            *painted = None;
+            continue;
+        };
+        let placement = solved.request.placement;
         let points = solved
             .points
             .into_iter()
@@ -1222,7 +1437,6 @@ pub(super) fn prepare(
             points,
             captions[placement.occurrence].take(),
         ));
-        routes[placement.occurrence] = Some(route);
     }
     work.charge_adapter(updates.len())?;
     for (index, points, caption) in updates {

@@ -363,7 +363,7 @@ pub(crate) fn layout_c4_shoal(
     for (ordinal, rel) in model.rels.iter().enumerate() {
         let mut layout =
             measure_c4_relation(rel, ordinal, &model.c4_type, &measure, measure_ink_later)?;
-        let label = labels::RelationLabel::prepare(&mut layout, &measure)?;
+        let label = labels::RelationLabel::prepare(&mut layout, &measure, fit_width)?;
         let label_size = label.as_ref().map(|label| label.size(shaft_outset));
         let source = endpoint(&rel.from_alias, "from")?;
         let target = endpoint(&rel.to_alias, "to")?;
@@ -855,7 +855,7 @@ C4Context
             .collect();
         for (owner, (route, relation)) in routes.iter().zip(&mut layout.rels).enumerate() {
             let origin = route.label_origin.as_ref().unwrap();
-            let (ink, _) = measure_c4_relation_label(relation, &measure)
+            let (ink, _) = measure_c4_relation_label(relation, &measure, false)
                 .unwrap()
                 .unwrap();
             let ink = typography.routed_caption_footprint(ink) + Vec2::new(origin.x, origin.y);
@@ -1039,7 +1039,7 @@ C4Context
             for (idx, (route, relation)) in routes.iter().zip(&mut layout.rels).enumerate() {
                 assert!(route.label_reference.is_none(), "{} is exterior", route.id);
                 let origin = route.label_origin.as_ref().unwrap();
-                let (ink, _) = measure_c4_relation_label(relation, &measure)
+                let (ink, _) = measure_c4_relation_label(relation, &measure, false)
                     .unwrap()
                     .unwrap();
                 let center = ink.center() + Vec2::new(origin.x, origin.y);

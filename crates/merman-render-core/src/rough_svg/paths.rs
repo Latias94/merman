@@ -274,6 +274,7 @@ fn admit_hand_drawn_rect(
 fn admit_hand_drawn_circle(
     target: RoughGeometryTarget,
     diameter: f64,
+    hachure_gap: f32,
     roughness: f32,
     work_meter: &OperationWorkMeter,
 ) -> Option<Option<crate::resources::SvgByteReservation>> {
@@ -282,7 +283,7 @@ fn admit_hand_drawn_circle(
         std::f64::consts::PI * diameter.abs(),
         diameter,
         diameter,
-        CIRCLE_HACHURE_GAP,
+        hachure_gap,
         roughness,
         32,
     )
@@ -1275,8 +1276,9 @@ fn prepare_circle(
     work_meter: &OperationWorkMeter,
     randomness: &RoughRandomness,
 ) -> Option<RoughPathPair> {
+    let hachure_gap = if backed { 2.8 } else { CIRCLE_HACHURE_GAP };
     let reservation = if hand_drawn {
-        admit_hand_drawn_circle(target, diameter, roughness, work_meter)?
+        admit_hand_drawn_circle(target, diameter, hachure_gap, roughness, work_meter)?
     } else {
         None
     };
@@ -1292,7 +1294,7 @@ fn prepare_circle(
             roughr::core::FillStyle::Solid
         })
         .fill_weight(CIRCLE_HAND_DRAWN_FILL_WEIGHT)
-        .hachure_gap(if backed { 2.8 } else { CIRCLE_HACHURE_GAP })
+        .hachure_gap(hachure_gap)
         .stroke_width(stroke_width)
         .stroke_line_dash(vec![dash0, dash1])
         .stroke_line_dash_offset(0.0)

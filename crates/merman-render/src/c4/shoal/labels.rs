@@ -42,9 +42,13 @@ pub(super) struct RelationLabel {
 }
 
 impl RelationLabel {
-    pub(super) fn prepare(rel: &mut C4RelLayout, ctx: &C4Measurement<'_>) -> Result<Option<Self>> {
+    pub(super) fn prepare(
+        rel: &mut C4RelLayout,
+        ctx: &C4Measurement<'_>,
+        fit_width: bool,
+    ) -> Result<Option<Self>> {
         Ok(
-            measure_c4_relation_label(rel, ctx)?.map(|(cutout, offset)| Self {
+            measure_c4_relation_label(rel, ctx, fit_width)?.map(|(cutout, offset)| Self {
                 ink: ctx.typography.routed_caption_footprint(cutout),
                 cutout,
                 offset,
@@ -435,8 +439,10 @@ pub(super) fn place_exterior(
     work.charge_adapter(work.checked_mul(routes.len(), 2)?)?;
     let max_width = horizontal.map(|[left, right]| right - left);
     let reference_ink = |reference: &mut C4RelLayout| -> Result<Option<Rect>> {
-        Ok(measure_c4_relation_label(reference, measure)?
-            .map(|(cutout, _)| measure.typography.routed_caption_footprint(cutout)))
+        Ok(
+            measure_c4_relation_label(reference, measure, horizontal.is_some())?
+                .map(|(cutout, _)| measure.typography.routed_caption_footprint(cutout)),
+        )
     };
     let mut bottom = diagram.max_y;
     for route in routes.iter().filter(|route| route.seated) {

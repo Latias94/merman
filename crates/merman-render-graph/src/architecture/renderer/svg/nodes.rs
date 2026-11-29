@@ -333,20 +333,31 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
             write_diagram_node_id(out, diagram_id, &junction.id);
             checkpoints.checkpoint()?;
             #[cfg(feature = "layout-shoal")]
-            if let Some(size) = ctx.shoal.and_then(|geometry| {
-                geometry.junction_diameter(_node_index).or_else(|| {
-                    let node = ctx.layout_nodes.get(_node_index)?;
-                    (node.id == junction.id && node.width < settings.icon_size_px)
-                        .then_some(node.width)
-                })
-            }) && size > 0.0
+            if let Some((width, height, diameter)) = ctx.shoal.and_then(|geometry| {
+                let bounds = ctx
+                    .layout_nodes
+                    .get(_node_index)
+                    .filter(|node| node.id == junction.id);
+                geometry
+                    .junction_diameter(_node_index)
+                    .or_else(|| {
+                        let node = bounds?;
+                        (node.width < settings.icon_size_px).then_some(node.width)
+                    })
+                    .map(|diameter| {
+                        let (width, height) =
+                            bounds.map_or((diameter, diameter), |node| (node.width, node.height));
+                        (width, height, diameter)
+                    })
+            }) && diameter > 0.0
             {
                 let _ = write!(
                     out,
-                    r#"" width="{size}" height="{size}" rx="{radius}" fill="{}"/></g></g>"#,
+                    r#"" width="{width}" height="{height}" rx="{radius}" fill="{}"/></g></g>"#,
                     escape_attr_display(ctx.junction_dot_color),
-                    size = fmt(size),
-                    radius = fmt(size / 2.0),
+                    width = fmt(width),
+                    height = fmt(height),
+                    radius = fmt(diameter / 2.0),
                 );
                 out.checkpoint()?;
                 continue;

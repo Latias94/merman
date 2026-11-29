@@ -388,6 +388,9 @@ impl FlowchartBindings {
         work: &mut OperationLayoutWorkControl,
     ) -> Result<()> {
         const MAX_FACE_GROWTH: f64 = 64.0;
+        const MAX_STADIUM_HEIGHT: f64 = 80.0;
+        const MAX_STADIUM_HEIGHT_SCALE: f64 = 1.5;
+        const MIN_STADIUM_ASPECT: f64 = 1.5;
         if graph.edges.len() < 3 {
             return Ok(());
         }
@@ -487,46 +490,58 @@ impl FlowchartBindings {
             let axes = measured
                 .parent
                 .map_or(root_axes, |group| group_axes[group as usize]);
-            let measure_profile =
-                |node| flow_contour::from_paint_metrics(source, node, 0.0, false, None, *radii);
+            let measure_profile = |node: &LayoutNode| {
+                flow_contour::from_paint_metrics(source, node, 0.0, false, None, *radii)
+            };
             let original = &self.profiles[i];
             let node = &mut self.nodes[i];
-            let largest = LayoutNode {
-                id: String::new(),
-                x: 0.0,
-                y: 0.0,
-                width: node.width + MAX_FACE_GROWTH,
-                height: node.height + MAX_FACE_GROWTH,
-                is_cluster: false,
-                label_width: None,
-                label_height: None,
-            };
-            let capacity = measure_profile(&largest)?;
-            let growth = |axis: usize, side: Side| {
-                let span = capacity.port_span(side);
-                if axes[axis]
-                    && required > original.port_span(side)
-                    && span > original.port_span(side)
-                {
-                    // Usable straight span grows one-for-one once the authored radius fits.
-                    MAX_FACE_GROWTH - (span - required).max(0.0)
-                } else {
-                    0.0
-                }
-            };
             let (width, height) = if *stadium {
                 let height = if axes[1] {
+                    let demanded =
+                        required / merman_render_core::graph_layout::contour::ROUNDED_PORT_FRACTION;
                     node.height.max(
-                        required / merman_render_core::graph_layout::contour::ROUNDED_PORT_FRACTION,
+                        demanded
+                            .min(node.height * MAX_STADIUM_HEIGHT_SCALE)
+                            .min(MAX_STADIUM_HEIGHT),
                     )
                 } else {
                     node.height
                 };
-                let width = node
-                    .width
-                    .max(height + if axes[0] { required } else { 0.0 });
+                // Taller end caps consume part of the long faces. Keep their natural
+                // straight span available to the solver when both routing axes are tried.
+                let flat_span =
+                    original
+                        .port_span(Side::Top)
+                        .max(if axes[0] { required } else { 0.0 });
+                let demanded_width = (height + flat_span)
+                    .max(height * MIN_STADIUM_ASPECT)
+                    .min(node.width + MAX_FACE_GROWTH);
+                let width = node.width.max(demanded_width);
                 (width - node.width, height - node.height)
             } else {
+                let largest = LayoutNode {
+                    id: String::new(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: node.width + MAX_FACE_GROWTH,
+                    height: node.height + MAX_FACE_GROWTH,
+                    is_cluster: false,
+                    label_width: None,
+                    label_height: None,
+                };
+                let capacity = measure_profile(&largest)?;
+                let growth = |axis: usize, side: Side| {
+                    let span = capacity.port_span(side);
+                    if axes[axis]
+                        && required > original.port_span(side)
+                        && span > original.port_span(side)
+                    {
+                        // Usable straight span grows one-for-one once the authored radius fits.
+                        MAX_FACE_GROWTH - (span - required).max(0.0)
+                    } else {
+                        0.0
+                    }
+                };
                 (growth(0, Side::Top), growth(1, Side::Left))
             };
             if width == 0.0 && height == 0.0 {
@@ -744,4 +759,191 @@ pub(crate) fn materialize_edges(
             ))
         })
         .collect()
+}
+
+#[cfg(all(test, feature = "diagram-flowchart"))]
+mod tests {
+    use super::*;
+    use crate::{LayoutOptions, environment::RenderEnvironment, family};
+    use merman_core::{MermaidEngine, ParseOptions};
+    use std::fmt::Write as _;
+
+    #[test]
+    fn stadiums_keep_their_flat_faces_with_dense_labeled_fans() {
+        for direction in ["LR", "RL"] {
+            let mut source = format!(
+                "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n---\n\
+                 flowchart {direction}\nHub([Central Dispatcher])\nSink([Aggregator Sink])\n"
+            );
+            for worker in 1..=16 {
+                writeln!(
+                    source,
+                    "Hub -->|shard {worker:02}| W{worker:02}[Worker {worker:02}]"
+                )
+                .unwrap();
+                writeln!(source, "W{worker:02} -->|ack {worker:02}| Sink").unwrap();
+            }
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            for adaptation in [LayoutAdaptation::None, LayoutAdaptation::FitWidth] {
+                let options = LayoutOptions::default()
+                    .with_adaptation(adaptation)
+                    .with_container_size(420.0, 600.0);
+                let session = RenderEnvironment::deterministic().begin_session().unwrap();
+                let artifact = family::prepare(parsed.presentation(), &options, session).unwrap();
+                let layout = artifact.layout_json().unwrap();
+                let layout: FlowchartLayout =
+                    serde_json::from_value(layout["layout"]["FlowchartV2"].clone()).unwrap();
+                assert_eq!(layout.edges.len(), 32);
+                for (id, outgoing, min_pitch) in [("Hub", true, 8.0), ("Sink", false, 14.0)] {
+                    let node = layout.nodes.iter().find(|node| node.id == id).unwrap();
+                    assert!(
+                        node.height <= 80.0 && node.width >= node.height * 1.5,
+                        "{direction} {adaptation:?} {id}: {} × {}",
+                        node.width,
+                        node.height,
+                    );
+                    let contacts: Vec<_> = layout
+                        .edges
+                        .iter()
+                        .filter_map(|edge| {
+                            if outgoing && edge.from == id {
+                                edge.points.first()
+                            } else if !outgoing && edge.to == id {
+                                edge.points.last()
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    assert_eq!(contacts.len(), 16);
+                    for (i, a) in contacts.iter().enumerate() {
+                        for b in &contacts[i + 1..] {
+                            assert!(
+                                (a.x - b.x).hypot(a.y - b.y) >= min_pitch - 1e-6,
+                                "{direction} {adaptation:?} {id}: {a:?} and {b:?} are too close",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hand_drawn_paper_cut_keeps_the_layered_node_shadows() {
+        use crate::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+
+        let source = "---\nconfig:\n  layout: shoal\n  look: handDrawn\n  htmlLabels: false\n---\n\
+                      flowchart TD\nsubgraph Edge[Paper-Cut Elevation]\n\
+                      A([Client]) --> B{Gate}\nend\n";
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let theme = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::PaperCut, None)
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme))
+            .unwrap();
+        let artifact =
+            family::prepare(parsed.presentation(), &LayoutOptions::default(), session).unwrap();
+        let rendered = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let svg = roxmltree::Document::parse(rendered.svg()).unwrap();
+        let layers: Vec<_> = svg
+            .descendants()
+            .filter(|node| node.attribute("data-merman-theme-depth") == Some("node"))
+            .filter_map(|node| node.children().find(|child| child.has_tag_name("path")))
+            .collect();
+        assert_eq!(layers.len(), 6);
+        assert_eq!(
+            layers
+                .iter()
+                .filter(|layer| layer.attribute("filter").is_none())
+                .count(),
+            4,
+        );
+    }
+
+    #[test]
+    fn rendered_point_markers_follow_authored_css_color_and_width() {
+        for look in ["handDrawn", "neo"] {
+            let source = format!(
+                "---\nconfig:\n  layout: shoal\n  look: {look}\n---\n\
+                 flowchart LR\n\
+                 A <--> B --> C --> D <--> E --> F --> G\n\
+                 linkStyle 0 stroke:orange,stroke-width:3px\n\
+                 linkStyle 1 stroke:#f90,stroke-width:3px\n\
+                 linkStyle 2 stroke:rgb(255 165 0),stroke-width:3px\n\
+                 linkStyle 3,4 stroke:#f59e0b80,stroke-width:8px\n\
+                 linkStyle 5 stroke-width:8px\n"
+            );
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            let session = RenderEnvironment::deterministic().begin_session().unwrap();
+            let artifact =
+                family::prepare(parsed.presentation(), &LayoutOptions::default(), session).unwrap();
+            let rendered = artifact
+                .render_svg(&Default::default(), &Default::default())
+                .unwrap();
+            let svg = roxmltree::Document::parse(rendered.svg()).unwrap();
+            let marker = |edge_id, attribute| {
+                let id = svg
+                    .descendants()
+                    .find(|node| {
+                        node.has_tag_name("path") && node.attribute("data-id") == Some(edge_id)
+                    })
+                    .unwrap()
+                    .attribute(attribute)
+                    .unwrap()
+                    .strip_prefix("url(#")
+                    .and_then(|value| value.strip_suffix(')'))
+                    .unwrap();
+                svg.descendants()
+                    .find(|node| node.has_tag_name("marker") && node.attribute("id") == Some(id))
+                    .unwrap()
+            };
+            let normal = marker("L_A_B_0", "marker-end");
+            let normal_width = normal
+                .attribute("markerWidth")
+                .unwrap()
+                .parse::<f64>()
+                .unwrap();
+            for (marker, rgb, alpha) in [
+                (marker("L_A_B_0", "marker-start"), "#FFA500", 1.0),
+                (normal, "#FFA500", 1.0),
+                (marker("L_B_C_0", "marker-end"), "#FF9900", 1.0),
+                (marker("L_C_D_0", "marker-end"), "#FFA500", 1.0),
+                (marker("L_D_E_0", "marker-start"), "#F59E0B", 128.0 / 255.0),
+                (marker("L_D_E_0", "marker-end"), "#F59E0B", 128.0 / 255.0),
+            ] {
+                let shape = marker.first_element_child().unwrap();
+                for (paint, opacity) in [("stroke", "stroke-opacity"), ("fill", "fill-opacity")] {
+                    assert_eq!(shape.attribute(paint), Some(rgb), "{look}");
+                    let actual = shape
+                        .attribute(opacity)
+                        .map_or(1.0, |value| value.parse::<f64>().unwrap());
+                    assert!((actual - alpha).abs() < 1e-9, "{look}: {actual}");
+                }
+            }
+            let thick = marker("L_D_E_0", "marker-end");
+            assert_eq!(thick, marker("L_E_F_0", "marker-end"));
+            for marker in [thick, marker("L_F_G_0", "marker-end")] {
+                let width = marker
+                    .attribute("markerWidth")
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap();
+                assert!((width - normal_width * (8.0 / 3.0)).abs() < 1e-9, "{look}");
+                assert_eq!(marker.attribute("markerUnits"), Some("userSpaceOnUse"));
+            }
+        }
+    }
 }

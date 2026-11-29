@@ -334,14 +334,20 @@ fn architecture_shoal_separates_large_markers_on_the_same_junction_face() {
     );
     let doc = Document::parse(&svg).unwrap();
     let junction = element(&doc, "node", "join");
-    let radius = number(junction_body(junction), "rx");
-    let center = transform(junction) * Point::new(radius, radius);
+    let body = junction_body(junction);
+    let radius = number(body, "rx");
+    let height = number(body, "height");
+    let left = transform(junction) * Point::ORIGIN;
     let [first, second] = ["edge-0", "edge-1"].map(|id| {
         let path = element(&doc, "edge", id);
         let arrow = path.next_sibling_element().unwrap();
         assert!(arrow.has_tag_name("polygon"));
         let tip = *contacts(path).last().unwrap();
-        assert!(tip.x < center.x && (tip.distance(center) - radius).abs() < GEOMETRY_EPSILON);
+        assert!((tip.x - left.x).abs() < GEOMETRY_EPSILON);
+        assert!(
+            (left.y + radius - GEOMETRY_EPSILON..=left.y + height - radius + GEOMETRY_EPSILON)
+                .contains(&tip.y)
+        );
         check_arrow(arrow, tip, shaft(path).last().unwrap().end());
 
         let transform = transform(arrow);

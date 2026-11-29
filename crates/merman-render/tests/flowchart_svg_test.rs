@@ -2776,25 +2776,30 @@ fn shoal_stadium_ports_reserve_room_for_dense_opposing_fans() {
     )
     .unwrap();
     for (hub, source) in [("Hub", true), ("Sink", false)] {
-        let mut contacts = layout
+        let node = layout.nodes.iter().find(|node| node.id == hub).unwrap();
+        assert!(node.height <= 80.0 && node.width >= 1.5 * node.height);
+        let contacts = layout
             .edges
             .iter()
             .filter_map(|edge| {
                 if source && edge.from == hub {
-                    edge.points.first().map(|point| point.y)
+                    edge.points.first()
                 } else if !source && edge.to == hub {
-                    edge.points.last().map(|point| point.y)
+                    edge.points.last()
                 } else {
                     None
                 }
             })
             .collect::<Vec<_>>();
-        contacts.sort_by(f64::total_cmp);
         assert_eq!(contacts.len(), 16);
-        assert!(
-            contacts.windows(2).all(|pair| pair[1] - pair[0] >= 7.99),
-            "{contacts:?}"
-        );
+        for (index, first) in contacts.iter().enumerate() {
+            for second in &contacts[index + 1..] {
+                assert!(
+                    (first.x - second.x).hypot(first.y - second.y) >= 7.99,
+                    "{hub}: contacts {first:?} and {second:?} are too close"
+                );
+            }
+        }
     }
 }
 

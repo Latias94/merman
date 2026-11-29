@@ -5,11 +5,15 @@ use std::fmt;
 use merman_model::families::flowchart::FlowEdge;
 
 use merman_render_core::{
-    svg_edge_parity::markers::{BaseEdgeMarkerKind, hierarchy_edge_marker_body},
-    theme_svg::marker::arrow_path,
+    number_format::canonical_number as number,
+    svg_edge_parity::{
+        edge_path::neo_marker_mask_offset,
+        markers::{BaseEdgeMarkerKind, hierarchy_edge_marker_body},
+    },
+    theme_svg::{marker::arrow_path, write_color},
     xml::{escape_attr, escape_attr_display},
 };
-use merman_theme_contract::v2::MarkerStyle;
+use merman_theme_contract::v2::{Color, MarkerStyle};
 
 mod plan;
 
@@ -53,6 +57,14 @@ impl FlowchartMarkerBase {
                 | Self::HollowCircleStart
                 | Self::HollowCircleEnd
         )
+    }
+
+    fn point_start(self) -> Option<bool> {
+        match self {
+            Self::PointStart => Some(true),
+            Self::PointEnd => Some(false),
+            _ => None,
+        }
     }
 }
 
@@ -100,16 +112,49 @@ impl FlowchartMarkerPaint {
         }
     }
 
-    fn push(self, out: &mut impl fmt::Write, color: &str) {
+    fn push(self, out: &mut impl fmt::Write, color: &str, mode: FlowchartMarkerVariantMode) {
+        let normalized = (mode == FlowchartMarkerVariantMode::AdaptiveInk)
+            .then(|| Color::parse(color).ok())
+            .flatten();
+        let mut paint = |attribute| {
+            if let Some(color) = normalized {
+                let _ = out.write_char(' ');
+                let _ = write_color(out, attribute, color, 1.0);
+            } else {
+                let _ = write!(out, r#" {attribute}="{}""#, escape_attr_display(color));
+            }
+        };
         match self {
             Self::None => {}
-            Self::Stroke => {
-                let _ = write!(out, r#" stroke="{}""#, escape_attr_display(color));
-            }
+            Self::Stroke => paint("stroke"),
             Self::StrokeAndFill => {
-                let color = escape_attr_display(color);
-                let _ = write!(out, r#" stroke="{color}" fill="{color}""#);
+                paint("stroke");
+                paint("fill");
             }
+        }
+    }
+}
+
+/// The authored shaft width for a scaled point marker. Zero selects the original geometry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct FlowchartPointMarkerWidth(u32);
+
+impl FlowchartPointMarkerWidth {
+    const BASE_STROKE_WIDTH: f32 = 3.0;
+
+    pub(crate) fn new(width: f32) -> Self {
+        if width.is_finite() && width > Self::BASE_STROKE_WIDTH {
+            Self(width.to_bits())
+        } else {
+            Self::default()
+        }
+    }
+
+    fn scale(self) -> f64 {
+        if self == Self::default() {
+            1.0
+        } else {
+            f64::from(f32::from_bits(self.0)) / f64::from(Self::BASE_STROKE_WIDTH)
         }
     }
 }
@@ -132,10 +177,25 @@ pub struct FlowchartMarkerViewport {
 }
 
 impl FlowchartMarkerViewport {
+    fn view_box_scale(self) -> f64 {
+        (self.size[0] / self.view_box[0]).min(self.size[1] / self.view_box[1])
+    }
+
+    pub(crate) fn point_tip_outset(self, base: FlowchartMarkerBase) -> f64 {
+        base.point_start().map_or(0.0, |start| {
+            let x = if start {
+                self.reference[0]
+            } else {
+                self.view_box[0] - self.reference[0]
+            };
+            x * self.view_box_scale()
+        })
+    }
+
     pub fn rotation_radius(self) -> f64 {
         // All built-in markers use a zero-origin viewBox and the SVG default
         // xMidYMid meet mapping. The default hidden overflow clips to this viewport.
-        let scale = (self.size[0] / self.view_box[0]).min(self.size[1] / self.view_box[1]);
+        let scale = self.view_box_scale();
         let reference_x =
             self.reference[0] * scale + (self.size[0] - self.view_box[0] * scale) / 2.0;
         let reference_y =
@@ -148,36 +208,68 @@ impl FlowchartMarkerViewport {
     }
 }
 
+impl FlowchartMarkerShapeSpec {
+    pub(crate) fn viewport_for(
+        self,
+        point_width: FlowchartPointMarkerWidth,
+    ) -> FlowchartMarkerViewport {
+        let mut viewport = self.viewport;
+        if point_width != FlowchartPointMarkerWidth::default()
+            && let Some(start) = self.base.point_start()
+        {
+            let scale = point_width.scale();
+            viewport.size = viewport.size.map(|size| size * scale);
+            if self.margin {
+                // The Neo shaft already masks a fixed run at each marker. Move the reference
+                // back by the additional scaled run so the shaft meets the wider shoulders.
+                let extra_run = neo_marker_mask_offset(Some("arrow_point")) * (scale - 1.0);
+                let offset = extra_run / viewport.view_box_scale();
+                viewport.reference[0] += if start { offset } else { -offset };
+            }
+        }
+        viewport
+    }
+}
+
 fn write_marker_shape(
     out: &mut impl fmt::Write,
     spec: &FlowchartMarkerShapeSpec,
     style: MarkerStyle,
+    point_width: FlowchartPointMarkerWidth,
 ) {
-    use merman_render_core::number_format::canonical_number as number;
-
-    let start = match spec.base {
-        FlowchartMarkerBase::PointStart => Some(true),
-        FlowchartMarkerBase::PointEnd => Some(false),
-        _ => None,
-    };
-    let Some((start, path)) = start.zip(arrow_path(style)) else {
+    let path = arrow_path(style);
+    let Some(start) = spec
+        .base
+        .point_start()
+        .filter(|_| path.is_some() || point_width != FlowchartPointMarkerWidth::default())
+    else {
         let _ = out.write_str(spec.shape);
         return;
     };
 
-    let [width, height] = spec.viewport.view_box;
-    let [reference_x, reference_y] = spec.viewport.reference;
-    let [marker_width, marker_height] = spec.viewport.size;
-    let (translate, scale) = if start { (width, -width) } else { (0.0, width) };
+    let viewport = spec.viewport_for(point_width);
+    let [width, height] = viewport.view_box;
+    let [reference_x, reference_y] = viewport.reference;
+    let [marker_width, marker_height] = viewport.size;
     let _ = write!(
         out,
-        r#" viewBox="0 0 {} {}" refX="{}" refY="{}" markerUnits="userSpaceOnUse" markerWidth="{}" markerHeight="{}" orient="auto"><path d="{path}" transform="matrix({} 0 0 {} {} 0)" class="arrowMarkerPath" style="stroke-width: 1; stroke-dasharray: 1, 0;"#,
+        r#" viewBox="0 0 {} {}" refX="{}" refY="{}" markerUnits="userSpaceOnUse" markerWidth="{}" markerHeight="{}" orient="auto">"#,
         number(width),
         number(height),
         number(reference_x),
         number(reference_y),
         number(marker_width),
         number(marker_height),
+    );
+    let Some(path) = path else {
+        let (_, shape) = spec.shape.split_once('>').expect("point marker viewport");
+        let _ = out.write_str(shape);
+        return;
+    };
+    let (translate, scale) = if start { (width, -width) } else { (0.0, width) };
+    let _ = write!(
+        out,
+        r#"<path d="{path}" transform="matrix({} 0 0 {} {} 0)" class="arrowMarkerPath" style="stroke-width: 1; stroke-dasharray: 1, 0;"#,
         number(scale / 10.0),
         number(height / 10.0),
         number(translate),
@@ -412,6 +504,7 @@ struct FlowchartMarkerVariantKey {
     margin: bool,
     color_id: String,
     mode: FlowchartMarkerVariantMode,
+    point_width: FlowchartPointMarkerWidth,
 }
 
 impl FlowchartMarkerVariantKey {
@@ -475,7 +568,12 @@ fn push_base_markers(
             let _ = out.write_str("-margin");
         }
         let _ = write!(out, r#"" class="{} {}""#, spec.marker_class, ty.as_str());
-        write_marker_shape(out, &spec, marker_style);
+        write_marker_shape(
+            out,
+            &spec,
+            marker_style,
+            FlowchartPointMarkerWidth::default(),
+        );
         let _ = out.write_str("/></marker>");
     }
     if diagram_type == "agentflow" {
@@ -516,6 +614,7 @@ fn write_flowchart_marker_id_xml(
     base: FlowchartMarkerBase,
     margin: bool,
     color_id: Option<&str>,
+    point_width: FlowchartPointMarkerWidth,
 ) {
     let _ = write!(out, "{}", escape_attr_display(diagram_id));
     let _ = out.write_char('_');
@@ -525,8 +624,11 @@ fn write_flowchart_marker_id_xml(
     if margin {
         let _ = out.write_str("-margin");
     }
+    if point_width != FlowchartPointMarkerWidth::default() {
+        let _ = write!(out, "-width-{:x}", point_width.0);
+    }
 
-    let Some(color_id) = color_id else {
+    let Some(color_id) = color_id.filter(|id| !id.is_empty()) else {
         return;
     };
     let _ = out.write_char('_');
@@ -552,6 +654,7 @@ fn push_colored_marker(
         key.base,
         key.margin,
         Some(key.color_id.as_str()),
+        key.point_width,
     );
     let _ = write!(
         out,
@@ -559,9 +662,9 @@ fn push_colored_marker(
         spec.marker_class,
         escape_attr_display(diagram_type)
     );
-    write_marker_shape(out, spec, marker_style);
+    write_marker_shape(out, spec, marker_style, key.point_width);
     if let Some(color) = color {
-        key.paint().push(out, color);
+        key.paint().push(out, color, key.mode);
     }
     let _ = out.write_str("/></marker>");
 }
