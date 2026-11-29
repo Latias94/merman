@@ -9,7 +9,7 @@ use merman_render_core::{
     Bounds, Error, LayoutNode, LayoutPoint, RenderCapability, Result, config,
     entities::decode_svg_text_content_entities,
     html,
-    icon_registry::{IconIdScopePrefix, IconRegistry, IconRenderRequest, render_icon},
+    icon_registry::{IconIdScopePrefix, IconRenderRequest, render_icon},
     math,
     number_format::canonical_number as fmt,
     resources::{OperationWorkMeter, ResourceLimitId},
@@ -645,11 +645,9 @@ fn sanitize_elk_endpoints(
 
 pub struct MindmapSvgContext<'a> {
     pub diagram_id: SvgId<'a>,
-    pub title: Option<&'a str>,
     pub viewport: root_svg::RootViewportContext<'a>,
     pub text_measurer: &'a dyn TextMeasurer,
     pub math_renderer: Option<&'a (dyn math::MathRenderer + Send + Sync)>,
-    pub icon_registry: Option<&'a IconRegistry>,
     pub work_meter: &'a OperationWorkMeter,
     pub timing: RenderTiming,
 }
@@ -659,6 +657,16 @@ pub fn render_mindmap_diagram_svg(
     config: &PresentationConfig,
     prepared: &MindmapPreparedArtifact,
     context: MindmapSvgContext<'_>,
+) -> Result<root_svg::RootedSvg> {
+    render_mindmap_diagram_svg_with_title(model, config, prepared, context, None)
+}
+
+pub fn render_mindmap_diagram_svg_with_title(
+    model: &MindmapDiagramRenderModel,
+    config: &PresentationConfig,
+    prepared: &MindmapPreparedArtifact,
+    context: MindmapSvgContext<'_>,
+    diagram_title: Option<&str>,
 ) -> Result<root_svg::RootedSvg> {
     let timing = context.timing;
     let mut timings = RenderTimings::default();
@@ -894,7 +902,7 @@ pub fn render_mindmap_diagram_svg(
         config::config_bool(config.as_value(), &["mindmap", "useMaxWidth"]).unwrap_or(true);
     let mut viewport_bounds =
         mindmap_viewport_bounds_from_layout(layout, model).or_else(|| layout.bounds.clone());
-    let title_text = if let Some(title) = context.title.filter(|title| !title.trim().is_empty()) {
+    let title_text = if let Some(title) = diagram_title.filter(|title| !title.trim().is_empty()) {
         context.work_meter.charge_emit_work(title.len())?;
         Some(decode_svg_text_content_entities(title))
     } else {
@@ -1500,7 +1508,7 @@ pub fn render_mindmap_diagram_svg(
 
         if let (Some(_), Some(registry), Some(icon_name), Some(scope)) = (
             icon_label,
-            context.icon_registry,
+            prepared_labels.icon_registry.as_ref(),
             n.icon.as_deref(),
             icon_scope,
         ) {

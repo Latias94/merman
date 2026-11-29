@@ -37,6 +37,8 @@ mod tests;
 mod theme;
 mod tidy_tree;
 
+#[doc(hidden)]
+pub use svg::render_mindmap_diagram_svg_with_title;
 pub use svg::{MindmapSvgContext, render_mindmap_diagram_svg};
 
 pub(crate) use native_theme::MindmapNativeStyle;
@@ -110,7 +112,6 @@ pub struct MindmapLayoutContext<'a> {
     pub backend: MindmapLayoutBackend<'a>,
     pub text_measurer: &'a dyn TextMeasurer,
     pub math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
-    pub icon_registry: Option<&'a IconRegistry>,
     pub create_text_layout: CreateTextLayoutPolicy,
     pub work_meter: &'a Arc<OperationWorkMeter>,
 }
@@ -177,6 +178,7 @@ impl MindmapPreparedArtifact {
 pub(crate) struct MindmapPreparedLabels {
     labels: BTreeMap<String, MindmapPreparedLabel>,
     icons: BTreeMap<String, MindmapIconLabel>,
+    icon_registry: Option<IconRegistry>,
 }
 
 const ICON_SIZE: f64 = 40.0;
@@ -672,7 +674,18 @@ pub fn prepare_mindmap_diagram(
     native_theme: Option<&FamilyTheme>,
     context: MindmapLayoutContext<'_>,
 ) -> Result<MindmapPreparedArtifact> {
-    let prepared = prepare_mindmap_attempt(model, config, native_theme, &context);
+    prepare_mindmap_diagram_with_icons(model, config, native_theme, context, None)
+}
+
+#[doc(hidden)]
+pub fn prepare_mindmap_diagram_with_icons(
+    model: &MindmapModel,
+    config: &PresentationConfig,
+    native_theme: Option<&FamilyTheme>,
+    context: MindmapLayoutContext<'_>,
+    icon_registry: Option<&IconRegistry>,
+) -> Result<MindmapPreparedArtifact> {
+    let prepared = prepare_mindmap_attempt(model, config, native_theme, &context, icon_registry);
     #[cfg(feature = "layout-layered")]
     if let Err(MindmapAttemptError::Layered(_)) = &prepared {
         context
@@ -691,7 +704,8 @@ pub fn prepare_mindmap_diagram(
                 backend: MindmapLayoutBackend::Dagre,
                 ..context
             };
-            let mut artifact = prepare_mindmap_attempt(model, config, native_theme, &retry)?;
+            let mut artifact =
+                prepare_mindmap_attempt(model, config, native_theme, &retry, icon_registry)?;
             artifact.routing = MindmapEdgeRouting::LayeredDagreFallback;
             return Ok(artifact);
         }
@@ -708,6 +722,7 @@ fn prepare_mindmap_attempt(
     config: &PresentationConfig,
     native_theme: Option<&FamilyTheme>,
     context: &MindmapLayoutContext<'_>,
+    icon_registry: Option<&IconRegistry>,
 ) -> std::result::Result<MindmapPreparedArtifact, MindmapAttemptError> {
     let appearance = match native_theme {
         Some(theme) => MindmapAppearance::Native(MindmapNativeStyle::resolve(theme)),
@@ -754,7 +769,7 @@ fn prepare_mindmap_attempt(
             prepared_labels.xhtml_for(&n.id),
             context.create_text_layout,
         )?;
-        if let Some((registry, icon)) = context.icon_registry.zip(n.icon.as_deref()) {
+        if let Some((registry, icon)) = icon_registry.zip(n.icon.as_deref()) {
             work.charge_adapter(icon.len())?;
             if registry.resolve_icon(icon, None).is_some() {
                 prepared_labels.icons.insert(
@@ -787,6 +802,9 @@ fn prepare_mindmap_attempt(
             label_width: Some(label_width.max(0.0)),
             label_height: Some(label_height.max(0.0)),
         });
+    }
+    if !prepared_labels.icons.is_empty() {
+        prepared_labels.icon_registry = icon_registry.cloned();
     }
     let mut id_to_idx: rustc_hash::FxHashMap<&str, usize> =
         rustc_hash::FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default());

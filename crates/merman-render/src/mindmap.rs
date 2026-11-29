@@ -5,7 +5,7 @@ use merman_model::{
 };
 pub(crate) use merman_render_graph::mindmap::MindmapPreparedArtifact;
 use merman_render_graph::mindmap::{
-    MindmapLayoutBackend, MindmapLayoutContext, prepare_mindmap_diagram,
+    MindmapLayoutBackend, MindmapLayoutContext, prepare_mindmap_diagram_with_icons,
 };
 
 use crate::{LayoutExecution, Result, layout_backend::GraphLayoutBackend};
@@ -50,7 +50,7 @@ pub(crate) fn prepare(
         _ => MindmapLayoutBackend::Unavailable(&unavailable),
     };
 
-    prepare_mindmap_diagram(
+    prepare_mindmap_diagram_with_icons(
         model,
         config,
         execution.native_family_theme(),
@@ -58,9 +58,9 @@ pub(crate) fn prepare(
             backend,
             text_measurer: execution.text_measurer(),
             math_renderer: execution.math_renderer(),
-            icon_registry: execution.family.session().icon_registry(),
             create_text_layout: crate::graph_label::FAMILY_CREATE_TEXT_LAYOUT,
             work_meter: execution.family.session().work_meter(),
         },
+        execution.family.session().icon_registry(),
     )
 }
