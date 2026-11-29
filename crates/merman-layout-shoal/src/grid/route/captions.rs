@@ -648,6 +648,7 @@ pub(super) fn place(
     context: &Routing<'_>,
     plan: &Plan,
     routes: &mut [EdgeGeometry],
+    junction_wires: &[JunctionWires],
     card_grid: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
@@ -719,6 +720,17 @@ pub(super) fn place(
         }
         if let Some(shaft) = previous {
             push(&mut route_obstacles, RouteObstacle { shaft, edge })?;
+        }
+    }
+    for wires in junction_wires {
+        let edge = wires.edge.0 as usize;
+        for points in &wires.points {
+            for leg in points.windows(2) {
+                work.visit(1)?;
+                let (a, b) = (position(leg[0]), position(leg[1]));
+                let shaft = Shaft::new(a, b, Bounds::between(a, b));
+                push(&mut route_obstacles, RouteObstacle { shaft, edge })?;
+            }
         }
     }
     for site in &plan.sites {

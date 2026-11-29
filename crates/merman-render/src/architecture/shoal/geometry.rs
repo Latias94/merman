@@ -10,6 +10,7 @@ use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::LayoutLabel;
 use kurbo::{Point, Rect as InkRect};
 use merman_layout_shoal::RoutePoint;
+use merman_layout_shoal::grid::JunctionWires;
 use std::ops::Range;
 
 fn rect(body: Rect) -> InkRect {
@@ -116,6 +117,7 @@ fn visible_clearance(
 
 fn top_lane_is_clear(
     solved: &SolvedGraph,
+    junction_wires: &[JunctionWires],
     edge: usize,
     jog: &Range<usize>,
     sweep: InkRect,
@@ -143,6 +145,16 @@ fn top_lane_is_clear(
             {
                 return Ok(false);
             }
+        }
+    }
+    for wire in junction_wires.iter().flat_map(|wires| &wires.points) {
+        work.charge_adapter(wire.len())?;
+        if wire
+            .windows(2)
+            .map(shaft_bounds)
+            .any(|leg| overlaps(lane, leg))
+        {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -198,8 +210,8 @@ pub(super) fn flatten_top_corridors(
     solved: &mut SolvedGraph,
     nodes: &[PaintedNodeBounds],
     (profiles, group_radius): (&[ShapePortProfile], f64),
-    max_step: f64,
-    stroke_outset: f64,
+    (max_step, stroke_outset): (f64, f64),
+    junction_wires: &[JunctionWires],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     let clearance = stroke_outset.max(TEXT_CLEARANCE);
@@ -236,7 +248,7 @@ pub(super) fn flatten_top_corridors(
             let sweep = InkRect::new(a.x.min(b.x), top, a.x.max(b.x), a.y);
             let lane = InkRect::from_points(point(a), point(b)).inflate(clearance, clearance);
             if !visible_clearance(solved, nodes, sweep.inflate(clearance, clearance), work)?
-                || !top_lane_is_clear(solved, index, &jog, sweep, lane, work)?
+                || !top_lane_is_clear(solved, junction_wires, index, &jog, sweep, lane, work)?
             {
                 continue;
             }
@@ -431,8 +443,8 @@ mod tests {
                 &mut solved,
                 &[],
                 (&profiles, 0.0),
-                12.0,
-                0.0,
+                (12.0, 0.0),
+                &[],
                 &mut work,
             )
             .unwrap();
@@ -459,6 +471,7 @@ impl ScopeMembers {
 pub(super) fn compact_empty_groups(
     graph: &MeasuredGraph,
     solved: &mut SolvedGraph,
+    junction_wires: &[JunctionWires],
     gap: f64,
     route_outset: f64,
     work: &mut OperationLayoutWorkControl,
@@ -512,6 +525,13 @@ pub(super) fn compact_empty_groups(
             .map(shaft_bounds)
             .chain(edge.label.as_ref().map(label_rect))
         {
+            route_bottom = route_bottom.max(bounds.y1);
+            routes.push(bounds.inflate(route_outset, route_outset));
+        }
+    }
+    for wire in junction_wires.iter().flat_map(|wires| &wires.points) {
+        work.charge_adapter(wire.len())?;
+        for bounds in wire.windows(2).map(shaft_bounds) {
             route_bottom = route_bottom.max(bounds.y1);
             routes.push(bounds.inflate(route_outset, route_outset));
         }

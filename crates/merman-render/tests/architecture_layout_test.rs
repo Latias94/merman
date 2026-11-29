@@ -66,6 +66,52 @@ fn shoal_architecture_separates_marked_arrivals_on_one_junction_face() {
     assert!((contacts[0] - contacts[1]).abs() >= 12.0, "{contacts:?}");
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_architecture_seats_group_service_ports_on_the_authored_rows_and_columns() {
+    for (side, opposite, alignment) in [
+        ('R', 'L', "column"),
+        ('L', 'R', "column"),
+        ('T', 'B', "row"),
+        ('B', 'T', "row"),
+    ] {
+        let source = format!(
+            "---\nconfig: {{layout: shoal, htmlLabels: false}}\n---\narchitecture-beta\n\
+             group outer\ngroup inner in outer\n\
+             service first(server)[First] in inner\n\
+             service second(server)[Second] in inner\nservice external(server)[External]\n\
+             align {alignment} first second\n\
+             first{{group}}:{side} --> {opposite}:external\n\
+             second{{group}}:{side} --> {opposite}:external\n"
+        );
+        let layout = layout_architecture(&source);
+        let group = layout.nodes.iter().find(|node| node.id == "inner").unwrap();
+        let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-7, "{side}: {a} vs {b}");
+        for edge in &layout.edges {
+            assert_eq!(edge.from_cluster.as_deref(), Some("inner"));
+            assert_eq!(edge.to_cluster, None);
+            let port = &edge.points[0];
+            let (x, y) = node_center(&layout, &edge.from);
+            match side {
+                'R' | 'L' => {
+                    close(port.y, y);
+                    close(
+                        port.x,
+                        group.x + if side == 'R' { group.width } else { 0.0 },
+                    );
+                }
+                _ => {
+                    close(port.x, x);
+                    close(
+                        port.y,
+                        group.y + if side == 'B' { group.height } else { 0.0 },
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn center_distance(layout: &ArchitectureDiagramLayout, a: &str, b: &str) -> f64 {
     let (ax, ay) = node_center(layout, a);
     let (bx, by) = node_center(layout, b);

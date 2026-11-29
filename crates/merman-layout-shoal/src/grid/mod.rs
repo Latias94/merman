@@ -27,6 +27,35 @@ pub struct PlacementHints<'a> {
     pub junctions: &'a [NodeId],
 }
 
+/// The authored child behind a group endpoint. A junction also keeps its interior wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GroupPortAnchor {
+    Service(NodeId),
+    Junction(NodeId),
+}
+
+impl GroupPortAnchor {
+    fn node(self) -> NodeId {
+        match self {
+            Self::Service(node) | Self::Junction(node) => node,
+        }
+    }
+}
+
+/// An edge's interior junction wires in source-to-target order. An absent wire is empty.
+#[derive(Debug)]
+pub struct JunctionWires {
+    pub edge: crate::EdgeId,
+    pub points: [Vec<crate::RoutePoint>; 2],
+}
+
+#[derive(Debug)]
+pub struct GroupPortLayout {
+    pub geometry: LayoutGeometry,
+    /// Only edges with an interior junction wire, in input order and in the geometry's coordinates.
+    pub junction_wires: Vec<JunctionWires>,
+}
+
 /// Lays out measured nodes and nested groups on an integer grid and routes their physical ports.
 /// Declared alignments take precedence over edge placement preferences. An occupied cell or a
 /// conflicting preference may turn an edge, while both of its declared contact sides stay fixed.
@@ -56,6 +85,20 @@ pub fn layout_with_placement_hints(
     options: &Options,
     control: &mut impl WorkControl,
 ) -> Result<LayoutGeometry, LayoutError> {
+    Ok(layout_with_group_port_anchors(graph, hints, &[], options, control)?.geometry)
+}
+
+/// Lays out the same group endpoints, using their authored children's rows and columns when
+/// seating contacts. Anchors must be direct children and are supplied in edge and endpoint order.
+/// An empty slice leaves all ports unanchored. Interior wires share the corresponding group
+/// contact, so the edge geometry still starts and ends at the marker contacts.
+pub fn layout_with_group_port_anchors(
+    graph: &Graph,
+    hints: PlacementHints<'_>,
+    group_ports: &[[Option<GroupPortAnchor>; 2]],
+    options: &Options,
+    control: &mut impl WorkControl,
+) -> Result<GroupPortLayout, LayoutError> {
     let mut work = Work::new(control);
     work.check()?;
     validate::options(options)?;
@@ -67,6 +110,23 @@ pub fn layout_with_placement_hints(
     let mut hierarchy = Hierarchy::new(graph, &mut work)?;
     let mut metrics = Metrics::new(options);
     let projections = hierarchy.edges(graph, &mut metrics, &mut work)?;
+    if !group_ports.is_empty() && group_ports.len() != graph.edges.len() {
+        return Err(LayoutError::InvalidInput(
+            "grid group port count does not match edges",
+        ));
+    }
+    for (edge, anchors) in graph.edges.iter().zip(group_ports) {
+        work.visit(1)?;
+        for (endpoint, anchor) in [edge.source, edge.target].into_iter().zip(anchors) {
+            if let Some(anchor) = anchor
+                && !matches!(endpoint, Endpoint::Group(group) if graph.nodes.get(anchor.node().0 as usize).is_some_and(|node| node.parent == Some(group)))
+            {
+                return Err(LayoutError::InvalidInput(
+                    "grid group port anchor must be a direct child",
+                ));
+            }
+        }
+    }
     let mut edges = reserved(graph.edges.len())?;
     work.charge(hints.alignments.len())?;
     for &Alignment { first, next, axis } in hints.alignments {
@@ -105,18 +165,21 @@ pub fn layout_with_placement_hints(
     let draw = |placement: &mut place::PlacedGrid, work: &mut Work<'_>| -> LayoutResult<_> {
         let (mut drawing, tracks) =
             place::materialize(placement, graph, &hierarchy, metrics, options, work)?;
-        route::draw(
+        let junction_wires = route::draw(
             graph,
             &hierarchy,
             &edges,
             metrics,
             options,
             &mut drawing,
-            route::Gutters::Architecture(&tracks),
+            route::Gutters::Architecture(&tracks, group_ports),
             work,
         )?;
         work.finish()?;
-        Ok(drawing.into())
+        Ok(GroupPortLayout {
+            geometry: drawing.into(),
+            junction_wires,
+        })
     };
     place::fit(
         graph,
