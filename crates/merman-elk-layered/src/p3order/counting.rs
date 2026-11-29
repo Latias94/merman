@@ -92,6 +92,11 @@ impl CrossingsCounter {
     ) -> usize {
         let ports =
             self.init_port_positions_counter_clockwise(graph, left_layer_nodes, right_layer_nodes);
+        // An inversion between layers needs four distinct positions: two starts followed
+        // by two ends. Shared endpoints cannot contribute to the strict rank count.
+        if ports.len() < 4 {
+            return 0;
+        }
         let mut index_tree = BinaryIndexedTree::new(ports.len());
         self.count_crossings_on_ports(graph, &ports, &mut index_tree)
     }
@@ -527,6 +532,32 @@ mod tests {
         assert_eq!(ports, expected);
         assert_eq!(counter.position_of(expected[0]), Some(2));
         assert_eq!(counter.position_of(expected[6]), Some(8));
+    }
+
+    #[test]
+    fn crossing_counter_keeps_last_position_for_shared_endpoints() {
+        let mut graph = LGraph::new("root", LayeredOptions::default());
+        graph.layerless_nodes.extend([
+            LNode::new("source", 10.0, 10.0, None),
+            LNode::new("target", 10.0, 10.0, None),
+        ]);
+        let source = graph
+            .add_port(0, PortType::Output, PortSide::East, LPoint::default())
+            .unwrap();
+        let target = graph
+            .add_port(1, PortType::Input, PortSide::West, LPoint::default())
+            .unwrap();
+        for id in ["first", "parallel"] {
+            graph.add_edge(layered_edge(id, source, target)).unwrap();
+        }
+
+        let mut counter = CrossingsCounter::new();
+        assert_eq!(
+            counter.count_crossings_between_layers(&graph, &[0, 0], &[1]),
+            0
+        );
+        assert_eq!(counter.position_of(source), Some(1));
+        assert_eq!(counter.position_of(target), Some(2));
     }
 
     #[test]
