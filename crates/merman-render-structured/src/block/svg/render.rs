@@ -800,6 +800,9 @@ pub fn render_block_diagram_svg_model_with_theme(
         {
             let _ = write!(out, r#" data-color-id="color-{}""#, index % palette_size);
         }
+        if options.shoal && node.block_type == "block_arrow" {
+            out.push_str(r#" stroke-linejoin="round""#);
+        }
         out.push('>');
 
         let sketch = if shoal_hand_drawn {
@@ -1008,8 +1011,13 @@ pub fn render_block_diagram_svg_model_with_theme(
         } else {
             let label_w = n.label_width.unwrap_or(0.0).max(0.0);
             let label_h = n.label_height.unwrap_or(0.0).max(0.0);
-            let label_dx = geometry.label_offset_x(node.block_type);
-            (label_dx - label_w / 2.0, -label_h / 2.0, label_w, label_h)
+            let offset = geometry.label_offset(node.block_type, options.shoal);
+            (
+                offset.x - label_w / 2.0,
+                offset.y - label_h / 2.0,
+                label_w,
+                label_h,
+            )
         };
         if label_w > 0.0 && label_h > 0.0 {
             union_block_bounds(

@@ -954,9 +954,12 @@ fn fixed_walls(
             && let Some(width) = node.label_width.filter(|&w| w > 0.0)
             && let Some(height) = node.label_height.filter(|&h| h > 0.0)
         {
-            let x = node.x + shape.label_offset_x(source.block_type);
+            let offset = shape.label_offset(source.block_type, true);
             walls.push(Wall {
-                rect: Rect::from_center_size((x, node.y), (width, height)),
+                rect: Rect::from_center_size(
+                    (node.x + offset.x, node.y + offset.y),
+                    (width, height),
+                ),
                 owner: ObstacleOwner::GroupTitle(body),
             });
         }
