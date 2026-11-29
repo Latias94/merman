@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+#[cfg(feature = "layout-shoal")]
+use kurbo::{PathEl, Shape};
 use kurbo::{Point, Rect, Vec2};
 use merman_model::OperationPhase;
 use merman_render_core::{
@@ -43,7 +45,79 @@ use super::{
 #[derive(Default)]
 struct Contours {
     points: Vec<[f64; 2]>,
-    cylinders: Vec<[ScenePathCommand; 6]>,
+    cylinders: Vec<CylinderContour>,
+}
+
+struct CylinderContour {
+    foreground: [ScenePathCommand; 6],
+    #[cfg(feature = "layout-shoal")]
+    depth: Option<CylinderDepth>,
+}
+
+#[cfg(feature = "layout-shoal")]
+struct CylinderDepth {
+    body: CylinderBody,
+    center: Point,
+    commands: Vec<ScenePathCommand>,
+    commands_per_layer: usize,
+    bounds: Rect,
+}
+
+#[cfg(feature = "layout-shoal")]
+impl CylinderDepth {
+    fn prepare(
+        &mut self,
+        shadows: HardShadows<'_>,
+        layer_count: usize,
+        meter: &OperationWorkMeter,
+    ) -> Result<()> {
+        // The Full painter uses this closed contour. The foreground cylinder also has a rim.
+        let outline = self
+            .body
+            .silhouette()
+            .ok_or_else(|| invalid("missing Flowchart cylinder silhouette"))?;
+        self.bounds = shadows.bounds(scene_box(outline.bounding_box() + self.center.to_vec2()));
+        self.commands_per_layer = outline.elements().len();
+        if self.commands_per_layer == 0 {
+            return Err(invalid("empty Flowchart cylinder silhouette"));
+        }
+        let count = self
+            .commands_per_layer
+            .checked_mul(layer_count)
+            .ok_or_else(|| meter.arithmetic_overflow())?;
+        meter.charge_emit_work(count)?;
+        self.commands.clear();
+        reserve(&mut self.commands, count)?;
+        for (offset, _) in shadows.layers() {
+            let shift = self.center.to_vec2() + offset;
+            let at = |point: Point| [point.x + shift.x, point.y + shift.y];
+            self.commands
+                .extend(outline.elements().iter().map(|&element| match element {
+                    PathEl::MoveTo(point) => ScenePathCommand::MoveTo(at(point)),
+                    PathEl::LineTo(point) => ScenePathCommand::LineTo(at(point)),
+                    PathEl::QuadTo(control, end) => ScenePathCommand::QuadTo {
+                        control: at(control),
+                        end: at(end),
+                    },
+                    PathEl::CurveTo(control1, control2, end) => ScenePathCommand::CubicTo {
+                        control1: at(control1),
+                        control2: at(control2),
+                        end: at(end),
+                    },
+                    PathEl::ClosePath => ScenePathCommand::Close,
+                }));
+        }
+        Ok(())
+    }
+}
+
+fn node_path(commands: &[ScenePathCommand], paint: ScenePaint) -> SceneItem<'_> {
+    SceneItem::Path(ScenePath {
+        commands,
+        paint,
+        start_marker: None,
+        end_marker: None,
+    })
 }
 
 struct NodeContour {
@@ -88,20 +162,49 @@ impl NodeContour {
                     paint,
                 })
             }
-            Geometry::Cylinder(start) => SceneItem::Path(ScenePath {
-                commands: &contours.cylinders[start],
-                paint,
-                start_marker: None,
-                end_marker: None,
-            }),
+            Geometry::Cylinder(index) => {
+                debug_assert_eq!(offset, Vec2::ZERO);
+                node_path(&contours.cylinders[index].foreground, paint)
+            }
         }
     }
 
-    fn has_native_silhouette(&self) -> bool {
-        matches!(
-            self.geometry,
-            Geometry::Rect(_) | Geometry::Circle { .. } | Geometry::Diamond(_)
-        )
+    fn has_native_silhouette(&self, canonical_axis: bool) -> bool {
+        match self.geometry {
+            Geometry::Rect(_) | Geometry::Circle { .. } | Geometry::Diamond(_) => true,
+            // The parity painter only seats these silhouettes on canonical node boxes.
+            Geometry::Hexagon(_) | Geometry::Cylinder(_) => canonical_axis,
+        }
+    }
+
+    fn append_shadows<'a>(
+        &self,
+        contours: &'a Contours,
+        depth: &mut Vec<SceneItem<'a>>,
+        shadows: HardShadows<'_>,
+    ) -> Result<Rect> {
+        #[cfg(feature = "layout-shoal")]
+        if let Geometry::Cylinder(index) = self.geometry {
+            let cylinder = contours.cylinders[index]
+                .depth
+                .as_ref()
+                .filter(|cylinder| cylinder.commands_per_layer > 0)
+                .ok_or_else(|| invalid("missing prepared Flowchart cylinder shadow"))?;
+            depth.extend(
+                cylinder
+                    .commands
+                    .chunks_exact(cylinder.commands_per_layer)
+                    .zip(shadows.layers())
+                    .map(|(commands, (_, paint))| node_path(commands, paint)),
+            );
+            return Ok(self.bounds().union(cylinder.bounds));
+        }
+        depth.extend(
+            shadows
+                .layers()
+                .map(|(offset, paint)| self.item(contours, paint, offset)),
+        );
+        Ok(shadows.bounds(self.bounds))
     }
 
     fn bounds(&self) -> Rect {
@@ -305,17 +408,23 @@ impl Contours {
                 (local_box(rect), Geometry::Rect(radius))
             }
             FlowchartShape::Stadium => {
-                let width = layout
-                    .label_width
-                    .filter(|width| width.is_finite() && *width >= 0.0)
-                    .ok_or_else(|| unsupported(meter, "flowchart-label-metrics"))?
-                    .max(flowchart_node_label_min_width(
-                        label,
-                        Some("stadium"),
-                        ctx.config,
-                    ));
-                let stadium =
-                    StadiumGeometry::from_label(width, label_height, ctx.node_padding, false);
+                let stadium = if ctx.layout.route_contract.is_canonical_axis() {
+                    StadiumGeometry {
+                        width: layout.width,
+                        height: layout.height,
+                    }
+                } else {
+                    let width = layout
+                        .label_width
+                        .filter(|width| width.is_finite() && *width >= 0.0)
+                        .ok_or_else(|| unsupported(meter, "flowchart-label-metrics"))?
+                        .max(flowchart_node_label_min_width(
+                            label,
+                            Some("stadium"),
+                            ctx.config,
+                        ));
+                    StadiumGeometry::from_label(width, label_height, ctx.node_padding, false)
+                };
                 (
                     centered(stadium.width, stadium.height),
                     Geometry::Rect(stadium.height / 2.0),
@@ -365,15 +474,7 @@ impl Contours {
                     Geometry::Hexagon(start),
                 )
             }
-            FlowchartShape::Cylinder => {
-                let (bounds, commands) =
-                    CylinderBody::vertical_scene_path(layout.width, layout.height, position);
-                meter.charge_emit_work(commands.len())?;
-                reserve(&mut self.cylinders, 1)?;
-                let start = self.cylinders.len();
-                self.cylinders.push(commands);
-                (scene_box(bounds), Geometry::Cylinder(start))
-            }
+            FlowchartShape::Cylinder => self.push_cylinder(ctx, layout, position)?,
             _ => return Err(invalid("unadmitted Flowchart compact node shape")),
         };
         if ![bounds.x, bounds.y, bounds.width, bounds.height]
@@ -383,6 +484,35 @@ impl Contours {
             return Err(unsupported(meter, "flowchart-node-geometry"));
         }
         Ok(NodeContour { bounds, geometry })
+    }
+
+    fn push_cylinder(
+        &mut self,
+        ctx: &FlowchartRenderCtx<'_>,
+        layout: &LayoutNode,
+        position: Point,
+    ) -> Result<(SceneBox, Geometry)> {
+        let body = CylinderBody::vertical(layout.width, layout.height);
+        let (bounds, foreground) = body.vertical_scene_path(position);
+        ctx.work_meter.charge_emit_work(foreground.len())?;
+        reserve(&mut self.cylinders, 1)?;
+        let index = self.cylinders.len();
+        self.cylinders.push(CylinderContour {
+            foreground,
+            #[cfg(feature = "layout-shoal")]
+            depth: ctx
+                .layout
+                .route_contract
+                .is_canonical_axis()
+                .then_some(CylinderDepth {
+                    body,
+                    center: position,
+                    commands: Vec::new(),
+                    commands_per_layer: 0,
+                    bounds,
+                }),
+        });
+        Ok((scene_box(bounds), Geometry::Cylinder(index)))
     }
 
     fn push_points<const COUNT: usize>(
@@ -404,6 +534,7 @@ struct NodePaint {
     contour: NodeContour,
     surface: ScenePaint,
     rows: Range<usize>,
+    casts_shadow: bool,
 }
 
 pub(super) struct NodeExtents {
@@ -593,7 +724,9 @@ impl<'a> PreparedNodes<'a> {
             });
             start = end + 1;
         }
-        self.depth_surfaces += usize::from(contour.has_native_silhouette());
+        let casts_shadow =
+            contour.has_native_silhouette(ctx.layout.route_contract.is_canonical_axis());
+        self.depth_surfaces += usize::from(casts_shadow);
         self.nodes.push(NodePaint {
             contour,
             surface: ScenePaint {
@@ -605,6 +738,7 @@ impl<'a> PreparedNodes<'a> {
                 }),
             },
             rows: row_start..self.rows.len(),
+            casts_shadow,
         });
         Ok(())
     }
@@ -618,13 +752,22 @@ impl<'a> PreparedNodes<'a> {
     }
 
     pub(super) fn append_to<'scene>(
-        &'scene self,
+        &'scene mut self,
         foreground: &mut Vec<SceneItem<'scene>>,
         depth: &mut Vec<SceneItem<'scene>>,
         shadows: HardShadows<'_>,
         meter: &OperationWorkMeter,
         mut node_items_end: impl FnMut(super::layers::NodeItemEnds),
     ) -> Result<Option<NodeExtents>> {
+        let layer_count = shadows.layer_count();
+        #[cfg(feature = "layout-shoal")]
+        if layer_count != 0 {
+            for contour in &mut self.contours.cylinders {
+                if let Some(depth) = &mut contour.depth {
+                    depth.prepare(shadows, layer_count, meter)?;
+                }
+            }
+        }
         let mut bounds: Option<NodeExtents> = None;
         for (index, node) in self.nodes.iter().enumerate() {
             if index.is_multiple_of(64) {
@@ -638,13 +781,8 @@ impl<'a> PreparedNodes<'a> {
                     .copied()
                     .map(SceneItem::Text),
             );
-            let geometry = if contour.has_native_silhouette() {
-                depth.extend(
-                    shadows
-                        .layers()
-                        .map(|(offset, paint)| contour.item(&self.contours, paint, offset)),
-                );
-                shadows.bounds(contour.bounds)
+            let geometry = if node.casts_shadow && layer_count != 0 {
+                contour.append_shadows(&self.contours, depth, shadows)?
             } else {
                 contour.bounds()
             };
