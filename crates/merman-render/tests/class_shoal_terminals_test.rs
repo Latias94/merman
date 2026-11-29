@@ -10,17 +10,14 @@ use merman_render_core::graph_layout::{Axis, RoutePoint, Side};
 use merman_render_core::route_paint::marker_bounds;
 use merman_render_graph::class::class_canonical_marker;
 
-fn class_diagram(body: &str, font: &str) -> (ClassDiagramLayout, String) {
-    let source = format!(
-        "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n  rankSpacing: 0\n  class: {{htmlLabels: false}}\n  themeVariables: {{fontFamily: {font}}}\n---\nclassDiagram\n{body}"
-    );
+fn render_class(source: &str, work_limit: usize) -> (ClassDiagramLayout, String) {
     let parsed = MermaidEngine::new()
-        .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()
         .unwrap()
         .into_presentation();
     let policy = RenderResourcePolicy::trusted_native()
-        .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 125_000)
+        .with_limit(ResourceLimitId::MaxLayoutWorkUnits, work_limit)
         .unwrap();
     let artifact = family::prepare(
         &parsed,
@@ -39,6 +36,13 @@ fn class_diagram(body: &str, font: &str) -> (ClassDiagramLayout, String) {
         .render_svg(&Default::default(), &Default::default())
         .unwrap();
     (layout, svg.svg().to_owned())
+}
+
+fn class_diagram(body: &str, font: &str) -> (ClassDiagramLayout, String) {
+    let source = format!(
+        "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n  rankSpacing: 0\n  class: {{htmlLabels: false}}\n  themeVariables: {{fontFamily: {font}}}\n---\nclassDiagram\n{body}"
+    );
+    render_class(&source, 125_000)
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -328,5 +332,37 @@ fn shoal_class_separates_parallel_namespace_entrances_past_the_title() {
         assert_eq!(layout.edges.len(), 3);
         assert_distinct_ordered_ports(&layout.edges, Axis::Vertical);
         assert_terminal_lanes(&layout, &svg, Axis::Vertical, &[[-1, 3]; 3], font);
+    }
+}
+
+#[test]
+fn shoal_class_dense_fans_fit_the_single_solve_work_budget() {
+    let fixture = include_str!("../../merman/benches/fixtures/class_large.mmd");
+    let source = format!("---\nconfig:\n  layout: shoal\n---\n{fixture}");
+    // The original second routing pass raised the minimum from 200,997 to 347,093 units.
+    let (layout, _) = render_class(&source, 240_000);
+    assert_eq!((layout.nodes.len(), layout.edges.len()), (32, 47));
+    assert!(
+        layout
+            .edges
+            .iter()
+            .any(|edge| edge.end_label_left.is_some())
+    );
+}
+
+#[test]
+fn shoal_class_sparse_multiplicities_keep_measured_boxes() {
+    for direction in ["TB", "BT", "LR", "RL"] {
+        let labeled = format!("direction {direction}\nA \"0..1\" --> \"*\" B\nB --> C\n");
+        let plain = format!("direction {direction}\nA --> B\nB --> C\n");
+        let measure = |body| {
+            let (layout, _) = class_diagram(body, "Georgia");
+            layout
+                .nodes
+                .iter()
+                .map(|node| (node.width, node.height))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(measure(&labeled), measure(&plain), "{direction}");
     }
 }

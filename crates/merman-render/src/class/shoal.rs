@@ -54,14 +54,35 @@ pub(crate) fn layout(
         || theme.is_some_and(|theme| theme.form.edge_style == EdgeStyle::Sketch);
     let shaft_outset = theme.map_or(0.5, |theme| theme.form.connector_width / 2.0)
         + if rough { 0.75 } else { 0.0 };
+    let expanded_faces = ports::reserve_dense_terminal_faces(&mut measured, shaft_outset, work)?;
     let (mut solved, mut placement) = solve(&measured, &[], work)?;
     let mut edge_ports = ports::parallel_ports(&measured.graph, &measured.profiles, &solved, work)?;
-    ports::reserve_terminal_faces(&mut measured, &solved, shaft_outset, &mut edge_ports, work)?;
+    let seats = if expanded_faces && edge_ports.is_empty() {
+        Some(terminals::seat(
+            &measured.graph,
+            &mut solved,
+            shaft_outset,
+            true,
+            work,
+        )?)
+    } else {
+        None
+    };
+    ports::reserve_terminal_faces(
+        &mut measured,
+        &solved,
+        shaft_outset,
+        seats.as_deref(),
+        &mut edge_ports,
+        work,
+    )?;
     if !edge_ports.is_empty() {
         (solved, placement) = solve(&measured, &edge_ports, work)?;
     }
+    if seats.is_none() || !edge_ports.is_empty() {
+        terminals::seat(&measured.graph, &mut solved, shaft_outset, false, work)?;
+    }
     let graph = &measured.graph;
-    terminals::seat(graph, &mut solved, shaft_outset, work)?;
     let mut routes = CanonicalRoutes::from_solved(
         graph,
         &solved,

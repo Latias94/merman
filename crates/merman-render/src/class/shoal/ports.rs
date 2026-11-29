@@ -1,12 +1,158 @@
 use super::ShoalMeasurement;
+use super::terminals::TerminalSeat;
 use crate::Result;
 use crate::graph_layout::contour::ShapePortProfile;
-use crate::graph_layout::ir::{Axis, Endpoint, MeasuredGraph, RoutePoint, Side, SolvedGraph};
+use crate::graph_layout::ir::{
+    Axis, Direction, Endpoint, Marker, MeasuredGraph, RoutePoint, Side, Size, SolvedGraph,
+};
 use crate::layout_work::OperationLayoutWorkControl;
 use merman_layout_shoal::{LayoutError, PortSideHint, Spacing};
 use rustc_hash::FxHashMap;
 
 type PortHints = (PortSideHint, PortSideHint);
+
+#[derive(Clone, Copy)]
+struct Footprint {
+    label_width: Option<f64>,
+    marker_half: f64,
+}
+
+impl Footprint {
+    fn new(label: Option<Size>, marker: Marker, side: Side) -> Self {
+        Self {
+            label_width: label.map(|label| match side.axis() {
+                Axis::Horizontal => label.height,
+                Axis::Vertical => label.width,
+            }),
+            marker_half: marker.width / 2.0,
+        }
+    }
+
+    fn pitch(self, next: Self, shaft_outset: f64, spacing: Spacing) -> f64 {
+        let gutter = |label: Option<f64>, peer_marker: f64| {
+            label.map_or(0.0, |width| {
+                width + shaft_outset + peer_marker.max(shaft_outset) + 2.0
+            })
+        };
+        spacing
+            .min_port_pitch
+            .max(self.marker_half + next.marker_half + 2.0)
+            .max(gutter(self.label_width, next.marker_half))
+            .max(gutter(next.label_width, self.marker_half))
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct FaceDemand {
+    previous: Option<Footprint>,
+    first_peer: Option<Endpoint>,
+    multiple_peers: bool,
+    contacts: usize,
+    labels: usize,
+    span: f64,
+}
+
+fn flow_faces(direction: Direction) -> [Side; 2] {
+    match direction {
+        Direction::Down => [Side::Bottom, Side::Top],
+        Direction::Up => [Side::Top, Side::Bottom],
+        Direction::Right => [Side::Right, Side::Left],
+        Direction::Left => [Side::Left, Side::Right],
+    }
+}
+
+/// Give dense incoming and outgoing runs room before routing. Their order here is the measured
+/// occurrence order and supplies a size estimate. Shoal still chooses the actual contacts.
+pub(super) fn reserve_dense_terminal_faces(
+    measured: &mut ShoalMeasurement<'_>,
+    shaft_outset: f64,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<bool> {
+    let graph = &measured.graph;
+    if graph.edges.len() < 3 {
+        return Ok(false);
+    }
+    work.charge_adapter(graph.edges.len())?;
+    if graph
+        .edges
+        .iter()
+        .filter(|edge| edge.start_label.is_some() || edge.end_label.is_some())
+        .take(2)
+        .count()
+        < 2
+    {
+        return Ok(false);
+    }
+    let faces = flow_faces(graph.direction);
+    work.charge_adapter(graph.groups.len())?;
+    // A crossed namespace can inherit a different flow from its declaration. In a mixed-axis
+    // graph, reserve from physical contacts after layout so neither axis is enlarged speculatively.
+    if graph.groups.iter().any(|group| {
+        group
+            .direction
+            .is_some_and(|dir| flow_faces(dir)[0].axis() != faces[0].axis())
+    }) {
+        return Ok(false);
+    }
+    let node_count = graph.nodes.len();
+    work.charge_adapter(work.checked_mul(node_count, 2)?)?;
+    work.charge_adapter(work.checked_mul(graph.edges.len(), 2)?)?;
+    let mut demands = Vec::new();
+    demands
+        .try_reserve_exact(node_count)
+        .map_err(|_| work.map_shoal_error(LayoutError::AllocationLimit))?;
+    demands.resize(node_count, [FaceDemand::default(); 2]);
+    let spacing = Spacing::default();
+    for edge in &graph.edges {
+        work.checkpoint()?;
+        if edge.source == edge.target {
+            continue;
+        }
+        for (end, (endpoint, peer, label, marker)) in [
+            (
+                edge.source,
+                edge.target,
+                edge.start_label,
+                edge.start_marker,
+            ),
+            (edge.target, edge.source, edge.end_label, edge.end_marker),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let Endpoint::Node(node) = endpoint else {
+                continue;
+            };
+            let demand = &mut demands[node as usize][end];
+            demand.multiple_peers |= *demand.first_peer.get_or_insert(peer) != peer;
+            let footprint = Footprint::new(label, marker, faces[end]);
+            if let Some(previous) = demand.previous.replace(footprint) {
+                demand.span += previous.pitch(footprint, shaft_outset, spacing);
+            }
+            demand.contacts += 1;
+            demand.labels += usize::from(label.is_some());
+        }
+    }
+    let mut expanded = false;
+    for (node, ends) in demands.into_iter().enumerate() {
+        work.checkpoint()?;
+        // Opposite faces share the same box dimension. Sparse faces and single-peer bundles
+        // keep their measured size until routing reveals the room available at their contacts.
+        let span = ends
+            .into_iter()
+            .filter(|demand| demand.contacts >= 3 && demand.labels >= 2 && demand.multiple_peers)
+            .map(|demand| demand.span)
+            .fold(0.0, f64::max);
+        if !span.is_finite() {
+            return Err(work.record_arithmetic_overflow().into());
+        }
+        if span > measured.profiles[node].port_span(faces[0]) {
+            measured.reserve_face(Endpoint::Node(node as u32), faces[0], span);
+            expanded = true;
+        }
+    }
+    Ok(expanded)
+}
 
 struct ParallelMember {
     edge: usize,
@@ -130,8 +276,7 @@ struct TerminalContact {
     start: bool,
     cross: f64,
     peer_cross: f64,
-    label_width: Option<f64>,
-    marker_half: f64,
+    footprint: Footprint,
 }
 
 impl TerminalContact {
@@ -142,19 +287,6 @@ impl TerminalContact {
         };
         (group, id, self.side as usize)
     }
-
-    fn pitch(&self, next: &Self, shaft_outset: f64, spacing: Spacing) -> f64 {
-        let gutter = |label: Option<f64>, peer_marker: f64| {
-            label.map_or(0.0, |width| {
-                width + shaft_outset + peer_marker.max(shaft_outset) + 2.0
-            })
-        };
-        spacing
-            .min_port_pitch
-            .max(self.marker_half + next.marker_half + 2.0)
-            .max(gutter(self.label_width, next.marker_half))
-            .max(gutter(next.label_width, self.marker_half))
-    }
 }
 
 /// Reuse the solver's contact order, giving coalesced contacts the order of their remote ends.
@@ -164,6 +296,7 @@ pub(super) fn reserve_terminal_faces(
     measured: &mut ShoalMeasurement<'_>,
     solved: &SolvedGraph,
     shaft_outset: f64,
+    seats: Option<&[[TerminalSeat; 2]]>,
     hints: &mut Vec<PortHints>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
@@ -217,11 +350,7 @@ pub(super) fn reserve_terminal_faces(
                     start,
                     cross: across(side, tip),
                     peer_cross: across(side, remote),
-                    label_width: label.map(|label| match side.axis() {
-                        Axis::Horizontal => label.height,
-                        Axis::Vertical => label.width,
-                    }),
-                    marker_half: marker.width / 2.0,
+                    footprint: Footprint::new(label, marker, side),
                 });
             }
         }
@@ -239,7 +368,11 @@ pub(super) fn reserve_terminal_faces(
     let spacing = Spacing::default();
     for face in contacts.chunk_by(|a, b| a.face() == b.face()) {
         work.charge_adapter(work.checked_mul(face.len(), 5)?)?;
-        if face.len() < 2 || !face.iter().any(|contact| contact.label_width.is_some()) {
+        if face.len() < 2
+            || !face
+                .iter()
+                .any(|contact| contact.footprint.label_width.is_some())
+        {
             continue;
         }
         // Loop lobes have a separate face allocator and already reserve their own terminal room.
@@ -249,10 +382,28 @@ pub(super) fn reserve_terminal_faces(
         }) {
             continue;
         }
-        let pitch = |pair: &[TerminalContact]| pair[0].pitch(&pair[1], shaft_outset, spacing);
+        let pitch = |pair: &[TerminalContact]| {
+            pair[0]
+                .footprint
+                .pitch(pair[1].footprint, shaft_outset, spacing)
+        };
         if face
             .windows(2)
             .all(|pair| pair[1].cross - pair[0].cross + 1e-6 >= pitch(pair))
+        {
+            continue;
+        }
+        // A nominally narrow slot can have a clear seat along its lead. Keep the first drawing
+        // when its label ink and marker runways fit and the physical ports remain distinct.
+        if let Some(seats) = seats
+            && !face
+                .iter()
+                .any(|contact| seats[contact.edge][usize::from(contact.start)].crowded)
+            && face.windows(2).all(|pair| {
+                let [a, b] = [&pair[0], &pair[1]];
+                let ink = a.footprint.marker_half + b.footprint.marker_half;
+                b.cross - a.cross + 1e-6 >= spacing.min_port_pitch.max(ink)
+            })
         {
             continue;
         }
@@ -276,7 +427,9 @@ pub(super) fn reserve_terminal_faces(
                 pair.1 = hint;
             }
             if let Some(next) = face.get(index + 1) {
-                offset += contact.pitch(next, shaft_outset, spacing);
+                offset += contact
+                    .footprint
+                    .pitch(next.footprint, shaft_outset, spacing);
             }
         }
     }
@@ -309,10 +462,91 @@ fn across(side: Side, point: RoutePoint) -> f64 {
 mod tests {
     use super::*;
     use crate::graph_layout::ir::{
-        Direction, MeasuredEdge, MeasuredNode, RoutingStyle, Size, SolvedEdge,
+        MeasuredEdge, MeasuredGroup, MeasuredNode, RoutingStyle, SolvedEdge, TitlePosition,
     };
+    use crate::graph_layout::placement::layered;
     use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
     use std::sync::Arc;
+
+    #[test]
+    fn terminal_face_reservation_uses_the_solved_namespace_axis() {
+        let size = Size {
+            width: 60.0,
+            height: 36.0,
+        };
+        let source = Endpoint::Node(0);
+        let graph = MeasuredGraph {
+            direction: Direction::Right,
+            routing: RoutingStyle::Orthogonal,
+            node_spacing: 44.0,
+            rank_spacing: 48.0,
+            component_spacing: 50.0,
+            inherit_crossed_group_direction: true,
+            nodes: (0..4)
+                .map(|seq| MeasuredNode::new(size, seq, Some(0)))
+                .collect(),
+            groups: vec![MeasuredGroup {
+                seq: 0,
+                parent: None,
+                direction: Some(Direction::Down),
+                padding: kurbo::Insets::uniform(16.0),
+                min_size: Size::default(),
+                title: None,
+                title_position: TitlePosition::TopCenter,
+            }],
+            edges: (1..4)
+                .map(|target| MeasuredEdge {
+                    source,
+                    target: Endpoint::Node(target),
+                    min_rank_span: 1,
+                    weight: 1.0,
+                    label: None,
+                    start_label: Some(Size {
+                        width: 84.0,
+                        height: 14.0,
+                    }),
+                    end_label: None,
+                    start_marker: Marker::default(),
+                    end_marker: Marker::default(),
+                })
+                .collect(),
+        };
+        let mut measured = ShoalMeasurement {
+            graph,
+            direction_name: "LR".into(),
+            node_ids: vec!["A", "B", "C", "D"],
+            group_ids: vec!["Scope"],
+            edge_ids: Vec::new(),
+            profiles: vec![ShapePortProfile::rectangle(size.width, size.height); 4],
+        };
+        let mut work = OperationLayoutWorkControl::new(Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::trusted_native(),
+        )));
+        assert!(!reserve_dense_terminal_faces(&mut measured, 0.5, &mut work).unwrap());
+        assert_eq!(measured.graph.nodes[0].size, size);
+        let (solved, _) = layered::solve(
+            &measured.graph,
+            measured.node_ids.iter().copied(),
+            measured.group_ids.iter().copied(),
+            None,
+            Default::default(),
+            &mut work,
+        )
+        .unwrap();
+        assert_eq!(solved.groups[0].direction, Direction::Down);
+        assert!(solved.edges.iter().all(|edge| edge.ports.0 == Side::Bottom));
+        let mut hints = Vec::new();
+        reserve_terminal_faces(&mut measured, &solved, 0.5, None, &mut hints, &mut work).unwrap();
+        assert_eq!(measured.graph.nodes[0].size.height, size.height);
+        assert!(measured.graph.nodes[0].size.width > size.width);
+        assert!(hints.iter().all(|&(from, _)| matches!(
+            from,
+            PortSideHint::FixedOffset {
+                side: Side::Bottom,
+                ..
+            }
+        )));
+    }
 
     #[test]
     fn parallel_ports_require_a_finite_positive_span_at_both_ends() {
