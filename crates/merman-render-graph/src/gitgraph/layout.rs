@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use euclid::{default::Point2D, point2};
+use euclid::{
+    default::{Box2D, Point2D},
+    point2,
+};
 use merman_model::families::git_graph::{GitGraphCommit, GitGraphDiagramModel};
 use merman_render_core::{
     Bounds, Error, Result,
@@ -38,6 +41,7 @@ pub(super) const REDUX_BRANCH_LABEL_PADDING_Y: f64 = 12.0;
 
 const COMMIT_TYPE_MERGE: i64 = 3;
 const ARROW_RADIUS: f64 = 20.0;
+const ARROW_LANE_GAP: f64 = 10.0;
 
 pub(super) fn gitgraph_theme_is_redux_geometry(theme: &str) -> bool {
     matches!(
@@ -177,7 +181,9 @@ fn find_lane(y1: f64, y2: f64, lanes: &mut Vec<f64>, depth: usize) -> f64 {
         return candidate;
     }
 
-    let ok = lanes.iter().all(|lane| (lane - candidate).abs() >= 10.0);
+    let ok = lanes
+        .iter()
+        .all(|lane| (lane - candidate).abs() >= ARROW_LANE_GAP);
     if ok {
         lanes.push(candidate);
         return candidate;
@@ -189,8 +195,86 @@ fn find_lane(y1: f64, y2: f64, lanes: &mut Vec<f64>, depth: usize) -> f64 {
 
 struct ArrowRouting<'a> {
     lanes: Vec<f64>,
+    branch_lane_count: usize,
+    vertical_tags: Vec<Box2D<f64>>,
     direction: &'a str,
     typography: &'a GitGraphTypographyThemePlan,
+}
+
+fn nearest_free_lane(
+    preferred: f64,
+    min_x: f64,
+    max_x: f64,
+    blocked: &mut [(f64, f64)],
+) -> Option<f64> {
+    blocked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut best: Option<f64> = None;
+    let mut start = min_x;
+    for (lo, hi) in blocked.iter().copied().chain([(max_x, max_x)]) {
+        let end = lo.min(max_x);
+        if start <= end {
+            let lane = preferred.clamp(start, end);
+            if best.is_none_or(|best| (lane - preferred).abs() < (best - preferred).abs()) {
+                best = Some(lane);
+            }
+        }
+        start = start.max(hi);
+        if start > max_x {
+            break;
+        }
+    }
+    best
+}
+
+fn native_vertical_bypass_lane(
+    p1: CommitPosition,
+    p2: CommitPosition,
+    routing: &mut ArrowRouting<'_>,
+) -> f64 {
+    let (left, right) = if p1.x < p2.x { (p1, p2) } else { (p2, p1) };
+    let top = left.y.min(right.y);
+    let bottom = left.y.max(right.y);
+    let bend = COMMIT_RADIUS.min((bottom - top) / 2.0);
+    let mut min_x = left.x + ARROW_LANE_GAP;
+    let mut max_x = right.x - ARROW_LANE_GAP;
+    let mut blocked = Vec::new();
+    for tag in &routing.vertical_tags {
+        if tag.max.x <= left.x || tag.min.x >= right.x || tag.max.y <= top || tag.min.y >= bottom {
+            continue;
+        }
+        // An obstacle on an endpoint row also limits that horizontal leg.
+        if tag.min.y < left.y && left.y < tag.max.y {
+            max_x = max_x.min(tag.min.x);
+        }
+        if tag.min.y < right.y && right.y < tag.max.y {
+            min_x = min_x.max(tag.max.x);
+        }
+        blocked.push((tag.min.x - bend, tag.max.x + bend));
+    }
+
+    if blocked.is_empty() {
+        return find_lane(left.x, right.x, &mut routing.lanes, 0);
+    }
+
+    let preferred = left.x.midpoint(right.x);
+    let occupied = |axis: &f64| (axis - ARROW_LANE_GAP, axis + ARROW_LANE_GAP);
+    let (branches, bypasses) = routing.lanes.split_at(routing.branch_lane_count);
+    blocked.extend(branches.iter().map(occupied));
+    let Some(clear_lane) = nearest_free_lane(preferred, min_x, max_x, &mut blocked) else {
+        return find_lane(left.x, right.x, &mut routing.lanes, 0);
+    };
+    // In a crowded gap, sharing a bypass lane keeps the tag and branch axes clear.
+    let lane = if bypasses
+        .iter()
+        .any(|axis| (axis - clear_lane).abs() < ARROW_LANE_GAP)
+    {
+        blocked.extend(bypasses.iter().map(occupied));
+        nearest_free_lane(preferred, min_x, max_x, &mut blocked).unwrap_or(clear_lane)
+    } else {
+        clear_lane
+    };
+    routing.lanes.push(lane);
+    lane
 }
 
 fn native_lr_tag_lead(typography: &GitGraphTypographyThemePlan, tags: &[String]) -> f64 {
@@ -211,7 +295,7 @@ fn native_arrow_path(
     secondary_merge: bool,
     lead: f64,
     vertical: bool,
-    lanes: &mut Vec<f64>,
+    routing: &mut ArrowRouting<'_>,
 ) -> String {
     if p1.x == p2.x || p1.y == p2.y {
         return format!("M {} {} L {} {}", p1.x, p1.y, p2.x, p2.y);
@@ -221,10 +305,10 @@ fn native_arrow_path(
     let points = if bypass {
         // Occupancy is a branch-axis coordinate in every orientation.
         if vertical {
-            let lane = find_lane(p1.x.min(p2.x), p1.x.max(p2.x), lanes, 0);
+            let lane = native_vertical_bypass_lane(p1, p2, routing);
             [p1, point2(lane, p1.y), point2(lane, p2.y), p2, p2]
         } else {
-            let lane = find_lane(p1.y.min(p2.y), p1.y.max(p2.y), lanes, 0);
+            let lane = find_lane(p1.y.min(p2.y), p1.y.max(p2.y), &mut routing.lanes, 0);
             [
                 p1,
                 point2(p1.x, lane),
@@ -314,7 +398,7 @@ fn draw_arrow(
             secondary_merge,
             lead,
             vertical,
-            &mut routing.lanes,
+            routing,
         )
     } else {
         classic_arrow_path(
@@ -702,23 +786,40 @@ pub(super) fn layout_gitgraph_diagram_typed(
     let use_redux_geometry = typography_theme.css_binding().use_redux_geometry;
     let native = typography_theme.native();
     let vertical = direction == "TB" || direction == "BT";
+    let mirror_parallel_bt_axis = direction == "BT" && parallel_commits;
 
     // Upstream gitGraph uses SVG `getBBox()` probes for branch label widths and heights while the
     // `drawText(...)` nodes inherit Mermaid's global font config. Preparation resolves that
     // inheritance once so layout and the terminal stylesheet cannot diverge.
     let label_style = typography_theme.branch_label_style();
     let mut tag_branch_gaps: HashMap<&str, f64> = HashMap::new();
+    let mut relative_tag_bounds = Vec::new();
     if let Some(native) = native.filter(|_| vertical) {
+        let commit_offset = if mirror_parallel_bt_axis {
+            0.0
+        } else {
+            LAYOUT_OFFSET
+        };
+        let stroke_clearance = native.tag_stroke_clearance();
         for commit in model
             .commits
             .iter()
             .filter(|commit| !commit.tags.is_empty())
         {
             let size = typography_theme.native_tag_stack_size(&commit.tags);
-            let reach = size.vertical_right_reach(native.stroke_width, commit.tags.len());
-            let gap = reach + ARROW_RADIUS + native.stroke_width + PADDING_Y;
+            let bounds =
+                size.native_vertical_stack_bounds(native, commit_offset, commit.tags.len());
+            let gap = bounds.max.x
+                + COMMIT_RADIUS
+                + ARROW_LANE_GAP
+                + native.stroke_width.max(stroke_clearance)
+                + PADDING_Y;
             let branch_gap = tag_branch_gaps.entry(&commit.branch).or_default();
             *branch_gap = branch_gap.max(gap);
+            relative_tag_bounds.push((
+                commit.id.as_str(),
+                bounds.inflate(stroke_clearance + PADDING_Y, stroke_clearance),
+            ));
         }
     }
 
@@ -763,7 +864,6 @@ pub(super) fn layout_gitgraph_diagram_typed(
     commit_order.sort_by_key(|c| c.seq);
 
     let mut sorted_keys: Vec<&str> = commit_order.iter().map(|c| c.id.as_str()).collect();
-    let mirror_parallel_bt_axis = direction == "BT" && parallel_commits;
     let parent_direction = if mirror_parallel_bt_axis && native.is_some() {
         // The native BT pass still places commits in chronological order before mirroring.
         "TB"
@@ -900,8 +1000,14 @@ pub(super) fn layout_gitgraph_diagram_typed(
     } else {
         Vec::new()
     };
+    let vertical_tags = relative_tag_bounds
+        .into_iter()
+        .filter_map(|(id, bounds)| Some(bounds.translate(commit_pos.get(id)?.to_vector())))
+        .collect();
     let mut routing = ArrowRouting {
+        branch_lane_count: lanes.len(),
         lanes,
+        vertical_tags,
         direction: &direction,
         typography: typography_theme,
     };

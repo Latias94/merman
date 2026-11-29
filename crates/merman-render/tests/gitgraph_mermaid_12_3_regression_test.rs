@@ -1,4 +1,4 @@
-use kurbo::{Affine, BezPath, Line, PathSeg, Point, Shape};
+use kurbo::{Affine, BezPath, Line, ParamCurve, PathSeg, Point, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::families::git_graph::GitGraphDiagramModel;
 use merman_model::presentation::RenderSemanticModel;
@@ -169,6 +169,45 @@ fn native_vertical_bypass_uses_the_free_branch_midpoint() {
             "{direction}: expected bypass at x={midpoint}, got {}",
             path.to_svg()
         );
+    }
+}
+
+#[test]
+fn native_vertical_bypasses_clear_the_rendered_tag_stacks() {
+    for direction in ["TB", "BT"] {
+        let sources = [
+            format!(
+                "gitGraph {direction}:\ncommit id:\"base\" tag:\"release\"\n\
+                 branch side\ncommit id:\"fork\"\nmerge main id:\"join\"\n"
+            ),
+            configured(
+                json!({"gitGraph": {"mainBranchOrder": 2, "rotateCommitLabel": false}}),
+                &format!(
+                    "gitGraph {direction}:\ncommit id:\"base\"\nbranch side order: 1\n\
+                     checkout main\ncommit id:\"other\"\ncheckout side\n\
+                     commit id:\"join\" tag:\"stable release package\" tag:\"second\"\n"
+                ),
+            ),
+            format!(
+                "gitGraph {direction}:\ncommit id:\"base\"\nbranch side\ncommit id:\"fork\"\n\
+                 merge main id:\"join\"\ncheckout main\n\
+                 commit id:\"after\" tag:\"stable release package\" tag:\"second\"\n"
+            ),
+        ];
+        for source in sources {
+            let (_, layout, svg) = inspect_native(&source);
+            let document = roxmltree::Document::parse(&svg).unwrap();
+            let path = svg_arrow(&document, &layout, "base", "join");
+            let bounds = path.bounding_box();
+            let start = path.segments().next().unwrap().start();
+            let end = path.segments().last().unwrap().end();
+            assert!(bounds.x0 >= start.x.min(end.x) && bounds.x1 <= start.x.max(end.x));
+            let polygons = tag_polygons(&document).collect::<Vec<_>>();
+            assert!(!polygons.is_empty());
+            for points in polygons {
+                assert_arrow_clears_tag(&path, &points);
+            }
+        }
     }
 }
 

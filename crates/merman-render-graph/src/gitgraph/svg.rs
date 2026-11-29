@@ -30,8 +30,8 @@ use super::{
         gitgraph_lr_branch_spine_y, resolve_gitgraph_title,
     },
     tags::{
-        GitGraphTagSize, LR_TAG_OFFSET, PADDING_X as PX, PADDING_Y as PY, TAG_NOTCH,
-        TAG_STACK_STEP, VERTICAL_TAG_TRANSLATION, gitgraph_commit_tag_label_height_px,
+        GitGraphTagSize, LR_TAG_OFFSET, PADDING_X as PX, PADDING_Y as PY, TAG_STACK_STEP,
+        VERTICAL_TAG_TRANSLATION, gitgraph_commit_tag_label_height_px,
         gitgraph_commit_tag_label_width_px,
     },
     typography::{gitgraph_commit_label_is_visible, gitgraph_tags_in_output_order},
@@ -1222,10 +1222,6 @@ fn render_gitgraph_diagram_svg_with_accessibility(
             let lr_vertical_offset = native.map_or(LR_TAG_OFFSET, |theme| {
                 stack_size.lr_vertical_offset(theme.stroke_width)
             });
-            let vertical_translation_y = native.map_or(VERTICAL_TAG_TRANSLATION, |theme| {
-                let clearance = (theme.stroke_width + theme.connector_width) / 2.0 + PY;
-                stack_size.vertical_translation_y(c.y - c.pos, clearance)
-            });
             for (i, (tag_value, bbox_w)) in tags.into_iter().enumerate() {
                 let y_off = i as f64 * stack_step;
 
@@ -1236,32 +1232,29 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                     } else {
                         c.pos + y_off
                     };
-                    let translation_x = native.map_or(VERTICAL_TAG_TRANSLATION, |theme| {
-                        stack_size.vertical_translation_x(theme.stroke_width, i)
-                    });
-                    let points = format!(
-                        "{} {} {} {} {} {} {} {} {} {} {} {}",
-                        fmt(c.x),
-                        fmt(y_origin + 2.0),
-                        fmt(c.x),
-                        fmt(y_origin - 2.0),
-                        fmt(c.x + TAG_NOTCH),
-                        fmt(y_origin - h2 - 2.0),
-                        fmt(c.x + TAG_NOTCH + max_w + PX),
-                        fmt(y_origin - h2 - 2.0),
-                        fmt(c.x + TAG_NOTCH + max_w + PX),
-                        fmt(y_origin + h2 + 2.0),
-                        fmt(c.x + TAG_NOTCH),
-                        fmt(y_origin + h2 + 2.0)
+                    let translation = native.map_or(
+                        vec2(VERTICAL_TAG_TRANSLATION, VERTICAL_TAG_TRANSLATION),
+                        |theme| stack_size.native_vertical_translation(theme, c.y - c.pos, i),
                     );
+                    let mut points = String::new();
+                    for (index, point) in stack_size
+                        .vertical_outline(point2(c.x, y_origin))
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if index > 0 {
+                            points.push(' ');
+                        }
+                        let _ = write!(points, "{} {}", fmt(point.x), fmt(point.y));
+                    }
                     let poly_t = format!(
                         "translate({},{}) rotate(45, {},{})",
-                        fmt(translation_x),
-                        fmt(vertical_translation_y),
+                        fmt(translation.x),
+                        fmt(translation.y),
                         fmt(c.x),
                         fmt(c.pos)
                     );
-                    let text_translation = vec2(translation_x + PY, vertical_translation_y + PY);
+                    let text_translation = translation + vec2(PY, PY);
                     let text_t = format!(
                         "translate({},{}) rotate(45, {},{})",
                         fmt(text_translation.x),

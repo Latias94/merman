@@ -1,8 +1,12 @@
 use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
 
+use euclid::{
+    default::{Box2D, Point2D, Vector2D},
+    point2, vec2,
+};
 use merman_render_core::text::{TextMeasurer, TextStyle};
 
-use super::layout::COMMIT_RADIUS;
+use super::{GitGraphNativeStyle, layout::COMMIT_RADIUS};
 
 pub(super) const PADDING_X: f64 = 4.0;
 pub(super) const PADDING_Y: f64 = 2.0;
@@ -76,20 +80,53 @@ impl GitGraphTagSize {
         (-PADDING_Y).min(TAG_NOTCH - self.height / 2.0 - PADDING_Y) * FRAC_1_SQRT_2
     }
 
-    pub(super) fn vertical_translation_x(self, stroke: f64, index: usize) -> f64 {
-        let first =
-            VERTICAL_TAG_TRANSLATION.max(COMMIT_RADIUS + stroke - self.vertical_near_corner());
+    pub(super) fn vertical_outline(self, origin: Point2D<f64>) -> [Point2D<f64>; 6] {
+        let notch_x = origin.x + TAG_NOTCH;
+        let right_x = notch_x + self.width + PADDING_X;
+        let top = origin.y - self.height / 2.0 - PADDING_Y;
+        let bottom = origin.y + self.height / 2.0 + PADDING_Y;
+        [
+            point2(origin.x, origin.y + PADDING_Y),
+            point2(origin.x, origin.y - PADDING_Y),
+            point2(notch_x, top),
+            point2(right_x, top),
+            point2(right_x, bottom),
+            point2(notch_x, bottom),
+        ]
+    }
+
+    pub(super) fn native_vertical_translation(
+        self,
+        theme: &GitGraphNativeStyle,
+        commit_offset: f64,
+        index: usize,
+    ) -> Vector2D<f64> {
+        let near_corner = self.vertical_near_corner();
+        let first_x =
+            VERTICAL_TAG_TRANSLATION.max(COMMIT_RADIUS + theme.stroke_width - near_corner);
         // A horizontal step projects onto the tag's 45-degree normal.
-        first + index as f64 * self.stack_step(stroke) * SQRT_2
+        let x = first_x + index as f64 * self.stack_step(theme.stroke_width) * SQRT_2;
+        let y = VERTICAL_TAG_TRANSLATION
+            .max(commit_offset + (theme.tag_stroke_clearance() + PADDING_Y) - near_corner);
+        vec2(x, y)
     }
 
-    pub(super) fn vertical_translation_y(self, commit_offset: f64, clearance: f64) -> f64 {
-        VERTICAL_TAG_TRANSLATION.max(commit_offset + clearance - self.vertical_near_corner())
-    }
-
-    pub(super) fn vertical_right_reach(self, stroke: f64, count: usize) -> f64 {
-        let right_in_rotation = TAG_NOTCH + self.width + PADDING_X + self.height / 2.0 + PADDING_Y;
-        self.vertical_translation_x(stroke, count.saturating_sub(1))
-            + right_in_rotation * FRAC_1_SQRT_2
+    pub(super) fn native_vertical_stack_bounds(
+        self,
+        theme: &GitGraphNativeStyle,
+        commit_offset: f64,
+        count: usize,
+    ) -> Box2D<f64> {
+        let first = self.native_vertical_translation(theme, commit_offset, 0);
+        let last = self.native_vertical_translation(theme, commit_offset, count.saturating_sub(1));
+        // Project the same outline the SVG rotates, relative to the commit center.
+        let mut bounds = Box2D::from_points(self.vertical_outline(Point2D::origin()).map(|p| {
+            point2(
+                first.x + (p.x - p.y) * FRAC_1_SQRT_2,
+                first.y - commit_offset + (p.x + p.y) * FRAC_1_SQRT_2,
+            )
+        }));
+        bounds.max.x += last.x - first.x;
+        bounds
     }
 }

@@ -14,6 +14,6 @@ On a fully transparent Shoal canvas, automatic native captions in Flowchart, Age
 
 State, Usecase, and Block apply Theme v2 connector geometry, sketch strokes, and ordinary arrowheads. Usecase honors an explicit `flowchart.curve` with Shoal and Dagre and leaves a clear window in the edge layer when the label background is transparent. Native Usecase SVG labels use the font resolved by layout, including in rasterizers without CSS custom property support. Relationship markers with a family-specific meaning, such as Usecase generalization, keep their shape.
 
-GitGraph measures tags to space vertical branches and route incoming connections from upper branches clear of their destination tags in left-to-right diagrams. In Theme v2, `gitGraph.titleTopMargin` sets the gap between the measured title and diagram, with a minimum of zero.
+GitGraph spaces vertical branches and routes their bypasses using the measured, rotated tag outlines. In left-to-right diagrams, incoming connections from upper branches approach beside their destination tags. In Theme v2, `gitGraph.titleTopMargin` sets the gap between the measured title and diagram, with a minimum of zero.
 
 [Theme authoring and selection](custom-diagram-themes.md)
