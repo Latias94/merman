@@ -21,6 +21,8 @@ use merman_model::OperationPhase;
 use merman_model::presentation::PresentationConfig;
 
 use super::MathRenderer;
+#[cfg(feature = "math")]
+use super::RatexMathLineMetrics;
 #[cfg(any(test, feature = "math", feature = "test-support"))]
 use crate::html::{HtmlOutputError, HtmlSanitizeSink};
 use crate::resources::{
@@ -437,15 +439,8 @@ impl fmt::Debug for ConfiguredMathBackend {
 #[cfg(feature = "math")]
 enum MathLabelClassification {
     NotMath,
-    Pure(Vec<ClassifiedPureMathLine>),
+    Pure(Vec<Vec<String>>),
     Mixed(Vec<ClassifiedMathLine>),
-}
-
-#[cfg(feature = "math")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ClassifiedPureMathLine {
-    Formula(String),
-    Empty,
 }
 
 #[cfg(feature = "math")]
@@ -475,22 +470,22 @@ fn classify_math_label(
     };
     let mut mixed_lines = Vec::new();
     let mut saw_math = false;
-    let mut all_nonempty_lines_are_formulas = true;
+    let mut all_lines_are_pure = true;
 
     for raw_line in crate::text::split_mermaid_common_br_lines(&normalized) {
         if let Some(work_meter) = work_meter {
             work_meter.checkpoint(OperationPhase::Layout)?;
             work_meter.charge(1usize.saturating_add(raw_line.len() / 64))?;
         }
-        let trimmed = raw_line.trim();
-        let parsed = super::parse_delimited_math_line(raw_line);
-        let is_pure_formula = parsed.as_ref().is_some_and(|parsed| {
-            parsed.fragments.len() == 1
-                && parsed.fragments[0].leading_text.trim().is_empty()
-                && parsed.trailing_text.trim().is_empty()
-        });
-        if let Some(parsed) = parsed {
+        if let Some(parsed) = super::parse_delimited_math_line(raw_line) {
             saw_math = true;
+            // The browser flex row gives no space to whitespace-only text between formulas.
+            all_lines_are_pure &= parsed.fragments[0].leading_text.trim().is_empty()
+                && parsed.trailing_text.trim().is_empty()
+                && parsed.fragments[1..].iter().all(|fragment| {
+                    crate::text::trim_html_collapsible_ascii_whitespace(fragment.leading_text)
+                        .is_empty()
+                });
             let mut segments =
                 Vec::with_capacity(parsed.fragments.len().saturating_mul(2).saturating_add(1));
             for fragment in parsed.fragments {
@@ -506,6 +501,7 @@ fn classify_math_label(
             }
             mixed_lines.push(ClassifiedMathLine { segments });
         } else {
+            all_lines_are_pure &= raw_line.trim().is_empty();
             mixed_lines.push(ClassifiedMathLine {
                 segments: (!raw_line.is_empty())
                     .then(|| ClassifiedMathSegment::Text(raw_line.to_owned()))
@@ -513,30 +509,21 @@ fn classify_math_label(
                     .collect(),
             });
         }
-        if trimmed.is_empty() {
-            continue;
-        }
-        if !is_pure_formula {
-            all_nonempty_lines_are_formulas = false;
-        }
     }
 
     Ok(if !saw_math {
         MathLabelClassification::NotMath
-    } else if all_nonempty_lines_are_formulas {
+    } else if all_lines_are_pure {
         let lines = mixed_lines
             .into_iter()
             .map(|line| {
                 line.segments
                     .into_iter()
-                    .find_map(|segment| match segment {
+                    .filter_map(|segment| match segment {
                         ClassifiedMathSegment::Formula(formula) => Some(formula),
                         ClassifiedMathSegment::Text(_) => None,
                     })
-                    .map_or(
-                        ClassifiedPureMathLine::Empty,
-                        ClassifiedPureMathLine::Formula,
-                    )
+                    .collect()
             })
             .collect();
         MathLabelClassification::Pure(lines)
@@ -994,8 +981,12 @@ fn prepare_compiled_ratex(
 }
 
 #[cfg(feature = "math")]
+const FORMULA_ROW_OPEN: &str =
+    r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;">"#;
+
+#[cfg(feature = "math")]
 fn prepare_compiled_ratex_pure_html_label(
-    lines: Vec<ClassifiedPureMathLine>,
+    lines: Vec<Vec<String>>,
     request: PrepareMathLabelRequest<'_>,
     color: ratex_types::Color,
     work_meter: &OperationWorkMeter,
@@ -1009,66 +1000,76 @@ fn prepare_compiled_ratex_pure_html_label(
     let line_count = lines.len();
     let mut native_lines = Vec::with_capacity(line_count);
 
-    for line in lines {
-        match line {
-            ClassifiedPureMathLine::Formula(formula) => {
-                charge_formula_work(Some(work_meter), &formula)?;
-                let Some(rendered) = render_compiled_ratex_formula(&formula, Some(color)) else {
-                    return Ok(None);
-                };
-                let line_width_px = rendered.width_em * font_size_px;
-                let line_height_px = rendered.height_em * font_size_px;
-                let line_y_px = height_px;
-                width_px = width_px.max(line_width_px);
-                height_px += line_height_px;
-                max_line_height_px = max_line_height_px.max(line_height_px);
-                max_math_height_px = max_math_height_px.max(line_height_px);
-                let Some(native_line) =
-                    positioned_ratex_svg(&rendered, 0.0, line_y_px, line_width_px, line_height_px)
-                else {
-                    return Ok(None);
-                };
-                let appended_bytes = r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;"></div>"#
-                    .len()
-                    .saturating_add(rendered.svg.len());
-                preflight_raw_math_output(
-                    request,
-                    work_meter,
-                    browser_html.len().saturating_add(appended_bytes),
-                )?;
-                let _ = write!(
-                    &mut browser_html,
-                    r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;">{}</div>"#,
-                    rendered.svg
-                );
-                native_lines.push((line_width_px, native_line));
-            }
-            ClassifiedPureMathLine::Empty => {
-                let line_height_px = match request.shell {
-                    MathLabelShell::Flowchart => {
-                        crate::text::flowchart_html_line_height_px(font_size_px)
-                    }
-                    MathLabelShell::Sequence => {
-                        crate::text::sequence_text_line_step_px(font_size_px)
-                    }
-                };
-                height_px += line_height_px;
-                max_line_height_px = max_line_height_px.max(line_height_px);
-                let line_height = format_number(line_height_px);
-                let appended_bytes = r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;height:px;"></div>"#
-                    .len()
-                    .saturating_add(line_height.len());
-                preflight_raw_math_output(
-                    request,
-                    work_meter,
-                    browser_html.len().saturating_add(appended_bytes),
-                )?;
-                let _ = write!(
-                    &mut browser_html,
-                    r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;height:{line_height}px;"></div>"#,
-                );
-            }
+    for formulas in lines {
+        if formulas.is_empty() {
+            let line_height_px = match request.shell {
+                MathLabelShell::Flowchart => {
+                    crate::text::flowchart_html_line_height_px(font_size_px)
+                }
+                MathLabelShell::Sequence => crate::text::sequence_text_line_step_px(font_size_px),
+            };
+            height_px += line_height_px;
+            max_line_height_px = max_line_height_px.max(line_height_px);
+            let line_height = format_number(line_height_px);
+            let appended_bytes = r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;height:px;"></div>"#
+                .len()
+                .saturating_add(line_height.len());
+            preflight_raw_math_output(
+                request,
+                work_meter,
+                browser_html.len().saturating_add(appended_bytes),
+            )?;
+            let _ = write!(
+                &mut browser_html,
+                r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;height:{line_height}px;"></div>"#,
+            );
+            continue;
         }
+
+        let mut row = RatexMathLineMetrics::default();
+        let mut positioned = Vec::with_capacity(formulas.len());
+        let mut row_browser_bytes = FORMULA_ROW_OPEN.len() + "</div>".len();
+        for formula in formulas {
+            charge_formula_work(Some(work_meter), &formula)?;
+            let Some(rendered) = render_compiled_ratex_formula(&formula, Some(color)) else {
+                return Ok(None);
+            };
+            let formula_width = rendered.width_em * font_size_px;
+            let formula_height = rendered.height_em * font_size_px;
+            let x = row.append(formula_width, formula_height);
+            row_browser_bytes = row_browser_bytes.saturating_add(rendered.svg.len());
+            preflight_raw_math_output(
+                request,
+                work_meter,
+                browser_html.len().saturating_add(row_browser_bytes),
+            )?;
+            positioned.push((rendered, x, formula_width, formula_height));
+        }
+
+        browser_html.push_str(FORMULA_ROW_OPEN);
+        let mut native_line = String::new();
+        for (rendered, x, formula_width, formula_height) in positioned {
+            let y = height_px + (row.height - formula_height) / 2.0;
+            if write_positioned_ratex_svg(
+                &mut native_line,
+                &rendered,
+                x,
+                y,
+                formula_width,
+                formula_height,
+            )
+            .is_none()
+            {
+                return Ok(None);
+            }
+            browser_html.push_str(&rendered.svg);
+        }
+        browser_html.push_str("</div>");
+        native_lines.push((row.width, native_line));
+        width_px = width_px.max(row.width);
+        height_px += row.height;
+        max_line_height_px = max_line_height_px.max(row.height);
+        max_math_height_px = max_math_height_px.max(row.height);
     }
 
     let metrics = TextMetrics {
@@ -1094,24 +1095,27 @@ fn prepare_compiled_ratex_pure_html_label(
 }
 
 #[cfg(feature = "math")]
-fn positioned_ratex_svg(
+fn write_positioned_ratex_svg(
+    out: &mut String,
     rendered: &CompiledRatexFormula,
     x_px: f64,
     y_px: f64,
     width_px: f64,
     height_px: f64,
-) -> Option<String> {
+) -> Option<()> {
     let open_end = rendered.svg.find('>')?;
     let body = rendered.svg.get(open_end + 1..)?.strip_suffix("</svg>")?;
     let document = roxmltree::Document::parse(&rendered.svg).ok()?;
     let view_box = document.root_element().attribute("viewBox")?;
-    Some(format!(
+    write!(
+        out,
         r#"<svg xmlns="http://www.w3.org/2000/svg" x="{}" y="{}" width="{}" height="{}" viewBox="{view_box}">{body}</svg>"#,
         format_number(x_px),
         format_number(y_px),
         format_number(width_px),
         format_number(height_px),
-    ))
+    )
+    .ok()
 }
 
 #[cfg(feature = "math")]
@@ -1248,13 +1252,12 @@ fn prepare_compiled_ratex_mixed_html_label(
 
         let mut line_width_px = 0.0_f64;
         let mut line_height_px = 0.0_f64;
-        const MIXED_LINE_OPEN: &str = r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;">"#;
         preflight_raw_math_output(
             request,
             work_meter,
-            browser_html.len().saturating_add(MIXED_LINE_OPEN.len()),
+            browser_html.len().saturating_add(FORMULA_ROW_OPEN.len()),
         )?;
-        browser_html.push_str(MIXED_LINE_OPEN);
+        browser_html.push_str(FORMULA_ROW_OPEN);
         for segment in line.segments {
             match segment {
                 ClassifiedMathSegment::Text(text) => {
@@ -1338,7 +1341,7 @@ fn charge_formula_work(
 }
 
 #[cfg(feature = "math")]
-pub(super) fn compiled_ratex_math_only_lines(text: &str) -> Option<Vec<ClassifiedPureMathLine>> {
+pub(super) fn compiled_ratex_math_only_lines(text: &str) -> Option<Vec<Vec<String>>> {
     let MathLabelClassification::Pure(lines) = classify_math_label(text, None).ok()? else {
         return None;
     };
@@ -1527,6 +1530,208 @@ mod tests {
         );
     }
 
+    #[cfg(all(feature = "math", feature = "prepared-math-svg"))]
+    #[test]
+    fn compiled_adjacent_formulas_project_as_one_colored_label() {
+        use crate::math::{
+            PREPARED_MATH_NATIVE_CLASS, PreparedMathEvidenceLease, PreparedMathOccurrenceId,
+            PreparedMathTerminalReceipt, project_prepared_math_with_checkpoints,
+        };
+        use merman_model::family::DiagramFamilyId;
+
+        let config = test_presentation_config(serde_json::json!({ "securityLevel": "loose" }));
+        let style = TextStyle::default();
+        let family = DiagramFamilyId::FLOWCHART;
+        let occurrence_id = PreparedMathOccurrenceId::indexed(family, "node-label", 0);
+        let request = PrepareMathLabelRequest::flowchart(
+            r"$$\frac{1}{2}$$$$\textcolor{#ffd700}{\sum_{k=1}^{n}k}$$",
+            &config,
+            &style,
+            "#ddeeff",
+            None,
+            WrapMode::HtmlLike,
+        )
+        .with_occurrence_id(&occurrence_id);
+        let backend = ConfiguredMathBackend::compiled_ratex();
+        let outcome = backend.prepare(request, &meter()).unwrap();
+        let prepared = outcome.prepared().expect("prepare two pure formulas");
+        assert_eq!(prepared.metrics().line_count, 1);
+        assert!(
+            prepared
+                .browser_xhtml()
+                .contains(r#"data-merman-prepared-math-native="v1""#)
+        );
+        assert_eq!(prepared.browser_xhtml().matches("<svg ").count(), 2);
+
+        let projection = prepared.native_projection().unwrap();
+        let evidence = PreparedMathEvidenceLease::with_native_projections(
+            vec![(prepared.expectation(1).unwrap(), Some(projection.clone()))],
+            Vec::new(),
+        );
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><switch {PREPARED_MATH_TERMINAL_SWITCH_ATTRIBUTE}><foreignObject width="{}" height="{}"><div xmlns="http://www.w3.org/1999/xhtml">{}</div></foreignObject><text>fallback</text></switch></svg>"#,
+            projection.width_px(),
+            projection.height_px(),
+            prepared.browser_xhtml()
+        );
+        let projected = project_prepared_math_with_checkpoints(
+            &svg,
+            Some(family),
+            Some(&evidence),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        let output = roxmltree::Document::parse(&projected).unwrap();
+        let formulas = output
+            .descendants()
+            .filter(|node| node.has_tag_name("svg") && node.parent_element().is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(formulas.len(), 2);
+        for (formula, expected_fill) in formulas
+            .iter()
+            .zip(["rgba(221,238,255,1)", "rgba(255,215,0,1)"])
+        {
+            assert!(
+                formula
+                    .descendants()
+                    .any(|node| node.attribute("fill") == Some(expected_fill))
+            );
+        }
+        let position = |node: roxmltree::Node<'_, '_>, attribute| {
+            node.attribute(attribute).unwrap().parse::<f64>().unwrap()
+        };
+        let first_width = position(formulas[0], "width");
+        let first_height = position(formulas[0], "height");
+        let second_height = position(formulas[1], "height");
+        assert_eq!(position(formulas[0], "x"), 0.0);
+        assert_eq!(position(formulas[1], "x"), first_width);
+        assert!(
+            (projection.width_px() - first_width - position(formulas[1], "width")).abs() < 1e-5
+        );
+        assert_eq!(projection.height_px(), first_height.max(second_height));
+        assert!(
+            (position(formulas[0], "y") - (projection.height_px() - first_height) / 2.0).abs()
+                < 1e-5
+        );
+        assert!(
+            (position(formulas[1], "y") - (projection.height_px() - second_height) / 2.0).abs()
+                < 1e-5
+        );
+        assert!(!projected.contains("<foreignObject") && !projected.contains("<switch"));
+        assert_eq!(
+            output
+                .descendants()
+                .filter(|node| node.attribute("class") == Some(PREPARED_MATH_NATIVE_CLASS))
+                .count(),
+            1
+        );
+        assert_eq!(
+            PreparedMathTerminalReceipt::from_terminal_svg(&projected, &evidence)
+                .unwrap()
+                .unwrap()
+                .occurrence_count(),
+            1
+        );
+
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 3)
+            .unwrap();
+        let limited = Arc::new(OperationWorkMeter::new(policy));
+        let error = backend.prepare(request, &limited).unwrap_err();
+        let OperationWorkError::ResourceLimitExceeded(error) = error else {
+            panic!("expected the second formula to exceed the layout work limit");
+        };
+        assert_eq!(error.actual, 4);
+    }
+
+    #[cfg(feature = "math")]
+    #[test]
+    fn compiled_formula_rows_with_whitespace_share_browser_and_native_metrics() {
+        let config = test_presentation_config(serde_json::json!({ "securityLevel": "loose" }));
+        let style = TextStyle {
+            font_size: 20.0,
+            ..TextStyle::default()
+        };
+        let source = " $$x$$ \t $$y^2$$ <br> \t</BR > $$z$$  ";
+        let backend = ConfiguredMathBackend::compiled_ratex();
+        let prepare = |text| {
+            backend
+                .prepare(
+                    PrepareMathLabelRequest::sequence(text, &config, &style, "#334155"),
+                    &meter(),
+                )
+                .unwrap()
+        };
+        let outcome = prepare(source);
+        let prepared = outcome
+            .prepared()
+            .expect("prepare whitespace-separated formula rows");
+        let single_metrics = |text| prepare(text).prepared().unwrap().metrics();
+        let x = single_metrics("$$x$$");
+        let y = single_metrics("$$y^2$$");
+        let z = single_metrics("$$z$$");
+        let first_row_height = x.height.max(y.height);
+        let empty_row_height = crate::text::sequence_text_line_step_px(style.font_size);
+        let metrics = prepared.metrics();
+        assert_eq!(metrics.line_count, 3);
+        assert_eq!(metrics.width, (x.width + y.width).max(z.width));
+        assert_eq!(
+            metrics.height,
+            first_row_height + empty_row_height + z.height
+        );
+        assert_eq!(
+            prepared.max_math_height_px(),
+            Some(first_row_height.max(z.height))
+        );
+        assert_eq!(
+            prepared.max_line_height_px(),
+            first_row_height.max(empty_row_height).max(z.height)
+        );
+
+        let browser = roxmltree::Document::parse(prepared.browser_xhtml()).unwrap();
+        let formula_counts = browser
+            .root_element()
+            .children()
+            .filter(|node| node.has_tag_name("div"))
+            .map(|row| {
+                row.children()
+                    .filter(|node| node.has_tag_name("svg"))
+                    .count()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(formula_counts, [2, 0, 1]);
+        let native = prepared.native_projection().unwrap();
+        let native = roxmltree::Document::parse(native.svg()).unwrap();
+        let formulas = native
+            .descendants()
+            .filter(|node| node.has_tag_name("svg"))
+            .collect::<Vec<_>>();
+        assert_eq!(formulas.len(), 3);
+        let last_row_y = formulas[2].attribute("y").unwrap().parse::<f64>().unwrap();
+        assert!((last_row_y - first_row_height - empty_row_height).abs() < 1e-6);
+
+        let legacy = crate::math::RatexMathRenderer;
+        let legacy_sequence = legacy
+            .measure_sequence_html_label_with_style(source, &config, &style)
+            .expect("legacy RaTeX measures each formula row");
+        let legacy_flowchart = legacy
+            .measure_html_label(source, &config, &style, None, WrapMode::HtmlLike)
+            .expect("legacy RaTeX uses the Flowchart empty row height");
+        for legacy_metrics in [legacy_sequence, legacy_flowchart] {
+            assert_eq!(legacy_metrics.line_count, metrics.line_count);
+            assert!((legacy_metrics.width - metrics.width).abs() < 1e-6);
+        }
+        assert!((legacy_sequence.height - metrics.height).abs() < 1e-6);
+        let flowchart_empty_row = crate::text::flowchart_html_line_height_px(style.font_size);
+        assert!(
+            (legacy_flowchart.height - first_row_height - flowchart_empty_row - z.height).abs()
+                < 1e-6
+        );
+        let legacy_browser = legacy.render_html_label(source, &config).unwrap();
+        assert_eq!(legacy_browser.matches("<svg").count(), 3);
+        assert!(legacy_browser.contains("</svg> \t <svg"));
+    }
+
     #[cfg(feature = "math")]
     #[test]
     fn compiled_css_foregrounds_color_pure_and_mixed_glyphs_without_string_roundtrips() {
@@ -1687,8 +1892,8 @@ mod tests {
             };
             for (reference, html, emitted) in [
                 (
-                    "A < B $$x$$",
-                    "<span>A &lt; B</span> $$x$$",
+                    "A < B $$x$$ $$y$$",
+                    "<span>A &lt; B</span> $$x$$ $$y$$",
                     "<span>A &lt; B</span>",
                 ),
                 (
@@ -1707,6 +1912,11 @@ mod tests {
                 let reference = reference.prepared().unwrap();
                 let html = html.prepared().unwrap();
                 assert!(html.browser_xhtml().contains(emitted));
+                assert!(html.native_projection().is_none());
+                assert!(
+                    html.browser_xhtml()
+                        .contains(r#"data-merman-prepared-math-native="unavailable""#)
+                );
                 assert_eq!(html.metrics().line_count, reference.metrics().line_count);
                 assert_eq!(
                     html.metrics().width,
@@ -2017,11 +2227,7 @@ mod tests {
                 matches!(
                     classify_math_label(&format!("$$x$${br}{br}$$y$$"), None).unwrap(),
                     MathLabelClassification::Pure(lines)
-                        if lines == [
-                            ClassifiedPureMathLine::Formula("x".to_string()),
-                            ClassifiedPureMathLine::Empty,
-                            ClassifiedPureMathLine::Formula("y".to_string()),
-                        ]
+                        if lines == [vec!["x".to_string()], vec![], vec!["y".to_string()]]
                 ),
                 "pure formulas and their empty row must survive common breaks: {br:?}"
             );
@@ -2040,10 +2246,18 @@ mod tests {
                 "delimiters must not pair across common break rows: {br:?}"
             );
         }
-        assert!(matches!(
-            classify_math_label("value: $$x$$", None).unwrap(),
-            MathLabelClassification::Mixed(_)
-        ));
+        for text in [
+            "value: $$x$$",
+            "$$x$$ <b>and</b> $$y$$",
+            "$$x$$\u{a0}$$y$$",
+            "$$x$$&nbsp;$$y$$",
+            "$$x$$ $$",
+        ] {
+            assert!(matches!(
+                classify_math_label(text, None).unwrap(),
+                MathLabelClassification::Mixed(_)
+            ));
+        }
         assert!(matches!(
             classify_math_label("literal $$", None).unwrap(),
             MathLabelClassification::NotMath
