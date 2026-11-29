@@ -4,13 +4,8 @@ use merman_model::presentation::RenderSemanticModel;
 
 use merman_render_core::text::{
     DeterministicTextMeasurer, TextMeasurer, TextMetrics, TextStyle, WrapMode,
+    html_label_layout::CreateTextLayoutPolicy,
 };
-
-fn unexpected_interface(
-    _: merman_render_core::text::create_text_html::FlowchartLabelMetricsRequest<'_>,
-) -> TextMetrics {
-    panic!("this label-retention fixture contains no interfaces")
-}
 
 #[test]
 fn class_html_and_fallback_plans_enforce_retained_limits_and_release_partial_preparation() {
@@ -37,6 +32,7 @@ fn class_html_and_fallback_plans_enforce_retained_limits_and_release_partial_pre
         let RenderSemanticModel::Class(model) = parsed.model() else {
             panic!("expected Class model");
         };
+        assert_eq!(model.interfaces().len(), 0);
         let config =
             crate::test_support::presentation_config(serde_json::json!({"htmlLabels":true}));
         let typography = super::ClassTextThemePlan::resolve(None, &config);
@@ -53,7 +49,7 @@ fn class_html_and_fallback_plans_enforce_retained_limits_and_release_partial_pre
                     None,
                     &render_config,
                     uses_elk_adapter,
-                    unexpected_interface,
+                    CreateTextLayoutPolicy::NominalImages,
                     Some(&work),
                 );
                 (result, meter)
@@ -199,6 +195,7 @@ fn class_html_prepared_plans_release_on_mid_preparation_cancellation() {
     let RenderSemanticModel::Class(model) = parsed.model() else {
         panic!("expected Class model");
     };
+    assert_eq!(model.interfaces().len(), 0);
     let config = crate::test_support::presentation_config(serde_json::json!({"htmlLabels":true}));
     let typography = super::ClassTextThemePlan::resolve(None, &config);
     let render_config = super::ClassRenderConfig::resolve(&config, &typography);
@@ -219,7 +216,7 @@ fn class_html_prepared_plans_release_on_mid_preparation_cancellation() {
         None,
         &render_config,
         false,
-        unexpected_interface,
+        CreateTextLayoutPolicy::NominalImages,
         Some(&work),
     );
     assert!(matches!(
@@ -247,6 +244,7 @@ fn class_svg_prepared_labels_own_retained_bytes_and_release_partial_preparation(
     let RenderSemanticModel::Class(model) = parsed.model() else {
         panic!("expected Class model");
     };
+    assert_eq!(model.interfaces().len(), 0);
     let config = crate::test_support::presentation_config(serde_json::json!({"htmlLabels":false}));
     let typography = super::ClassTextThemePlan::resolve(None, &config);
     let render_config = super::ClassRenderConfig::resolve(&config, &typography);
@@ -262,7 +260,7 @@ fn class_svg_prepared_labels_own_retained_bytes_and_release_partial_preparation(
                 None,
                 &render_config,
                 uses_elk_adapter,
-                unexpected_interface,
+                CreateTextLayoutPolicy::NominalImages,
                 Some(&work),
             );
             (result, meter)

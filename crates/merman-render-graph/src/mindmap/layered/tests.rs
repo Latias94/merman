@@ -11,7 +11,7 @@ use merman_render_core::{
     root_svg::RootViewportContext,
     svg_css::SvgId,
     svg_output::timing::RenderTiming,
-    text::{DeterministicTextMeasurer, TextMeasurer},
+    text::{DeterministicTextMeasurer, TextMeasurer, html_label_layout::CreateTextLayoutPolicy},
 };
 use std::sync::Arc;
 
@@ -45,7 +45,7 @@ fn prepare(
             backend,
             text_measurer: measurer,
             math_renderer: None,
-            measure_math_label: |_| panic!("fixture contains no math"),
+            create_text_layout: CreateTextLayoutPolicy::NominalImages,
             work_meter: meter,
         },
     )

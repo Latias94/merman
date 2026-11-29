@@ -12,10 +12,7 @@ use merman_render_core::{
     root_svg::RootViewportContext,
     svg_css::SvgId,
     svg_output::timing::RenderTiming,
-    text::{
-        DeterministicTextMeasurer, TextMetrics, create_text_html::FlowchartLabelMetricsRequest,
-        html_label_layout::measure_flowchart_label_for_layout,
-    },
+    text::DeterministicTextMeasurer,
 };
 use roughr::core::{RoughJsSeed, RoughMathRandom, RoughRandomness};
 use serde_json::json;
@@ -78,10 +75,6 @@ fn model(parsed: &PresentationDiagram) -> &ClassDiagramModel {
     model
 }
 
-pub(super) fn measure_interface(request: FlowchartLabelMetricsRequest<'_>) -> TextMetrics {
-    measure_flowchart_label_for_layout(request, Default::default(), false)
-}
-
 fn prepare(
     parsed: &PresentationDiagram,
     work: &Arc<OperationWorkMeter>,
@@ -99,7 +92,7 @@ fn prepare(
         &DeterministicTextMeasurer::default(),
         None,
         &settings,
-        measure_interface,
+        CreateTextLayoutPolicy::NominalImages,
         &control,
         work,
     )

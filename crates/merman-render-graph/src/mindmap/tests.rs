@@ -53,10 +53,36 @@ fn mindmap_math_source_uses_its_separate_rendering_path() {
     let meter = std::sync::Arc::new(merman_render_core::resources::OperationWorkMeter::new(
         merman_render_core::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
     ));
-    let labels =
-        super::MindmapPreparedLabels::prepare(model, &parsed.metadata().effective_config, &meter)
-            .unwrap();
-    assert!(labels.xhtml_for(&model.nodes[0].id).is_none());
+    let config = &parsed.metadata().effective_config;
+    let labels = super::MindmapPreparedLabels::prepare(model, config, &meter).unwrap();
+    let node = &model.nodes[0];
+    let prepared_xhtml = labels.xhtml_for(&node.id);
+    assert!(prepared_xhtml.is_none());
+
+    let measure_without_math = |config: &PresentationConfig| {
+        super::mindmap_label_bbox_px_with_math(
+            &node.label,
+            &FixedMeasurer,
+            &super::mindmap_text_style(config.as_value()),
+            120.0,
+            config,
+            None,
+            prepared_xhtml,
+            super::CreateTextLayoutPolicy::NominalImages,
+        )
+    };
+    assert!(matches!(
+        measure_without_math(config),
+        Err(merman_render_core::Error::MissingCapability {
+            capability: merman_render_core::RenderCapability::Math,
+            diagram_type,
+        }) if diagram_type == "mindmap"
+    ));
+    let svg_config = presentation_config(serde_json::json!({
+        "htmlLabels": false,
+        "flowchart": {"htmlLabels": true}
+    }));
+    assert!(measure_without_math(&svg_config).is_ok());
 }
 
 #[test]

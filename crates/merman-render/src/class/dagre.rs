@@ -2,7 +2,7 @@
 
 use super::{ClassDiagramModel, ClassPreparedLabels, ClassRenderConfig};
 use crate::Result;
-use crate::graph_label::flowchart_label_metrics_for_layout;
+use crate::graph_label::FAMILY_CREATE_TEXT_LAYOUT;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::math::MathRenderer;
 use crate::model::ClassDiagramLayout;
@@ -29,7 +29,7 @@ pub(crate) fn layout(
         measurer,
         math_renderer,
         render_config,
-        flowchart_label_metrics_for_layout,
+        FAMILY_CREATE_TEXT_LAYOUT,
         work_control,
     )
 }
@@ -43,10 +43,5 @@ pub fn debug_build_class_diagram_dagre_graph(
     effective_config: &PresentationConfig,
     measurer: &dyn TextMeasurer,
 ) -> Result<Graph<NodeLabel, EdgeLabel, GraphLabel>> {
-    dagre::debug_build_graph(
-        model,
-        effective_config,
-        measurer,
-        flowchart_label_metrics_for_layout,
-    )
+    dagre::debug_build_graph(model, effective_config, measurer, FAMILY_CREATE_TEXT_LAYOUT)
 }

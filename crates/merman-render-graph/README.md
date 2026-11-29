@@ -11,10 +11,11 @@ supplies canonical routes and the operation context, and applies terminal SVG po
 footprints for routing and viewport geometry.
 
 The `diagram-class` feature owns Class style binding, label preparation, and complete SVG
-emission. The facade selects the layout backend and supplies measured geometry and canonical
-routes. `layout-dagre` and `layout-elk` enable the respective Class adapters. For Dagre, the
-renderer owns the typed terminal-label measurements and the solver carries only their index.
-The debug graph still exposes terminal measurements through its original metadata fields.
+emission. The facade selects the layout backend and supplies measurement services, the
+createText image-sizing policy, and canonical routes. `layout-dagre` and `layout-elk` enable
+the respective Class adapters. For Dagre, the renderer owns the typed terminal-label
+measurements and the solver carries only their index. The debug graph still exposes
+terminal measurements through its original metadata fields.
 
 The `diagram-c4` feature owns C4 style and text preparation, grid layout, and complete SVG
 emission. The facade supplies routed geometry when the operation selects Shoal.
@@ -29,8 +30,8 @@ and terminal SVG policies.
 
 The `diagram-mindmap` feature owns Mindmap styles, prepared labels, TidyTree layout, and
 complete SVG emission. Optional loader features enable Dagre, ELK, or CoSE-Bilkent layout.
-`merman-render` selects the loader, supplies operation measurement and the Swimlane service,
-and applies terminal SVG policies.
+`merman-render` selects the loader, supplies measurement services, the createText
+image-sizing policy, and the Swimlane service, and applies terminal SVG policies.
 
 The `diagram-state` feature owns State presentation binding, label measurement, and
 complete SVG emission. `merman-render` selects the layout backend, supplies its route

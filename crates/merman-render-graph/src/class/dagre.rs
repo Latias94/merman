@@ -1,8 +1,6 @@
 //! Class Dagre projection and compound namespace layout.
 
-use super::measured::{
-    MeasureInterfaceLabel, MeasuredClassDiagram, MeasuredGraph, measure_class_diagram,
-};
+use super::measured::{MeasuredClassDiagram, MeasuredGraph, measure_class_diagram};
 use super::{
     ClassDiagramLayout, ClassDiagramModel, ClassPreparedLabels, ClassRenderConfig, ClassRenderItem,
     ClassRenderRoot, ClassRenderRootId, ClassRenderTree, ClassTextThemePlan, EdgeTerminalMetrics,
@@ -16,7 +14,7 @@ use merman_model::presentation::PresentationConfig;
 use merman_render_core::graph_layout::dagre_rankdir;
 use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::math::MathRenderer;
-use merman_render_core::text::TextMeasurer;
+use merman_render_core::text::{TextMeasurer, html_label_layout::CreateTextLayoutPolicy};
 use merman_render_core::{
     Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result, layout_bounds,
 };
@@ -36,7 +34,7 @@ pub fn layout(
     measurer: &dyn TextMeasurer,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     render_config: &ClassRenderConfig,
-    measure_interface_label: MeasureInterfaceLabel,
+    interface_text_layout: CreateTextLayoutPolicy,
     work_control: &mut OperationLayoutWorkControl,
 ) -> Result<(ClassDiagramLayout, ClassPreparedLabels)> {
     let settings = render_config.layout_settings();
@@ -53,7 +51,7 @@ pub fn layout(
         math_renderer,
         render_config,
         false,
-        measure_interface_label,
+        interface_text_layout,
         Some(work_control),
     )?;
     let namespace_ids = class_namespace_ids_in_decl_order(model);
@@ -193,7 +191,7 @@ pub fn debug_build_graph(
     model: &ClassDiagramModel,
     effective_config: &PresentationConfig,
     measurer: &dyn TextMeasurer,
-    measure_interface_label: MeasureInterfaceLabel,
+    interface_text_layout: CreateTextLayoutPolicy,
 ) -> Result<ClassLayoutGraph> {
     let typography_theme = ClassTextThemePlan::resolve(None, effective_config);
     let render_config = ClassRenderConfig::resolve(effective_config, &typography_theme);
@@ -204,7 +202,7 @@ pub fn debug_build_graph(
         None,
         &render_config,
         false,
-        measure_interface_label,
+        interface_text_layout,
         None,
     )?;
     project_graph(measured.graph, TerminalMetadataTarget::Debug)

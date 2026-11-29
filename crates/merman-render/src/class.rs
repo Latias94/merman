@@ -50,7 +50,7 @@ pub(crate) fn layout_layered(
         execution.text_measurer(),
         execution.math_renderer(),
         render,
-        crate::graph_label::flowchart_label_metrics_for_layout,
+        crate::graph_label::FAMILY_CREATE_TEXT_LAYOUT,
         work,
         execution.work_meter_ref(),
     )? {
@@ -100,7 +100,7 @@ pub(crate) fn layout_grid(
         execution.text_measurer(),
         execution.math_renderer(),
         render,
-        crate::graph_label::flowchart_label_metrics_for_layout,
+        crate::graph_label::FAMILY_CREATE_TEXT_LAYOUT,
         work,
         execution.work_meter_ref(),
     )

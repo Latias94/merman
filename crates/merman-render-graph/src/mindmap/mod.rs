@@ -12,6 +12,7 @@ use merman_render_core::{
     resources::{self, OperationWorkMeter, RenderResourcePolicy},
     text::{
         self, TextMeasurer, TextStyle, WrapMode, create_text_html::FlowchartLabelMetricsRequest,
+        html_label_layout::CreateTextLayoutPolicy,
     },
 };
 use merman_theme_contract::v2::FamilyTheme;
@@ -82,9 +83,6 @@ pub struct MindmapDiagramLayout {
     pub swimlane_lanes: Vec<LayoutCluster>,
 }
 
-/// The existing Mermaid label measurement used when Mindmap HTML contains math.
-pub type MindmapMathLabelMetrics = fn(FlowchartLabelMetricsRequest<'_>) -> text::TextMetrics;
-
 /// Geometry returned by the shared Swimlane loader for already-measured Mindmap nodes.
 pub struct MindmapSwimlaneGeometry {
     pub nodes: Vec<LayoutNode>,
@@ -126,7 +124,7 @@ pub struct MindmapLayoutContext<'a> {
     pub backend: MindmapLayoutBackend<'a>,
     pub text_measurer: &'a dyn TextMeasurer,
     pub math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
-    pub measure_math_label: MindmapMathLabelMetrics,
+    pub create_text_layout: CreateTextLayoutPolicy,
     pub work_meter: &'a Arc<OperationWorkMeter>,
 }
 
@@ -442,7 +440,7 @@ fn mindmap_label_bbox_px(
         &config,
         None,
         Some(&prepared.xhtml),
-        |_| unreachable!("test label does not contain math"),
+        CreateTextLayoutPolicy::NominalImages,
     )
     .expect("measure prepared test label")
 }
@@ -459,7 +457,7 @@ fn mindmap_label_bbox_px_with_math(
     config: &PresentationConfig,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     prepared_xhtml: Option<&str>,
-    measure_math_label: MindmapMathLabelMetrics,
+    create_text_layout: CreateTextLayoutPolicy,
 ) -> Result<(f64, f64)> {
     if !config::config_effective_html_labels(config.as_value()) {
         let source = mindmap_svg_label_source(text);
@@ -500,7 +498,7 @@ fn mindmap_label_bbox_px_with_math(
         capability: RenderCapability::Math,
         diagram_type: "mindmap".to_string(),
     })?;
-    let metrics = measure_math_label(FlowchartLabelMetricsRequest {
+    let metrics = create_text_layout.measure(FlowchartLabelMetricsRequest {
         measurer,
         raw_label: mindmap_label_text_for_layout(text),
         label_type: "markdown",
@@ -757,7 +755,7 @@ fn prepare_mindmap_attempt(
             config,
             math_renderer,
             prepared_labels.xhtml_for(&n.id),
-            context.measure_math_label,
+            context.create_text_layout,
         )?;
         let (width, height, label_width, label_height) = mindmap_node_dimensions_from_label_bbox(
             n,

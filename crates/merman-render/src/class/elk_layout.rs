@@ -2,7 +2,7 @@
 
 use super::{ClassDiagramModel, ClassPreparedLabels, ClassRenderConfig};
 use crate::Result;
-use crate::graph_label::flowchart_label_metrics_for_layout;
+use crate::graph_label::FAMILY_CREATE_TEXT_LAYOUT;
 use crate::layout_backend::ElkRootAlgorithm;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::math::MathRenderer;
@@ -33,7 +33,7 @@ pub(crate) fn layout_class_diagram_elk_typed_with_config_and_operation_seed(
         operation_seed,
         algorithm.algorithm(),
         render_config,
-        flowchart_label_metrics_for_layout,
+        FAMILY_CREATE_TEXT_LAYOUT,
         work_control,
     )
 }
