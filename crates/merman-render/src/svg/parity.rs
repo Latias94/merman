@@ -952,7 +952,7 @@ fn render_builtin_family_artifact_raw(
             artifact.pair().layout(),
             artifact.pair().semantic(),
             artifact.label_sidecar(),
-            artifact.route_contract(),
+            artifact.routes(),
             artifact.style(),
             effective_config.as_value(),
             title,

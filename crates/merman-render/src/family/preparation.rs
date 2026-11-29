@@ -456,13 +456,13 @@ fn prepare_state_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    let (layout, route_contract, label_sidecar, style) =
+    let (layout, routes, label_sidecar, style) =
         crate::state::prepare_state_diagram(model, &meta.effective_config, execution)?;
     Ok(BuiltinFamilyArtifact::State(Box::new(
         StateFamilyArtifact {
             pair: FamilyPair::new(model, layout),
             label_sidecar,
-            route_contract,
+            routes,
             style,
         },
     )))

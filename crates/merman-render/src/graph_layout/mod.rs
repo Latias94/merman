@@ -84,7 +84,6 @@ pub(crate) use merman_render_flow::graph::{AxisRoutes, RouteTopology};
     feature = "diagram-er",
     feature = "diagram-flowchart",
     all(feature = "diagram-requirement", feature = "layout-shoal"),
-    feature = "diagram-state",
     feature = "diagram-swimlane"
 ))]
 pub(crate) enum RouteContract {
@@ -111,8 +110,6 @@ pub(crate) enum RouteContract {
     Layered(std::sync::Arc<merman_render_flow::layered::FlowLayeredRoutes>),
     #[cfg(all(feature = "diagram-er", feature = "layout-layered"))]
     ErLayered(std::sync::Arc<merman_render_graph::er::ErLayeredPaint>),
-    #[cfg(all(feature = "diagram-state", feature = "layout-layered"))]
-    StateLayered(std::sync::Arc<merman_render_graph::state::StateLayeredPaint>),
     #[cfg(all(
         feature = "layout-elk",
         any(
@@ -120,7 +117,6 @@ pub(crate) enum RouteContract {
             feature = "diagram-class",
             feature = "diagram-er",
             feature = "diagram-flowchart",
-            feature = "diagram-state",
             feature = "diagram-swimlane"
         )
     ))]
@@ -131,7 +127,6 @@ pub(crate) enum RouteContract {
             feature = "diagram-class",
             feature = "diagram-er",
             feature = "diagram-flowchart",
-            feature = "diagram-state",
             feature = "diagram-swimlane",
             feature = "diagram-agentflow"
         )
@@ -159,8 +154,7 @@ pub(crate) enum RouteContract {
         any(
             feature = "diagram-class",
             feature = "diagram-er",
-            feature = "diagram-requirement",
-            feature = "diagram-state"
+            feature = "diagram-requirement"
         )
     ))]
     CanonicalGraph(std::sync::Arc<canonical::CanonicalRoutes>),
@@ -172,7 +166,6 @@ pub(crate) enum RouteContract {
     feature = "diagram-er",
     feature = "diagram-flowchart",
     all(feature = "diagram-requirement", feature = "layout-shoal"),
-    feature = "diagram-state",
     feature = "diagram-swimlane"
 ))]
 impl RouteContract {
@@ -181,7 +174,6 @@ impl RouteContract {
         feature = "diagram-class",
         feature = "diagram-er",
         feature = "diagram-flowchart",
-        feature = "diagram-state",
         feature = "diagram-swimlane"
     ))]
     pub(crate) fn is_elk_parity(&self) -> bool {

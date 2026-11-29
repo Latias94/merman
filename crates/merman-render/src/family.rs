@@ -1034,7 +1034,7 @@ impl<'parsed> GanttFamilyArtifact<'parsed> {
 pub(crate) struct StateFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::state::StateDiagramRenderModel, StateDiagramLayout>,
     label_sidecar: crate::state::StateLabelSidecar,
-    route_contract: crate::graph_layout::RouteContract,
+    routes: crate::state::StateRoutes,
     style: crate::state::StateStylePlan,
 }
 
@@ -1050,8 +1050,8 @@ impl<'parsed> StateFamilyArtifact<'parsed> {
         &self.label_sidecar
     }
 
-    pub(crate) const fn route_contract(&self) -> &crate::graph_layout::RouteContract {
-        &self.route_contract
+    pub(crate) const fn routes(&self) -> &crate::state::StateRoutes {
+        &self.routes
     }
 
     pub(crate) const fn style(&self) -> &crate::state::StateStylePlan {
@@ -2214,10 +2214,7 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                 .canonical_routes()
                 .map(|routes| &routes.placement),
             #[cfg(all(feature = "layout-shoal", feature = "diagram-state"))]
-            BuiltinFamilyArtifact::State(artifact) => artifact
-                .route_contract()
-                .canonical_routes()
-                .map(|routes| &routes.placement),
+            BuiltinFamilyArtifact::State(artifact) => artifact.routes().placement(),
             #[cfg(all(feature = "layout-shoal", feature = "diagram-er"))]
             BuiltinFamilyArtifact::Er(artifact) => artifact
                 .route_contract()

@@ -6,7 +6,11 @@ use merman_model::family::DiagramFamilyId;
 pub(crate) use merman_render_core::layout_backend::{ElkRootAlgorithm, GraphLayoutBackend};
 use serde_json::Value;
 
-#[cfg(any(feature = "diagram-requirement", feature = "diagram-usecase"))]
+#[cfg(any(
+    feature = "diagram-requirement",
+    feature = "diagram-state",
+    feature = "diagram-usecase"
+))]
 pub(crate) fn rootless_layout_providers(
     session: Option<&crate::environment::RenderSession>,
 ) -> merman_render_core::layout_backend::RootlessLayoutProviders<'_> {

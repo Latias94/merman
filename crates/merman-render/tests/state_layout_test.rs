@@ -1,38 +1,74 @@
+#![cfg(feature = "diagram-state")]
+
 use merman_core::{MermaidEngine, ParseOptions};
+#[cfg(feature = "layout-dagre")]
 use merman_model::families::state::{
     StateDiagramRenderEdge, StateDiagramRenderModel, StateDiagramRenderNode,
 };
+#[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
+use merman_model::presentation::RenderSemanticModel;
+#[cfg(feature = "layout-dagre")]
 use merman_model::presentation::{
-    AuthoredPresentationMetadata, PresentationContext, PresentationDiagram, RenderSemanticModel,
+    AuthoredPresentationMetadata, PresentationContext, PresentationDiagram,
 };
+#[cfg(feature = "layout-dagre")]
 use merman_model::resources::InputResourcePolicy;
+#[cfg(feature = "layout-dagre")]
 use merman_model::{MermaidConfig, OperationControl, OperationPhase};
 use merman_render::environment::RenderEnvironment;
 use merman_render::family;
+#[cfg(any(
+    feature = "layout-dagre",
+    feature = "layout-elk",
+    feature = "layout-shoal"
+))]
 use merman_render::model::StateDiagramLayout;
+#[cfg(any(
+    feature = "layout-dagre",
+    feature = "layout-elk",
+    feature = "layout-shoal"
+))]
 use merman_render::resources::RenderResourcePolicy;
+#[cfg(feature = "layout-elk")]
 use merman_render::text::{DeterministicTextMeasurer, TextMeasurer, TextStyle, WrapMode};
 use merman_render::{Error, LayoutOptions, RenderCapability, RenderCapabilityPolicy};
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 use std::path::PathBuf;
 
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
 }
 
+#[cfg(any(
+    feature = "layout-dagre",
+    feature = "layout-elk",
+    feature = "layout-shoal"
+))]
 fn rect_from_node(n: &merman_render::model::LayoutNode) -> (f64, f64, f64, f64) {
     let hw = n.width / 2.0;
     let hh = n.height / 2.0;
     (n.x - hw, n.y - hh, n.x + hw, n.y + hh)
 }
 
+#[cfg(any(
+    feature = "layout-dagre",
+    feature = "layout-elk",
+    feature = "layout-shoal"
+))]
 fn rect_from_cluster(c: &merman_render::model::LayoutCluster) -> (f64, f64, f64, f64) {
     let hw = c.width / 2.0;
     let hh = c.height / 2.0;
     (c.x - hw, c.y - hh, c.x + hw, c.y + hh)
 }
 
+#[cfg(any(
+    feature = "layout-dagre",
+    feature = "layout-elk",
+    feature = "layout-shoal"
+))]
 fn rect_contains(outer: (f64, f64, f64, f64), inner: (f64, f64, f64, f64), eps: f64) -> bool {
     let (omin_x, omin_y, omax_x, omax_y) = outer;
     let (imin_x, imin_y, imax_x, imax_y) = inner;
@@ -287,10 +323,20 @@ fn deep_state_composite_chain(depth: usize) -> String {
     input
 }
 
+#[cfg(any(
+    feature = "layout-dagre",
+    feature = "layout-elk",
+    feature = "layout-shoal"
+))]
 fn layout_state_from_text(text: &str) -> StateDiagramLayout {
-    layout_state_from_text_with_options(text, ParseOptions::default())
+    layout_state_from_text_with_options_and_policy(
+        text,
+        ParseOptions::default(),
+        RenderResourcePolicy::interactive(),
+    )
 }
 
+#[cfg(feature = "layout-elk")]
 fn layout_state_from_text_with_engine(engine: MermaidEngine, text: &str) -> StateDiagramLayout {
     let parsed = engine
         .parse_diagram_for_render_model_sync(text, ParseOptions::default())
@@ -304,17 +350,11 @@ fn layout_state_from_text_with_engine(engine: MermaidEngine, text: &str) -> Stat
     serde_json::from_value(projection["layout"]["StateDiagramV2"].clone()).expect("State layout")
 }
 
-fn layout_state_from_text_with_options(
-    text: &str,
-    parse_options: ParseOptions,
-) -> StateDiagramLayout {
-    layout_state_from_text_with_options_and_policy(
-        text,
-        parse_options,
-        RenderResourcePolicy::interactive(),
-    )
-}
-
+#[cfg(any(
+    feature = "layout-dagre",
+    feature = "layout-elk",
+    feature = "layout-shoal"
+))]
 fn layout_state_from_text_with_options_and_policy(
     text: &str,
     parse_options: ParseOptions,
@@ -335,6 +375,7 @@ fn layout_state_from_text_with_options_and_policy(
     serde_json::from_value(projection["layout"]["StateDiagramV2"].clone()).expect("State layout")
 }
 
+#[cfg(feature = "layout-dagre")]
 fn state_presentation_from_nodes(nodes: serde_json::Value) -> PresentationDiagram {
     let config = MermaidConfig::from_value(serde_json::json!({"layout": "dagre"}));
     let nodes: Vec<StateDiagramRenderNode> = serde_json::from_value(nodes).unwrap();
@@ -358,6 +399,7 @@ fn state_presentation_from_nodes(nodes: serde_json::Value) -> PresentationDiagra
     .expect("admit State presentation data")
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_direct_model_rejects_parent_cycles_after_layout_id_mapping() {
     for nodes in [
@@ -383,6 +425,7 @@ fn state_direct_model_rejects_parent_cycles_after_layout_id_mapping() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_direct_model_rejects_generated_helper_parent_collision() {
     let presentation = state_presentation_from_nodes(serde_json::json!([
@@ -418,6 +461,7 @@ fn state_direct_model_rejects_generated_helper_parent_collision() {
     assert!(message.contains("state layout parent cycle"), "{message}");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_direct_model_preserves_note_group_merges_and_authored_labels() {
     let presentation = state_presentation_from_nodes(serde_json::json!([
@@ -466,6 +510,7 @@ fn state_direct_model_preserves_note_group_merges_and_authored_labels() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_direct_model_parent_admission_preserves_operation_terminals() {
     use merman_render::environment::{
@@ -568,6 +613,7 @@ fn state_parse_for_render_model_handles_deep_composite_chain() {
     assert_eq!(parsed.metadata().diagram_type, "stateDiagram");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_layout_handles_deep_composite_chain() {
     const DEPTH: usize = 512;
@@ -583,6 +629,7 @@ fn state_layout_handles_deep_composite_chain() {
     assert!(layout.nodes.iter().any(|node| node.id == "Leaf"));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_layout_produces_positions_and_routes() {
     let path = workspace_root()
@@ -614,6 +661,7 @@ fn state_layout_produces_positions_and_routes() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_start_and_end_use_source_defined_nominal_diameter() {
     let text = "stateDiagram-v2\n[*] --> A\nA --> [*]\n";
@@ -642,6 +690,7 @@ fn state_start_and_end_use_source_defined_nominal_diameter() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_layout_root_html_labels_override_deprecated_flowchart_html_labels() {
     let label_size = |root: bool, flowchart: bool| {
@@ -675,6 +724,7 @@ fn state_layout_root_html_labels_override_deprecated_flowchart_html_labels() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_layout_preserves_html_min_content_width_for_long_labels() {
     let layout = layout_state_from_text(
@@ -709,6 +759,7 @@ Done --> [*]
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_layout_reflows_at_the_expanded_html_min_content_width() {
     let path = workspace_root()
@@ -745,6 +796,7 @@ fn state_layout_reflows_at_the_expanded_html_min_content_width() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_layout_measures_note_markup_as_rendered_html() {
     let literal_markup = "<a href='https://mermaid.js.org/' target='_blank'><code>note about mermaid</code></a><br/> <img src=x onerror=alert(1)>";
@@ -779,6 +831,7 @@ end note
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_layout_note_groups_contain_notes() {
     let path = workspace_root()
@@ -807,6 +860,7 @@ fn state_layout_note_groups_contain_notes() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_layout_composite_and_dividers_contain_children() {
     let path = workspace_root()
@@ -873,6 +927,7 @@ fn state_layout_composite_and_dividers_contain_children() {
     ));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_layout_exposes_one_logical_self_loop_edge() {
     let path = workspace_root()
@@ -924,6 +979,7 @@ fn state_layout_exposes_one_logical_self_loop_edge() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_safe_anchor_avoids_leaf_inside_extractable_sibling_cluster() {
     let layout = layout_state_from_text(
@@ -951,7 +1007,7 @@ P --> y
         .iter()
         .find(|edge| edge.from == "P" && edge.to == "y")
         .expect("direct edge from P to y");
-    let route_control = edge.points.get(1).expect("first Dagre route control point");
+    let route_control = edge.points.get(1).expect("first route control point");
     let distance = |id: &str| {
         let node = node(id);
         (route_control.x - node.x).hypot(route_control.y - node.y)
@@ -973,6 +1029,7 @@ P --> y
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_layout_keeps_explicit_direction_composite_with_external_edge_in_parent_graph() {
     let layout = layout_state_from_text(
@@ -1009,6 +1066,7 @@ B --> Outside: external
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_layout_keeps_implicit_direction_composite_with_external_edge_in_parent_graph() {
     let layout = layout_state_from_text(
