@@ -95,7 +95,7 @@ pub(super) fn write_shaft(
         // The same path preserves the SVG marker orientation at both endpoints.
         let _ = write!(
             out,
-            r#"<path class="c4-relation-markers" pointer-events="none" fill="none" stroke="{}" stroke-opacity="0" stroke-width="{}" d="{}""#,
+            r#"<path class="c4-relation-markers" aria-hidden="true" pointer-events="none" fill="none" stroke="{}" stroke-opacity="0" stroke-width="{}" d="{}""#,
             escape_attr_display(paint.stroke),
             fmt(paint.width),
             escape_attr_display(&route.path),
@@ -278,6 +278,7 @@ mod tests {
         assert!(shaft.attribute("marker-end").is_none());
         assert_eq!(markers.attribute("d"), shaft.attribute("d"));
         assert_eq!(markers.attribute("marker-end"), Some("url(#c4-tip)"));
+        assert_eq!(markers.attribute("aria-hidden"), Some("true"));
         assert_eq!(markers.attribute("stroke-opacity"), Some("0"));
         assert!(markers.attribute("clip-path").is_none());
     }

@@ -376,8 +376,9 @@ fn a_clearer_route_keeps_the_box_faces_and_rejects_an_obstacle_through_its_short
         // Both ends leave at least 12 px of clear lead before the first turn.
         drawing.edges[0].points[3].y = 67.;
         drawing.edges[0].points[4].y = 67.;
-        refine(&graph, &mut drawing, &options, &mut work).unwrap();
-        let points = &drawing.edges[0].points;
+        let mut solved = Solved::flat(drawing);
+        refine(&graph, &mut solved, &options, &mut work).unwrap();
+        let points = &solved.output.edges[0].points;
         assert_eq!(point(points[0]), Point { x: 50., y: 20. });
         assert_eq!(point(*points.last().unwrap()), Point { x: 50., y: 80. });
         assert_eq!(points.iter().all(|p| p.x == 50.), !blocked);
@@ -390,6 +391,74 @@ fn a_clearer_route_keeps_the_box_faces_and_rejects_an_obstacle_through_its_short
             }
         }
     }
+}
+
+#[test]
+fn compound_refinement_compares_with_the_current_route_crossings() {
+    let graph = Graph {
+        nodes: (0..4).map(|i| NodeSpec::new(Size::default(), i)).collect(),
+        groups: vec![crate::GroupSpec::new(0)],
+        edges: vec![spec(0, 1), spec(2, 3)],
+        ..Graph::default()
+    };
+    let mut crossing = edge(&[(10., 50.), (90., 50.)], (Side::Right, Side::Left));
+    crossing.shared_bus = true;
+    let mut solved = Solved {
+        output: LayoutOutput {
+            nodes: [(40., 0.), (40., 80.), (0., 49.), (90., 49.)]
+                .map(|(x, y)| Rect {
+                    x,
+                    y,
+                    width: 10.,
+                    height: 20.,
+                })
+                .to_vec(),
+            groups: vec![crate::GroupGeometry {
+                rect: Rect {
+                    x: 96.,
+                    y: 0.,
+                    width: 4.,
+                    height: 4.,
+                },
+                title_center: None,
+                title_struck: false,
+                parent: None,
+                effective_direction: Direction::Down,
+            }],
+            bounds: Size {
+                width: 100.,
+                height: 100.,
+            },
+            edges: vec![
+                edge(
+                    &[
+                        (45., 20.),
+                        (45., 34.),
+                        (25., 34.),
+                        (25., 67.),
+                        (45., 67.),
+                        (45., 80.),
+                    ],
+                    (Side::Bottom, Side::Top),
+                ),
+                crossing,
+            ],
+            ..Default::default()
+        },
+        exact_crossings: false,
+    };
+    let mut options = Options {
+        global_orthogonal: true,
+        routing: RoutingStyle::Orthogonal,
+        ..Default::default()
+    };
+    options.spacing.edge = 4.;
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    work.charge(10_000).unwrap();
+    refine(&graph, &mut solved, &options, &mut work).unwrap();
+    assert_eq!(solved.output.stats.routed_crossings, 1);
+    assert!(solved.output.edges[0].points.iter().all(|p| p.x == 45.));
 }
 
 #[test]

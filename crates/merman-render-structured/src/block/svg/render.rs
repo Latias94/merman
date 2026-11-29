@@ -3,9 +3,7 @@ use std::{borrow::Cow, fmt::Write as _};
 use base64::Engine as _;
 use kurbo::Rect;
 #[cfg(feature = "layout-shoal")]
-use kurbo::Vec2;
-#[cfg(feature = "layout-shoal")]
-use merman_render_core::svg_output::cutout;
+use kurbo::{Point, Shape, Vec2};
 use merman_render_core::{
     Bounds, Error, LayoutEdge, LayoutPoint, Result,
     config::DiagramLook,
@@ -27,8 +25,14 @@ use merman_render_core::{
     text::{literal_label::flowchart_non_markdown_svg_plain_text, svg_label as label},
     xml::{escape_attr, escape_attr_into},
 };
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::{svg_output::cutout, theme_svg::edge_label_background::literal_fill};
+#[cfg(feature = "layout-shoal")]
+use merman_theme_contract::v2::Color;
 use merman_theme_contract::v2::EdgeStyle;
 
+#[cfg(feature = "layout-shoal")]
+use super::super::SHOAL_CAPTION_OUTSET;
 use super::super::{
     BlockCssThemeBinding, BlockDiagramLayout, BlockEdgeMarkerGeometry, BlockNodeBindings,
     BlockOrthogonalRoute, BlockPreparedLabels, BlockRectangleKind, BlockShapeBoundary,
@@ -40,6 +44,11 @@ use super::BlockSvgContext;
 // Mermaid's Block renderer expands the visible group bounds by a fixed five pixels. Block has no
 // `diagramPadding` configuration field, so this must not be driven by an opaque config key.
 const BLOCK_ROOT_VIEWBOX_PADDING: f64 = 5.0;
+
+#[cfg(feature = "layout-shoal")]
+fn canvas_caption_footprint(label: Rect) -> Rect {
+    label.inflate(SHOAL_CAPTION_OUTSET, SHOAL_CAPTION_OUTSET)
+}
 
 struct BlockLayoutEdgeIndex<'a> {
     by_id: std::collections::HashMap<&'a str, &'a LayoutEdge>,
@@ -586,6 +595,10 @@ pub fn render_block_diagram_svg_model_with_theme(
         .shoal
         .then(|| typography_theme.canvas_caption(options.canvas_background))
         .flatten();
+    #[cfg(feature = "layout-shoal")]
+    let composite_fill = canvas_caption.and_then(|_| literal_fill(&node_theme.cluster_bkg));
+    #[cfg(feature = "layout-shoal")]
+    let mut composite_frames = Vec::new();
     let html_labels = node_theme.html_labels;
     let node_fill_color = node_theme.main_bkg.as_str();
     let node_stroke_color = node_theme.node_border.as_str();
@@ -720,6 +733,24 @@ pub fn render_block_diagram_svg_model_with_theme(
                 .ok_or_else(|| Error::InvalidModel {
                     message: format!("missing Block shape geometry for node `{}`", n.id),
                 })?;
+        #[cfg(feature = "layout-shoal")]
+        if composite_fill.is_some()
+            && let BlockShapeBoundary::Rectangle {
+                kind: BlockRectangleKind::Composite,
+                width,
+                height,
+                radius,
+            } = geometry.boundary
+        {
+            options.work_meter.charge_emit_work(1)?;
+            composite_frames.push(
+                Rect::from_center_size(
+                    (geometry.allocated.x, geometry.allocated.y),
+                    (width, height),
+                )
+                .to_rounded_rect(radius),
+            );
+        }
         let disambiguated = if !options.shoal
             && node_theme
                 .look_defs
@@ -1043,7 +1074,7 @@ pub fn render_block_diagram_svg_model_with_theme(
                 let label = layout_edges_by_id.get(&edge.id)?.label.as_ref()?;
                 let rect = Rect::from_center_size((label.x, label.y), (label.width, label.height));
                 (!edge.label.trim().is_empty() && rect.is_finite() && rect.area() > 0.0)
-                    .then(|| canvas_caption.map_or(rect, |backplate| backplate.footprint(rect)))
+                    .then(|| canvas_caption.map_or(rect, |_| canvas_caption_footprint(rect)))
             }),
             options.work_meter,
         )?)
@@ -1236,7 +1267,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         let label_bounds = Rect::from_center_size((0.0, 0.0), (lbl.width, lbl.height));
         #[cfg(feature = "layout-shoal")]
         let footprint =
-            canvas_caption.map_or(label_bounds, |backplate| backplate.footprint(label_bounds));
+            canvas_caption.map_or(label_bounds, |_| canvas_caption_footprint(label_bounds));
         #[cfg(not(feature = "layout-shoal"))]
         let footprint = label_bounds;
         union_block_bounds(
@@ -1255,8 +1286,21 @@ pub fn render_block_diagram_svg_model_with_theme(
             fmt(lbl.y),
         );
         #[cfg(feature = "layout-shoal")]
-        if let Some(backplate) = canvas_caption {
-            let _ = backplate.write(&mut out, label_bounds);
+        if let Some(mut backplate) = canvas_caption {
+            if let Some(fill) = composite_fill {
+                options
+                    .work_meter
+                    .charge_emit_work(composite_frames.len())?;
+                let center = Point::new(lbl.x, lbl.y);
+                let surface = composite_frames
+                    .iter()
+                    .filter(|frame| frame.contains(center))
+                    .fold(Color::TRANSPARENT, |surface, _| {
+                        fill.composite(surface, 1.0)
+                    });
+                backplate = backplate.with_surface(surface);
+            }
+            let _ = backplate.write_footprint(&mut out, footprint, "merman-edge-label-background");
         }
 
         if html_labels {

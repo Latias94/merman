@@ -99,6 +99,7 @@ pub fn route_separated_spans(
     }
     router.trails.spacing = parallel_spacing;
     for track in tracks {
+        work.visit(1)?;
         router.record_route(track, &mut work)?;
     }
     for &span in spans {

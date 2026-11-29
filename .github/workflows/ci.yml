@@ -627,6 +627,29 @@ jobs:
           done
           cargo nextest run --locked -p merman-render-core --no-default-features --features shoal-bridge \
             --lib -E 'test(layout_work::) | test(graph_layout::shoal::)' --cargo-quiet
+          cargo nextest run --locked -p merman-render --no-default-features --features diagram-agentflow \
+            --lib --cargo-quiet
+
+      - name: Build CLI for the Shoal stress corpus
+        run: >-
+          cargo build --locked -p merman-cli --bin merman-cli
+          --no-default-features --features all-diagrams,layout-shoal,native-fonts
+
+      - name: Audit the Shoal stress corpus
+        id: shoal-stress
+        run: >-
+          python3 -B tools/audit/run_shoal_stress_matrix.py
+          --cli target/debug/merman-cli --out-dir target/shoal-stress
+          --font-measurement deterministic
+
+      - name: Upload the Shoal stress report
+        if: ${{ !cancelled() && (steps.shoal-stress.outcome == 'success' || steps.shoal-stress.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: shoal-stress-report-${{ github.run_attempt }}
+          path: target/shoal-stress/report.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Test painted Shoal stress witnesses
         run: >-

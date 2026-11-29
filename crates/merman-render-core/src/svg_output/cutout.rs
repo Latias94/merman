@@ -108,12 +108,14 @@ impl CaptionCutouts {
         work: &OperationWorkMeter,
     ) -> Result<Vec<Rect>> {
         let ink = shaft_bounds.inflate(stroke_outset, stroke_outset) + origin;
-        if self.is_empty() || !valid_hole(&ink) {
+        if self.is_empty() || !ink.is_finite() || ink.x0 > ink.x1 || ink.y0 > ink.y1 {
             return Ok(Vec::new());
         }
+        // At zero outset an axis-aligned shaft can intersect a caption without any area.
+        let centerline = ink.width() == 0.0 || ink.height() == 0.0;
         let mut holes = Vec::new();
         Self::query(&self.0, 0, ink, work, &mut |_, hole| {
-            if hole.intersect(ink).area() > 0.0 {
+            if centerline || hole.intersect(ink).area() > 0.0 {
                 holes.push(hole - origin);
             }
         })?;
@@ -390,6 +392,26 @@ mod tests {
             Point::new(100.0, 20.0),
             30.0
         ));
+    }
+
+    #[test]
+    fn caption_cutouts_query_horizontal_and_vertical_centerlines_without_a_stroke_outset() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::constrained());
+        let origin = Vec2::new(7.0, 23.0);
+        let caption = Rect::new(5.0, 5.0, 15.0, 15.0);
+        let clear = Rect::new(20.0, 20.0, 30.0, 30.0);
+        let captions = CaptionCutouts::new([caption + origin, clear + origin], &work).unwrap();
+        for (path, bounds) in [
+            ("M0 10H40", Rect::new(0.0, 10.0, 40.0, 10.0)),
+            ("M10 0V40", Rect::new(10.0, 0.0, 10.0, 40.0)),
+        ] {
+            assert_eq!(
+                captions
+                    .shaft_holes(path, bounds, 0.0, origin, &work)
+                    .unwrap(),
+                [caption]
+            );
+        }
     }
 
     #[test]

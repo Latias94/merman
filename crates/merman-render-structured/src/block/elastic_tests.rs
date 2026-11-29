@@ -157,6 +157,32 @@ fn a_vertical_bypass_opens_a_column_outside_the_spanning_obstacle() {
 }
 
 #[test]
+fn a_vertical_bypass_reuses_a_wide_authored_space() {
+    let (legacy, elastic) = layouts(
+        "block\ncolumns 14\nA space:13\nM space:12 N\nB space:13\nA -- \"detour\" --> B\n",
+        &DeterministicTextMeasurer::default(),
+    );
+    let room = col_gap(&legacy, "M", "N");
+    assert!(room > elastic.edges[0].label.as_ref().unwrap().width + 28.0);
+    assert_near(col_gap(&elastic, "M", "N"), room);
+}
+
+#[test]
+fn a_nested_single_row_bypass_opens_the_ancestor_row_band() {
+    let (legacy, elastic) = layouts(
+        "---\nconfig: {block: {padding: 0}}\n---\n\
+         block\ncolumns 3\nP Q R\nS block:Outer\ncolumns 1\nblock:Inner\n\
+         columns 3\nA B C\nend\nend\nT\nU V W\nA -- \"audit\" --> C\n",
+        &DeterministicTextMeasurer::default(),
+    );
+    assert_near(row_gap(&legacy, "Q", "Outer"), 0.0);
+    assert!(row_gap(&elastic, "Q", "Outer") >= elastic.edges[0].label.as_ref().unwrap().height);
+    assert_near(row_gap(&elastic, "Outer", "V"), 0.0);
+    assert_near(col_gap(&elastic, "S", "Outer"), 0.0);
+    assert_near(col_gap(&elastic, "Outer", "T"), 0.0);
+}
+
+#[test]
 fn self_loop_reserves_a_corner_in_its_own_scope() {
     let (legacy, elastic) = layouts(
         "block\ncolumns 4\nblock:Group:3\ncolumns 3\n\
@@ -172,6 +198,27 @@ fn self_loop_reserves_a_corner_in_its_own_scope() {
         node(&elastic, "Outside").width,
         node(&legacy, "Outside").width,
     );
+}
+
+#[test]
+fn a_root_corner_loop_uses_the_open_top_and_right_sides() {
+    for (grid, neighbor, vertical) in [
+        ("columns 2\nP A[\"i\"]\nQ R\n", "P", false),
+        ("columns 1\nA[\"i\"]\nB\n", "B", true),
+    ] {
+        let source = format!(
+            "---\nconfig: {{block: {{padding: 0}}}}\n---\nblock\n{grid}A -- \"caption\" <--> A\n"
+        );
+        let (legacy, elastic) = layouts(&source, &DeterministicTextMeasurer::default());
+        let gap = |layout| {
+            if vertical {
+                row_gap(layout, "A", neighbor)
+            } else {
+                col_gap(layout, neighbor, "A")
+            }
+        };
+        assert_near(gap(&elastic), gap(&legacy));
+    }
 }
 
 #[test]

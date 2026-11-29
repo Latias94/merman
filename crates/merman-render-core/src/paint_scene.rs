@@ -549,6 +549,10 @@ impl SceneSvgWriter<'_, '_> {
             self.emit(format_args!(
                 r#" fill="none" stroke="none" aria-hidden="true""#
             ))?;
+            if let Some(stroke) = path.paint.stroke {
+                let width = canonical_number(stroke.width);
+                self.emit(format_args!(r#" stroke-width="{width}""#))?;
+            }
         } else {
             self.paint(path.paint)?;
         }

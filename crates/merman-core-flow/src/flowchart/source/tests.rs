@@ -12,6 +12,65 @@ pub(super) fn parse_ast(source: &str) -> FlowchartAst {
         .expect("valid Flowchart test source")
 }
 
+#[test]
+fn flowchart_style_directives_share_css_declaration_boundaries() {
+    let model = parse_ast(
+        r#"flowchart TD
+A-->B
+style A font-family: "Times, New Roman", fill: var(--ink, rgb(1, 2, 3)), stroke-dasharray:5\,3
+classDef body font-family: 'Reader\'s, Large; Serif', fill: rgb(1, 2, 3), stroke-dasharray:5\,3
+linkStyle 0 font-family: "Times, New Roman", font-variant:O'Reilly, stroke: rgb(4, 5, 6),,stroke-dasharray:5\,3, fill:blue
+linkStyle default font-family: "Missing quote, stroke: rgb(1, 2, 3), stroke-width:2px
+B[Following statement]
+"#,
+    )
+    .into_model(
+        "flowchart-v2",
+        &MermaidConfig::empty_object(),
+        None,
+        None,
+        &OperationControl::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        model.nodes[0].styles,
+        [
+            "font-family: \"Times, New Roman\"",
+            "fill: var(--ink, rgb(1, 2, 3))",
+            "stroke-dasharray:5,3",
+        ]
+    );
+    assert_eq!(
+        model.class_defs["body"],
+        [
+            "font-family: 'Reader\\'s, Large; Serif'",
+            "fill: rgb(1, 2, 3)",
+            "stroke-dasharray:5,3",
+        ]
+    );
+    assert_eq!(
+        model.edges[0].style,
+        [
+            "font-family: \"Times, New Roman\"",
+            " font-variant:O'Reilly",
+            " stroke: rgb(4, 5, 6)",
+            "stroke-dasharray:5,3",
+            " fill:blue",
+            "fill:none",
+        ]
+    );
+    assert_eq!(
+        model.edge_defaults.unwrap().style,
+        [
+            "font-family: \"Missing quote",
+            " stroke: rgb(1, 2, 3)",
+            " stroke-width:2px",
+        ]
+    );
+    assert_eq!(model.nodes[1].label.as_deref(), Some("Following statement"));
+}
+
 #[cfg(feature = "presentation")]
 #[test]
 fn grid_presentation_freezes_vertex_and_group_owners() {

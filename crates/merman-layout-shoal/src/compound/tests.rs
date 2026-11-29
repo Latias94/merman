@@ -280,16 +280,38 @@ fn a_nested_crossing_exposed_by_the_first_port_retry_is_rechecked() {
             width_policy,
             ..Options::default()
         };
-        let drawing = crate::layout(&graph, &options).unwrap();
-        assert_eq!(drawing.stats.routed_crossings, 1);
-        let geometry = crate::layout_geometry_with_control(
-            &graph,
-            &options,
-            &mut Default::default(),
-            &mut crate::NoopWorkControl,
-        )
-        .unwrap();
-        assert_eq!(geometry, crate::LayoutGeometry::from(drawing));
+        for options in [
+            options,
+            Options {
+                routing: crate::RoutingStyle::Orthogonal,
+                global_orthogonal: true,
+                ..options
+            },
+        ] {
+            let mut control = crate::NoopWorkControl;
+            let drawing = crate::layout(&graph, &options).unwrap();
+            if !options.global_orthogonal {
+                assert_eq!(drawing.stats.routed_crossings, 1);
+            }
+            assert_eq!(
+                drawing.stats.routed_crossings,
+                crossings(
+                    &graph,
+                    &drawing,
+                    options.routing,
+                    &mut Work::new(&mut control)
+                )
+                .unwrap()
+            );
+            let geometry = crate::layout_geometry_with_control(
+                &graph,
+                &options,
+                &mut Default::default(),
+                &mut control,
+            )
+            .unwrap();
+            assert_eq!(geometry, crate::LayoutGeometry::from(drawing));
+        }
     }
 }
 

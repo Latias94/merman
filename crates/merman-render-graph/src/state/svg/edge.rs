@@ -697,49 +697,49 @@ fn write_state_edge_path(
                 .then_some(&ctx.hand_drawn_seed);
             let geometry = paint(le, -origin, outset, randomness, &mut scratch.canonical)?;
             let bounds = state_canonical_edge_bounds(&geometry, outset);
-            if let Some(captions) = &ctx.caption_cutouts {
-                let d = geometry.rough_d.as_deref().unwrap_or(&geometry.d);
-                let holes = captions.shaft_holes(d, bounds, outset, origin, work_meter)?;
-                if !holes.is_empty() {
-                    cutout::write_defs(
-                        out,
-                        format_args!("{}_state-edge-label-{ordinal}", ctx.diagram_id),
-                        bounds,
-                        1.0,
-                        &holes,
-                        work_meter,
-                    )?;
-                    label_cutout = true;
-                    let reference = &geometry.marker_points[3];
-                    let marker = geometry.end_marker;
-                    separate_caption_marker = marker_end.is_some()
-                        && cutout::marker_overlaps(
-                            &holes,
-                            (reference.x, reference.y).into(),
-                            (marker.trim + marker.depth).max(marker.width / 2.0),
-                        );
-                }
-            } else if let Some(label) = le
-                .label
+            let d = geometry.rough_d.as_deref().unwrap_or(&geometry.d);
+            let mut holes = ctx
+                .caption_cutouts
                 .as_ref()
-                .filter(|l| l.width > 0.0 && l.height > 0.0)
+                .map(|captions| captions.shaft_holes(d, bounds, outset, origin, work_meter))
+                .transpose()?
+                .unwrap_or_default();
+            if compatibility
+                .native_edge_label_paint
+                .is_none_or(|paint| paint.automatic_caption.is_none())
+                && let Some(label) = le
+                    .label
+                    .as_ref()
+                    .filter(|l| l.width > 0.0 && l.height > 0.0)
             {
-                // State roots can translate independently. Both rectangles are local to the edge.
-                let gap = kurbo::Rect::from_center_size(
-                    (label.x - origin_x, label.y - origin_y),
-                    (label.width, label.height),
-                );
-                if bounds.intersect(gap).area() > 0.0 {
-                    cutout::write_defs(
-                        out,
-                        format_args!("{}_state-edge-label-{ordinal}", ctx.diagram_id),
-                        bounds,
-                        1.0,
-                        &[gap],
-                        work_meter,
-                    )?;
-                    label_cutout = true;
+                // Keep the host window for classic and explicit backings as well.
+                let gap =
+                    kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height))
+                        - origin;
+                if bounds.intersect(gap).area() > 0.0
+                    && !holes.iter().any(|hole| hole.union(gap) == *hole)
+                {
+                    holes.push(gap);
                 }
+            }
+            if !holes.is_empty() {
+                cutout::write_defs(
+                    out,
+                    format_args!("{}_state-edge-label-{ordinal}", ctx.diagram_id),
+                    bounds,
+                    1.0,
+                    &holes,
+                    work_meter,
+                )?;
+                label_cutout = true;
+                let reference = &geometry.marker_points[3];
+                let marker = geometry.end_marker;
+                separate_caption_marker = marker_end.is_some()
+                    && cutout::marker_overlaps(
+                        &holes,
+                        (reference.x, reference.y).into(),
+                        (marker.trim + marker.depth).max(marker.width / 2.0),
+                    );
             }
             let bounds = bounds + origin;
             *canonical_bounds = Some(canonical_bounds.map_or(bounds, |cur| cur.union(bounds)));

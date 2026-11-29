@@ -276,17 +276,25 @@ fn parallel_spans_can_take_a_separate_track_without_static_walls() {
             .all(|pair| { pair[0].y != pair[1].y || pair[0].y.abs() >= 8.0 }),
         "{second:?}"
     );
-    let resumed = route_separated_spans(
-        &[],
-        Some(rect(-20.0, -20.0, 120.0, 40.0)),
-        4.0,
-        (8.0, &[routes[0].as_deref().unwrap()]),
-        &spans[1..],
-        RoutingStyle::Orthogonal,
-        &mut NoopWorkControl,
-    )
-    .unwrap();
-    assert_eq!(resumed, routes[1..]);
+    let resume = |tracks| {
+        let mut control = CheckLimit::default();
+        let resumed = route_separated_spans(
+            &[],
+            Some(rect(-20.0, -20.0, 120.0, 40.0)),
+            4.0,
+            (8.0, tracks),
+            &spans[1..],
+            RoutingStyle::Orthogonal,
+            &mut control,
+        )
+        .unwrap();
+        assert_eq!(resumed, routes[1..]);
+        control.units
+    };
+    let track = routes[0].as_deref().unwrap();
+    let regular: &[&[RoutePoint]] = &[track];
+    let with_degenerate: &[&[RoutePoint]] = &[&[], &track[..1], track];
+    assert_eq!(resume(with_degenerate), resume(regular) + 2);
 }
 
 #[test]
@@ -401,6 +409,7 @@ fn channel_projects_obstacles_along_the_whole_run() {
 struct CheckLimit {
     checks: usize,
     limit: Option<usize>,
+    units: usize,
 }
 
 impl WorkControl for CheckLimit {
@@ -412,7 +421,8 @@ impl WorkControl for CheckLimit {
         Ok(())
     }
 
-    fn charge(&mut self, _units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        self.units += units;
         Ok(())
     }
 }
