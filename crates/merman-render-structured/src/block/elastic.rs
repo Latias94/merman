@@ -8,7 +8,7 @@ use merman_model::families::block::{BlockEdge, BlockEdgeThickness};
 use merman_render_core::{
     Result,
     resources::OperationWorkMeter,
-    route_types::{MIN_MARKER_LEAD, Marker},
+    route_types::{MIN_MARKER_LEAD, Marker, Side},
     svg_edge_parity::markers::BaseEdgeMarkerKind,
 };
 
@@ -128,7 +128,6 @@ fn routing_markers(edge: &BlockEdge) -> [Marker; 2] {
 }
 
 pub(super) struct Spacing {
-    padding: f64,
     pitch: f64,
     margin: f64,
     native_radii: Option<(f64, f64)>,
@@ -136,16 +135,14 @@ pub(super) struct Spacing {
 
 impl Spacing {
     pub(super) fn new(
-        padding: f64,
         edge_spacing: f64,
         css: &BlockCssThemeBinding,
         native_radii: Option<(f64, f64)>,
     ) -> Self {
         let stroke = css.edge_stroke_width_px.unwrap_or(2.0).max(0.0);
         Self {
-            padding,
             pitch: edge_spacing.max(stroke + 6.0),
-            margin: stroke.max(2.0),
+            margin: stroke.max(super::SHOAL_CAPTION_OUTSET),
             native_radii,
         }
     }
@@ -324,13 +321,11 @@ impl Grid {
     fn channel(
         &self,
         ends: [usize; 2],
+        siblings: [usize; 2],
         records: &[SizedBlock],
-        padding: f64,
         work: &OperationWorkMeter,
     ) -> Result<Option<Channel>> {
-        let Some([a, b]) = self.siblings(ends, work)? else {
-            return Ok(None);
-        };
+        let [a, b] = siblings;
         let order = |index: usize| (self.cells[index].row, self.cells[index].body_index);
         let [a, b] = if order(a) <= order(b) { [a, b] } else { [b, a] };
         let [first, last] = [self.cells[a], self.cells[b]];
@@ -367,12 +362,26 @@ impl Grid {
                     caption_run: None,
                 }));
             }
-            return Ok(scope.nearby_row_cut(first.row).map(|cut| Channel {
-                gap: Gap::row(parent, cut),
-                across: columns.map(f64::to_bits),
-                room: scope.row_room[cut],
-                bypass: true,
+            let band = if let Some(cut) = scope.nearby_row_cut(first.row) {
+                Some(Channel {
+                    gap: Gap::row(parent, cut),
+                    across: columns.map(f64::to_bits),
+                    room: scope.row_room[cut],
+                    bypass: true,
+                    caption_run: None,
+                })
+            } else {
+                [
+                    self.side_channel(a, Side::Bottom, records, work)?,
+                    self.side_channel(a, Side::Top, records, work)?,
+                ]
+                .into_iter()
+                .flatten()
+                .max_by(|a, b| a.room.total_cmp(&b.room))
+            };
+            return Ok(band.map(|band| Channel {
                 caption_run: Some(horizontal_run),
+                ..band
             }));
         }
 
@@ -414,19 +423,11 @@ impl Grid {
         }
         if blocked {
             let [left, right] = corridor_columns;
-            let cut = if right < scope.column_end {
-                right
-            } else if left > 0.0 {
-                left
-            } else {
-                return Ok(None);
-            };
-            return Ok(Some(Channel {
-                gap: Gap::column(parent, cut),
-                across: [first.row as u64, last.row as u64 + 1],
-                room: padding,
-                bypass: true,
+            let band =
+                self.vertical_bypass(parent, [first.row, last.row], [left, right], records, work)?;
+            return Ok(band.map(|band| Channel {
                 caption_run: Some((Gap::row(parent, last.row), delta(Axis::Row))),
+                ..band
             }));
         }
         Ok(Some(Channel {
@@ -438,52 +439,211 @@ impl Grid {
         }))
     }
 
+    fn vertical_bypass(
+        &self,
+        parent: usize,
+        [first, last]: [usize; 2],
+        [left, right]: [f64; 2],
+        records: &[SizedBlock],
+        work: &OperationWorkMeter,
+    ) -> Result<Option<Channel>> {
+        let scope = &self.scopes[parent];
+        for cut in [right, left] {
+            if cut <= 0.0 || cut >= scope.column_end {
+                continue;
+            }
+            let rows = &scope.rows[first..=last];
+            let mut left_edge = f64::NEG_INFINITY;
+            let mut right_edge = f64::INFINITY;
+            for row in rows {
+                work.charge(search_work(row.bodies.len()))?;
+                let split = row
+                    .bodies
+                    .partition_point(|&body| self.cells[body].columns[0] < cut);
+                if let Some(&body) = split.checked_sub(1).and_then(|i| row.bodies.get(i)) {
+                    if self.cells[body].columns[1] > cut {
+                        left_edge = f64::INFINITY;
+                        break;
+                    }
+                    left_edge = left_edge.max(outward_edge(&records[body], Side::Right));
+                }
+                if let Some(&body) = row.bodies.get(split) {
+                    right_edge = right_edge.min(-outward_edge(&records[body], Side::Left));
+                }
+            }
+            // Intersect the open bands of all rows. Spaces contribute their authored width.
+            let room = right_edge - left_edge;
+            if room.is_finite() {
+                return Ok(Some(Channel {
+                    gap: Gap::column(parent, cut),
+                    across: [first as u64, last as u64 + 1],
+                    room,
+                    bypass: true,
+                    caption_run: None,
+                }));
+            }
+        }
+        self.side_channel(parent, Side::Right, records, work)
+    }
+
+    fn local_gap(&self, node: usize, side: Side, records: &[SizedBlock]) -> Option<(Gap, f64)> {
+        let cell = self.cells[node];
+        let scope = &self.scopes[cell.parent];
+        match side {
+            Side::Top | Side::Bottom => {
+                let cut = if side == Side::Top {
+                    cell.row
+                } else {
+                    cell.row + 1
+                };
+                (cut > 0 && cut < scope.rows.len())
+                    .then(|| (Gap::row(cell.parent, cut), scope.row_room[cut]))
+            }
+            Side::Left | Side::Right => {
+                let row = &scope.rows[cell.row];
+                let neighbor = if side == Side::Right {
+                    row.bodies.get(cell.body_index + 1)
+                } else {
+                    cell.body_index
+                        .checked_sub(1)
+                        .and_then(|i| row.bodies.get(i))
+                }?;
+                let (cut, left, right) = if side == Side::Right {
+                    (cell.columns[1], node, *neighbor)
+                } else {
+                    (cell.columns[0], *neighbor, node)
+                };
+                cut.is_finite().then(|| {
+                    (
+                        Gap::column(cell.parent, cut),
+                        axis_room(&records[left], &records[right], Axis::Column),
+                    )
+                })
+            }
+        }
+    }
+
+    // A boundary with no local neighbor opens into the parent grid. Carry the
+    // inset to the first cut that can move the obstacle in that direction.
+    fn side_channel(
+        &self,
+        node: usize,
+        side: Side,
+        records: &[SizedBlock],
+        work: &OperationWorkMeter,
+    ) -> Result<Option<Channel>> {
+        let start = outward_edge(&records[node], side);
+        let mut current = node;
+        while self.cells[current].depth > 0 {
+            work.charge(1)?;
+            let cell = self.cells[current];
+            if let Some((gap, room)) = self.local_gap(current, side, records) {
+                return Ok(Some(Channel {
+                    gap,
+                    across: cell.span(gap.axis.cross()),
+                    room: room + (outward_edge(&records[current], side) - start),
+                    bypass: true,
+                    caption_run: None,
+                }));
+            }
+            current = cell.parent;
+        }
+        Ok(None)
+    }
+
+    fn channels(
+        &self,
+        ends: [usize; 2],
+        records: &[SizedBlock],
+        work: &OperationWorkMeter,
+    ) -> Result<Vec<Channel>> {
+        let Some(siblings) = self.siblings(ends, work)? else {
+            return Ok(Vec::new());
+        };
+        let mut bands: Vec<_> = self
+            .channel(ends, siblings, records, work)?
+            .into_iter()
+            .collect();
+        let [a, b] = siblings.map(|index| self.cells[index]);
+        let overlap = a.columns[0] < b.columns[1] && b.columns[0] < a.columns[1];
+        for slot in 0..2 {
+            let mut node = ends[slot];
+            let peer = &records[ends[1 - slot]];
+            let here = &records[node];
+            let horizontal =
+                a.row == b.row || (!overlap && (peer.x - here.x).abs() >= (peer.y - here.y).abs());
+            let (forward, bypass) = if horizontal {
+                (
+                    if peer.x < here.x {
+                        Side::Left
+                    } else {
+                        Side::Right
+                    },
+                    if peer.y <= here.y {
+                        Side::Top
+                    } else {
+                        Side::Bottom
+                    },
+                )
+            } else {
+                (
+                    if peer.y < here.y {
+                        Side::Top
+                    } else {
+                        Side::Bottom
+                    },
+                    if peer.x < here.x {
+                        Side::Left
+                    } else {
+                        Side::Right
+                    },
+                )
+            };
+            while node != siblings[slot] {
+                work.charge(1)?;
+                if self.local_gap(node, forward, records).is_some()
+                    && let Some(band) = self.side_channel(node, bypass, records, work)?
+                {
+                    // An edge traversing several layers of the same band still uses one track.
+                    work.charge(bands.len())?;
+                    if let Some(existing) =
+                        bands.iter_mut().find(|existing| existing.gap == band.gap)
+                    {
+                        existing.across[0] = existing.across[0].min(band.across[0]);
+                        existing.across[1] = existing.across[1].max(band.across[1]);
+                        existing.room = existing.room.min(band.room);
+                        existing.bypass = true;
+                    } else {
+                        bands.push(band);
+                    }
+                }
+                node = self.cells[node].parent;
+            }
+        }
+        Ok(bands)
+    }
+
     fn reserve_loop(
         &self,
         node: usize,
         pocket: LoopPocket,
-        padding: f64,
         records: &[SizedBlock],
         gaps: &mut BTreeMap<Gap, f64>,
-    ) {
-        let cell = self.cells[node];
-        let scope = &self.scopes[cell.parent];
-        let [left, right] = cell.columns;
-        let right_cut = (right.is_finite() && right < scope.column_end).then_some(right);
-        let above_cut = (cell.row > 0).then_some(cell.row);
-        let column_cut = right_cut.or_else(|| (above_cut.is_none() && left > 0.0).then_some(left));
-        let row_cut = above_cut.or_else(|| {
-            (column_cut.is_none() && cell.row + 1 < scope.rows.len()).then_some(cell.row + 1)
-        });
-        if let Some(cut) = column_cut {
-            let row = &scope.rows[cell.row];
-            let room = if right_cut.is_some() {
-                row.bodies
-                    .get(cell.body_index + 1)
-                    .map(|&next| axis_room(&records[node], &records[next], Axis::Column))
-            } else {
-                cell.body_index
-                    .checked_sub(1)
-                    .map(|prev| axis_room(&records[row.bodies[prev]], &records[node], Axis::Column))
-            };
-            reserve(
-                gaps,
-                Gap::column(cell.parent, cut),
-                pocket.width - room.unwrap_or(padding),
-            );
+        work: &OperationWorkMeter,
+    ) -> Result<()> {
+        let right = self.side_channel(node, Side::Right, records, work)?;
+        if let Some(band) = right {
+            reserve(gaps, band.gap, pocket.width - band.room);
         }
-        if let Some(cut) = row_cut {
-            let height = if column_cut.is_none() {
-                pocket.row_only
-            } else {
+        if let Some(band) = self.side_channel(node, Side::Top, records, work)? {
+            let height = if right.is_some() {
                 pocket.height
+            } else {
+                pocket.row_only
             };
-            reserve(
-                gaps,
-                Gap::row(cell.parent, cut),
-                height - scope.row_room[cut],
-            );
+            reserve(gaps, band.gap, height - band.room);
         }
+        Ok(())
     }
 }
 
@@ -491,6 +651,24 @@ impl Grid {
 enum Axis {
     Column,
     Row,
+}
+
+impl Axis {
+    fn cross(self) -> Self {
+        match self {
+            Self::Column => Self::Row,
+            Self::Row => Self::Column,
+        }
+    }
+}
+
+fn outward_edge(block: &SizedBlock, side: Side) -> f64 {
+    match side {
+        Side::Top => -block.y + block.height / 2.0,
+        Side::Right => block.x + block.width / 2.0,
+        Side::Bottom => block.y + block.height / 2.0,
+        Side::Left => -block.x + block.width / 2.0,
+    }
 }
 
 fn axis_room(first: &SizedBlock, last: &SizedBlock, axis: Axis) -> f64 {
@@ -655,10 +833,10 @@ pub(super) fn expand(
                     height: radius,
                     row_only: radius + caption[1],
                 },
-                spacing.padding,
                 records,
                 &mut gaps,
-            );
+                work,
+            )?;
             demand.ports.add(markers);
             let has_caption = edge.caption.is_some();
             demand.required_radius = demand
@@ -678,34 +856,34 @@ pub(super) fn expand(
             continue;
         }
         let pair = [a.min(b), a.max(b)];
-        let channel = match channels.entry(pair) {
-            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+        let bands = match channels.entry(pair) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                *entry.insert(grid.channel(pair, records, spacing.padding, work)?)
+                entry.insert(grid.channels(pair, records, work)?)
             }
         };
-        let Some(channel) = channel.filter(|channel| channel.room.is_finite()) else {
-            continue;
-        };
-        // The bypass band supplies crosswise clearance. Grow the run itself only when its
-        // existing span is too short for the measured caption.
-        if let (Some((gap, length)), Some(caption)) = (channel.caption_run, edge.caption) {
-            reserve(
-                &mut gaps,
-                gap,
-                caption[gap.axis as usize] + 2.0 * spacing.margin - length,
-            );
+        work.charge(bands.len())?;
+        for channel in bands.iter().filter(|channel| channel.room.is_finite()) {
+            // The bypass band supplies crosswise clearance. Grow the run itself only when its
+            // existing span is too short for the measured caption.
+            if let (Some((gap, length)), Some(caption)) = (channel.caption_run, edge.caption) {
+                reserve(
+                    &mut gaps,
+                    gap,
+                    caption[gap.axis as usize] + 2.0 * spacing.margin - length,
+                );
+            }
+            uses.entry(channel.gap).or_default().push(GapUse {
+                across: channel.across,
+                room: channel.room,
+                needs_room: channel.bypass || edge.caption.is_some(),
+                caption: edge
+                    .caption
+                    .map_or(0.0, |size| size[channel.gap.axis as usize]),
+                runway: marker_runway(start) + marker_runway(end) + 2.0 * spacing.margin,
+                pitch: spacing.pitch.max(marker_width + spacing.margin),
+            });
         }
-        uses.entry(channel.gap).or_default().push(GapUse {
-            across: channel.across,
-            room: channel.room,
-            needs_room: channel.bypass || edge.caption.is_some(),
-            caption: edge
-                .caption
-                .map_or(0.0, |size| size[channel.gap.axis as usize]),
-            runway: marker_runway(start) + marker_runway(end) + 2.0 * spacing.margin,
-            pitch: spacing.pitch.max(marker_width + spacing.margin),
-        });
     }
     for (gap, mut uses) in uses {
         reserve(&mut gaps, gap, required_extra(&mut uses, work)?);
@@ -729,10 +907,10 @@ pub(super) fn expand(
             ),
             _ => None,
         };
-        let tight_text = rectangle.is_some()
-            && ((block.label_width > 0.0 && body_width - block.label_width < 2.0 * spacing.margin)
-                || (block.label_height > 0.0
-                    && body_height - block.label_height < 2.0 * spacing.margin));
+        let tight_text = (block.label_width > 0.0
+            && body_width - block.label_width < 2.0 * spacing.margin)
+            || (block.label_height > 0.0
+                && body_height - block.label_height < 2.0 * spacing.margin);
         // The circumference can fit both marker chords and still leave no clear
         // approach past text at the outline. Repeated rectangular loops also need
         // straight faces for their ordered exterior lanes.
@@ -750,10 +928,10 @@ pub(super) fn expand(
                 height,
                 row_only: height,
             },
-            spacing.padding,
             records,
             &mut gaps,
-        );
+            work,
+        )?;
         if let Some(radius) = rectangle {
             let corner_room = if count == 1 { 0.0 } else { 2.0 * radius };
             let span = demand.ports.span(spacing.margin) + corner_room + spacing.margin;

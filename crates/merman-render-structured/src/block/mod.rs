@@ -50,6 +50,11 @@ pub(crate) type BlockNode = merman_model::families::block::BlockNode;
 // Mermaid createFormattedText pads the SVG edge label's background on all four sides.
 pub(crate) const SVG_EDGE_LABEL_BACKGROUND_PADDING: f64 = 2.0;
 
+/// The minimum routing halo covers the transparent canvas caption backplate.
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub const SHOAL_CAPTION_OUTSET: f64 = 2.0;
+
 // Prepared XHTML uses a document root independently of the diagram's font size.
 const HTML_DOCUMENT_ROOT_FONT_SIZE_PX: f64 = 16.0;
 
@@ -1334,7 +1339,6 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
             &model.edges,
             &measured,
             elastic::Spacing::new(
-                padding,
                 edge_spacing,
                 typography.css_binding(),
                 shape_settings.native_radii,

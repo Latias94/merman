@@ -261,6 +261,89 @@ block
     }
 }
 
+#[test]
+fn tight_nonrectangular_loops_reserve_their_exterior_lane() {
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    for shape in [
+        r#"A(("ring"))"#,
+        r#"A[("ring")]"#,
+        r#"A(["ring"])"#,
+        r#"A(("i"))"#,
+    ] {
+        let source = format!(
+            "---\nconfig: {{layout: shoal, block: {{padding: 0}}}}\n---\n\
+             block\ncolumns 3\nP Q R\nS {shape} T\nU V W\nA -- \"cap\" <--> A\n"
+        );
+        assert_clear_bidirectional_loop(&source, &studio);
+    }
+}
+
+#[test]
+fn nested_corner_loop_borrows_the_ancestor_corridors() {
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let source = "---\nconfig: {layout: shoal, block: {padding: 0}}\n---\n\
+                  block\ncolumns 3\nP Q R\nS block:Outer\ncolumns 1\nblock:Inner\n\
+                  columns 1\nA[\"i\"]\nend\nend\nT\nU V W\nA -- \"cap\" <--> A\n";
+    let (model, mut layout, typography, meter) =
+        placed_with_spacing(source, Some(studio.family("block")), true);
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    let route = routes[0].as_ref().expect("an exterior loop around A");
+    let path = BezPath::from_svg(&route.path).unwrap();
+    let caption = label_box(layout.edges[0].label.as_ref().unwrap());
+    assert!(!intersects(path.bounding_box(), caption));
+    for shape in &layout.shape_geometries {
+        if shape.id == "A"
+            || matches!(
+                shape.boundary,
+                BlockShapeBoundary::Rectangle {
+                    kind: BlockRectangleKind::Composite,
+                    ..
+                }
+            )
+        {
+            continue;
+        }
+        let bounds = shape_box(shape);
+        assert!(!intersects(caption, bounds), "caption covers {}", shape.id);
+        assert!(
+            path.segments()
+                .all(|segment| !intersects(segment.bounding_box(), bounds)),
+            "shaft enters {}",
+            shape.id
+        );
+    }
+}
+
+#[test]
+fn exterior_loops_follow_native_axis_and_straight_paint() {
+    let source = "---\nconfig: {layout: shoal, block: {padding: 0}}\n---\n\
+                  block\nA[\"i\"]\nA -- \"cap\" <--> A\n";
+    for style in ["orthogonal", "straight"] {
+        let theme = ThemeCompiler::new()
+            .compile_json(
+                format!(
+                    r#"{{"schema_version":2,"extends":"studio","form":{{"edge_style":"{style}"}}}}"#
+                )
+                .as_bytes(),
+                None,
+            )
+            .unwrap();
+        let (model, mut layout, typography, meter) =
+            placed_with_spacing(source, Some(theme.family("block")), true);
+        let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+        let route = routes[0].as_ref().expect("an exterior loop around A");
+        let path = BezPath::from_svg(&route.path).unwrap();
+        assert!(path.segments().count() >= 4);
+        assert!(path.segments().all(|segment| {
+            matches!(segment, PathSeg::Line(line) if line.p0.x == line.p1.x || line.p0.y == line.p1.y)
+        }), "{style}: {}", route.path);
+    }
+}
+
 fn assert_clear_bidirectional_loop(
     source: &str,
     studio: &merman_theme_contract::v2::ResolvedThemeV2,
@@ -268,7 +351,9 @@ fn assert_clear_bidirectional_loop(
     for theme in [None, Some(studio.family("block"))] {
         let (model, mut layout, typography, meter) = placed_with_spacing(source, theme, true);
         let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
-        let route = routes[0].as_ref().expect("the loop needs a visible shaft");
+        let route = routes[0]
+            .as_ref()
+            .unwrap_or_else(|| panic!("the loop needs a visible shaft in {source}"));
         let path = BezPath::from_svg(&route.path).unwrap();
         let length: f64 = path.segments().map(|seg| seg.arclen(1e-6)).sum();
         assert!(length - route.markers.0.depth - route.markers.1.depth >= 16.0);
@@ -310,6 +395,76 @@ fn assert_clear_bidirectional_loop(
             }
         }
     }
+}
+
+#[test]
+fn a_caption_prefers_an_adjacent_seat_that_leaves_a_foreign_shaft_clear() {
+    let (_, _, _, meter) = placed("block\nA\n");
+    let mut work = OperationLayoutWorkControl::new(meter);
+    let shaft = [
+        RoutePoint::new(0.0, 0.0, Axis::Horizontal),
+        RoutePoint::new(80.0, 0.0, Axis::Horizontal),
+    ];
+    let foreign = (1, Rect::new(0.0, 5.0, 80.0, 5.0));
+    let label = LayoutLabel {
+        x: 40.0,
+        y: 0.0,
+        width: 24.0,
+        height: 16.0,
+    };
+    let seat = captions::seat_on_route(&shaft, &label, 0, &[], &[foreign], 2.0, &mut work)
+        .unwrap()
+        .unwrap();
+    assert!(!intersects(label_box(&seat).inflate(2.0, 2.0), foreign.1));
+    assert_eq!(seat.x, label.x);
+    assert!(seat.y < label.y);
+}
+
+#[test]
+fn rounded_corner_avoids_a_caption_that_keeps_its_grid_seat() {
+    let label = LayoutLabel {
+        x: 47.0,
+        y: 3.0,
+        width: 2.0,
+        height: 2.0,
+    };
+    let clearance = |painting| {
+        let walls = active_caption_wall(1, None, Some(&label), true, true, painting)
+            .map(|wall| (wall.rect, wall.owner))
+            .into_iter()
+            .collect();
+        Clearance::new(walls).unwrap()
+    };
+    let route = |clearance: &Clearance| {
+        let path = route_paint::RoutePaintRequest {
+            points: &[
+                RoutePoint::new(0.0, 0.0, Axis::Horizontal),
+                RoutePoint::new(50.0, 0.0, Axis::Vertical),
+                RoutePoint::new(50.0, 50.0, Axis::Vertical),
+            ],
+            sides: (Side::Right, Side::Top),
+            style: RouteStyle::Rounded(10.0),
+            markers: (Marker::default(), Marker::default()),
+            curve_terminals: CurveTerminals::Fixed,
+            stitches: &[],
+            clearance: Some(clearance.for_edge(
+                0,
+                (Endpoint::Node(0), Endpoint::Node(1)),
+                Vec2::ZERO,
+                0.5,
+            )),
+        }
+        .paint_svg(&mut route_paint::RoutePaintScratch::default())
+        .unwrap();
+        BezPath::from_svg(&path.d).unwrap()
+    };
+    let caption = label_box(&label);
+    let touches = |path: BezPath| {
+        path.segments()
+            .any(|segment| (0..=32).any(|i| caption.contains(segment.eval(f64::from(i) / 32.0))))
+    };
+    assert!(touches(route(&clearance(false))));
+    assert!(!touches(route(&clearance(true))));
 }
 
 #[test]
