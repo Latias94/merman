@@ -511,7 +511,12 @@ truncate their target field and clamp the day. Invalid JavaScript Date results, 
 month-end calculation used by calendar setters, keep the task's start as its end. Exclusion shading
 stops at the sixth local-calendar anniversary. Section names that are canonical JavaScript array
 indices enumerate numerically before other names; compact row packing follows that order without
-changing authored semantic order.
+changing authored semantic order. Vertical markers and their captions use the rendered row
+extent, including compact row packing. Milestone squares carry their centered rotation and scale
+in SVG geometry. The DOM comparator projects the pinned Mermaid milestone CSS and centered pivot
+into the equivalent transform. An empty schedule omits its today line. For the pinned upstream
+renderer, only the empty Gantt overlay with two invalid X coordinates is excluded from comparison.
+Authored today-marker colors retain CSS hash tokens and commas inside function values.
 Custom tick intervals retain Mermaid's estimated 10,000-tick admission rule. Generated ticks,
 calendar-day filtering and excluded-day inspection consume the operation work budget and report a
 resource error when exhausted. Filtered day ranges admit their minimum scan work before retaining ticks.

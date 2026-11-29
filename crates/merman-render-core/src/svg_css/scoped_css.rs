@@ -1,4 +1,5 @@
 use super::css_override::{CssOverridePolicy, strip_css_important};
+use super::decode_mermaid_css_hash_placeholders;
 use super::postprocess::PostprocessWork;
 use crate::resources::OperationWorkMeter;
 use crate::svg_scan::{
@@ -35,7 +36,7 @@ pub fn apply_scoped_css<'a>(
         CssOverridePolicy::Preserve => svg,
         CssOverridePolicy::StripExistingImportant => strip_css_important(svg, work_meter)?,
     };
-    let css = decode_mermaid_css_hash_placeholders(css, execution)?;
+    let css = decode_mermaid_css_hash_placeholders(css, &mut checkpoint)?;
     let scope = css_scope(svg_id, execution)?;
     let plan = InjectionPlan::locate(base.as_ref(), merge_into_existing_style, execution)?;
 
@@ -73,59 +74,6 @@ pub fn apply_scoped_css<'a>(
         ));
     }
     Ok(Cow::Owned(output))
-}
-
-fn decode_mermaid_css_hash_placeholders<'a>(
-    css: &'a str,
-    execution: PostprocessWork<'_>,
-) -> Result<Cow<'a, str>> {
-    let mut checkpoint = || execution.checkpoint();
-    let mut has_placeholder = false;
-    for (iteration, character) in css.chars().enumerate() {
-        checkpoint_loop(iteration, &mut checkpoint)?;
-        if matches!(character, 'ﬂ' | '¶') {
-            has_placeholder = true;
-            break;
-        }
-    }
-    checkpoint()?;
-    if !has_placeholder {
-        return Ok(Cow::Borrowed(css));
-    }
-
-    let mut decoded = String::new();
-    decoded.try_reserve_exact(css.len()).map_err(|error| {
-        Error::svg_postprocess(
-            "scoped-css",
-            format!("failed to allocate decoded scoped CSS: {error}"),
-        )
-    })?;
-    let mut cursor = 0usize;
-    let mut iteration = 0usize;
-    while cursor < css.len() {
-        checkpoint_loop(iteration, &mut checkpoint)?;
-        iteration = iteration.wrapping_add(1);
-        let tail = &css[cursor..];
-        if tail.starts_with("ﬂ°°") {
-            decoded.push('#');
-            cursor += "ﬂ°°".len();
-        } else if tail.starts_with("ﬂ°") {
-            decoded.push('#');
-            cursor += "ﬂ°".len();
-        } else if tail.starts_with("¶ß") {
-            decoded.push(';');
-            cursor += "¶ß".len();
-        } else {
-            let character = tail
-                .chars()
-                .next()
-                .expect("cursor remains on a UTF-8 character boundary");
-            decoded.push(character);
-            cursor += character.len_utf8();
-        }
-    }
-    checkpoint()?;
-    Ok(Cow::Owned(decoded))
 }
 
 fn css_scope(svg_id: Option<&str>, execution: PostprocessWork<'_>) -> Result<Option<String>> {

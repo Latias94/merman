@@ -312,6 +312,100 @@ fn render_gantt_svg_from_text(text: &str) -> String {
 }
 
 #[test]
+fn compact_gantt_vertical_marker_uses_the_drawn_row_extent() {
+    let source = "---\nconfig:\n  gantt:\n    displayMode: compact\n---\ngantt\n    dateFormat YYYY-MM-DD\n    todayMarker off\n    section Build\n    Draft :a, 2026-01-01, 1d\n    Review :b, 2026-01-05, 1d\n    Deploy :c, 2026-01-10, 1d\n    Milestone :vert, m, 2026-01-09, 1d\n";
+    let layout = layout_gantt_from_text(source);
+    let marker = layout.tasks.iter().find(|task| task.bar.id == "m").unwrap();
+    let row_height = layout.bar_gap + layout.bar_height;
+    assert!(
+        layout
+            .tasks
+            .iter()
+            .filter(|task| task.bar.id != "m")
+            .all(|task| task.order == 0)
+    );
+    assert_eq!(marker.bar.height, row_height + 2.0 * layout.bar_height);
+    let svg = render_gantt_svg_from_text(source);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let viewport: Vec<f64> = doc
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .split_ascii_whitespace()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    assert!(marker.label.y < viewport[1] + viewport[3]);
+    assert!(marker.bar.y + marker.bar.height < viewport[1] + viewport[3]);
+}
+
+#[test]
+fn gantt_milestone_uses_a_pivoted_svg_transform() {
+    let source = "gantt\n    dateFormat YYYY-MM-DD\n    todayMarker off\n    Start :a, 2026-01-01, 1d\n    Publish :milestone, m, 2026-01-04, 0d\n    Done :b, 2026-01-06, 1d\n";
+    let layout = layout_gantt_from_text(source);
+    let bar = &layout
+        .tasks
+        .iter()
+        .find(|task| task.bar.id == "m")
+        .unwrap()
+        .bar;
+    let pivot = (bar.x + bar.width / 2.0, bar.y + bar.height / 2.0);
+    let svg = render_gantt_svg_from_text(source);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let marker = doc
+        .descendants()
+        .find(|node| node.attribute("id") == Some("gantt-config-m"))
+        .unwrap();
+    assert!(marker.has_tag_name("rect") && marker.attribute("transform-origin").is_none());
+    assert_eq!(
+        marker.attribute("transform").unwrap(),
+        format!(
+            "translate({} {}) rotate(45) scale(0.8) translate({} {})",
+            pivot.0, pivot.1, -pivot.0, -pivot.1
+        )
+    );
+    assert!(!svg.contains("rotate(45deg)"));
+}
+
+#[test]
+fn gantt_today_marker_preserves_css_colors_and_requires_a_time_domain() {
+    let empty = render_gantt_svg_from_text("gantt\n    todayMarker stroke:#00f;opacity:0.5\n");
+    assert!(!empty.contains("x1=\"NaN\""));
+    let document = roxmltree::Document::parse(&empty).unwrap();
+    assert!(
+        !document
+            .descendants()
+            .any(|node| node.attribute("class") == Some("today"))
+    );
+
+    for (raw, expected) in [
+        ("stroke:#00f;opacity:0.5", "stroke:#00f;opacity:0.5"),
+        (
+            "stroke:rgb(10,20,30),opacity:0.5",
+            "stroke:rgb(10,20,30);opacity:0.5",
+        ),
+    ] {
+        let source = format!(
+            "gantt\n    dateFormat YYYY-MM-DD\n    todayMarker {raw}\n    Build :a, 2026-01-01, 2d\n"
+        );
+        let svg = render_gantt_svg_from_text(&source);
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let marker = doc
+            .descendants()
+            .find(|node| node.has_tag_name("line") && node.attribute("class") == Some("today"))
+            .unwrap();
+        assert_eq!(marker.attribute("style"), Some(expected));
+        assert!(
+            marker
+                .attribute("x1")
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+                .is_finite()
+        );
+    }
+}
+
+#[test]
 fn gantt_tasks_after_directives_reach_layout_and_svg_in_source_order() {
     let same_line = concat!(
         "gantt\r\n",

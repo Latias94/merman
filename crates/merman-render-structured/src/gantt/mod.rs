@@ -1291,14 +1291,15 @@ fn layout_gantt_diagram_typed(
         None => (true, 0),
     });
 
-    let mut height = 2.0 * top_padding;
-    if is_compact {
-        for (_k, h) in &category_heights {
-            height += *h as f64 * gap;
-        }
+    let rows_height = if is_compact {
+        category_heights
+            .iter()
+            .map(|(_, rows)| *rows as f64 * gap)
+            .sum()
     } else {
-        height += row_task_count as f64 * gap;
-    }
+        row_task_count as f64 * gap
+    };
+    let height = 2.0 * top_padding + rows_height;
 
     let has_tasks = !m.tasks.is_empty();
     let (min_ms, max_ms) = if has_tasks {
@@ -1473,7 +1474,7 @@ fn layout_gantt_diagram_typed(
             (render_end_x - start_x).max(0.0)
         };
         let bar_height_actual = if t.vert {
-            row_task_count as f64 * gap + bar_height * 2.0
+            rows_height + bar_height * 2.0
         } else {
             bar_height
         };
@@ -1553,7 +1554,7 @@ fn layout_gantt_diagram_typed(
         };
 
         let label_y = if t.vert {
-            grid_line_start_padding + row_task_count as f64 * gap + 60.0
+            grid_line_start_padding + rows_height + 60.0
         } else {
             t.order as f64 * gap + bar_height / 2.0 + (baseline_font_size / 2.0 - 2.0) + top_padding
         };
