@@ -48,6 +48,7 @@ pub use block_steps::SequenceBlockLabelBoxMetrics;
 pub use config::SequenceConfigView;
 use constants::SEQUENCE_FRAME_SIDE_PAD_PX;
 pub use constants::SEQUENCE_MESSAGE_WRAP_PADDING_SIDES;
+pub(crate) use constants::{SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX, self_message_return_y};
 use math_artifact::{SequenceMathArtifactStore, SequenceMathSidecarBuilder};
 pub use math_artifact::{SequenceMathOccurrence, SequenceMathSidecar};
 #[cfg(test)]
@@ -165,6 +166,8 @@ pub(crate) struct SequenceBoxLayout {
 #[derive(Debug)]
 pub struct SequencePreparedArtifact {
     layout: SequenceDiagramLayout,
+    #[cfg_attr(not(feature = "svg"), allow(dead_code))]
+    diagram_title_lines: Vec<SequenceTextLayout>,
     visible_model: Option<Box<SequenceDiagramModel>>,
     actor_popup_layouts: HashMap<String, actors::SequenceActorPopupLayout>,
     actor_label_footprints: Vec<Option<SequenceActorLabelFootprint>>,
@@ -197,6 +200,15 @@ impl SequencePreparedArtifact {
 
     pub fn layout(&self) -> &SequenceDiagramLayout {
         &self.layout
+    }
+
+    #[cfg(feature = "svg")]
+    pub(crate) fn diagram_title_lines(&self) -> &[SequenceTextLayout] {
+        if self.diagram_title_lines.is_empty() {
+            self.layout.title.as_slice()
+        } else {
+            &self.diagram_title_lines
+        }
     }
 
     pub fn native(&self) -> Option<&SequenceNativeStyle> {
@@ -593,6 +605,8 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
         actor_height: settings.actor_height,
         is_neo: settings.is_neo,
         actor_margin: settings.actor_margin,
+        note_margin: settings.note_margin,
+        right_angles: settings.right_angles,
         label_box_height: settings.label_box_height,
         box_margin: settings.box_margin,
         box_text_margin: settings.box_text_margin,
@@ -695,6 +709,7 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
     let SequenceRootGeometry {
         bounds,
         diagram_title,
+        diagram_title_lines,
     } = prepare_sequence_root_geometry(SequenceRootBoundsContext {
         model,
         diagram_title: effective_title,
@@ -716,6 +731,7 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
         box_margin: settings.box_margin,
         has_boxes,
         mirror_actors: settings.mirror_actors,
+        native_title: native.is_some(),
         measurer,
         base_text_style: &base_text_style,
         msg_text_style: &settings.msg_text_style,
@@ -741,6 +757,7 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
             boxes,
             title: diagram_title,
         },
+        diagram_title_lines,
         actor_popup_layouts,
         actor_label_footprints,
         message_metrics,

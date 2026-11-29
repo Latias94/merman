@@ -920,11 +920,25 @@ Rel(customer, core, "Initiates wire transfer", "HTTPS")
 BiRel(core, vault, "Verifies KYC status", "gRPC")
 Rel(core, swift, "Dispatches MT103 message", "ISO 20022")
 "#;
-    let (_, svg) = render(source, &LayoutOptions::headless_svg_defaults());
+    let (layout, svg) = render(source, &LayoutOptions::headless_svg_defaults());
     let doc = Document::parse(svg.svg()).unwrap();
     let points = points(element(&doc, "edge", "c4-rel-2"));
-    assert!(points[0].x > points.last().unwrap().x);
-    assert!(points.windows(2).all(|leg| leg[0].x >= leg[1].x));
+    let bank = layout
+        .boundaries
+        .iter()
+        .find(|boundary| boundary.alias == "bank")
+        .unwrap();
+    // The root cards sit above the bank, so the detour advances up through its top wall.
+    assert!(points[0].y > bank.y && points.last().unwrap().y < bank.y);
+    assert!(points.windows(2).all(|leg| leg[0].y >= leg[1].y));
+    let [inside, wall, outside] = points
+        .array_windows()
+        .find(|[_, wall, _]| (wall.y - bank.y).abs() < 1e-8)
+        .expect("route stitches through the bank's top wall");
+    assert!(inside.y > wall.y && wall.y > outside.y);
+    assert!(bank.x < wall.x && wall.x < bank.x + bank.width);
+    assert_eq!(inside.x, wall.x);
+    assert_eq!(outside.x, wall.x);
 }
 
 fn bounds_touch(a: Rect, b: Rect) -> bool {

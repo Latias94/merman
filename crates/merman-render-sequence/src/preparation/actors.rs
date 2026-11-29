@@ -36,6 +36,8 @@ pub(super) struct SequenceActorLayoutPlanContext<'a> {
     pub(super) actor_height: f64,
     pub(super) is_neo: bool,
     pub(super) actor_margin: f64,
+    pub(super) note_margin: f64,
+    pub(super) right_angles: bool,
     pub(super) label_box_height: f64,
     pub(super) box_margin: f64,
     pub(super) box_text_margin: f64,
@@ -64,6 +66,7 @@ pub(super) struct SequenceActorLifecycleContext<'a> {
     pub(super) actor_index: &'a HashMap<&'a str, usize>,
     pub(super) actor_base_heights: &'a [f64],
     pub(super) actor_height: f64,
+    pub(super) mirror_actors: bool,
     pub(super) checkpoints: SequenceLayoutCheckpoints<'a>,
 }
 
@@ -107,14 +110,18 @@ pub(super) fn plan_sequence_actors<'a>(
         &actor_base_heights,
         &actor_label_footprints,
     )?;
-    let (actor_to_message_width, message_metrics) = actor_message_widths(&ctx, measurement_index)?;
-    let mut actor_margins = actor_margins(&ctx, &actor_widths, &actor_to_message_width)?;
+    let ActorMessageWidths {
+        adjacent,
+        spans,
+        metrics: message_metrics,
+    } = actor_message_widths(&ctx, measurement_index, &actor_index, &actor_widths)?;
+    let mut actor_margins = actor_margins(&ctx, &actor_widths, &adjacent)?;
     let (mut box_layouts, box_title_height) = measure_boxes(
         &ctx,
         measurement_index,
         &actor_widths,
         &actor_margins,
-        &actor_to_message_width,
+        &adjacent,
     )?;
     if hidden {
         let mut retained = 0;
@@ -146,6 +153,7 @@ pub(super) fn plan_sequence_actors<'a>(
         &actor_widths,
         &actor_margins,
         &actor_box,
+        &spans,
         &mut box_layouts,
     )?;
     let actor_centers_x = actor_centers_x(&ctx, &actor_left_x, &actor_widths)?;
@@ -404,11 +412,35 @@ fn index_actors<'a>(
     Ok(actor_index)
 }
 
+type ActorSpanDemands = Vec<Vec<(usize, f64)>>;
+
+struct ActorMessageWidths {
+    adjacent: Vec<f64>,
+    spans: ActorSpanDemands,
+    metrics: SequenceMessageMetricSidecar,
+}
+
 fn actor_message_widths(
     ctx: &SequenceActorLayoutPlanContext<'_>,
     actor_index: &HashMap<&str, usize>,
-) -> Result<(Vec<f64>, SequenceMessageMetricSidecar)> {
+    visible_index: &HashMap<&str, usize>,
+    actor_widths: &[f64],
+) -> Result<ActorMessageWidths> {
     let mut actor_to_message_width: Vec<f64> = vec![0.0; ctx.source_actor_order.len()];
+    let mut spans = ActorSpanDemands::new();
+    if ctx.typography.actor().native_terminal_style().is_some() {
+        // A signal contributes at most two demands. Index them by their later visible actor.
+        let meter = ctx.checkpoints.work_meter;
+        let work = ctx
+            .model
+            .messages
+            .len()
+            .checked_mul(2)
+            .and_then(|work| work.checked_add(ctx.model.actor_order.len()))
+            .ok_or_else(|| meter.arithmetic_overflow())?;
+        meter.charge(work)?;
+        spans.resize_with(ctx.model.actor_order.len(), Vec::new);
+    }
     let mut message_metrics =
         SequenceMessageMetricSidecar::new(ctx.model, ctx.msg_text_style, ctx.measurer);
     for (message_index, msg) in ctx.model.messages.iter().enumerate() {
@@ -441,17 +473,36 @@ fn actor_message_widths(
             ctx.msg_text_style
         };
         let text = msg.message_text();
-        if text.is_empty() {
+        if text.is_empty()
+            && (spans.is_empty()
+                || is_note
+                || from_idx != to_idx
+                || msg.signal_semantics().is_none())
+        {
             continue;
         }
 
         let is_math = text.contains("$$");
-        let (w0, h0) = if is_math && is_message {
+        let native_over_note =
+            !spans.is_empty() && placement == Some(2) && from_idx != to_idx && !msg.wrap;
+        let (w0, h0) = if text.is_empty() {
+            (0.0, 0.0)
+        } else if is_math && (is_message || native_over_note) {
+            let (occurrence, surface) = if is_message {
+                (
+                    super::SequenceMathOccurrence::Message(message_index),
+                    super::SequenceTextSurface::MessageLabel,
+                )
+            } else {
+                (
+                    super::SequenceMathOccurrence::Note(message_index),
+                    super::SequenceTextSurface::NoteLabel,
+                )
+            };
             let prepared_math = ctx.math_sidecar.prepare_or_get(
-                super::SequenceMathOccurrence::Message(message_index),
+                occurrence,
                 text,
-                ctx.typography
-                    .terminal_text_style(super::SequenceTextSurface::MessageLabel),
+                ctx.typography.terminal_text_style(surface),
             );
             measure_sequence_label_for_layout_with_prepared(
                 prepared_math.as_deref(),
@@ -489,7 +540,7 @@ fn actor_message_widths(
                 ctx.checkpoints.text(),
             )?
         };
-        if is_message && !msg.wrap && !is_math {
+        if is_message && !msg.wrap && !is_math && !text.is_empty() {
             // Final direct `<text>` drawing is a distinct DOM probe and deliberately does not use
             // this bound-metric sidecar.
             message_metrics.record(
@@ -498,6 +549,37 @@ fn actor_message_widths(
             );
         }
         let message_w = (w0 + 2.0 * ctx.wrap_padding).max(0.0);
+        if !spans.is_empty()
+            && let (Some(&start), Some(&end)) = (visible_index.get(from), visible_index.get(to))
+        {
+            let (left, right) = (start.min(end), start.max(end));
+            if placement == Some(2) && left < right {
+                let width = w0 + 2.0 * ctx.note_margin;
+                spans[right].push((left, (width - ctx.actor_margin).max(0.0)));
+            } else if is_message && left + 1 < right {
+                spans[right].push((left, message_w + ctx.actor_margin));
+            } else if is_message && left == right {
+                let half = message_w / 2.0 + 1.0;
+                let peer_half = |slot| {
+                    let id: &String = &ctx.model.actor_order[slot];
+                    actor_widths[actor_index[id.as_str()]] / 2.0
+                };
+                if left > 0 {
+                    spans[left].push((left - 1, half + peer_half(left - 1) + ctx.actor_margin));
+                }
+                if right + 1 < spans.len() {
+                    let reach = if ctx.right_angles {
+                        peer_half(right)
+                    } else {
+                        super::SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX
+                    };
+                    spans[right + 1].push((
+                        right,
+                        half.max(reach + 1.0) + peer_half(right + 1) + ctx.actor_margin,
+                    ));
+                }
+            }
+        }
 
         let prev_idx = if to_idx > 0 { Some(to_idx - 1) } else { None };
         let next_idx = if to_idx + 1 < ctx.source_actor_order.len() {
@@ -533,7 +615,11 @@ fn actor_message_widths(
             }
         }
     }
-    Ok((actor_to_message_width, message_metrics))
+    Ok(ActorMessageWidths {
+        adjacent: actor_to_message_width,
+        spans,
+        metrics: message_metrics,
+    })
 }
 
 fn actor_margins(
@@ -664,6 +750,7 @@ fn actor_left_x(
     actor_widths: &[f64],
     actor_margins: &[f64],
     actor_box: &[Option<usize>],
+    span_demands: &[Vec<(usize, f64)>],
     box_layouts: &mut [super::SequenceBoxLayout],
 ) -> Result<Vec<f64>> {
     let mut actor_left_x: Vec<f64> = Vec::with_capacity(ctx.model.actor_order.len());
@@ -695,6 +782,23 @@ fn actor_left_x(
         // Mermaid widens the margin before a created actor by `actor.width / 2`.
         if ctx.model.created_actor_message_index_at(i).is_some() {
             prev_margin += w / 2.0;
+        }
+        if let Some(demands) = span_demands.get(i) {
+            // Every left actor is already placed. Satisfy all approaching spans by opening
+            // this gap once, while the following actors still have their natural constraints.
+            let center = prev_width + prev_margin + w / 2.0;
+            let mut minimum = center;
+            for (index, &(left, width)) in demands.iter().enumerate() {
+                ctx.checkpoints.checkpoint_loop(index)?;
+                minimum = minimum.max(actor_left_x[left] + actor_widths[left] / 2.0 + width);
+            }
+            let extra = (minimum - center).max(0.0);
+            prev_margin += extra;
+            if cur_box != prev_box
+                && let Some(bi) = cur_box
+            {
+                box_layouts[bi].x = box_layouts[bi].x.map(|x| x + extra);
+            }
         }
         let x = prev_width + prev_margin;
         actor_left_x.push(x);
@@ -802,31 +906,39 @@ impl<'a> SequenceActorLifecycle<'a> {
     pub(super) fn apply_message_y_adjustment(
         &mut self,
         msg_idx: usize,
-        from: &str,
-        to: &str,
-        line_y: f64,
+        message: &super::messages::SequenceMessageLayout,
+        cursor_y: f64,
     ) -> f64 {
-        // Mermaid updates created/destroyed actor vertical anchors while processing messages and
-        // advances the cursor by half of the actor's pre-render layout height. Type-specific SVG
-        // glyph drawing may later mutate the visual height, but that does not feed back into this
-        // lifecycle cursor adjustment.
+        let (from, to) = (message.edge.from.as_str(), message.edge.to.as_str());
+        let line_y = message.line_y;
+        // Creation and ordinary mirrored destruction use the actor's pre-render height,
+        // as in Mermaid. A hidden footer has no height to reserve.
         if self.created_actor_index(to) == Some(msg_idx) {
-            let h = self.actor_lifecycle_height(to);
             self.created_top_center_y.insert(to.to_string(), line_y);
-            h / 2.0
-        } else if self.destroyed_actor_index(from) == Some(msg_idx) {
-            let h = self.actor_lifecycle_height(from);
-            self.destroyed_bottom_top_y
-                .insert(from.to_string(), line_y - h / 2.0);
-            h / 2.0
-        } else if self.destroyed_actor_index(to) == Some(msg_idx) {
-            let h = self.actor_lifecycle_height(to);
-            self.destroyed_bottom_top_y
-                .insert(to.to_string(), line_y - h / 2.0);
-            h / 2.0
-        } else {
-            0.0
+            return self.actor_lifecycle_height(to) / 2.0;
         }
+        let actor = if self.destroyed_actor_index(from) == Some(msg_idx) {
+            from
+        } else if self.destroyed_actor_index(to) == Some(msg_idx) {
+            to
+        } else {
+            return 0.0;
+        };
+        let height = self.actor_lifecycle_height(actor);
+        let (footer_y, advance) = match (self.ctx.mirror_actors, from == to) {
+            (false, false) => (line_y, 0.0),
+            (false, true) => (message.edge.points[1].y, 0.0),
+            (true, false) => (line_y - height / 2.0, height / 2.0),
+            (true, true) => {
+                // The self-message has a reserved envelope that includes its return marker.
+                // A visible footer starts after it and participates in cursor advancement.
+                let top = message.inserted_bottom_y;
+                (top, (top - cursor_y).max(0.0) + height)
+            }
+        };
+        self.destroyed_bottom_top_y
+            .insert(actor.to_string(), footer_y);
+        advance
     }
 
     pub(super) fn apply_created_top_actor_positions(&self, nodes: &mut [LayoutNode]) -> Result<()> {

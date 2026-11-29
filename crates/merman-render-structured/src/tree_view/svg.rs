@@ -261,13 +261,19 @@ fn push_tree_view_css(
         .map_or(TREE_VIEW_DIRECTORY_FONT_WEIGHT, |style| {
             style.directory_weight.as_str()
         });
+    let label_weight = std::fmt::from_fn(|out| {
+        if let Some(native) = &theme.native {
+            write!(out, " font-weight: {};", native.label_weight)?;
+        }
+        Ok(())
+    });
 
     if let Some(root_font_size) = &theme.root_font_size_css {
         let _ = write!(out, "#{diagram_id} {{ font-size: {root_font_size}; }} ");
     }
     let _ = write!(
         out,
-        "#{diagram_id} .treeView-node-label {{ font-family: {}; font-size: {}; fill: {}; white-space: pre; }} #{diagram_id} .treeView-node-dir {{ font-weight: {}; }} #{diagram_id} .treeView-node-line {{ stroke: {}; }} #{diagram_id} .treeView-node-icon {{ color: {}; }} #{diagram_id} .treeView-node-description {{ font-family: {}; font-size: {}; fill: {}; font-style: {}; white-space: pre; }} #{diagram_id} .treeView-highlight-bg {{ fill: {}; stroke: {}; stroke-width: 1; }}",
+        "#{diagram_id} .treeView-node-label {{ font-family: {}; font-size: {}; fill: {}; white-space: pre;{label_weight} }} #{diagram_id} .treeView-node-dir {{ font-weight: {}; }} #{diagram_id} .treeView-node-line {{ stroke: {}; }} #{diagram_id} .treeView-node-icon {{ color: {}; }} #{diagram_id} .treeView-node-description {{ font-family: {}; font-size: {}; fill: {}; font-style: {}; white-space: pre;{label_weight} }} #{diagram_id} .treeView-highlight-bg {{ fill: {}; stroke: {}; stroke-width: 1; }}",
         font_family,
         theme.label_font_size_css,
         label_color,
@@ -284,8 +290,8 @@ fn push_tree_view_css(
     if let Some(native) = &theme.native {
         let _ = write!(
             out,
-            " #{diagram_id} .treeView-node-label:not(.treeView-node-dir),#{diagram_id} .treeView-node-description {{ font-weight: {}; }} #{diagram_id} .treeView-highlighted .treeView-node-label,#{diagram_id} .treeView-highlighted .treeView-node-description {{ fill: {}; }} #{diagram_id} .treeView-highlighted .treeView-node-icon {{ color: {}; }}",
-            native.label_weight, native.on_highlight, native.on_highlight,
+            " #{diagram_id} .treeView-highlighted .treeView-node-label,#{diagram_id} .treeView-highlighted .treeView-node-description {{ fill: {}; }} #{diagram_id} .treeView-highlighted .treeView-node-icon {{ color: {}; }}",
+            native.on_highlight, native.on_highlight,
         );
     }
     out.checkpoint()

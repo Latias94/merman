@@ -66,6 +66,7 @@ impl<'a> ClusterHandDrawn<'a> {
             stroke_width: styles.stroke_width.as_deref(),
             stroke_dasharray: styles.stroke_dasharray.as_deref(),
             solid_backing: false,
+            paletted: false,
             work_meter,
             randomness,
         }
@@ -85,9 +86,11 @@ impl<'a> FlowchartClusterShape<'a> {
         &self,
         look: DiagramLook<'_>,
         solid_backing: bool,
+        paletted: bool,
     ) -> Option<ClusterHandDrawn<'a>> {
         look.is_hand_drawn().then(|| ClusterHandDrawn {
             solid_backing,
+            paletted,
             ..ClusterHandDrawn::for_compiled_styles(
                 &self.terminal.compiled,
                 self.work_meter,
@@ -261,7 +264,11 @@ impl FlowchartClusterSvg<'_> {
             },
             form,
             shape
-                .hand_drawn(self.compatibility.look, solid_backing)
+                .hand_drawn(
+                    self.compatibility.look,
+                    solid_backing,
+                    self.palette.has_swimlane_shells && color_slot.is_some(),
+                )
                 .filter(|_| self.native.is_none() || (self.canonical_axis && !agentflow)),
         );
     }

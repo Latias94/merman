@@ -5,8 +5,9 @@ use super::model::{SequenceSvgMessagePayload, SequenceSvgModel};
 use super::prelude::*;
 use crate::activation::sequence_activation_stack_bounds;
 use crate::preparation::{
-    SEQUENCE_MESSAGE_WRAP_PADDING_SIDES, SequenceDrawnTextNode, SequenceMathHeightMode,
-    measure_sequence_drawn_line_height, sequence_drawn_text_style, sequence_drawn_text_y,
+    SEQUENCE_MESSAGE_WRAP_PADDING_SIDES, SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX,
+    SequenceDrawnTextNode, SequenceMathHeightMode, measure_sequence_drawn_line_height,
+    self_message_return_y, sequence_drawn_text_style, sequence_drawn_text_y,
 };
 use merman_model::families::sequence::{
     SequenceCentralDecoration, SequenceMessage, SequenceMessageDirection, SequenceMessageKind,
@@ -128,18 +129,19 @@ pub(super) fn self_message_points(
             .unwrap_or(actor_height);
         let text_dx = edge.label.as_ref().map(|l| l.width / 2.0).unwrap_or(0.0);
         let dx = (actor_w / 2.0).max(text_dx);
+        let return_y = self_message_return_y(p.y, right_angles);
         [
             (p.x, p.y),
             (p.x + dx, p.y),
-            (p.x + dx, p.y + 25.0),
-            (p.x, p.y + 25.0),
+            (p.x + dx, return_y),
+            (p.x, return_y),
         ]
     } else {
         [
             (p.x, p.y),
-            (p.x + 60.0, p.y - 10.0),
-            (p.x + 60.0, p.y + 30.0),
-            (p.x, p.y + 20.0),
+            (p.x + SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX, p.y - 10.0),
+            (p.x + SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX, p.y + 30.0),
+            (p.x, self_message_return_y(p.y, right_angles)),
         ]
     }
 }

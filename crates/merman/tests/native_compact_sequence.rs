@@ -270,7 +270,9 @@ fn compact_sequence_projects_visible_title_separately_from_accessibility_metadat
         for attribute in ["x", "y"] {
             assert_eq!(visible.attribute(attribute), original.attribute(attribute));
         }
-        assert_eq!(visible.attribute("text-anchor"), Some("start"));
+        let anchor = if native.is_some() { "middle" } else { "start" };
+        assert_eq!(visible.attribute("text-anchor"), Some(anchor));
+        assert_eq!(original.attribute("text-anchor").unwrap_or("start"), anchor);
         assert_eq!(visible.attribute("dominant-baseline"), Some("alphabetic"));
         let [family, size, weight, fill] = if native.is_some() {
             [r#""Display Serif", serif"#, "24px", "650", "#2468AC"]

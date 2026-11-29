@@ -72,6 +72,17 @@ named offsets supplied in color slots remain strings. The SVG renderer applies
 `parseInt(String(offset))` to both forms before positioning labels; a numeric `1e21` therefore
 becomes an offset of `1`, while an unconverted decimal string retains its full integer prefix.
 
+Shoal places cards above child boundaries in mixed scopes, including with automatic columns.
+Relationship offsets request a caption position near the routed shaft and leave the card grid
+and route geometry independent of that request. Shoal uses its regular placement when the
+requested position collides with ink or is too far from its shaft.
+
+Deployment nodes use solid outlines, and logical boundaries use dashed outlines. External cards
+have dashed outlines in Shoal and with Theme v2. These modes render relationship links using the
+shared sanitized SVG navigation policy and emit descriptions as SVG titles, including on
+uncaptioned relationships. The classic Mermaid-compatible renderer emits shafts and text as
+siblings, with relationship links and descriptions retained in the semantic model.
+
 Owners: [C4 parser](../../crates/merman-core-graph/src/c4/parse.rs),
 [C4 layout](../../crates/merman-render-graph/src/c4/layout.rs),
 [relation geometry tests](../../crates/merman-render/tests/c4_relation_geometry_test.rs), and
@@ -883,6 +894,12 @@ residual; its exact local signature was renewed after this correction changed on
 rectangle's vertical position and height. Input, upstream SVG, admitted modes and normalization
 remain unchanged. Its differing actor measurements and overall canvas are still bounded residuals,
 not evidence of pixel-identical output.
+
+A destruction signal without mirrored actors terminates at the lifeline instead of reserving an
+invisible actor footer. A visible self-destruction footer sits below the return path. Native Theme
+v2 diagram titles use centered measured lines above the actor row in Full and Compact SVG.
+Native participants also reserve measured spans for non-adjacent messages and shared notes.
+Self-message labels reserve both adjacent gaps, including the loop's reach on the return side.
 
 Participant `properties.icon` fragment references follow the selected output security mode.
 Strict-like SVG omits the icon nodes that Mermaid's final sanitizer removes; loose parity SVG
