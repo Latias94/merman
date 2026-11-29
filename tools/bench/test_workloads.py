@@ -1,6 +1,8 @@
 import argparse
 import copy
+import io
 import json
+from contextlib import redirect_stdout
 from pathlib import Path
 import subprocess
 import sys
@@ -8,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from merman_bench import workloads as bench
+from merman_bench import cli, workloads as bench
 from merman_bench.svg import EXPECTED_OUTCOMES, validate_rejection, validate_svg
 
 
@@ -535,6 +537,83 @@ class RustLayoutTests(unittest.TestCase):
                 runner_confirms_profile = False
                 with self.assertRaises(SystemExit):
                     bench.main(args)
+
+
+class CliWorkloadContractsTest(unittest.TestCase):
+    def test_cli_preserves_request_order_and_keeps_rejections_out_of_batch_timing(self):
+        workload = plan(names=["editor-fixed-id"])
+        requests = workload["scenarios"][0]["requests"]
+        invoked = []
+        diagnostic = "Diagram parse error (flowchart): unexpected end of input"
+
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(io.StringIO()) as stdout:
+            directory = Path(temp).resolve()
+            executable = directory / "merman.exe"
+            executable.write_bytes(b"CLI artifact fixture")
+            plan_path = directory / "plan.json"
+            bench.write(plan_path, workload)
+
+            def invoke(command, _timeout, _run_dir, _executor):
+                if command == [str(executable), "--version"]:
+                    return {"status": "ok", "returncode": 0, "log_tail": "merman 0.11.0"}
+                self.assertEqual(command[:4], [str(executable), "render", "-c", "file with spaces.json"])
+                source, fmt_flag, fmt, output_flag, output, id_flag, svg_id = command[4:]
+                self.assertEqual(
+                    (fmt_flag, fmt, output_flag, id_flag),
+                    ("--format", "svg", "--output", "--svg-id"),
+                )
+                request = requests[len(invoked) % len(requests)]
+                self.assertEqual(Path(source).read_bytes(), request["source"].encode())
+                self.assertEqual(svg_id, request["diagram_id"])
+                invoked.append(Path(output).name)
+                if request["expected_outcome"] == "reject":
+                    return {
+                        "status": "exit_error", "returncode": 1,
+                        "elapsed_ms": 1.0, "log_tail": diagnostic,
+                    }
+                labels = "".join(f"<text>{label}</text>" for label in request["expected_labels"])
+                Path(output).write_text(f'<svg viewBox="0 0 200 100">{labels}</svg>', encoding="utf-8")
+                return {"status": "ok", "returncode": 0, "elapsed_ms": 1.0}
+
+            with patch.object(cli, "invoke", side_effect=invoke):
+                code = cli.main([
+                    "--plan", str(plan_path), "--engine", "merman", "--binary", str(executable),
+                    "--output-dir", str(directory), "--samples", "2",
+                    "--extra-arg=-c", "--extra-arg=file with spaces.json",
+                ])
+            self.assertEqual(code, 0)
+            receipt = json.loads(stdout.getvalue())
+            self.assertEqual(receipt["plan_sha256"], bench.digest(plan_path.read_bytes()))
+            self.assertEqual(receipt["artifact_identity"]["status"], "recorded")
+            (artifact,) = receipt["artifact_identity"]["files"]
+            self.assertEqual(artifact["sha256"], bench.digest(executable.read_bytes()))
+
+        self.assertEqual(invoked, [f"s1-b{batch}-r{row}.svg" for batch in (1, 2) for row in (1, 2, 3)])
+        self.assertEqual((receipt["completed"], receipt["expected_rejections"], receipt["failed"]), (4, 2, 0))
+        (scenario,) = receipt["scenarios"]
+        self.assertEqual(scenario["batch_samples_ms"], [None, None])
+        for batch in scenario["batches"]:
+            self.assertEqual(
+                [result["status"] for result in batch["results"]],
+                ["ok", "expected-rejection", "ok"],
+            )
+            self.assertEqual(batch["results"][1]["diagnostic"], diagnostic)
+
+    def test_cli_rejects_a_changed_frozen_source_before_launch(self):
+        workload = plan(names=["small-svg"])
+        workload["scenarios"][0]["requests"][0]["source"] += "\nC"
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(io.StringIO()) as stdout:
+            directory = Path(temp)
+            plan_path = directory / "plan.json"
+            bench.write(plan_path, workload)
+            with patch.object(cli, "invoke") as invoke:
+                code = cli.main([
+                    "--plan", str(plan_path), "--engine", "merman", "--binary", sys.executable,
+                    "--output-dir", str(directory),
+                ])
+                invoke.assert_not_called()
+            self.assertEqual(code, 2)
+            self.assertIn("source_sha256 mismatch", json.loads(stdout.getvalue())["error"])
 
 
 class WorkloadSvgTests(unittest.TestCase):
