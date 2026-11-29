@@ -682,7 +682,7 @@ function collectBindingContractEntries(inputEntries) {
   return entries;
 }
 
-function resolveCargoClosure(recipe) {
+export function resolveCargoClosure(recipe) {
   const sharedArgs = [
     "--locked",
     "--manifest-path",
@@ -976,11 +976,6 @@ export function resolveCandidateBuildEvidence(recipe) {
     binding_contract_digest: digestJson(collectBindingContractEntries(inputEntries)),
     dependency_closure_digest: dependencyClosure.digest,
   };
-}
-
-export function validateCandidateCargoMetadata(recipe) {
-  resolveCargoClosure(recipe);
-  return packageSurface.version;
 }
 
 export function validateCandidatePackageVersions(metadata) {

@@ -104,7 +104,7 @@ layout-elk = ["svg", "merman-bindings-core/layout-elk"]
 layout-grid = ["svg", "merman-bindings-core/layout-grid"]
 layout-layered = ["svg", "merman-bindings-core/layout-layered"]
 layout-shoal = ["svg", "merman-bindings-core/layout-shoal"]
-transport-napi = ["dep:napi", "dep:napi-build", "dep:napi-derive"]
+transport-napi = ["dep:mimalloc", "dep:napi", "dep:napi-build", "dep:napi-derive"]
 transport-wasm = ["dep:wasm-bindgen"]
 
 [dependencies]
@@ -115,6 +115,9 @@ napi-derive = { version = "=3.7.0", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = { workspace = true, optional = true }
+
+[target.'cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))'.dependencies]
+mimalloc = { version = "=0.1.52", default-features = false, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The internal Node-targeted WASM candidate shares the public request deadline contract. This
