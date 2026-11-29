@@ -70,8 +70,6 @@ fn svg_layout(layout: &FlowchartLayout) -> FlowchartSvgLayout<'_> {
         RouteContract::Swimlane => FlowchartSvgRoute::Swimlane,
         #[cfg(any(feature = "layout-shoal", test))]
         RouteContract::CanonicalAxis(routes) => FlowchartSvgRoute::CanonicalAxis(routes),
-        #[cfg(all(feature = "layout-shoal", feature = "diagram-requirement"))]
-        RouteContract::CanonicalGraph(_) => FlowchartSvgRoute::Legacy,
     };
     FlowchartSvgLayout {
         nodes: &layout.nodes,

@@ -1,5 +1,7 @@
 //! Renderer-side backend admission and Requirement provider bridges.
 
+#[cfg(feature = "layout-shoal")]
+use crate::graph_layout::canonical::CanonicalRoutes;
 use crate::layout_backend::GraphLayoutBackend;
 #[cfg(test)]
 use crate::resources::RenderResourcePolicy;
@@ -21,7 +23,7 @@ mod shoal;
 pub(crate) struct RequirementPreparedArtifact {
     pub(crate) prepared: graph::RequirementPreparedArtifact,
     #[cfg(feature = "layout-shoal")]
-    route_contract: crate::graph_layout::RouteContract,
+    canonical_routes: Option<Box<CanonicalRoutes>>,
 }
 
 impl RequirementPreparedArtifact {
@@ -30,10 +32,8 @@ impl RequirementPreparedArtifact {
     }
 
     #[cfg(feature = "layout-shoal")]
-    pub(crate) fn canonical_routes(
-        &self,
-    ) -> Option<&crate::graph_layout::canonical::CanonicalRoutes> {
-        self.route_contract.canonical_routes()
+    pub(crate) fn canonical_routes(&self) -> Option<&CanonicalRoutes> {
+        self.canonical_routes.as_deref()
     }
 }
 
@@ -101,6 +101,6 @@ pub(crate) fn layout_requirement_diagram_typed_with_work_meter_and_typography(
     Ok(RequirementPreparedArtifact {
         prepared: graph::prepare_layout(backend, request)?,
         #[cfg(feature = "layout-shoal")]
-        route_contract: crate::graph_layout::RouteContract::default(),
+        canonical_routes: None,
     })
 }

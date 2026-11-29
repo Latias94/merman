@@ -158,20 +158,6 @@ fn missing_paint_geometry(edge_id: &str) -> Error {
     }
 }
 
-#[cfg(feature = "diagram-requirement")]
-impl super::RouteContract {
-    pub(crate) fn canonical_graph(routes: CanonicalRoutes) -> Self {
-        Self::CanonicalGraph(std::sync::Arc::new(routes))
-    }
-
-    pub(crate) fn canonical_routes(&self) -> Option<&CanonicalRoutes> {
-        match self {
-            Self::CanonicalGraph(routes) => Some(routes),
-            _ => None,
-        }
-    }
-}
-
 impl CanonicalRoutes {
     pub(crate) fn from_solved<'id>(
         graph: &MeasuredGraph,
