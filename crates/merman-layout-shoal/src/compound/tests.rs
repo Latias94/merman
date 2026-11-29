@@ -136,6 +136,7 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
         items: &keys,
         ports: &[],
         ordered_by_editor: false,
+        lane_order_cache: None,
     };
     let mut updated = keys.clone();
     updated[1] = Some(80.);

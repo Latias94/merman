@@ -171,6 +171,8 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   their existing footprints. Geometry and full output use the same refinement schedule. Crossing
   counts used only for reporting are measured after selection. Width trials that differ only in
   spacing share the compound hierarchy and port sides. A change in orientation builds a new hierarchy.
+  Small stateless Swimlane roots also reuse their rank order when the reconstructed rank-order
+  inputs match exactly. Column widths, terminal clearances, and routes are solved for each width.
   The opt-in render environment can retain up to 64 KiB of empty rank and edge-chain rows across
   independent flat and compound solves.
   Preview frames own their editor state separately.
@@ -187,6 +189,11 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   alignment fits inside the lane padding and preserves adjacent captions, both terminal runways,
   and clearance from retained route segments. Shafts, markers, and captions reserve the same
   edge gap from unrelated nodes, including those moved by an accepted alignment.
+  Cross-lane handoffs allow proper orthogonal crossings and shared terminal trunks. They try a
+  C-shaped boundary corridor when a single bend is blocked. Lane-local placement determines column
+  widths, and feedback rails reserve padding before final geometry. Only the selected frame can
+  redraw without the waypoints of verified long handoffs. It keeps the initial frame if the redraw
+  cannot restore a handoff or grows the drawing. Rank gaps close after the routes and captions settle.
 
 ## Consequences
 

@@ -1,6 +1,8 @@
 //! Place all visible lane contents on one set of flat ranks.
 
-use super::{Expanded, bus, expand, extras, hub, order, pack, position, refine, routing, validate};
+use super::{
+    Expanded, Link, bus, expand, extras, hub, order, pack, position, refine, routing, validate,
+};
 use crate::work::{LayoutResult, Work, filled, reserved};
 use crate::{Axis, Graph, LayoutError, LayoutOutput, LayoutStats, Options, Size, WorkError};
 
@@ -105,6 +107,150 @@ struct Placement {
     span: f64,
 }
 
+pub(crate) struct LanePlacement<'a> {
+    centers: &'a [f64],
+    placement: &'a Placement,
+    links: &'a [Link],
+    reversed: &'a [bool],
+}
+
+// These are the inputs consumed by the constrained rank-order pass, before any column
+// insets or coordinates are assigned. Compare them exactly before reusing an order.
+#[derive(PartialEq)]
+struct OrderInput {
+    nodes: Vec<(u32, Option<crate::OrderHint>, i8)>,
+    ranks: Vec<u32>,
+    layer_count: usize,
+    widths: Vec<f64>,
+    segments: Vec<(u32, u32, f32, f64, f64)>,
+    constraints: Vec<(u32, u32)>,
+    owners: Vec<usize>,
+    caps: (u32, usize),
+}
+
+impl OrderInput {
+    fn capture(
+        g: &Expanded,
+        c: &super::Component,
+        owners: &[usize],
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        let counts = [
+            c.nodes.len(),
+            g.rank.len(),
+            g.from.len(),
+            c.constraints.len(),
+        ];
+        let [nodes, vertices, edges, constraints] = counts;
+        for count in counts {
+            work.charge(count)?;
+        }
+        let mut input = Self {
+            nodes: reserved(nodes)?,
+            ranks: reserved(vertices)?,
+            layer_count: g.layers.len(),
+            widths: reserved(vertices)?,
+            segments: reserved(edges)?,
+            constraints: reserved(constraints)?,
+            owners: reserved(vertices)?,
+            caps: (options.caps.max_sweeps, options.caps.max_transpose_nodes),
+        };
+        input.nodes.extend(
+            c.nodes
+                .iter()
+                .map(|node| (node.seq, node.effective_order_hint(), node.pin)),
+        );
+        // Expansion inserts vertices in index order in each rank, including empty ranks.
+        input.ranks.extend_from_slice(&g.rank);
+        input.widths.extend_from_slice(&g.width);
+        for i in 0..edges {
+            input.segments.push((
+                g.from[i],
+                g.to[i],
+                g.weight[i],
+                g.source_offset[i],
+                g.target_offset[i],
+            ));
+        }
+        input
+            .constraints
+            .extend(c.constraints.iter().map(|c| (c.from, c.to)));
+        input.owners.extend_from_slice(owners);
+        Ok(input)
+    }
+}
+
+/// Reuses a small, stateless root order between spacing trials of a single topology.
+#[derive(Default)]
+pub(crate) struct OrderCache {
+    entry: Option<(OrderInput, Vec<u32>, u64)>,
+}
+
+impl OrderCache {
+    fn order(
+        &mut self,
+        g: &mut Expanded,
+        c: &super::Component,
+        owners: &[usize],
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<u64> {
+        const MAX_VERTICES: usize = 512;
+        if g.rank.len() > MAX_VERTICES
+            || g.from.len() > 4 * MAX_VERTICES
+            || c.constraints.len() > 4 * MAX_VERTICES
+        {
+            return order::constrained_lanes(g, c, owners, options, work);
+        }
+        work.charge(c.nodes.len())?;
+        if c.nodes
+            .iter()
+            .any(|node| node.editor_order_hint().is_some())
+        {
+            return order::constrained_lanes(g, c, owners, options, work);
+        }
+        let input = OrderInput::capture(g, c, owners, options, work)?;
+        if let Some((previous, vertices, crossings)) = &self.entry {
+            work.charge(previous.nodes.len())?;
+            work.charge(previous.ranks.len())?;
+            work.charge(previous.segments.len())?;
+            work.charge(previous.constraints.len())?;
+            if input == *previous {
+                work.charge(vertices.len())?;
+                let mut rest = vertices.as_slice();
+                for row in &mut g.layers {
+                    let (rank, tail) = rest.split_at(row.len());
+                    row.copy_from_slice(rank);
+                    rest = tail;
+                }
+                return Ok(*crossings);
+            }
+        }
+        let crossings = order::constrained_lanes(g, c, owners, options, work)?;
+        work.charge(g.rank.len())?;
+        let mut vertices = reserved(g.rank.len())?;
+        vertices.extend(g.layers.iter().flatten().copied());
+        self.entry = Some((input, vertices, crossings));
+        Ok(crossings)
+    }
+}
+
+impl LanePlacement<'_> {
+    pub(crate) fn reversed_edges(&self) -> impl Iterator<Item = usize> {
+        self.links
+            .iter()
+            .zip(self.reversed)
+            .filter_map(|(link, &reversed)| reversed.then_some(link.edge as usize))
+    }
+
+    pub(crate) fn nearer_after(&self, lane: usize, [from, to]: [usize; 2]) -> bool {
+        let [low, high] = self.placement.shells[lane];
+        let shift = self.placement.shifts[lane];
+        (self.centers[from] + shift).midpoint(self.centers[to] + shift) > low.midpoint(high)
+    }
+}
+
 fn place(columns: &[Column], spans: &[[f64; 2]], work: &mut Work<'_>) -> LayoutResult<Placement> {
     work.charge(columns.len())?;
     let mut result = Placement {
@@ -136,15 +282,52 @@ fn place(columns: &[Column], spans: &[[f64; 2]], work: &mut Work<'_>) -> LayoutR
     Ok(result)
 }
 
-pub(crate) fn run(
+fn place_with_feedback<T>(
+    columns: &mut [Column],
+    spans: &[[f64; 2]],
+    (centers, links, reversed): (&[f64], &[Link], &[bool]),
+    reserve_feedback: impl FnOnce(
+        LanePlacement<'_>,
+        &mut [Column],
+        &mut Work<'_>,
+    ) -> LayoutResult<(T, bool)>,
+    work: &mut Work<'_>,
+) -> LayoutResult<(Placement, T)> {
+    let mut placement = place(columns, spans, work)?;
+    let (feedback, widened) = reserve_feedback(
+        LanePlacement {
+            centers,
+            placement: &placement,
+            links,
+            reversed,
+        },
+        columns,
+        work,
+    )?;
+    if widened {
+        placement = place(columns, spans, work)?;
+    }
+    Ok((placement, feedback))
+}
+
+pub(crate) fn run<T>(
     graph: &Graph,
     options: &Options,
     g: &mut Expanded,
     items: &[usize],
-    columns: &[Column],
-    (order, deferred): (&ColumnOrder, &[bool]),
+    (columns, order, deferred, order_cache): (
+        &mut [Column],
+        &ColumnOrder,
+        &[bool],
+        Option<&mut OrderCache>,
+    ),
+    reserve_feedback: impl FnOnce(
+        LanePlacement<'_>,
+        &mut [Column],
+        &mut Work<'_>,
+    ) -> LayoutResult<(T, bool)>,
     work: &mut Work<'_>,
-) -> LayoutResult<(LayoutOutput, Vec<[f64; 2]>)> {
+) -> LayoutResult<(LayoutOutput, Vec<[f64; 2]>, T)> {
     debug_assert_eq!(items.len(), graph.nodes.len());
     let mut options = *options;
     options.inline_labels = false;
@@ -152,7 +335,8 @@ pub(crate) fn run(
     let mut spans = filled(columns.len(), [f64::INFINITY, f64::NEG_INFINITY])?;
     let Some(c) = validate::collect(graph, &options, true, work)?.pop() else {
         spans.fill([0.0, 0.0]);
-        let placement = place(columns, &spans, work)?;
+        let (placement, feedback) =
+            place_with_feedback(columns, &spans, (&[], &[], &[]), reserve_feedback, work)?;
         let bounds = match graph.direction.axis() {
             Axis::Vertical => Size {
                 width: placement.span,
@@ -170,6 +354,7 @@ pub(crate) fn run(
                 ..Default::default()
             },
             placement.shells,
+            feedback,
         ));
     };
     let options = &options;
@@ -178,7 +363,11 @@ pub(crate) fn run(
     let orientation = ranking.orientation;
     g.exterior_lanes.clear();
     let owners = expanded_owners(g, items, order, work)?;
-    let topological_crossings = order::constrained_lanes(g, &c, &owners, options, work)?;
+    let topological_crossings = if let Some(cache) = order_cache {
+        cache.order(g, &c, &owners, options, work)?
+    } else {
+        order::constrained_lanes(g, &c, &owners, options, work)?
+    };
     let mut x = position::assign_scoped(
         g,
         &c,
@@ -200,7 +389,15 @@ pub(crate) fn run(
             *span = [0.0, 0.0];
         }
     }
-    let mut placement = place(columns, &spans, work)?;
+    // Feedback rails depend on rank orientation and column positions. Reserve them before
+    // final coordinates and ports so widening a shell never repeats the ranked solve.
+    let (mut placement, feedback) = place_with_feedback(
+        columns,
+        &spans,
+        (&x, &c.links, &orientation.reversed),
+        reserve_feedback,
+        work,
+    )?;
     work.visit(x.len())?;
     for (x, &lane) in x.iter_mut().zip(&owners) {
         *x += placement.shifts[lane];
@@ -267,7 +464,7 @@ pub(crate) fn run(
     let mut tiles = reserved(1)?;
     tiles.push(tile);
     let drawing = pack::assemble(tiles, graph, options, stats, work)?;
-    Ok((drawing, placement.shells))
+    Ok((drawing, placement.shells, feedback))
 }
 
 #[cfg(test)]
@@ -293,7 +490,7 @@ mod tests {
             rank_constraints: vec![RankConstraint::new(NodeId(0).into(), NodeId(1).into(), 1)],
             ..Graph::default()
         };
-        let columns = [Column {
+        let mut columns = [Column {
             min_width: 60.0,
             padding: [10.0, 10.0],
         }; 2];
@@ -305,13 +502,13 @@ mod tests {
             capture_node_ranks: true,
             ..Options::default()
         };
-        let (drawing, _) = run(
+        let (drawing, _, ()) = run(
             &graph,
             &options,
             &mut Expanded::default(),
             &items,
-            &columns,
-            (&order, &[]),
+            (&mut columns, &order, &[], None),
+            |_, _, _| Ok(((), false)),
             &mut work,
         )
         .unwrap();

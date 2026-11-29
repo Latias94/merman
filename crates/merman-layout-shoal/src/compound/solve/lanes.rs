@@ -617,7 +617,7 @@ fn finish(
     mut drawing: LayoutOutput,
     mut lane_geometry: routing::Lanes<'_>,
     frames: &[Option<Frame>],
-    (mut wires, ranks, deferred): (Vec<Wire>, &Expanded, &[bool]),
+    (mut wires, ranks, deferred, started): (Vec<Wire>, &Expanded, &[bool], usize),
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<(Frame, Vec<bool>)>> {
     let options = ctx.options;
@@ -692,13 +692,16 @@ fn finish(
             return Ok(None);
         }
     }
+    // An alignment only reads this lane drawing, even during a later FitWidth trial.
+    work.charge(0)?;
+    let draw_work = work.completed() - started;
     routing::align(
         ctx,
         graph,
         &mut drawing.nodes,
         &lane_geometry,
         frames,
-        &mut wires,
+        (&mut wires, draw_work),
         work,
     )?;
     handoffs.reserve_rails(&mut lane_geometry)?;
@@ -730,20 +733,23 @@ fn finish(
     let mut frame = Frame {
         bounds: drawing.bounds,
         items: drawing.nodes,
-        item_ranks: if options.capture_node_ranks {
-            drawing.node_ranks
-        } else {
-            Vec::new()
-        },
+        item_ranks: drawing.node_ranks,
         title: None,
         legs,
         ports: Vec::new(),
         stats: drawing.stats,
         lane_shells: lane_geometry.rects,
         editor_choice: false,
+        lane_retirement: None,
     };
     extent.normalize(&mut frame, work)?;
     Ok(Some((frame, handoffs.accepted)))
+}
+
+#[derive(Debug)]
+pub(super) struct Retirement {
+    deferred: Vec<bool>,
+    flat: Vec<bool>,
 }
 
 pub(super) fn root(
@@ -751,10 +757,56 @@ pub(super) fn root(
     membership: &LaneMembership,
     graph: &Graph,
     frames: &[Option<Frame>],
-    mut wires: Vec<Wire>,
+    wires: Vec<Wire>,
     expanded: &mut Expanded,
     work: &mut Work<'_>,
 ) -> LayoutResult<Frame> {
+    draw_root(
+        ctx,
+        membership,
+        graph,
+        frames,
+        (wires, None),
+        expanded,
+        work,
+    )?
+    .ok_or(LayoutError::InvalidInput(
+        "swimlane layout did not resolve its root frame",
+    ))
+}
+
+pub(super) fn redraw(
+    ctx: &Pass<'_>,
+    membership: &LaneMembership,
+    graph: &Graph,
+    frames: &[Option<Frame>],
+    (wires, plan): (Vec<Wire>, &Retirement),
+    expanded: &mut Expanded,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Frame>> {
+    match draw_root(
+        ctx,
+        membership,
+        graph,
+        frames,
+        (wires, Some(plan)),
+        expanded,
+        work,
+    ) {
+        Err(flat::NO_CORRIDOR) => Ok(None),
+        result => result,
+    }
+}
+
+fn draw_root(
+    ctx: &Pass<'_>,
+    membership: &LaneMembership,
+    graph: &Graph,
+    frames: &[Option<Frame>],
+    (mut wires, retirement): (Vec<Wire>, Option<&Retirement>),
+    expanded: &mut Expanded,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Frame>> {
     let items = &ctx.hierarchy.levels[ctx.graph.groups.len()].items;
     work.charge(items.len())?;
     let mut owners = reserved(items.len())?;
@@ -819,6 +871,8 @@ pub(super) fn root(
     rank_options.capture_node_ranks |= rank_options.compact_ranks;
     let draw =
         |expanded: &mut Expanded, (deferred, flat): (&[bool], &[bool]), work: &mut Work<'_>| {
+            work.charge(0)?;
+            let started = work.completed();
             work.charge(wires.len())?;
             work.charge(shells.len())?;
             work.charge(columns.len())?;
@@ -833,41 +887,42 @@ pub(super) fn root(
             shells_copy.extend_from_slice(&shells);
             let mut columns_copy = reserved(columns.len())?;
             columns_copy.extend_from_slice(&columns);
-            let (mut drawing, mut placed) = flat::lanes::run(
+            let mut cache = ctx
+                .lane_order_cache
+                .filter(|_| {
+                    matches!(
+                        ctx.options.width_policy,
+                        crate::WidthPolicy::FitWidth { .. }
+                    )
+                })
+                .filter(|_| deferred.is_empty())
+                .and_then(|cache| cache.try_borrow_mut().ok());
+            let (drawing, placed, feedback) = flat::lanes::run(
                 graph,
                 &rank_options,
                 expanded,
                 &owners,
-                &columns_copy,
-                (rank_order, flat),
-                work,
-            )?;
-            let (feedback, widened) = routing::reserve_feedback(
-                &drawing,
-                graph,
-                &trial_wires,
-                (&owners, &placed),
-                &mut shells_copy,
-                ctx.options,
-                work,
-            )?;
-            if widened {
-                for (column, shell) in columns_copy.iter_mut().zip(&shells_copy) {
-                    work.visit(1)?;
-                    if !shell.boundary_only {
-                        column.padding = axes.cross.map(|side| shell.padding[side as usize]);
+                (&mut columns_copy, rank_order, flat, cache.as_deref_mut()),
+                |placement, columns, work| {
+                    let (feedback, widened) = routing::reserve_feedback(
+                        placement,
+                        graph,
+                        &trial_wires,
+                        &owners,
+                        &mut shells_copy,
+                        ctx.options,
+                        work,
+                    )?;
+                    if widened {
+                        for (column, shell) in columns.iter_mut().zip(&shells_copy) {
+                            work.visit(1)?;
+                            column.padding = shell.column(axes).padding;
+                        }
                     }
-                }
-                (drawing, placed) = flat::lanes::run(
-                    graph,
-                    &rank_options,
-                    expanded,
-                    &owners,
-                    &columns_copy,
-                    (rank_order, flat),
-                    work,
-                )?;
-            }
+                    Ok((feedback, widened))
+                },
+                work,
+            )?;
             let rects = shell_rects(&shells_copy, &placed, drawing.bounds, axes, work)?;
             let lane_geometry = routing::Lanes {
                 axes,
@@ -881,44 +936,37 @@ pub(super) fn root(
                 drawing,
                 lane_geometry,
                 frames,
-                (trial_wires, expanded, deferred),
+                (trial_wires, expanded, deferred, started),
                 work,
             )
         };
-    let (baseline, accepted) = draw(expanded, (&[], &[]), work)?.expect("unconditional lane pass");
+    if let Some(plan) = retirement {
+        return Ok(draw(expanded, (&plan.deferred, &plan.flat), work)?.map(|(frame, _)| frame));
+    }
+    let Some((mut baseline, accepted)) = draw(expanded, (&[], &[]), work)? else {
+        return Ok(None);
+    };
     if !ctx.options.compact_ranks || baseline.stats.dummy_nodes == 0 || accepted.is_empty() {
-        return Ok(baseline);
+        return Ok(Some(baseline));
     }
-    let candidate = work.compare(|work| {
-        work.charge(wires.len())?;
-        work.charge(graph.edges.len())?;
-        let mut deferred = filled(wires.len(), false)?;
-        let mut flat = reserved(graph.edges.len())?;
-        for (id, wire) in wires.iter().enumerate() {
-            work.visit(1)?;
-            if wire.flat() {
-                let cross_lane = accepted[id]
-                    && routing::items(wire, graph).is_some_and(|[a, b]| owners[a] != owners[b]);
-                deferred[id] = cross_lane;
-                flat.push(cross_lane);
-            }
+    work.charge(wires.len())?;
+    work.charge(graph.edges.len())?;
+    let mut deferred = filled(wires.len(), false)?;
+    let mut flat = reserved(graph.edges.len())?;
+    for (id, wire) in wires.iter().enumerate() {
+        work.visit(1)?;
+        if wire.flat() {
+            let release = accepted[id]
+                && routing::items(wire, graph).is_some_and(|[a, b]| {
+                    owners[a] != owners[b]
+                        && baseline.item_ranks[a].abs_diff(baseline.item_ranks[b]) > 1
+                });
+            deferred[id] = release;
+            flat.push(release);
         }
-        if !flat.contains(&true) {
-            return Ok(None);
-        }
-        match draw(expanded, (&deferred, &flat), work) {
-            Err(flat::NO_CORRIDOR) => Ok(None),
-            result => result,
-        }
-    })?;
-    if let Some(Some((candidate, _))) = candidate
-        && candidate.bounds.width <= baseline.bounds.width
-        && candidate.bounds.height <= baseline.bounds.height
-        && (candidate.bounds != baseline.bounds
-            || candidate.stats.dummy_nodes < baseline.stats.dummy_nodes)
-    {
-        Ok(candidate)
-    } else {
-        Ok(baseline)
     }
+    if flat.contains(&true) {
+        baseline.lane_retirement = Some(Retirement { deferred, flat });
+    }
+    Ok(Some(baseline))
 }

@@ -1,6 +1,7 @@
 //! Route simple handoffs and same-lane returns against the occupied drawing.
 
 use super::*;
+use crate::flat::lanes::LanePlacement;
 use crate::geom::{Bounds, Bvh, BvhEntry};
 use crate::{MIN_MARKER_LEAD, MarkerMetrics, Spacing};
 use std::ops::ControlFlow;
@@ -75,10 +76,10 @@ fn fits_runway(contact: Contact, next: Point, length: f64) -> bool {
 }
 
 pub(super) fn reserve_feedback(
-    drawing: &LayoutOutput,
+    placement: LanePlacement<'_>,
     graph: &Graph,
     wires: &[Wire],
-    (owners, columns): (&[usize], &[[f64; 2]]),
+    owners: &[usize],
     shells: &mut [Shell],
     options: &Options,
     work: &mut Work<'_>,
@@ -94,10 +95,16 @@ pub(super) fn reserve_feedback(
     let mut next_rail = filled(shells.len(), [pitch * 0.5; 2])?;
     let mut alternatives = Vec::new();
     let mut widened = false;
-    let mut routes = drawing.edges.iter();
+    let mut reversed = placement.reversed_edges().peekable();
+    let mut occurrence = 0;
     for (id, wire) in wires.iter().enumerate() {
         work.visit(1)?;
-        if !wire.flat() || !routes.next().expect("flat lane route").reversed_for_ranking {
+        if !wire.flat() {
+            continue;
+        }
+        let current = occurrence;
+        occurrence += 1;
+        if reversed.next_if_eq(&current).is_none() {
             continue;
         }
         let Some([a, b]) = items(wire, graph) else {
@@ -109,9 +116,7 @@ pub(super) fn reserve_feedback(
         }
         let [start, end] = wire.spec.marker_runways();
         let stem = runway(start.max(end), &options.spacing)?;
-        let [low, high] = columns[lane];
-        let [from, to] = [a, b].map(|slot| cross(axes.start, drawing.nodes[slot].center()));
-        let near = usize::from(from.midpoint(to) > low.midpoint(high));
+        let near = usize::from(placement.nearer_after(lane, [a, b]));
         let mut sides = [near, 1 - near].into_iter().filter(|&i| {
             wire.ends
                 .iter()

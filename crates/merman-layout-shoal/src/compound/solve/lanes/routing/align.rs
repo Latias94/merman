@@ -366,10 +366,10 @@ pub(in crate::compound::solve::lanes) fn align(
     nodes: &mut [Rect],
     lanes: &Lanes<'_>,
     frames: &[Option<Frame>],
-    wires: &mut [Wire],
+    (wires, draw_work): (&mut [Wire], usize),
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    let Some(plans) = work.compare(|work| {
+    let Some(plans) = work.compare_with_limit(Some(draw_work), |work| {
         let axes = lanes.axes;
         let mut candidates = Vec::new();
         for (id, wire) in wires.iter().enumerate() {
