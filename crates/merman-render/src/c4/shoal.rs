@@ -29,8 +29,6 @@ use merman_theme_contract::v2::EdgeStyle;
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
-const ROOT: &str = "global";
-
 // The shared markers extend one unit past their reference. The themed marker keeps that
 // setback after adding a rounded stroke. Its half stroke also increases the reserved width.
 const MARKER: Marker = Marker {
@@ -175,30 +173,24 @@ pub(crate) fn layout_c4_shoal(
             )));
         }
     }
-    let mut root = model
-        .boundaries
-        .iter()
-        .filter(|boundary| boundary.alias == ROOT);
-    if root
-        .next()
-        .is_none_or(|root| !root.parent_boundary.is_empty())
-        || root.next().is_some()
-    {
-        return Err(invalid("c4: expected one implicit global boundary"));
-    }
+    let root_alias = model
+        .root_boundary()
+        .ok_or_else(|| invalid("c4: expected one implicit root boundary"))?
+        .alias
+        .as_str();
     // Normally the synthetic boundary is the unboxed root. A relation can name its border,
     // in which case the group supplies that contact without emitting a visible frame.
-    let route_to_root = !node_indices.contains_key(ROOT)
+    let route_to_root = !node_indices.contains_key(root_alias)
         && model
             .rels
             .iter()
-            .any(|relation| relation.from_alias == ROOT || relation.to_alias == ROOT);
+            .any(|relation| relation.from_alias == root_alias || relation.to_alias == root_alias);
     let mut group_ids = Vec::with_capacity(boundary_count);
     let mut group_indices = FxHashMap::default();
     for boundary in &model.boundaries {
         work.charge_adapter(boundary.alias.len())?;
         let alias = boundary.alias.as_str();
-        if alias == ROOT && !route_to_root {
+        if boundary.parent_boundary.is_empty() && !route_to_root {
             continue;
         }
         if group_indices
@@ -210,7 +202,7 @@ pub(crate) fn layout_c4_shoal(
         group_ids.push(alias);
     }
     let parent = |alias: &str| {
-        if alias == ROOT && !route_to_root {
+        if alias == root_alias && !route_to_root {
             return Ok(None);
         }
         group_indices
@@ -307,7 +299,7 @@ pub(crate) fn layout_c4_shoal(
     let mut title_centers = Vec::with_capacity(boundary_count);
     for (ordinal, boundary) in model.boundaries.iter().enumerate() {
         let (layout, _) = prepare_c4_boundary_layout(boundary, title_width, &measure)?;
-        let title = if boundary.alias == ROOT {
+        let title = if boundary.parent_boundary.is_empty() {
             None
         } else {
             title_ink(&layout, &measure)?
@@ -316,7 +308,7 @@ pub(crate) fn layout_c4_shoal(
             let height = title.map_or(0.0, |ink| ink.height());
             graph.groups.push(MeasuredGroup {
                 seq: index(ordinal, &work)?,
-                parent: if boundary.alias == ROOT {
+                parent: if boundary.parent_boundary.is_empty() {
                     None
                 } else {
                     parent(&boundary.parent_boundary)?
@@ -632,7 +624,7 @@ pub(crate) fn layout_c4_shoal(
                     .groups
                     .iter()
                     .zip(&group_ids)
-                    .filter(|&(_, &alias)| alias != ROOT)
+                    .filter(|&(_, &alias)| alias != root_alias)
                     .flat_map(|(group, _)| frame_walls(group.rect, frame_outset)),
             );
             let horizontal = fit_ink_width.map(|width| {
@@ -689,10 +681,10 @@ pub(crate) fn layout_c4_shoal(
         boundary.y = rect.y;
         boundary.width = rect.width;
         boundary.height = rect.height;
-        if boundary.alias != ROOT {
+        if boundary.alias != root_alias {
             boundary.parent_boundary = group
                 .and_then(|group| group.parent)
-                .map_or(ROOT, |id| group_ids[id as usize])
+                .map_or(root_alias, |id| group_ids[id as usize])
                 .to_owned();
         }
         let title = group.and_then(|group| group.title.as_ref());

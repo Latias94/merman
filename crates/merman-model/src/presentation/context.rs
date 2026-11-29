@@ -17,6 +17,8 @@ pub enum PresentationContext {
     Flowchart(crate::families::flowchart::FlowchartRenderContext),
     #[cfg(feature = "diagram-class")]
     Class(crate::families::class::ClassStylePrecedenceFacts),
+    #[cfg(feature = "diagram-er")]
+    Er(crate::families::er::ErRenderTopology),
     #[cfg(feature = "diagram-c4")]
     C4(crate::families::c4::C4RowPreferences),
     #[cfg(feature = "diagram-info")]
@@ -46,6 +48,8 @@ impl PresentationContext {
             Self::Flowchart(_) => Some("flowchart"),
             #[cfg(feature = "diagram-class")]
             Self::Class(_) => Some("class"),
+            #[cfg(feature = "diagram-er")]
+            Self::Er(_) => Some("er"),
             #[cfg(feature = "diagram-c4")]
             Self::C4(_) => Some("c4"),
             #[cfg(feature = "diagram-info")]
@@ -95,6 +99,14 @@ impl PresentationContext {
         }
     }
 
+    #[cfg(feature = "diagram-er")]
+    pub fn er_render_topology(&self) -> Option<&crate::families::er::ErRenderTopology> {
+        match self {
+            Self::Er(topology) => Some(topology),
+            _ => None,
+        }
+    }
+
     /// Counts the same retained authored family text as the source producer's former context.
     pub fn retained_text_bytes(&self) -> usize {
         match self {
@@ -106,6 +118,8 @@ impl PresentationContext {
             Self::Flowchart(context) => context.retained_bytes(),
             #[cfg(feature = "diagram-class")]
             Self::Class(facts) => facts.retained_bytes(),
+            #[cfg(feature = "diagram-er")]
+            Self::Er(topology) => topology.retained_bytes(),
             _ => 0,
         }
     }

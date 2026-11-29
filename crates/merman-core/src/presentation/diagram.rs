@@ -411,6 +411,17 @@ impl RenderSemanticParseOutput {
         }
     }
 
+    #[cfg(feature = "diagram-er")]
+    pub(crate) fn er(
+        model: merman_model::families::er::ErDiagramModel,
+        topology: Option<merman_model::families::er::ErRenderTopology>,
+    ) -> Self {
+        Self {
+            model: RenderSemanticModel::Er(model),
+            context: topology.map_or(PresentationContext::None, PresentationContext::Er),
+        }
+    }
+
     #[cfg(feature = "diagram-info")]
     pub(crate) fn info(
         model: merman_model::families::info::InfoDiagramModel,

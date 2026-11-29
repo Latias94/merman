@@ -43,7 +43,7 @@ impl C4ClusterThemePlan {
         };
         let mut styles: BTreeMap<Box<str>, C4BoundaryStyle> = boundaries
             .iter()
-            .filter(|boundary| boundary.alias != "global")
+            .filter(|boundary| !boundary.parent_boundary.is_empty())
             .map(|boundary| {
                 (
                     boundary.alias.as_str().into(),

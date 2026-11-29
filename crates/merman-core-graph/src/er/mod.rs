@@ -8,7 +8,8 @@ use crate::scan::collect_lexical_events;
 use indexmap::IndexMap;
 use lexer::Lexer;
 use merman_model::families::er::{
-    ErAttribute, ErClassDef, ErDiagramModel, ErEntity, ErRelSpec, ErRelationship, ErSubgraph,
+    ErAttribute, ErClassDef, ErDiagramModel, ErEntity, ErGroupMember, ErRelSpec, ErRelationship,
+    ErRenderTopology, ErSubgraph,
 };
 use merman_model::text::is_ecmascript_whitespace;
 use merman_model::{OperationCancelled, OperationControl, OperationControlResult, SourceSpan};
@@ -56,13 +57,35 @@ impl ErSyntax {
         self,
         control: &OperationControl,
     ) -> OperationControlResult<Result<ErDiagramModel, ErSyntaxDiagnostic>> {
+        self.resolve(control, false)
+            .map(|result| result.map(|(model, _)| model))
+    }
+
+    /// Captures source occurrence identities needed when the same name denotes multiple objects.
+    pub fn into_model_with_render_topology(
+        self,
+        control: &OperationControl,
+    ) -> OperationControlResult<
+        Result<(ErDiagramModel, Option<ErRenderTopology>), ErSyntaxDiagnostic>,
+    > {
+        self.resolve(control, true)
+    }
+
+    fn resolve(
+        self,
+        control: &OperationControl,
+        capture_topology: bool,
+    ) -> OperationControlResult<
+        Result<(ErDiagramModel, Option<ErRenderTopology>), ErSyntaxDiagnostic>,
+    > {
         let (arena, actions) = match self.into_actions(control)? {
             Ok(parsed) => parsed,
             Err(diagnostic) => return Ok(Err(diagnostic)),
         };
         let mut db = ErDb::new();
+        db.topology = (capture_topology && arena.has_subgraphs).then(ErRenderTopology::default);
         match db.replay(arena, actions, control, STYLE_REPLAY_LIMIT) {
-            Ok(()) => Ok(Ok(db.into_semantic_model())),
+            Ok(()) => Ok(Ok(db.finish())),
             Err(ErFailure::Syntax(diagnostic)) => Ok(Err(diagnostic)),
             Err(ErFailure::Cancelled(cancelled)) => Err(cancelled),
         }
@@ -132,10 +155,12 @@ struct ErActionRecord {
 #[derive(Debug, Default)]
 struct ErActionArena {
     records: Vec<ErActionRecord>,
+    has_subgraphs: bool,
 }
 
 impl ErActionArena {
     fn push(&mut self, action: Action) -> ErActionList {
+        self.has_subgraphs |= matches!(action, Action::AddSubgraph { .. });
         let index = self.records.len();
         self.records.push(ErActionRecord {
             action: Some(action),
@@ -176,6 +201,7 @@ struct ErSubgraphCompletion {
     title: String,
     label_type: String,
     members: Vec<String>,
+    source_members: Vec<ErGroupMember>,
     direction: Option<String>,
 }
 
@@ -196,6 +222,7 @@ struct ErDb {
     subgraphs: Vec<ErSubgraph>,
     subgraph_lookup: IndexMap<String, usize>,
     completed_members: HashSet<String>,
+    topology: Option<ErRenderTopology>,
     #[cfg(test)]
     membership_candidates: usize,
 }
@@ -245,6 +272,20 @@ impl ErDb {
         }
     }
 
+    fn capture_declared_entity(&mut self, name: &str, scope: Option<&mut ErSubgraphCompletion>) {
+        if let Some(topology) = &mut self.topology
+            && let Some(index) = self.entities.get_index_of(name)
+        {
+            if topology.declared_entities.len() <= index {
+                topology.declared_entities.resize(index + 1, false);
+            }
+            topology.declared_entities[index] = true;
+            if let Some(scope) = scope {
+                scope.source_members.push(ErGroupMember::Entity(index));
+            }
+        }
+    }
+
     fn add_relationship(&mut self, a: &str, role: &str, b: &str, spec: ErRelSpec) {
         let entity_a = if self.subgraph_lookup.contains_key(a) {
             a.to_string()
@@ -282,6 +323,7 @@ impl ErDb {
             title,
             label_type,
             members,
+            source_members,
             direction,
         } = completion;
         let mut seen = HashSet::new();
@@ -320,6 +362,9 @@ impl ErDb {
         let index = self.subgraphs.len();
         self.subgraphs.push(subgraph);
         self.subgraph_lookup.insert(id.clone(), index);
+        if let Some(topology) = &mut self.topology {
+            topology.group_members.push(source_members);
+        }
         Ok(id)
     }
 
@@ -344,11 +389,15 @@ impl ErDb {
             let Some(index) = frame.next else {
                 let frame = frames.pop().expect("the current replay frame exists");
                 if let Some(completion) = frame.subgraph {
+                    let ordinal = self.subgraphs.len();
                     let id = self.complete_subgraph(completion, control)?;
                     if let Some(parent) =
                         frames.last_mut().and_then(|frame| frame.subgraph.as_mut())
                     {
                         parent.members.push(id);
+                        if self.topology.is_some() {
+                            parent.source_members.push(ErGroupMember::Subgraph(ordinal));
+                        }
                     }
                 }
                 continue;
@@ -362,12 +411,14 @@ impl ErDb {
                         subgraph.members.push(name.clone());
                     }
                     self.add_entity(&name, alias.as_deref());
+                    self.capture_declared_entity(&name, frame.subgraph.as_mut());
                 }
                 Action::AddAttributes { entity, attributes } => {
                     if let Some(subgraph) = &mut frame.subgraph {
                         subgraph.members.push(entity.clone());
                     }
                     self.add_attributes(&entity, attributes);
+                    self.capture_declared_entity(&entity, frame.subgraph.as_mut());
                 }
                 Action::AddRelationship { a, role, b, spec } => {
                     if let Some(subgraph) = &mut frame.subgraph {
@@ -377,6 +428,19 @@ impl ErDb {
                     // Jison creates both entities before routing completed subgraph endpoints.
                     self.add_entity(&a, None);
                     self.add_entity(&b, None);
+                    if let Some(topology) = self.topology.as_mut() {
+                        let groups = [&a, &b].map(|name| self.subgraph_lookup.get(name).copied());
+                        topology.relationship_groups.push(groups);
+                        if let Some(scope) = frame.subgraph.as_mut() {
+                            for (name, group) in [&a, &b].into_iter().zip(groups) {
+                                if group.is_none()
+                                    && let Some(index) = self.entities.get_index_of(name)
+                                {
+                                    scope.source_members.push(ErGroupMember::Entity(index));
+                                }
+                            }
+                        }
+                    }
                     self.add_relationship(&a, &role, &b, spec);
                 }
                 Action::SetClass {
@@ -404,6 +468,7 @@ impl ErDb {
                         title,
                         label_type,
                         members: Vec::new(),
+                        source_members: Vec::new(),
                         direction: None,
                     }),
                 }),
@@ -426,8 +491,23 @@ impl ErDb {
         Ok(())
     }
 
-    fn into_semantic_model(self) -> ErDiagramModel {
-        ErDiagramModel {
+    fn finish(self) -> (ErDiagramModel, Option<ErRenderTopology>) {
+        let topology = self
+            .topology
+            .filter(|_| {
+                self.subgraphs.len() != self.subgraph_lookup.len()
+                    || self
+                        .subgraph_lookup
+                        .keys()
+                        .any(|name| self.entities.contains_key(name))
+            })
+            .map(|mut topology| {
+                topology
+                    .declared_entities
+                    .resize(self.entities.len(), false);
+                topology
+            });
+        let model = ErDiagramModel {
             acc_title: self.acc_title,
             acc_descr: self.acc_descr,
             direction: self.direction,
@@ -435,7 +515,8 @@ impl ErDb {
             entities: self.entities,
             relationships: self.relationships,
             subgraphs: self.subgraphs,
-        }
+        };
+        (model, topology)
     }
 }
 

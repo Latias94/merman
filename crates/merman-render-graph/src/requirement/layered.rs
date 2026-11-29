@@ -1,9 +1,9 @@
 //! RequirementDB projection onto the measured Mermaid Layered layout.
 
 use super::{
-    RequirementDiagramLayout, RequirementEdgeLabels, RequirementNodeRenderPlan,
-    RequirementPreparedArtifact, bounds_for_nodes_edges, config::RequirementLayoutSettings,
-    measure_requirement, measure_requirement_relationship, missing_relationship_node,
+    RequirementDiagramLayout, RequirementEdgeLabels, RequirementPreparedArtifact,
+    bounds_for_nodes_edges, config::RequirementLayoutSettings, measure_requirement,
+    measure_requirement_relationship, missing_relationship_node, relationship_node_index,
     requirement_layout_node_from_center,
 };
 use merman_model::{MermaidConfig, OperationPhase, families::requirement::RequirementDiagramModel};
@@ -68,9 +68,7 @@ pub fn layout(
         work.charge(relation.dst.len())?;
         work.charge(relation.rel_type.len())?;
         let endpoint = |id: &str, terminal| {
-            let index = measured
-                .nodes
-                .get_index_of(id)
+            let index = relationship_node_index(&measured.nodes, id)
                 .ok_or_else(|| missing_relationship_node(terminal, id))?;
             slot(index, work).map(Endpoint::Node)
         };
@@ -165,16 +163,13 @@ pub fn layout(
         work.charge(id.len().max(1))?;
         let center = rect.center();
         nodes.push(requirement_layout_node_from_center(
-            id.to_owned(),
+            id.as_ref().to_owned(),
             center.x,
             center.y,
             measured.width,
             measured.height,
         ));
-        node_plans.insert(
-            id.to_owned(),
-            RequirementNodeRenderPlan::Semantic(measured.label),
-        );
+        node_plans.insert(id.into_owned(), measured.into_render_plan());
     }
     let mut edges = buffer(solved.edges.len())?;
     let mut edge_plans = RequirementEdgeLabels::new();

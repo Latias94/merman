@@ -10,7 +10,7 @@ mod node_visual;
 
 #[derive(Debug)]
 pub struct RequirementPaintThemePlan {
-    node_visuals: BTreeMap<String, node_visual::RequirementNodeVisual>,
+    node_visuals: BTreeMap<usize, node_visual::RequirementNodeVisual>,
     css: super::RequirementCssBinding,
 }
 
@@ -36,7 +36,10 @@ impl RequirementPaintThemePlan {
         &self.css
     }
 
-    pub(crate) fn node_visual(&self, id: &str) -> Option<&node_visual::RequirementNodeVisual> {
-        self.node_visuals.get(id)
+    pub(crate) fn node_visual(
+        &self,
+        source_ordinal: usize,
+    ) -> Option<&node_visual::RequirementNodeVisual> {
+        self.node_visuals.get(&source_ordinal)
     }
 }

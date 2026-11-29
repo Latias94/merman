@@ -207,9 +207,14 @@ fn er_dagre_native_admission_rejects_malformed_retained_html() {
 }
 
 #[test]
-fn er_native_html_admission_ignores_entities_hidden_by_subgraph_names() {
-    for provider in ["swimlane", "dagre"] {
-        for (entity_name, rejected) in [("G", false), ("H", true)] {
+fn er_native_html_admission_follows_entity_visibility_under_colliding_subgraphs() {
+    for (provider, keeps_declaration) in [
+        ("swimlane", false),
+        ("dagre", false),
+        #[cfg(feature = "layout-shoal")]
+        ("shoal", true),
+    ] {
+        for (entity_name, rejected) in [("G", keeps_declaration), ("H", true)] {
             let source = format!(
                 "---\nconfig: {}\n---\nerDiagram\n{entity_name}[\"<span style='letter-spacing:20px'>AAAA</span>\"]\nsubgraph G[Visible]\nA\nend\n",
                 json!({"layout": provider, "htmlLabels": true}),

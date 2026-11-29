@@ -344,7 +344,21 @@ pub fn unsupported_native_html_style_with_config(
         RenderSemanticModel::Er(model) => {
             let grid_available = crate::layout_grid_available()
                 && capability_policy.allows(crate::RenderCapability::LayoutGrid);
-            merman_render_graph::er::unsupported_html_style(model, config, grid_available, &control)
+            let topology = if crate::layout_shoal_available()
+                && capability_policy.allows(crate::RenderCapability::LayoutShoal)
+                && config.get_str("layout") == Some("shoal")
+            {
+                parsed.render_context().er_render_topology()
+            } else {
+                None
+            };
+            merman_render_graph::er::unsupported_html_style_with_topology(
+                model,
+                config,
+                grid_available,
+                topology,
+                &control,
+            )
         }
         #[cfg(feature = "diagram-requirement")]
         RenderSemanticModel::Requirement(model) => {

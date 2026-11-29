@@ -21,6 +21,155 @@ fn parse_class(text: &str) -> PresentationDiagram {
 }
 
 #[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_preserves_a_class_sharing_its_name_with_a_namespace() {
+    use kurbo::Rect;
+
+    for (body, belongs_to_core) in [
+        ("namespace Core {\n  class Core\n}\n", true),
+        ("class Core\nnamespace Core {\n  class Member\n}\n", false),
+    ] {
+        let parsed = parse_class(&format!(
+            "---\nconfig: {{layout: shoal, htmlLabels: false}}\n---\nclassDiagram\n{body}"
+        ));
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+        let layout: ClassDiagramLayout = serde_json::from_value(
+            artifact.layout_geometry_json().unwrap()["layout"]["ClassDiagramV2"].clone(),
+        )
+        .unwrap();
+        let [namespace] = layout.clusters.as_slice() else {
+            panic!("expected one namespace")
+        };
+        let class = layout.nodes.iter().find(|node| node.id == "Core").unwrap();
+        assert_eq!(namespace.id, "Core");
+        assert_eq!(layout.nodes.len(), if belongs_to_core { 1 } else { 2 });
+        let (x0, y0, x1, y1) = rect_from_cluster(namespace);
+        let frame = Rect::new(x0, y0, x1, y1);
+        let (x0, y0, x1, y1) = rect_from_node(class);
+        let leaf = Rect::new(x0, y0, x1, y1);
+        if belongs_to_core {
+            assert!(frame.contains_rect(leaf));
+        } else {
+            assert!(frame.intersect(leaf).is_zero_area());
+            let member = layout
+                .nodes
+                .iter()
+                .find(|node| node.id == "Member")
+                .unwrap();
+            assert!(rect_contains(
+                rect_from_cluster(namespace),
+                rect_from_node(member),
+                1e-6
+            ));
+        }
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+        let class_dom_id = class_model(&parsed).class("Core").unwrap().dom_id;
+        let root_id = doc.root_element().attribute("id").unwrap();
+        for id in [
+            format!("{root_id}-{class_dom_id}"),
+            format!("{root_id}-Core"),
+        ] {
+            assert_eq!(
+                doc.descendants()
+                    .filter(|node| node.attribute("id") == Some(id.as_str()))
+                    .count(),
+                1,
+                "{id}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_keeps_a_member_class_and_the_same_named_root_namespace_separate() {
+    use kurbo::Rect;
+
+    let source = "---\nconfig: {layout: shoal, htmlLabels: false}\n---\n\
+                  classDiagram\nnamespace A {\n  class B\n}\nnamespace B {\n  class D\n}\n";
+    for (relations, edge_count) in [("", 0), ("B --> D : calls\nD ..> B : returns\n", 2)] {
+        let parsed = parse_class(&format!("{source}{relations}"));
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+        let layout: ClassDiagramLayout = serde_json::from_value(
+            artifact.layout_geometry_json().unwrap()["layout"]["ClassDiagramV2"].clone(),
+        )
+        .unwrap();
+        assert_eq!((layout.nodes.len(), layout.clusters.len()), (2, 2));
+        assert_eq!(layout.edges.len(), edge_count);
+        let frame = |id| {
+            let cluster = layout
+                .clusters
+                .iter()
+                .find(|cluster| cluster.id == id)
+                .unwrap();
+            let (x0, y0, x1, y1) = rect_from_cluster(cluster);
+            Rect::new(x0, y0, x1, y1)
+        };
+        let leaf = |id| {
+            let node = layout.nodes.iter().find(|node| node.id == id).unwrap();
+            let (x0, y0, x1, y1) = rect_from_node(node);
+            Rect::new(x0, y0, x1, y1)
+        };
+        assert!(frame("A").intersect(frame("B")).is_zero_area());
+        assert!(frame("A").contains_rect(leaf("B")));
+        assert!(frame("B").contains_rect(leaf("D")));
+        for (edge, (from, to)) in layout.edges.iter().zip([("B", "D"), ("D", "B")]) {
+            assert_eq!((edge.from.as_str(), edge.to.as_str()), (from, to));
+            assert!(edge.from_cluster.is_none() && edge.to_cluster.is_none());
+            for (id, point) in [(from, &edge.points[0]), (to, edge.points.last().unwrap())] {
+                assert!(leaf(id).inflate(1e-6, 1e-6).contains((point.x, point.y)));
+            }
+            assert!(edge.label.is_some());
+        }
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+        assert_eq!(
+            doc.descendants()
+                .filter(|node| node.attribute("data-edge") == Some("true"))
+                .count(),
+            edge_count
+        );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_class_namespace_id_stays_unique_when_it_matches_a_class_dom_id() {
+    let parsed = parse_class(
+        "---\nconfig: {layout: shoal, htmlLabels: false}\n---\n\
+         classDiagram\nclass Core\nnamespace Core {\n  class Member\n}\n\
+         namespace classId-Core-0 {\n  class Other\n}\n",
+    );
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+    let svg = artifact
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let rebasing = RenderEnvironment::deterministic().begin_session().unwrap();
+    let svg = merman_render::svg::rebase_svg_ids(svg.svg(), "rebased", &rebasing).unwrap();
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let mut ids = std::collections::HashSet::new();
+    for id in doc.descendants().filter_map(|node| node.attribute("id")) {
+        assert!(ids.insert(id), "duplicate {id}");
+    }
+    let root_id = doc.root_element().attribute("id").unwrap();
+    let class_id = format!("{root_id}-classId-Core-0");
+    assert!(ids.contains(class_id.as_str()));
+    let namespace = doc
+        .descendants()
+        .find(|node| node.attribute("data-id") == Some("classId-Core-0"))
+        .unwrap();
+    assert_ne!(namespace.attribute("id"), Some(class_id.as_str()));
+}
+
+#[cfg(feature = "layout-shoal")]
 fn namespace_inheritance_stress_layout() -> ClassDiagramLayout {
     use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
 

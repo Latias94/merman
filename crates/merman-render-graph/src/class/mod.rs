@@ -1208,7 +1208,16 @@ fn class_layout_parent<'a>(model: &ClassDiagramModel, parent: Option<&'a str>) -
     }
 }
 
-fn validate_class_namespace_hierarchy(model: &ClassDiagramModel) -> Result<()> {
+fn class_namespace_layout_parent<'a>(model: &'a ClassDiagramModel, id: &str) -> Option<&'a str> {
+    class_layout_parent(
+        model,
+        model
+            .namespace(id)
+            .and_then(|ns| ns.namespace.parent.as_deref()),
+    )
+}
+
+fn validate_class_namespace_hierarchy(model: &ClassDiagramModel, shared_ids: bool) -> Result<()> {
     const UNVISITED: u8 = 0;
     const VISITING: u8 = 1;
     const COMPLETE: u8 = 2;
@@ -1222,29 +1231,29 @@ fn validate_class_namespace_hierarchy(model: &ClassDiagramModel) -> Result<()> {
         .map(|(index, id)| (id, index))
         .collect::<FxHashMap<_, _>>();
     let mut parents = vec![None; ids.len()];
-    // Parent targets are namespace keys, but materialization writes each payload's ID.
-    // Reproduce those assignments, including later class/note aliases that replace a parent.
-    for (_, namespace) in model.namespaces() {
-        let id = namespace.namespace.id.as_str();
+    for (key, namespace) in model.namespaces() {
+        let id = if shared_ids {
+            namespace.namespace.id.as_str()
+        } else {
+            key
+        };
         if let Some(&index) = index_by_id.get(id) {
-            parents[index] = class_layout_parent(
-                model,
-                model
-                    .namespace(id)
-                    .and_then(|ns| ns.namespace.parent.as_deref()),
-            )
-            .and_then(|parent| index_by_id.get(parent).copied());
+            parents[index] = class_namespace_layout_parent(model, id)
+                .and_then(|parent| index_by_id.get(parent).copied());
         }
     }
-    for (id, parent) in model
-        .classes()
-        .map(|(_, class)| (class.node.id.as_str(), class.parent))
-        .chain(model.notes().map(|note| (note.id, note.parent)))
-    {
-        if let Some(&index) = index_by_id.get(id)
-            && let Some(parent) = class_layout_parent(model, parent)
+    // Graphlib's shared ID space lets later leaf declarations replace a namespace parent.
+    if shared_ids {
+        for (id, parent) in model
+            .classes()
+            .map(|(_, class)| (class.node.id.as_str(), class.parent))
+            .chain(model.notes().map(|note| (note.id, note.parent)))
         {
-            parents[index] = index_by_id.get(parent).copied();
+            if let Some(&index) = index_by_id.get(id)
+                && let Some(parent) = class_layout_parent(model, parent)
+            {
+                parents[index] = index_by_id.get(parent).copied();
+            }
         }
     }
     let mut state = vec![UNVISITED; ids.len()];

@@ -159,17 +159,15 @@ fn requirement_native_html_inspects_element_rows_and_ignores_escaped_markup() {
 }
 
 #[test]
-fn requirement_native_html_skips_element_rows_replaced_by_a_same_named_requirement() {
-    for (requirement_text, element_type, rejected) in [
+fn requirement_native_html_inspects_both_same_named_cards() {
+    for (requirement_text, element_type) in [
         (
-            "Visible",
-            "<span style='font:italic 48px Cousine'>Hidden</span>",
-            false,
+            "Requirement",
+            "<span style='font:italic 48px Cousine'>Element</span>",
         ),
         (
-            "<span style='font:italic 48px Cousine'>Visible</span>",
-            "Hidden",
-            true,
+            "<span style='font:italic 48px Cousine'>Requirement</span>",
+            "Element",
         ),
     ] {
         let source = format!(
@@ -179,8 +177,8 @@ fn requirement_native_html_skips_element_rows_replaced_by_a_same_named_requireme
         assert_eq!(
             unsupported_native_html_style(&diagram, &OperationControl::new())
                 .unwrap()
-                .is_some(),
-            rejected,
+                .as_deref(),
+            Some("font"),
         );
     }
 }
@@ -216,14 +214,15 @@ fn requirement_native_node_size_boundary_accepts_absolute_units_and_final_inheri
 }
 
 #[test]
-fn requirement_native_node_styles_skip_a_shadowed_element() {
-    for (hidden_style, visible_style, rejected) in [
-        ("font-size:2em", "", false),
-        ("font:italic 48px Cousine", "", false),
+fn requirement_native_node_styles_inspect_both_same_named_cards() {
+    for (element_style, requirement_style, rejected) in [
+        ("font-size:2em", "", true),
+        ("font:italic 48px Cousine", "", true),
         ("font-size:24pt", "style shared font-size:2em\n", true),
+        ("font-size:24pt", "", false),
     ] {
         let source = format!(
-            "requirementDiagram\nelement shared {{\ntype: Hidden\n}}\nstyle shared {hidden_style}\nrequirement shared {{\ntext: Visible\n}}\n{visible_style}",
+            "requirementDiagram\nelement shared {{\ntype: Software\n}}\nstyle shared {element_style}\nrequirement shared {{\ntext: Safety\n}}\n{requirement_style}",
         );
         let diagram = parsed(&source, json!({}));
         assert_eq!(
@@ -243,7 +242,7 @@ fn requirement_native_node_styles_skip_a_shadowed_element() {
             let rendered = artifact
                 .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
                 .unwrap();
-            assert!(!rendered.svg().contains(hidden_style), "{hidden_style}");
+            assert!(rendered.svg().contains(element_style), "{element_style}");
         }
     }
 }

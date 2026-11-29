@@ -787,13 +787,30 @@ fn prepare_treemap_family<'parsed>(
 #[cfg(feature = "diagram-er")]
 fn prepare_er_family<'parsed>(
     model: &'parsed diagrams::er::ErDiagramModel,
+    #[cfg(feature = "layout-shoal")] topology: Option<&diagrams::er::ErRenderTopology>,
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
+    #[cfg(feature = "layout-shoal")]
+    let render_model = if execution.layout_backend() == GraphLayoutBackend::Shoal {
+        crate::er::topology::project(
+            model,
+            topology,
+            &mut crate::layout_work::OperationLayoutWorkControl::new(execution.work_meter()),
+        )?
+    } else {
+        None
+    };
+    #[cfg(feature = "layout-shoal")]
+    let input = render_model.as_ref().unwrap_or(model);
+    #[cfg(not(feature = "layout-shoal"))]
+    let input = model;
     let (layout, routes, entity_theme) =
-        crate::er::prepare_er_diagram(model, &meta.effective_config, execution)?;
+        crate::er::prepare_er_diagram(input, &meta.effective_config, execution)?;
     Ok(BuiltinFamilyArtifact::Er(Box::new(ErFamilyArtifact {
         pair: FamilyPair::new(model, layout),
+        #[cfg(feature = "layout-shoal")]
+        render_model,
         entity_theme,
         routes,
     })))
@@ -1224,7 +1241,13 @@ pub(super) fn prepare_non_class_render<'parsed>(
         #[cfg(feature = "diagram-block")]
         RenderSemanticModel::Block(model) => prepare_block_family(model, meta, &execution)?,
         #[cfg(feature = "diagram-er")]
-        RenderSemanticModel::Er(model) => prepare_er_family(model, meta, &execution)?,
+        RenderSemanticModel::Er(model) => prepare_er_family(
+            model,
+            #[cfg(feature = "layout-shoal")]
+            parsed.render_context().er_render_topology(),
+            meta,
+            &execution,
+        )?,
         #[cfg(feature = "diagram-quadrant-chart")]
         RenderSemanticModel::QuadrantChart(model) => {
             prepare_quadrant_chart_family(model, meta, &execution)?
