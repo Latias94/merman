@@ -14,7 +14,7 @@ use crate::svg::BaseEdgeMarkerKind;
 use kurbo::{Line, Point, Rect, Vec2};
 use merman_layout_shoal::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use merman_layout_shoal::{
-    OrthogonalSpan, Rect as Obstacle, RoutePoint, Side, Spacing, route_fixed_spans,
+    Axis, OrthogonalSpan, Rect as Obstacle, RoutePoint, Side, Spacing, route_separated_spans,
 };
 use merman_model::families::block::{BlockDiagramRenderModel, BlockEdge};
 use merman_render_core::graph_layout::{Endpoint, Marker};
@@ -22,18 +22,25 @@ use merman_render_core::route_paint::{
     self, Clearance, CurveTerminals, EdgeClearance, ObstacleOwner, RoutePaintError, RouteStyle,
     TerminalContact,
 };
-use merman_render_structured::block::BlockEdgeMarkerGeometry;
+use merman_render_structured::block::{
+    BlockEdgeMarkerGeometry, BlockLoopFootprint, BlockLoopPorts,
+};
 use merman_theme_contract::v2::EdgeStyle;
-use std::{collections::HashMap, ops::ControlFlow, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::ControlFlow,
+    sync::Arc,
+};
 
 mod captions;
 mod facing;
 mod fallback;
+mod loops;
 
 #[cfg(test)]
 mod tests;
 
-const CORNER_RADIUS: f64 = 24.0;
+const CORNER_RADIUS: f64 = 10.0;
 const SIDES: [Side; 4] = [Side::Top, Side::Right, Side::Bottom, Side::Left];
 
 #[derive(Clone, Copy)]
@@ -96,6 +103,19 @@ impl Wall {
             height: rect.height(),
         }
     }
+
+    fn text_behind(self, node: u32, terminal: &Terminal) -> bool {
+        if self.owner != ObstacleOwner::GroupTitle(node) {
+            return false;
+        }
+        let contact = knot_point(terminal.contact);
+        match terminal.side {
+            Side::Top => self.rect.y0 >= contact.y,
+            Side::Right => self.rect.x1 <= contact.x,
+            Side::Bottom => self.rect.y1 <= contact.y,
+            Side::Left => self.rect.x0 >= contact.x,
+        }
+    }
 }
 
 struct Terminal {
@@ -139,28 +159,8 @@ impl Terminal {
             }
         }
         let marker_metrics = marker.map(|marker| marker.routing).unwrap_or_default();
-        let depth = marker_metrics.trim + route_paint::LEAD.max(marker_metrics.depth);
-        let mut anchor = contact + normal * (depth + margin);
         let reference = contact + normal * marker_metrics.trim;
-        // The router reconstructs the high bounds from origin and extent. Compute the
-        // setback from both active obstacles, avoiding cancellation near a curved face.
-        let exterior = |wall: Rect| match side {
-            Side::Top => -wall.y0,
-            Side::Right => wall.x0 + wall.width(),
-            Side::Bottom => wall.y0 + wall.height(),
-            Side::Left => -wall.x0,
-        };
-        let wall = exterior(bounds);
-        let wall = marker.map_or(wall, |marker| {
-            wall.max(exterior(marker_bounds(marker, reference, normal)))
-        });
-        let plane = (wall + margin).next_up();
-        match side {
-            Side::Top => anchor.y = anchor.y.min(-plane),
-            Side::Right => anchor.x = anchor.x.max(plane),
-            Side::Bottom => anchor.y = anchor.y.max(plane),
-            Side::Left => anchor.x = anchor.x.min(-plane),
-        }
+        let anchor = Self::on_runway(contact, bounds, side, margin, runway(marker));
         if !contact.is_finite() || !anchor.is_finite() || contact == center || contact == anchor {
             return None;
         }
@@ -171,6 +171,29 @@ impl Terminal {
             reference,
             marker,
         })
+    }
+
+    fn on_runway(contact: Point, bounds: Rect, side: Side, margin: f64, depth: f64) -> Point {
+        // The router reconstructs high bounds from origin and extent. Start every
+        // terminal at the same normal coordinate regardless of contour setback.
+        let face = match side {
+            Side::Top => -bounds.y0,
+            Side::Right => bounds.x0 + bounds.width(),
+            Side::Bottom => bounds.y0 + bounds.height(),
+            Side::Left => -bounds.x0,
+        };
+        let plane = (face + (depth + margin)).next_up();
+        match side {
+            Side::Top => Point::new(contact.x, -plane),
+            Side::Right => Point::new(plane, contact.y),
+            Side::Bottom => Point::new(contact.x, plane),
+            Side::Left => Point::new(-plane, contact.y),
+        }
+    }
+
+    fn align_runway(&mut self, bounds: Rect, margin: f64, depth: f64) {
+        let point = Self::on_runway(knot_point(self.contact), bounds, self.side, margin, depth);
+        self.anchor = RoutePoint::new(point.x, point.y, self.side.axis());
     }
 
     fn marker_bounds(&self) -> Option<Rect> {
@@ -200,17 +223,32 @@ impl Terminal {
         walls: &[Wall],
         node: u32,
         margin: f64,
+        lead_pitch: f64,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
         work.charge_adapter(walls.len())?;
         let lead = self.lead_bounds();
         let marker = self.marker_bounds();
         Ok(walls.iter().all(|wall| {
-            if wall.owner == ObstacleOwner::Node(node) {
+            // Inflation alone can cover a zero-padding port. The entire measured text
+            // box must lie behind the actual outline contact to clear that owner's lead.
+            if wall.owner == ObstacleOwner::Node(node) || wall.text_behind(node, self) {
                 return true;
             }
             let blocked = wall.rect.inflate(margin, margin);
-            !intersects(lead, blocked) && marker.is_none_or(|marker| !intersects(marker, blocked))
+            let close_parallel = matches!(wall.owner, ObstacleOwner::EdgeLabel(_))
+                && match self.side.axis() {
+                    Axis::Horizontal if wall.rect.height() == 0.0 => {
+                        intersects(lead, wall.rect.inflate(0.0, lead_pitch))
+                    }
+                    Axis::Vertical if wall.rect.width() == 0.0 => {
+                        intersects(lead, wall.rect.inflate(lead_pitch, 0.0))
+                    }
+                    _ => false,
+                };
+            !close_parallel
+                && !intersects(lead, blocked)
+                && marker.is_none_or(|marker| !intersects(marker, blocked))
         }))
     }
 }
@@ -307,9 +345,10 @@ impl Request {
     ) -> Result<bool> {
         let [a, b] = &self.ends;
         let [from, to] = self.placement.bodies;
+        let pitch = parallel_spacing(margin);
         if !clear_pair(a, b, margin)
-            || !a.clear(walls, from, margin, work)?
-            || !b.clear(walls, to, margin, work)?
+            || !a.clear(walls, from, margin, pitch, work)?
+            || !b.clear(walls, to, margin, pitch, work)?
             || !reserved.clear(a, from, margin, work)?
             || !reserved.clear(b, to, margin, work)?
         {
@@ -366,7 +405,7 @@ struct SolvedRequest {
 }
 
 impl SolvedRequest {
-    fn facing_shafts(&self) -> impl Iterator<Item = Wall> + '_ {
+    fn shafts(&self) -> impl Iterator<Item = Wall> + '_ {
         let first = self.points[0];
         let last = self.points[self.points.len() - 1];
         let straight = self.points.iter().all(|point| point.y == first.y);
@@ -396,13 +435,6 @@ impl SolvedRequest {
             end.marker.map(|marker| marker.routing).unwrap_or_default()
         };
         let markers = (marker(a), marker(b));
-        // These shoulders were checked against the real contours, inside their bounding boxes.
-        // Keep the checked line segments when rounding a corner would require a different guard.
-        let (style, clearance) = if self.facing_lane {
-            (RouteStyle::Step, None)
-        } else {
-            (style, clearance)
-        };
         let painted = route_paint::RoutePaintRequest {
             points: &self.points,
             sides: (a.side, b.side),
@@ -438,6 +470,11 @@ impl SolvedRequest {
             markers,
         }))
     }
+}
+
+fn runway(marker: Option<BlockEdgeMarkerGeometry>) -> f64 {
+    let metrics = marker.map(|marker| marker.routing).unwrap_or_default();
+    metrics.trim + route_paint::LEAD.max(metrics.depth)
 }
 
 fn normal(side: Side) -> Vec2 {
@@ -477,6 +514,10 @@ fn contact_work(shape: &BlockShapeGeometry) -> usize {
 
 fn minimum_pitch(margin: f64) -> f64 {
     Spacing::default().min_port_pitch.max(2.0 * margin)
+}
+
+fn parallel_spacing(margin: f64) -> f64 {
+    Spacing::default().edge.max(margin + 6.0)
 }
 
 fn rect_bounds(rect: Rect) -> Bounds {
@@ -801,6 +842,10 @@ fn spread_face_terminals(
             .filter_map(|end| requests[end.request].ends[end.slot].marker)
             .map(|marker| marker.routing.width)
             .fold(0.0, f64::max);
+        let depth = face
+            .iter()
+            .map(|end| runway(requests[end.request].ends[end.slot].marker))
+            .fold(0.0, f64::max);
         let required_pitch = (widest + margin).max(minimum_pitch(margin));
         let end_inset = (widest / 2.0 + margin).max(required_pitch / 2.0);
         let room_per_side = (hi - lo - (face.len() - 1) as f64 * required_pitch) / 2.0;
@@ -833,10 +878,13 @@ fn spread_face_terminals(
             work.charge_adapter(contact_work(shape))?;
             let request = &requests[end.request];
             let marker = request.ends[end.slot].marker;
-            if let Some(terminal) =
+            if let Some(mut terminal) =
                 Terminal::new(shape, bounds, end.side, marker, margin, Some(across))
-                && terminal.clear(walls, end.node, margin, work)?
             {
+                terminal.align_runway(bounds, margin, depth);
+                if !terminal.clear(walls, end.node, margin, parallel_spacing(margin), work)? {
+                    continue;
+                }
                 requests[end.request].ends[end.slot] = terminal;
             }
         }
@@ -934,10 +982,17 @@ fn solve_requests(
         .map(Wall::obstacle)
         .collect();
     let spans: Vec<_> = requests.iter().flat_map(Request::spans).collect();
-    let mut paths = route_fixed_spans(
+    work.charge_adapter(solved.len())?;
+    let tracks: Vec<_> = solved
+        .iter()
+        .flatten()
+        .map(|route| route.points.as_slice())
+        .collect();
+    let mut paths = route_separated_spans(
         &walls,
         None,
         edge_sep,
+        (parallel_spacing(edge_sep / 2.0), &tracks),
         &spans,
         route_style.routing_style(),
         work,
@@ -1013,9 +1068,8 @@ pub(super) fn prepare(
         .collect();
     let edge_style = typography.native().map(|style| style.form.edge_style);
     let route_style = match edge_style {
-        Some(EdgeStyle::Curved) => RouteStyle::Rounded(CORNER_RADIUS),
+        None | Some(EdgeStyle::Curved) => RouteStyle::Rounded(CORNER_RADIUS),
         Some(style) => RouteStyle::from_theme(style),
-        None => RouteStyle::Step,
     };
     let bounds = layout
         .shape_geometries
@@ -1055,42 +1109,58 @@ pub(super) fn prepare(
         margin,
         &mut work,
     )?;
-    for &placement in &placements {
+    let loop_plans = loops::place(
+        &placements,
+        model,
+        layout,
+        &bounds,
+        &walls,
+        margin,
+        &mut work,
+    )?;
+    let loop_wall_start = walls.len();
+    let mut placed_loops = HashSet::with_capacity(loop_plans.len());
+    for (placement, plan) in &loop_plans {
         work.charge_adapter(1)?;
-        if solved[placement.occurrence].is_some() {
-            continue;
+        placed_loops.insert(placement.occurrence);
+        for wall in plan.walls(placement.occurrence) {
+            work.charge_adapter(1)?;
+            walls.push(wall);
         }
-        let edge_layout = &layout.edges[placement.index];
-        let proposed = captions::seat(edge_layout, placement, &bounds, &walls, margin, &mut work)?;
-        if let Some(label) = proposed.as_ref().or(edge_layout.label.as_ref()) {
-            walls.push(Wall::label(label, placement.occurrence));
-        }
-        captions[placement.occurrence] = proposed;
     }
+    let loop_wall_end = walls.len();
+    let remaining: Vec<_>;
+    let grid_placements = if placed_loops.is_empty() {
+        &placements
+    } else {
+        work.charge_adapter(placements.len())?;
+        remaining = placements
+            .iter()
+            .copied()
+            .filter(|placement| !placed_loops.contains(&placement.occurrence))
+            .collect();
+        &remaining
+    };
     let grid = fallback::grid_edges(
         model,
         layout,
-        &placements,
+        grid_placements,
         &walls[..node_wall_count],
         &captions,
         edge_style,
         &mut work,
     )?;
     let choose_request = |placement: EdgePlacement,
+                          label: Option<&LayoutLabel>,
                           walls: &[Wall],
                           reserved: Option<&Reservations>,
                           repairing: bool,
                           work: &mut OperationLayoutWorkControl|
      -> Result<Option<Request>> {
         let EdgePlacement {
-            occurrence,
-            index,
-            bodies,
+            occurrence, bodies, ..
         } = placement;
         let edge = &model.edges[occurrence];
-        let label = captions[occurrence]
-            .as_ref()
-            .or(layout.edges[index].label.as_ref());
         let centers = bodies.map(|i| {
             let shape = &layout.shape_geometries[i as usize];
             Point::new(shape.allocated.x, shape.allocated.y)
@@ -1156,7 +1226,7 @@ pub(super) fn prepare(
                     work.charge_adapter(contact_work(shape))?;
                     if let Some(terminal) =
                         Terminal::new(shape, bounds, side, marker, margin, across)
-                        && terminal.clear(walls, node, margin, work)?
+                        && terminal.clear(walls, node, margin, parallel_spacing(margin), work)?
                         && reserved.map_or(Ok(true), |reserved| {
                             reserved.clear(&terminal, node, margin, work)
                         })?
@@ -1246,7 +1316,7 @@ pub(super) fn prepare(
         work.charge_adapter(1)?;
         if !placement.is_loop()
             && solved[placement.occurrence].is_none()
-            && let Some(request) = choose_request(placement, &walls, None, false, &mut work)?
+            && let Some(request) = choose_request(placement, None, &walls, None, false, &mut work)?
         {
             candidate[placement.occurrence] = true;
             requests.push(request);
@@ -1281,6 +1351,7 @@ pub(super) fn prepare(
     for original in rejected {
         if let Some(request) = choose_request(
             original.placement,
+            None,
             &seating_walls,
             Some(&reserved),
             false,
@@ -1311,25 +1382,30 @@ pub(super) fn prepare(
     )?;
     fallback::restore(&mut solved, &grid, margin, &mut work)?;
     let rounded = matches!(route_style, RouteStyle::Rounded(_));
-    work.charge_adapter(placements.len())?;
-    let needs_repair = placements.iter().any(|placement| {
-        let occurrence = placement.occurrence;
-        !placement.is_loop() && solved[occurrence].is_none() && grid[occurrence].blocked
-    });
     let active_walls = |solved: &[Option<SolvedRequest>],
-                        repairing: bool,
+                        captions: &[Option<LayoutLabel>],
                         work: &mut OperationLayoutWorkControl|
      -> Result<Vec<Wall>> {
         work.charge_adapter(
             work.checked_add(node_wall_count, work.checked_mul(solved.len(), 3)?)?,
         )?;
         let mut walls = seating_walls[..node_wall_count].to_vec();
+        let loop_walls = &seating_walls[loop_wall_start..loop_wall_end];
+        work.charge_adapter(loop_walls.len())?;
+        walls.extend_from_slice(loop_walls);
         walls.extend(placements.iter().filter_map(|placement| {
             let occurrence = placement.occurrence;
-            let mut label = layout.edges[placement.index].label.as_ref();
-            if solved[occurrence].is_some() || (repairing && grid[occurrence].blocked) {
-                label = captions[occurrence].as_ref().or(label);
+            if placed_loops.contains(&occurrence) {
+                // The loop plan already reserved the caption at its new position.
+                return None;
             }
+            let label = if solved[occurrence].is_some() {
+                captions[occurrence].as_ref()
+            } else {
+                (!grid[occurrence].blocked)
+                    .then_some(layout.edges[placement.index].label.as_ref())
+                    .flatten()
+            };
             label.map(|label| Wall::label(label, occurrence))
         }));
         walls.extend(solved.iter().zip(&grid).flat_map(|(route, grid)| {
@@ -1341,44 +1417,99 @@ pub(super) fn prepare(
         }));
         for route in solved.iter().flatten().filter(|route| route.facing_lane) {
             work.charge_adapter(route.points.len())?;
-            walls.extend(route.facing_shafts());
+            walls.extend(route.shafts());
         }
         Ok(walls)
     };
-    if needs_repair {
-        let mut final_walls = active_walls(&solved, true, &mut work)?;
-        // Failed and restored requests no longer own their draft ports or runways.
-        work.charge_adapter(solved.len())?;
-        let mut reserved = Reservations::default();
-        for route in solved.iter().flatten() {
-            reserved.reserve(&route.request, margin, &mut work)?;
+    let mut label_walls = active_walls(&solved, &captions, &mut work)?;
+    let mut shafts = Vec::new();
+    for route in solved.iter().flatten() {
+        work.charge_adapter(route.points.len())?;
+        let occurrence = route.request.placement.occurrence;
+        shafts.extend(route.shafts().map(|leg| (occurrence, leg.rect)));
+    }
+    work.charge_adapter(placements.len())?;
+    for &placement in &placements {
+        let occurrence = placement.occurrence;
+        if placement.is_loop() || captions[occurrence].is_some() {
+            continue;
         }
-        work.charge_adapter(placements.len())?;
-        for &placement in &placements {
-            let occurrence = placement.occurrence;
-            if placement.is_loop() || solved[occurrence].is_some() || !grid[occurrence].blocked {
+        let edge = &layout.edges[placement.index];
+        if let Some(route) = &solved[occurrence] {
+            let Some(label) = &edge.label else { continue };
+            if let Some(caption) = captions::seat_on_route(
+                &route.points,
+                label,
+                occurrence,
+                &label_walls,
+                &shafts,
+                margin,
+                &mut work,
+            )? {
+                label_walls.push(Wall::label(&caption, occurrence));
+                captions[occurrence] = Some(caption);
                 continue;
             }
-            if let Some(request) =
-                choose_request(placement, &final_walls, Some(&reserved), true, &mut work)?
-            {
-                solve_requests(
-                    vec![request],
-                    &final_walls,
-                    edge_sep,
-                    route_style,
-                    &mut solved,
-                    &mut work,
-                )?;
-            }
-            if let Some(route) = &solved[occurrence] {
+        } else if !grid[occurrence].blocked {
+            continue;
+        }
+        // A route with no nearby caption seat needs a clear bridge of its own.
+        // Exclude the current route's draft footprints during that retry.
+        work.charge_adapter(work.checked_add(label_walls.len(), solved.len())?)?;
+        let mut repair_walls: Vec<_> = label_walls
+            .iter()
+            .copied()
+            .filter(|wall| {
+                !matches!(wall.owner, ObstacleOwner::Marker(owner, _) if owner == occurrence)
+            })
+            .collect();
+        let mut reserved = Reservations::default();
+        for route in solved.iter().flatten() {
+            if route.request.placement.occurrence != occurrence {
                 reserved.reserve(&route.request, margin, &mut work)?;
-                final_walls.extend(route.request.marker_walls().into_iter().flatten());
             }
+        }
+        let caption = captions::seat(edge, placement, &bounds, &repair_walls, margin, &mut work)?;
+        let label = caption.as_ref().or(edge.label.as_ref());
+        if let Some(request) = choose_request(
+            placement,
+            label,
+            &repair_walls,
+            Some(&reserved),
+            true,
+            &mut work,
+        )? {
+            repair_walls.extend(label.map(|label| Wall::label(label, occurrence)));
+            let draft = solved[occurrence].take();
+            solve_requests(
+                vec![request],
+                &repair_walls,
+                edge_sep,
+                route_style,
+                &mut solved,
+                &mut work,
+            )?;
+            if let Some(route) = &solved[occurrence] {
+                captions[occurrence] = caption.or_else(|| edge.label.clone());
+                label_walls = repair_walls;
+                label_walls.extend(route.request.marker_walls().into_iter().flatten());
+                work.charge_adapter(work.checked_add(shafts.len(), route.points.len())?)?;
+                shafts.retain(|(owner, _)| *owner != occurrence);
+                shafts.extend(route.shafts().map(|leg| (occurrence, leg.rect)));
+                continue;
+            }
+            solved[occurrence] = draft;
+        }
+        if solved[occurrence].is_some() {
+            label_walls.extend(
+                edge.label
+                    .as_ref()
+                    .map(|label| Wall::label(label, occurrence)),
+            );
         }
     }
     let clearance = if rounded {
-        let walls: Vec<_> = active_walls(&solved, false, &mut work)?
+        let walls: Vec<_> = active_walls(&solved, &captions, &mut work)?
             .into_iter()
             .map(|wall| (wall.rect, wall.owner))
             .collect();
@@ -1437,6 +1568,10 @@ pub(super) fn prepare(
             points,
             captions[placement.occurrence].take(),
         ));
+    }
+    for (placement, plan) in loop_plans {
+        routes[placement.occurrence] = Some(plan.route);
+        updates.push((placement.index, plan.points, plan.caption));
     }
     work.charge_adapter(updates.len())?;
     for (index, points, caption) in updates {

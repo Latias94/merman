@@ -2,6 +2,10 @@ use std::{borrow::Cow, fmt::Write as _};
 
 use base64::Engine as _;
 use kurbo::Rect;
+#[cfg(feature = "layout-shoal")]
+use kurbo::Vec2;
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::svg_output::cutout;
 use merman_render_core::{
     Bounds, Error, LayoutEdge, LayoutPoint, Result,
     config::DiagramLook,
@@ -19,7 +23,7 @@ use merman_render_core::{
         markers::{self, BaseEdgeMarkerKind},
         path_numbers::json_stringify_points,
     },
-    svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput, cutout},
+    svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
     text::{literal_label::flowchart_non_markdown_svg_plain_text, svg_label as label},
     xml::{escape_attr, escape_attr_into},
 };
@@ -433,6 +437,11 @@ pub fn render_block_diagram_svg_model_with_theme(
         };
         let cluster_bkg = theme.cluster_bkg.as_str();
         let cluster_border = theme.cluster_border.as_str();
+        let label_plate = if options.shoal {
+            "rect.background"
+        } else {
+            "rect"
+        };
         let native = typography_theme.native();
         let connector_width = native.map(|style| style.form.connector_width.to_string());
         let connector_width = connector_width.as_deref().unwrap_or("2.0");
@@ -522,7 +531,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         }
         let _ = write!(
             out,
-            r#"#{} .edgeLabel{{background-color:{};text-align:center;}}#{} .edgeLabel p{{margin:0;padding:0;display:inline;}}#{} .edgeLabel rect{{opacity:{label_opacity};background-color:{};fill:{};}}#{} .labelBkg{{background-color:{}}}"#,
+            r#"#{} .edgeLabel{{background-color:{};text-align:center;}}#{} .edgeLabel p{{margin:0;padding:0;display:inline;}}#{} .edgeLabel {label_plate}{{opacity:{label_opacity};background-color:{};fill:{};}}#{} .labelBkg{{background-color:{}}}"#,
             diagram_id,
             edge_label_background,
             diagram_id,
@@ -567,8 +576,16 @@ pub fn render_block_diagram_svg_model_with_theme(
         "render.block.roughjs",
     );
     let node_theme = typography_theme.css_binding();
+    #[cfg(feature = "layout-shoal")]
     let cutout_labels =
         options.shoal && typography_theme.transparent_edge_labels(options.canvas_background);
+    #[cfg(not(feature = "layout-shoal"))]
+    let cutout_labels = false;
+    #[cfg(feature = "layout-shoal")]
+    let canvas_caption = options
+        .shoal
+        .then(|| typography_theme.canvas_caption(options.canvas_background))
+        .flatten();
     let html_labels = node_theme.html_labels;
     let node_fill_color = node_theme.main_bkg.as_str();
     let node_stroke_color = node_theme.node_border.as_str();
@@ -1018,6 +1035,21 @@ pub fn render_block_diagram_svg_model_with_theme(
     }
 
     let edge_style = native.map(|style| style.form.edge_style);
+    #[cfg(feature = "layout-shoal")]
+    let cutouts = if cutout_labels || canvas_caption.is_some() {
+        options.work_meter.charge_emit_work(model.edges.len())?;
+        Some(cutout::CaptionCutouts::new(
+            model.edges.iter().filter_map(|edge| {
+                let label = layout_edges_by_id.get(&edge.id)?.label.as_ref()?;
+                let rect = Rect::from_center_size((label.x, label.y), (label.width, label.height));
+                (!edge.label.trim().is_empty() && rect.is_finite() && rect.area() > 0.0)
+                    .then(|| canvas_caption.map_or(rect, |backplate| backplate.footprint(rect)))
+            }),
+            options.work_meter,
+        )?)
+    } else {
+        None
+    };
     for (edge_index, e) in model.edges.iter().enumerate() {
         let Some(le) = layout_edges_by_id.get(&e.id) else {
             continue;
@@ -1108,51 +1140,55 @@ pub fn render_block_diagram_svg_model_with_theme(
             let path_id = dom_id(diagram_id, &data_id);
             (path_id, Cow::Owned(data_id))
         };
-        let label_gap = le
-            .label
-            .as_ref()
-            .filter(|label| {
-                cutout_labels
-                    && !e.label.trim().is_empty()
-                    && label.width > 0.0
-                    && label.height > 0.0
-            })
-            .map(|label| Rect::from_center_size((label.x, label.y), (label.width, label.height)))
-            .filter(|gap| gap.is_finite());
-        let mut shaft_markers = marker_kinds;
-        let mut separate_markers = [None; 2];
-        let cutout_id = if let Some((gap, mut paint_bounds)) = label_gap.zip(path_bounds) {
-            for (end, rect) in marker_rects.into_iter().enumerate() {
-                if let Some(rect) = rect {
-                    if gap.intersect(rect).area() > 0.0 {
-                        // SVG clips attached markers together with their shaft. Paint this marker
-                        // on an unpainted copy so the hole can cover the full caption.
-                        separate_markers[end] = shaft_markers[end].take();
-                    } else {
-                        paint_bounds = paint_bounds.union(rect);
+        #[cfg(feature = "layout-shoal")]
+        let (cutout_id, shaft_markers, separate_markers) = {
+            let mut shaft_markers = marker_kinds;
+            let mut separate_markers = [None; 2];
+            let cutout_id = if let (Some(mut paint_bounds), Some(cutouts)) = (path_bounds, &cutouts)
+            {
+                let stroke_width = match (native, thickness) {
+                    (Some(style), "thick") => style.form.connector_width * 2.0,
+                    (Some(style), _) => style.form.connector_width,
+                    (None, "thick") => 3.5,
+                    (None, _) => node_theme.edge_stroke_width_px.unwrap_or(1.0).abs(),
+                };
+                // Include the stroke at joins, up to the default SVG miter limit of four half-widths.
+                let outset = stroke_width * 2.0 + 1.0;
+                let holes =
+                    cutouts.shaft_holes(d, paint_bounds, outset, Vec2::ZERO, options.work_meter)?;
+                for (end, rect) in marker_rects.into_iter().enumerate() {
+                    if let Some(rect) = rect {
+                        options.work_meter.charge_emit_work(holes.len())?;
+                        if holes.iter().any(|gap| gap.intersect(rect).area() > 0.0) {
+                            // SVG clips attached markers together with their shaft. Paint this marker
+                            // on an unpainted copy so the hole can cover the full caption.
+                            separate_markers[end] = shaft_markers[end].take();
+                        } else {
+                            paint_bounds = paint_bounds.union(rect);
+                        }
                     }
                 }
-            }
-            let stroke_width = match (native, thickness) {
-                (Some(style), "thick") => style.form.connector_width * 2.0,
-                (Some(style), _) => style.form.connector_width,
-                (None, "thick") => 3.5,
-                (None, _) => node_theme.edge_stroke_width_px.unwrap_or(1.0).abs(),
+                if holes.is_empty() {
+                    None
+                } else {
+                    let id = format!("{path_id}-label-cutout");
+                    cutout::write_defs(
+                        &mut out,
+                        &id,
+                        paint_bounds,
+                        outset,
+                        &holes,
+                        options.work_meter,
+                    )?;
+                    Some(id)
+                }
+            } else {
+                None
             };
-            let id = format!("{path_id}-label-cutout");
-            // Include the stroke at joins, up to the default SVG miter limit of four half-widths.
-            cutout::write_defs(
-                &mut out,
-                &id,
-                paint_bounds,
-                stroke_width * 2.0 + 1.0,
-                &[gap],
-                options.work_meter,
-            )?;
-            Some(id)
-        } else {
-            None
+            (cutout_id, shaft_markers, separate_markers)
         };
+        #[cfg(not(feature = "layout-shoal"))]
+        let shaft_markers = marker_kinds;
         let _ = write!(
             &mut out,
             r#"<path d="{}" id="{}" class="edge-thickness-{} edge-pattern-{}"#,
@@ -1174,17 +1210,15 @@ pub fn render_block_diagram_svg_model_with_theme(
         let _ = write!(&mut out, r#"" data-points="{data_points}""#);
 
         write_block_marker_references(&mut out, diagram_id, shaft_markers);
+        #[cfg(feature = "layout-shoal")]
         if let Some(id) = cutout_id {
             cutout::write_reference(&mut out, id);
         }
         options.checkpoint_emit()?;
         out.push_str("/>");
+        #[cfg(feature = "layout-shoal")]
         if separate_markers.iter().any(Option::is_some) {
-            let _ = write!(
-                &mut out,
-                r#"<path d="{}" fill="none" stroke="none""#,
-                escape_attr(d),
-            );
+            cutout::open_marker_carrier(&mut out, d, options.work_meter)?;
             write_block_marker_references(&mut out, diagram_id, separate_markers);
             out.push_str("/>");
         }
@@ -1199,22 +1233,36 @@ pub fn render_block_diagram_svg_model_with_theme(
             continue;
         };
         let prepared_label = prepared_labels.edge_label(edge_index);
+        let label_bounds = Rect::from_center_size((0.0, 0.0), (lbl.width, lbl.height));
+        #[cfg(feature = "layout-shoal")]
+        let footprint =
+            canvas_caption.map_or(label_bounds, |backplate| backplate.footprint(label_bounds));
+        #[cfg(not(feature = "layout-shoal"))]
+        let footprint = label_bounds;
         union_block_bounds(
             &mut content_bounds,
             (
-                lbl.x - lbl.width / 2.0,
-                lbl.y - lbl.height / 2.0,
-                lbl.x + lbl.width / 2.0,
-                lbl.y + lbl.height / 2.0,
+                lbl.x + footprint.x0,
+                lbl.y + footprint.y0,
+                lbl.x + footprint.x1,
+                lbl.y + footprint.y1,
             ),
         );
+        let _ = write!(
+            &mut out,
+            r#"<g class="edgeLabel" transform="translate({}, {})">"#,
+            fmt(lbl.x),
+            fmt(lbl.y),
+        );
+        #[cfg(feature = "layout-shoal")]
+        if let Some(backplate) = canvas_caption {
+            let _ = backplate.write(&mut out, label_bounds);
+        }
 
         if html_labels {
             let _ = write!(
                 &mut out,
-                r#"<g class="edgeLabel" transform="translate({}, {})"><g class="label" data-id="{}" transform="translate({}, {})"><foreignObject width="{}" height="{}"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel">{}</span></div></foreignObject></g></g>"#,
-                fmt(lbl.x),
-                fmt(lbl.y),
+                r#"<g class="label" data-id="{}" transform="translate({}, {})"><foreignObject width="{}" height="{}"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel">{}</span></div></foreignObject></g></g>"#,
                 escape_attr(&e.id),
                 fmt(-lbl.width / 2.0),
                 fmt(-lbl.height / 2.0),
@@ -1241,9 +1289,7 @@ pub fn render_block_diagram_svg_model_with_theme(
             let text_height = (lbl.height - 2.0 * padding).max(0.0);
             let _ = write!(
                 &mut out,
-                r#"<g class="edgeLabel" transform="translate({}, {})"><g class="label" data-id="{}" transform="translate(0, {})"><rect class="background" style="stroke: none" x="{}" y="{}" width="{}" height="{}"/>"#,
-                fmt(lbl.x),
-                fmt(lbl.y),
+                r#"<g class="label" data-id="{}" transform="translate(0, {})"><rect class="background" style="stroke: none" x="{}" y="{}" width="{}" height="{}"/>"#,
                 escape_attr(&e.id),
                 fmt(-text_y - text_height / 2.0),
                 fmt(-text_width / 2.0 - padding),

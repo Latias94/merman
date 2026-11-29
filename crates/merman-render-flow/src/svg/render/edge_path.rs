@@ -1,5 +1,6 @@
 //! Adapter for Flowchart edge geometry and SVG paint.
 
+use super::super::edge_label_cutout::FlowchartCaptionClip;
 use super::super::*;
 use crate::edge_svg::{FlowchartEdgeSvgContext, FlowchartEdgeSvgGeometry};
 use crate::markers::FlowchartMarkerEmissionPlan;
@@ -13,7 +14,7 @@ pub(in crate::svg) fn render_flowchart_edge_path(
     ctx: &FlowchartRenderCtx<'_>,
     marker_plan: &FlowchartMarkerEmissionPlan<'_>,
     fills: &super::super::edge_fill::FlowchartEdgeFillPlan,
-    label_cutout: bool,
+    label_cutout: Option<FlowchartCaptionClip>,
     edge_ref: super::super::render_input::FlowchartRenderEdgeRef<'_>,
     origin_x: f64,
     origin_y: f64,
@@ -31,7 +32,7 @@ pub(in crate::svg) fn render_flowchart_edge_path(
         default_edge_style: ctx.default_edge_style,
         adaptive_ink: fills.ink(key),
         surface_layers: fills.layers(key),
-        label_cutout,
+        label_cutout: label_cutout.is_some(),
         canonical: ctx.layout.route_contract.is_canonical_axis(),
         work_meter: ctx.work_meter,
     }
@@ -91,6 +92,7 @@ pub(in crate::svg) fn render_flowchart_edge_path(
         after_paint_d,
         #[cfg(feature = "layout-layered")]
         geom.axes.as_deref(),
+        matches!(label_cutout, Some(FlowchartCaptionClip::SeparateMarkers)),
         &mut scratch.terminal,
     )
 }

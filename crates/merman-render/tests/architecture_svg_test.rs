@@ -130,6 +130,78 @@ api:R -[Write Stream<br/>Parquet]-> L:worker
     }
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_architecture_fan_reserves_room_for_the_straight_spoke_caption() {
+    use kurbo::{BezPath, ParamCurveNearest, Point};
+    use merman_render::LayoutAdaptation;
+    use merman_render::theme::BuiltinPreset;
+
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/S92_arch_5to1_junction_and_fitwidth_420.mmd"
+    );
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Blueprint, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let prepared = family::prepare(
+        parsed.presentation(),
+        &LayoutOptions::headless_svg_defaults()
+            .with_adaptation(LayoutAdaptation::FitWidth)
+            .with_container_size(420.0, 600.0),
+        session,
+    )
+    .unwrap();
+    let layout: ArchitectureDiagramLayout = serde_json::from_value(
+        prepared.layout_geometry_json().unwrap()["layout"]["ArchitectureDiagram"].clone(),
+    )
+    .unwrap();
+    let spine_y = ["s1", "s2", "s3", "s4", "s5"].map(|id| {
+        let service = layout
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("missing S92 service {id}"));
+        service.y + service.height / 2.0
+    });
+    assert!(
+        spine_y.windows(2).all(|pair| pair[0] < pair[1]),
+        "S92 B -- T chain s1 through s5 must advance vertically: {spine_y:?}"
+    );
+
+    let svg = prepared
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+    let find = |kind| {
+        doc.descendants()
+            .find(|n| {
+                n.attribute("data-id") == Some("edge-6") && n.attribute("data-et") == Some(kind)
+            })
+            .unwrap()
+    };
+    let shaft = BezPath::from_svg(find("edge").attribute("d").unwrap()).unwrap();
+    let caption = find("edge-label");
+    assert!(
+        caption
+            .descendants()
+            .any(|n| n.is_text() && n.text() == Some("c3"))
+    );
+    let transform: svgtypes::Transform = caption.attribute("transform").unwrap().parse().unwrap();
+    let center = Point::new(transform.e, transform.f);
+    assert!(
+        shaft
+            .segments()
+            .any(|segment| segment.nearest(center, 0.01).distance_sq <= 28.0_f64.powi(2))
+    );
+}
+
 #[test]
 fn native_theme_v2_architecture_layers_service_cards_and_owns_edge_color() {
     let parsed = MermaidEngine::new()

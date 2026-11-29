@@ -28,6 +28,15 @@ pub(super) fn render_c4_diagram_svg_typed(
     options: &SvgExecution<'_>,
 ) -> Result<RootedSvg> {
     let diagram_id = options.diagram_id_or("merman");
+    let canvas_background = options.family.session().canvas_background();
+    #[cfg(feature = "layout-shoal")]
+    let canvas_background = canvas_background.or_else(|| {
+        shoal?;
+        match &options.native_family_theme()?.roles.canvas {
+            merman_theme_contract::v2::Paint::Solid(color) => Some(*color),
+            merman_theme_contract::v2::Paint::LinearGradient(_) => None,
+        }
+    });
     render_c4(
         layout,
         model,
@@ -41,7 +50,7 @@ pub(super) fn render_c4_diagram_svg_typed(
         C4SvgContext {
             diagram_id,
             viewport: options.root_viewport(DiagramFamilyId::C4, diagram_id),
-            canvas_background: options.family.session().canvas_background(),
+            canvas_background,
             work_meter: options.work_meter(),
             operation: options.family.session().operation_context(),
             #[cfg(feature = "layout-shoal")]

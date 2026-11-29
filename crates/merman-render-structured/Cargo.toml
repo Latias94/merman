@@ -17,6 +17,7 @@ third-party-bundle = true
 
 [features]
 default = []
+layout-shoal = ["merman-render-core?/theme-label-background"]
 diagram-block = [
     "dep:base64", "dep:indexmap", "dep:kurbo", "dep:merman-markup", "dep:merman-model",
     "dep:merman-render-core", "dep:merman-theme-contract", "dep:roxmltree", "dep:roughr",

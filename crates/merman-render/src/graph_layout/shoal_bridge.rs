@@ -4,9 +4,7 @@ use super::ir::MeasuredGraph;
 use crate::Result;
 use crate::layout_work::OperationLayoutWorkControl;
 use merman_layout_shoal as shoal;
-pub(crate) use merman_render_core::graph_layout::shoal::{
-    Constraints, NodeHint, OrderHint, Placement, WidthPolicy,
-};
+pub(crate) use merman_render_core::graph_layout::shoal::{NodeHint, OrderHint, Placement};
 use merman_render_core::graph_layout::shoal::{project_input, project_output};
 
 #[cfg(all(
@@ -33,10 +31,12 @@ pub(crate) fn solve(
     measured: &MeasuredGraph,
     placement: Placement<'_>,
     split_incoming_ports: &[usize],
+    adaptive_centered_titles: bool,
     scratch: &mut shoal::LayoutScratch,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<super::ir::SolvedGraph> {
-    let options = placement.options_for(measured);
+    let mut options = placement.options_for(measured);
+    options.group_policy.adaptive_centered_titles = adaptive_centered_titles;
     #[cfg(all(
         test,
         feature = "diagram-flowchart",

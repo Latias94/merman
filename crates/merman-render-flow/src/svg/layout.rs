@@ -79,7 +79,14 @@ impl<'a> FlowchartSvgRoute<'a> {
     }
 
     pub const fn is_canonical_axis(self) -> bool {
-        matches!(self, Self::CanonicalAxis(_))
+        #[cfg(feature = "canonical-edge-paint")]
+        {
+            matches!(self, Self::CanonicalAxis(_))
+        }
+        #[cfg(not(feature = "canonical-edge-paint"))]
+        {
+            false
+        }
     }
 
     pub const fn is_elk_parity(self) -> bool {

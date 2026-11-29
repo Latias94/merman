@@ -68,13 +68,14 @@ fn shoal_hand_drawn_box(
     work_meter: &OperationWorkMeter,
     randomness: &RoughRandomness,
 ) -> Result<(String, Option<String>)> {
-    // RoughJS scales bowing with side length relative to 200px. Cap its contribution
-    // so wide cards still meet their routes close to the measured rectangle.
+    // Keep a visible pencil wobble on the outline while capping the bow on long sides.
+    const OUTLINE_OFFSET: f32 = 3.0;
     let longest_side = (right - left).max(bottom - top);
     let mut options = OptionsBuilder::default()
         .randomness(randomness.clone())
         .roughness(0.7)
-        .bowing((200.0 / longest_side.max(200.0)) as f32)
+        .bowing((200.0 / longest_side.max(200.0)) as f32 * (2.0 / OUTLINE_OFFSET))
+        .max_randomness_offset(OUTLINE_OFFSET)
         .preserve_vertices(true)
         .disable_multi_stroke(true)
         .build()
@@ -400,6 +401,10 @@ pub fn render_requirement_diagram_svg_model(
     });
     #[cfg(feature = "layout-shoal")]
     let uses_canonical_routes = canonical_paint.is_some();
+    #[cfg(feature = "layout-shoal")]
+    let automatic_caption = native
+        .filter(|_| uses_canonical_routes)
+        .and_then(|native| native.automatic_caption);
     #[cfg(feature = "layout-shoal")]
     let cutout_labels = uses_canonical_routes
         && cutout::is_transparent_paint(&binding.edge_label_background)
@@ -872,6 +877,27 @@ pub fn render_requirement_diagram_svg_model(
     } else {
         r#"<g class="edgePaths">"#
     });
+    #[cfg(feature = "layout-shoal")]
+    let caption_cutouts = if automatic_caption.is_some() || cutout_labels {
+        options.work_meter.charge_emit_work(layout.edges.len())?;
+        Some(cutout::CaptionCutouts::new(
+            layout.edges.iter().filter_map(|edge| {
+                let label = edge.label.as_ref()?;
+                let position = painted_edges
+                    .get(&RequirementEdgeIdentity::from(edge))?
+                    .label_position
+                    .as_ref()?;
+                let bounds = kurbo::Rect::from_center_size(
+                    (position.x, position.y),
+                    (label.width, label.height),
+                );
+                Some(automatic_caption.map_or(bounds, |plate| plate.footprint(bounds)))
+            }),
+            options.work_meter,
+        )?)
+    } else {
+        None
+    };
     for (edge_index, e) in layout.edges.iter().enumerate() {
         let identity = RequirementEdgeIdentity::from(e);
         let prepared_label = prepared_edges
@@ -924,6 +950,7 @@ pub fn render_requirement_diagram_svg_model(
         } else {
             std::borrow::Cow::Borrowed(masked_style.as_str())
         };
+        let d = hopped_d.unwrap_or(d);
         let data_points = painted
             .canonical
             .as_ref()
@@ -963,42 +990,76 @@ pub fn render_requirement_diagram_svg_model(
         };
         options.work_meter.checkpoint(OperationPhase::Emit)?;
         #[cfg(feature = "layout-shoal")]
-        let mut caption_cutout = None;
-        #[cfg(feature = "layout-shoal")]
-        if cutout_labels
-            && let (Some(canonical), Some(label), Some(position)) =
-                (&painted.canonical, &e.label, &painted.label_position)
+        let (caption_cutout, separate_caption_markers) = if let (Some(canonical), Some(captions)) =
+            (&painted.canonical, &caption_cutouts)
         {
             let bounds = &canonical.bounds;
             let bounds = kurbo::Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y);
-            let gap = kurbo::Rect::from_center_size(
-                (position.x, position.y),
-                (label.width, label.height),
-            );
-            if bounds.intersect(gap).area() > 0.0 {
+            let holes = captions.shaft_holes(
+                d,
+                bounds,
+                binding.canonical_stroke_width(&requirement_config) / 2.0,
+                kurbo::Vec2::ZERO,
+                options.work_meter,
+            )?;
+            if holes.is_empty() {
+                (None, false)
+            } else {
                 let id = format!("{diagram_id}_requirement-edge-label-{edge_index}");
-                cutout::write_defs(&mut out, &id, bounds, 1.0, &[gap], options.work_meter)?;
-                caption_cutout = Some(id);
+                cutout::write_defs(&mut out, &id, bounds, 1.0, &holes, options.work_meter)?;
+                let separate = !marker_attr.is_empty() && {
+                    let (start, end) = binding.relation_markers(&requirement_config);
+                    [
+                        (prepared_label.marker_start, canonical.points.first(), start),
+                        (prepared_label.marker_end, canonical.points.last(), end),
+                    ]
+                    .into_iter()
+                    .any(|(visible, point, marker)| {
+                        visible
+                            && point.is_some_and(|point| {
+                                cutout::marker_overlaps(
+                                    &holes,
+                                    (point.x, point.y).into(),
+                                    (marker.trim + marker.depth).max(marker.width / 2.0),
+                                )
+                            })
+                    })
+                };
+                (Some(id), separate)
             }
-        }
+        } else {
+            (None, false)
+        };
+        #[cfg(not(feature = "layout-shoal"))]
+        let separate_caption_markers = false;
 
         let _ = write!(
             &mut out,
             r#"<path d="{d}" id="{dom_id}" class="{class}" style="{style}" data-edge="true" data-et="edge" data-id="{id}" data-points="{data_points}"{look_attr}{marker_attr}"#,
-            d = escape_attr_display(hopped_d.unwrap_or(d)),
+            d = escape_attr_display(d),
             dom_id = escape_attr_display(&dom_id),
             id = escape_attr_display(&prepared_label.rendered_id),
             class = escape_attr_display(&class),
             style = escape_attr_display(&style),
             data_points = escape_attr_display(&data_points_b64),
             look_attr = look_attr.as_str(),
-            marker_attr = marker_attr,
+            marker_attr = if separate_caption_markers {
+                ""
+            } else {
+                &marker_attr
+            },
         );
         #[cfg(feature = "layout-shoal")]
         if let Some(id) = caption_cutout {
             cutout::write_reference(&mut out, id);
         }
         out.push_str("/>");
+        #[cfg(feature = "layout-shoal")]
+        if separate_caption_markers {
+            cutout::open_marker_carrier(&mut out, d, options.work_meter)?;
+            out.push_str(&marker_attr);
+            out.push_str("/>");
+        }
     }
     out.push_str("</g>");
 
@@ -1050,9 +1111,17 @@ pub fn render_requirement_diagram_svg_model(
                 .expect("Requirement label positions were validated before root rendering");
             let _ = write!(
                 &mut out,
-                r#"<g class="edgeLabel" transform="translate({x}, {y})"><g class="label" data-id="{id}" transform="translate({lx}, {ly})">"#,
+                r#"<g class="edgeLabel" transform="translate({x}, {y})">"#,
                 x = fmt(label_position.x),
                 y = fmt(label_position.y),
+            );
+            #[cfg(feature = "layout-shoal")]
+            if let Some(plate) = automatic_caption {
+                let _ = plate.write(&mut out, kurbo::Rect::from_center_size((0.0, 0.0), (w, h)));
+            }
+            let _ = write!(
+                &mut out,
+                r#"<g class="label" data-id="{id}" transform="translate({lx}, {ly})">"#,
                 id = escape_attr_display(&prepared_label.rendered_id),
                 lx = fmt(if render_settings.edge_html_labels {
                     -w / 2.0
@@ -1742,7 +1811,7 @@ mod tests {
                 axis.cross(side.eval(0.5) - side.start()).abs() / axis.hypot()
             })
             .fold(0.0, f64::max);
-        assert!((0.6..=2.0).contains(&max_bow), "outline bow is {max_bow}px");
+        assert!((1.4..=2.2).contains(&max_bow), "outline bow is {max_bow}px");
 
         let divider = BezPath::from_svg(&divider.unwrap()).unwrap();
         let strokes: Vec<_> = divider.segments().collect();

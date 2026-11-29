@@ -309,6 +309,10 @@ this fallback. The [style-order tests](../../crates/merman-core/tests/flowchart_
 and [parsed SVG integration](../../crates/merman-render/tests/parser_parity_render_test.rs) own
 the model and downstream behavior.
 
+Merman accepts unescaped commas inside balanced function arguments in `linkStyle` values, such as
+`stroke:rgb(239, 68, 68)`. Mermaid 12.4 requires escaped commas in those values. This extension
+applies to the shared Flowchart parser.
+
 Inline `:::` classes replay `setClass` after the vertex operation, including when that operation
 routes to an already-declared edge. They update each existing vertex, first matching raw edge and
 completed subgraph independently. Click targets split on commas for links, callbacks, tooltips

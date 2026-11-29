@@ -13,8 +13,9 @@ use crate::graph_layout::ir::{
     Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, RoutingStyle,
     Side, Size, SolvedGraph, TitlePosition,
 };
+use crate::graph_layout::placement::layered as placement;
 use crate::graph_layout::route_paint::{ObstacleOwner, marker_obstacle};
-use crate::graph_layout::{AxisRoutes, RouteContract, RouteTopology, placement};
+use crate::graph_layout::{AxisRoutes, RouteContract, RouteTopology};
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{LayoutNode, LayoutPoint, SwimlaneDirection, SwimlaneTitleRect};

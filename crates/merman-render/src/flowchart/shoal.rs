@@ -12,15 +12,14 @@ use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
     Axis, Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredNode, Side, Size, SolvedGraph,
 };
-use crate::graph_layout::{
-    AxisRoutes, FlowchartSvgEdgeGeometry, RouteContract, RouteTopology, placement,
-};
+use crate::graph_layout::placement::layered as placement;
+use crate::graph_layout::{AxisRoutes, FlowchartSvgEdgeGeometry, RouteContract, RouteTopology};
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, FlowchartLayout, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint};
 use crate::{Error, LayoutAdaptation, LayoutExecution, Result};
 use merman_model::families::flowchart::{
-    FlowEdgeVisibility, FlowNode, FlowchartModel, FlowchartRenderContext,
+    FlowEdgeStroke, FlowEdgeVisibility, FlowNode, FlowchartModel, FlowchartRenderContext,
 };
 use merman_model::presentation::PresentationConfig;
 use merman_render_flow::edge_labels::HTML_EDGE_LABEL_INSET_PX;
@@ -87,7 +86,7 @@ pub(crate) fn layout(
     );
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
     let native = execution.native_family_theme();
-    let (graph, bindings) = measure(
+    let (mut graph, bindings) = measure(
         view,
         &measurement,
         config,
@@ -96,21 +95,30 @@ pub(crate) fn layout(
         fit_width,
         &mut work,
     )?;
-    let (solved, placement) = placement::solve(
-        &graph,
-        bindings.nodes.iter().map(|node| node.id.as_str()),
-        bindings
-            .groups
-            .iter()
-            .map(|&i| view.semantic.subgraphs[i].id.as_str()),
-        Some(execution),
-        placement::Constraints {
-            flow_relative_nodes: &bindings.flow_relative_nodes,
-            allow_turn: true,
-            ..Default::default()
-        },
-        &mut work,
-    )?;
+    let solve = |graph: &MeasuredGraph, work: &mut OperationLayoutWorkControl| {
+        placement::solve(
+            graph,
+            bindings.nodes.iter().map(|node| node.id.as_str()),
+            bindings
+                .groups
+                .iter()
+                .map(|&i| view.semantic.subgraphs[i].id.as_str()),
+            Some(execution),
+            placement::Constraints {
+                flow_relative_nodes: &bindings.flow_relative_nodes,
+                allow_turn: true,
+                ..Default::default()
+            },
+            work,
+        )
+    };
+    let (mut solved, mut placement) = solve(&graph, &mut work)?;
+    if view.keyword == "agentflow-beta"
+        && let Some(candidate) =
+            groups::protect_agentflow_titles(&mut graph, &solved, solve, &mut work)?
+    {
+        (solved, placement) = candidate;
+    }
     drop(graph);
     bindings.project(
         view,
@@ -357,13 +365,18 @@ fn measure(
         let label = measurement.edge_label(edge, key)?;
         let markers = edge_styles.marker_metrics_for(key, edge, look_is_neo)?;
         let (start_marker, end_marker) = edge_styles.reserve_marker_stroke(key, markers)?;
-        painted_edges.push(edge.visibility == FlowEdgeVisibility::Visible);
+        let visible = edge.visibility == FlowEdgeVisibility::Visible;
+        painted_edges.push(visible);
         graph.edges.push(MeasuredEdge {
             source: endpoint(projected.from)?,
             target: endpoint(projected.to)?,
             min_rank_span: u32::try_from(edge.length.max(1))
                 .map_err(|_| work.record_arithmetic_overflow())?,
-            weight: 1.0,
+            weight: if visible && edge.stroke_kind == FlowEdgeStroke::Dotted {
+                0.5
+            } else {
+                1.0
+            },
             label: label.map(|label| Size {
                 width: label.width + 2.0 * html_label_inset,
                 height: label.height,

@@ -7,6 +7,8 @@ pub use merman_render_structured::block::{
 };
 
 pub(crate) use edge_geometry::BlockEdgeRoutes;
+#[cfg(feature = "layout-shoal")]
+pub(crate) use merman_render_structured::block::prepare_shoal_block_layout;
 pub(crate) use merman_render_structured::block::{
     BlockNodeBindings, BlockPreparedLabels, BlockTypographyThemePlan, prepare_block_layout,
 };

@@ -106,3 +106,62 @@ fn fit_width_reserves_both_sides_of_the_emitted_viewport() {
         .unwrap();
     assert!(view_box.w <= options.container_width, "{view_box:?}");
 }
+
+#[test]
+fn fit_width_folds_nested_shelves_and_preserves_the_junction_spine() {
+    let theme = crate::theme::ThemeCompiler::new()
+        .compile_preset(crate::theme::BuiltinPreset::Blueprint, None)
+        .unwrap();
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(420.0, 600.0);
+    for (id, source) in [
+        (
+            "S44",
+            include_str!(
+                "../../../../../fixtures/_verification/shoal-stress/mmd/S44_fitwidth_420_arch.mmd"
+            ),
+        ),
+        (
+            "S92",
+            include_str!(
+                "../../../../../fixtures/_verification/shoal-stress/mmd/S92_arch_5to1_junction_and_fitwidth_420.mmd"
+            ),
+        ),
+    ] {
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(crate::theme::NativeTheme::new(theme.clone()))
+            .unwrap();
+        let rendered = family::prepare(parsed.presentation(), &options, session)
+            .unwrap()
+            .render_svg(&SvgRenderOptions::default(), &Default::default())
+            .unwrap();
+        let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+        let view_box: svgtypes::ViewBox = doc
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(view_box.w <= options.container_width, "{id}: {view_box:?}");
+        if id == "S92" {
+            let at = |id| {
+                doc.descendants()
+                    .find(|node| node.has_tag_name("g") && node.attribute("data-id") == Some(id))
+                    .unwrap()
+                    .attribute("transform")
+                    .unwrap()
+                    .parse::<svgtypes::Transform>()
+                    .unwrap()
+            };
+            let spine = ["s1", "s2", "s3", "s4", "s5"].map(at);
+            assert!(spine.windows(2).all(|p| p[0].f < p[1].f));
+            assert!(spine.iter().all(|p| (p.e - spine[2].e).abs() < 1e-6));
+            assert!(at("j1").e > spine[2].e);
+        }
+    }
+}

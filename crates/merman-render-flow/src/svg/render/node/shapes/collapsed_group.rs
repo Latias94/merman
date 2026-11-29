@@ -4,12 +4,19 @@ use crate::svg::escape_attr;
 use crate::svg::{fmt, fmt_display};
 
 use super::super::helpers;
-use super::super::roughjs::roughjs_paths_for_svg_path_single_set;
+use super::super::roughjs::{
+    RoughGeometryTarget, roughjs_paths_for_svg_path_single_set,
+    roughjs_prepare_paths_for_svg_path_single_set,
+};
+#[cfg(feature = "canonical-edge-paint")]
+use super::super::roughjs::{roughjs_closed_outline, roughjs_prepare_closed_outline};
 
 const INDICATOR_ROW_HEIGHT: f64 = 20.0;
 const SEPARATOR_GAP: f64 = 8.0;
 const MIN_WIDTH: f64 = 80.0;
 const RADIUS: f64 = 8.0;
+#[cfg(feature = "canonical-edge-paint")]
+const AGENTFLOW_OUTLINE_OFFSET: f32 = 2.0;
 
 pub(in crate::svg::render::node) struct CollapsedGroupGeometry {
     left: f64,
@@ -74,6 +81,39 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
         )
     };
 
+    let separator_y = top + padding + metrics.height + SEPARATOR_GAP;
+    label.dy = -(SEPARATOR_GAP + INDICATOR_ROW_HEIGHT) / 2.0;
+    let geometry = CollapsedGroupGeometry {
+        left,
+        width,
+        separator_y,
+        border: border.to_owned(),
+    };
+
+    #[cfg(feature = "canonical-edge-paint")]
+    if common.look_is_hand_drawn() && is_agentflow_flow && common.canonical_axis {
+        let path = rounded_rect_path_d(left, top, width, height, radius);
+        let outline = helpers::timed_node_roughjs(common.timing, details, || {
+            roughjs_closed_outline(
+                &path,
+                AGENTFLOW_OUTLINE_OFFSET,
+                common.work_meter,
+                common.hand_drawn_seed,
+            )
+        })
+        .unwrap_or(path);
+        let _ = write!(
+            out,
+            r#"<g class="basic label-container {class}"><path class="merman-rough-outline" d="{}" fill="none" stroke="{}" stroke-width="{}" stroke-dasharray="{}" style="{}"/></g>"#,
+            escape_attr(&outline),
+            escape_attr(common.stroke_color),
+            fmt_display(f64::from(common.stroke_width)),
+            escape_attr(common.stroke_dasharray),
+            escape_attr(common.style),
+        );
+        return geometry;
+    }
+
     if common.look_is_hand_drawn() {
         let path = rounded_rect_path_d(left, top, width, height, radius);
         let effective_stroke_width = if is_agentflow_flow {
@@ -136,15 +176,7 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
         );
     }
 
-    let separator_y = top + padding + metrics.height + SEPARATOR_GAP;
-    label.dy = -(SEPARATOR_GAP + INDICATOR_ROW_HEIGHT) / 2.0;
-
-    CollapsedGroupGeometry {
-        left,
-        width,
-        separator_y,
-        border: border.to_owned(),
-    }
+    geometry
 }
 
 pub(in crate::svg::render::node) fn render_collapsed_group_indicators(
@@ -221,8 +253,19 @@ pub(super) fn advance_rough_geometry(
     let (_, _, w, h, x, y) = collapsed_group_geometry(ctx, common, label);
     let agentflow = ctx.diagram_type == "agentflow";
     let path = rounded_rect_path_d(x, y, w, h, if agentflow { 10.0 } else { RADIUS });
-    let _ = super::super::roughjs::roughjs_prepare_paths_for_svg_path_single_set(
-        super::super::roughjs::RoughGeometryTarget::Query,
+    #[cfg(feature = "canonical-edge-paint")]
+    if agentflow && common.canonical_axis {
+        let _ = roughjs_prepare_closed_outline(
+            RoughGeometryTarget::Query,
+            &path,
+            AGENTFLOW_OUTLINE_OFFSET,
+            common.work_meter,
+            common.hand_drawn_seed,
+        );
+        return;
+    }
+    let _ = roughjs_prepare_paths_for_svg_path_single_set(
+        RoughGeometryTarget::Query,
         &path,
         if agentflow { 0.75 } else { common.stroke_width },
         common.stroke_dasharray,

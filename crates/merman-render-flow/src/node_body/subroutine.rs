@@ -40,7 +40,7 @@ pub fn write_subroutine(out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {
         let frame = super::rectangle_backing(&body, total_w, h);
         body.write_hachure(out, &frame, &fill, f64::from(HAND_DRAWN_FILL_WEIGHT));
         write_outline(out, &body, &outline);
-        if body.rough_fill_opacity.is_none() {
+        if body.rough_backing.is_none() {
             out.push_str("</g>");
         }
         // Mermaid generates the left rule first, then inserts the right rule ahead of it.
@@ -57,13 +57,13 @@ pub fn write_subroutine(out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {
             write_outline(out, &body, &d);
             out.push_str("</g>");
         }
-        if body.rough_fill_opacity.is_some() {
+        if body.rough_backing.is_some() {
             out.push_str("</g>");
         }
         return;
     }
 
-    let w = (total_w - 2.0 * FRAME_WIDTH).max(1.0);
+    let w = inner_width(total_w);
 
     let pts = [
         (0.0, 0.0),
@@ -92,6 +92,20 @@ pub fn write_subroutine(out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {
         fmt_display(h / 2.0),
         OptionalStyleAttr(body.style)
     );
+}
+
+fn inner_width(total: f64) -> f64 {
+    (total - 2.0 * FRAME_WIDTH).max(1.0)
+}
+
+#[cfg(feature = "canonical-edge-paint")]
+pub(super) fn silhouette(width: f64, height: f64, hand_drawn: bool) -> kurbo::Rect {
+    let width = if hand_drawn {
+        width.max(1.0)
+    } else {
+        inner_width(width) + 2.0 * FRAME_WIDTH
+    };
+    kurbo::Rect::from_center_size((0.0, 0.0), (width, height.max(1.0)))
 }
 
 fn write_outline(out: &mut impl SvgOutput, body: &NodeBodySvg<'_>, path: &str) {

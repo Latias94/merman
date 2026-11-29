@@ -684,6 +684,8 @@ fn write_state_edge_path(
     #[cfg(feature = "layout-shoal")]
     let mut label_cutout = false;
     #[cfg(feature = "layout-shoal")]
+    let mut separate_caption_marker = false;
+    #[cfg(feature = "layout-shoal")]
     let canonical = match ctx.canonical_routes {
         Some(paint) => {
             if look == "neo" && !sketch {
@@ -695,7 +697,29 @@ fn write_state_edge_path(
                 .then_some(&ctx.hand_drawn_seed);
             let geometry = paint(le, -origin, outset, randomness, &mut scratch.canonical)?;
             let bounds = state_canonical_edge_bounds(&geometry, outset);
-            if let Some(label) = le
+            if let Some(captions) = &ctx.caption_cutouts {
+                let d = geometry.rough_d.as_deref().unwrap_or(&geometry.d);
+                let holes = captions.shaft_holes(d, bounds, outset, origin, work_meter)?;
+                if !holes.is_empty() {
+                    cutout::write_defs(
+                        out,
+                        format_args!("{}_state-edge-label-{ordinal}", ctx.diagram_id),
+                        bounds,
+                        1.0,
+                        &holes,
+                        work_meter,
+                    )?;
+                    label_cutout = true;
+                    let reference = &geometry.marker_points[3];
+                    let marker = geometry.end_marker;
+                    separate_caption_marker = marker_end.is_some()
+                        && cutout::marker_overlaps(
+                            &holes,
+                            (reference.x, reference.y).into(),
+                            (marker.trim + marker.depth).max(marker.width / 2.0),
+                        );
+                }
+            } else if let Some(label) = le
                 .label
                 .as_ref()
                 .filter(|l| l.width > 0.0 && l.height > 0.0)
@@ -887,6 +911,11 @@ fn write_state_edge_path(
             out,
             format_args!("{}_state-edge-label-{ordinal}", ctx.diagram_id),
         );
+    }
+    #[cfg(feature = "layout-shoal")]
+    if separate_caption_marker {
+        out.push_str("/>");
+        cutout::open_marker_carrier(out, rendered_d, work_meter)?;
     }
     if let Some(marker_end) = marker_end {
         out.push_str(r#" marker-end=""#);
@@ -1247,10 +1276,17 @@ pub(super) fn render_state_edge_label(
     if let Some(paint) = native_background {
         let center = kurbo::Point::new(label_position.x + origin_x, label_position.y + origin_y);
         let fill = state_edge_label_fill(ctx, paint, center)?;
-        if let Some(default_ink) =
-            literal_fill(&ctx.style_plan.compatibility().transition_label_color)
-            && let Some(ink) = adaptive_text_ink(fill, default_ink)
-        {
+        #[cfg(feature = "layout-shoal")]
+        let plate = paint
+            .automatic_caption
+            .filter(|_| ctx.uses_canonical_routes())
+            .map(|plate| plate.with_surface(fill));
+        let label_color = &ctx.style_plan.compatibility().transition_label_color;
+        if let Some(ink) = literal_fill(label_color).and_then(|default_ink| {
+            #[cfg(feature = "layout-shoal")]
+            let fill = plate.map_or(fill, |plate| plate.text_backdrop(default_ink));
+            adaptive_text_ink(fill, default_ink)
+        }) {
             adaptive_label_style = if ctx.html_labels {
                 format!("color:{ink} !important;")
             } else {
@@ -1258,7 +1294,16 @@ pub(super) fn render_state_edge_label(
             };
         }
         let bounds = kurbo::Rect::from_center_size((0.0, 0.0), (w, h));
-        let _ = write_backplate(out, bounds, paint.mode, fill, paint.border);
+        #[cfg(feature = "layout-shoal")]
+        let painted_automatic_backplate = plate.is_some_and(|plate| {
+            let _ = plate.write(out, bounds);
+            true
+        });
+        #[cfg(not(feature = "layout-shoal"))]
+        let painted_automatic_backplate = false;
+        if !painted_automatic_backplate {
+            let _ = write_backplate(out, bounds, paint.mode, fill, paint.border);
+        }
         out.checkpoint()?;
     }
     write_visible_edge_label(

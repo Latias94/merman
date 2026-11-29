@@ -18,7 +18,17 @@ const FLOWCHART_STADIUM_HAND_DRAWN_HACHURE_GAP: f32 = 1.5;
 
 fn silhouette(geometry: &NodeBodyGeometry<'_>, stadium: &StadiumGeometry) -> String {
     #[cfg(feature = "layout-shoal")]
-    if geometry.compact_rough && geometry.hand_drawn {
+    let arc_caps = geometry.compact_rough && geometry.hand_drawn;
+    #[cfg(not(feature = "layout-shoal"))]
+    let arc_caps = {
+        let _ = geometry;
+        false
+    };
+    stadium_path(stadium, arc_caps)
+}
+
+pub(in crate::node_body) fn stadium_path(stadium: &StadiumGeometry, arc_caps: bool) -> String {
+    if arc_caps {
         let radius = stadium.height / 2.0;
         let cap = (stadium.width / 2.0 - radius).max(0.0);
         return format!(
@@ -29,7 +39,6 @@ fn silhouette(geometry: &NodeBodyGeometry<'_>, stadium: &StadiumGeometry) -> Str
             r = fmt(radius),
         );
     }
-    let _ = geometry;
     path_from_points(&stadium.outline())
 }
 
@@ -60,7 +69,7 @@ pub fn write_stadium(
             )
             .and_then(|paths| geometry.write_rough_paths(paths))
         }) {
-            if body.rough_fill_opacity.is_some() {
+            if body.rough_backing.is_some() {
                 let _ = write!(
                     out,
                     r#"<g class="basic label-container outer-path" style="{}">"#,

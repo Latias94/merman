@@ -17,7 +17,7 @@ use crate::graph_layout::placement;
 use crate::graph_layout::route_paint::RouteStyle;
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
-use crate::model::{Bounds, C4DiagramLayout};
+use crate::model::{Bounds, C4DiagramLayout, C4RelLayout};
 use crate::{Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result};
 use kurbo::{Insets, Shape, Vec2};
 use merman_layout_shoal::{WidthPolicy, card_grid};
@@ -49,7 +49,6 @@ struct PaintedRelation {
     shaft: CanonicalPaintedEdge,
     label: Option<labels::PlacedRelationLabel>,
     seated: bool,
-    shaft_cutout: Option<kurbo::Rect>,
 }
 
 impl C4ShoalGeometry {
@@ -338,7 +337,7 @@ pub(crate) fn layout_c4_shoal(
         title_centers.push(title.map(|ink| ink.center().y));
         boundaries.push(layout);
     }
-    let mut relations = Vec::with_capacity(relation_count);
+    let mut relations: Vec<C4RelLayout> = Vec::with_capacity(relation_count);
     let mut labels = Vec::with_capacity(relation_count);
     let mut ids = Vec::with_capacity(relation_count);
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
@@ -360,10 +359,37 @@ pub(crate) fn layout_c4_shoal(
         crate::environment::TextMeasurementOperation::MermaidCalculateTextDimensions,
     )
     .is_some();
+    // Unwrapped captions share the built-in SVG measurement route. Dynamic ordinals
+    // and authored offsets make a caption specific to its relationship.
+    let reuse_captions = measure_ink_later && model.c4_type != "C4Dynamic";
+    let mut measured_captions = FxHashMap::<_, usize>::default();
     for (ordinal, rel) in model.rels.iter().enumerate() {
-        let mut layout =
-            measure_c4_relation(rel, ordinal, &model.c4_type, &measure, measure_ink_later)?;
-        let label = labels::RelationLabel::prepare(&mut layout, &measure, fit_width)?;
+        let previous =
+            if reuse_captions && !rel.wrap && rel.offset_x.is_none() && rel.offset_y.is_none() {
+                let message = rel.label.as_str();
+                let technology = rel.techn.as_ref().map(|text| text.as_str());
+                let description = rel.descr.as_ref().map(|text| text.as_str());
+                let suffix_bytes = work.checked_add(
+                    technology.map_or(0, str::len),
+                    description.map_or(0, str::len),
+                )?;
+                work.charge_adapter(work.checked_add(message.len(), suffix_bytes)?)?;
+                measured_captions.insert((message, technology, description), ordinal)
+            } else {
+                None
+            };
+        let (layout, label) = if let Some(previous) = previous {
+            let mut layout = relations[previous].clone();
+            layout.from.clone_from(&rel.from_alias);
+            layout.to.clone_from(&rel.to_alias);
+            layout.rel_type.clone_from(&rel.rel_type);
+            (layout, labels[previous])
+        } else {
+            let mut layout =
+                measure_c4_relation(rel, ordinal, &model.c4_type, &measure, measure_ink_later)?;
+            let label = labels::RelationLabel::prepare(&mut layout, &measure)?;
+            (layout, label)
+        };
         let label_size = label.as_ref().map(|label| label.size(shaft_outset));
         let source = endpoint(&rel.from_alias, "from")?;
         let target = endpoint(&rel.to_alias, "to")?;
@@ -553,7 +579,6 @@ pub(crate) fn layout_c4_shoal(
             shaft: painted,
             label: placed_label,
             seated,
-            shaft_cutout: None,
         });
     }
     if record_shafts {
@@ -699,16 +724,18 @@ pub(crate) fn layout_c4_shoal(
             bounds.max_x = bounds.max_x.max(ink.x1);
             bounds.max_y = bounds.max_y.max(ink.y1);
         }
-        let (label_origin, label_reference) = route
-            .label
-            .map_or((None, None), |label| (Some(label.origin), label.reference));
+        // SVG selects the shafts that cross each final caption rectangle.
+        let (label_origin, label_reference, shaft_cutout) =
+            route.label.map_or((None, None, None), |label| {
+                (Some(label.origin), label.reference, Some(label.cutout))
+            });
         geometry.push(C4RoutedRelation {
             id,
             path: route.shaft.path.d,
             points: route.shaft.data_points,
             label_origin,
             label_reference,
-            shaft_cutout: route.shaft_cutout,
+            shaft_cutout,
         });
     }
     let ink_width = bounds.max_x - bounds.min_x;

@@ -1,29 +1,53 @@
-//! Reserve a transparent window in each shaft beneath its own edge label.
+//! Reserve windows in the painted shafts beneath edge captions.
 
 use super::*;
 use crate::projection::FlowchartEdgeKey;
 use kurbo::{Rect, Vec2};
 use merman_render_core::svg_output::cutout;
-use merman_render_core::theme_svg::edge_label_background::literal_fill;
+use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
 use merman_theme_contract::v2::{EdgeLabelBackground, Paint};
 
-// A clip affects the shaft and its marker paint. The viewport may exclude off-canvas ink.
+// The viewport may exclude off-canvas ink, including markers.
 const CUTOUT_FRAME_OUTSET: f64 = 32.0;
 
+#[derive(Clone, Copy)]
+pub(super) enum FlowchartCaptionClip {
+    Shaft,
+    SeparateMarkers,
+}
+
+pub(super) fn automatic_caption(
+    ctx: &FlowchartRenderCtx<'_>,
+    surface: Color,
+) -> Option<TransparentCanvasCaption> {
+    if !ctx.layout.route_contract.is_canonical_axis() {
+        return None;
+    }
+    let native = ctx.native?;
+    TransparentCanvasCaption::resolve(
+        native.form.edge_label_bg,
+        ctx.canvas?,
+        surface,
+        native.caption_theme_surface,
+    )
+}
+
 pub(super) fn applies(ctx: &FlowchartRenderCtx<'_>, services: &FlowchartSvgServices<'_>) -> bool {
-    if !ctx.layout.route_contract.is_canonical_axis() || ctx.diagram_type == "agentflow" {
+    if !ctx.layout.route_contract.is_canonical_axis() {
         return false;
     }
     if let Some(native) = ctx.native {
-        if native.form.edge_label_bg == EdgeLabelBackground::Transparent {
-            return true;
-        }
-    } else if literal_fill(&ctx.compatibility.edge_label_background)
-        .is_some_and(|color| color.channels()[3] == 0)
-    {
+        return native.form.edge_label_bg == EdgeLabelBackground::Transparent
+            || automatic_caption(ctx, Color::TRANSPARENT).is_some()
+            || (native.form.edge_label_bg == EdgeLabelBackground::Canvas
+                && ctx.canvas.is_some_and(|canvas| canvas.channels()[3] == 0));
+    }
+    if ctx.diagram_type == "agentflow" {
+        return false;
+    }
+    if cutout::is_transparent_paint(&ctx.compatibility.edge_label_background) {
         return true;
     }
-
     services
         .canvas_background
         .or_else(|| match &services.native_family_theme?.roles.canvas {
@@ -39,52 +63,94 @@ pub(super) fn write_definitions(
     cache: &FxHashMap<FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
     labels: &super::paint::FlowchartEdgeLabels,
     viewport: Rect,
-) -> Result<FxHashSet<FlowchartEdgeKey>> {
-    let mut cutouts = FxHashSet::default();
+) -> Result<FxHashMap<FlowchartEdgeKey, FlowchartCaptionClip>> {
+    let mut cutouts = FxHashMap::default();
     ctx.work_meter.charge(ctx.edge_order.len())?;
+    let label_bounds = |key, cached: &FlowchartEdgePathCacheEntry| {
+        let label = ctx.layout_edges_by_key.get(&key)?.label()?;
+        let position = labels.local_position(key, ctx, cached.origin_x, cached.origin_y)?;
+        (label.width > 0.0 && label.height > 0.0)
+            .then(|| Rect::from_center_size((position.x, position.y), (label.width, label.height)))
+    };
+    let origin =
+        |cached: &FlowchartEdgePathCacheEntry| Vec2::new(cached.origin_x, cached.abs_top_transform);
+    let plate = automatic_caption(ctx, Color::TRANSPARENT);
+    let captions = cutout::CaptionCutouts::new(
+        ctx.edge_order.iter().filter_map(|edge| {
+            let cached = cache.get(&edge.key)?;
+            let text = ctx.model.edge_label_for_occurrence(edge.key, edge.edge)?;
+            if super::label::flowchart_label_is_empty_for_render(text) {
+                return None;
+            }
+            let bounds = label_bounds(edge.key, cached)?;
+            Some(plate.map_or(bounds, |plate| plate.footprint(bounds)) + origin(cached))
+        }),
+        ctx.work_meter,
+    )?;
+    if captions.is_empty() {
+        return Ok(cutouts);
+    }
     for edge in &ctx.edge_order {
         let key = edge.key;
-        let Some((cached, label)) = cache.get(&key).zip(
-            ctx.layout_edges_by_key
-                .get(&key)
-                .and_then(|edge| edge.label()),
-        ) else {
+        let Some(cached) = cache.get(&key) else {
             continue;
         };
         if edge.edge.visibility == merman_model::families::flowchart::FlowEdgeVisibility::Invisible
-            || label.width <= 0.0
-            || label.height <= 0.0
         {
             continue;
         }
-        let Some(position) = labels.local_position(key, ctx, cached.origin_x, cached.origin_y)
-        else {
-            continue;
-        };
         let Some(id) = ctx.document_ids().edge(key) else {
             continue;
         };
         ctx.checkpoint_emit()?;
-        let gap = Rect::from_center_size((position.x, position.y), (label.width, label.height));
         let path = &cached.geom;
-        let ink = if let Some(d) = &path.emitted_d_for_label {
+        let painted = path.emitted_d_for_label.as_deref();
+        #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
+        let painted = path.after_paint_d.as_deref().or(painted);
+        let d = painted.unwrap_or(&path.d);
+        let ink = if painted.is_some() {
             ctx.work_meter.charge_emit_work(d.len().div_ceil(16))?;
             path_bounds::svg_path_bounds_from_d(d)
         } else {
             path.pb
-        };
-        let mut outer = viewport - Vec2::new(cached.origin_x, cached.abs_top_transform);
-        if let Some(ink) = ink {
-            outer = outer.union(Rect::new(ink.min_x, ink.min_y, ink.max_x, ink.max_y));
         }
+        .map(|ink| Rect::new(ink.min_x, ink.min_y, ink.max_x, ink.max_y));
         #[cfg(any(feature = "canonical-edge-paint", test))]
-        let outset = CUTOUT_FRAME_OUTSET
-            + ctx
-                .edge_style_plan
-                .stroke_outset_for(key)?
-                .unwrap_or_default();
+        let stroke_outset = ctx.edge_style_plan.stroke_outset_for(key)?.unwrap_or(1.0);
         #[cfg(not(any(feature = "canonical-edge-paint", test)))]
-        let outset = CUTOUT_FRAME_OUTSET;
+        let stroke_outset = 1.0;
+        let origin = origin(cached);
+        let Some(ink) = ink else { continue };
+        let holes = captions.shaft_holes(d, ink, stroke_outset, origin, ctx.work_meter)?;
+        if holes.is_empty() {
+            continue;
+        }
+        let outer = (viewport - origin).union(ink);
+        #[cfg(feature = "layout-shoal")]
+        let separate_markers = {
+            let (start, end) = ctx.edge_style_plan.marker_metrics_for(
+                key,
+                edge.edge,
+                ctx.compatibility.look.is_neo(),
+            )?;
+            [
+                (path.data_points.first(), start),
+                (path.data_points.last(), end),
+            ]
+            .into_iter()
+            .any(|(point, marker)| {
+                marker.depth > 0.0
+                    && point.is_some_and(|point| {
+                        cutout::marker_overlaps(
+                            &holes,
+                            (point.x, point.y).into(),
+                            (marker.trim + marker.depth).max(marker.width / 2.0) + stroke_outset,
+                        )
+                    })
+            })
+        };
+        #[cfg(not(feature = "layout-shoal"))]
+        let separate_markers = false;
         if cutouts.is_empty() {
             out.push_str("<defs>");
         }
@@ -92,11 +158,18 @@ pub(super) fn write_definitions(
             out,
             format_args!("{id}-label-cutout"),
             outer,
-            outset,
-            &[gap],
+            CUTOUT_FRAME_OUTSET + stroke_outset,
+            &holes,
             ctx.work_meter,
         )?;
-        cutouts.insert(key);
+        cutouts.insert(
+            key,
+            if separate_markers {
+                FlowchartCaptionClip::SeparateMarkers
+            } else {
+                FlowchartCaptionClip::Shaft
+            },
+        );
     }
     if !cutouts.is_empty() {
         out.push_str("</defs>");

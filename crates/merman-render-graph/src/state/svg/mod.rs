@@ -127,6 +127,8 @@ struct StateRenderCtx<'a> {
     composite_paints: composite_paint::StateCompositePaints<'a>,
     #[cfg(feature = "layout-shoal")]
     canonical_routes: Option<&'a StateCanonicalEdgePainter<'a>>,
+    #[cfg(feature = "layout-shoal")]
+    caption_cutouts: Option<merman_render_core::svg_output::cutout::CaptionCutouts>,
     parent: FxHashMap<&'a str, &'a str>,
     nested_roots: std::collections::BTreeSet<String>,
     hidden_prefixes: Vec<String>,

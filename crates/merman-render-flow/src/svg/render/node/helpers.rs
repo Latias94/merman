@@ -4,12 +4,15 @@ use std::borrow::Cow;
 
 use merman_render_core::{
     icon_registry::{IconIdScopePrefix, IconRenderRequest, mermaid_unknown_icon_svg, render_icon},
-    mermaid_style::visit_parsed_style_declarations,
     svg_security::{
         MermaidNavigationSecurity, SerializedMermaidNavigationHref, prepare_mermaid_navigation_href,
     },
-    theme_svg::edge_label_background::literal_opacity,
     xml::escape_attr_into,
+};
+#[cfg(feature = "canonical-edge-paint")]
+use merman_render_core::{
+    mermaid_style::visit_parsed_style_declarations,
+    theme_svg::edge_label_background::literal_opacity,
 };
 
 use crate::node_body;
@@ -334,7 +337,7 @@ pub(super) fn write_hand_drawn_path_pair(
 }
 
 pub(super) fn hand_drawn_group_style<'a>(common: &super::FlowchartNodeRenderCommon<'a>) -> &'a str {
-    if common.solid_rough_fill {
+    if common.rough_backing.is_some() {
         common.style
     } else {
         common.rough_group_style
@@ -344,7 +347,7 @@ pub(super) fn hand_drawn_group_style<'a>(common: &super::FlowchartNodeRenderComm
 pub(super) fn grouped_shape_child_style<'a>(
     common: &super::FlowchartNodeRenderCommon<'a>,
 ) -> Cow<'a, str> {
-    if common.solid_rough_fill {
+    if common.rough_backing.is_some() {
         node_body::grouped_shape_child_style(common.style)
     } else {
         Cow::Borrowed(common.style)
@@ -364,24 +367,22 @@ pub(super) fn write_hand_drawn_hachure(
         hatch,
         width,
         (common.fill_color, common.stroke_color),
-        rough_fill_opacity(common),
+        common.rough_backing.as_ref(),
     );
 }
 
-pub(super) fn rough_fill_opacity(common: &super::FlowchartNodeRenderCommon<'_>) -> Option<f64> {
-    if !common.solid_rough_fill {
-        return None;
-    }
+#[cfg(feature = "canonical-edge-paint")]
+pub(super) fn rough_fill_opacity(style: &str, compiled_opacity: f64) -> f64 {
     // The group composites its opacity once over both the fill and the outline.
     let mut fill_opacity = 1.0;
-    if common.fill_opacity != 1.0 {
-        visit_parsed_style_declarations(common.style, |decl| {
+    if compiled_opacity != 1.0 {
+        visit_parsed_style_declarations(style, |decl| {
             if decl.property() == "fill-opacity" {
                 fill_opacity = literal_opacity(decl.value()).unwrap_or(1.0);
             }
         });
     }
-    Some(fill_opacity)
+    fill_opacity
 }
 
 pub(super) fn timed_node_label_html<T>(

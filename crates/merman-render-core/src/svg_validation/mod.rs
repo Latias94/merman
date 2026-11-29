@@ -104,5 +104,6 @@ fn is_svg_idref_attribute(name: &str) -> bool {
             | "aria-flowto"
             | "aria-labelledby"
             | "aria-owns"
+            | "data-merman-marker-for"
     )
 }

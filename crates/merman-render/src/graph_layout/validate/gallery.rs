@@ -63,6 +63,21 @@ fn render(source: &str, diagram_id: &str) -> crate::Result<Drawing> {
 
 #[cfg(feature = "diagram-agentflow")]
 fn render_studio(source: &str, diagram_id: &str, html_labels: bool) -> crate::Result<Drawing> {
+    render_studio_with_options(
+        source,
+        diagram_id,
+        html_labels,
+        &LayoutOptions::headless_svg_defaults(),
+    )
+}
+
+#[cfg(feature = "diagram-agentflow")]
+fn render_studio_with_options(
+    source: &str,
+    diagram_id: &str,
+    html_labels: bool,
+    options: &LayoutOptions,
+) -> crate::Result<Drawing> {
     let engine = MermaidEngine::new().with_site_config(SourcePresentationConfig::from_value(
         json!({"layout": "shoal", "htmlLabels": html_labels}),
     ));
@@ -77,7 +92,7 @@ fn render_studio(source: &str, diagram_id: &str, html_labels: bool) -> crate::Re
     let session = RenderEnvironment::deterministic()
         .begin_session_with_native_theme(crate::theme::NativeTheme::new(theme))
         .expect("deterministic studio gallery render session");
-    let artifact = family::prepare(&diagram, &LayoutOptions::headless_svg_defaults(), session)?;
+    let artifact = family::prepare(&diagram, options, session)?;
     let snapshot = artifact.layout_json()?;
     let rendered = artifact.render_svg(
         &SvgRenderOptions {

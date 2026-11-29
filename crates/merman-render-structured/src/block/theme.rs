@@ -1,7 +1,14 @@
 use indexmap::IndexMap;
 use merman_model::{families::block::BlockClassDef, presentation::PresentationConfig};
-use merman_render_core::{svg_output::cutout, text::TextStyle};
+use merman_render_core::text::TextStyle;
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::{
+    svg_output::cutout,
+    theme_svg::edge_label_background::{TransparentCanvasCaption, literal_fill},
+};
 use merman_theme_contract::v2::Color;
+#[cfg(feature = "layout-shoal")]
+use merman_theme_contract::v2::EdgeLabelBackground;
 
 use super::{BlockCssThemeBinding, BlockNativeStyle};
 
@@ -10,6 +17,7 @@ use super::{BlockCssThemeBinding, BlockNativeStyle};
 pub struct BlockTypographyThemePlan {
     css_binding: BlockCssThemeBinding,
     native: Option<BlockNativeStyle>,
+    #[cfg(feature = "layout-shoal")]
     uses_default_compatibility_edge_background: bool,
     padding: f64,
     text_style: TextStyle,
@@ -21,6 +29,7 @@ impl BlockTypographyThemePlan {
         Ok(Self {
             css_binding: BlockCssThemeBinding::resolve(config.as_value())?,
             native: None,
+            #[cfg(feature = "layout-shoal")]
             uses_default_compatibility_edge_background: !config
                 .explicit_config_owns_path("themeVariables.edgeLabelBackground"),
             padding: settings.padding,
@@ -43,6 +52,7 @@ impl BlockTypographyThemePlan {
         Self {
             css_binding,
             native: Some(native),
+            #[cfg(feature = "layout-shoal")]
             uses_default_compatibility_edge_background: false,
             padding: super::config::BlockConfigView::new(config).padding(),
             text_style,
@@ -56,10 +66,23 @@ impl BlockTypographyThemePlan {
         self.css_binding.prepare_class_definitions(definitions);
     }
 
+    #[cfg(feature = "layout-shoal")]
     pub(crate) fn transparent_edge_labels(&self, canvas_background: Option<Color>) -> bool {
         cutout::is_transparent_paint(&self.css_binding.edge_label_background)
             || (self.uses_default_compatibility_edge_background
                 && canvas_background.is_some_and(|color| color.channels()[3] == 0))
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) fn canvas_caption(&self, canvas: Option<Color>) -> Option<TransparentCanvasCaption> {
+        if let Some(native) = self.native.as_ref() {
+            return native.canvas_caption;
+        }
+        if !self.uses_default_compatibility_edge_background {
+            return None;
+        }
+        let tone = literal_fill(&self.css_binding.edge_label_background)?;
+        TransparentCanvasCaption::resolve(EdgeLabelBackground::Auto, canvas?, canvas?, tone)
     }
 
     pub fn css_binding(&self) -> &BlockCssThemeBinding {

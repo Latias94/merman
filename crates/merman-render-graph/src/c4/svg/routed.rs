@@ -3,8 +3,9 @@ use super::super::{
     routed_text::relation_label_plate,
     theme::{literal_color, readable_opaque_background},
 };
+use super::{captions::CaptionIndex, write_relation_markers};
 use base64::{display::Base64Display, engine::general_purpose::STANDARD};
-use kurbo::Rect;
+use kurbo::{Rect, Vec2};
 use merman_render_core::{
     Error, LayoutPoint, Result,
     number_format::canonical_number as fmt,
@@ -12,27 +13,34 @@ use merman_render_core::{
     root_svg,
     svg_css::{SvgId, scoped_svg_id},
     svg_output::{SvgOutput, cutout},
+    theme_svg::edge_label_background::TransparentCanvasCaption,
     xml::escape_attr_display,
 };
-use merman_theme_contract::v2::Color;
+use merman_theme_contract::v2::{Color, EdgeLabelBackground};
 
 pub(super) struct ShaftPaint<'a> {
     pub(super) stroke: &'a str,
     pub(super) width: f64,
     pub(super) outline: Option<(Color, f64)>,
+    pub(super) markers: [Option<&'a str>; 2],
 }
 
-pub(super) fn open_shaft(
+pub(super) fn write_shaft(
     out: &mut impl SvgOutput,
     route: &C4RoutedRelation,
     paint: ShaftPaint<'_>,
     diagram_id: SvgId<'_>,
-    clip: Option<(&str, root_svg::DiagramBounds)>,
+    clip: (&str, root_svg::DiagramBounds, &CaptionIndex),
     points: &mut Vec<u8>,
     work_meter: &OperationWorkMeter,
 ) -> Result<()> {
-    let clip = clip.zip(route.shaft_cutout);
-    if let Some(((id, viewport), gap)) = clip {
+    let (id, viewport, captions) = clip;
+    let width = paint
+        .outline
+        .map_or(paint.width, |(_, width)| paint.width.max(width));
+    let cutouts = captions.for_shaft(&route.path, width / 2.0, work_meter)?;
+    let clip_id = (!cutouts.holes.is_empty()).then_some(id);
+    if let Some(id) = clip_id {
         let bounds = Rect::new(
             viewport.min_x,
             viewport.min_y,
@@ -44,13 +52,12 @@ pub(super) fn open_shaft(
             scoped_svg_id(diagram_id, id),
             bounds,
             1.0,
-            &[gap],
+            &cutouts.holes,
             work_meter,
         )?;
     }
-    let clip_id = clip.map(|((id, _), _)| id);
     if let Some((outline, width)) = paint.outline {
-        // Both strokes share the caption gap.
+        // Both strokes share the union of caption gaps.
         let _ = write!(
             out,
             r#"<path class="c4-relation-outline" pointer-events="none" fill="none" stroke-width="{}" stroke="{outline}" d="{}""#,
@@ -75,6 +82,27 @@ pub(super) fn open_shaft(
         escape_attr_display(&route.path),
     );
     write_shaft_clip(out, diagram_id, clip_id);
+    let markers = |separate| {
+        std::array::from_fn(|i| {
+            paint.markers[i].filter(|_| cutouts.separate_markers[i] == separate)
+        })
+    };
+    write_relation_markers(out, diagram_id, markers(false))?;
+    out.push_str("/>");
+    out.checkpoint()?;
+    let separate = markers(true);
+    if separate.iter().any(Option::is_some) {
+        // The same path preserves the SVG marker orientation at both endpoints.
+        let _ = write!(
+            out,
+            r#"<path class="c4-relation-markers" pointer-events="none" fill="none" stroke="{}" stroke-opacity="0" stroke-width="{}" d="{}""#,
+            escape_attr_display(paint.stroke),
+            fmt(paint.width),
+            escape_attr_display(&route.path),
+        );
+        write_relation_markers(out, diagram_id, separate)?;
+        out.push_str("/>");
+    }
     out.checkpoint()
 }
 
@@ -82,6 +110,49 @@ fn write_shaft_clip(out: &mut impl SvgOutput, diagram_id: SvgId<'_>, id: Option<
     if let Some(id) = id {
         cutout::write_reference(out, scoped_svg_id(diagram_id, id));
     }
+}
+
+struct LabelBacking {
+    bounds: Rect,
+    fill: Color,
+    plate: TransparentCanvasCaption,
+    outline_text: bool,
+}
+
+fn label_backing(
+    relation: &C4RelLayout,
+    route: &C4RoutedRelation,
+    background: Option<Color>,
+    ink: &str,
+) -> Option<LabelBacking> {
+    let background = background?;
+    let ink = literal_color(ink);
+    let fill = readable_opaque_background(background, ink);
+    Some(LabelBacking {
+        bounds: relation_label_plate(relation, route.label_reference.as_deref())?,
+        fill,
+        plate: TransparentCanvasCaption::resolve(
+            EdgeLabelBackground::Auto,
+            Color::TRANSPARENT,
+            Color::TRANSPARENT,
+            fill,
+        )?,
+        outline_text: ink.is_some_and(|ink| ink.channels()[3] == u8::MAX),
+    })
+}
+
+pub(super) fn caption_box(
+    relation: &C4RelLayout,
+    route: &C4RoutedRelation,
+    background: Option<Color>,
+    ink: &str,
+) -> Option<Rect> {
+    let origin = route.label_origin.as_ref()?;
+    let cutout = route.shaft_cutout?;
+    if let Some(backing) = label_backing(relation, route, background, ink) {
+        return Some(cutout.union(backing.bounds + Vec2::new(origin.x, origin.y)));
+    }
+    (!cutout::is_transparent_paint(ink)).then_some(cutout)
 }
 
 pub(super) fn open_label(
@@ -99,35 +170,24 @@ pub(super) fn open_label(
         fmt(origin.x),
         fmt(origin.y),
     );
-    if let Some(background) = background {
-        let ink = literal_color(ink);
-        let white = Color::rgb(255, 255, 255);
-        // Keep the contrast backing for dark themes and ink that needs it on a light
-        // host. A readable light-theme caption uses the shaft cutout alone.
-        let needs_backing = background.contrast(white) >= 4.5
-            || ink.is_none_or(|ink| ink.composite(white, 1.0).contrast(white) < 4.5);
-        if needs_backing
-            && let Some(bounds) = relation_label_plate(relation, route.label_reference.as_deref())
-        {
-            let fill = readable_opaque_background(background, ink);
-            // A browser's substitute font can extend beyond the measured backplate.
-            // Its glyphs keep the same backdrop color at their outline.
-            if ink.is_some_and(|ink| ink.channels()[3] == u8::MAX) {
-                let _ = write!(
-                    out,
-                    r#" stroke="{fill}" stroke-width="1.5" stroke-linejoin="round" paint-order="stroke""#,
-                );
-            }
+    if let Some(LabelBacking {
+        bounds,
+        fill,
+        plate,
+        outline_text,
+    }) = label_backing(relation, route, background, ink)
+    {
+        // A browser's substitute font can extend beyond the measured backplate.
+        // Its glyphs keep the same backdrop color at their outline.
+        if outline_text {
             let _ = write!(
                 out,
-                r#"><rect class="c4-relation-label-background" x="{}" y="{}" width="{}" height="{}" rx="4" fill="{fill}" stroke="none"/>"#,
-                fmt(bounds.x0),
-                fmt(bounds.y0),
-                fmt(bounds.width()),
-                fmt(bounds.height()),
+                r#" stroke="{fill}" stroke-width="1.5" stroke-linejoin="round" paint-order="stroke""#,
             );
-            return out.checkpoint();
         }
+        out.push('>');
+        let _ = plate.write_footprint(out, bounds, "c4-relation-label-background");
+        return out.checkpoint();
     }
     out.push('>');
     out.checkpoint()
@@ -138,39 +198,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn relation_outline_shares_the_existing_caption_cutout() {
+    fn unlabeled_shaft_and_outline_subtract_foreign_caption_union_and_keep_markers() {
         let route = C4RoutedRelation {
             id: "c4-rel-0".into(),
-            path: "M0 15H30".into(),
+            path: "M0 15H6H20H54H60".into(),
             points: vec![
                 LayoutPoint { x: 0.0, y: 15.0 },
-                LayoutPoint { x: 30.0, y: 15.0 },
+                LayoutPoint { x: 60.0, y: 15.0 },
             ],
-            label_origin: Some(LayoutPoint { x: 15.0, y: 15.0 }),
+            label_origin: None,
             label_reference: None,
-            shaft_cutout: Some(Rect::new(10.0, 12.0, 20.0, 18.0)),
+            shaft_cutout: None,
         };
+        let work = OperationWorkMeter::new(
+            merman_render_core::resources::RenderResourcePolicy::constrained(),
+        );
+        let captions = CaptionIndex::new(
+            [
+                Rect::new(15.0, 12.0, 33.0, 18.0),
+                Rect::new(25.0, 13.0, 61.0, 17.0),
+                Rect::new(40.0, 16.0, 45.0, 19.0),
+                Rect::new(2.0, 20.0, 10.0, 28.0),
+            ]
+            .into_iter(),
+            &work,
+        )
+        .unwrap();
         let mut svg = "<svg>".to_owned();
-        open_shaft(
+        write_shaft(
             &mut svg,
             &route,
             ShaftPaint {
                 stroke: "#94A3B8",
                 width: 1.5,
                 outline: Some((Color::rgb(20, 27, 37), 2.8)),
+                markers: [Some("tail"), Some("tip")],
             },
             SvgId::new("c4").unwrap(),
-            Some((
+            (
                 "caption",
-                root_svg::DiagramBounds::from_view_box(0.0, 0.0, 30.0, 30.0),
-            )),
-            &mut Vec::new(),
-            &OperationWorkMeter::new(
-                merman_render_core::resources::RenderResourcePolicy::constrained(),
+                root_svg::DiagramBounds::from_view_box(0.0, 0.0, 65.0, 30.0),
+                &captions,
             ),
+            &mut Vec::new(),
+            &work,
         )
         .unwrap();
-        svg.push_str("/></svg>");
+        svg.push_str("</svg>");
         let document = roxmltree::Document::parse(&svg).unwrap();
         let clip = document
             .descendants()
@@ -181,17 +255,30 @@ mod tests {
         assert_eq!(hole.attribute("clip-rule"), Some("evenodd"));
         let region = kurbo::BezPath::from_svg(hole.attribute("d").unwrap()).unwrap();
         use kurbo::Shape as _;
-        assert_eq!(region.winding((15.0, 15.0).into()) % 2, 0);
-        assert_ne!(region.winding((7.0, 15.0).into()) % 2, 0);
-        let routes: Vec<_> = document
+        for x in [20.0, 29.0, 50.0, 60.0] {
+            assert_eq!(region.winding((x, 15.0).into()) % 2, 0);
+        }
+        assert_eq!(region.winding((42.0, 18.0).into()) % 2, 0);
+        for point in [(7.0, 15.0), (8.0, 22.0)] {
+            assert_ne!(region.winding(point.into()) % 2, 0);
+        }
+        let paths: Vec<_> = document
             .root_element()
             .children()
             .filter(|node| node.has_tag_name("path"))
             .collect();
-        assert_eq!(routes.len(), 2);
-        for path in routes {
+        let [outline, shaft, markers] = paths.as_slice() else {
+            panic!("expected an outline, a shaft and a marker carrier");
+        };
+        for path in [outline, shaft] {
             assert_eq!(path.attribute("clip-path"), Some("url(#c4-caption)"));
             assert_eq!(path.attribute("d"), Some(route.path.as_str()));
         }
+        assert_eq!(shaft.attribute("marker-start"), Some("url(#c4-tail)"));
+        assert!(shaft.attribute("marker-end").is_none());
+        assert_eq!(markers.attribute("d"), shaft.attribute("d"));
+        assert_eq!(markers.attribute("marker-end"), Some("url(#c4-tip)"));
+        assert_eq!(markers.attribute("stroke-opacity"), Some("0"));
+        assert!(markers.attribute("clip-path").is_none());
     }
 }

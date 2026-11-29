@@ -1,10 +1,11 @@
 #![cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
 
-use kurbo::{BezPath, Point, Shape, Vec2};
+use kurbo::{BezPath, ParamCurve, PathEl, Point, Shape, Vec2};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::{LayoutOptions, family};
 use roxmltree::{Document, Node};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 fn render(layout: &str, look: &str, body: &str) -> String {
@@ -44,17 +45,20 @@ fn is_backing(node: &Node<'_, '_>) -> bool {
 }
 
 #[test]
-fn shoal_hand_drawn_shapes_paint_backing_before_the_hatch() {
+fn shoal_hand_drawn_shapes_clip_the_hatch_to_each_backing() {
     let shapes = [
         "shape: bow-rect",
         "shape: browser",
         "shape: bucket",
         "shape: console",
         "shape: curv-trap",
+        "shape: cyl",
         "shape: datastore",
         "shape: delay",
+        "shape: diam",
         "shape: div-rect",
         "shape: folder",
+        "shape: hex",
         "icon: 'missing:icon', form: circle",
         "icon: 'missing:icon', form: square",
         "shape: collate",
@@ -73,6 +77,8 @@ fn shoal_hand_drawn_shapes_paint_backing_before_the_hatch() {
         "shape: tag-rect",
         "shape: tag-doc",
         "shape: triangle",
+        "shape: trap-b",
+        "shape: trap-t",
         "shape: document",
         "shape: window-pane",
     ];
@@ -83,6 +89,7 @@ fn shoal_hand_drawn_shapes_paint_backing_before_the_hatch() {
     }
     let svg = render("shoal", "handDrawn", &body);
     let document = Document::parse(&svg).unwrap();
+    let mut clip_ids = HashSet::new();
     for (index, shape) in shapes.iter().enumerate() {
         let backings: Vec<_> = node(&document, &format!("n{index}"))
             .descendants()
@@ -100,6 +107,25 @@ fn shoal_hand_drawn_shapes_paint_backing_before_the_hatch() {
             assert!(silhouette.bounding_box().area() > 0.0, "{shape}");
             let hatch = backing.next_sibling_element().unwrap();
             assert_eq!(hatch.attribute("fill"), Some("none"), "{shape}");
+            let clip_id = hatch
+                .attribute("clip-path")
+                .and_then(|reference| reference.strip_prefix("url(#")?.strip_suffix(')'))
+                .expect("the hatch uses a local silhouette clip");
+            assert!(clip_ids.insert(clip_id), "duplicate clip {clip_id}");
+            let clip = backing
+                .parent_element()
+                .unwrap()
+                .children()
+                .filter(|element| element.has_tag_name("defs"))
+                .flat_map(|defs| defs.children())
+                .find(|clip| clip.attribute("id") == Some(clip_id))
+                .unwrap();
+            assert!(clip.has_tag_name("clipPath"));
+            assert_eq!(
+                clip.first_element_child().unwrap().attribute("d"),
+                backing.attribute("d"),
+                "{shape}"
+            );
             assert!(
                 hatch
                     .attribute("style")
@@ -119,6 +145,52 @@ fn shoal_hand_drawn_shapes_paint_backing_before_the_hatch() {
                 .descendants()
                 .any(|node| is_backing(&node))
         );
+    }
+}
+
+#[test]
+fn shoal_hand_drawn_cylinders_have_one_closed_outline_and_open_rims() {
+    let svg = render(
+        "shoal",
+        "handDrawn",
+        "A[(Vertical)] --> B@{ shape: h-cyl, label: 'Horizontal' } --> C@{ shape: lin-cyl, label: 'Lined' }",
+    );
+    let document = Document::parse(&svg).unwrap();
+    for id in ["A", "B", "C"] {
+        let outline = node(&document, id)
+            .descendants()
+            .find(|element| element.attribute("class") == Some("merman-rough-outline"))
+            .unwrap();
+        let path = BezPath::from_svg(outline.attribute("d").unwrap()).unwrap();
+        assert!(matches!(path.elements().last(), Some(PathEl::ClosePath)));
+        assert_eq!(
+            path.elements()
+                .iter()
+                .filter(|element| matches!(element, PathEl::MoveTo(_)))
+                .count(),
+            1
+        );
+        for stroke in [outline, outline.next_sibling_element().unwrap()] {
+            assert!(
+                !stroke
+                    .ancestors()
+                    .any(|part| part.attribute("clip-path").is_some())
+            );
+        }
+        let rim = outline.next_sibling_element().unwrap();
+        let rim = BezPath::from_svg(rim.attribute("d").unwrap()).unwrap();
+        let entry = rim.segments().next().unwrap().start();
+        assert!(
+            path.segments()
+                .any(|segment| segment.start() == entry || segment.end() == entry)
+        );
+        if id != "C" {
+            let exit = rim.segments().last().unwrap().end();
+            assert!(
+                path.segments()
+                    .any(|segment| segment.start() == exit || segment.end() == exit)
+            );
+        }
     }
 }
 

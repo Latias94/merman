@@ -133,6 +133,147 @@ fn native_theme_v2_flowchart_elevation_keeps_foreground_styles_and_expands_the_v
     );
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_paper_cut_elevation_follows_the_painted_shape_silhouettes() {
+    use kurbo::{Affine, BezPath, PathEl, Point, Shape, Vec2};
+    use merman_render::theme::Color;
+    use merman_render_core::mermaid_style::visit_parsed_style_declarations;
+
+    let source = concat!(
+        "flowchart LR\n",
+        "A[(Storage)] --> B@{ shape: hex, label: 'Hexagon' }\n",
+        "B --> C@{ shape: trap-b, label: 'Trapezoid' }\n",
+        "C --> D@{ shape: trap-t, label: 'Inverted' }\n",
+        "D --> E@{ shape: lean-l, label: 'Left' } --> F@{ shape: lean-r, label: 'Right' }\n",
+        "F --> G[[Subroutine]] --> H@{ shape: cloud, label: 'Cloud' }\n",
+        "H --> I@{ shape: person, label: 'Person' }\n",
+        "I --> J@{ shape: h-cyl, label: 'Horizontal' } --> K@{ shape: lin-cyl, label: 'Lined' }\n",
+    );
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::PaperCut, None)
+            .unwrap(),
+    );
+    let svg = render_with_theme(
+        source,
+        json!({"layout":"shoal", "look":"handDrawn", "htmlLabels":false, "handDrawnSeed":7}),
+        Some(theme),
+    );
+    let document = Document::parse(&svg).unwrap();
+    let translation = |element: Node<'_, '_>| {
+        let (x, y) = element
+            .attribute("transform")
+            .unwrap()
+            .strip_prefix("translate(")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap()
+            .split_once(',')
+            .unwrap();
+        Vec2::new(x.trim().parse().unwrap(), y.trim().parse().unwrap())
+    };
+    let shadows: Vec<_> = document
+        .descendants()
+        .filter(|element| element.attribute("data-merman-theme-depth") == Some("node"))
+        .collect();
+    assert_eq!(shadows.len(), 11 * 3);
+    for shadow in &shadows {
+        let paint = shadow
+            .children()
+            .find(|child| child.has_tag_name("path"))
+            .unwrap();
+        assert!(
+            Color::parse(paint.attribute("fill").unwrap())
+                .unwrap()
+                .channels()[3]
+                > 0
+        );
+        let opacity = |value: &str| value.parse::<f64>().unwrap() > 0.0;
+        assert!(paint.attribute("fill-opacity").is_none_or(opacity));
+        for element in paint.ancestors() {
+            assert!(element.attribute("opacity").is_none_or(opacity));
+            assert_ne!(element.attribute("display"), Some("none"));
+            assert_ne!(element.attribute("visibility"), Some("hidden"));
+            if let Some(style) = element.attribute("style") {
+                visit_parsed_style_declarations(style, |declaration| {
+                    match declaration.property() {
+                        "opacity" | "fill-opacity" => assert!(opacity(declaration.value())),
+                        "display" => assert_ne!(declaration.value(), "none"),
+                        "visibility" => assert_ne!(declaration.value(), "hidden"),
+                        _ => {}
+                    }
+                });
+            }
+        }
+    }
+    for id in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"] {
+        let node = node(&document, id);
+        let center = translation(node);
+        let minor_offset = center + Vec2::new(2.0, 3.0);
+        let shadow = shadows
+            .iter()
+            .find(|&&shadow| (translation(shadow) - minor_offset).hypot() < 1e-6)
+            .unwrap_or_else(|| panic!("missing hard shadow for {id}"));
+        let shape = BezPath::from_svg(
+            shadow
+                .first_element_child()
+                .unwrap()
+                .attribute("d")
+                .unwrap(),
+        )
+        .unwrap();
+        let mut expected = BezPath::new();
+        for backing in node
+            .descendants()
+            .filter(|element| element.attribute("class") == Some("merman-rough-backing"))
+        {
+            let offset = backing
+                .ancestors()
+                .take_while(|ancestor| *ancestor != node)
+                .filter(|ancestor| ancestor.attribute("transform").is_some())
+                .fold(Vec2::ZERO, |offset, element| offset + translation(element));
+            expected.extend(
+                (Affine::translate(offset)
+                    * BezPath::from_svg(backing.attribute("d").unwrap()).unwrap())
+                .elements()
+                .iter()
+                .copied(),
+            );
+        }
+        let expected_bounds = expected.bounding_box();
+        assert!(expected_bounds.area() > 0.0, "missing backing for {id}");
+        let actual_bounds = shape.bounding_box();
+        assert!(
+            (expected_bounds.origin() - actual_bounds.origin()).hypot() < 0.001,
+            "{id}"
+        );
+        assert!(
+            (expected_bounds.size().to_vec2() - actual_bounds.size().to_vec2()).hypot() < 0.001,
+            "{id}"
+        );
+        assert!(
+            shape
+                .elements()
+                .iter()
+                .any(|element| matches!(element, PathEl::ClosePath))
+        );
+        for x in 1..10 {
+            for y in 1..10 {
+                let point = Point::new(
+                    expected_bounds.x0 + expected_bounds.width() * (f64::from(x) + 0.31) / 10.0,
+                    expected_bounds.y0 + expected_bounds.height() * (f64::from(y) + 0.47) / 10.0,
+                );
+                assert_eq!(
+                    shape.contains(point),
+                    expected.contains(point),
+                    "{id} at {point:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn native_theme_v2_uses_the_blueprint_border_for_neo_cylinders() {
     let theme = NativeTheme::new(

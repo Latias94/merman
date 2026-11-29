@@ -70,6 +70,14 @@ fn assert_caption_cutout(edge: Node<'_, '_>) {
                 && node.attribute("data-id") == edge.attribute("data-id")
         })
         .unwrap();
+    let plate = label
+        .parent_element()
+        .unwrap()
+        .children()
+        .find(|node| node.attribute("class") == Some("merman-edge-label-background"))
+        .expect("automatic caption backing");
+    assert_eq!(plate.attribute("fill-opacity"), Some("0.88"));
+    assert!(plate.attribute("rx").unwrap().parse::<f64>().unwrap() <= 10.0);
     let anchor = label
         .parent_element()
         .unwrap()

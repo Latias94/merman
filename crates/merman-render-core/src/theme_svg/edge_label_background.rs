@@ -1,6 +1,6 @@
 use std::fmt::{self, Write};
 
-use merman_theme_contract::v2::{Color, EdgeLabelBackground};
+use merman_theme_contract::v2::{Color, EdgeLabelBackground, FamilyTheme, Paint};
 
 use super::canvas::write_color;
 use crate::number_format::canonical_number;
@@ -47,6 +47,123 @@ pub fn adaptive_text_ink(backdrop: Color, default_ink: Color) -> Option<&'static
 
 const PILL_BORDER_WIDTH: f64 = 0.75;
 
+/// The automatic Shoal caption backing on a fully transparent canvas.
+#[derive(Clone, Copy, Debug)]
+pub struct TransparentCanvasCaption {
+    fill: Color,
+    surface: Color,
+}
+
+impl TransparentCanvasCaption {
+    const OPACITY: f64 = 0.88;
+
+    /// Gets the theme tone before any render-time canvas override.
+    pub fn theme_surface(theme: &FamilyTheme) -> Color {
+        let canvas = theme.roles.canvas.first_color();
+        if canvas.channels()[3] == 0 {
+            theme.roles.surface_node.first_color()
+        } else {
+            canvas
+        }
+    }
+
+    /// Resolves a caption without a container backdrop, using the effective canvas paint.
+    pub fn for_theme(theme: &FamilyTheme, canvas_override: Option<Color>) -> Option<Self> {
+        let canvas = canvas_override.or(match &theme.roles.canvas {
+            Paint::Solid(color) => Some(*color),
+            Paint::LinearGradient(_) => None,
+        })?;
+        Self::resolve(
+            theme.form.edge_label_bg,
+            canvas,
+            canvas,
+            Self::theme_surface(theme),
+        )
+    }
+
+    /// Uses the local surface tone when present, with the unoverridden theme as a fallback.
+    pub fn resolve(
+        mode: EdgeLabelBackground,
+        canvas: Color,
+        surface: Color,
+        theme_surface: Color,
+    ) -> Option<Self> {
+        if mode != EdgeLabelBackground::Auto || canvas.channels()[3] != 0 {
+            return None;
+        }
+        let [r, g, b, _] = theme_surface.channels();
+        Some(
+            Self {
+                fill: Color::rgb(r, g, b),
+                surface: Color::TRANSPARENT,
+            }
+            .with_surface(surface),
+        )
+    }
+
+    /// Uses a sampled container surface above the canvas.
+    pub fn with_surface(self, surface: Color) -> Self {
+        let [r, g, b, alpha] = surface.channels();
+        if alpha == 0 {
+            return self;
+        }
+        Self {
+            fill: Color::rgb(r, g, b),
+            surface,
+        }
+    }
+
+    /// Returns the paint envelope in the caller's caption coordinate space.
+    pub fn footprint(self, label_bounds: kurbo::Rect) -> kurbo::Rect {
+        backplate_footprint(label_bounds, EdgeLabelBackground::Auto)
+    }
+
+    /// Estimates the lowest contrast backdrop across light and dark embedding surfaces.
+    pub fn text_backdrop(self, ink: Color) -> Color {
+        let [dark, light] = [Color::rgb(0, 0, 0), Color::rgb(255, 255, 255)].map(|host| {
+            self.fill
+                .composite(self.surface.composite(host, 1.0), Self::OPACITY)
+        });
+        if ink.contrast(dark) <= ink.contrast(light) {
+            dark
+        } else {
+            light
+        }
+    }
+
+    /// Paints the backplate as a sibling of the label text or foreign object.
+    pub fn write(self, out: &mut impl Write, label_bounds: kurbo::Rect) -> fmt::Result {
+        self.write_footprint(
+            out,
+            self.footprint(label_bounds),
+            "merman-edge-label-background",
+        )
+    }
+
+    /// Uses a family-measured footprint when the caption includes multiple text roles.
+    pub fn write_footprint(
+        self,
+        out: &mut impl Write,
+        bounds: kurbo::Rect,
+        class: &str,
+    ) -> fmt::Result {
+        let width = bounds.width();
+        let height = bounds.height();
+        if !bounds.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+        {
+            return Ok(());
+        }
+        let radius = (height.min(width) / 2.0).min(10.0);
+        open_backplate(out, bounds, radius, class)?;
+        write_color(out, "fill", self.fill, Self::OPACITY)?;
+        out.write_str(r#" stroke="none"/>"#)
+    }
+}
+
 fn backplate_rect(label_bounds: kurbo::Rect) -> kurbo::Rect {
     label_bounds.inflate(4.0, 2.0)
 }
@@ -87,15 +204,8 @@ pub fn write_backplate(
         return Ok(());
     }
     let bounds = backplate_rect(label_bounds);
-    let radius = canonical_number(if pill { bounds.height() / 2.0 } else { 4.0 });
-    write!(
-        out,
-        r#"<rect class="merman-edge-label-background" x="{}" y="{}" width="{}" height="{}" rx="{radius}" ry="{radius}" "#,
-        canonical_number(bounds.x0),
-        canonical_number(bounds.y0),
-        canonical_number(bounds.width()),
-        canonical_number(bounds.height()),
-    )?;
+    let radius = if pill { bounds.height() / 2.0 } else { 4.0 };
+    open_backplate(out, bounds, radius, "merman-edge-label-background")?;
     write_color(out, "fill", fill, 1.0)?;
     if pill {
         write!(out, r#" stroke-width="{PILL_BORDER_WIDTH}" "#)?;
@@ -104,9 +214,79 @@ pub fn write_backplate(
     out.write_str("/>")
 }
 
+fn open_backplate(
+    out: &mut impl Write,
+    bounds: kurbo::Rect,
+    radius: f64,
+    class: &str,
+) -> fmt::Result {
+    let radius = canonical_number(radius);
+    write!(
+        out,
+        r#"<rect class="{}" x="{}" y="{}" width="{}" height="{}" rx="{radius}" ry="{radius}" "#,
+        crate::xml::escape_attr_display(class),
+        canonical_number(bounds.x0),
+        canonical_number(bounds.y0),
+        canonical_number(bounds.width()),
+        canonical_number(bounds.height()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kurbo::Rect;
+
+    #[test]
+    fn automatic_transparent_caption_uses_theme_tone_and_a_bounded_radius() {
+        let dark = Color::rgb(23, 31, 51);
+        let light = Color::rgb(241, 238, 226);
+        let exposed = TransparentCanvasCaption::resolve(
+            EdgeLabelBackground::Auto,
+            Color::TRANSPARENT,
+            Color::TRANSPARENT,
+            dark,
+        )
+        .unwrap();
+        for (plate, width, rx, fill) in [
+            (exposed, 6.0, "7", "#171F33"),
+            (exposed.with_surface(light), 50.0, "10", "#F1EEE2"),
+        ] {
+            let bounds = Rect::new(0.0, 0.0, width, 62.0);
+            assert_eq!(
+                plate.footprint(bounds),
+                Rect::new(-4.0, -2.0, width + 4.0, 64.0)
+            );
+            let mut svg = String::new();
+            plate.write(&mut svg, bounds).unwrap();
+            let doc = roxmltree::Document::parse(&svg).unwrap();
+            let rect = doc.root_element();
+            assert_eq!(rect.attribute("rx"), Some(rx));
+            assert_eq!(rect.attribute("ry"), Some(rx));
+            assert_eq!(rect.attribute("fill"), Some(fill));
+            assert_eq!(rect.attribute("fill-opacity"), Some("0.88"));
+            assert_eq!(rect.attribute("stroke"), Some("none"));
+        }
+        for (mode, canvas) in [
+            (EdgeLabelBackground::Auto, light),
+            (EdgeLabelBackground::Auto, Color::rgba(23, 31, 51, 128)),
+            (EdgeLabelBackground::Canvas, Color::TRANSPARENT),
+            (EdgeLabelBackground::Pill, Color::TRANSPARENT),
+            (EdgeLabelBackground::Transparent, Color::TRANSPARENT),
+        ] {
+            assert!(TransparentCanvasCaption::resolve(mode, canvas, dark, dark).is_none());
+        }
+        let mut svg = String::new();
+        for invalid in [
+            Rect::ZERO,
+            Rect::new(3.0, 0.0, 1.0, 2.0),
+            Rect::new(0.0, 0.0, f64::INFINITY, 30.0),
+            Rect::new(-f64::MAX, 0.0, f64::MAX, 30.0),
+        ] {
+            exposed.write(&mut svg, invalid).unwrap();
+            assert!(svg.is_empty());
+        }
+    }
 
     #[test]
     fn literal_fill_supports_rebeccapurple_and_css_color_4_percent_alpha() {

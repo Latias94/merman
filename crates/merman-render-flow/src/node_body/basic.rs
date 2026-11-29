@@ -26,6 +26,8 @@ mod stadium;
 
 pub use hexagon::{advance_hexagon_rough_geometry, write_hexagon};
 pub use odd::{advance_odd_rough_geometry, write_odd};
+#[cfg(feature = "canonical-edge-paint")]
+pub(super) use stadium::stadium_path;
 pub use stadium::{advance_stadium_rough_geometry, write_stadium};
 
 const FLOWCHART_DIAMOND_HAND_DRAWN_ROUGHNESS: f32 = 0.7;
@@ -245,7 +247,7 @@ fn hand_drawn_circle_style(styles: &[String]) -> String {
 }
 
 fn circle_group_style<'a>(body: &NodeBodySvg<'a>, source_styles: &[String]) -> Cow<'a, str> {
-    if body.rough_fill_opacity.is_some() {
+    if body.rough_backing.is_some() {
         Cow::Borrowed(body.style)
     } else {
         Cow::Owned(hand_drawn_circle_style(source_styles))
@@ -274,14 +276,17 @@ pub(super) fn write_rough_circle_paths(
     }
 }
 
-fn diamond_path(w: f64, h: f64) -> String {
-    let rough_points = [
+pub(super) fn diamond_points(w: f64, h: f64) -> [(f64, f64); 4] {
+    [
         (0.0, -h / 2.0),
         (w / 2.0, 0.0),
         (w, -h / 2.0),
         (w / 2.0, -h),
-    ];
-    path_from_points(&rough_points)
+    ]
+}
+
+fn diamond_path(w: f64, h: f64) -> String {
+    path_from_points(&diamond_points(w, h))
 }
 
 pub fn advance_basic_rough_geometry(

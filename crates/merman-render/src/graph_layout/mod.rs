@@ -131,7 +131,6 @@ pub(crate) enum RouteContract {
     #[cfg(any(
         feature = "diagram-flowchart",
         feature = "diagram-swimlane",
-        feature = "diagram-agentflow",
         feature = "diagram-er"
     ))]
     Swimlane,

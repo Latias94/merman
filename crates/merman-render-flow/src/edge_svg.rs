@@ -14,7 +14,7 @@ use merman_render_core::{
     svg_edge_parity::{
         edge_path::neo_marker_mask_offset, line_hops::rewrite_style_after_line_hop_with_phase,
     },
-    svg_output::SvgOutput,
+    svg_output::{SvgOutput, cutout},
     xml::{escape_attr_display, escaped_attr_len},
 };
 
@@ -133,6 +133,52 @@ struct FlowchartEdgeSvgEmission<'a> {
 }
 
 impl FlowchartEdgeSvgEmission<'_> {
+    fn open_cutout_marker_carrier(
+        &self,
+        out: &mut impl SvgOutput,
+        source_style_svg_bytes: usize,
+        work: &OperationWorkMeter,
+    ) -> Result<()> {
+        cutout::open_marker_carrier(out, self.d, work)?;
+        let _ = write!(out, r#" data-merman-marker-for="{}""#, self.edge_dom_id);
+        work.charge_emit_work(source_style_svg_bytes.div_ceil(16))?;
+        let mut started = false;
+        let mut write = |key: &str, value: &str| {
+            // Keep whole-path effects on both pieces. The label clip belongs to the shaft.
+            if !matches!(
+                key,
+                "opacity"
+                    | "visibility"
+                    | "display"
+                    | "filter"
+                    | "transform"
+                    | "transform-box"
+                    | "transform-origin"
+            ) {
+                return;
+            }
+            if !started {
+                out.push_str(r#" style=""#);
+                started = true;
+            }
+            let _ = write!(out, "{key}:{};", escape_attr_display(value));
+        };
+        if !self.hand_drawn {
+            for declaration in self.class_declarations {
+                write(declaration.property(), declaration.source_value());
+            }
+        }
+        for part in self.default_edge_style.iter().chain(&self.edge.style) {
+            merman_render_core::mermaid_style::visit_parsed_style_declarations(part, |decl| {
+                write(decl.property(), decl.source_value());
+            });
+        }
+        if started {
+            out.push_str("\"");
+        }
+        out.checkpoint()
+    }
+
     fn append_to(
         &self,
         out: &mut impl SvgOutput,

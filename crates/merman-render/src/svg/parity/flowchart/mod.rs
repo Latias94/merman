@@ -71,6 +71,11 @@ fn svg_layout(layout: &FlowchartLayout) -> FlowchartSvgLayout<'_> {
         RouteContract::ElkParity => FlowchartSvgRoute::ElkParity,
         #[cfg(feature = "layout-grid")]
         RouteContract::Grid(settings) => FlowchartSvgRoute::Grid(*settings),
+        #[cfg(any(
+            feature = "diagram-flowchart",
+            feature = "diagram-swimlane",
+            feature = "diagram-er"
+        ))]
         RouteContract::Swimlane => FlowchartSvgRoute::Swimlane,
         #[cfg(any(feature = "layout-shoal", test))]
         RouteContract::CanonicalAxis(routes) => FlowchartSvgRoute::CanonicalAxis(routes),

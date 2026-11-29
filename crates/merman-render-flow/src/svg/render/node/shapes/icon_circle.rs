@@ -37,7 +37,7 @@ pub(in crate::svg::render::node) fn render_icon_circle(
         }
     };
 
-    let backed = common.look_is_hand_drawn() && common.solid_rough_fill;
+    let backed = common.look_is_hand_drawn() && common.rough_backing.is_some();
     if backed {
         let _ = write!(
             out,

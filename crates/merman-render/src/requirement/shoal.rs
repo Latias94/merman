@@ -5,7 +5,7 @@ use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
     Direction, Endpoint, Marker, MeasuredEdge, MeasuredGraph, MeasuredNode, Side, Size,
 };
-use crate::graph_layout::placement;
+use crate::graph_layout::placement::layered as placement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, LayoutPoint, RequirementDiagramLayout};
 use crate::resources::OperationWorkMeter;

@@ -2,6 +2,11 @@
 
 use merman_render_core::{svg_output::SvgOutput, text::TextMetrics};
 
+#[cfg(feature = "canonical-edge-paint")]
+pub(super) use organic::organic_silhouette;
+#[cfg(feature = "canonical-edge-paint")]
+pub(super) use person::PersonGeometry;
+
 use super::{
     NodeBodyGeometry, NodeBodySvg, RectangleWithDivider, advance_datastore, advance_hourglass,
     advance_subroutine, escape_attr, label_container::notched_rectangle_body, write_datastore,

@@ -69,7 +69,7 @@ pub(super) fn place(
         if let Some((route, caption)) = result {
             reservations.reserve(&route.request, margin, work)?;
             work.charge_adapter(route.points.len())?;
-            walls.extend(route.facing_shafts());
+            walls.extend(route.shafts());
             walls.extend(route.request.marker_walls().into_iter().flatten());
             if let Some(label) = caption.as_ref() {
                 walls.push(Wall::label(label, occurrence));
@@ -242,8 +242,8 @@ impl Facing {
             if !clear_pair(&ends[0], &ends[1], margin) {
                 continue;
             }
-            if !ends[0].clear(walls, nodes[0], margin, work)?
-                || !ends[1].clear(walls, nodes[1], margin, work)?
+            if !ends[0].clear(walls, nodes[0], margin, 0.0, work)?
+                || !ends[1].clear(walls, nodes[1], margin, 0.0, work)?
                 || !reserved.clear(&ends[0], nodes[0], margin, work)?
                 || !reserved.clear(&ends[1], nodes[1], margin, work)?
             {
@@ -297,6 +297,12 @@ impl Facing {
                             limit[1] = limit[1].min(marker.x0 - margin - label.width / 2.0);
                         }
                     }
+                }
+                if shelf != lane {
+                    // Keep the caption clear of both transverse approaches to the shelf.
+                    let half = label.width / 2.0 + margin;
+                    limit[0] = limit[0].max(left + half);
+                    limit[1] = limit[1].min(right - half);
                 }
                 if limit[0] > limit[1] {
                     continue;

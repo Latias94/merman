@@ -54,6 +54,51 @@ fn text_content(node: Node<'_, '_>) -> String {
 }
 
 #[test]
+fn cutout_marker_carriers_keep_authored_edge_visibility() {
+    let preset = ThemeCompiler::new()
+        .compile_preset(merman_render::theme::BuiltinPreset::Studio, None)
+        .unwrap();
+    for effect in [
+        "opacity:0",
+        "filter:opacity(0)",
+        "transform:translateX(4px)",
+    ] {
+        let source = format!(
+            "---\nconfig: {{ layout: shoal, htmlLabels: false }}\n---\nflowchart TD\n\
+             A <-->|cap| B\nlinkStyle 0 stroke:red,stroke-width:6px,{effect}\n"
+        );
+        let svg = render_with_theme(
+            &source,
+            Color::TRANSPARENT,
+            false,
+            Some(NativeTheme::new(preset.clone())),
+        );
+        let document = Document::parse(&svg).unwrap();
+        let shaft = document
+            .descendants()
+            .find(|node| node.attribute("data-edge") == Some("true"))
+            .unwrap();
+        let carrier = document
+            .descendants()
+            .find(|node| {
+                node.attribute("data-merman-marker-for").is_some()
+                    && node.attribute("data-merman-marker-for") == shaft.attribute("id")
+            })
+            .unwrap();
+        assert!(carrier.attribute("marker-start").is_some());
+        assert!(carrier.attribute("marker-end").is_some());
+        assert_eq!(
+            carrier.attribute("style").unwrap().strip_suffix(';'),
+            Some(effect)
+        );
+        assert!(shaft.attribute("style").unwrap().contains(effect));
+        assert!(shaft.attribute("clip-path").is_some());
+        assert!(carrier.attribute("clip-path").is_none());
+        assert_eq!(carrier.attribute("d"), shaft.attribute("d"));
+    }
+}
+
+#[test]
 fn shoal_non_html_labels_decode_once_and_source_css_stays_css() {
     let source = r##"---
 config:
@@ -251,6 +296,7 @@ fn shoal_transparent_edge_labels_cut_their_shaft_in_svg_and_resvg() {
 #[test]
 fn shoal_auto_labels_keep_light_text_legible_on_an_exterior_transparent_canvas() {
     use merman_render::theme::{Appearance, BuiltinPreset};
+    use merman_render_core::mermaid_style::visit_parsed_style_declarations;
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
@@ -268,24 +314,54 @@ fn shoal_auto_labels_keep_light_text_legible_on_an_exterior_transparent_canvas()
             Some(NativeTheme::new(theme.clone())),
         );
         let doc = Document::parse(&svg).unwrap();
-        let mut plates = doc
+        let id = doc.root_element().attribute("id").unwrap();
+        let css = doc
             .descendants()
-            .filter(|node| node.attribute("class") == Some("merman-edge-label-background"));
-        let plate = plates.next().expect("exterior Auto edge label backing");
-        assert!(
-            plates.next().is_none(),
-            "transparent cluster retains its paint"
-        );
-        assert_eq!(
-            text_content(plate.next_sibling_element().unwrap()),
-            "Outside"
-        );
-        let fill = Color::parse(plate.attribute("fill").unwrap()).unwrap();
-        let opacity: f64 = plate.attribute("fill-opacity").unwrap().parse().unwrap();
-        assert!((0.0..1.0).contains(&opacity));
-        let light_text = Color::parse("#E5ECF6").unwrap();
-        let light_host = Color::rgb(255, 255, 255);
-        assert!(light_text.contrast(fill.composite(light_host, opacity)) >= 4.5);
+            .find(|node| node.has_tag_name("style"))
+            .and_then(|node| node.text())
+            .unwrap();
+        let selector = format!("#{id} .label text,#{id} span{{");
+        let (_, ink_rule) = css.split_once(&selector).unwrap();
+        let (ink_rule, _) = ink_rule.split_once('}').unwrap();
+        let property = if html_labels { "color" } else { "fill" };
+        let read_ink = |css: &str| {
+            let mut ink = None;
+            visit_parsed_style_declarations(css, |declaration| {
+                if declaration.property() == property {
+                    ink = Some(Color::parse(declaration.value()).unwrap());
+                }
+            });
+            ink
+        };
+        let inherited_ink = read_ink(ink_rule).unwrap();
+        let plates: Vec<_> = doc
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("merman-edge-label-background"))
+            .collect();
+        assert_eq!(plates.len(), 2);
+        for (plate, caption) in plates.into_iter().zip(["Outside", "Inside"]) {
+            let label = plate.next_sibling_element().unwrap();
+            assert_eq!(text_content(label), caption);
+            let text = label
+                .descendants()
+                .find(|node| {
+                    node.has_tag_name(if html_labels { "p" } else { "tspan" })
+                        && node.text() == Some(caption)
+                })
+                .unwrap();
+            let ink = text
+                .ancestors()
+                .take_while(|node| *node != label)
+                .find_map(|node| node.attribute("style").and_then(read_ink))
+                .unwrap_or(inherited_ink);
+            let fill = Color::parse(plate.attribute("fill").unwrap()).unwrap();
+            assert_eq!(fill, theme.roles().canvas.first_color());
+            let opacity = plate.attribute("fill-opacity").unwrap().parse().unwrap();
+            assert_eq!(opacity, 0.88);
+            assert!(plate.attribute("rx").unwrap().parse::<f64>().unwrap() <= 10.0);
+            let light_host = Color::rgb(255, 255, 255);
+            assert!(ink.contrast(fill.composite(light_host, opacity)) >= 4.5);
+        }
     }
 }
 
@@ -309,10 +385,15 @@ fn shoal_light_auto_labels_keep_the_transparent_canvas_and_authored_colors() {
         );
         assert_label_cutout(&svg);
         let doc = Document::parse(&svg).unwrap();
-        assert!(
-            !doc.descendants()
-                .any(|node| { node.attribute("class") == Some("merman-edge-label-background") })
-        );
+        let plate = doc
+            .descendants()
+            .find(|node| node.attribute("class") == Some("merman-edge-label-background"))
+            .unwrap();
+        assert_eq!(plate.attribute("fill-opacity"), Some("0.88"));
+        let fill = Color::parse(plate.attribute("fill").unwrap()).unwrap();
+        assert_eq!(fill, theme.roles().canvas.first_color());
+        let authored_ink = Color::parse("#3730A3").unwrap();
+        assert!(authored_ink.contrast(fill.composite(Color::rgb(0, 0, 0), 0.88)) >= 4.5);
         let edge = doc
             .descendants()
             .find(|node| node.attribute("data-edge") == Some("true"))
@@ -345,6 +426,89 @@ fn shoal_light_auto_labels_keep_the_transparent_canvas_and_authored_colors() {
                 .unwrap()
                 .contains(&format!("{property}:#3730A3"))
         );
+    }
+}
+
+#[test]
+fn shoal_native_flow_caption_css_leaves_opaque_backing_to_the_svg_plate() {
+    for html in [false, true] {
+        let opaque = Color::rgb(223, 231, 240);
+        for (mode, canvas, expected) in [
+            ("auto", opaque, Some("#DFE7F0")),
+            ("canvas", opaque, Some("#DFE7F0")),
+            ("pill", Color::TRANSPARENT, Some("#6C347B")),
+            ("transparent", opaque, None),
+        ] {
+            let theme = serde_json::json!({
+                "schema_version": 2,
+                "extends": "studio",
+                "roles": {"surface.node": "#6C347B"},
+                "form": {"edge_label_bg": mode},
+            });
+            let theme = ThemeCompiler::new()
+                .compile_json(theme.to_string().as_bytes(), None)
+                .unwrap();
+            let source = format!(
+                "---\nconfig:\n  layout: shoal\n  htmlLabels: {html}\n---\nflowchart LR\nA -->|Caption| B\n"
+            );
+            let svg = render_with_theme(&source, canvas, false, Some(NativeTheme::new(theme)));
+            let doc = Document::parse(&svg).unwrap();
+            let css = doc
+                .descendants()
+                .find(|node| node.has_tag_name("style"))
+                .unwrap()
+                .text()
+                .unwrap();
+            assert!(css.contains(".labelBkg{background-color:#00000000;}"));
+            assert!(css.contains(".edgeLabel p{background-color:#00000000;}"));
+            let plate = doc
+                .descendants()
+                .find(|node| node.attribute("class") == Some("merman-edge-label-background"));
+            assert_eq!(plate.and_then(|plate| plate.attribute("fill")), expected);
+            assert!(
+                plate
+                    .and_then(|plate| plate.attribute("fill-opacity"))
+                    .is_none()
+            );
+            assert_eq!(svg.contains("-label-cutout"), expected.is_none());
+        }
+    }
+}
+
+#[test]
+fn shoal_projected_flow_captions_share_the_transparent_canvas_paint() {
+    let theme = ThemeCompiler::new()
+        .compile_json(br#"{"schema_version":2,"extends":"studio"}"#, None)
+        .unwrap();
+    for (kind, body) in [
+        ("flowchart", "A -->|Caption| B"),
+        #[cfg(feature = "diagram-agentflow")]
+        ("agentflow-beta", "A -->|Caption| B"),
+        #[cfg(feature = "diagram-swimlane")]
+        ("swimlane-beta", "subgraph Lane\nA -->|Caption| B\nend"),
+    ] {
+        for html in [false, true] {
+            let source = format!(
+                "---\nconfig:\n  layout: shoal\n  htmlLabels: {html}\n---\n{kind} LR\n{body}\n"
+            );
+            let svg = render_with_theme(
+                &source,
+                Color::TRANSPARENT,
+                false,
+                Some(NativeTheme::new(theme.clone())),
+            );
+            let doc = Document::parse(&svg).unwrap();
+            let plate = doc
+                .descendants()
+                .find(|node| node.attribute("class") == Some("merman-edge-label-background"))
+                .unwrap_or_else(|| panic!("missing {kind} caption backing"));
+            assert_eq!(plate.attribute("fill-opacity"), Some("0.88"));
+            assert_eq!(
+                text_content(plate.next_sibling_element().unwrap()),
+                "Caption"
+            );
+            assert_label_cutout(&svg);
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::mermaid_style::font_family_css;
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
 use merman_theme_contract::v2::{Color, EdgeLabelBackground, EdgeStyle, FamilyTheme};
 
 #[derive(Debug)]
@@ -16,6 +18,8 @@ pub struct ErNativeStyle {
     pub connector_width: f64,
     pub edge_style: EdgeStyle,
     pub(super) label_background: String,
+    #[cfg(feature = "layout-shoal")]
+    pub(super) automatic_caption: Option<TransparentCanvasCaption>,
 }
 
 impl ErNativeStyle {
@@ -55,6 +59,8 @@ impl ErNativeStyle {
             connector_width: theme.form.connector_width,
             edge_style: theme.form.edge_style,
             label_background,
+            #[cfg(feature = "layout-shoal")]
+            automatic_caption: TransparentCanvasCaption::for_theme(theme, canvas),
         }
     }
 

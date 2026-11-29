@@ -32,6 +32,10 @@ const NODE: &str = "#EDF4FC";
 const BORDER: &str = "#516D87";
 
 fn render(source: &str, config: Value, mode: Option<&str>) -> String {
+    render_with_canvas(source, config, mode, Color::parse(CANVAS).unwrap())
+}
+
+fn render_with_canvas(source: &str, config: Value, mode: Option<&str>, canvas: Color) -> String {
     let parsed = MermaidEngine::new()
         .with_site_config(SourcePresentationConfig::from_value(config))
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
@@ -56,7 +60,7 @@ fn render(source: &str, config: Value, mode: Option<&str>) -> String {
         environment
             .begin_session_with_native_theme(NativeTheme::new(theme))
             .unwrap()
-            .with_canvas_background(Color::parse(CANVAS).unwrap())
+            .with_canvas_background(canvas)
     } else {
         environment.begin_session().unwrap()
     };
@@ -95,6 +99,81 @@ fn backplate<'a, 'input>(label: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
 
 fn extent(node: Node<'_, '_>, name: &str) -> f64 {
     node.attribute(name).unwrap().parse().unwrap()
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn state_shoal_auto_transparent_caption_keeps_text_format_and_supports_cutout_only() {
+    use kurbo::{BezPath, Point, Shape};
+
+    let source = "stateDiagram-v2\nstate Cluster {\nA --> B: inside\n}\nX --> Y: outside\n";
+    for html in [false, true] {
+        for mode in ["auto", "transparent"] {
+            let svg = render_with_canvas(
+                source,
+                json!({"layout":"shoal", "htmlLabels":html}),
+                Some(mode),
+                Color::TRANSPARENT,
+            );
+            let doc = Document::parse(&svg).unwrap();
+            for text in ["inside", "outside"] {
+                let label = label(&doc, text);
+                assert_eq!(
+                    label
+                        .descendants()
+                        .any(|node| node.has_tag_name("foreignObject")),
+                    html
+                );
+                let plate = backplate(label);
+                assert_eq!(plate.is_some(), mode == "auto");
+                if let Some(plate) = plate {
+                    assert_eq!(plate.attribute("fill-opacity"), Some("0.88"));
+                    assert!(extent(plate, "rx") <= 10.0);
+                    if text == "inside" {
+                        assert_eq!(plate.attribute("fill"), Some(CONTAINER));
+                    }
+                }
+                let edge = doc
+                    .descendants()
+                    .find(|node| {
+                        node.attribute("data-et") == Some("edge")
+                            && node.attribute("data-id") == label.attribute("data-id")
+                    })
+                    .unwrap();
+                let id = edge
+                    .attribute("clip-path")
+                    .unwrap()
+                    .strip_prefix("url(#")
+                    .unwrap()
+                    .strip_suffix(')')
+                    .unwrap();
+                let frame = doc
+                    .descendants()
+                    .find(|node| node.attribute("id") == Some(id))
+                    .unwrap()
+                    .first_element_child()
+                    .unwrap();
+                let frame = BezPath::from_svg(frame.attribute("d").unwrap()).unwrap();
+                let anchor = label
+                    .parent_element()
+                    .unwrap()
+                    .attribute("transform")
+                    .unwrap()
+                    .strip_prefix("translate(")
+                    .unwrap()
+                    .strip_suffix(')')
+                    .unwrap();
+                let (x, y) = anchor.split_once(',').unwrap();
+                assert_eq!(
+                    frame.winding(Point::new(
+                        x.trim().parse().unwrap(),
+                        y.trim().parse().unwrap()
+                    )) % 2,
+                    0
+                );
+            }
+        }
+    }
 }
 
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]

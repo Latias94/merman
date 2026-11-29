@@ -93,18 +93,26 @@ fn translation(node: Node<'_, '_>) -> Vec2 {
     Vec2::new(x.trim().parse().unwrap(), y.trim().parse().unwrap())
 }
 
-fn caption_bounds(shaft: Node<'_, '_>, html: bool) -> Rect {
-    let label = shaft
+fn caption_node<'a, 'input>(shaft: Node<'a, 'input>) -> Node<'a, 'input> {
+    shaft
         .document()
         .descendants()
         .find(|node| {
             node.attribute("class") == Some("label")
                 && node.attribute("data-id") == shaft.attribute("data-id")
         })
-        .expect("label for this shaft");
+        .expect("label for this shaft")
+}
+
+fn caption_bounds(shaft: Node<'_, '_>, html: bool) -> Rect {
+    let label = caption_node(shaft);
     let origin = Point::ORIGIN + translation(label.parent_element().unwrap()) + translation(label);
     let box_node = label.first_element_child().unwrap();
     assert!(box_node.has_tag_name(if html { "foreignObject" } else { "rect" }));
+    rect_in_frame(box_node, origin)
+}
+
+fn rect_in_frame(box_node: Node<'_, '_>, origin: Point) -> Rect {
     let number = |attr| box_node.attribute(attr).unwrap_or("0").parse().unwrap();
     Rect::from_origin_size(
         origin + Vec2::new(number("x"), number("y")),
@@ -123,6 +131,14 @@ fn assert_cutout(shaft: Node<'_, '_>, path: &BezPath, label: Rect) -> BezPath {
     let contour = clip.first_element_child().unwrap();
     assert_eq!(contour.attribute("clip-rule"), Some("evenodd"));
     let contour = BezPath::from_svg(contour.attribute("d").unwrap()).unwrap();
+    let group = caption_node(shaft).parent_element().unwrap();
+    let label = group
+        .children()
+        .find(|node| node.attribute("class") == Some("merman-edge-label-background"))
+        .map_or(label, |plate| {
+            assert_eq!(plate.attribute("fill-opacity"), Some("0.88"));
+            rect_in_frame(plate, Point::ORIGIN + translation(group))
+        });
     let inside = label.inflate(-0.1, -0.1);
     for point in [
         inside.center(),
@@ -385,6 +401,10 @@ fn shoal_block_routes_both_markers_clear_of_an_opaque_caption() {
     assert!(shaft.attribute("clip-path").is_none());
     let label = caption_bounds(shaft, false);
     let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+    assert_markers_clear_of_caption(shaft, &path, label);
+}
+
+fn assert_markers_clear_of_caption(shaft: Node<'_, '_>, path: &BezPath, label: Rect) {
     let start = path.segments().next().unwrap();
     let end = path.segments().last().unwrap();
     for (attribute, contact, toward_edge) in [
@@ -413,7 +433,7 @@ fn shoal_block_routes_both_markers_clear_of_an_opaque_caption() {
 }
 
 #[test]
-fn shoal_block_preserves_markers_when_a_caption_covers_their_contacts() {
+fn shoal_block_reserves_marker_room_for_a_caption_wider_than_the_grid_gap() {
     let svg = render(
         "block\n  A B\n  A -- \"a caption wider than the gap\" <--> B\n",
         json!({ "layout": "shoal", "htmlLabels": false, "block": { "padding": 0 } }),
@@ -424,18 +444,17 @@ fn shoal_block_preserves_markers_when_a_caption_covers_their_contacts() {
     let shaft = edge(&document, "-A-B");
     let label = caption_bounds(shaft, false);
     let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
-    assert_cutout(shaft, &path, label);
-    assert!(label.contains(path.segments().next().unwrap().start()));
-    assert!(label.contains(path.segments().last().unwrap().end()));
-    for attribute in ["marker-start", "marker-end"] {
-        let marker_carrier = document
-            .descendants()
-            .find(|node| node.has_tag_name("path") && node.attribute(attribute).is_some())
-            .expect("preserved endpoint marker");
-        assert_eq!(marker_carrier.attribute("clip-path"), None);
-        assert_eq!(marker_carrier.attribute("d"), shaft.attribute("d"));
-        assert_eq!(marker_carrier.attribute("stroke"), Some("none"));
-        assert!(definition(marker_carrier, attribute).has_tag_name("marker"));
+    let contour = assert_cutout(shaft, &path, label);
+    assert_markers_clear_of_caption(shaft, &path, label);
+    for contact in [
+        path.segments().next().unwrap().start(),
+        path.segments().last().unwrap().end(),
+    ] {
+        assert_ne!(
+            contour.winding(contact) % 2,
+            0,
+            "marker at {contact:?} is clipped"
+        );
     }
 }
 

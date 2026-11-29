@@ -1,4 +1,6 @@
 use merman_model::presentation::PresentationConfig;
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
 
 use merman_theme_contract::v2::{Color, EdgeStyle, FamilyTheme};
 
@@ -23,6 +25,8 @@ pub struct ClassRelationThemePlan {
     edge_label_background: String,
     native_edge_curve: Option<&'static str>,
     pub(crate) native_edge_label_fill: Option<Color>,
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) automatic_caption: Option<TransparentCanvasCaption>,
     pub(crate) sketch_edges: bool,
     pub(crate) rough_backing: bool,
 }
@@ -50,6 +54,8 @@ impl ClassRelationThemePlan {
                 edge_label_background: label_fill.to_string(),
                 native_edge_curve: Some(super::native_theme::edge_curve(theme.form.edge_style)),
                 native_edge_label_fill: Some(label_fill),
+                #[cfg(feature = "layout-shoal")]
+                automatic_caption: TransparentCanvasCaption::for_theme(theme, canvas),
                 sketch_edges: theme.form.edge_style == EdgeStyle::Sketch,
                 rough_backing: true,
             };
@@ -84,6 +90,8 @@ impl ClassRelationThemePlan {
             edge_label_background: paint("edgeLabelBackground", "rgba(232,232,232, 0.8)"),
             native_edge_curve: None,
             native_edge_label_fill: None,
+            #[cfg(feature = "layout-shoal")]
+            automatic_caption: None,
             sketch_edges: false,
             // Keep Mermaid's hachure-only shapes in the compatibility presentation.
             rough_backing: translucent_canvas,

@@ -278,8 +278,8 @@ fn shoal_hand_drawn_edges_adapt_over_dark_cluster_and_hatches_have_a_backing() {
         );
         assert!(backing.range().end <= hatch.range().start);
         if id == "DB" {
-            let clip = hatch.parent_element().unwrap();
-            let clip_id = clip
+            assert!(backing.attribute("clip-path").is_none());
+            let clip_id = hatch
                 .attribute("clip-path")
                 .and_then(|value| value.strip_prefix("url(#"))
                 .and_then(|value| value.strip_suffix(')'))

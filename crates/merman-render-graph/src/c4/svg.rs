@@ -41,6 +41,8 @@ use super::{
 use super::{C4BoundaryLayout, C4RoutedGeometry};
 
 #[cfg(feature = "layout-shoal")]
+mod captions;
+#[cfg(feature = "layout-shoal")]
 mod routed;
 
 type C4SvgModelShape = C4Shape;
@@ -505,6 +507,24 @@ fn write_c4_relation_defs(
         escape_attr_display(scoped_svg_id(diagram_id, "filled-head"))
     );
     out.checkpoint()
+}
+
+fn write_relation_markers(
+    out: &mut impl SvgOutput,
+    diagram_id: SvgId<'_>,
+    [start, end]: [Option<&str>; 2],
+) -> Result<()> {
+    for (attribute, marker) in [("marker-end", end), ("marker-start", start)] {
+        if let Some(marker) = marker {
+            let _ = write!(
+                out,
+                r#" {attribute}="{}""#,
+                escape_attr_display(scoped_svg_url(diagram_id, marker)),
+            );
+            out.checkpoint()?;
+        }
+    }
+    Ok(())
 }
 
 fn reserved_definition_id(id: &str, indexed_relations: bool, label_cutouts: bool) -> bool {
@@ -1628,6 +1648,21 @@ pub fn render_c4_diagram_svg_typed(
             super::theme::readable_opaque_background(theme.container_background, Some(stroke))
         })
     });
+    #[cfg(feature = "layout-shoal")]
+    let caption_index = shoal
+        .map(|geometry| {
+            let boxes = layout
+                .rels
+                .iter()
+                .zip(&geometry.relations)
+                .enumerate()
+                .filter_map(|(idx, (relation, route))| {
+                    let (ink, _) = text_paint.relation_paint(idx)?;
+                    routed::caption_box(relation, route, relation_background, ink)
+                });
+            captions::CaptionIndex::new(boxes, context.work_meter)
+        })
+        .transpose()?;
     write_c4_relation_defs(
         &mut out,
         diagram_id,
@@ -1676,8 +1711,11 @@ pub fn render_c4_diagram_svg_typed(
                 Some(stroke_color),
             )?;
         }
-        let arrowhead_url = scoped_svg_url(diagram_id, arrowhead);
-        let arrowend_url = scoped_svg_url(diagram_id, arrowend);
+        let (marker_start, marker_end) = c4_relation_markers(&rel.rel_type);
+        let markers = [
+            marker_start.then_some(arrowend),
+            marker_end.then_some(arrowhead),
+        ];
         let offset_x = c4_relation_offset(rel.offset_x.as_ref());
         let offset_y = c4_relation_offset(rel.offset_y.as_ref());
         let connector_width = native.map_or(1.0, |theme| theme.connector_width);
@@ -1701,20 +1739,18 @@ pub fn render_c4_diagram_svg_typed(
             })
             .transpose()?;
         #[cfg(feature = "layout-shoal")]
-        if let Some(route) = canonical {
-            let clip_id = route
-                .shaft_cutout
-                .map(|_| format!("c4-rel-{idx}-label-cutout"));
-            routed::open_shaft(
+        if let Some((route, captions)) = canonical.zip(caption_index.as_ref()) {
+            routed::write_shaft(
                 &mut out,
                 route,
                 routed::ShaftPaint {
                     stroke: stroke_color,
                     width: connector_width,
                     outline: outline.zip(native.map(C4NativeStyle::routed_shaft_outline_width)),
+                    markers,
                 },
                 diagram_id,
-                clip_id.as_deref().map(|id| (id, root_bounds)),
+                (&format!("c4-rel-{idx}-label-cutout"), root_bounds, captions),
                 &mut relation_points,
                 context.work_meter,
             )?;
@@ -1765,29 +1801,15 @@ pub fn render_c4_diagram_svg_typed(
             );
             out.checkpoint()?;
         }
-        let (marker_start, marker_end) = c4_relation_markers(&rel.rel_type);
-        if marker_end {
-            let _ = write!(
-                out,
-                r#" marker-end="{}""#,
-                escape_attr_display(arrowhead_url)
-            );
+        if !is_shoal {
+            write_relation_markers(&mut out, diagram_id, markers)?;
+            if straight {
+                out.push_str(r#" style="fill: none;"/>"#);
+            } else {
+                out.push_str("/>");
+            }
             out.checkpoint()?;
         }
-        if marker_start {
-            let _ = write!(
-                out,
-                r#" marker-start="{}""#,
-                escape_attr_display(arrowend_url)
-            );
-            out.checkpoint()?;
-        }
-        if straight {
-            out.push_str(r#" style="fill: none;"/>"#);
-        } else {
-            out.push_str("/>");
-        }
-        out.checkpoint()?;
         context.work_meter.checkpoint(OperationPhase::Emit)?;
 
         #[cfg(feature = "layout-shoal")]

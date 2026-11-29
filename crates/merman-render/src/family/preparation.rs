@@ -314,20 +314,35 @@ fn prepare_block_family<'parsed>(
     let native = execution
         .native_family_theme()
         .map(|theme| (theme, execution.family.session().canvas_background()));
-    let (mut layout, prepared_labels, typography_theme) = crate::block::prepare_block_layout(
-        model,
-        &meta.effective_config,
-        native,
-        execution.text_measurer(),
-        &execution.work_meter(),
-    )?;
+    let work_meter = execution.work_meter();
+    let prepare_grid = || {
+        #[cfg(feature = "layout-shoal")]
+        if execution.layout_backend() == GraphLayoutBackend::Shoal {
+            return crate::block::prepare_shoal_block_layout(
+                model,
+                &meta.effective_config,
+                native,
+                execution.text_measurer(),
+                &work_meter,
+                merman_layout_shoal::Spacing::default().edge,
+            );
+        }
+        crate::block::prepare_block_layout(
+            model,
+            &meta.effective_config,
+            native,
+            execution.text_measurer(),
+            &work_meter,
+        )
+    };
+    let (mut layout, prepared_labels, typography_theme) = prepare_grid()?;
     let edge_routes = crate::block::BlockEdgeRoutes::prepare(
         model,
         &mut layout,
         &typography_theme,
         #[cfg(feature = "layout-shoal")]
         execution.layout_backend(),
-        &execution.work_meter(),
+        &work_meter,
     )?;
     let node_bindings =
         crate::block::BlockNodeBindings::prepare(model, &layout, execution.work_meter_ref())?;

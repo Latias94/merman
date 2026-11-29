@@ -642,6 +642,56 @@ fn agentflow_hand_drawn_containers_keep_flow_group_paint() {
     }
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_agentflow_collapsed_flow_paints_a_seeded_closed_outline() {
+    use kurbo::{BezPath, ParamCurve, PathEl};
+
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/S82_agentflow_multi_collapsed_html_handdrawn_dark.mmd"
+    );
+    let render = |seed| {
+        render_agentflow_with_theme(
+            source,
+            agentflow_native_theme(),
+            json!({"handDrawnSeed": seed}),
+            RenderEnvironment::deterministic(),
+        )
+    };
+    let outline = |svg: &str| {
+        let document = roxmltree::Document::parse(svg).unwrap();
+        let collapsed = agentflow_element(&document, "SubFix", "node");
+        let outline = collapsed
+            .descendants()
+            .find(|node| node.attribute("class") == Some("merman-rough-outline"))
+            .unwrap();
+        assert_eq!(outline.attribute("fill"), Some("none"));
+        assert!(
+            collapsed
+                .descendants()
+                .any(|node| { node.attribute("class") == Some("collapsed-separator") })
+        );
+        let path = BezPath::from_svg(outline.attribute("d").unwrap()).unwrap();
+        assert!(matches!(path.elements().last(), Some(PathEl::ClosePath)));
+        assert_eq!(
+            path.elements()
+                .iter()
+                .filter(|element| matches!(element, PathEl::MoveTo(_)))
+                .count(),
+            1
+        );
+        // Only compare the long straight edges, so the rounded corners cannot satisfy this.
+        assert!(path.segments().any(|segment| {
+            let axis = segment.end() - segment.start();
+            axis.x.abs() > 30.0
+                && axis.y == 0.0
+                && axis.cross(segment.eval(0.5) - segment.start()).abs() > axis.hypot() * 0.1
+        }));
+        path
+    };
+    assert_ne!(outline(&render(73)), outline(&render(109)));
+}
+
 #[test]
 fn agentflow_label_types_reach_html_and_svg_markdown_rendering() {
     let source = r#"agentflow-beta

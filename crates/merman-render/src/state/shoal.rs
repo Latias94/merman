@@ -16,7 +16,7 @@ use crate::graph_layout::ir::{
     Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Rect,
     RoutePoint, Side, Size, SolvedGraph, TitlePosition, direction_from_rank,
 };
-use crate::graph_layout::placement;
+use crate::graph_layout::placement::layered as placement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{
     Bounds, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, StateDiagramLayout,
@@ -448,10 +448,14 @@ fn port_profile(node: &StateNode, size: Size, style_plan: &StateStylePlan) -> Sh
         .and_then(StateNodeStylePlan::radius_override);
     match node.shape.as_str() {
         "stateStart" | "stateEnd" => ShapePortProfile::ellipse(width, height),
-        "choice" => ShapePortProfile::diamond(width, height)
-            // Spread contacts as far as the midpoint of each sloped face.
-            .with_port_span(Side::Top, width / 2.0)
-            .with_port_span(Side::Left, height / 2.0),
+        "choice" => {
+            // A choice can share a face between departures and a return marker. Reserve
+            // shoulders past the face midpoints while leaving room at the adjacent tips.
+            let tip_gap = merman_layout_shoal::Spacing::default().min_port_pitch / 2.0;
+            ShapePortProfile::diamond(width, height)
+                .with_port_span(Side::Top, (width - tip_gap).max(0.0))
+                .with_port_span(Side::Left, (height - tip_gap).max(0.0))
+        }
         "rect" | "rectWithTitle" | "note" => {
             let default_radius = match node.shape.as_str() {
                 "rect" if style_plan.compatibility().diagram_look() == "handDrawn" => 5.0,

@@ -13,6 +13,10 @@ use merman_model::families::usecase::{
     UsecaseRelationshipType,
 };
 use merman_model::runtime::OperationContext;
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::theme_svg::edge_label_background::{
+    TransparentCanvasCaption, literal_fill,
+};
 use merman_render_core::{
     Bounds, Error, LayoutLabel, LayoutNode, Result,
     config::{config_f64, config_string, json_bool, value_at},
@@ -31,7 +35,9 @@ use merman_render_core::{
     theme_svg::{elevation, marker::arrow_path},
     xml::{escape_attr, escape_xml},
 };
-use merman_theme_contract::v2::{Color, EdgeLabelBackground, FamilyTheme, MarkerStyle};
+#[cfg(feature = "layout-shoal")]
+use merman_theme_contract::v2::{Color, EdgeLabelBackground};
+use merman_theme_contract::v2::{FamilyTheme, MarkerStyle};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -156,7 +162,8 @@ enum UsecaseLabelKind<'a> {
     Edge {
         id: &'a str,
         panel_override: bool,
-        plate: Option<Color>,
+        #[cfg(feature = "layout-shoal")]
+        plate: Option<TransparentCanvasCaption>,
     },
 }
 
@@ -230,7 +237,13 @@ fn write_label(
         UsecaseLabelKind::Boundary { .. } => "cluster-label system-boundary-title",
         UsecaseLabelKind::Edge { .. } => "label",
     };
-    if let UsecaseLabelKind::Edge { id, plate, .. } = kind {
+    if let UsecaseLabelKind::Edge {
+        id,
+        #[cfg(feature = "layout-shoal")]
+        plate,
+        ..
+    } = kind
+    {
         let class = if panel_override {
             "edgeLabel usecase-panel-caption"
         } else {
@@ -242,15 +255,11 @@ fn write_label(
             fmt(center_x),
             fmt(center_y),
         );
+        #[cfg(feature = "layout-shoal")]
         if let Some(plate) = plate {
-            let _ = write!(
+            let _ = plate.write(
                 out,
-                r#"<rect class="merman-edge-label-background" x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{plate}"/>"#,
-                fmt(-plan.metrics.width / 2.0),
-                fmt(-plan.metrics.height / 2.0),
-                fmt(plan.metrics.width),
-                fmt(plan.metrics.height),
-                fmt(plan.metrics.height / 2.0),
+                Rect::from_center_size((0.0, 0.0), (plan.metrics.width, plan.metrics.height)),
             );
         }
         let _ = write!(
@@ -398,37 +407,6 @@ fn write_label(
     if is_edge_label {
         out.push_str("</g>");
     }
-}
-
-fn exposed_caption_plate(
-    label: &UsecaseLabelPlan,
-    binding: &super::UsecaseCssBinding,
-    theme: &FamilyTheme,
-) -> Option<Color> {
-    let paint = label
-        .styles
-        .get("color")
-        .or_else(|| label.styles.get("fill"));
-    let ink = paint.map_or(binding.text.css(), |value| {
-        value.trim_end_matches("!important")
-    });
-    let [r, g, b, a] = merman_model::css_color::parse(ink.trim())?.rgba.to_rgba8();
-    let ink = Color::rgba(r, g, b, a);
-    let contrast = |background| ink.composite(background, 1.0).contrast(background);
-    let light = Color::rgb(255, 255, 255);
-    if a == 0 || contrast(light) >= 4.5 {
-        return None;
-    }
-    let [r, g, b, _] = theme.roles.canvas.first_color().channels();
-    let preferred = Color::rgb(r, g, b);
-    let dark = Color::rgb(0, 0, 0);
-    Some(if contrast(preferred) >= 4.5 {
-        preferred
-    } else if contrast(dark) > contrast(light) {
-        dark
-    } else {
-        light
-    })
 }
 
 fn write_edge_label_mask<'a>(
@@ -1142,6 +1120,7 @@ pub fn render_usecase_diagram_svg_model(
     }
     let transparent = cutout::is_transparent_paint(css_binding.edge_background.css());
     // Mermaid's derived background follows the same automatic panel policy.
+    #[cfg(feature = "layout-shoal")]
     let auto_background = uses_canonical
         && native.is_none_or(|theme| theme.form.edge_label_bg == EdgeLabelBackground::Auto)
         && !config.explicit_config_owns_path("themeVariables.edgeLabelBackground");
@@ -1151,19 +1130,57 @@ pub fn render_usecase_diagram_svg_model(
         .as_ref()
         .filter(|_| auto_background)
         .map_or(&[][..], |canonical| canonical.panel_captions);
-    #[cfg(not(feature = "layout-shoal"))]
-    let panel_captions: &[bool] = &[];
+    #[cfg(feature = "layout-shoal")]
     let panel_background_override =
         |index: usize| panel_captions.get(index).copied().unwrap_or(false);
-    let transparent_auto_canvas = native.filter(|theme| {
-        auto_background
-            && transparent
-            && css_binding
-                .canvas_background
-                .unwrap_or_else(|| theme.roles.canvas.first_color())
-                .channels()[3]
-                == 0
-    });
+    #[cfg(not(feature = "layout-shoal"))]
+    let panel_background_override = |_: usize| false;
+    #[cfg(feature = "layout-shoal")]
+    let automatic_caption = native
+        .filter(|_| auto_background && transparent)
+        .and_then(|theme| {
+            TransparentCanvasCaption::for_theme(theme, css_binding.canvas_background)
+        });
+    #[cfg(feature = "layout-shoal")]
+    let caption_plate = |index, label: &UsecaseLabelPlan| {
+        if label.text.trim().is_empty() {
+            return None;
+        }
+        automatic_caption.map(|plate| {
+            if panel_background_override(index) {
+                plate.with_surface(
+                    literal_fill(css_binding.boundary.css()).unwrap_or(Color::TRANSPARENT),
+                )
+            } else {
+                plate
+            }
+        })
+    };
+    #[cfg(feature = "layout-shoal")]
+    let caption_cutouts = if automatic_caption.is_some() {
+        options
+            .work_meter
+            .charge_emit_work(prepared.measured.edges.len())?;
+        Some(cutout::CaptionCutouts::new(
+            prepared
+                .measured
+                .edges
+                .iter()
+                .enumerate()
+                .filter_map(|(index, plan)| {
+                    let label = plan.label.as_ref()?;
+                    let plate = caption_plate(index, label)?;
+                    let position = edge_geometry[plan.id.as_str()].label.as_ref()?;
+                    Some(plate.footprint(Rect::from_center_size(
+                        (position.x, position.y + label_y_offset),
+                        (label.metrics.width, label.metrics.height),
+                    )))
+                }),
+            options.work_meter,
+        )?)
+    } else {
+        None
+    };
     let has_edge_mask = !uses_canonical
         && transparent
         && write_edge_label_mask(
@@ -1356,29 +1373,61 @@ pub fn render_usecase_diagram_svg_model(
             }
         }
         #[cfg(feature = "layout-shoal")]
-        let mut caption_cutout = None;
-        #[cfg(feature = "layout-shoal")]
-        if (transparent || panel_background_override(edge_index))
-            && plan.label.is_some()
-            && let Some((painted, label)) = canonical_edge.as_ref().zip(edge.label.as_ref())
-        {
-            let gap = Rect::from_center_size(
-                (label.x, label.y + label_y_offset),
-                (label.width, label.height),
-            );
-            if painted.paint_bounds.intersect(gap).area() > 0.0 {
+        let (caption_cutout, separate_caption_markers) = if let Some(painted) = &canonical_edge {
+            let holes = if let Some(captions) = &caption_cutouts {
+                captions.shaft_holes(
+                    path,
+                    painted.paint_bounds,
+                    css_binding.connector_width / 2.0,
+                    Vec2::ZERO,
+                    options.work_meter,
+                )?
+            } else if (transparent || panel_background_override(edge_index))
+                && plan.label.is_some()
+                && let Some(label) = &edge.label
+            {
+                let gap = Rect::from_center_size(
+                    (label.x, label.y + label_y_offset),
+                    (label.width, label.height),
+                );
+                (painted.paint_bounds.intersect(gap).area() > 0.0)
+                    .then_some(gap)
+                    .into_iter()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if holes.is_empty() {
+                (None, false)
+            } else {
                 let id = format!("{diagram_id}_usecase-edge-label-{edge_index}");
                 cutout::write_defs(
                     &mut out,
                     &id,
                     painted.paint_bounds,
                     1.0,
-                    &[gap],
+                    &holes,
                     options.work_meter,
                 )?;
-                caption_cutout = Some(id);
+                let count = painted.points.len();
+                let separate = caption_cutouts.is_some()
+                    && count >= 2
+                    && painted
+                        .markers
+                        .iter()
+                        .zip([(0, 1), (count - 1, count - 2)])
+                        .any(|(marker, (tip, shoulder))| {
+                            marker.as_ref().is_some_and(|marker| {
+                                let ink = marker
+                                    .paint_bounds(&painted.points[tip], &painted.points[shoulder]);
+                                holes.iter().any(|hole| hole.overlaps(ink))
+                            })
+                        });
+                (Some(id), separate)
             }
-        }
+        } else {
+            (None, false)
+        };
         let _ = write!(
             out,
             r#"<path id="{}{}-{}" data-id="{}" data-et="edge" data-edge="true" data-look="{}" data-points="{}" class="{}" d="{}""#,
@@ -1441,11 +1490,19 @@ pub fn render_usecase_diagram_svg_model(
             None => source_style,
         };
         let _ = write!(out, r#" style="{}""#, escape_attr(&source_style));
+        #[cfg(feature = "layout-shoal")]
+        if separate_caption_markers {
+            if let Some(id) = &caption_cutout {
+                cutout::write_reference(&mut out, id);
+            }
+            out.push_str("/>");
+            cutout::open_marker_carrier(&mut out, path, options.work_meter)?;
+        }
         for (end, reference) in marker_references {
             let _ = write!(out, r#" marker-{end}="{}""#, escape_attr(&reference));
         }
         #[cfg(feature = "layout-shoal")]
-        if let Some(id) = caption_cutout {
+        if !separate_caption_markers && let Some(id) = caption_cutout {
             cutout::write_reference(&mut out, id);
         }
         out.push_str("/>");
@@ -1463,9 +1520,8 @@ pub fn render_usecase_diagram_svg_model(
                     UsecaseLabelKind::Edge {
                         id: &plan.id,
                         panel_override,
-                        plate: transparent_auto_canvas
-                            .filter(|_| !panel_override)
-                            .and_then(|theme| exposed_caption_plate(label, css_binding, theme)),
+                        #[cfg(feature = "layout-shoal")]
+                        plate: caption_plate(index, label),
                     },
                     position.x,
                     position.y + label_y_offset,

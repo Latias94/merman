@@ -210,7 +210,7 @@ fn body_svg<'a>(
         geometry: body_geometry(common),
         style: common.style,
         rough_group_style: common.rough_group_style,
-        rough_fill_opacity: helpers::rough_fill_opacity(common),
+        rough_backing: common.rough_backing.as_ref(),
         fill_color: common.fill_color,
         stroke_color: common.stroke_color,
         timing: common.timing,
@@ -369,10 +369,13 @@ pub(super) fn advance_rough_geometry(
             triangle::advance_triangle_extract_rough_geometry(ctx, common, label)
         }
         FlowchartShape::Cylinder
-        | FlowchartShape::Bpmn(_)
         | FlowchartShape::HorizontalCylinder
-        | FlowchartShape::LinedCylinder
-        | FlowchartShape::Icon => {}
+        | FlowchartShape::LinedCylinder =>
+        {
+            #[cfg(feature = "canonical-edge-paint")]
+            cylinders::advance_rough_geometry(ctx, common, label, shape)
+        }
+        FlowchartShape::Bpmn(_) | FlowchartShape::Icon => {}
         shape => TerminalNodeBody::for_shape(ctx, common, shape)?
             .advance_rough_geometry(ctx, common, label),
     }

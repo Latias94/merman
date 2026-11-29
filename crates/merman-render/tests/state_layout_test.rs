@@ -42,6 +42,53 @@ fn rect_contains(outer: (f64, f64, f64, f64), inner: (f64, f64, f64, f64), eps: 
         && imax_y <= omax_y + eps
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_state_keeps_choice_departures_distinct_beside_a_return() {
+    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/S95_state_multi_choice_fork_join_handdrawn.mmd"
+    );
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let artifact = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .expect("Shoal State layout");
+    let geometry = artifact.layout_geometry_json().unwrap();
+    let layout: StateDiagramLayout =
+        serde_json::from_value(geometry["layout"]["StateDiagramV2"].clone()).unwrap();
+    let ports: Vec<_> = layout
+        .edges
+        .iter()
+        .filter_map(|edge| {
+            if edge.from == "check_choice" {
+                edge.points.first()
+            } else if edge.to == "check_choice" {
+                edge.points.last()
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(ports.len(), 5);
+    for (index, port) in ports.iter().enumerate() {
+        for peer in &ports[..index] {
+            assert!(
+                (port.x - peer.x).hypot(port.y - peer.y) >= 4.0 - 1e-6,
+                "Choice terminals share a track: {port:?} and {peer:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn state_shoal_requires_the_build_and_host_capability() {
     let parsed = MermaidEngine::new()

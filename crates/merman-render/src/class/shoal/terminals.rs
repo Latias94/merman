@@ -106,6 +106,7 @@ pub(super) fn seat(
             continue;
         };
         let span = point(*first).distance(point(*last));
+        let same_face_loop = edge.source == edge.target && edge.ports.0 == edge.ports.1;
         let mut paired = None;
         for (start, label, port, side, marker) in [
             (
@@ -142,6 +143,7 @@ pub(super) fn seat(
                     lead,
                     span,
                     marker,
+                    loop_peer: same_face_loop.then_some(point(if start { *last } else { *first })),
                 },
                 paired,
                 work,
@@ -170,6 +172,7 @@ struct Terminal {
     lead: f64,
     span: f64,
     marker: Marker,
+    loop_peer: Option<Point>,
 }
 
 struct Clearance {
@@ -214,6 +217,7 @@ impl Seating {
             lead,
             span,
             marker,
+            loop_peer,
         } = *terminal;
         let across = Vec2::new(-outward.y, outward.x);
         let half = Vec2::new(label.width / 2.0, label.height / 2.0);
@@ -222,11 +226,17 @@ impl Seating {
         let minimum = along_half + 2.0;
         let preferred_along = 16.0_f64.max(minimum);
         let existing = Point::new(label.x, label.y);
-        let preferred = if (existing - port).dot(across) < 0.0 {
-            -1.0
-        } else {
-            1.0
-        };
+        let exterior = loop_peer
+            .map(|peer| (port - peer).dot(across))
+            .filter(|&offset| offset != 0.0)
+            .map(f64::signum);
+        let preferred = exterior.unwrap_or_else(|| {
+            if (existing - port).dot(across) < 0.0 {
+                -1.0
+            } else {
+                1.0
+            }
+        });
         let adjacent = across_half + self.shaft_outset + 1.0;
         let between_shafts = across_half + self.shaft_outset + 0.25;
         let past_marker = marker.trim + marker.depth + along_half + 1.0;
@@ -238,9 +248,9 @@ impl Seating {
         let mut radius = (0.35 * span)
             .min(MAX_TERMINAL_DISTANCE)
             .max(minimum.hypot(between_shafts));
-        // Very wide authored text can need more room just to sit beside the lead.
+        // A narrow loop's contact span does not limit the room beside its outward lead.
         let preferred_radius = preferred_along.hypot(adjacent);
-        if preferred_radius > MAX_TERMINAL_DISTANCE {
+        if exterior.is_some() || preferred_radius > MAX_TERMINAL_DISTANCE {
             radius = radius.max(preferred_radius);
         }
         let assess = |center: Point, offset: f64, work: &mut OperationLayoutWorkControl| {
@@ -271,6 +281,9 @@ impl Seating {
                     }
                     let mut best = None::<(Rect, f64)>;
                     for sign in [preferred, -preferred] {
+                        if exterior.is_some_and(|exterior| sign != exterior) {
+                            continue;
+                        }
                         let center = port + outward * distance + across * (sign * offset);
                         if let Some((rect, clearance)) = assess(center, offset, work)?
                             && clearance.overlap == 0.0
@@ -515,6 +528,7 @@ mod tests {
                     lead: 40.0,
                     span: owner.p0.distance(owner.p1),
                     marker: Marker::default(),
+                    loop_peer: None,
                 },
                 None,
                 &mut work,
@@ -563,6 +577,7 @@ mod tests {
                     lead: 40.0,
                     span: 40.0,
                     marker: Marker::default(),
+                    loop_peer: None,
                 },
                 None,
                 &mut work,
@@ -627,6 +642,7 @@ mod tests {
                     lead: 80.0,
                     span: 200.0,
                     marker: Marker::default(),
+                    loop_peer: None,
                 },
                 None,
                 &mut work,
