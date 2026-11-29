@@ -63,14 +63,28 @@ impl TextRun {
     }
 }
 
+struct XhtmlTextProjection<'edit> {
+    namespace: Option<Namespace>,
+    foreign_depth: Option<usize>,
+    rewrite: &'edit mut dyn FnMut(&Range<usize>, &str),
+}
+
 #[derive(Default)]
-struct DecodedText {
+struct DecodedText<'edit> {
     output: String,
     after_reference: bool,
     trailing_literal_cr: bool,
+    xhtml: Option<XhtmlTextProjection<'edit>>,
 }
 
-impl DecodedText {
+impl DecodedText<'_> {
+    fn active(&mut self) -> Option<&mut Self> {
+        self.xhtml
+            .as_ref()
+            .is_none_or(|xhtml| xhtml.foreign_depth.is_none())
+            .then_some(self)
+    }
+
     fn literal(&mut self, raw: &str) -> Result<()> {
         if raw.is_empty() {
             return Ok(());
@@ -171,12 +185,58 @@ pub(crate) fn collect_text<'xml>(
     Ok(decoded.output)
 }
 
+/// Rewrites line breaks in text from an already serialized XHTML fragment.
+///
+/// The writer receives decoded text. Untouched bytes are copied verbatim, and a foreign
+/// element shields its entire subtree, including any XHTML integration points. CDATA is
+/// not part of the serializer's output. A failed XML projection does not return partial edits.
+pub fn rewrite_xhtml_text_line_breaks(
+    xhtml: String,
+    mut write_lines: impl FnMut(&mut String, &str),
+) -> Option<String> {
+    if !xhtml.contains(['\n', '\r']) && !xhtml.contains("\\n") {
+        return Some(xhtml);
+    }
+
+    const ROOT: &str = r#"<div xmlns="http://www.w3.org/1999/xhtml">"#;
+    let wrapped = format!("{ROOT}{xhtml}</div>");
+    let mut output = String::new();
+    let mut cursor = ROOT.len();
+    let mut rewrite = |range: &Range<usize>, text: &str| {
+        if text.contains('\n') || text.contains("\\n") {
+            output.push_str(&wrapped[cursor..range.start]);
+            write_lines(&mut output, text);
+            cursor = range.end;
+        }
+    };
+    visit_impl(
+        &wrapped,
+        None,
+        &mut |_, _| Ok(()),
+        FragmentPurpose::RawXhtml,
+        Some(&mut DecodedText {
+            xhtml: Some(XhtmlTextProjection {
+                namespace: None,
+                foreign_depth: None,
+                rewrite: &mut rewrite,
+            }),
+            ..Default::default()
+        }),
+    )
+    .ok()?;
+    if cursor == ROOT.len() {
+        return Some(xhtml);
+    }
+    output.push_str(&wrapped[cursor..ROOT.len() + xhtml.len()]);
+    Some(output)
+}
+
 fn visit_impl<'xml>(
     xml: &'xml str,
     attribute_name: Option<&str>,
     observe: &mut dyn FnMut(usize, FragmentEvent<'xml>) -> Result<()>,
     purpose: FragmentPurpose,
-    mut decoded: Option<&mut DecodedText>,
+    mut decoded: Option<&mut DecodedText<'_>>,
 ) -> Result<()> {
     let bom_bytes = if xml.starts_with('\u{feff}') { 3 } else { 0 };
     let mut reader = Reader::from_str(xml);
@@ -186,6 +246,7 @@ fn visit_impl<'xml>(
     let mut depth = 0usize;
     let mut root_seen = false;
     let mut text_run = TextRun::None;
+    let project_xhtml_text = decoded.as_ref().is_some_and(|text| text.xhtml.is_some());
 
     loop {
         let start = bom_bytes + reader.buffer_position() as usize;
@@ -212,7 +273,7 @@ fn visit_impl<'xml>(
                 }
                 if depth != 0 && !text.is_empty() {
                     text_run.append(start..end);
-                    if let Some(decoded) = decoded.as_deref_mut() {
+                    if let Some(decoded) = decoded.as_deref_mut().and_then(DecodedText::active) {
                         decoded.literal(text)?;
                     }
                 }
@@ -236,18 +297,21 @@ fn visit_impl<'xml>(
                     }
                     Err(message) => return Err(xml_validation_error(message)),
                 };
-                if let Some(decoded) = decoded.as_deref_mut() {
+                if let Some(decoded) = decoded.as_deref_mut().and_then(DecodedText::active) {
                     decoded.reference(value)?;
                 }
                 text_run.append(start..end);
                 continue;
             }
             Event::CData(text) => {
+                if project_xhtml_text {
+                    return Err(xml_validation_error("CDATA in serialized XHTML text"));
+                }
                 if depth == 0 {
                     return Err(xml_validation_error("CDATA outside the prepared root"));
                 }
                 validate_xml_characters(text, &mut || Ok(()))?;
-                if let Some(decoded) = decoded.as_deref_mut() {
+                if let Some(decoded) = decoded.as_deref_mut().and_then(DecodedText::active) {
                     decoded.boundary();
                     decoded.normalized(text)?;
                 }
@@ -265,6 +329,13 @@ fn visit_impl<'xml>(
             decoded.boundary();
         }
         if let TextRun::Plain(range) = std::mem::take(&mut text_run) {
+            if let Some(text) = decoded.as_deref_mut()
+                && let Some(xhtml) = &mut text.xhtml
+                && xhtml.foreign_depth.is_none()
+            {
+                (xhtml.rewrite)(&range, &text.output);
+                text.output.clear();
+            }
             observe(depth, FragmentEvent::Text(range))?;
         }
         let empty = matches!(&event, Event::Empty(_));
@@ -285,7 +356,22 @@ fn visit_impl<'xml>(
                     attribute_name,
                     &mut namespaces,
                     purpose,
+                    project_xhtml_text,
                 )?;
+                if !empty
+                    && let Some(xhtml) = decoded.as_deref_mut().and_then(|text| text.xhtml.as_mut())
+                {
+                    if depth == 0 {
+                        xhtml.namespace = namespaces.lookup("");
+                    } else if xhtml.foreign_depth.is_none() {
+                        let prefix = QName(&tag[..name_len])
+                            .prefix()
+                            .map_or("", |prefix| prefix.into_inner());
+                        if lookup_namespace(&namespaces, prefix) != xhtml.namespace {
+                            xhtml.foreign_depth = Some(depth);
+                        }
+                    }
+                }
                 if namespaces.scope_start() != scope {
                     if empty {
                         namespaces.restore(scope);
@@ -315,6 +401,11 @@ fn visit_impl<'xml>(
                 {
                     namespaces.restore(scope);
                     namespace_scopes.pop();
+                }
+                if let Some(xhtml) = decoded.as_deref_mut().and_then(|text| text.xhtml.as_mut())
+                    && xhtml.foreign_depth == Some(depth)
+                {
+                    xhtml.foreign_depth = None;
                 }
                 observe(depth, FragmentEvent::End(start))?;
             }
@@ -357,6 +448,7 @@ fn read_attributes<'xml>(
     attribute_name: Option<&str>,
     namespaces: &mut NamespaceScopes<'xml>,
     purpose: FragmentPurpose,
+    track_default_namespace: bool,
 ) -> Result<Option<AttributeSpan<'xml>>> {
     let name = prepared_qname(&tag[..name_len], purpose)?;
     let scope = namespaces.scope_start();
@@ -394,6 +486,9 @@ fn read_attributes<'xml>(
                     return Err(xml_validation_error(
                         "reserved URI in the default namespace",
                     ));
+                }
+                if track_default_namespace {
+                    namespaces.bind("", value).map_err(allocation_error)?;
                 }
             }
             Some(PrefixDeclaration::Named(prefix)) => {

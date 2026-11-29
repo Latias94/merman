@@ -401,40 +401,10 @@ fn html_text_label_fragment(
 }
 
 fn xhtml_text_line_breaks(xhtml: String) -> Option<String> {
-    if !xhtml.contains(['\n', '\r']) && !xhtml.contains("\\n") {
-        return Some(xhtml);
-    }
-
-    const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
-    const ROOT: &str = r#"<div xmlns="http://www.w3.org/1999/xhtml">"#;
-    let wrapped = format!("{ROOT}{xhtml}</div>");
-    let document = roxmltree::Document::parse(&wrapped).ok()?;
-    let mut fragment = String::new();
-    let mut start = ROOT.len();
-    let mut foreign_end = start;
-    // Copy the serialization around the changed text nodes verbatim. A foreign subtree
-    // can contain XHTML integration points, so skip its entire source range.
-    for node in document.root_element().descendants().skip(1) {
-        let range = node.range();
-        if range.start < foreign_end {
-            continue;
-        }
-        if node.is_element() && node.tag_name().namespace() != Some(XHTML_NS) {
-            foreign_end = range.end;
-        } else if node.is_text()
-            && let Some(text) = node.text()
-            && (text.contains('\n') || text.contains("\\n"))
-        {
-            fragment.push_str(&wrapped[start..range.start]);
-            write_html_text_lines(&mut fragment, text);
-            start = range.end;
-        }
-    }
-    if start == ROOT.len() {
-        return Some(xhtml);
-    }
-    fragment.push_str(&wrapped[start..ROOT.len() + xhtml.len()]);
-    Some(fragment)
+    merman_render_core::svg_xml::prepared_fragment::rewrite_xhtml_text_line_breaks(
+        xhtml,
+        write_html_text_lines,
+    )
 }
 
 fn write_html_text_lines(out: &mut String, text: &str) {
@@ -605,7 +575,18 @@ mod tests {
             "<strong>Last&#10;line</strong>"
         );
         let sanitized = merman_markup::sanitize::sanitize_text(source, config.as_config());
-        let fragment = html_text_label_fragment(&sanitized, &mut |_| Ok(())).unwrap();
+        let paragraph = format!("<p>{sanitized}</p>");
+        let xhtml = merman_markup::sanitize::html_fragment_to_xhtml(&paragraph).unwrap();
+        let mut charges = Vec::new();
+        let fragment = html_text_label_fragment(&sanitized, &mut |amount| {
+            charges.push(amount);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            charges,
+            [sanitized.len().max(1), paragraph.len(), xhtml.len().max(1)]
+        );
         let doc = roxmltree::Document::parse(&fragment).unwrap();
         let element = |name| {
             doc.descendants()
@@ -640,6 +621,37 @@ mod tests {
         assert_eq!(
             accessible_html_text("first\\n<strong>second</strong>", |_| Ok(())).unwrap(),
             "first second"
+        );
+    }
+
+    #[test]
+    fn xhtml_line_breaks_preserve_bytes_through_foreign_integration_points() {
+        const PREFIX: &str = r#"<p title="label&#10;detail">"#;
+        const FOREIGN: &str = concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg">"#,
+            "<text>foreign\\nline\nnext</text>",
+            r#"<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">"#,
+            "embedded\\nXHTML\nstays</div></foreignObject></svg>",
+        );
+        const SUFFIX: &str = r#"<strong title="keep &quot;quotes&quot;">"#;
+        let xhtml = format!(
+            "{PREFIX}first\\n&lt;b&gt; &amp; text<br />{FOREIGN}{SUFFIX}last\r\nline</strong></p>"
+        );
+        let expected = format!(
+            "{PREFIX}first<br/>&lt;b&gt; &amp; text<br />{FOREIGN}{SUFFIX}last<br/>line</strong></p>"
+        );
+        assert_eq!(xhtml_text_line_breaks(xhtml), Some(expected));
+    }
+
+    #[test]
+    fn xhtml_line_breaks_discard_edits_if_projection_fails() {
+        assert_eq!(
+            xhtml_text_line_breaks("<p>first\nsecond</p><span>".to_owned()),
+            None
+        );
+        assert_eq!(
+            xhtml_text_line_breaks("<p>first\n<![CDATA[second]]>tail</p>".to_owned()),
+            None
         );
     }
 
