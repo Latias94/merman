@@ -4,12 +4,11 @@ use std::fmt;
 
 use merman_model::families::flowchart::FlowEdge;
 
+#[cfg(any(feature = "canonical-edge-paint", test))]
+use merman_render_core::svg_edge_parity::edge_path::neo_marker_mask_offset;
 use merman_render_core::{
     number_format::canonical_number as number,
-    svg_edge_parity::{
-        edge_path::neo_marker_mask_offset,
-        markers::{BaseEdgeMarkerKind, hierarchy_edge_marker_body},
-    },
+    svg_edge_parity::markers::{BaseEdgeMarkerKind, hierarchy_edge_marker_body},
     theme_svg::{marker::arrow_path, write_color},
     xml::{escape_attr, escape_attr_display},
 };
@@ -135,16 +134,18 @@ impl FlowchartMarkerPaint {
     }
 }
 
-/// The authored shaft width for a scaled point marker. Zero selects the original geometry.
+/// The bounded shaft width for a scaled point marker. The default keeps the original geometry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct FlowchartPointMarkerWidth(u32);
+pub struct FlowchartPointMarkerWidth(#[cfg(any(feature = "canonical-edge-paint", test))] u32);
 
+#[cfg(any(feature = "canonical-edge-paint", test))]
 impl FlowchartPointMarkerWidth {
     const BASE_STROKE_WIDTH: f32 = 3.0;
+    const MAX_STROKE_WIDTH: f32 = 4.0 * Self::BASE_STROKE_WIDTH;
 
     pub(crate) fn new(width: f32) -> Self {
         if width.is_finite() && width > Self::BASE_STROKE_WIDTH {
-            Self(width.to_bits())
+            Self(width.min(Self::MAX_STROKE_WIDTH).to_bits())
         } else {
             Self::default()
         }
@@ -181,6 +182,7 @@ impl FlowchartMarkerViewport {
         (self.size[0] / self.view_box[0]).min(self.size[1] / self.view_box[1])
     }
 
+    #[cfg(any(feature = "canonical-edge-paint", test))]
     pub(crate) fn point_tip_outset(self, base: FlowchartMarkerBase) -> f64 {
         base.point_start().map_or(0.0, |start| {
             let x = if start {
@@ -208,6 +210,7 @@ impl FlowchartMarkerViewport {
     }
 }
 
+#[cfg(any(feature = "canonical-edge-paint", test))]
 impl FlowchartMarkerShapeSpec {
     pub(crate) fn viewport_for(
         self,
@@ -247,7 +250,10 @@ fn write_marker_shape(
         return;
     };
 
+    #[cfg(any(feature = "canonical-edge-paint", test))]
     let viewport = spec.viewport_for(point_width);
+    #[cfg(not(any(feature = "canonical-edge-paint", test)))]
+    let viewport = spec.viewport;
     let [width, height] = viewport.view_box;
     let [reference_x, reference_y] = viewport.reference;
     let [marker_width, marker_height] = viewport.size;
@@ -624,9 +630,12 @@ fn write_flowchart_marker_id_xml(
     if margin {
         let _ = out.write_str("-margin");
     }
+    #[cfg(any(feature = "canonical-edge-paint", test))]
     if point_width != FlowchartPointMarkerWidth::default() {
         let _ = write!(out, "-width-{:x}", point_width.0);
     }
+    #[cfg(not(any(feature = "canonical-edge-paint", test)))]
+    let _ = point_width;
 
     let Some(color_id) = color_id.filter(|id| !id.is_empty()) else {
         return;

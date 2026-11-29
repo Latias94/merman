@@ -1689,7 +1689,7 @@ fn draw_section<E>(
     }
     let mut start = terminals.0.copied();
     let mut end = terminals.1.copied();
-    let crossbar = if style.stepped() || style == RouteStyle::Linear {
+    let crossbar = if style != RouteStyle::Curved || start.is_some_and(|start| !start.smooth) {
         StepCrossbar::from_knots(route)
     } else {
         None
@@ -3305,6 +3305,48 @@ mod tests {
                     }),
                     "{style:?}: {}",
                     route.d,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn short_opposing_marker_crossbars_keep_rounded_and_fixed_curves_forward() {
+        let markers = (marker(2.0, 3.0), marker(2.0, 3.0));
+        for style in [RouteStyle::Rounded(8.0), RouteStyle::Curved] {
+            for level in [4.0, 6.0, 8.0] {
+                let points = [h(0., 0.), h(level, 0.), v(level, 9.), h(12., 9.)];
+                let route = build_svg_path(
+                    &points,
+                    (Side::Right, Side::Left),
+                    style,
+                    markers,
+                    CurveTerminals::Fixed,
+                    &[],
+                    None,
+                )
+                .unwrap();
+                let shaft = segments(&route);
+                let first = shaft.first().unwrap();
+                let last = shaft.last().unwrap();
+                assert_eq!(first.start(), Point::new(2., 0.));
+                assert_eq!(last.end(), Point::new(10., 9.));
+                assert!(first.end().x - first.start().x >= markers.0.depth);
+                assert!(last.end().x - last.start().x >= markers.1.depth);
+                assert!(
+                    shaft.iter().all(|segment| {
+                        (0..10).all(|step| {
+                            let t = f64::from(step) / 10.0;
+                            segment.eval(t + 0.1).x >= segment.eval(t).x - ALIGN_EPS
+                        })
+                    }),
+                    "{style:?}, crossbar at {level}: {}",
+                    route.d,
+                );
+                assert!(
+                    shaft
+                        .iter()
+                        .any(|segment| matches!(segment, PathSeg::Cubic(_)))
                 );
             }
         }

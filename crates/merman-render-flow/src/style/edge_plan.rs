@@ -12,10 +12,12 @@ use super::{
 };
 #[cfg(feature = "layout-grid")]
 use crate::class_style::FlowchartPreparedClassShell;
+#[cfg(any(feature = "canonical-edge-paint", test))]
+use crate::markers::FlowchartPointMarkerWidth;
 use crate::{
-    class_style::FlowchartClassDefinitions, markers::FlowchartPointMarkerWidth,
-    projection::FlowchartEdgeKey, source_style::FlowchartSourceFacetStatus,
-    stylesheet::flowchart_classdef_cssom_string, theme::FlowchartCompatibilityBinding,
+    class_style::FlowchartClassDefinitions, projection::FlowchartEdgeKey,
+    source_style::FlowchartSourceFacetStatus, stylesheet::flowchart_classdef_cssom_string,
+    theme::FlowchartCompatibilityBinding,
 };
 use indexmap::IndexMap;
 use merman_model::families::flowchart::{FlowEdge, FlowchartModel};
@@ -626,6 +628,7 @@ impl FlowchartEdgeStylePlan {
         Ok(neo && !self.animation_for(key)?.is_active())
     }
 
+    #[cfg(any(feature = "canonical-edge-paint", test))]
     pub(crate) fn point_marker_width_for(
         &self,
         key: FlowchartEdgeKey,

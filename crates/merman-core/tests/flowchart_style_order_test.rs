@@ -149,3 +149,34 @@ fn link_style_fill_fallback_uses_each_authored_fragment_prefix() {
         ["stroke:red", " fill:blue"]
     );
 }
+
+#[test]
+fn link_style_keeps_css_function_arguments_in_their_declarations() {
+    let model = parse(concat!(
+        "flowchart TD\nA-->B-->C\n",
+        "linkStyle default interpolate linear stroke:var(--ink, rgba(239, 68, 68, 0.5)), stroke-width:6px\n",
+        "linkStyle 0,1 interpolate basis stroke:rgb(239, 68, 68),,stroke-width:6px,stroke-dasharray:5\\,3, fill:blue\n",
+    ));
+    let defaults = model.edge_defaults.unwrap();
+    assert_eq!(defaults.interpolate.as_deref(), Some("linear"));
+    assert_eq!(
+        defaults.style,
+        [
+            "stroke:var(--ink, rgba(239, 68, 68, 0.5))",
+            " stroke-width:6px"
+        ]
+    );
+    for edge in &model.edges {
+        assert_eq!(edge.interpolate.as_deref(), Some("basis"));
+        assert_eq!(
+            edge.style,
+            [
+                "stroke:rgb(239, 68, 68)",
+                "stroke-width:6px",
+                "stroke-dasharray:5,3",
+                " fill:blue",
+                "fill:none",
+            ]
+        );
+    }
+}

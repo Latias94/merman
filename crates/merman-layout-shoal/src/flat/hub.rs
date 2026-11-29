@@ -282,6 +282,14 @@ impl Tail {
             // Keep the opposite contact and its marker lead in the retained part.
             fixed.y -= outward * peer.marker(spec).length;
         }
+        // An expanded caption belongs to the original route at its rank. The overflow
+        // edit may replace the terminal lead, provided the caption stays in the retained leg.
+        if edge
+            .label_center
+            .is_some_and(|label| outward * (label.y - fixed.y) < 0.0)
+        {
+            return Ok(None);
+        }
         fixed.kind = KnotKind::GapBoundary;
         Ok((progress(fixed) > 0.0).then_some(Self {
             cut,
@@ -915,12 +923,11 @@ fn spread_faces(
                 Side::Top => &mut faces[node as usize][End::Target as usize],
                 _ => continue,
             };
-            // A stadium can spill before inline captions are seated. Expanded caption
-            // ranks already own their route sections and must stay attached to them.
+            // A stadium can use its long faces for overflow. Tail::read protects the
+            // occupied caption ranks, while clearance checks their boxes.
             let movable = movable
                 && (spec.label.is_none()
-                    || (edge.label_center.is_none()
-                        && c.nodes[node as usize].contour == ShapeContourHint::Stadium));
+                    || c.nodes[node as usize].contour == ShapeContourHint::Stadium);
             face.add(end.point(&edge.points, 0).x, end.marker(spec), movable);
         }
     }

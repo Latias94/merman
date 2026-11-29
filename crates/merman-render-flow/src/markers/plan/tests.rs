@@ -262,6 +262,44 @@ fn marker_paint_viewports_match_emitted_marker_geometry() {
 }
 
 #[test]
+fn oversized_point_marker_widths_reuse_the_capped_marker_definition() {
+    let work = meter();
+    let mut plan = classic_plan(&work);
+    for (margin, width, height) in [(false, "32", "32"), (true, "42", "56")] {
+        let mut register = |stroke_width| {
+            plan.register_reference(
+                FlowchartMarkerBase::PointEnd,
+                None,
+                margin,
+                FlowchartPointMarkerWidth::new(stroke_width),
+                &work,
+            )
+            .unwrap()
+            .variant_index
+            .unwrap()
+        };
+        let capped = register(12.0);
+        let oversized = register(100.0);
+        let (key, raw_color) = plan.variant(oversized);
+        let mut svg = String::from("<svg>");
+        push_extra_marker(
+            &mut svg,
+            "diagram",
+            "flowchart-v2",
+            key,
+            raw_color,
+            false,
+            MarkerStyle::Classic,
+        );
+        svg.push_str("</svg>");
+        let (marker, _) = marker_and_shape(&svg, None);
+        assert_eq!(attribute(&marker, "markerWidth").as_deref(), Some(width));
+        assert_eq!(attribute(&marker, "markerHeight").as_deref(), Some(height));
+        assert_eq!(oversized, capped);
+    }
+}
+
+#[test]
 fn base_marker_defs_match_mermaid_11_16_1_bytes() {
     let mut defs = String::new();
     push_base_markers(

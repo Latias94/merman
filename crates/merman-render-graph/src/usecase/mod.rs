@@ -411,19 +411,32 @@ fn xhtml_text_line_breaks(xhtml: String) -> Option<String> {
     let document = roxmltree::Document::parse(&wrapped).ok()?;
     let mut fragment = String::new();
     let mut start = ROOT.len();
-    let mut foreign_end = start;
-    // Copy the serialization around the changed text nodes verbatim. A foreign subtree
-    // can contain XHTML integration points, so skip its entire source range.
+    let mut skipped_end = start;
+    // Copy native text elements and foreign subtrees verbatim, including any nested
+    // XHTML integration points.
     for node in document.root_element().descendants().skip(1) {
         let range = node.range();
-        if range.start < foreign_end {
+        if range.start < skipped_end {
             continue;
         }
-        if node.is_element() && node.tag_name().namespace() != Some(XHTML_NS) {
-            foreign_end = range.end;
+        if node.is_element()
+            && (node.tag_name().namespace() != Some(XHTML_NS)
+                || matches!(
+                    node.tag_name().name(),
+                    "textarea"
+                        | "title"
+                        | "option"
+                        | "style"
+                        | "script"
+                        | "xmp"
+                        | "iframe"
+                        | "noscript"
+                ))
+        {
+            skipped_end = range.end;
         } else if node.is_text()
             && let Some(text) = node.text()
-            && (text.contains('\n') || text.contains("\\n"))
+            && (text.contains(['\n', '\r']) || text.contains("\\n"))
         {
             fragment.push_str(&wrapped[start..range.start]);
             write_html_text_lines(&mut fragment, text);
@@ -438,6 +451,13 @@ fn xhtml_text_line_breaks(xhtml: String) -> Option<String> {
 }
 
 fn write_html_text_lines(out: &mut String, text: &str) {
+    let normalized;
+    let text = if text.contains('\r') {
+        normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        &normalized
+    } else {
+        text
+    };
     for (index, line) in normalize_plain_label_line_breaks(text)
         .split('\n')
         .enumerate()
@@ -644,13 +664,28 @@ mod tests {
     }
 
     #[test]
+    fn xhtml_label_breaks_preserve_native_text_elements() {
+        for tag in [
+            "textarea", "title", "option", "style", "script", "xmp", "iframe", "noscript",
+        ] {
+            let native = format!("<{tag}>first\\nsecond\nthird</{tag}>");
+            let xhtml = format!("<p>before\\n{native}\nafter</p>");
+            assert_eq!(
+                xhtml_text_line_breaks(xhtml).as_deref(),
+                Some(format!("<p>before<br/>{native}<br/>after</p>").as_str()),
+                "{tag}",
+            );
+        }
+    }
+
+    #[test]
     fn html_label_conversion_failure_keeps_escaped_text() {
         // An admitted custom HTML tag can still have a name that XML cannot serialize.
-        let sanitized = "<label:part>first\\nsecond</label:part>";
+        let sanitized = "<label:part>first\\nsecond\r\nthird\rfourth\nfifth</label:part>";
         let fragment = html_text_label_fragment(sanitized, &mut |_| Ok(())).unwrap();
         assert_eq!(
             fragment,
-            "<p>&lt;label:part&gt;first<br/>second&lt;/label:part&gt;</p>"
+            "<p>&lt;label:part&gt;first<br/>second<br/>third<br/>fourth<br/>fifth&lt;/label:part&gt;</p>"
         );
     }
 }
