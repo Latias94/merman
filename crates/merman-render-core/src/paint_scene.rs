@@ -401,6 +401,17 @@ impl SceneSvgWriter<'_, '_> {
     fn group(&mut self, index: usize, group: SceneGroup<'_>) -> Result<()> {
         if group.items.is_empty() {
             self.meter.charge_emit_work(1)?;
+            if let Some(effects) = group.effects {
+                if let Some(clip) = effects.clip {
+                    validate_box(clip)?;
+                }
+                if let Some(transform) = effects.transform {
+                    group_transform_values(transform)?;
+                }
+                if let Some(opacity) = effects.opacity {
+                    validate_group_opacity(opacity)?;
+                }
+            }
             return Ok(());
         }
         if let Some(clip) = group.effects.and_then(|effects| effects.clip) {
@@ -442,12 +453,8 @@ impl SceneSvgWriter<'_, '_> {
 
     fn group_clip(&mut self, index: usize, clip: SceneBox) -> Result<()> {
         validate_box(clip)?;
-        let SceneBox {
-            x: left,
-            y: top,
-            width,
-            height,
-        } = clip;
+        let [left, top, width, height] =
+            [clip.x, clip.y, clip.width, clip.height].map(normalize_zero);
         let scope = self.scope;
         self.elements(3)?;
         self.emit(format_args!(
@@ -457,22 +464,15 @@ impl SceneSvgWriter<'_, '_> {
 
     fn group_effect_attributes(&mut self, index: usize, effects: &SceneGroupEffects) -> Result<()> {
         if let Some(transform) = effects.transform {
-            let [[scale_x, skew_y], [skew_x, scale_y]] = transform.columns;
-            let [offset_x, offset_y] = transform.translation;
-            if ![scale_x, skew_y, skew_x, scale_y, offset_x, offset_y]
-                .into_iter()
-                .all(f64::is_finite)
-            {
-                return Err(invalid("non-finite group transform"));
-            }
+            let [scale_x, skew_y, skew_x, scale_y, offset_x, offset_y] =
+                group_transform_values(transform)?.map(normalize_zero);
             self.emit(format_args!(
                 r#" transform="matrix({scale_x} {skew_y} {skew_x} {scale_y} {offset_x} {offset_y})""#
             ))?;
         }
         if let Some(opacity) = effects.opacity {
-            if !(0.0..=1.0).contains(&opacity) {
-                return Err(invalid("invalid group opacity"));
-            }
+            validate_group_opacity(opacity)?;
+            let opacity = normalize_zero(opacity);
             self.emit(format_args!(r#" opacity="{opacity}""#))?;
         }
         if effects.clip.is_some() {
@@ -809,6 +809,29 @@ fn invalid(message: &'static str) -> Error {
     Error::InvalidModel {
         message: format!("compact paint scene: {message}"),
     }
+}
+
+fn group_transform_values(transform: SceneGroupTransform) -> Result<[f64; 6]> {
+    let [[scale_x, skew_y], [skew_x, scale_y]] = transform.columns;
+    let [offset_x, offset_y] = transform.translation;
+    let values = [scale_x, skew_y, skew_x, scale_y, offset_x, offset_y];
+    if values.into_iter().all(f64::is_finite) {
+        Ok(values)
+    } else {
+        Err(invalid("non-finite group transform"))
+    }
+}
+
+fn validate_group_opacity(opacity: f64) -> Result<()> {
+    if (0.0..=1.0).contains(&opacity) {
+        Ok(())
+    } else {
+        Err(invalid("invalid group opacity"))
+    }
+}
+
+fn normalize_zero(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
 }
 
 fn checked_color(color: SceneColor) -> Result<SceneColor> {

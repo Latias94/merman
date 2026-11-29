@@ -470,6 +470,19 @@ fn compact_scene_projects_group_effects_with_local_clip_and_exact_admission() {
         opacity: Some(0.000_000_5),
         clip: Some(clip),
     };
+    let negative_zero_effects = SceneGroupEffects {
+        transform: Some(SceneGroupTransform {
+            columns: [[1.0, -0.0], [-0.0, 1.0]],
+            translation: [-0.0, -0.000_000_5],
+        }),
+        opacity: Some(-0.0),
+        clip: Some(SceneBox {
+            x: -0.0,
+            y: -0.0,
+            width: -0.0,
+            height: -0.0,
+        }),
+    };
     let items = [SceneItem::Rect(SceneRect {
         bounds: VIEW_BOX,
         radius: 0.0,
@@ -484,13 +497,28 @@ fn compact_scene_projects_group_effects_with_local_clip_and_exact_admission() {
         effects,
         items: &items,
     };
-    let groups = [group(Some(&effects)), group(None)];
+    let groups = [
+        group(Some(&effects)),
+        group(None),
+        group(Some(&negative_zero_effects)),
+        SceneGroup {
+            items: &[],
+            ..group(Some(&effects))
+        },
+    ];
     let scene_value = scene(&[], &groups);
     let budget = RenderResourcePolicy::unbounded_for_trusted_input();
     let meter = OperationWorkMeter::new(budget);
     let svg = write_svg(&scene_value, scope(), &meter).unwrap();
+    let without_empty = OperationWorkMeter::new(budget);
+    assert_eq!(
+        write_svg(&scene(&[], &groups[..3]), scope(), &without_empty).unwrap(),
+        svg
+    );
+    assert_eq!(meter.used(), without_empty.used() + 1);
+
     let document = roxmltree::Document::parse(&svg).unwrap();
-    let [clipped, sibling] = document
+    let [clipped, sibling, zero_group] = document
         .root_element()
         .children()
         .filter(|node| node.has_tag_name("g"))
@@ -523,6 +551,20 @@ fn compact_scene_projects_group_effects_with_local_clip_and_exact_admission() {
     for name in ["transform", "opacity", "clip-path"] {
         assert_eq!(sibling.attribute(name), None);
     }
+    assert_eq!(
+        zero_group.attribute("transform"),
+        Some("matrix(1 0 0 1 0 -0.0000005)")
+    );
+    assert_eq!(zero_group.attribute("opacity"), Some("0"));
+    let zero_rect = document
+        .descendants()
+        .find(|node| node.attribute("id") == Some("seq-main-scene-group-clip-2"))
+        .unwrap()
+        .first_element_child()
+        .unwrap();
+    for name in ["x", "y", "width", "height"] {
+        assert_eq!(zero_rect.attribute(name), Some("0"));
+    }
     for (id, exact, name) in [
         (
             ResourceLimitId::MaxSvgElements,
@@ -550,35 +592,57 @@ fn compact_scene_projects_group_effects_with_local_clip_and_exact_admission() {
         ));
     }
 
-    for invalid_effects in [
-        SceneGroupEffects {
-            transform: Some(SceneGroupTransform {
-                translation: [0.0, f64::INFINITY],
-                ..transform
-            }),
-            ..effects
-        },
-        SceneGroupEffects {
-            opacity: Some(1.1),
-            ..effects
-        },
-        SceneGroupEffects {
-            clip: Some(SceneBox {
-                height: -1.0,
-                ..VIEW_BOX
-            }),
-            ..effects
-        },
+    for (invalid_effects, reason, nonempty_work) in [
+        (
+            SceneGroupEffects {
+                transform: Some(SceneGroupTransform {
+                    translation: [0.0, f64::INFINITY],
+                    ..transform
+                }),
+                ..effects
+            },
+            "non-finite group transform",
+            4,
+        ),
+        (
+            SceneGroupEffects {
+                opacity: Some(1.1),
+                ..effects
+            },
+            "invalid group opacity",
+            4,
+        ),
+        (
+            SceneGroupEffects {
+                clip: Some(SceneBox {
+                    height: -1.0,
+                    ..VIEW_BOX
+                }),
+                ..effects
+            },
+            "negative or non-finite length",
+            0,
+        ),
     ] {
-        let groups = [SceneGroup {
-            effects: Some(&invalid_effects),
-            ..groups[0]
-        }];
-        let invalid_scene = scene(&[], &groups);
-        assert!(matches!(
-            write_svg(&invalid_scene, scope(), &OperationWorkMeter::new(budget)),
-            Err(Error::InvalidModel { .. })
-        ));
+        for (items, group_work) in [(&items[..], nonempty_work), (&[][..], 1)] {
+            let groups = [
+                groups[0],
+                groups[1],
+                groups[2],
+                SceneGroup {
+                    effects: Some(&invalid_effects),
+                    items,
+                    ..groups[3]
+                },
+            ];
+            let invalid_meter = OperationWorkMeter::new(budget);
+            assert!(matches!(
+                write_svg(&scene(&[], &groups), scope(), &invalid_meter),
+                Err(Error::InvalidModel { message })
+                    if message.strip_prefix("compact paint scene: ") == Some(reason)
+            ));
+            assert_eq!(invalid_meter.used(), without_empty.used() + group_work);
+        }
     }
 }
 
