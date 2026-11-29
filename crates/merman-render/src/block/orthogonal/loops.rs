@@ -383,13 +383,14 @@ fn plan_exterior_loop(
             {
                 return None;
             }
-            let anchor = Terminal::on_runway(contact, body, side, 0.0, footprint.outset);
+            let anchor = Terminal::on_runway(contact, body, side, 0.0, footprint.outset, false);
             Some(Terminal {
                 contact: RoutePoint::new(contact.x, contact.y, side.axis()),
                 anchor: RoutePoint::new(anchor.x, anchor.y, side.axis()),
                 side,
                 reference,
                 marker,
+                inward: false,
             })
         });
         let [Some(a), Some(b)] = ends else { continue };
@@ -900,6 +901,7 @@ mod tests {
             occurrence,
             index: occurrence,
             bodies: [0, 0],
+            enclosing_slot: None,
         }
     }
 

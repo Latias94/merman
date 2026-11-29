@@ -69,6 +69,130 @@ fn placed_with_spacing(
 }
 
 #[test]
+fn child_and_composite_share_a_short_interior_runway() {
+    for (connection, outer_slot) in [("A --> zone", 1), ("zone --> A", 0)] {
+        let source = format!(
+            "---\nconfig: {{layout: shoal}}\n---\n\
+             block\ncolumns 1\nblock:zone\ncolumns 2\nA B\nend\n{connection}\n"
+        );
+        let (model, mut layout, typography, meter) = placed_with_spacing(&source, None, true);
+        let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+        let route = routes[0].as_ref().expect("a direct interior route");
+        assert_enclosing_terminals(&model, &layout, route, outer_slot);
+        let points = &layout.edges[0].points;
+        let direct = to_point(points.first().unwrap()) - to_point(points.last().unwrap());
+        assert!(
+            (direct.hypot() - 8.0).abs() < 1e-6,
+            "{connection}: {points:?}"
+        );
+        assert_eq!(points.len(), 2);
+    }
+}
+
+#[test]
+fn descendant_routes_inside_its_ancestor_and_around_siblings_and_title() {
+    let source = concat!(
+        "---\nconfig: {layout: shoal, block: {padding: 26}}\n---\n",
+        "block\ncolumns 1\nblock:zone[\"Release controls\"]\ncolumns 3\n",
+        "P Q R\nL block:inner\nA((\"Deploy\"))\nend\nM\nS T U\nend\n",
+        "A -- \"Approval\" --> zone\n",
+    );
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let (model, mut layout, typography, meter) =
+        placed_with_spacing(source, Some(studio.family("block")), true);
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    let route = routes[0].as_ref().expect("an interior detour");
+    let path = assert_enclosing_terminals(&model, &layout, route, 1);
+    assert!(layout.edges[0].points.len() > 2);
+    assert_simple_orthogonal("A --> zone", &layout.edges[0].points);
+    let title = layout.nodes.iter().find(|node| node.id == "zone").unwrap();
+    let group = layout
+        .shape_geometries
+        .iter()
+        .find(|shape| shape.id == "zone")
+        .unwrap();
+    let title_height = title.label_height.unwrap();
+    let title_box = Rect::from_center_size(
+        (title.x, shape_box(group).y0 + 26.0 + title_height / 2.0),
+        (title.label_width.unwrap(), title_height),
+    );
+    let caption = label_box(layout.edges[0].label.as_ref().unwrap());
+    assert_eq!(caption.intersect(shape_box(group)), caption);
+    assert!(
+        path.segments()
+            .any(|segment| caption.contains(segment.start()))
+    );
+    let siblings = layout.shape_geometries.iter().filter_map(|shape| {
+        (!["A", "inner", "zone"].contains(&shape.id.as_str())).then_some(shape_box(shape))
+    });
+    for obstacle in siblings.chain([title_box]) {
+        assert!(!intersects(caption, obstacle));
+        for segment in path.segments() {
+            assert!(!obstacle.contains(segment.start()));
+            assert!(obstacle.path_segments(0.0).all(|side| {
+                segment
+                    .intersect_line(Line::new(side.start(), side.end()))
+                    .is_empty()
+            }));
+        }
+    }
+}
+
+fn assert_enclosing_terminals(
+    model: &BlockDiagramRenderModel,
+    layout: &BlockDiagramLayout,
+    route: &BlockOrthogonalRoute,
+    outer_slot: usize,
+) -> BezPath {
+    let link = &layout.edges[0];
+    let shapes = [&link.from, &link.to].map(|id| {
+        layout
+            .shape_geometries
+            .iter()
+            .find(|shape| &shape.id == id)
+            .unwrap()
+    });
+    let hull = shape_box(shapes[outer_slot]).inflate(1e-6, 1e-6);
+    assert!(
+        link.points
+            .iter()
+            .all(|point| hull.contains(to_point(point)))
+    );
+    let path = BezPath::from_svg(&route.path).unwrap();
+    assert_eq!(path.bounding_box().intersect(hull), path.bounding_box());
+    let first = path.segments().next().unwrap();
+    let last = path.segments().last().unwrap();
+    let tips = [first.start(), last.end()];
+    let directions = [first.end() - tips[0], last.start() - tips[1]];
+    let contacts = [link.points.first().unwrap(), link.points.last().unwrap()].map(to_point);
+    for slot in 0..2 {
+        let normal_from_outline = directions[slot].normalize();
+        let normal_to_face = if slot == outer_slot {
+            -normal_from_outline
+        } else {
+            normal_from_outline
+        };
+        let side = SIDES
+            .into_iter()
+            .find(|&side| (normal(side) - normal_to_face).hypot() < 1e-6)
+            .expect("an orthogonal terminal tangent");
+        let contact = contacts[slot];
+        let contour = shapes[slot]
+            .face_contact(side, across_coordinate(contact, side))
+            .unwrap();
+        assert!((contact - to_point(&contour)).hypot() < 1e-6);
+        let trim = edge_marker_geometry(&model.edges[0], slot == 0)
+            .map_or(0.0, |marker| marker.routing.trim);
+        let reference = contact + normal_from_outline * trim;
+        assert!((tips[slot] - reference).hypot() < 1e-6);
+        assert!((to_point(&route.marker_refs[slot]) - reference).hypot() < 1e-6);
+    }
+    path
+}
+
+#[test]
 fn cramped_grid_edges_keep_the_original_points_and_caption() {
     let studio = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
@@ -412,7 +536,7 @@ fn a_caption_prefers_an_adjacent_seat_that_leaves_a_foreign_shaft_clear() {
         width: 24.0,
         height: 16.0,
     };
-    let seat = captions::seat_on_route(&shaft, &label, 0, &[], &[foreign], 2.0, &mut work)
+    let seat = captions::seat_on_route(&shaft, &label, 0, &[], &[foreign], (2.0, None), &mut work)
         .unwrap()
         .unwrap();
     assert!(!intersects(label_box(&seat).inflate(2.0, 2.0), foreign.1));
@@ -470,6 +594,7 @@ fn rounded_corner_avoids_a_caption_that_keeps_its_grid_seat() {
 #[test]
 fn terminal_may_leave_only_its_own_text_behind_the_contact_plane() {
     let end = Terminal {
+        inward: false,
         contact: RoutePoint::new(3.0, 0.0, Axis::Horizontal),
         side: Side::Right,
         anchor: RoutePoint::new(15.0, 0.0, Axis::Horizontal),
@@ -916,7 +1041,7 @@ fn restoring_failed_routes_evicts_conflicts_without_stale_markers() {
         let ends = [0, 1].map(|index| {
             let mut shape = layout.shape_geometries[index].clone();
             shape.allocated.y += offset;
-            Terminal::new(&shape, shape_box(&shape), Side::Top, None, 2.0, None).unwrap()
+            Terminal::new(&shape, shape_box(&shape), Side::Top, None, 2.0, None, false).unwrap()
         });
         let anchors = ends.each_ref().map(|end| end.anchor);
         Request {
@@ -924,6 +1049,7 @@ fn restoring_failed_routes_evicts_conflicts_without_stale_markers() {
                 index: 0,
                 occurrence,
                 bodies: [0, 1],
+                enclosing_slot: None,
             },
             ends,
             label: None,
@@ -986,7 +1112,7 @@ fn off_center_circle_anchors_clear_the_inflated_bounding_box() {
         (Side::Bottom, 64.0),
         (Side::Left, 84.0),
     ] {
-        let end = Terminal::new(&shape, body, side, None, margin, Some(across)).unwrap();
+        let end = Terminal::new(&shape, body, side, None, margin, Some(across), false).unwrap();
         let anchor = knot_point(end.anchor);
         let expected = match side {
             Side::Top => Point::new(across, bounds.y0.next_down()),
@@ -998,6 +1124,17 @@ fn off_center_circle_anchors_clear_the_inflated_bounding_box() {
             anchor, expected,
             "{side:?} shares the centered anchor plane"
         );
-        assert!(Terminal::new(&shape, body, side, Some(marker), margin, Some(across)).is_none());
+        assert!(
+            Terminal::new(
+                &shape,
+                body,
+                side,
+                Some(marker),
+                margin,
+                Some(across),
+                false
+            )
+            .is_none()
+        );
     }
 }

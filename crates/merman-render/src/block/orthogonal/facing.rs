@@ -2,7 +2,8 @@ use super::{
     BlockDiagramLayout, BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary, BlockShapeGeometry,
     EdgePlacement, LabelPass, LayoutLabel, OperationLayoutWorkControl, Rect, Request, Reservations,
     Result, RoutePoint, Side, SolvedRequest, Spacing, Terminal, Wall, clear_pair, contact_work,
-    edge_marker_geometry, intersects, knot_point, label_box, minimum_pitch, route_paint,
+    containment, edge_marker_geometry, intersects, knot_point, label_box, minimum_pitch,
+    route_paint,
 };
 use merman_render_core::route_paint::ObstacleOwner;
 use std::collections::HashMap;
@@ -50,23 +51,46 @@ pub(super) fn place(
         })
         .collect();
     for (&placement, facing) in placements.iter().zip(facing) {
-        let Some(facing) = facing else { continue };
-        let group = groups.get_mut(&facing.nodes).unwrap();
         let occurrence = placement.occurrence;
-        let result = facing.route(
-            placement,
-            &model.edges[occurrence],
-            layout.edges[placement.index].label.as_ref(),
-            shapes,
-            bounds,
-            walls,
-            reservations,
-            group,
-            margin,
-            work,
-        )?;
-        group.next += 1;
+        let edge = &model.edges[occurrence];
+        let label = layout.edges[placement.index].label.as_ref();
+        let result = if let Some(facing) = facing {
+            let group = groups.get_mut(&facing.nodes).unwrap();
+            let result = facing.route(
+                placement,
+                edge,
+                label,
+                shapes,
+                bounds,
+                walls,
+                reservations,
+                group,
+                margin,
+                work,
+            )?;
+            group.next += 1;
+            result
+        } else if let Some(outer) = placement.enclosing_slot
+            && label.is_none()
+        {
+            containment::straight(
+                placement,
+                outer,
+                edge,
+                shapes,
+                bounds,
+                walls,
+                reservations,
+                margin,
+                work,
+            )?
+            .map(|request| (request.solve(std::iter::empty()), None))
+        } else {
+            None
+        };
         if let Some((route, caption)) = result {
+            let mut route = route;
+            route.reserved_shaft = true;
             reservations.reserve(&route.request, margin, work)?;
             work.charge_adapter(route.points.len())?;
             walls.extend(route.shafts());
@@ -93,6 +117,9 @@ impl Facing {
         shapes: &[BlockShapeGeometry],
         bounds: &[Rect],
     ) -> Option<Self> {
+        if placement.enclosure().is_some() {
+            return None;
+        }
         let [a, b] = placement.bodies;
         let [from, to] = [a, b].map(|body| bounds[body as usize]);
         let [left, right] = if from.x1 <= to.x0 {
@@ -183,6 +210,7 @@ impl Facing {
                 markers[slot],
                 margin,
                 Some(lane),
+                false,
             )
         });
         let (Some(a), Some(b)) = (a, b) else {
@@ -356,8 +384,7 @@ impl Facing {
                 ends,
                 label: caption.as_ref().map(|_| LabelPass(pass)),
             };
-            let mut route = request.solve(inner.into_iter());
-            route.facing_lane = true;
+            let route = request.solve(inner.into_iter());
             work.charge_adapter(route.points.len())?;
             return Ok(Some((route, caption)));
         }

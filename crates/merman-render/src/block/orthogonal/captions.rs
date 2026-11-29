@@ -1,6 +1,6 @@
 use super::{
     EdgePlacement, LabelPass, LayoutLabel, OperationLayoutWorkControl, Point, Rect, Result,
-    RoutePoint, Wall, intersects, knot_point, label_box,
+    RoutePoint, Wall, containment, intersects, knot_point, label_box,
 };
 use crate::model::LayoutEdge;
 use kurbo::Vec2;
@@ -13,7 +13,7 @@ pub(super) fn seat_on_route(
     occurrence: usize,
     walls: &[Wall],
     shafts: &[(usize, Rect)],
-    margin: f64,
+    (margin, frame): (f64, Option<Rect>),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<LayoutLabel>> {
     let mut best = None;
@@ -68,6 +68,9 @@ pub(super) fn seat_on_route(
                     ..label.clone()
                 };
                 let area = label_box(&proposed).inflate(margin, margin);
+                if frame.is_some_and(|frame| !containment::encloses(frame, area)) {
+                    continue;
+                }
                 work.charge_adapter(walls.len())?;
                 if !walls.iter().any(|wall| {
                     wall.owner != ObstacleOwner::EdgeLabel(occurrence)

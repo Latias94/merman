@@ -43,15 +43,22 @@ pub(super) fn grid_edges(
     work.charge_adapter(fixed.len())?;
     let fixed = Bvh::build_controlled(fixed.to_vec(), |wall| rect_bounds(wall.rect), work)
         .map_err(|error| work.map_shoal_error(error))?;
-    for &EdgePlacement {
-        occurrence,
-        index,
-        bodies,
-    } in placements
-    {
+    for &placement in placements {
+        let EdgePlacement {
+            occurrence,
+            index,
+            bodies,
+            ..
+        } = placement;
         let edge = &model.edges[occurrence];
         let [start, end] = [true, false].map(|start| edge_marker_geometry(edge, start));
         let grid = &mut fallback[occurrence];
+        if placement.enclosure().is_some() {
+            // The compatibility path addresses the ancestor's outer face.
+            // Its terminals cannot reserve ink for an interior route.
+            grid.blocked = true;
+            continue;
+        }
         let edge_layout = &layout.edges[index];
         work.charge_adapter(edge_layout.points.len())?;
         for body in bodies {
