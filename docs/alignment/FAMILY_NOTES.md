@@ -858,10 +858,11 @@ Owners: [layout](../../crates/merman-render-charts/src/radar/layout.rs),
 ## Railroad
 
 `railroad`, `railroadEbnf`, `railroadAbnf`, and `railroadPeg` share typed layout and rendering.
-Parsed `compactMode`, `showMarkers`, repetition separators, and maximum repetition metadata do
-not gain drawing effects that the selected upstream renderer omits. Browser text-bbox differences
-belong to the shared root diagnostic boundary; fixed width floors and fixture-specific roots are
-not valid substitutes for measurement.
+Mermaid compatibility follows the selected renderer for `compactMode`, `showMarkers`, repetition
+separators, and repeat tracks. Theme v2 places measured counts below the return track for exact,
+bounded, and higher-minimum ABNF repetitions. Choice tracks fit the vertical arc radius to the gap
+available between the rule baseline and each branch. Browser text-bbox differences belong to the
+shared root diagnostic boundary.
 
 Owners: [Railroad layout](../../crates/merman-render-structured/src/railroad/layout.rs),
 [parser tests](../../crates/merman-core/src/tests/railroad.rs), and

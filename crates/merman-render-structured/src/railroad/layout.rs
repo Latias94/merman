@@ -179,9 +179,9 @@ fn layout_expr(
             layout_choice(alternatives, style, measurer)
         }
         RailroadAstNode::Optional { element, .. } => layout_optional(element, style, measurer),
-        RailroadAstNode::Repetition { element, min, .. } => {
-            layout_repetition(element, *min, style, measurer)
-        }
+        RailroadAstNode::Repetition {
+            element, min, max, ..
+        } => layout_repetition(element, *min, *max, style, measurer),
     }
 }
 
@@ -334,49 +334,21 @@ fn layout_choice(
         let elem_center_y = elem_y + child.up;
         let elem_x = arc_radius * 2.0 + (max_width - child.width) / 2.0;
         let is_center = same_layout_coordinate(elem_center_y, center_y);
-        let below_center = !is_center && elem_center_y > center_y;
         let left_path = if is_center {
             PathBuilder::new()
                 .move_to(0.0, center_y)
                 .line_to(elem_x, elem_center_y)
                 .build()
         } else {
-            PathBuilder::new()
-                .move_to(0.0, center_y)
-                .arc_to(
-                    arc_radius,
-                    arc_radius,
-                    0.0,
-                    false,
-                    below_center,
-                    arc_radius,
-                    center_y
-                        + if below_center {
-                            arc_radius
-                        } else {
-                            -arc_radius
-                        },
-                )
-                .line_to(
-                    arc_radius,
-                    elem_center_y
-                        - if below_center {
-                            arc_radius
-                        } else {
-                            -arc_radius
-                        },
-                )
-                .arc_to(
-                    arc_radius,
-                    arc_radius,
-                    0.0,
-                    false,
-                    !below_center,
-                    arc_radius * 2.0,
-                    elem_center_y,
-                )
-                .line_to(elem_x, elem_center_y)
-                .build()
+            choice_turn(
+                PathBuilder::new().move_to(0.0, center_y),
+                [arc_radius, arc_radius * 2.0],
+                center_y,
+                elem_center_y,
+                arc_radius,
+            )
+            .line_to(elem_x, elem_center_y)
+            .build()
         };
         let left_path = railroad_path(left_path);
         out.paths.push(left_path.clone());
@@ -389,42 +361,16 @@ fn layout_choice(
                 .line_to(total_width, center_y)
                 .build()
         } else {
-            PathBuilder::new()
-                .move_to(right_start, elem_center_y)
-                .line_to(right_lane_x, elem_center_y)
-                .arc_to(
-                    arc_radius,
-                    arc_radius,
-                    0.0,
-                    false,
-                    !below_center,
-                    total_width - arc_radius,
-                    elem_center_y
-                        + if below_center {
-                            -arc_radius
-                        } else {
-                            arc_radius
-                        },
-                )
-                .line_to(
-                    total_width - arc_radius,
-                    center_y
-                        + if below_center {
-                            arc_radius
-                        } else {
-                            -arc_radius
-                        },
-                )
-                .arc_to(
-                    arc_radius,
-                    arc_radius,
-                    0.0,
-                    false,
-                    below_center,
-                    total_width,
-                    center_y,
-                )
-                .build()
+            choice_turn(
+                PathBuilder::new()
+                    .move_to(right_start, elem_center_y)
+                    .line_to(right_lane_x, elem_center_y),
+                [total_width - arc_radius, total_width],
+                elem_center_y,
+                center_y,
+                arc_radius,
+            )
+            .build()
         };
         let right_path = railroad_path(right_path);
         out.paths.push(right_path.clone());
@@ -444,6 +390,28 @@ fn layout_choice(
     }
 
     out
+}
+
+fn choice_turn(
+    path: PathBuilder,
+    [mid_x, end_x]: [f64; 2],
+    from_y: f64,
+    to_y: f64,
+    radius: f64,
+) -> PathBuilder {
+    let down = to_y > from_y;
+    let half_gap = (to_y - from_y).abs() / 2.0;
+    let radius_y = radius.min(half_gap);
+    let (first_y, second_y) = if half_gap < radius {
+        let middle = from_y.midpoint(to_y);
+        (middle, middle)
+    } else {
+        let step = if down { radius } else { -radius };
+        (from_y + step, to_y - step)
+    };
+    path.arc_to(radius, radius_y, 0.0, false, down, mid_x, first_y)
+        .line_to(mid_x, second_y)
+        .arc_to(radius, radius_y, 0.0, false, !down, end_x, to_y)
 }
 
 fn same_layout_coordinate(left: f64, right: f64) -> bool {
@@ -552,16 +520,27 @@ fn layout_optional(
 fn layout_repetition(
     element: &RailroadAstNode,
     min: RailroadRepeatBound,
+    max: RailroadRepeatBound,
     style: &RailroadStyle,
     measurer: &dyn TextMeasurer,
 ) -> ExprLayout {
     let mut inner = layout_expr(element, style, measurer);
+    let count = if style.is_native() {
+        repeat_count(min, max).map(|count| layout_box("repeat-count", &count, style, measurer))
+    } else {
+        None
+    };
     let arc_radius = style.arc_radius;
     let arc_height = arc_radius * 2.0;
-    let total_width = inner.width + arc_radius * 4.0;
+    let body_width = count
+        .as_ref()
+        .map_or(inner.width, |count| inner.width.max(count.width));
+    let total_width = body_width + arc_radius * 4.0;
     let has_bypass = min.is_zero();
-    let total_height = inner.height + arc_height + if has_bypass { arc_height } else { 0.0 };
-    let elem_x = arc_radius * 2.0;
+    let mut total_height = inner.height + arc_height + if has_bypass { arc_height } else { 0.0 };
+    let loop_left = arc_radius * 2.0;
+    let loop_right = loop_left + body_width;
+    let elem_x = loop_left + (body_width - inner.width) / 2.0;
     let elem_y = if has_bypass { arc_height } else { 0.0 };
     let center_y = elem_y + inner.up;
     translate_elements(&mut inner.elements, elem_x, elem_y);
@@ -571,7 +550,7 @@ fn layout_repetition(
     let forward_path = railroad_path(
         PathBuilder::new()
             .move_to(0.0, center_y)
-            .line_to(arc_radius * 2.0, center_y)
+            .line_to(elem_x, center_y)
             .build(),
     );
     paths.push(forward_path.clone());
@@ -586,37 +565,31 @@ fn layout_repetition(
     let loop_y = elem_y + inner.height + arc_radius;
     let loop_path = railroad_path(
         PathBuilder::new()
-            .move_to(elem_x + inner.width, center_y)
+            .move_to(loop_right, center_y)
             .arc_to(
                 arc_radius,
                 arc_radius,
                 0.0,
                 false,
                 true,
-                elem_x + inner.width + arc_radius,
+                loop_right + arc_radius,
                 center_y + arc_radius,
             )
-            .line_to(elem_x + inner.width + arc_radius, loop_y)
+            .line_to(loop_right + arc_radius, loop_y)
             .arc_to(
                 arc_radius,
                 arc_radius,
                 0.0,
                 false,
                 true,
-                elem_x + inner.width,
+                loop_right,
                 loop_y + arc_radius,
             )
-            .line_to(arc_radius * 2.0, loop_y + arc_radius)
+            .line_to(loop_left, loop_y + arc_radius)
             .arc_to(arc_radius, arc_radius, 0.0, false, true, arc_radius, loop_y)
             .line_to(arc_radius, center_y + arc_radius)
             .arc_to(
-                arc_radius,
-                arc_radius,
-                0.0,
-                false,
-                true,
-                arc_radius * 2.0,
-                center_y,
+                arc_radius, arc_radius, 0.0, false, true, loop_left, center_y,
             )
             .build(),
     );
@@ -681,6 +654,14 @@ fn layout_repetition(
     if let Some(path) = bypass_render_path {
         render_children.push(RailroadRenderNode::Path(path));
     }
+    if let Some(mut count) = count {
+        let x = (total_width - count.width) / 2.0;
+        translate_elements(&mut count.elements, x, total_height);
+        count.render_node.set_transform(x, total_height);
+        total_height += count.height;
+        inner.elements.extend(count.elements);
+        render_children.push(count.render_node);
+    }
 
     ExprLayout {
         width: total_width,
@@ -695,6 +676,20 @@ fn layout_repetition(
             children: render_children,
         },
     }
+}
+
+fn repeat_count(min: RailroadRepeatBound, max: RailroadRepeatBound) -> Option<String> {
+    if max.is_infinite() && (min.is_zero() || min.is_one()) {
+        return None;
+    }
+    let minimum = fmt_number(min.as_f64());
+    Some(if min == max {
+        format!("×{minimum}")
+    } else if max.is_infinite() {
+        format!("≥{minimum}")
+    } else {
+        format!("{minimum}–{}", fmt_number(max.as_f64()))
+    })
 }
 
 fn empty_expr() -> ExprLayout {

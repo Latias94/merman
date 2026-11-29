@@ -41,6 +41,10 @@ pub struct RailroadStyle {
 }
 
 impl RailroadStyle {
+    pub(super) const fn is_native(&self) -> bool {
+        self.native_typography.is_some()
+    }
+
     pub(super) fn terminal_font_family(&self) -> &str {
         self.native_typography
             .as_ref()
