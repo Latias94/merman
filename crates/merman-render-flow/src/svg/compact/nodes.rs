@@ -78,6 +78,9 @@ impl CylinderDepth {
             .ok_or_else(|| invalid("missing Flowchart cylinder silhouette"))?;
         self.bounds = shadows.bounds(scene_box(outline.bounding_box() + self.center.to_vec2()));
         self.commands_per_layer = outline.elements().len();
+        if self.commands_per_layer == 0 {
+            return Err(invalid("empty Flowchart cylinder silhouette"));
+        }
         let count = self
             .commands_per_layer
             .checked_mul(layer_count)
@@ -179,13 +182,14 @@ impl NodeContour {
         contours: &'a Contours,
         depth: &mut Vec<SceneItem<'a>>,
         shadows: HardShadows<'_>,
-    ) -> Rect {
+    ) -> Result<Rect> {
         #[cfg(feature = "layout-shoal")]
         if let Geometry::Cylinder(index) = self.geometry {
             let cylinder = contours.cylinders[index]
                 .depth
                 .as_ref()
-                .expect("a canonical cylinder has a depth contour");
+                .filter(|cylinder| cylinder.commands_per_layer > 0)
+                .ok_or_else(|| invalid("missing prepared Flowchart cylinder shadow"))?;
             depth.extend(
                 cylinder
                     .commands
@@ -193,14 +197,14 @@ impl NodeContour {
                     .zip(shadows.layers())
                     .map(|(commands, (_, paint))| node_path(commands, paint)),
             );
-            return self.bounds().union(cylinder.bounds);
+            return Ok(self.bounds().union(cylinder.bounds));
         }
         depth.extend(
             shadows
                 .layers()
                 .map(|(offset, paint)| self.item(contours, paint, offset)),
         );
-        shadows.bounds(self.bounds)
+        Ok(shadows.bounds(self.bounds))
     }
 
     fn bounds(&self) -> Rect {
@@ -778,7 +782,7 @@ impl<'a> PreparedNodes<'a> {
                     .map(SceneItem::Text),
             );
             let geometry = if node.casts_shadow && layer_count != 0 {
-                contour.append_shadows(&self.contours, depth, shadows)
+                contour.append_shadows(&self.contours, depth, shadows)?
             } else {
                 contour.bounds()
             };
