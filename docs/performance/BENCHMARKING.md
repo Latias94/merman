@@ -329,10 +329,12 @@ verified semantic projection. The [three-family embedding recipe](../../tools/be
 records how the historical run retained raw and stripped executables and verified the
 consumed outputs from the typed parser.
 
-The `profile_render` example reports SVG emission time for `--stage render`. Each sample starts
-after layout and artifact preparation. Whole-process profiles still include that setup, so compare
-the `profile_render::emit_prepared_svg` subtree with Criterion's `render/*` group. Use `--layout`
-to select the default site backend from `dagre`, `elk`, and `shoal`.
+The `profile_render` example reports SVG emission time for `--stage render`. It prepares a batch
+of single-use artifacts before starting the emission timer. The default batch holds one artifact.
+`--batch-size N` amortizes the timer across `N` emissions and retains `N` artifacts during setup.
+Whole-process profiles include setup between batches. Use the `profile_render::emit_prepared_svg`
+subtree for emission attribution and `--layout` to select the default site backend from `dagre`,
+`elk`, and `shoal`.
 
 ### Theme compilation and discovery
 
