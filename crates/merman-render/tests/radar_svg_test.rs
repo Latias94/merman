@@ -12,6 +12,7 @@ use merman_render::resources::{
     RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
+use std::fmt::Write as _;
 
 fn radar_stylesheet(svg: &str) -> &str {
     svg.split_once("<style>")
@@ -116,6 +117,86 @@ fn radar_svg_skips_mismatched_curves_and_preserves_authored_series_indices() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn radar_classic_paints_all_series_and_uses_the_direct_axis_color_for_text() {
+    let mut source = String::from(
+        "---\nconfig:\n  radar:\n    axisColor: '#ff0066'\n---\nradar-beta\naxis A,B,C\n",
+    );
+    for index in 0..14 {
+        writeln!(source, "curve Series{index}{{1,2,3}}").unwrap();
+    }
+    let svg = render_radar_svg_from_text(&source);
+    let css = radar_stylesheet(&svg);
+    assert!(css.contains(".radarAxisLabel{color:#ff0066;fill:#ff0066;}"));
+    for index in 0..14 {
+        assert!(css.contains(&format!(".radarCurve-{index}{{color:")));
+        assert!(css.contains(&format!(".radarLegendBox-{index}{{fill:")));
+    }
+}
+
+#[test]
+fn radar_moves_the_legend_outside_the_spokes_and_contains_its_last_row() {
+    for (number, expected_x_viewport) in [(14, 700.0), (1, 120.0)] {
+        let mut source = if number == 1 {
+            "---\nconfig:\n  radar: { width: 120, marginLeft: 0, marginRight: 0 }\n---\n".to_owned()
+        } else {
+            String::new()
+        };
+        source.push_str("radar-beta\naxis North,East,South,West\nshowLegend true\n");
+        for index in 0..number {
+            writeln!(
+                source,
+                "curve Series{index}[\"Load channel {index}\"]{{1,2,3,4}}"
+            )
+            .unwrap();
+        }
+        let svg = render_radar_svg_from_text(&source);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let viewbox = document.root_element().attribute("viewBox").unwrap();
+        let dimensions: Vec<f64> = viewbox
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+        let translations = |transform: &str| {
+            let inner = transform
+                .strip_prefix("translate(")
+                .unwrap()
+                .strip_suffix(')')
+                .unwrap();
+            let (x, y) = inner.split_once(',').unwrap();
+            (
+                x.trim().parse::<f64>().unwrap(),
+                y.trim().parse::<f64>().unwrap(),
+            )
+        };
+        let right_spoke = document
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("radarAxisLine"))
+            .map(|node| node.attribute("x2").unwrap().parse::<f64>().unwrap())
+            .fold(0.0, f64::max);
+        let mut count = 0;
+        for label in document
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("radarLegendText"))
+        {
+            let group = label.parent_element().unwrap();
+            let (x, y) = translations(group.attribute("transform").unwrap());
+            let (cx, cy) = translations(
+                group
+                    .parent_element()
+                    .unwrap()
+                    .attribute("transform")
+                    .unwrap(),
+            );
+            assert!(x > right_spoke && x + cx + 16.0 < dimensions[2]);
+            assert!(y + cy >= 0.0 && y + cy + 12.0 <= dimensions[3]);
+            count += 1;
+        }
+        assert_eq!(count, number);
+        assert!(dimensions[2] > expected_x_viewport);
     }
 }
 

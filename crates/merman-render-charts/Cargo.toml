@@ -26,7 +26,7 @@ diagram-quadrant-chart = ["dep:merman-model", "dep:merman-render-core", "dep:mer
 diagram-radar = [
     "dep:cssparser", "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract",
     "dep:ryu-js", "dep:serde", "dep:serde_json", "merman-model/diagram-radar",
-    "merman-render-core/root-svg",
+    "merman-render-core/root-svg", "merman-render-core/text-layout",
 ]
 diagram-sankey = [
     "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:ryu-js",

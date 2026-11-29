@@ -315,8 +315,13 @@ pub fn render_xychart_svg(
                 }
                 let parent = ensure_group_path(&mut arena, &mut groups_by_path, group_texts);
                 let bar_plot_index = plot_group_index(group_texts, "bar-plot-");
+                let bar_series = bar_plot_index.and_then(|plot| model.plots.get(plot));
+                let horizontal = layout.chart_orientation == "horizontal";
 
                 for (mark_index, r) in data.iter().enumerate() {
+                    let missing = bar_series
+                        .and_then(|series| series.data.get(mark_index))
+                        .is_some_and(|(_, value)| value.is_none());
                     let outline = native.zip(bar_plot_index).and_then(|(theme, plot)| {
                         let radius = theme.form.chart.bar_radius;
                         let bounds = Rect::new(r.x, r.y, r.x + r.width, r.y + r.height);
@@ -332,8 +337,10 @@ pub fn render_xychart_svg(
                         shape
                     } else {
                         let mut shape = node("rect");
-                        shape.attr("x", fmt_xy(r.x));
-                        if !r.y.is_nan() {
+                        if !missing || !horizontal {
+                            shape.attr("x", fmt_xy(r.x));
+                        }
+                        if !r.y.is_nan() && (!missing || horizontal) {
                             shape.attr("y", fmt_xy(r.y));
                         }
                         shape.attr("width", fmt_xy(r.width));
@@ -385,8 +392,30 @@ pub fn render_xychart_svg(
                         .map(|(theme, plot)| theme.data.fill_ink(plot).to_string());
                     let data_label_color = native_fill_ink.as_deref().unwrap_or(data_label_color);
                     let bar_data_label_inset_px = XY_CHART_DATA_LABEL_INSET_PX;
-                    let labels =
-                        rect_data_labels(data, &layout.label_data, &layout.chart_orientation);
+                    let native_series = native.and(bar_series);
+                    let native_labels = if let Some(series) = native_series {
+                        context.work_meter.charge_emit_work(series.data.len())?;
+                        Some(
+                            series
+                                .data
+                                .iter()
+                                .map(|(_, value)| {
+                                    value
+                                        .map(|number| {
+                                            ryu_js::Buffer::new().format(number).to_owned()
+                                        })
+                                        .unwrap_or_default()
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                    } else {
+                        None
+                    };
+                    let labels = rect_data_labels(
+                        data,
+                        native_labels.as_deref().unwrap_or(&layout.label_data),
+                        &layout.chart_orientation,
+                    );
                     let valid_items = labels.items;
                     let uniform = labels.font_size;
 

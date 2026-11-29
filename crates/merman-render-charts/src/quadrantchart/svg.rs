@@ -122,10 +122,10 @@ pub fn render_quadrantchart_svg(
 }
 
 fn quadrantchart_dominant_baseline(horizontal_pos: &str) -> &'static str {
-    if horizontal_pos == "top" {
-        "hanging"
-    } else {
-        "middle"
+    match horizontal_pos {
+        "top" => "hanging",
+        "bottom" => "text-after-edge",
+        _ => "middle",
     }
 }
 
