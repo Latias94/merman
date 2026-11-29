@@ -1235,7 +1235,7 @@ impl CascadeIndex {
         )
     }
 
-    pub(super) fn resolve_label_for_layout<E>(
+    pub(crate) fn resolve_label_for_layout<E>(
         html: &str,
         style: &TextStyle,
         text_geometry: HtmlTextGeometryDeclarations,
