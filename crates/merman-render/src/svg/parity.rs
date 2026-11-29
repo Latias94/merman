@@ -24,12 +24,6 @@ mod class;
 pub(crate) use class::class_canonical_marker;
 #[cfg(all(test, feature = "all-diagrams"))]
 mod css;
-#[cfg(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-swimlane",
-    feature = "diagram-agentflow"
-))]
-pub(crate) use flowchart::{FlowchartRenderConfig, prepare_flowchart_render_config};
 #[cfg(feature = "diagram-cynefin")]
 mod cynefin;
 #[cfg(feature = "diagram-er")]
@@ -57,9 +51,7 @@ pub(crate) use flowchart::flowchart_marker_metrics;
     feature = "diagram-swimlane",
     feature = "diagram-agentflow"
 ))]
-pub(crate) use flowchart::{
-    FlowchartEdgeStylePlan, FlowchartNodeLayoutView, FlowchartPreparedNodes,
-};
+pub(crate) use flowchart::{FlowchartEdgeStylePlan, FlowchartNodeLayoutView};
 #[cfg(feature = "diagram-gantt")]
 mod gantt;
 #[cfg(all(test, feature = "diagram-info"))]
