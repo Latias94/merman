@@ -48,7 +48,7 @@ pub use block_steps::SequenceBlockLabelBoxMetrics;
 pub use config::SequenceConfigView;
 use constants::SEQUENCE_FRAME_SIDE_PAD_PX;
 pub use constants::SEQUENCE_MESSAGE_WRAP_PADDING_SIDES;
-pub(crate) use constants::self_message_return_y;
+pub(crate) use constants::{SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX, self_message_return_y};
 use math_artifact::{SequenceMathArtifactStore, SequenceMathSidecarBuilder};
 pub use math_artifact::{SequenceMathOccurrence, SequenceMathSidecar};
 #[cfg(test)]
@@ -605,6 +605,8 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
         actor_height: settings.actor_height,
         is_neo: settings.is_neo,
         actor_margin: settings.actor_margin,
+        note_margin: settings.note_margin,
+        right_angles: settings.right_angles,
         label_box_height: settings.label_box_height,
         box_margin: settings.box_margin,
         box_text_margin: settings.box_text_margin,

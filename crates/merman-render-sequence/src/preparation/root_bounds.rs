@@ -111,7 +111,12 @@ pub(super) fn prepare_sequence_root_geometry(
     };
     if let Some(title) = diagram_title.as_ref() {
         bounds.min_x = bounds.min_x.min(title.bounds.min_x);
-        bounds.min_y = bounds.min_y.min(title.bounds.min_y);
+        let top_margin = if ctx.native_title {
+            ctx.diagram_margin_y.max(0.0)
+        } else {
+            0.0
+        };
+        bounds.min_y = bounds.min_y.min(title.bounds.min_y - top_margin);
         bounds.max_x = bounds.max_x.max(title.bounds.max_x);
         bounds.max_y = bounds.max_y.max(title.bounds.max_y);
     }

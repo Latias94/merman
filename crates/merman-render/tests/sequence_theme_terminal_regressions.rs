@@ -350,6 +350,69 @@ fn native_sequence_title_wraps_above_and_centers_on_the_actor_span() {
 }
 
 #[test]
+fn native_sequence_reserves_long_signal_note_and_self_message_spans() {
+    let prose = "Validate every journal and its verification summary before committing the replacement projection";
+    let actors = "participant A\nparticipant Unused\nparticipant B\nparticipant C\n";
+    let render_case = |body: String| {
+        render_with_layout(
+            &format!("sequenceDiagram\n{actors}{body}\n"),
+            json!({"sequence": {"hideUnusedParticipants": true, "wrap": false}}),
+            Some(&native_fixture()),
+            RenderEnvironment::deterministic(),
+        )
+        .1
+    };
+    let actors_for = |layout: &SequenceDiagramLayout| {
+        let actor = |id: &str| {
+            let node = layout.nodes.iter().find(|node| node.id == id).unwrap();
+            (node.x, node.width)
+        };
+        [
+            actor("actor-top-A"),
+            actor("actor-top-B"),
+            actor("actor-top-C"),
+        ]
+    };
+    let short = render_case("A->>B: Ping\nA->>C: Commit".to_owned());
+    let [(short_a, _), _, (short_c, _)] = actors_for(&short);
+    let long = render_case(format!("A->>B: Ping\nA->>C: {prose}"));
+    let [(a, _), _, (c, _)] = actors_for(&long);
+    let signal = long
+        .edges
+        .iter()
+        .find(|edge| edge.id.starts_with("msg-") && edge.to == "C")
+        .unwrap();
+    let label = signal.label.as_ref().unwrap();
+    assert!(c - a > short_c - short_a + 100.0);
+    assert!(label.x - label.width / 2.0 > a && label.x + label.width / 2.0 < c);
+
+    let note = render_case(format!(
+        "A->>B: Ping\nB->>C: Commit\nNote over A,C: {prose}"
+    ));
+    let [(a, _), _, (c, _)] = actors_for(&note);
+    let note_box = note
+        .nodes
+        .iter()
+        .find(|node| node.id.starts_with("note-"))
+        .unwrap();
+    assert!(c - a > short_c - short_a + 100.0);
+    assert!(note_box.x - note_box.width / 2.0 < a && note_box.x + note_box.width / 2.0 > c);
+
+    let self_call = render_case(format!("A->>B: Start\nB->>B: {prose}\nB->>C: Stored"));
+    let [(a, a_width), _, (c, c_width)] = actors_for(&self_call);
+    let label = self_call
+        .edges
+        .iter()
+        .find(|edge| edge.id.starts_with("msg-") && edge.from == "B" && edge.to == "B")
+        .unwrap()
+        .label
+        .as_ref()
+        .unwrap();
+    assert!(label.x - label.width / 2.0 > a + a_width / 2.0);
+    assert!(label.x + label.width / 2.0 < c - c_width / 2.0);
+}
+
+#[test]
 fn studio_sequence_paints_nested_block_backgrounds_over_their_parents() {
     let theme = NativeTheme::new(
         ThemeCompiler::new()

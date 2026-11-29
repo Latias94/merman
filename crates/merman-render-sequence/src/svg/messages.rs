@@ -5,9 +5,9 @@ use super::model::{SequenceSvgMessagePayload, SequenceSvgModel};
 use super::prelude::*;
 use crate::activation::sequence_activation_stack_bounds;
 use crate::preparation::{
-    SEQUENCE_MESSAGE_WRAP_PADDING_SIDES, SequenceDrawnTextNode, SequenceMathHeightMode,
-    measure_sequence_drawn_line_height, self_message_return_y, sequence_drawn_text_style,
-    sequence_drawn_text_y,
+    SEQUENCE_MESSAGE_WRAP_PADDING_SIDES, SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX,
+    SequenceDrawnTextNode, SequenceMathHeightMode, measure_sequence_drawn_line_height,
+    self_message_return_y, sequence_drawn_text_style, sequence_drawn_text_y,
 };
 use merman_model::families::sequence::{
     SequenceCentralDecoration, SequenceMessage, SequenceMessageDirection, SequenceMessageKind,
@@ -139,8 +139,8 @@ pub(super) fn self_message_points(
     } else {
         [
             (p.x, p.y),
-            (p.x + 60.0, p.y - 10.0),
-            (p.x + 60.0, p.y + 30.0),
+            (p.x + SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX, p.y - 10.0),
+            (p.x + SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX, p.y + 30.0),
             (p.x, self_message_return_y(p.y, right_angles)),
         ]
     }
