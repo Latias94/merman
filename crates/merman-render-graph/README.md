@@ -1,8 +1,9 @@
 # merman-render-graph
 
 Rendering for Mermaid graph diagrams. The `diagram-architecture` feature owns Architecture
-presentation and complete SVG emission. `layout-cytoscape` adds the fCoSE adapter. The
-facade selects the backend and supplies the operation context and canonical routes.
+preparation and complete SVG emission. `layout-cytoscape` adds the fCoSE adapter. The
+facade selects the backend and supplies the operation context and canonical routes. Both
+providers retain the same resolved theme for layout measurement and SVG emission.
 
 The `diagram-er` feature owns ER configuration, theme binding, measured labels, layout
 preparation, and complete SVG emission. The bundled Swimlane adapter uses the shared measured

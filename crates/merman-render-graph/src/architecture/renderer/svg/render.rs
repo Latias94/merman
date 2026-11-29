@@ -280,12 +280,13 @@ fn architecture_legacy_bounds<'a>(
 }
 
 pub fn render_architecture_diagram_svg_typed_with_config(
-    layout: &ArchitectureDiagramLayout,
+    artifact: &super::super::ArchitecturePreparedArtifact,
     model: &ArchitectureDiagramModel,
     effective_config: &merman_model::presentation::PresentationConfig,
-    group_theme: &super::super::ArchitectureGroupThemePlan,
     options: &ArchitectureSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
+    let layout = artifact.layout();
+    let group_theme = artifact.group_theme();
     let timing = options.timing;
     let mut timings = RenderTimings::default();
     let total_timer = timing.start();

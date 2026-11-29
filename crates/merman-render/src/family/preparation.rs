@@ -540,49 +540,46 @@ fn prepare_architecture_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
+    use merman_render_graph::architecture::ArchitecturePreparedArtifact;
+
+    let config = &meta.effective_config;
     let native = execution.native_family_theme();
-    let group_theme =
-        crate::architecture::ArchitectureGroupThemePlan::resolve(native, &meta.effective_config);
-    #[cfg(feature = "layout-cytoscape")]
-    let config = meta.effective_config.as_value();
+    let backend = execution.layout_backend();
     #[cfg(feature = "layout-shoal")]
-    if execution.layout_backend() == GraphLayoutBackend::Shoal {
-        let (layout, geometry) = crate::architecture::layout_architecture_shoal(
-            model,
-            &meta.effective_config,
-            &group_theme,
-            execution,
-        )?;
+    if backend == GraphLayoutBackend::Shoal {
+        let (prepared, geometry) =
+            ArchitecturePreparedArtifact::prepare_canonical(config, native, |theme| {
+                // Keep config materialization before Shoal admission in the combined build.
+                #[cfg(feature = "layout-cytoscape")]
+                let _ = config.as_value();
+                crate::architecture::layout_architecture_shoal(model, config, theme, execution)
+            })?;
         return Ok(BuiltinFamilyArtifact::Architecture(Box::new(
             ArchitectureFamilyArtifact {
-                pair: FamilyPair::new(model, layout),
-                group_theme,
+                pair: FamilyPair::new(model, prepared),
                 shoal: Some(geometry),
             },
         )));
     }
     #[cfg(feature = "layout-cytoscape")]
-    if execution.layout_backend() == GraphLayoutBackend::CoseBilkent {
-        let layout = crate::architecture::layout_architecture_diagram_typed(
+    if backend == GraphLayoutBackend::CoseBilkent {
+        let prepared = ArchitecturePreparedArtifact::prepare_fcose(
             model,
             config,
+            native,
             execution.text_measurer(),
             execution.operation_seed(),
             execution.work_meter_ref(),
-            group_theme.native_style().map(|native| &native.layout_text),
         )?;
         return Ok(BuiltinFamilyArtifact::Architecture(Box::new(
             ArchitectureFamilyArtifact {
-                pair: FamilyPair::new(model, layout),
-                group_theme,
+                pair: FamilyPair::new(model, prepared),
                 #[cfg(feature = "layout-shoal")]
                 shoal: None,
             },
         )));
     }
-    Err(execution
-        .layout_backend()
-        .unavailable_for(&meta.diagram_type))
+    Err(backend.unavailable_for(&meta.diagram_type))
 }
 
 #[inline(never)]

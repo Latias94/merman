@@ -1,12 +1,7 @@
 //! Bridges the operation environment and canonical routes to the Architecture writer.
 
-use crate::{
-    DiagramFamilyId, Result, architecture::ArchitectureGroupThemePlan,
-    model::ArchitectureDiagramLayout,
-};
-use merman_model::{
-    families::architecture::ArchitectureDiagramModel, presentation::PresentationConfig,
-};
+use crate::{DiagramFamilyId, Result, family::ArchitectureFamilyArtifact};
+use merman_model::presentation::PresentationConfig;
 use merman_render_core::root_svg::RootedSvg;
 use merman_render_graph::architecture::{self, ArchitectureSvgContext};
 
@@ -15,14 +10,9 @@ use super::SvgExecution;
 #[cfg(all(test, feature = "layout-shoal"))]
 mod shoal_tests;
 
-pub(super) fn render_architecture_diagram_svg_typed_with_config(
-    layout: &ArchitectureDiagramLayout,
-    model: &ArchitectureDiagramModel,
+pub(super) fn render(
+    artifact: &ArchitectureFamilyArtifact<'_>,
     effective_config: &PresentationConfig,
-    group_theme: &ArchitectureGroupThemePlan,
-    #[cfg(feature = "layout-shoal")] shoal_geometry: Option<
-        &crate::architecture::ArchitectureShoalGeometry,
-    >,
     options: &SvgExecution<'_>,
 ) -> Result<RootedSvg> {
     let diagram_id = options.diagram_id_or("architecture");
@@ -35,7 +25,7 @@ pub(super) fn render_architecture_diagram_svg_typed_with_config(
         options.timing(),
     );
     #[cfg(feature = "layout-shoal")]
-    let context = match shoal_geometry {
+    let context = match artifact.shoal() {
         Some(geometry) => {
             let session = options.family.session();
             context.with_shoal(
@@ -47,10 +37,9 @@ pub(super) fn render_architecture_diagram_svg_typed_with_config(
         None => context,
     };
     architecture::render_architecture_diagram_svg_typed_with_config(
-        layout,
-        model,
+        artifact.pair().layout(),
+        artifact.pair().semantic(),
         effective_config,
-        group_theme,
         &context,
     )
 }

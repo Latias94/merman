@@ -1752,7 +1752,7 @@ fn admit_architecture_layout(
     })
 }
 
-pub fn layout_architecture_diagram_typed(
+pub(super) fn layout_architecture_diagram_typed(
     model: &ArchitectureDiagramModel,
     effective_config: &Value,
     text_measurer: &dyn TextMeasurer,

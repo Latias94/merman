@@ -767,15 +767,7 @@ pub(crate) fn render_architecture_family_artifact(
     // Keep the deep-group Architecture path out of the heterogeneous dispatcher so it fits in
     // the renderer's supported low-stack worker budget.
     let execution = SvgExecution::new(options, debug, family_execution)?;
-    let rooted_svg = architecture::render_architecture_diagram_svg_typed_with_config(
-        artifact.pair().layout(),
-        artifact.pair().semantic(),
-        effective_config,
-        artifact.group_theme(),
-        #[cfg(feature = "layout-shoal")]
-        artifact.shoal(),
-        &execution,
-    );
+    let rooted_svg = architecture::render(artifact, effective_config, &execution);
     finish_family_svg(rooted_svg, &execution, effective_config)
 }
 
@@ -875,15 +867,7 @@ fn render_builtin_family_artifact_raw(
             any(feature = "layout-cytoscape", feature = "layout-shoal")
         ))]
         BuiltinFamilyArtifact::Architecture(artifact) => {
-            architecture::render_architecture_diagram_svg_typed_with_config(
-                artifact.pair().layout(),
-                artifact.pair().semantic(),
-                effective_config,
-                artifact.group_theme(),
-                #[cfg(feature = "layout-shoal")]
-                artifact.shoal(),
-                options,
-            )
+            architecture::render(artifact, effective_config, options)
         }
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
         BuiltinFamilyArtifact::Flowchart(artifact) => {

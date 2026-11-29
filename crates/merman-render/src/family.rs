@@ -1037,9 +1037,8 @@ impl<'parsed> StateFamilyArtifact<'parsed> {
 pub(crate) struct ArchitectureFamilyArtifact<'parsed> {
     pair: FamilyPair<
         &'parsed diagrams::architecture::ArchitectureDiagramModel,
-        ArchitectureDiagramLayout,
+        merman_render_graph::architecture::ArchitecturePreparedArtifact,
     >,
-    group_theme: crate::architecture::ArchitectureGroupThemePlan,
     #[cfg(feature = "layout-shoal")]
     shoal: Option<crate::architecture::ArchitectureShoalGeometry>,
 }
@@ -1051,13 +1050,9 @@ impl<'parsed> ArchitectureFamilyArtifact<'parsed> {
         &self,
     ) -> &FamilyPair<
         &'parsed diagrams::architecture::ArchitectureDiagramModel,
-        ArchitectureDiagramLayout,
+        merman_render_graph::architecture::ArchitecturePreparedArtifact,
     > {
         &self.pair
-    }
-
-    pub(crate) const fn group_theme(&self) -> &crate::architecture::ArchitectureGroupThemePlan {
-        &self.group_theme
     }
 
     #[cfg(feature = "layout-shoal")]
@@ -1654,7 +1649,7 @@ impl BuiltinFamilyArtifact<'_> {
             #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
             #[cfg(feature = "diagram-architecture")]
             Self::Architecture(artifact) => {
-                LayoutProjection::ArchitectureDiagram(artifact.pair.layout())
+                LayoutProjection::ArchitectureDiagram(artifact.pair.layout().layout())
             }
             #[cfg(feature = "diagram-class")]
             Self::Class(artifact) => LayoutProjection::ClassDiagram(artifact.pair.layout()),

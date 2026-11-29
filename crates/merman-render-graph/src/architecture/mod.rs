@@ -10,8 +10,6 @@ pub use model::{
 #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
 mod renderer;
 
-#[cfg(feature = "layout-cytoscape")]
-pub use renderer::layout_architecture_diagram_typed;
 #[cfg(feature = "layout-shoal")]
 pub use renderer::{
     ArchitectureCanonicalEdge, ArchitectureCanonicalGroup, ArchitectureCanonicalSvg,
@@ -20,6 +18,6 @@ pub use renderer::{
 #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
 pub use renderer::{
     ArchitectureCssBinding, ArchitectureGroupThemePlan, ArchitectureNativeStyle,
-    ArchitectureSvgContext, ArchitectureTypographyThemePlan,
+    ArchitecturePreparedArtifact, ArchitectureSvgContext, ArchitectureTypographyThemePlan,
     render_architecture_diagram_svg_typed_with_config,
 };
