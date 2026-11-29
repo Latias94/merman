@@ -228,6 +228,7 @@ pub(super) struct SequenceMessageLayoutContext<'a> {
     pub(super) created_actor_index: Option<usize>,
     pub(super) destroyed_from_index: Option<usize>,
     pub(super) destroyed_to_index: Option<usize>,
+    pub(super) mirror_actors: bool,
     pub(super) actor_is_type_width_limited: &'a dyn Fn(&str) -> bool,
     pub(super) checkpoints: SequenceLayoutCheckpoints<'a>,
 }
@@ -373,6 +374,11 @@ pub(super) fn layout_sequence_message(
                 .unwrap_or(f64::NEG_INFINITY),
         );
 
+    let end_y = if is_self && ctx.destroyed_from_index == Some(ctx.msg_idx) {
+        super::self_message_return_y(vertical.line_y, ctx.right_angles)
+    } else {
+        vertical.line_y
+    };
     Ok(Some(SequenceMessageLayout {
         edge: LayoutEdge {
             id: format!("msg-{}", msg.id),
@@ -385,10 +391,7 @@ pub(super) fn layout_sequence_message(
                     x: x1,
                     y: vertical.line_y,
                 },
-                LayoutPoint {
-                    x: x2,
-                    y: vertical.line_y,
-                },
+                LayoutPoint { x: x2, y: end_y },
             ],
             label,
             start_label_left: None,
@@ -469,7 +472,7 @@ fn adjust_created_destroyed_actor_endpoints(
             *req.stopx -= adjustment;
             Some(inserted)
         }
-    } else if req.ctx.destroyed_from_index == Some(req.ctx.msg_idx) {
+    } else if req.ctx.mirror_actors && req.ctx.destroyed_from_index == Some(req.ctx.msg_idx) {
         let adjustment = if (req.ctx.actor_is_type_width_limited)(req.from) {
             ACTOR_TYPE_WIDTH_HALF
         } else {
@@ -492,7 +495,7 @@ fn adjust_created_destroyed_actor_endpoints(
             *req.startx -= adjustment;
             Some(inserted)
         }
-    } else if req.ctx.destroyed_to_index == Some(req.ctx.msg_idx) {
+    } else if req.ctx.mirror_actors && req.ctx.destroyed_to_index == Some(req.ctx.msg_idx) {
         let adjustment = if (req.ctx.actor_is_type_width_limited)(req.to) {
             ACTOR_TYPE_WIDTH_HALF + 3.0
         } else {

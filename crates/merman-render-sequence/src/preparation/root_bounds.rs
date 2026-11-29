@@ -36,6 +36,7 @@ pub(super) struct SequenceRootBoundsContext<'a> {
     pub(super) box_margin: f64,
     pub(super) has_boxes: bool,
     pub(super) mirror_actors: bool,
+    pub(super) native_title: bool,
     pub(super) measurer: &'a dyn TextMeasurer,
     pub(super) base_text_style: &'a TextStyle,
     pub(super) msg_text_style: &'a TextStyle,
@@ -49,12 +50,14 @@ pub(super) struct SequenceRootBoundsContext<'a> {
 #[derive(Debug, Clone, PartialEq)]
 struct SequenceDiagramTitleGeometry {
     placement: SequenceTextLayout,
+    lines: Vec<SequenceTextLayout>,
     bounds: Bounds,
 }
 
 pub(super) struct SequenceRootGeometry {
     pub(super) bounds: Bounds,
     pub(super) diagram_title: Option<SequenceTextLayout>,
+    pub(super) diagram_title_lines: Vec<SequenceTextLayout>,
 }
 
 pub(super) fn prepare_sequence_root_geometry(
@@ -113,9 +116,13 @@ pub(super) fn prepare_sequence_root_geometry(
         bounds.max_y = bounds.max_y.max(title.bounds.max_y);
     }
 
+    let (diagram_title, diagram_title_lines) = diagram_title
+        .map(|title| (Some(title.placement), title.lines))
+        .unwrap_or_default();
     Ok(SequenceRootGeometry {
         bounds,
-        diagram_title: diagram_title.map(|title| title.placement),
+        diagram_title,
+        diagram_title_lines,
     })
 }
 
@@ -126,6 +133,9 @@ fn prepare_diagram_title_geometry(
     let Some(text) = ctx.diagram_title else {
         return Ok(None);
     };
+    if ctx.native_title {
+        return prepare_native_title(ctx, bounds_box, text).map(Some);
+    }
     let x = (bounds_box.stop_x - bounds_box.start_x) / 2.0 - 2.0 * ctx.diagram_margin_x;
     let y = -25.0;
     ctx.checkpoints.checkpoint()?;
@@ -152,6 +162,7 @@ fn prepare_diagram_title_geometry(
             x,
             y,
         },
+        lines: Vec::new(),
         bounds: Bounds {
             min_x: center - left,
             min_y: y - ascent,
@@ -159,6 +170,82 @@ fn prepare_diagram_title_geometry(
             max_y: y + descent,
         },
     }))
+}
+
+fn prepare_native_title(
+    ctx: &SequenceRootBoundsContext<'_>,
+    horizontal: &ActorHorizontalBounds,
+    text: &str,
+) -> Result<SequenceDiagramTitleGeometry> {
+    let x = horizontal.start_x.midpoint(horizontal.stop_x);
+    let width = (horizontal.stop_x - horizontal.start_x).max(ctx.actor_width_min);
+    let (left, right) = ctx
+        .measurer
+        .measure_svg_title_bbox_x(text, ctx.base_text_style);
+    ctx.checkpoints.checkpoint()?;
+    let mut lines = if left + right > width {
+        // The Mermaid wrapper can measure growing prefixes. Reserve its existing work bound
+        // before the first wrapped pass, only when the title actually requires wrapping.
+        let meter = ctx.checkpoints.work_meter;
+        let work = text
+            .len()
+            .checked_mul(text.len())
+            .ok_or_else(|| meter.arithmetic_overflow())?;
+        meter.charge(work)?;
+        super::wrap_sequence_label_like_mermaid_lines(
+            text,
+            ctx.measurer,
+            ctx.base_text_style,
+            width,
+            ctx.checkpoints.text(),
+        )?
+    } else {
+        vec![text.to_owned()]
+    };
+    if lines.is_empty() {
+        lines.push(text.to_owned());
+    }
+    let mut top: f64 = 0.0;
+    for (index, node) in ctx.nodes.iter().enumerate() {
+        ctx.checkpoints.checkpoint_loop(index)?;
+        top = top.min(node.y - node.height / 2.0);
+    }
+    let gap = ctx.diagram_margin_y.max(6.0);
+    let mut bottom = top - gap;
+    let compatibility = svg_title_bbox_vertical_extents_px(ctx.base_text_style);
+    let mut bounds = Bounds {
+        min_x: x,
+        max_x: x,
+        min_y: bottom,
+        max_y: bottom,
+    };
+    let mut placements = Vec::with_capacity(lines.len());
+    for line in lines.into_iter().rev() {
+        ctx.checkpoints.checkpoint()?;
+        let (left, right) = ctx
+            .measurer
+            .measure_svg_title_bbox_x(&line, ctx.base_text_style);
+        ctx.checkpoints.checkpoint()?;
+        let (ascent, descent) =
+            svg_text_vertical_extents_px(ctx.measurer, &line, ctx.base_text_style, compatibility);
+        let y = bottom - descent;
+        bounds.min_x = bounds.min_x.min(x - left);
+        bounds.max_x = bounds.max_x.max(x + right);
+        bounds.min_y = bounds.min_y.min(y - ascent);
+        placements.push(SequenceTextLayout { text: line, x, y });
+        bottom = y - ascent - gap / 2.0;
+    }
+    placements.reverse();
+    let y = placements.first().map_or(bottom, |line| line.y);
+    Ok(SequenceDiagramTitleGeometry {
+        placement: SequenceTextLayout {
+            text: text.to_owned(),
+            x,
+            y,
+        },
+        bounds,
+        lines: placements,
+    })
 }
 
 fn include_resolved_block_label_box_bounds(

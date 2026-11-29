@@ -64,6 +64,7 @@ pub(super) struct SequenceActorLifecycleContext<'a> {
     pub(super) actor_index: &'a HashMap<&'a str, usize>,
     pub(super) actor_base_heights: &'a [f64],
     pub(super) actor_height: f64,
+    pub(super) mirror_actors: bool,
     pub(super) checkpoints: SequenceLayoutCheckpoints<'a>,
 }
 
@@ -802,31 +803,39 @@ impl<'a> SequenceActorLifecycle<'a> {
     pub(super) fn apply_message_y_adjustment(
         &mut self,
         msg_idx: usize,
-        from: &str,
-        to: &str,
-        line_y: f64,
+        message: &super::messages::SequenceMessageLayout,
+        cursor_y: f64,
     ) -> f64 {
-        // Mermaid updates created/destroyed actor vertical anchors while processing messages and
-        // advances the cursor by half of the actor's pre-render layout height. Type-specific SVG
-        // glyph drawing may later mutate the visual height, but that does not feed back into this
-        // lifecycle cursor adjustment.
+        let (from, to) = (message.edge.from.as_str(), message.edge.to.as_str());
+        let line_y = message.line_y;
+        // Creation and ordinary mirrored destruction use the actor's pre-render height,
+        // as in Mermaid. A hidden footer has no height to reserve.
         if self.created_actor_index(to) == Some(msg_idx) {
-            let h = self.actor_lifecycle_height(to);
             self.created_top_center_y.insert(to.to_string(), line_y);
-            h / 2.0
-        } else if self.destroyed_actor_index(from) == Some(msg_idx) {
-            let h = self.actor_lifecycle_height(from);
-            self.destroyed_bottom_top_y
-                .insert(from.to_string(), line_y - h / 2.0);
-            h / 2.0
-        } else if self.destroyed_actor_index(to) == Some(msg_idx) {
-            let h = self.actor_lifecycle_height(to);
-            self.destroyed_bottom_top_y
-                .insert(to.to_string(), line_y - h / 2.0);
-            h / 2.0
-        } else {
-            0.0
+            return self.actor_lifecycle_height(to) / 2.0;
         }
+        let actor = if self.destroyed_actor_index(from) == Some(msg_idx) {
+            from
+        } else if self.destroyed_actor_index(to) == Some(msg_idx) {
+            to
+        } else {
+            return 0.0;
+        };
+        let height = self.actor_lifecycle_height(actor);
+        let (footer_y, advance) = match (self.ctx.mirror_actors, from == to) {
+            (false, false) => (line_y, 0.0),
+            (false, true) => (message.edge.points[1].y, 0.0),
+            (true, false) => (line_y - height / 2.0, height / 2.0),
+            (true, true) => {
+                // The self-message has a reserved envelope that includes its return marker.
+                // A visible footer starts after it and participates in cursor advancement.
+                let top = message.inserted_bottom_y;
+                (top, (top - cursor_y).max(0.0) + height)
+            }
+        };
+        self.destroyed_bottom_top_y
+            .insert(actor.to_string(), footer_y);
+        advance
     }
 
     pub(super) fn apply_created_top_actor_positions(&self, nodes: &mut [LayoutNode]) -> Result<()> {

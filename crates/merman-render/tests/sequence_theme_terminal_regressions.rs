@@ -301,6 +301,55 @@ fn native_sequence_paints_control_frames_and_measures_actor_labels_with_the_them
 }
 
 #[test]
+fn native_sequence_title_wraps_above_and_centers_on_the_actor_span() {
+    let title = "A long sequence title that keeps its full text clear of the diagram participants";
+    let svg = render(
+        &format!("sequenceDiagram\ntitle {title}\nparticipant A\nA->>A: Retry\n"),
+        json!({}),
+        Some(&native_fixture()),
+        RenderEnvironment::deterministic(),
+    );
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let root = doc.root_element();
+    let view_box: Vec<f64> = root
+        .attribute("viewBox")
+        .unwrap()
+        .split_ascii_whitespace()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    let actor = doc
+        .descendants()
+        .find(|node| node.has_tag_name("rect") && has_class(*node, "actor-top"))
+        .unwrap();
+    let y = |node: roxmltree::Node<'_, '_>| node.attribute("y").unwrap().parse::<f64>().unwrap();
+    let lines: Vec<_> = root
+        .children()
+        .filter(|node| node.has_tag_name("text") && node.attribute("fill") == Some("#154567"))
+        .collect();
+    assert!(lines.len() >= 2);
+    assert!(
+        lines
+            .iter()
+            .all(|line| line.attribute("text-anchor") == Some("middle"))
+    );
+    let middle = view_box[0] + view_box[2] / 2.0;
+    for &line in &lines {
+        let x: f64 = line.attribute("x").unwrap().parse().unwrap();
+        assert!((x - middle).abs() <= 4.0, "{x} vs {middle}");
+        assert!(view_box[1] < y(line) && y(line) < y(actor));
+    }
+    assert!(lines.windows(2).all(|p| y(p[0]) < y(p[1])));
+    assert_eq!(
+        lines
+            .iter()
+            .filter_map(|node| node.text())
+            .collect::<Vec<_>>()
+            .join(" "),
+        title
+    );
+}
+
+#[test]
 fn studio_sequence_paints_nested_block_backgrounds_over_their_parents() {
     let theme = NativeTheme::new(
         ThemeCompiler::new()

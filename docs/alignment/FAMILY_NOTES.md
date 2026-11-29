@@ -884,6 +884,10 @@ rectangle's vertical position and height. Input, upstream SVG, admitted modes an
 remain unchanged. Its differing actor measurements and overall canvas are still bounded residuals,
 not evidence of pixel-identical output.
 
+A destruction signal without mirrored actors terminates at the lifeline instead of reserving an
+invisible actor footer. A visible self-destruction footer sits below the return path. Native Theme
+v2 diagram titles use centered measured lines above the actor row in Full and Compact SVG.
+
 Participant `properties.icon` fragment references follow the selected output security mode.
 Strict-like SVG omits the icon nodes that Mermaid's final sanitizer removes; loose parity SVG
 retains the source fragment reference. Retaining a `use` node does not prove that its symbol ID
