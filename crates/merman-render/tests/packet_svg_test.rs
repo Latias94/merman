@@ -116,6 +116,7 @@ fn packet_direct_input_rejects_impossible_block_ranges() {
 
     for (start, end) in [
         (-1.0, 0.0),
+        (1.0, 0.0),
         (2.0, 0.0),
         (0.0, f64::MAX),
         (f64::NAN, 1.0),
@@ -426,6 +427,172 @@ fn render_packet_with_engine(source: &str, engine: MermaidEngine) -> (PacketDiag
 }
 
 #[test]
+fn packet_excess_padding_preserves_positive_fields_on_the_column_grid() {
+    for order in ["ascending", "descending"] {
+        for padding in [7, 8, 12] {
+            let source = format!(
+                r#"---
+config:
+  packet:
+    bitsPerRow: 4
+    bitWidth: 8
+    bitOrder: {order}
+    paddingX: {padding}
+---
+packet
+0: "A"
+1-2: "B"
+3: "C"
+4-7: "D"
+"#
+            );
+            let (layout, svg) = render_packet(&source);
+            assert_eq!(layout.width, 34.0);
+            assert_eq!(layout.padding_x, 7.0);
+            assert_eq!(layout.words.len(), 2);
+            let starts = if order == "ascending" {
+                [1.0, 9.0, 25.0, 1.0]
+            } else {
+                [25.0, 9.0, 1.0, 1.0]
+            };
+            let expected: Vec<_> = starts.into_iter().zip([1.0, 9.0, 1.0, 25.0]).collect();
+            let positions: Vec<_> = layout
+                .words
+                .iter()
+                .flat_map(|word| &word.blocks)
+                .map(|block| (block.x, block.width))
+                .collect();
+            assert_eq!(positions, expected, "{order}, paddingX={padding}");
+
+            let document = roxmltree::Document::parse(&svg).unwrap();
+            let view_box = document.root_element().attribute("viewBox").unwrap();
+            assert_eq!(view_box.split_ascii_whitespace().nth(2), Some("34"));
+            let rects: Vec<_> = document
+                .descendants()
+                .filter(|node| node.attribute("class") == Some("packetBlock"))
+                .map(|node| {
+                    let number = |name| node.attribute(name).unwrap().parse::<f64>().unwrap();
+                    assert!(number("height") > 0.0);
+                    (number("x"), number("width"))
+                })
+                .collect();
+            assert_eq!(rects, expected, "{order}, paddingX={padding}");
+        }
+    }
+}
+
+#[test]
+fn packet_fractional_field_widths_remain_positive_in_svg() {
+    let (layout, svg) = render_packet(
+        r#"---
+config:
+  packet:
+    bitsPerRow: 1.5
+    bitWidth: 1
+    paddingX: 1
+---
+packet
+0: "A"
+1-2: "B"
+"#,
+    );
+    assert_eq!(layout.padding_x, 0.25);
+    assert_eq!(layout.words[0].blocks[1].width, 0.25);
+    assert!(svg.contains(r#"x="2" y="15" width="0.25" height="32" class="packetBlock""#));
+
+    let (layout, svg) = render_packet(
+        r#"---
+config:
+  packet:
+    bitWidth: 1
+    paddingX: 0.9999999
+---
+packet
+0: "A"
+"#,
+    );
+    let width = layout.words[0].blocks[0].width;
+    assert!(width > 0.0 && width < 1e-6);
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let rect = document
+        .descendants()
+        .find(|node| node.attribute("class") == Some("packetBlock"))
+        .unwrap();
+    assert_eq!(
+        rect.attribute("width").unwrap().parse::<f64>().unwrap(),
+        width
+    );
+}
+
+#[test]
+fn packet_fits_long_labels_without_losing_the_accessible_name() {
+    let long = "Transmission sequence number";
+    let literal = "雪\n<field> & transmission number";
+    let source = format!("packet\n0: \"{long}\"\n1: \"B\"\n2: \"{literal}\"\n");
+    let (layout, svg) = render_packet(&source);
+    let blocks = &layout.words[0].blocks;
+    assert_eq!(blocks[0].label, long);
+    assert_eq!(blocks[2].label, literal);
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let labels: Vec<_> = document
+        .descendants()
+        .filter(|node| node.attribute("class") == Some("packetLabel"))
+        .collect();
+    assert_eq!(labels.len(), 3);
+
+    for (label, original) in [(labels[0], long), (labels[2], literal)] {
+        assert_eq!(label.attribute("role"), Some("img"));
+        assert_eq!(label.attribute("aria-label"), Some(original));
+        let visible = label.text().unwrap();
+        assert!(visible.ends_with('…'));
+        assert!(original.starts_with(visible.trim_end_matches('…')));
+        assert!(visible.chars().count() > 1);
+        assert_eq!(label.attribute("lengthAdjust"), Some("spacingAndGlyphs"));
+        let viewport = label.parent_element().unwrap();
+        assert!(viewport.has_tag_name("svg"));
+        assert_eq!(viewport.attribute("overflow"), Some("hidden"));
+        let rect = viewport.prev_sibling_element().unwrap();
+        assert_eq!(rect.attribute("class"), Some("packetBlock"));
+        for attribute in ["x", "y", "width", "height"] {
+            assert_eq!(viewport.attribute(attribute), rect.attribute(attribute));
+        }
+        assert_eq!(rect.attribute("width"), Some("27"));
+        let length = label
+            .attribute("textLength")
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        assert!(length > 0.0 && length < 27.0);
+    }
+    let short = labels[1];
+    assert_eq!(short.text(), Some("B"));
+    assert_eq!(short.attribute("x"), Some("46.5"));
+    assert!(short.attribute("textLength").is_none());
+    assert!(short.parent_element().unwrap().has_tag_name("g"));
+    assert!(
+        !document
+            .descendants()
+            .any(|node| node.has_tag_name("field"))
+    );
+}
+
+#[test]
+fn packet_mermaid_control_keeps_readable_field_text() {
+    let (layout, svg) = render_packet(include_str!(
+        "../../../fixtures/packet/upstream_packet_single_bits_spec.mmd"
+    ));
+    let blocks = &layout.words[0].blocks;
+    assert_eq!((blocks[0].width, blocks[1].width), (347.0, 27.0));
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let labels: Vec<_> = document
+        .descendants()
+        .filter(|node| node.attribute("class") == Some("packetLabel"))
+        .map(|node| node.text().unwrap())
+        .collect();
+    assert_eq!(labels, ["test", "single"]);
+}
+
+#[test]
 fn packet_explicit_root_font_size_preserves_relative_roles_and_fixed_geometry() {
     let body = "packet\n0-7: \"Header\"\n";
     let (baseline, _) = render_packet(&format!(
@@ -470,7 +637,7 @@ fn packet_explicit_root_font_size_preserves_relative_roles_and_fixed_geometry() 
 
 #[test]
 fn packet_multiline_labels_reach_svg_as_literal_text() {
-    let source = "packet-beta\n0: \"雪\n<node>&%%\"\n1: \"Tail\"\n";
+    let source = "packet-beta\n0-7: \"雪\n<node>&%%\"\n8: \"Tail\"\n";
     for source in [source.to_owned(), source.replace('\n', "\r\n")] {
         let (layout, svg) = render_packet(&source);
         assert_eq!(layout.words[0].blocks.len(), 2);

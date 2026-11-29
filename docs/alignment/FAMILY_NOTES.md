@@ -1071,6 +1071,12 @@ and repeated tick occurrences remain intact. Repeated categories therefore share
 compressing later unique categories. XY Chart always emits a responsive SVG in the selected upstream
 renderer, including when `xyChart.useMaxWidth` is false.
 
+Missing band samples end a line run or occupy an unpainted bar slot with a zero extent. The
+Mermaid DOM gate treats two upstream XY Chart fixtures' `NaN` bar extents as the same unpainted
+slots. This applies to the upstream SVG only, in non-strict modes, for a bare bar rect with its value
+axis origin absent and a finite category position and span. Native themes put multiple bar series
+in separate slots within each category band. The classic theme retains the upstream overlay.
+
 Numeric ranges and plot lists apply ECMAScript whitespace consistently through parsing and
 original-source diagnostics: BOM is permitted padding, while NEL cannot be discarded to make an
 invalid number valid. Numeric token grammar remains separate from JavaScript conversion, as in
