@@ -947,6 +947,103 @@ fn gantt_active_done_labels_preserve_upstream_classes_and_outside_paint_ownershi
 }
 
 #[test]
+fn gantt_wireframe_labels_contrast_with_painted_rows_and_bars() {
+    use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+
+    let source = concat!(
+        "gantt\ndateFormat YYYY-MM-DD\ntodayMarker off\nsection Delivery\n",
+        "Active: active, run, 2024-01-01, 20d\n",
+        "Critical: crit, critical, 2024-01-03, 20d\n",
+        "A long active task label outside an otherwise tiny bar: active, crit, short, 2024-01-04, 1d\n",
+    );
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Blueprint, Some(Appearance::Dark))
+        .unwrap();
+    let canvas = theme.family("gantt").roles.canvas.first_color();
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let rendered = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let node = |id: &str| {
+        doc.descendants()
+            .find(|node| {
+                node.attribute("id")
+                    .is_some_and(|value| value.ends_with(id))
+            })
+            .unwrap()
+    };
+    let attr =
+        |node: roxmltree::Node<'_, '_>, name| node.attribute(name).unwrap().parse::<f64>().unwrap();
+    let color =
+        |node: roxmltree::Node<'_, '_>| Color::parse(node.attribute("fill").unwrap()).unwrap();
+    for (id, outside) in [("run", false), ("critical", false), ("short", true)] {
+        let bar = node(id);
+        let label = node(&format!("{id}-text"));
+        assert_eq!(
+            label
+                .attribute("class")
+                .unwrap()
+                .contains("taskTextOutside"),
+            outside
+        );
+        let y = attr(bar, "y");
+        let row = doc
+            .descendants()
+            .find(|node| {
+                node.attribute("class")
+                    .is_some_and(|value| value.starts_with("section section"))
+                    && attr(*node, "y") <= y
+                    && y < attr(*node, "y") + attr(*node, "height")
+            })
+            .unwrap();
+        let backdrop = color(row).composite(canvas, 1.0);
+        let backdrop = if outside {
+            backdrop
+        } else {
+            color(bar).composite(backdrop, attr(bar, "fill-opacity"))
+        };
+        assert!(
+            color(label).contrast(backdrop) >= 4.5,
+            "{id}: {:?} over {backdrop}",
+            color(label)
+        );
+    }
+}
+
+#[test]
+fn gantt_dark_active_outside_label_uses_readable_outside_ink() {
+    for critical in ["", "crit, "] {
+        let source = format!(
+            "---\nconfig: {{theme: dark}}\n---\ngantt\ndateFormat YYYY-MM-DD\ntodayMarker off\nsection Work\nA long outside label for a short task: active, {critical}short, 2024-01-05, 1d\nLong span: span, 2024-01-01, 100d\n",
+        );
+        let svg = render_gantt_svg_from_text_with_engine(MermaidEngine::new(), &source);
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let label = doc
+            .descendants()
+            .find(|node| {
+                node.attribute("id")
+                    .is_some_and(|id| id.ends_with("-short-text"))
+            })
+            .unwrap();
+        assert!(
+            label
+                .attribute("class")
+                .unwrap()
+                .contains("taskTextOutside")
+        );
+        assert_eq!(label.attribute("style"), Some("fill:#D3D3D3!important"));
+    }
+}
+
+#[test]
 fn gantt_compact_sections_use_javascript_object_key_order_without_reordering_semantics() {
     let source = concat!(
         "---\nconfig:\n  gantt:\n    displayMode: compact\n---\n",
