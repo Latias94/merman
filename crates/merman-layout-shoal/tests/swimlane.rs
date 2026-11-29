@@ -1,8 +1,8 @@
 use merman_layout_shoal::{
     Axis, Direction, EdgeGeometry, EdgeId, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets,
     LayoutError, LayoutScratch, MarkerMetrics, NodeId, NodeSpec, Options, Point, PortSideHint,
-    Rect, RoutePoint, RoutingStyle, Side, Size, WidthPolicy, WorkControl, WorkError, layout,
-    layout_with_control,
+    RankConstraint, Rect, RoutePoint, RoutingStyle, Side, Size, WidthPolicy, WorkControl,
+    WorkError, layout, layout_with_control,
 };
 
 const EPS: f64 = 1e-7;
@@ -38,6 +38,39 @@ fn node(seq: u32, parent: u32) -> NodeSpec {
 
 fn edge(source: impl Into<Endpoint>, target: impl Into<Endpoint>) -> EdgeSpec {
     EdgeSpec::new(source.into(), target.into())
+}
+
+#[test]
+fn rank_constraints_between_lanes_rank_content_without_creating_contacts() {
+    for direction in DIRECTIONS {
+        let mut graph = Graph::default();
+        graph.direction = direction;
+        graph.groups = vec![
+            group(0, None, size(32., 12.)),
+            group(1, None, size(32., 12.)),
+        ];
+        graph.lane_order = vec![GroupId(0), GroupId(1)];
+        graph.nodes = vec![node(0, 0), node(1, 1), node(2, 1)];
+        graph.edges = vec![edge(NodeId(1), NodeId(2))];
+        graph.rank_constraints = vec![
+            RankConstraint::new(NodeId(0).into(), NodeId(1).into(), 1),
+            RankConstraint::new(GroupId(0).into(), NodeId(0).into(), 2),
+        ];
+        let mut options = Options::default();
+        options.capture_node_ranks = true;
+        let solved = layout(&graph, &options).unwrap();
+        assert!(
+            solved
+                .node_ranks
+                .windows(2)
+                .all(|ranks| ranks[0] < ranks[1])
+        );
+        assert_eq!(solved.edges.len(), 1);
+        assert!(solved.border_stitches.is_empty() && solved.truncated_routes.is_empty());
+        let (first, _) = spans(direction, solved.groups[0].rect);
+        let (second, _) = spans(direction, solved.groups[1].rect);
+        assert!(first[1] <= second[0]);
+    }
 }
 
 fn label(point: Point, size: Size) -> Rect {

@@ -4,7 +4,7 @@ use crate::graph_layout::shoal_bridge;
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::{DiagramFamilyId, Error, LayoutAdaptation, LayoutExecution, Result};
-use merman_layout_shoal::LayoutScratch;
+use merman_layout_shoal::{LayoutScratch, RankConstraint};
 use merman_render_core::graph_layout::shoal::{
     Constraints as BridgeConstraints, Placement, WidthPolicy,
 };
@@ -18,6 +18,7 @@ pub(crate) struct Constraints<'a> {
         merman_layout_shoal::PortSideHint,
         merman_layout_shoal::PortSideHint,
     )],
+    pub(crate) rank_constraints: &'a [RankConstraint],
     pub(crate) lane_order: &'a [u32],
     pub(crate) lane_boundaries: &'a [u32],
     pub(crate) capture_ranks: bool,
@@ -38,6 +39,7 @@ pub(crate) fn solve<'id>(
     let projected = BridgeConstraints {
         flow_relative_nodes: constraints.flow_relative_nodes,
         edge_ports: constraints.edge_ports,
+        rank_constraints: constraints.rank_constraints,
         lane_order: constraints.lane_order,
         lane_boundaries: constraints.lane_boundaries,
         capture_ranks: constraints.capture_ranks,
@@ -85,7 +87,12 @@ pub(crate) fn solve<'id>(
         && (capture
             || previous.is_some_and(|frame| frame.nodes.values().any(|n| n.position.is_some())))
     {
-        Some(anchors::Components::new(graph, node_ids.clone(), work)?)
+        Some(anchors::Components::new(
+            graph,
+            constraints.rank_constraints,
+            node_ids.clone(),
+            work,
+        )?)
     } else {
         None
     };

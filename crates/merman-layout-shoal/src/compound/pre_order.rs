@@ -354,6 +354,24 @@ fn proxy_hints(
             proxy_edge.push(None);
         }
     }
+    if !graph.rank_constraints.is_empty() {
+        work.charge(graph.rank_constraints.len())?;
+        proxy.rank_constraints = reserved(graph.rank_constraints.len())?;
+        for &constraint in &graph.rank_constraints {
+            work.visit(1)?;
+            if let (Endpoint::Node(from), Endpoint::Node(to)) =
+                (constraint.source, constraint.target)
+                && let (Some(from), Some(to)) =
+                    (proxy_node[from.0 as usize], proxy_node[to.0 as usize])
+            {
+                proxy.rank_constraints.push(crate::RankConstraint::new(
+                    from.into(),
+                    to.into(),
+                    constraint.min_rank_span,
+                ));
+            }
+        }
+    }
     let (across, flat_crossings) = flat::compound_order(
         &proxy,
         &groups,

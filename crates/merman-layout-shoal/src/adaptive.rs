@@ -366,6 +366,11 @@ pub(super) fn copy_graph(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<Gra
         nodes: copy(&graph.nodes, work)?,
         groups: copy(&graph.groups, work)?,
         edges: copy(&graph.edges, work)?,
+        rank_constraints: if graph.rank_constraints.is_empty() {
+            Vec::new()
+        } else {
+            copy(&graph.rank_constraints, work)?
+        },
         lane_order: copy(&graph.lane_order, work)?,
     })
 }
@@ -386,21 +391,6 @@ fn turn_down(graph: &mut Graph, options: &Options, work: &mut Work<'_>) -> Layou
             .map_or(original.axis(), |levels| levels.axis(node.parent))
     };
     graph.direction = Direction::Down;
-    for node in &mut graph.nodes {
-        work.visit(1)?;
-        let primary = node.port_span;
-        node.port_span = node.perpendicular_port_span.or(primary);
-        node.perpendicular_port_span = primary.or_else(|| {
-            // A vertical level already reads the perpendicular span as its primary span.
-            // After the root turns, keep its secondary span inheriting that same value.
-            node.port_span
-                .filter(|_| node_axis(node) == Axis::Horizontal)
-                .map(|_| (node.size.height - 2.0 * options.spacing.corner_clearance).max(0.0))
-        });
-        if flat {
-            node.align_flow(graph.direction);
-        }
-    }
     let turn_port = |endpoint, opposite, hint, work: &mut Work<'_>| -> LayoutResult<_> {
         if matches!(endpoint, Endpoint::Group(id) if lane_shell(id)) {
             return Ok(flat::to_canonical_port(original, hint));
@@ -409,9 +399,6 @@ fn turn_down(graph: &mut Graph, options: &Options, work: &mut Work<'_>) -> Layou
             PortSideHint::Auto => return Ok(hint),
             PortSideHint::Side(side) | PortSideHint::FixedOffset { side, .. } => side,
         };
-        if side.axis() == Axis::Vertical && !lanes {
-            return Ok(hint);
-        }
         let (node, axis) = match endpoint {
             Endpoint::Node(id) => {
                 let node = graph.nodes[id.0 as usize];
@@ -430,12 +417,18 @@ fn turn_down(graph: &mut Graph, options: &Options, work: &mut Work<'_>) -> Layou
         if axis == Axis::Vertical {
             return Ok(hint);
         }
+        // An upright box keeps its authored top and bottom contacts. A flow-relative contour
+        // turns with its level, so the perpendicular contacts turn with the contour as well.
+        let rotates_contour = node.is_some_and(|node| node.flow_relative_axis == Some(axis));
+        if side.axis() == Axis::Vertical && !lanes && !rotates_contour {
+            return Ok(hint);
+        }
         // The root turn is shared by horizontal scopes. An opposed scope becomes Up.
         let turned = flat::to_canonical_port(original, hint);
         if let (Some(mut node), PortSideHint::FixedOffset { side, .. }) = (node, turned) {
             let measured = node.size;
             node.align_flow(Direction::Down);
-            if validate::port(measured, turned).is_err()
+            if (!flat && validate::port(measured, turned).is_err())
                 || validate::port(node.size, turned).is_err()
             {
                 return Ok(PortSideHint::Side(side));
@@ -447,6 +440,21 @@ fn turn_down(graph: &mut Graph, options: &Options, work: &mut Work<'_>) -> Layou
         work.visit(1)?;
         edge.source_port = turn_port(edge.source, edge.target, edge.source_port, work)?;
         edge.target_port = turn_port(edge.target, edge.source, edge.target_port, work)?;
+    }
+    for node in &mut graph.nodes {
+        work.visit(1)?;
+        let primary = node.port_span;
+        node.port_span = node.perpendicular_port_span.or(primary);
+        node.perpendicular_port_span = primary.or_else(|| {
+            // A vertical level already reads the perpendicular span as its primary span.
+            // After the root turns, keep its secondary span inheriting that same value.
+            node.port_span
+                .filter(|_| node_axis(node) == Axis::Horizontal)
+                .map(|_| (node.size.height - 2.0 * options.spacing.corner_clearance).max(0.0))
+        });
+        if flat {
+            node.align_flow(graph.direction);
+        }
     }
     for group in &mut graph.groups {
         work.visit(1)?;
@@ -741,6 +749,72 @@ mod tests {
         assert_eq!(graph.direction, Direction::Down);
         assert_eq!(graph.edges[0].source_port, pin);
         assert_eq!(graph.edges[0].target_port, pin);
+    }
+
+    #[test]
+    fn a_width_turn_maps_perpendicular_face_hints_on_flow_relative_nodes() {
+        for (direction, offset) in [(Direction::Right, 12.), (Direction::Left, -12.)] {
+            for mode in [None, Some(Direction::Down), Some(direction)] {
+                let mut graph = Graph {
+                    direction,
+                    nodes: (0..2)
+                        .map(|seq| {
+                            let mut node = NodeSpec::new(
+                                Size {
+                                    width: 80.,
+                                    height: 60.,
+                                },
+                                seq,
+                            );
+                            node.flow_relative_axis = Some(if mode == Some(Direction::Down) {
+                                Axis::Vertical
+                            } else {
+                                Axis::Horizontal
+                            });
+                            node
+                        })
+                        .collect(),
+                    ..Graph::default()
+                };
+                if let Some(mode) = mode {
+                    let mut group = GroupSpec::new(0);
+                    group.direction = Some(mode);
+                    graph.groups.push(group);
+                    graph.nodes[0].parent = Some(GroupId(0));
+                    graph.nodes[1].parent = Some(GroupId(0));
+                }
+                let mut edge = EdgeSpec::new(NodeId(0).into(), NodeId(1).into());
+                edge.source_port = PortSideHint::FixedOffset {
+                    side: Side::Top,
+                    offset: 12.,
+                };
+                edge.target_port = PortSideHint::Side(Side::Bottom);
+                graph.edges.push(edge);
+                turn_down(
+                    &mut graph,
+                    &Options::default(),
+                    &mut Work::new(&mut crate::NoopWorkControl),
+                )
+                .unwrap();
+                let actual = graph.edges[0];
+                let expected = if mode == Some(Direction::Down) {
+                    (edge.source_port, edge.target_port)
+                } else {
+                    (
+                        PortSideHint::FixedOffset {
+                            side: Side::Left,
+                            offset,
+                        },
+                        PortSideHint::Side(Side::Right),
+                    )
+                };
+                assert_eq!(
+                    (actual.source_port, actual.target_port),
+                    expected,
+                    "{direction:?} {mode:?}"
+                );
+            }
+        }
     }
 
     #[test]

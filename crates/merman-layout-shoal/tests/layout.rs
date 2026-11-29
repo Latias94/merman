@@ -1,8 +1,9 @@
 use merman_layout_shoal::{
     Axis, CyclePolicy, Direction, EdgeGeometry, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec,
     LayoutError, LayoutGeometry, LayoutOutput, LayoutScratch, MarkerMetrics, NodeId, NodeSpec,
-    NoopWorkControl, Options, PackingPolicy, Point, PortSideHint, Rect, RoutePoint, RoutingStyle,
-    Side, Size, WorkControl, WorkError, layout, layout_geometry_with_control, layout_with_control,
+    NoopWorkControl, Options, PackingPolicy, Point, PortSideHint, RankConstraint, Rect, RoutePoint,
+    RoutingStyle, Side, Size, WidthPolicy, WorkControl, WorkError, layout,
+    layout_geometry_with_control, layout_with_control,
 };
 
 const DIRECTIONS: [Direction; 4] = [
@@ -465,6 +466,76 @@ fn empty_and_interleaved_components_preserve_occurrences_and_spacing() {
 }
 
 #[test]
+fn rank_constraints_connect_and_order_a_graph_without_routes() {
+    let mut g = graph(vec![size(24.0, 16.0); 5], vec![]);
+    g.rank_constraints = [(0, 1), (0, 2), (1, 4), (2, 3)]
+        .map(|(from, to)| RankConstraint::new(NodeId(from).into(), NodeId(to).into(), 1))
+        .to_vec();
+    let mut options = Options::default();
+    options.capture_node_ranks = true;
+    let drawing = layout(&g, &options).unwrap();
+    assert_eq!(drawing.stats.components, 1);
+    assert_eq!(drawing.node_ranks, [0, 1, 1, 2, 2]);
+    assert!(drawing.nodes[4].x < drawing.nodes[3].x);
+    assert!(drawing.edges.is_empty());
+    assert_eq!(drawing.stats.dummy_nodes, 0);
+    assert_eq!(drawing.stats.direct_fallback_edges, 0);
+    assert_eq!(drawing.stats.topological_crossings, 0);
+    assert_eq!(drawing.stats.routed_crossings, 0);
+
+    g.rank_constraints.extend([
+        RankConstraint::new(NodeId(0).into(), NodeId(0).into(), u32::MAX),
+        RankConstraint::new(NodeId(0).into(), NodeId(1).into(), 0),
+    ]);
+    assert_eq!(layout(&g, &options).unwrap(), drawing);
+}
+
+#[test]
+fn mixed_cycles_count_only_physical_reversals_and_keep_route_occurrences() {
+    let mut g = graph(vec![size(24.0, 16.0); 3], vec![edge(1, 1), edge(1, 2)]);
+    g.rank_constraints = [(0, 1), (2, 0)]
+        .map(|(from, to)| RankConstraint::new(NodeId(from).into(), NodeId(to).into(), 1))
+        .to_vec();
+    let mut options = Options::default();
+    options.cycle_policy = CyclePolicy::SccDfs;
+    options.capture_node_ranks = true;
+    let drawing = layout(&g, &options).unwrap();
+    check_geometry(&g, &options, &drawing);
+    assert_eq!(drawing.stats.components, 1);
+    assert_eq!(drawing.stats.scc_cyclic_count, 1);
+    assert_eq!(drawing.stats.reversed_edges, 0);
+    assert_eq!(drawing.node_ranks, [0, 1, 2]);
+    assert_eq!(layout(&g, &options).unwrap(), drawing);
+}
+
+#[test]
+fn fit_width_turn_preserves_rank_constraints_and_physical_contacts() {
+    let mut g = graph(vec![size(140.0, 36.0); 4], vec![edge(0, 1), edge(2, 3)]);
+    g.direction = Direction::Right;
+    g.rank_constraints = vec![RankConstraint::new(NodeId(1).into(), NodeId(2).into(), 2)];
+    let mut options = Options::default();
+    options.capture_node_ranks = true;
+    options.width_policy = WidthPolicy::FitWidth {
+        max_width: 240.0,
+        allow_turn: true,
+        turn_breakpoint: 640.0,
+        fold_wide_ranks: false,
+    };
+    let drawing = layout(&g, &options).unwrap();
+    assert_eq!(drawing.direction, Direction::Down);
+    assert_eq!(drawing.node_ranks, [0, 1, 2, 3]);
+    assert!(drawing.bounds.width <= 240.0);
+    assert!(
+        drawing.nodes[2].y - drawing.nodes[1].y - drawing.nodes[1].height
+            >= 2.0 * options.spacing.rank
+    );
+    assert_eq!(drawing.edges.len(), 2);
+    let route = &drawing.edges[1];
+    assert_contact(drawing.nodes[2], &route.points[0], Side::Bottom);
+    assert_contact(drawing.nodes[3], route.points.last().unwrap(), Side::Top);
+}
+
+#[test]
 fn aspect_and_fit_width_wrap_components_while_strip_follows_the_cross_axis() {
     let side = 20.0;
     let gap = 8.0;
@@ -882,6 +953,15 @@ fn invalid_endpoints_and_measurements_report_input_errors() {
     let mut bad = g.clone();
     bad.edges[0].source = GroupId(0).into();
     invalid(&bad);
+    for (from, to) in [
+        (NodeId(0).into(), NodeId(2).into()),
+        (GroupId(0).into(), NodeId(0).into()),
+        (NodeId(2).into(), NodeId(2).into()),
+    ] {
+        let mut bad = g.clone();
+        bad.rank_constraints.push(RankConstraint::new(from, to, 1));
+        invalid(&bad);
+    }
     for value in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut bad = options;
         bad.spacing.rank = value;
@@ -976,6 +1056,43 @@ fn measured(g: &Graph, options: &Options) -> (LayoutOutput, Meter) {
     let drawing =
         layout_with_control(g, options, &mut LayoutScratch::default(), &mut meter).unwrap();
     (drawing, meter)
+}
+
+#[test]
+fn redundant_rank_constraints_charge_work_and_preserve_geometry_after_retry() {
+    let mut g = graph(vec![size(24.0, 16.0); 2], vec![edge(0, 1)]);
+    let mut options = Options::default();
+    options.compact_ranks = false;
+    let (baseline, base_meter) = measured(&g, &options);
+    g.rank_constraints = vec![RankConstraint::new(NodeId(0).into(), NodeId(1).into(), 1); 512];
+    let (expected, full_meter) = measured(&g, &options);
+    assert_eq!(expected, baseline);
+    assert!(full_meter.total >= base_meter.total + g.rank_constraints.len());
+
+    let mut scratch = LayoutScratch::default();
+    for budget in [base_meter.total, full_meter.total - 1] {
+        let mut clipped = Meter {
+            budget: Some(budget),
+            ..Meter::default()
+        };
+        assert_eq!(
+            layout_with_control(&g, &options, &mut scratch, &mut clipped),
+            Err(LayoutError::Work(WorkError::Interrupted))
+        );
+        let mut retry = Meter::default();
+        assert_eq!(
+            layout_with_control(&g, &options, &mut scratch, &mut retry).unwrap(),
+            expected
+        );
+        assert_eq!(retry.total, full_meter.total);
+    }
+    g.rank_constraints.clear();
+    let mut meter = Meter::default();
+    assert_eq!(
+        layout_with_control(&g, &options, &mut scratch, &mut meter).unwrap(),
+        baseline
+    );
+    assert_eq!(meter.total, base_meter.total);
 }
 
 #[test]

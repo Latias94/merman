@@ -38,6 +38,11 @@ All layout and routing conflicts resolve strictly in top-down priority order (hi
 Eliminate solver-painter guesswork across crate boundaries:
 
 - **Lightweight Contour Hints**: extend `NodeSpec` with an optional zero-dependency analytical contour hint (`ShapeContourHint`: rectangle, rounded box, stadium, diamond aspect/slope, ellipse) so the solver accounts for real port inset and visible shaft length during routing and label placement.
+- **Rank Constraints**. Flowchart and Swimlane preserve invisible `~~~` links in their semantic
+  snapshots and use them for Shoal rank assignment and initial ordering. A constraint is projected
+  to the nearest shared layout scope. It uses neither a route occurrence nor a port, dummy chain,
+  label seat, or border stitch. Physical routes remain in their original relative occurrence order,
+  and SVG styles and labels keep their authored edge indices.
 - **Marker Footprint and Turn Distance**. Unmarked endpoints have zero marker footprint and zero
   marker turn distance. Render adapters pass the painter's contact-to-turn distance alongside the
   footprint. A direct layout caller can specify these distances with `EdgeSpec::set_marker_runways`.

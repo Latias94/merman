@@ -8,13 +8,12 @@ use crate::architecture::ArchitectureDiagramLayout;
 use crate::architecture::metrics::ARCHITECTURE_SHOAL_CAPTION_PADDING;
 use base64::Engine as _;
 use merman_render_core::resources::OperationWorkMeter;
-use merman_render_core::rough_svg::constrained_rough_edge_path;
+use merman_render_core::rough_svg::{RoughRandomness, constrained_rough_edge_path};
 use merman_render_core::svg_bounds::svg_path_bounds_from_d;
 use merman_render_core::svg_output::cutout;
 use merman_render_core::xml::escape_attr_into;
 use merman_render_core::{Bounds, Error, Result};
 use merman_render_core::{LayoutEdge, LayoutPoint, route_paint::CanonicalPaintScratch};
-use roughr::core::RoughRandomness;
 use std::borrow::Cow;
 
 pub(super) struct Shaft<'a> {

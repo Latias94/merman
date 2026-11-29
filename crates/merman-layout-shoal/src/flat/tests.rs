@@ -279,7 +279,8 @@ fn unsized_orientation_preserves_loop_occurrences_and_matches_both_full_fas_poli
         let drawing = crate::layout(&graph, &options).unwrap();
         let mut meter = Meter::default();
         let mut work = Work::new(&mut meter);
-        let result = rank_spans(&graph.nodes, &pairs, &options, &mut work).unwrap();
+        let result =
+            rank_spans_with_constraints(&graph.nodes, &pairs, &[], &options, &mut work).unwrap();
         work.finish().unwrap();
         assert!(
             drawing
@@ -294,19 +295,54 @@ fn unsized_orientation_preserves_loop_occurrences_and_matches_both_full_fas_poli
             left: Some(meter.used - 1),
         };
         let mut work = Work::new(&mut limit);
-        let clipped =
-            rank_spans(&graph.nodes, &pairs, &options, &mut work).and_then(|_| work.finish());
+        let clipped = rank_spans_with_constraints(&graph.nodes, &pairs, &[], &options, &mut work)
+            .and_then(|_| work.finish());
         assert_eq!(clipped, Err(LayoutError::Work(WorkError::Interrupted)));
     }
     assert!(matches!(
-        rank_spans(
+        rank_spans_with_constraints(
             &graph.nodes,
             &[(99, 99)],
+            &[],
             &Options::default(),
             &mut Work::new(&mut NoopWorkControl)
         ),
         Err(LayoutError::InvalidInput(_))
     ));
+}
+
+#[test]
+fn rank_constraints_keep_sparse_logical_spans_and_only_return_physical_spans() {
+    let mut graph = graph(3);
+    graph.rank_constraints = [0, 1]
+        .map(|from| RankConstraint::new(NodeId(from).into(), NodeId(from + 1).into(), u32::MAX))
+        .to_vec();
+    graph
+        .rank_constraints
+        .push(RankConstraint::new(NodeId(0).into(), NodeId(2).into(), 4));
+    let options = Options::default();
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut expanded = Expanded::default();
+    let components = validate::components(&graph, &options, &mut work).unwrap();
+    let orientation =
+        expand_component(&components[0], &graph, &options, &mut work, &mut expanded).unwrap();
+    let m = u64::from(u32::MAX);
+    assert_eq!(expanded.logical_rank, [0, m, 2 * m]);
+    assert_eq!(expanded.rank, [0, 1, 2]);
+    assert!(expanded.chains.is_empty());
+    assert!(orientation.reversed.is_empty());
+    assert_eq!(
+        rank_spans_with_constraints(
+            &graph.nodes,
+            &[(1, 1), (0, 2)],
+            &graph.rank_constraints,
+            &options,
+            &mut work,
+        )
+        .unwrap(),
+        [0, 2 * i64::from(u32::MAX)]
+    );
 }
 
 #[test]

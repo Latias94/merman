@@ -250,14 +250,24 @@ fn initial_order(
                 *dest += 1;
                 let first = stack.len();
                 let edges = ports.source.at(v as u32);
-                work.visit(edges.len())?;
+                let constraints = if !g.constraint_succ.entries.is_empty() && v < nodes.len() {
+                    g.constraint_succ.at(v as u32)
+                } else {
+                    &[]
+                };
+                let successors = edges
+                    .len()
+                    .checked_add(constraints.len())
+                    .ok_or(WorkError::ArithmeticOverflow)?;
+                work.visit(successors)?;
                 stack
-                    .try_reserve(edges.len())
+                    .try_reserve(successors)
                     .map_err(|_| LayoutError::AllocationLimit)?;
                 stack.extend(
                     edges
                         .iter()
                         .map(|&e| g.to[e] as usize)
+                        .chain(constraints.iter().map(|&v| v as usize))
                         .filter(|&v| !seen[v]),
                 );
                 work.sort(&mut stack[first..], |a, b| declared(b).cmp(&declared(a)))?;
