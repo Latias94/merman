@@ -339,6 +339,36 @@ test("bounded JSON snapshots give the string field limit priority over isolated 
   assert.equal(stringify.mock.callCount(), 0);
 });
 
+test("bounded JSON snapshots check field and wire ceilings in traversal order", (context) => {
+  const stringify = context.mock.method(JSON, "stringify");
+  const wireLimit = '["\\u0000","'.length + 7;
+  for (const [surrogate, suffix, fieldLimit] of [
+    ["\ud800", "\u0000é", 5],
+    ["\udc00", "\u0000xxx", 4],
+  ]) {
+    const limits = {
+      ...NODE_TRANSPORT_LIMITS.binding_options,
+      max_utf8_bytes: wireLimit,
+      max_string_utf8_bytes: fieldLimit,
+    };
+    for (const firstCharacter of ["\ufffd", surrogate]) {
+      const input = ["\u0000", firstCharacter + suffix];
+      assert.throws(() => encodeTransportJson(input, "boundary", limits), {
+        code: "MERMAN_INVALID_TRANSPORT",
+        message: `Merman transport boundary exceeds the ${wireLimit}-byte wire limit.`,
+      });
+      assert.throws(
+        () => encodeTransportJson(input, "boundary", { ...limits, max_utf8_bytes: 32 }),
+        {
+          code: "MERMAN_INVALID_TRANSPORT",
+          message: `Merman transport boundary[1] contains a string exceeding the ${fieldLimit}-byte field limit.`,
+        },
+      );
+    }
+  }
+  assert.equal(stringify.mock.callCount(), 0);
+});
+
 test("bounded JSON encoding counts expanded array elements in the member budget", () => {
   const shared = [null, null];
   const value = { first: shared, second: shared };

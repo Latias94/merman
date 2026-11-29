@@ -412,15 +412,6 @@ function addJsonStringWireBytes(value, label, limits, budget) {
     } else if (codeUnit >= 0xd800 && codeUnit <= 0xdfff) {
       const low = value.charCodeAt(index + 1);
       if (codeUnit > 0xdbff || !(low >= 0xdc00 && low <= 0xdfff)) {
-        // Count replacement bytes for the field ceiling, keeping the wire budget in traversal order.
-        if (
-          !hasIsolatedSurrogate &&
-          (value.length > maxStringUtf8Bytes ||
-            (value.length > maxStringUtf8Bytes / 3 &&
-              Buffer.byteLength(value, "utf8") > maxStringUtf8Bytes))
-        ) {
-          throw jsonStringFieldLimitError(label, maxStringUtf8Bytes);
-        }
         hasIsolatedSurrogate = true;
         wireBytes = 6;
       } else {
