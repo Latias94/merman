@@ -1566,7 +1566,7 @@ where
         let upstream_normalized = svgdom::normalize_xml_entities(upstream_svg);
         let local_normalized = svgdom::normalize_xml_entities(local_svg);
         let upstream_document =
-            svgdom::ParsedSvgDom::parse_normalized(upstream_normalized.as_ref());
+            svgdom::ParsedSvgDom::parse_upstream_normalized(upstream_normalized.as_ref());
         let local_document = svgdom::ParsedSvgDom::parse_normalized(local_normalized.as_ref());
         let parse_failure = upstream_document
             .as_ref()
@@ -1932,7 +1932,7 @@ fn compare_dom_signatures_from_svg(
     let upstream_normalized = svgdom::normalize_xml_entities(upstream_svg);
     let local_normalized = svgdom::normalize_xml_entities(local_svg);
     let mut upstream_document =
-        svgdom::ParsedSvgDom::parse_normalized(upstream_normalized.as_ref())
+        svgdom::ParsedSvgDom::parse_upstream_normalized(upstream_normalized.as_ref())
             .map_err(|error| format!("upstream dom parse failed for {stem}: {error}"))?;
     let mut local_document = svgdom::ParsedSvgDom::parse_normalized(local_normalized.as_ref())
         .map_err(|error| format!("local dom parse failed for {stem}: {error}"))?;

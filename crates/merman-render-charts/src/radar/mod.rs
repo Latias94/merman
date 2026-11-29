@@ -1,7 +1,11 @@
 //! Radar layout, presentation bindings, and SVG emission.
 
 use merman_model::{families::radar::RadarDiagramModel, presentation::PresentationConfig};
-use merman_render_core::{Result, resources::OperationWorkMeter};
+use merman_render_core::{
+    Result,
+    resources::OperationWorkMeter,
+    text::{DeterministicTextMeasurer, TextMeasurer},
+};
 use merman_theme_contract::v2::FamilyTheme;
 
 mod config;
@@ -31,8 +35,28 @@ pub fn prepare_radar_diagram(
     fallback_c_scale: &[&str; 12],
     work_meter: &OperationWorkMeter,
 ) -> Result<(RadarDiagramLayout, RadarStyle)> {
+    prepare_radar_diagram_with_text_measurer(
+        model,
+        config,
+        native_theme,
+        fallback_c_scale,
+        &DeterministicTextMeasurer::default(),
+        work_meter,
+    )
+}
+
+#[doc(hidden)]
+pub fn prepare_radar_diagram_with_text_measurer(
+    model: &RadarDiagramModel,
+    config: &PresentationConfig,
+    native_theme: Option<&FamilyTheme>,
+    fallback_c_scale: &[&str; 12],
+    measurer: &dyn TextMeasurer,
+    work_meter: &OperationWorkMeter,
+) -> Result<(RadarDiagramLayout, RadarStyle)> {
     let style = RadarStyle::resolve(native_theme, config, model, fallback_c_scale);
-    let layout = layout_radar_diagram_typed_with_work_meter(model, config.as_value(), work_meter)?;
+    let mut layout = layout::layout_radar_geometry(model, config.as_value(), work_meter)?;
+    layout::fit_radar_legend(&mut layout, &style.typography, measurer, work_meter)?;
     Ok((layout, style))
 }
 

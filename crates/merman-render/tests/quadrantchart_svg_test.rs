@@ -54,6 +54,32 @@ fn render_quadrantchart_svg_from_text(text: &str) -> String {
 }
 
 #[test]
+fn quadrantchart_expands_a_canvas_smaller_than_its_axis_and_title_reservations() {
+    let svg = render_quadrantchart_svg_from_text(concat!(
+        "---\nconfig:\n  quadrantChart:\n    chartWidth: 20\n    chartHeight: 12\n---\n",
+        "quadrantChart\n  title Rank\n  x-axis X\n  y-axis Y\n  P: [0.5, 0.5]\n",
+    ));
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let viewbox = document.root_element().attribute("viewBox").unwrap();
+    let sizes: Vec<f64> = viewbox
+        .split_whitespace()
+        .map(|v| v.parse().unwrap())
+        .collect();
+    assert!(sizes[2] > 20.0 && sizes[3] > 12.0);
+    let rects: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("rect"))
+        .collect();
+    assert_eq!(rects.len(), 4);
+    for rect in rects {
+        let value = |name| rect.attribute(name).unwrap().parse::<f64>().unwrap();
+        assert!(value("width") > 0.0 && value("height") > 0.0);
+        assert!(value("x") + value("width") <= sizes[2]);
+        assert!(value("y") + value("height") <= sizes[3]);
+    }
+}
+
+#[test]
 fn quadrantchart_wildcard_coordinates_use_number_coercion_and_d3_scaling() {
     let svg = render_quadrantchart_svg_from_text("quadrantChart\nP: [0x1,001]\n");
     let document = roxmltree::Document::parse(&svg).unwrap();
@@ -452,6 +478,7 @@ fn native_theme_v2_quadrant_resolves_roles_before_layout_and_preserves_point_ove
     let source = concat!(
         "---\nconfig:\n  quadrantChart:\n    pointLabelFontSize: 13\n---\n",
         "quadrantChart\ntitle Value\nx-axis Low --> High\nquadrant-1 First\n",
+        "Tail: [0.5, 0.0] radius: 24\n",
         "Native: [0.2, 0.7]\nStyled: [0.75, 0.9] radius: 9, color: #aabbcc\n",
     );
     let parsed = MermaidEngine::new()
@@ -488,6 +515,37 @@ fn native_theme_v2_quadrant_resolves_roles_before_layout_and_preserves_point_ove
     let styled = point_for("Styled");
     assert_eq!(styled.attribute("fill"), Some("#aabbcc"));
     assert_eq!(styled.attribute("r"), Some("9"));
+    let label_y = |name| {
+        find_label(name)
+            .attribute("transform")
+            .unwrap()
+            .split_once(", ")
+            .unwrap()
+            .1
+            .split_once(')')
+            .unwrap()
+            .0
+            .parse::<f64>()
+            .unwrap()
+    };
+    let point_y = |name| {
+        point_for(name)
+            .attribute("cy")
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    assert!((label_y("Styled") - point_y("Styled") - 14.0).abs() < 1e-6);
+    assert!(
+        (point_y("Tail") - label_y("Tail") - 29.0).abs() < 1e-6,
+        "{:?} {:?}",
+        point_for("Tail").attributes().collect::<Vec<_>>(),
+        find_label("Tail").attributes().collect::<Vec<_>>(),
+    );
+    assert_eq!(
+        find_label("Tail").attribute("dominant-baseline"),
+        Some("text-after-edge")
+    );
     assert_eq!(native_label.attribute("font-size"), Some("13"));
     let title = dom
         .descendants()

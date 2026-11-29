@@ -11,6 +11,7 @@ use super::model::{SankeyDiagramLayout, SankeyLinkLayout, SankeyNodeLayout};
 
 const SANKEY_RELAXATION_ITERATIONS: usize = 6;
 const SANKEY_BASE_LAYOUT_PASSES: usize = 4;
+const MIN_LINK_SPAN_PX: f64 = 1.0;
 
 fn sankey_layout_work_units(model: &SankeyDiagramModel) -> usize {
     let nodes = model.graph.nodes.len();
@@ -239,10 +240,18 @@ pub fn layout_sankey_diagram_typed(
 
     let max_depth = nodes.iter().map(|n| n.depth).max().unwrap_or(0);
     let column_count = max_depth + 1;
+    let gaps = (column_count - 1) as f64;
+    let min_width = dx + gaps * (dx + MIN_LINK_SPAN_PX);
+    if dx <= 0.0 || !min_width.is_finite() {
+        return Err(Error::InvalidModel {
+            message: "invalid Sankey column dimensions".to_owned(),
+        });
+    }
+    let width = width.max(min_width);
     let kx = if column_count <= 1 {
         0.0
     } else {
-        (width - dx) / (column_count as f64 - 1.0)
+        (width - dx) / gaps
     };
 
     let mut columns: Vec<Vec<usize>> = vec![Vec::new(); column_count.max(1)];
@@ -759,6 +768,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hidden_values_layout.node_padding, 18.0);
+    }
+
+    #[test]
+    fn sankey_reserves_columns_and_separates_links_when_the_width_is_too_small() {
+        let mut model = model();
+        model.graph.nodes.push(SankeyNode { id: "C".to_owned() });
+        model.graph.links.push(SankeyLink {
+            source: "B".to_owned(),
+            target: "C".to_owned(),
+            value: json!(1),
+        });
+        for (width, node_width, expected) in [(4, 10, 32), (12, 40, 122), (760, 10, 760)] {
+            let work_meter = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+            let layout = layout_sankey_diagram_typed(
+                &model,
+                &json!({"sankey": {"width": width, "nodeWidth": node_width}}),
+                &work_meter,
+            )
+            .unwrap();
+            assert_eq!(layout.width, f64::from(expected));
+            assert_eq!(layout.nodes[0].x0, 0.0);
+            assert_eq!(layout.nodes[2].x1, layout.width);
+            for pair in layout.nodes.windows(2) {
+                assert!(pair[0].x1 < pair[1].x0);
+            }
+        }
     }
 
     #[test]

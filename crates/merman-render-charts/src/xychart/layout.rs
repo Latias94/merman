@@ -721,11 +721,7 @@ impl Axis {
         }
     }
 
-    fn get_scale_number(&self, value: Option<f64>) -> f64 {
-        let Some(value) = value else {
-            return self.get_scale_value("NaN");
-        };
-
+    fn get_scale_number(&self, value: f64) -> f64 {
         match &self.kind {
             AxisKind::Linear { domain } => {
                 if value.is_nan() {
@@ -1209,18 +1205,22 @@ enum AxisLabelDimensionRef {
     Height,
 }
 
-fn line_path(points: &[(f64, f64)]) -> Option<String> {
-    let (first, rest) = points.split_first()?;
+fn line_path(points: &[Option<(f64, f64)>]) -> Option<String> {
     let mut out = String::with_capacity(points.len().saturating_mul(24).max(24));
-    let _ = write!(&mut out, "M{},{}", first.0, first.1);
-    if rest.is_empty() {
-        out.push('Z');
-        return Some(out);
+    for run in points.split(Option::is_none) {
+        let Some((Some((x, y)), rest)) = run.split_first() else {
+            continue;
+        };
+        let _ = write!(&mut out, "M{x},{y}");
+        if rest.is_empty() {
+            out.push('Z');
+        } else {
+            for (x, y) in rest.iter().flatten() {
+                let _ = write!(&mut out, "L{x},{y}");
+            }
+        }
     }
-    for p in rest {
-        let _ = write!(&mut out, "L{},{}", p.0, p.1);
-    }
-    Some(out)
+    (!out.is_empty()).then_some(out)
 }
 
 /// Lays out a typed XYChart render model without a compatibility-JSON round trip.
@@ -1585,6 +1585,17 @@ pub fn layout_xychart_diagram_typed(
         });
     }
 
+    let bar_series = if native.is_some() {
+        model
+            .plots
+            .iter()
+            .filter(|plot| plot.plot_type == XyChartPlotType::Bar)
+            .count()
+    } else {
+        1
+    };
+    let mut next_bar = 0;
+    let horizontal = chart_cfg.chart_orientation == "horizontal";
     for (plot_index, plot) in model.plots.iter().enumerate() {
         let fill_color = series_paint
             .fill_css(plot_index)
@@ -1601,23 +1612,34 @@ pub fn layout_xychart_diagram_typed(
         match plot.plot_type {
             XyChartPlotType::Bar => {
                 let bar_padding_percent = 0.05;
-                let bar_width = (x_axis.outer_padding * 2.0).min(x_axis.tick_distance())
+                let band_width = (x_axis.outer_padding * 2.0).min(x_axis.tick_distance())
                     * (1.0 - bar_padding_percent);
+                let (bar_width, center_offset) = if bar_series > 1 {
+                    let slot = band_width / bar_series as f64;
+                    let offset = slot * (next_bar as f64 + 0.5 - bar_series as f64 / 2.0);
+                    (slot * (1.0 - bar_padding_percent), offset)
+                } else {
+                    (band_width, 0.0)
+                };
+                next_bar += 1;
                 let bar_width_half = bar_width / 2.0;
                 finite_geometry([bar_width])?;
 
+                let right = plot_rect.x + plot_rect.width;
+                let bottom = plot_rect.y + plot_rect.height;
+                finite_geometry([plot_rect.x, plot_rect.y, right, bottom])?;
+                let baseline = if horizontal { plot_rect.x } else { bottom };
                 let mut rects: Vec<XyChartRectData> = Vec::with_capacity(plot.data.len());
                 for (cat, value) in &plot.data {
-                    let x = x_axis.get_scale_value(cat);
-                    let y = y_axis.get_scale_number(*value);
-                    if value.is_some() {
-                        finite_geometry([x, y])?;
-                    }
-                    let rect = if chart_cfg.chart_orientation == "horizontal" {
+                    let x = x_axis.get_scale_value(cat) + center_offset;
+                    let y = value.map_or(baseline, |value| y_axis.get_scale_number(value));
+                    finite_geometry([x, y])?;
+                    let rect = if horizontal {
+                        let end = y.max(plot_rect.x).min(right);
                         XyChartRectData {
                             x: plot_rect.x,
                             y: x - bar_width_half,
-                            width: y - plot_rect.x,
+                            width: end - plot_rect.x,
                             height: bar_width,
                             fill: fill_color.to_string(),
                             stroke_fill: stroke_color.to_string(),
@@ -1626,11 +1648,12 @@ pub fn layout_xychart_diagram_typed(
                                 .expect("resolved series width"),
                         }
                     } else {
+                        let end = y.max(plot_rect.y).min(bottom);
                         XyChartRectData {
                             x: x - bar_width_half,
-                            y,
+                            y: end,
                             width: bar_width,
-                            height: plot_rect.y + plot_rect.height - y,
+                            height: bottom - end,
                             fill: fill_color.to_string(),
                             stroke_fill: stroke_color.to_string(),
                             stroke_width: series_paint
@@ -1638,9 +1661,7 @@ pub fn layout_xychart_diagram_typed(
                                 .expect("resolved series width"),
                         }
                     };
-                    if value.is_some() {
-                        finite_geometry([rect.x, rect.y, rect.width, rect.height])?;
-                    }
+                    finite_geometry([rect.x, rect.y, rect.width, rect.height])?;
                     rects.push(rect);
                 }
 
@@ -1650,18 +1671,16 @@ pub fn layout_xychart_diagram_typed(
                 });
             }
             XyChartPlotType::Line => {
-                let mut points: Vec<(f64, f64)> = Vec::with_capacity(plot.data.len());
+                let mut points = Vec::with_capacity(plot.data.len());
                 for (cat, value) in &plot.data {
+                    let Some(value) = value else {
+                        points.push(None);
+                        continue;
+                    };
                     let x = x_axis.get_scale_value(cat);
                     let y = y_axis.get_scale_number(*value);
-                    if value.is_some() {
-                        finite_geometry([x, y])?;
-                    }
-                    points.push(if chart_cfg.chart_orientation == "horizontal" {
-                        (y, x)
-                    } else {
-                        (x, y)
-                    });
+                    finite_geometry([x, y])?;
+                    points.push(Some(if horizontal { (y, x) } else { (x, y) }));
                 }
                 if let Some(path) = line_path(&points) {
                     drawables.push(XyChartDrawableElem::Path {
@@ -1678,11 +1697,8 @@ pub fn layout_xychart_diagram_typed(
                     if native.is_some_and(|theme| theme.form.chart.line_markers) {
                         let markers = points
                             .iter()
-                            .zip(&plot.data)
-                            .filter(|((x, y), (_, value))| {
-                                value.is_some() && x.is_finite() && y.is_finite()
-                            })
-                            .map(|((x, y), _)| XyChartPathData {
+                            .flatten()
+                            .map(|(x, y)| XyChartPathData {
                                 path: format!("M{},{y}a3,3 0 1 0 6,0a3,3 0 1 0 -6,0Z", x - 3.0),
                                 fill: Some(stroke_color.to_owned()),
                                 stroke_fill: "none".to_owned(),
@@ -1703,7 +1719,8 @@ pub fn layout_xychart_diagram_typed(
                         let labels = points
                             .iter()
                             .enumerate()
-                            .filter_map(|(idx, (px, py))| {
+                            .filter_map(|(idx, point)| {
+                                let (px, py) = point.as_ref()?;
                                 let label = plot.point_labels.get(idx)?;
                                 if label.is_empty() {
                                     return None;
@@ -1807,6 +1824,20 @@ pub fn layout_xychart_diagram_typed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_runs_leave_missing_points_unpainted() {
+        let points = [
+            None,
+            Some((1.0, 4.0)),
+            None,
+            Some((3.0, 2.0)),
+            Some((4.0, 3.0)),
+            None,
+        ];
+        assert_eq!(line_path(&points).as_deref(), Some("M1,4ZM3,2L4,3"));
+        assert!(line_path(&[None, None]).is_none());
+    }
 
     fn band_axis(categories: &[&str]) -> Axis {
         let mut axis = Axis::new(
