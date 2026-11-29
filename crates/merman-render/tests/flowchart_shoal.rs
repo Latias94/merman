@@ -127,32 +127,215 @@ fn fit_width_admission_follows_the_selected_flowchart_backend() {
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
 #[test]
+fn shoal_invisible_crossing_ranks_the_group_and_keeps_its_local_direction() {
+    use merman_render::model::FlowchartLayout;
+
+    let session = || RenderEnvironment::deterministic().begin_session().unwrap();
+    for html_labels in [false, true] {
+        let parsed = parse(&format!(
+            "---\nconfig: {{layout: shoal, htmlLabels: {html_labels}}}\n---\n\
+             flowchart TB\nsubgraph S [Scope]\n  direction LR\n  A --> B\nend\nX ~~~ A\n"
+        ));
+        let options = LayoutOptions::default();
+        let direct = family::prepare_layout(&parsed, &options, session()).unwrap();
+        let snapshot = direct.layout_json().unwrap();
+        let semantic_edges = snapshot["semantic"]["edges"].as_array().unwrap();
+        assert_eq!(semantic_edges.len(), 2);
+        assert_eq!(semantic_edges[1]["id"], "L_X_A_0");
+        assert_eq!(semantic_edges[1]["stroke"], "invisible");
+        assert_eq!(semantic_edges[1]["length"], 1);
+
+        let geometry = &snapshot["layout"]["FlowchartV2"];
+        let layout: FlowchartLayout = serde_json::from_value(geometry.clone()).unwrap();
+        let [scope] = layout.clusters.as_slice() else {
+            panic!("expected one cluster")
+        };
+        let [edge] = layout.edges.as_slice() else {
+            panic!("expected one physical edge")
+        };
+        assert_eq!(scope.requested_dir.as_deref(), Some("LR"));
+        assert_eq!(scope.effective_dir, "LR");
+        assert_eq!(edge.id, "L_A_B_0");
+        let node = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+        let x = node("X");
+        assert!(x.y + x.height / 2.0 < scope.y - scope.height / 2.0);
+        assert!(node("A").x < node("B").x);
+
+        let prepare = || family::prepare(&parsed, &options, session()).unwrap();
+        let artifact = prepare();
+        assert_eq!(
+            artifact.layout_geometry_json().unwrap()["layout"]["FlowchartV2"],
+            *geometry
+        );
+        let painted = prepare().edge_geometry_json().unwrap();
+        assert_eq!(painted.len(), 1);
+        assert_eq!(painted[0].id, edge.id);
+        assert!(
+            painted[0]
+                .points
+                .as_ref()
+                .is_some_and(|points| points.len() >= 2)
+        );
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(svg.svg()).unwrap();
+        let paths: Vec<_> = document
+            .descendants()
+            .filter(|node| node.has_tag_name("path") && node.attribute("data-edge") == Some("true"))
+            .collect();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].attribute("data-id"), Some(edge.id.as_str()));
+        assert!(paths[0].attribute("marker-end").is_some());
+    }
+}
+
+#[cfg(all(
+    feature = "diagram-flowchart",
+    feature = "layout-shoal",
+    feature = "native-compact"
+))]
+#[test]
+fn shoal_compact_uses_only_physical_routes() {
+    use merman_render::svg::{SvgGeneration, SvgOutputProfile};
+
+    let parsed = parse(
+        "---\nconfig: {layout: shoal, look: classic, htmlLabels: false, flowchart: {curve: linear}}\n---\n\
+         flowchart LR\nX ~~~ A\nA --> B\n",
+    );
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let svg = family::prepare(&parsed, &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg_for_target(
+            &Default::default(),
+            &Default::default(),
+            None,
+            SvgGeneration::Full,
+            SvgOutputProfile::NativeCompact,
+        )
+        .unwrap();
+    let document = roxmltree::Document::parse(svg.svg()).unwrap();
+    let shafts: Vec<_> = document
+        .descendants()
+        .filter(|node| {
+            node.has_tag_name("path")
+                && node
+                    .ancestors()
+                    .any(|group| group.attribute("data-scene-role") == Some("edge"))
+        })
+        .collect();
+    assert_eq!(shafts.len(), 1);
+    assert!(shafts[0].attribute("marker-end").is_some());
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
 fn shoal_reserves_parallel_contacts_on_crossed_and_width_turned_faces() {
     use merman_render::{LayoutAdaptation, model::FlowchartLayout};
 
-    let solve = |diagram: &str, options: LayoutOptions| -> FlowchartLayout {
-        let parsed = parse(&format!(
-            "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n  flowchart:\n    minNodeWidth: 0\n---\n{diagram}"
-        ));
-        let session = RenderEnvironment::deterministic().begin_session().unwrap();
-        let artifact = family::prepare(&parsed, &options, session).unwrap();
-        serde_json::from_value(artifact.layout_json().unwrap()["layout"]["FlowchartV2"].clone())
-            .unwrap()
+    let source = |diagram: &str, html_labels| {
+        format!(
+            "---\nconfig:\n  layout: shoal\n  htmlLabels: {html_labels}\n  flowchart:\n    minNodeWidth: 0\n---\n{diagram}"
+        )
+    };
+    let session = || RenderEnvironment::deterministic().begin_session().unwrap();
+    let solve = |diagram: &str, html_labels, options: LayoutOptions| -> FlowchartLayout {
+        let parsed = parse(&source(diagram, html_labels));
+        let artifact = family::prepare_layout(&parsed, &options, session()).unwrap();
+        serde_json::from_value(
+            artifact.layout_geometry_json().unwrap()["layout"]["FlowchartV2"].clone(),
+        )
+        .unwrap()
     };
     let bundle = "A --> B\n".repeat(8);
-    let invisible = "A --> B\n".repeat(2) + &"A ~~~ B\n".repeat(6);
     let prefix = "flowchart TB\nsubgraph G\ndirection LR\n";
     let suffix = "end\nOutside --> A\n";
-    let original = solve(
-        &format!("{prefix}{invisible}{suffix}"),
-        LayoutOptions::default(),
-    );
+    let parallel = |invisible: usize| {
+        let relations = "A ~~~ B\n".repeat(invisible);
+        let follower = invisible + 1;
+        format!(
+            "{prefix}A --> B\n{relations}A follower@-->|Ready| B\n{suffix}\
+             linkStyle 0 opacity:0\nlinkStyle {follower} stroke:#2563eb\n"
+        )
+    };
+    let control = parallel(0);
+    let constrained = parallel(6);
+    let original = solve(&control, false, LayoutOptions::default());
+    let contacts = |layout: &FlowchartLayout, index: usize| {
+        let edge = &layout.edges[index];
+        [
+            (&edge.from, edge.points.first().unwrap()),
+            (&edge.to, edge.points.last().unwrap()),
+        ]
+        .map(|(id, point)| {
+            let node = layout.nodes.iter().find(|node| &node.id == id).unwrap();
+            (point.x - node.x, point.y - node.y)
+        })
+    };
+    for html_labels in [false, true] {
+        let html_control = html_labels.then(|| solve(&control, true, LayoutOptions::default()));
+        let expected = html_control.as_ref().unwrap_or(&original);
+        let parsed = parse(&source(&constrained, html_labels));
+        let artifact = family::prepare(&parsed, &LayoutOptions::default(), session()).unwrap();
+        let layout: FlowchartLayout = serde_json::from_value(
+            artifact.layout_geometry_json().unwrap()["layout"]["FlowchartV2"].clone(),
+        )
+        .unwrap();
+        let ids: Vec<_> = layout.edges.iter().map(|edge| edge.id.as_str()).collect();
+        assert_eq!(ids, ["L_A_B_0", "follower", "L_Outside_A_0"]);
+        assert!(layout.edges[1].label.is_some());
+        for index in 0..2 {
+            for ((x, y), (expected_x, expected_y)) in contacts(&layout, index)
+                .into_iter()
+                .zip(contacts(expected, index))
+            {
+                assert!((x - expected_x).abs() < 1e-6 && (y - expected_y).abs() < 1e-6);
+            }
+        }
+        assert_ne!(contacts(&layout, 0), contacts(&layout, 1));
+
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(svg.svg()).unwrap();
+        let paths: Vec<_> = document
+            .descendants()
+            .filter(|node| node.has_tag_name("path") && node.attribute("data-edge") == Some("true"))
+            .collect();
+        assert_eq!(paths.len(), ids.len());
+        let path = paths
+            .iter()
+            .find(|path| path.attribute("data-id") == Some("follower"))
+            .unwrap();
+        assert!(path.attribute("id").unwrap().ends_with("-edge-7"));
+        assert!(path.attribute("style").unwrap().contains("stroke:#2563eb"));
+        let marker = path
+            .attribute("marker-end")
+            .and_then(|marker| marker.strip_prefix("url(#"))
+            .and_then(|marker| marker.strip_suffix(')'))
+            .unwrap();
+        assert!(document.descendants().any(|node| {
+            node.has_tag_name("marker")
+                && node.attribute("id") == Some(marker)
+                && node.children().any(|path| {
+                    path.attribute("fill")
+                        .is_some_and(|color| color.eq_ignore_ascii_case("#2563eb"))
+                })
+        }));
+        assert!(
+            document
+                .descendants()
+                .any(|node| node.text() == Some("Ready"))
+        );
+    }
     let crossed = solve(
         &format!("{prefix}{bundle}{suffix}"),
+        false,
         LayoutOptions::default(),
     );
     let turned = solve(
         &format!("flowchart LR\n{bundle}B --> C --> D --> E --> F"),
+        false,
         LayoutOptions::default()
             .with_adaptation(LayoutAdaptation::FitWidth)
             .with_container_size(130.0, 800.0),
@@ -189,6 +372,28 @@ fn shoal_reserves_parallel_contacts_on_crossed_and_width_turned_faces() {
             "{case}: {contacts:?}"
         );
     }
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_fork_join_follows_the_inherited_direction_in_natural_layout() {
+    let source = "---\nconfig: {layout: shoal, htmlLabels: false}\n---\n\
+                  flowchart TB\nsubgraph S [Scope]\n  direction LR\n  F@{shape: fork}\n  F --> A\n  F --> B\nend\nX --> F\n";
+    let (layout, _) = render(source, "FlowchartV2");
+    let scope = &layout.clusters[0];
+    assert_eq!(scope.requested_dir.as_deref(), Some("LR"));
+    assert_eq!(scope.effective_dir, "TB");
+    let fork = layout.nodes.iter().find(|node| node.id == "F").unwrap();
+    assert!(fork.width > fork.height, "{fork:?}");
+    let contacts: Vec<_> = layout
+        .edges
+        .iter()
+        .filter(|edge| edge.from == "F")
+        .map(|edge| edge.points.first().unwrap())
+        .collect();
+    assert_eq!(contacts.len(), 2);
+    assert!(contacts.iter().all(|contact| contact.y > fork.y));
+    assert!((contacts[0].x - contacts[1].x).abs() >= 8.0 - 1e-6);
 }
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
@@ -306,6 +511,96 @@ fn shoal_preview_reuses_semantic_node_order_after_an_edit() {
     assert!(cross_key(&before, "C") < cross_key(&before, "B"));
     assert!(cross_key(&stateless, "B") < cross_key(&stateless, "C"));
     assert!(cross_key(&after, "C") < cross_key(&after, "B"));
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_preview_tracks_constraint_edits_in_flat_components() {
+    use merman_render::ShoalLayoutFrame;
+    use std::sync::Arc;
+
+    let solve = |body: &str, previous: Option<Arc<ShoalLayoutFrame>>| {
+        let parsed = parse(&format!(
+            "---\nconfig: {{layout: shoal, htmlLabels: false}}\n---\nflowchart TB\n{body}"
+        ));
+        let options = LayoutOptions::default().with_shoal_layout_frame(previous);
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact = family::prepare(&parsed, &options, session).unwrap();
+        let layout = artifact.layout_geometry_json().unwrap()["layout"]["FlowchartV2"].clone();
+        let frame = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap()
+            .shoal_layout_frame()
+            .unwrap();
+        (layout, frame)
+    };
+    let (_, mut previous) = solve("A ~~~ B\nB --> C\nX --> Y", None);
+    for (relations, joined, count) in [
+        ("A ~~~~ B", true, 2),
+        ("A ~~~~ B\nA ~~~~ B", true, 2),
+        ("A ~~~~ B", true, 2),
+        ("A --> B", true, 3),
+        ("A", false, 2),
+        ("A ~~~ B", true, 2),
+    ] {
+        let saved = serde_json::to_value(previous.as_ref()).unwrap();
+        let reloaded = Arc::new(serde_json::from_value(saved.clone()).unwrap());
+        let body = format!("X --> Y\n{relations}\nB --> C");
+        let (retained, next) = solve(&body, Some(previous));
+        let (fresh, fresh_frame) = solve(&body, Some(reloaded));
+        assert_eq!(retained, fresh, "{relations}");
+        assert_eq!(next, fresh_frame, "{relations}");
+        assert_eq!(retained["edges"].as_array().unwrap().len(), count);
+        let current = serde_json::to_value(next.as_ref()).unwrap();
+        let a = &current["nodes"]["A"]["position"];
+        let b = &current["nodes"]["B"]["position"];
+        assert!(a["component"].is_array() && b["component"].is_array());
+        assert_eq!(a["component"] == b["component"], joined, "{relations}");
+        assert_ne!(
+            a["incident_signature"], saved["nodes"]["A"]["position"]["incident_signature"],
+            "{relations}"
+        );
+        assert_eq!(
+            current["nodes"]["X"]["position"],
+            saved["nodes"]["X"]["position"]
+        );
+        previous = next;
+    }
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_fit_width_keeps_rank_only_spans_when_the_graph_turns() {
+    use merman_render::{LayoutAdaptation, model::FlowchartLayout};
+
+    let parsed = parse(
+        "---\nconfig: {layout: shoal, htmlLabels: false}\n---\n\
+         flowchart LR\nA ~~~~ B\nB --> C --> D\n",
+    );
+    let options = LayoutOptions::default()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(190.0, 800.0);
+    let solve = |options: &LayoutOptions| {
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact = family::prepare(&parsed, options, session).unwrap();
+        assert!(!artifact.layout_adaptation().unwrap().overflowed());
+        let layout = artifact.layout_geometry_json().unwrap()["layout"]["FlowchartV2"].clone();
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        (layout, svg.shoal_layout_frame().unwrap())
+    };
+    let (initial, frame) = solve(&options.clone().with_shoal_layout_frame(None));
+    let (replayed, _) = solve(&options.with_shoal_layout_frame(Some(frame)));
+    assert_eq!(initial, replayed);
+    let layout: FlowchartLayout = serde_json::from_value(replayed).unwrap();
+    let node = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+    let [a, b, c, d] = ["A", "B", "C", "D"].map(node);
+    assert!(a.y < b.y && b.y < c.y && c.y < d.y);
+    assert!(b.y - a.y > d.y - c.y);
+    let ids: Vec<_> = layout.edges.iter().map(|edge| edge.id.as_str()).collect();
+    assert_eq!(ids, ["L_B_C_0", "L_C_D_0"]);
+    assert!(layout.edges.iter().all(|edge| edge.points.len() >= 2));
 }
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]

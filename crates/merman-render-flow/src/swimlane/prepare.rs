@@ -424,6 +424,7 @@ pub fn prepare_working_layout(
         &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
         &FlowchartEdgeTransportPlan<'_>,
     ),
+    rank_edges: &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
     preparation: FlowSwimlanePreparation<'_>,
 ) -> Result<WorkingLayout> {
     let FlowSwimlanePreparation {
@@ -590,6 +591,7 @@ pub fn prepare_working_layout(
         .chain(
             visible_edges
                 .iter()
+                .chain(rank_edges)
                 .flat_map(|(_, edge)| [edge.from, edge.to]),
         )
         .collect();

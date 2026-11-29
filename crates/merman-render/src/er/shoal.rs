@@ -68,18 +68,11 @@ pub(super) fn layout(
     )?;
     let group_order = parent_first_groups(&input, work)?;
     let radius = native.map_or(0.0, |theme| theme.form.radius);
-    let directions = node_directions(&input.graph, &group_order, work)?;
-    routes::reserve_caption_space(&mut input.graph, &directions, work)?;
+    let levels = group_levels(&input.graph, &group_order, work)?;
+    routes::reserve_caption_space(&mut input.graph, &levels, work)?;
     work.charge_adapter(input.graph.nodes.len())?;
     let mut face_demands = vec![[MarkerDemand::default(); 4]; input.graph.nodes.len()];
-    reserve_marker_faces(
-        &mut input,
-        &directions,
-        None,
-        &mut face_demands,
-        radius,
-        work,
-    )?;
+    reserve_marker_faces(&mut input, &levels, None, &mut face_demands, radius, work)?;
     let (mut solved, placement) = loop {
         let (solved, placement) = placement::solve(
             &input.graph,
@@ -93,7 +86,7 @@ pub(super) fn layout(
         // Only a growing reservation can trigger another solve on the same work budget.
         if !reserve_marker_faces(
             &mut input,
-            &directions,
+            &levels,
             Some(&solved),
             &mut face_demands,
             radius,
@@ -368,30 +361,33 @@ impl MarkerDemand {
     }
 }
 
-fn node_directions(
+#[derive(Clone, Copy)]
+struct GroupLevel {
+    direction: Direction,
+    depth: usize,
+}
+
+fn group_levels(
     graph: &MeasuredGraph,
     group_order: &[usize],
     work: &mut OperationLayoutWorkControl,
-) -> Result<Vec<Direction>> {
-    work.charge_adapter(work.checked_add(graph.nodes.len(), graph.groups.len())?)?;
-    let mut group_directions = vec![graph.direction; graph.groups.len()];
+) -> Result<Vec<GroupLevel>> {
+    work.charge_adapter(graph.groups.len())?;
+    let root = GroupLevel {
+        direction: graph.direction,
+        depth: 0,
+    };
+    let mut levels = vec![root; graph.groups.len()];
     for &index in group_order {
         work.charge_adapter(0)?;
         let group = &graph.groups[index];
-        group_directions[index] = group.direction.unwrap_or_else(|| {
-            group
-                .parent
-                .map_or(graph.direction, |parent| group_directions[parent as usize])
-        });
+        let parent = group.parent.map_or(root, |parent| levels[parent as usize]);
+        levels[index] = GroupLevel {
+            direction: group.direction.unwrap_or(parent.direction),
+            depth: parent.depth + 1,
+        };
     }
-    Ok(graph
-        .nodes
-        .iter()
-        .map(|node| {
-            node.parent
-                .map_or(graph.direction, |parent| group_directions[parent as usize])
-        })
-        .collect())
+    Ok(levels)
 }
 
 fn flow_faces(direction: Direction) -> (Side, Side) {
@@ -405,7 +401,7 @@ fn flow_faces(direction: Direction) -> (Side, Side) {
 
 fn reserve_marker_faces(
     input: &mut MeasuredEr<'_>,
-    directions: &[Direction],
+    levels: &[GroupLevel],
     solved: Option<&SolvedGraph>,
     reservations: &mut [[MarkerDemand; 4]],
     radius: f64,
@@ -437,8 +433,15 @@ fn reserve_marker_faces(
         ] {
             if let Endpoint::Node(index) = endpoint {
                 let index = index as usize;
-                let sides =
-                    assigned.map_or_else(|| flow_faces(directions[index]), |edge| edge.ports);
+                let sides = assigned.map_or_else(
+                    || {
+                        let direction = graph.nodes[index]
+                            .parent
+                            .map_or(graph.direction, |parent| levels[parent as usize].direction);
+                        flow_faces(direction)
+                    },
+                    |edge| edge.ports,
+                );
                 let side = if start { sides.0 } else { sides.1 };
                 let face = match side {
                     Side::Top => 0,

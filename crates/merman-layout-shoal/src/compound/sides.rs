@@ -102,12 +102,14 @@ pub(super) fn assign(
             legs.clone()
                 .map(|leg| (index(leg.source), index(leg.target))),
         );
-        let spans = flat::rank_spans(&nodes, &links, options, work)?;
+        let spans =
+            flat::rank_spans_with_constraints(&nodes, &links, &level.constraints, options, work)?;
         // The forward proxy can drop return edges and caption ranks when each root
         // contact stitches directly to its tier. With nested seams, their order also
         // depends on routes and captions inside the intervening frames.
         if level_id == graph.groups.len()
             && hierarchy.lanes.is_none()
+            && graph.rank_constraints.is_empty()
             && hierarchy.depth == 1
             && options.cycle_policy == crate::CyclePolicy::HybridAdaptive
             && level.items.len() > 1

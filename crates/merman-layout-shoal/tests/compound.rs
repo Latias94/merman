@@ -1,6 +1,6 @@
 use merman_layout_shoal::{
     Direction, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets, NodeId, NodeSpec, Options,
-    Point, Rect, RoutePoint, Size, TitlePosition, layout,
+    Point, RankConstraint, Rect, RoutePoint, Size, TitlePosition, layout,
 };
 
 const EPS: f64 = 1e-7;
@@ -30,6 +30,30 @@ fn node(seq: u32, parent: Option<u32>) -> NodeSpec {
 
 fn edge(source: impl Into<Endpoint>, target: impl Into<Endpoint>) -> EdgeSpec {
     EdgeSpec::new(source.into(), target.into())
+}
+
+#[test]
+fn rank_constraints_project_to_group_proxies_without_inheriting_flow_or_reserving_ports() {
+    let mut inner = group(1, Some(0), size(40.0, 16.0));
+    inner.direction = Some(Direction::Right);
+    let mut graph = Graph::default();
+    graph.groups = vec![group(0, None, size(40.0, 16.0)), inner];
+    graph.nodes = vec![node(0, Some(1)), node(1, Some(1)), node(2, None)];
+    graph.edges = vec![edge(NodeId(0), NodeId(1))];
+    graph.rank_constraints = vec![
+        RankConstraint::new(NodeId(2).into(), NodeId(0).into(), 1),
+        RankConstraint::new(GroupId(0).into(), NodeId(1).into(), 4),
+    ];
+    let solved = layout(&graph, &Options::default()).unwrap();
+    assert_eq!(solved.edges.len(), 1);
+    assert!(solved.border_stitches.is_empty() && solved.truncated_routes.is_empty());
+    assert_eq!(solved.groups[1].effective_direction, Direction::Right);
+    assert!(solved.nodes[2].y + solved.nodes[2].height < solved.groups[0].rect.y);
+    assert!(solved.nodes[0].x + solved.nodes[0].width < solved.nodes[1].x);
+    graph.rank_constraints.pop();
+    let control = layout(&graph, &Options::default()).unwrap();
+    assert_eq!(solved.groups, control.groups);
+    assert_eq!(solved.nodes, control.nodes);
 }
 
 fn label(center: Point, size: Size) -> Rect {
