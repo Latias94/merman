@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) struct FlowchartBuildState<'ast> {
     pub(super) nodes: Vec<Node>,
-    pub(super) node_index: HashMap<String, usize>,
+    pub(super) node_index: HashMap<&'ast str, usize>,
     pub(super) edges: Vec<Edge>,
     used_edge_ids: HashSet<Cow<'ast, str>>,
     pub(super) subgraph_ids: HashSet<String>,
@@ -91,7 +91,7 @@ impl<'ast> FlowchartBuildState<'ast> {
 
     fn reserve_group(
         &mut self,
-        nodes: &[NodeAction],
+        nodes: &'ast [NodeAction],
         has_edges: bool,
         control: &OperationControl,
     ) -> OperationControlResult<()> {
@@ -113,7 +113,7 @@ impl<'ast> FlowchartBuildState<'ast> {
         Ok(())
     }
 
-    fn reserve_node(&mut self, id: &str, provenance: FlowNodeProvenance) {
+    fn reserve_node(&mut self, id: &'ast str, provenance: FlowNodeProvenance) {
         if let Some(&idx) = self.node_index.get(id) {
             if matches!(provenance, FlowNodeProvenance::Authored) {
                 self.nodes[idx].provenance = FlowNodeProvenance::Authored;
@@ -123,7 +123,7 @@ impl<'ast> FlowchartBuildState<'ast> {
         // Reserve identity and provenance only. The existing semantic traversal owns every
         // mutable definition, so an early metadata call cannot see a later label or shape.
         let idx = self.nodes.len();
-        self.node_index.insert(id.to_string(), idx);
+        self.node_index.insert(id, idx);
         self.nodes.push(Node {
             id: id.to_string(),
             provenance,

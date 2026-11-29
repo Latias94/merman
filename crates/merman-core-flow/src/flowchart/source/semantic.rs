@@ -12,9 +12,9 @@ use super::{
 use super::{FlowSubgraphVertexStyle, FlowchartSubgraphStyles};
 use crate::grid::InlineGridReplay;
 
-pub(super) struct FlowchartSemanticContext<'a> {
+pub(super) struct FlowchartSemanticContext<'a, 'ast> {
     pub(super) nodes: &'a mut Vec<Node>,
-    pub(super) node_index: &'a mut HashMap<String, usize>,
+    pub(super) node_index: HashMap<&'ast str, usize>,
     pub(super) edges: &'a mut Vec<Edge>,
     pub(super) subgraphs: &'a mut Vec<FlowSubGraph>,
     pub(super) subgraph_declaration_owners: &'a [usize],
@@ -34,15 +34,15 @@ pub(super) struct FlowchartSemanticContext<'a> {
     pub(super) control: &'a OperationControl,
 }
 
-pub(super) fn apply_semantic_statements(
-    ast: &FlowchartAst,
-    ctx: &mut FlowchartSemanticContext<'_>,
+pub(super) fn apply_semantic_statements<'ast>(
+    ast: &'ast FlowchartAst,
+    ctx: &mut FlowchartSemanticContext<'_, 'ast>,
 ) -> OperationControlResult<Result<()>> {
     ctx.apply_statements(ast)
 }
 
-impl<'a> FlowchartSemanticContext<'a> {
-    fn apply_statements(&mut self, ast: &FlowchartAst) -> OperationControlResult<Result<()>> {
+impl<'ast> FlowchartSemanticContext<'_, 'ast> {
+    fn apply_statements(&mut self, ast: &'ast FlowchartAst) -> OperationControlResult<Result<()>> {
         let mut active_subgraphs = HashMap::new();
         let mut seen_vertex_ids = HashSet::new();
         let mut vertex_css: HashMap<String, Option<FlowSubgraphVertexStyle>> =
@@ -84,7 +84,7 @@ impl<'a> FlowchartSemanticContext<'a> {
                         continue;
                     }
                     self.vertex_calls.push(s.target.clone());
-                    let is_new_vertex = seen_vertex_ids.insert(s.target.clone());
+                    let is_new_vertex = seen_vertex_ids.insert(s.target.as_str());
                     if let Some(style) = vertex_css.get_mut(&s.target) {
                         style
                             .get_or_insert_default()
@@ -157,6 +157,7 @@ impl<'a> FlowchartSemanticContext<'a> {
                             &seen_edge_indices,
                         )?;
 
+                        let id = id.as_str();
                         match &c.action {
                             ClickAction::Link { href, target } => {
                                 if seen_vertex_ids.contains(id)
@@ -234,7 +235,7 @@ impl<'a> FlowchartSemanticContext<'a> {
                     // The grammar first adds the bare vertex, then applies its metadata.
                     if !seen_edge_indices.contains_key(target) {
                         self.vertex_calls.push(target.clone());
-                        seen_vertex_ids.insert(target.clone());
+                        seen_vertex_ids.insert(target.as_str());
                         if let Some(style) = vertex_css.get_mut(target) {
                             style.get_or_insert_default();
                         }
@@ -322,25 +323,25 @@ impl<'a> FlowchartSemanticContext<'a> {
 
     fn observe_node_group(
         &mut self,
-        nodes: &[NodeAction],
+        nodes: &'ast [NodeAction],
         active_subgraphs: &HashMap<String, usize>,
-        seen_vertex_ids: &mut HashSet<String>,
+        seen_vertex_ids: &mut HashSet<&'ast str>,
         vertex_css: &mut HashMap<String, Option<FlowSubgraphVertexStyle>>,
         seen_edge_indices: &HashMap<String, usize>,
     ) -> OperationControlResult<Result<()>> {
-        let mut pending_shape_data: Option<(&str, &ShapeData)> = None;
+        let mut pending_shape_data: Option<(&'ast str, &ShapeData)> = None;
         for (index, node) in nodes.iter().enumerate() {
             if index % 128 == 0 {
                 self.control.checkpoint()?;
             }
             if !seen_edge_indices.contains_key(&node.id) {
                 self.vertex_calls.push(node.id.clone());
-                seen_vertex_ids.insert(node.id.clone());
+                seen_vertex_ids.insert(node.id.as_str());
                 if let Some(style) = vertex_css.get_mut(&node.id) {
                     style.get_or_insert_default();
                 }
 
-                let target = &mut self.nodes[self.node_index[&node.id]];
+                let target = &mut self.nodes[self.node_index[node.id.as_str()]];
                 if let Some(label) = &node.label {
                     target.label = Some(label.text.clone());
                     target.label_type = label.kind.clone();
@@ -391,7 +392,7 @@ impl<'a> FlowchartSemanticContext<'a> {
 
     fn apply_shape_data(
         &mut self,
-        target: &str,
+        target: &'ast str,
         data: &ShapeData,
         active_subgraphs: &HashMap<String, usize>,
         seen_edge_indices: &HashMap<String, usize>,
@@ -440,7 +441,7 @@ impl<'a> FlowchartSemanticContext<'a> {
         target: &str,
         class_name: &str,
         active_subgraphs: &HashMap<String, usize>,
-        seen_vertex_ids: &HashSet<String>,
+        seen_vertex_ids: &HashSet<&str>,
         seen_edge_indices: &HashMap<String, usize>,
     ) -> OperationControlResult<()> {
         self.control.checkpoint()?;
@@ -600,7 +601,7 @@ impl<'a> FlowchartSemanticContext<'a> {
         Ok(())
     }
 
-    fn ensure_authored_node(&mut self, id: &str) -> usize {
+    fn ensure_authored_node(&mut self, id: &'ast str) -> usize {
         if let Some(&idx) = self.node_index.get(id) {
             self.nodes[idx].provenance = FlowNodeProvenance::Authored;
             return idx;
@@ -625,7 +626,7 @@ impl<'a> FlowchartSemanticContext<'a> {
             link_target: None,
             have_callback: false,
         });
-        self.node_index.insert(id.to_string(), idx);
+        self.node_index.insert(id, idx);
         idx
     }
 }
@@ -661,7 +662,7 @@ mod tests {
                 .unwrap();
             let FlowchartBuildState {
                 mut nodes,
-                mut node_index,
+                node_index,
                 mut edges,
                 ..
             } = build;
@@ -680,7 +681,7 @@ mod tests {
             control.cancel_after_checkpoints(8);
             let mut context = FlowchartSemanticContext {
                 nodes: &mut nodes,
-                node_index: &mut node_index,
+                node_index,
                 edges: &mut edges,
                 subgraphs: &mut subgraphs,
                 subgraph_declaration_owners: &[],
