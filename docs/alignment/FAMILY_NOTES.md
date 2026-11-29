@@ -72,6 +72,15 @@ named offsets supplied in color slots remain strings. The SVG renderer applies
 `parseInt(String(offset))` to both forms before positioning labels; a numeric `1e21` therefore
 becomes an offset of `1`, while an unconverted decimal string retains its full integer prefix.
 
+Shoal places cards above child boundaries in mixed scopes, including with automatic columns.
+Relationship offsets request a caption position near the routed shaft and leave the card grid
+and route geometry independent of that request. Shoal uses its regular placement when the
+requested position collides with ink or is too far from its shaft.
+
+Deployment nodes use solid outlines, and logical boundaries use dashed outlines. External cards
+have dashed outlines in Shoal and with Theme v2. Relationship links use the shared sanitized SVG
+navigation policy, and descriptions appear as SVG titles, including on uncaptioned relationships.
+
 Owners: [C4 parser](../../crates/merman-core-graph/src/c4/parse.rs),
 [C4 layout](../../crates/merman-render-graph/src/c4/layout.rs),
 [relation geometry tests](../../crates/merman-render/tests/c4_relation_geometry_test.rs), and

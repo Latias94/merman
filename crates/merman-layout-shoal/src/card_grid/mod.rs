@@ -34,7 +34,6 @@ impl CardGridOptions {
     }
 
     /// Treats selected counts as row targets, subject to the available width.
-    /// In mixed scopes the two kinds then occupy separate grids, with cards first.
     pub fn prefer_columns(mut self, cards: bool, boundaries: bool) -> Self {
         self.preferred = [
             cards && self.card_columns.is_some(),
@@ -42,14 +41,10 @@ impl CardGridOptions {
         ];
         self
     }
-
-    fn has_preferred_columns(self) -> bool {
-        self.preferred.contains(&true)
-    }
 }
 
 /// Places each boundary's cards on a compact grid in authored order. Nested boundaries occupy
-/// their own cells, and a requested width can reduce the number of columns at every depth.
+/// their own rows after the cards. A requested width can reduce the number of columns at every depth.
 /// Geometry remains in input order. Captured ranks are local row indices.
 pub fn layout_with_control(
     graph: &Graph,
@@ -73,9 +68,7 @@ pub fn layout_with_hints(
         return Err(LayoutError::Unsupported("swimlanes on a card grid"));
     }
     let mut hierarchy = Hierarchy::new(graph, &mut work)?;
-    if hints.has_preferred_columns() {
-        place::group_items(&mut hierarchy, &mut work)?;
-    }
+    place::group_items(&mut hierarchy, &mut work)?;
     let mut metrics = Metrics::new(options);
     let projections = hierarchy.edges(graph, &mut metrics, &mut work)?;
     let caption_demands =

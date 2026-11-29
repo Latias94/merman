@@ -15,6 +15,14 @@ use merman_render::text::{TextMetrics, TextStyle};
 use merman_render::theme::{NativeTheme, ThemeCompiler};
 use std::sync::{Arc, Mutex};
 
+fn c4_layout_prefixes() -> &'static [&'static str] {
+    if cfg!(feature = "layout-shoal") {
+        &["", "---\nconfig: {layout: shoal}\n---\n"]
+    } else {
+        &[""]
+    }
+}
+
 #[test]
 fn c4_paints_an_authored_global_boundary_without_changing_the_root_scope() {
     let body = r#"C4Context
@@ -24,12 +32,7 @@ Boundary(global, "Named global") {
 }
 Rel(caller, global, "Calls")
 "#;
-    let frontmatter = if cfg!(feature = "layout-shoal") {
-        &["", "---\nconfig: {layout: shoal}\n---\n"][..]
-    } else {
-        &[""][..]
-    };
-    for prefix in frontmatter {
+    for prefix in c4_layout_prefixes() {
         let source = format!("{prefix}{body}");
         let parsed = MermaidEngine::new()
             .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
@@ -171,6 +174,14 @@ Rel(user, system, "Uses")
             "{kind}"
         );
     }
+    assert_eq!(
+        c4_rect_labeled(&document, "External").attribute("stroke-dasharray"),
+        Some("4 3")
+    );
+    assert_eq!(
+        c4_rect_labeled(&document, "System").attribute("stroke-dasharray"),
+        None
+    );
     assert!(shape("c4-person").descendants().any(|node| {
         node.has_tag_name("text")
             && node
@@ -1339,6 +1350,289 @@ fn c4_shoal_uses_authored_columns_independently_of_mermaid_defaults() {
         };
         let first = boundary("one");
         assert!(boundary("two").y > first.y + first.height);
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn c4_shoal_implicit_rows_separate_cards_and_child_boundaries() {
+    let layout = layout_c4_with_options(
+        r#"---
+config: {layout: shoal}
+---
+C4Container
+System(caller, "Caller")
+Boundary(parent, "Parent") {
+  System(service, "Service")
+  Boundary(child, "Child") {
+    System(db, "Storage")
+  }
+}
+"#,
+        &LayoutOptions::headless_svg_defaults(),
+    );
+    for (card, group) in [("caller", "parent"), ("service", "child")] {
+        let card = layout
+            .shapes
+            .iter()
+            .find(|shape| shape.alias == card)
+            .unwrap();
+        let group = layout
+            .boundaries
+            .iter()
+            .find(|boundary| boundary.alias == group)
+            .unwrap();
+        assert_eq!(card.parent_boundary, group.parent_boundary);
+        assert!(
+            card.y + card.height < group.y,
+            "{} sits beside {}",
+            card.alias,
+            group.alias
+        );
+    }
+}
+
+#[test]
+fn c4_deployment_outline_is_solid_with_and_without_a_native_theme() {
+    let source = r#"C4Deployment
+Deployment_Node(host, "Runtime") {
+  System(api, "Service")
+}
+Boundary(group, "Logical") {
+  System(data, "Storage")
+}
+"#;
+    let theme = ThemeCompiler::new()
+        .compile_preset(merman_render::theme::BuiltinPreset::Studio, None)
+        .unwrap();
+    let prefixes = c4_layout_prefixes()
+        .iter()
+        .map(|&prefix| (prefix, false))
+        .chain(cfg!(feature = "layout-shoal").then_some((
+            "---\nconfig: {layout: shoal, look: handDrawn, handDrawnSeed: 7}\n---\n",
+            true,
+        )));
+    for (prefix, hand_drawn) in prefixes {
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(
+                &format!("{prefix}{source}"),
+                ParseOptions::strict(),
+            )
+            .unwrap()
+            .unwrap();
+        for native in [false, true] {
+            let environment = RenderEnvironment::deterministic();
+            let session = if native {
+                environment.begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            } else {
+                environment.begin_session()
+            }
+            .unwrap();
+            let artifact = family::prepare(
+                parsed.presentation(),
+                &LayoutOptions::headless_svg_defaults(),
+                session,
+            )
+            .unwrap();
+            let svg = artifact
+                .render_svg(&Default::default(), &Default::default())
+                .unwrap();
+            let document = roxmltree::Document::parse(svg.svg()).unwrap();
+            let boundary = |id, label| {
+                if hand_drawn {
+                    document
+                        .descendants()
+                        .find(|node| {
+                            node.attribute("class") == Some("c4-boundary-outline")
+                                && node
+                                    .parent_element()
+                                    .is_some_and(|group| group.attribute("data-id") == Some(id))
+                        })
+                        .unwrap()
+                } else {
+                    c4_rect_labeled(&document, label)
+                }
+            };
+            assert_eq!(
+                boundary("host", "Runtime").attribute("stroke-dasharray"),
+                None,
+                "native={native}, {prefix:?}"
+            );
+            assert_eq!(
+                boundary("group", "Logical").attribute("stroke-dasharray"),
+                Some("7.0,7.0")
+            );
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn c4_shoal_external_cards_dash_only_their_outline() {
+    let source = r#"C4Container
+System(core, "Core")
+System_Ext(ext, "Provider")
+ContainerDb_Ext(db, "Storage", "SQL")
+"#;
+    for look in ["classic", "handDrawn"] {
+        let source = format!(
+            "---\nconfig: {{layout: shoal, look: {look}, handDrawnSeed: 7}}\n---\n{source}"
+        );
+        let svg = render_c4_svg_with_environment(&source, &RenderEnvironment::deterministic());
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        for id in ["core", "ext", "db"] {
+            let card = document
+                .descendants()
+                .find(|node| node.attribute("data-id") == Some(id))
+                .unwrap();
+            let dashed = card
+                .descendants()
+                .filter(|node| {
+                    node.attribute("stroke-dasharray")
+                        .is_some_and(|dash| dash == "4 3")
+                })
+                .count();
+            assert_eq!(dashed, usize::from(id != "core"), "{look}: {id}");
+            assert!(card.descendants().all(|node| {
+                node.attribute("class") != Some("rough-fill")
+                    || node.attribute("stroke-dasharray").is_none()
+            }));
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn c4_shoal_relation_offsets_preserve_clear_seats_and_reject_collisions() {
+    let input = r#"---
+config:
+  layout: shoal
+  c4: {c4ShapeMargin: 180}
+---
+C4Context
+UpdateLayoutConfig($c4ShapeInRow="2")
+System(a, "Source")
+System(b, "Target")
+BiRel(a, b, "Ping", "HTTPS")
+"#;
+    let geometry = |update: &str| {
+        let source = format!("{input}{update}");
+        let svg =
+            try_render_c4_svg_with_resource_policy(&source, RenderResourcePolicy::constrained())
+                .unwrap();
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let path = document
+            .descendants()
+            .find(|node| node.attribute("data-et") == Some("edge"))
+            .unwrap();
+        let label = document
+            .descendants()
+            .find(|node| {
+                node.attribute("class") == Some("label")
+                    && node.attribute("data-id") == Some("c4-rel-0")
+            })
+            .unwrap();
+        let point: Vec<f64> = label
+            .attribute("transform")
+            .unwrap()
+            .trim_start_matches("translate(")
+            .trim_end_matches(')')
+            .split(',')
+            .map(|value| value.trim().parse().unwrap())
+            .collect();
+        (path.attribute("d").unwrap().to_owned(), point)
+    };
+    let (path, origin) = geometry("");
+    let (shifted_path, shifted) =
+        geometry("UpdateRelStyle(a, b, $offsetX=\"24\", $offsetY=\"-18\")\n");
+    assert_eq!(shifted_path, path);
+    assert!(
+        (shifted[0] - origin[0] - 24.0).abs() < 1e-6,
+        "{origin:?} -> {shifted:?}"
+    );
+    assert!(
+        (shifted[1] - origin[1] + 18.0).abs() < 1e-6,
+        "{origin:?} -> {shifted:?}"
+    );
+    for offset in ["-100", "1000000"] {
+        assert_eq!(
+            geometry(&format!("UpdateRelStyle(a, b, $offsetX=\"{offset}\")\n")),
+            (path.clone(), origin.clone())
+        );
+    }
+}
+
+#[test]
+fn c4_relation_links_keep_their_svg_navigation_policy() {
+    let source = r#"C4Context
+System(a, "Source")
+System(b, "Target")
+System(c, "Third party")
+Rel(a, b, "Read runbook", $link="https://example.test/runbook?x=1&y=2#intro")
+Rel(b, a, "", $link="/status")
+Rel(b, c, "Unsafe URL", $link="javascript:void(0)")
+"#;
+    for prefix in c4_layout_prefixes() {
+        let svg = render_c4_svg_with_environment(
+            &format!("{prefix}{source}"),
+            &RenderEnvironment::deterministic(),
+        );
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let links: Vec<_> = document
+            .descendants()
+            .filter(|node| node.has_tag_name("a"))
+            .collect();
+        assert_eq!(links.len(), 2, "{prefix:?}");
+        let href = |index: usize| {
+            links[index]
+                .attribute(("http://www.w3.org/1999/xlink", "href"))
+                .unwrap()
+        };
+        assert_eq!(href(0), "https://example.test/runbook?x=1&y=2#intro");
+        assert!(svg_text_content(links[0]).contains("Read runbook"));
+        assert_eq!(href(1), "/status");
+        assert!(svg_text_content(links[1]).trim().is_empty());
+        assert!(links.iter().all(|link| {
+            link.children()
+                .any(|node| node.has_tag_name("line") || node.has_tag_name("path"))
+        }));
+        assert!(svg_text_content(document.root_element()).contains("Unsafe URL"));
+    }
+}
+
+#[test]
+fn c4_relation_descriptions_are_plain_svg_titles_even_without_captions() {
+    let source = r#"C4Context
+System(a, "Source")
+System(b, "Target")
+Rel(a, b, "Calls", $descr="Use & inspect <health>", $link="https://example.test/health")
+Rel(b, a, "", $descr="Return traffic")
+"#;
+    for prefix in c4_layout_prefixes() {
+        let svg = render_c4_svg_with_environment(
+            &format!("{prefix}{source}"),
+            &RenderEnvironment::deterministic(),
+        );
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let titles: Vec<_> = document
+            .descendants()
+            .filter(|node| node.has_tag_name("title"))
+            .collect();
+        assert_eq!(titles.len(), 2, "{prefix:?}");
+        for (title, (expected, parent)) in titles
+            .into_iter()
+            .zip([("Use & inspect <health>", "a"), ("Return traffic", "g")])
+        {
+            assert_eq!(title.text(), Some(expected));
+            assert!(title.children().all(|node| node.is_text()));
+            let relation = title.parent_element().unwrap();
+            assert!(relation.has_tag_name(parent));
+            assert!(
+                relation
+                    .children()
+                    .any(|node| node.has_tag_name("line") || node.has_tag_name("path"))
+            );
+        }
     }
 }
 
