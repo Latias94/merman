@@ -2,7 +2,6 @@
 use crate::{
     Result,
     flowchart::{FlowchartRenderModelRef, config::FlowchartConfigView},
-    layout_work::OperationLayoutWorkControl,
 };
 use crate::{flowchart::FlowchartEdgeOwners, model::FlowchartLayout};
 #[cfg(test)]
@@ -12,6 +11,8 @@ use merman_model::{
     families::flowchart::{FlowchartModel, FlowchartRenderContext},
     presentation::PresentationConfig,
 };
+#[cfg(test)]
+use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_flow::elk::FlowchartElkProjection;
 #[cfg(test)]
 use merman_render_flow::elk::project_layout;
