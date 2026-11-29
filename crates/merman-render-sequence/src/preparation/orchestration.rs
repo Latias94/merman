@@ -123,6 +123,7 @@ impl<'a> SequenceLayoutLoopState<'a> {
             actor_index: ctx.actor_index,
             actor_base_heights: ctx.actor_base_heights,
             actor_height: ctx.actor_height,
+            mirror_actors: ctx.mirror_actors,
             checkpoints: ctx.checkpoints,
         });
         let mut bounds = None;
@@ -520,6 +521,7 @@ fn handle_sequence_message(
                 .to
                 .as_deref()
                 .and_then(|to| state.actor_lifecycle.destroyed_actor_index(to)),
+            mirror_actors: ctx.mirror_actors,
             actor_is_type_width_limited,
             checkpoints: ctx.checkpoints,
         },
@@ -527,16 +529,21 @@ fn handle_sequence_message(
     else {
         return Ok(false);
     };
+    let lifecycle_adjustment = state.actor_lifecycle.apply_message_y_adjustment(
+        msg_idx,
+        &message,
+        state.cursor_y + message.cursor_step,
+    );
     let super::messages::SequenceMessageLayout {
         edge,
         from_x,
         to_x,
         inserted_min_x,
         inserted_max_x,
-        line_y,
         inserted_top_y,
         inserted_bottom_y,
         cursor_step,
+        ..
     } = message;
 
     include_rect_stack_bounds(
@@ -552,9 +559,6 @@ fn handle_sequence_message(
         ctx.checkpoints.work_meter,
     )?;
     state.cursor_y += cursor_step;
-    let lifecycle_adjustment = state
-        .actor_lifecycle
-        .apply_message_y_adjustment(msg_idx, &edge.from, &edge.to, line_y);
     state.cursor_y += lifecycle_adjustment;
     state.include_inserted_bottom(inserted_bottom_y + lifecycle_adjustment, ctx.box_margin);
     edges.push(edge);
