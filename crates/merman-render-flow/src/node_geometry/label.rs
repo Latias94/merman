@@ -14,8 +14,18 @@ pub fn flowchart_node_label_min_width(
     layout_shape: Option<&str>,
     config: &PresentationConfig,
 ) -> f64 {
+    label_min_width(raw_label, layout_shape, config, false)
+}
+
+pub(crate) fn label_min_width(
+    raw_label: &str,
+    layout_shape: Option<&str>,
+    config: &PresentationConfig,
+    natural_decision: bool,
+) -> f64 {
     let shape = FlowchartShape::resolve(layout_shape.unwrap_or("squareRect"));
     if raw_label.is_empty()
+        || (natural_decision && shape == Some(FlowchartShape::Diamond))
         || matches!(
             shape,
             Some(

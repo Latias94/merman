@@ -39,9 +39,7 @@ use crate::{
         FlowchartClassDefinitions, FlowchartLabelDom, FlowchartStructuralLabelTypography,
     },
     layout_config::{FlowchartConfigView, FlowchartLayoutSettings},
-    node_geometry::{
-        NodeLayoutDimensionsRequest, flowchart_node_label_min_width, flowchart_node_svg_width_mode,
-    },
+    node_geometry::{NodeLayoutDimensionsRequest, flowchart_node_svg_width_mode, label_min_width},
     projection::{FlowchartEdgeKey, FlowchartRenderModelRef},
     style::{
         FlowchartEdgeStylePlan, flowchart_apply_html_node_class_box_metrics,
@@ -76,7 +74,7 @@ pub struct MeasuredNode {
 
 #[cfg(feature = "layout-shoal")]
 impl MeasuredNode {
-    pub fn widen_decision(&mut self, padding: f64) {
+    fn widen_decision(&mut self, padding: f64) {
         let (w, h) = (self.label.width + padding, self.label.height + padding);
         self.width = w + 1.6 * h;
         self.height = w / 1.6 + h;
@@ -341,7 +339,7 @@ impl<'a> FlowchartMeasurement<'a> {
         direction: &str,
         charge: impl FnMut(usize) -> Result<()>,
     ) -> Result<MeasuredNode> {
-        self.node_with_style_observer(node, owner, direction, charge, |_| {})
+        self.node_with_style_observer(node, owner, direction, false, charge, |_| {})
     }
 
     #[cfg(feature = "layout-shoal")]
@@ -358,15 +356,23 @@ impl<'a> FlowchartMeasurement<'a> {
             shape,
             FlowchartShape::Process | FlowchartShape::RoundedRectangle
         ) {
-            return self
-                .node(node, owner, direction, charge)
-                .map(|node| (node, None));
+            let decision = theme.native.is_some() && shape == FlowchartShape::Diamond;
+            let mut node =
+                self.node_with_style_observer(node, owner, direction, decision, charge, |_| {})?;
+            if decision {
+                node.widen_decision(self.settings.node_padding);
+            }
+            return Ok((node, None));
         }
         let mut sources = RectangleRadiusSources::default();
-        let measured =
-            self.node_with_style_observer(node, owner, direction, &mut charge, |declaration| {
-                sources.observe(declaration)
-            })?;
+        let measured = self.node_with_style_observer(
+            node,
+            owner,
+            direction,
+            false,
+            &mut charge,
+            |declaration| sources.observe(declaration),
+        )?;
         let radii = prepare_shoal_rectangle_radii(
             shape,
             sources,
@@ -383,6 +389,7 @@ impl<'a> FlowchartMeasurement<'a> {
         node: &FlowNode,
         owner: FlowchartSvgLabelOwner,
         direction: &str,
+        natural_decision: bool,
         mut charge: impl FnMut(usize) -> Result<()>,
         observe_style: impl FnMut(&ParsedStyleDeclaration<'_>),
     ) -> Result<MeasuredNode> {
@@ -450,10 +457,11 @@ impl<'a> FlowchartMeasurement<'a> {
 
         metrics = metrics.with_label_min_width(
             raw_label,
-            flowchart_node_label_min_width(
+            label_min_width(
                 raw_label,
                 node.layout_shape.as_deref(),
                 self.effective_config,
+                natural_decision,
             ),
             None,
         );
