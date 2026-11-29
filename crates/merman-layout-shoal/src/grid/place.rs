@@ -649,6 +649,64 @@ fn gap_on(metrics: Metrics, options: &Options, axis: TrackAxis<'_>) -> f64 {
     requested.max(metrics.margin() + metrics.separation)
 }
 
+fn column_neighbors(
+    scope: &Scope,
+    blocks: &[Block],
+    mut constrain: impl FnMut(usize, usize) -> LayoutResult<()>,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let count = scope.items.len();
+    let leaves = count
+        .checked_next_power_of_two()
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    let capacity = leaves.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?;
+    work.charge(capacity)?;
+    let mut items = reserved(count)?;
+    items.extend_from_slice(&scope.items);
+    work.sort(&mut items, |&a, &b| {
+        blocks[a].at[0].cmp(&blocks[b].at[0]).then(a.cmp(&b))
+    })?;
+    let mut events = reserved(2 * count)?;
+    for (index, &item) in items.iter().enumerate() {
+        work.visit(1)?;
+        let block = blocks[item];
+        events.extend([(block.at[1], true, index), (block.end(1), false, index)]);
+    }
+    work.charge_sort(events.len())?;
+    events.sort_unstable();
+
+    // Sweep rows with a tree over the fixed column order. Each subtree stores its first
+    // and last active items, so the nearest neighbors are found along the update path.
+    let mut active = filled(capacity, [None; 2])?;
+    for (_, starts, index) in events {
+        let item = items[index];
+        let mut node = leaves + index;
+        active[node] = [starts.then_some(item); 2];
+        let mut neighbors = [None; 2];
+        while node > 1 {
+            work.visit(1)?;
+            let side = node % 2;
+            neighbors[1 - side] = neighbors[1 - side].or(active[node ^ 1][side]);
+            let [left, right] = [active[node & !1], active[node | 1]];
+            node /= 2;
+            active[node] = [left[0].or(right[0]), right[1].or(left[1])];
+        }
+        if starts {
+            if let Some(left) = neighbors[0] {
+                constrain(left, item)?;
+            }
+            if let Some(right) = neighbors[1] {
+                constrain(item, right)?;
+            }
+        } else if let [Some(left), Some(right)] = neighbors {
+            // Ends sort before starts at the same row. Both neighbors occupied the
+            // previous row, and may now be adjacent on the next one.
+            constrain(left, right)?;
+        }
+    }
+    Ok(())
+}
+
 // A group needs its border insets in the gap to a sibling spanning the same rows.
 // Borrowing space across disjoint rows keeps a stacked group's title from widening
 // a column gap inside another group.
@@ -664,33 +722,29 @@ fn compact_columns(
     work.charge(tracks.len())?;
     let mut incoming = filled(tracks.len(), Vec::<(usize, f64)>::new())?;
     let nodes = hierarchy.node_count;
-    for group in nodes..blocks.len() {
-        work.visit(1)?;
-        let a = blocks[group];
-        for &peer in &hierarchy.scopes[hierarchy.parent[group]].items {
-            work.visit(1)?;
-            if peer >= nodes && peer <= group {
-                continue;
-            }
-            let b = blocks[peer];
-            if a.at[1] >= b.end(1) || b.at[1] >= a.end(1) {
-                continue;
-            }
-            let (left, right) = if a.end(0) <= b.at[0] {
-                (group, peer)
-            } else if b.end(0) <= a.at[0] {
-                (peer, group)
-            } else {
-                continue;
-            };
-            let pad = |index: usize, side: usize| {
-                index.checked_sub(nodes).map_or(0.0, |id| insets[id][side])
-            };
-            push(
-                &mut incoming[covered[right][0]],
-                (covered[left][1], gap + pad(left, 1) + pad(right, 0)),
-            )?;
+    let pad =
+        |index: usize, side: usize| index.checked_sub(nodes).map_or(0.0, |id| insets[id][side]);
+    for scope in &hierarchy.scopes {
+        work.visit(scope.items.len() + 1)?;
+        if scope.items.len() < 2 || scope.items.iter().all(|&item| item < nodes) {
+            continue;
         }
+        column_neighbors(
+            scope,
+            blocks,
+            |left, right| {
+                if left < nodes && right < nodes {
+                    return Ok(());
+                }
+                // At a shared row, intervening items already enforce separation transitively.
+                debug_assert!(covered[left][1] < covered[right][0]);
+                push(
+                    &mut incoming[covered[right][0]],
+                    (covered[left][1], gap + pad(left, 1) + pad(right, 0)),
+                )
+            },
+            work,
+        )?;
     }
     for request in captions {
         work.visit(1)?;
@@ -1067,14 +1121,15 @@ fn fit_scopes(
     Ok(has_fit.then_some(fits))
 }
 
-pub(super) fn candidates(
+pub(super) fn fit(
     graph: &Graph,
     hierarchy: &Hierarchy,
     junction_ids: &[NodeId],
     metrics: Metrics,
     options: &Options,
+    draw: impl Fn(&mut PlacedGrid, &mut Work<'_>) -> LayoutResult<LayoutGeometry>,
     work: &mut Work<'_>,
-) -> LayoutResult<(PlacedGrid, [Option<PlacedGrid>; 2])> {
+) -> LayoutResult<LayoutGeometry> {
     let mut junctions = Vec::new();
     if !junction_ids.is_empty() {
         work.charge(hierarchy.node_count)?;
@@ -1085,16 +1140,16 @@ pub(super) fn candidates(
         }
     }
     if hierarchy.parent.is_empty() {
-        return Ok((
-            PlacedGrid {
+        return draw(
+            &mut PlacedGrid {
                 blocks: Vec::new(),
                 node_ranks: Vec::new(),
                 xs: Tracks::default(),
             },
-            [None, None],
-        ));
+            work,
+        );
     }
-    let original = measure_placement(
+    let mut original = measure_placement(
         graph,
         hierarchy,
         &junctions,
@@ -1103,32 +1158,43 @@ pub(super) fn candidates(
         (&[], false),
         work,
     )?;
-    let mut candidates = [None, None];
     let WidthPolicy::FitWidth { max_width, .. } = options.width_policy else {
-        return Ok((original, candidates));
+        return draw(&mut original, work);
     };
-    let mut width = original.xs.span;
-    // Routing margin and marker clearance still set the lower bound for a column gap.
-    for (slot, (fold, compact)) in candidates
-        .iter_mut()
-        .zip([(Fold::Groups, false), (Fold::Rows, true)])
-    {
-        if width <= max_width {
-            break;
+    let mut content_limit = max_width;
+    let mut best_width = f64::INFINITY;
+    // Placement spans are lower bounds. Normalization removes unused routing margin,
+    // while routes and captions can extend outside the node and group span.
+    let original_result = if original.xs.span <= max_width {
+        let result = draw(&mut original, work);
+        match &result {
+            Ok(drawing) if drawing.bounds.width <= max_width => return result,
+            Ok(drawing) => {
+                best_width = drawing.bounds.width;
+                content_limit -= (best_width - original.xs.span).max(0.0);
+            }
+            Err(LayoutError::InvalidInput(_)) => work.finish()?,
+            Err(error) => return Err(*error),
         }
+        Some(result)
+    } else {
+        None
+    };
+    let mut best = None;
+    for (fold, compact) in [(Fold::Groups, false), (Fold::Rows, true)] {
         let available = fit_scopes(
             graph,
             hierarchy,
             &original.xs,
             metrics,
-            max_width,
+            content_limit,
             fold,
             work,
         )?;
         if available.is_none() && fold == Fold::Groups {
             continue;
         }
-        match measure_placement(
+        let mut candidate = match measure_placement(
             graph,
             hierarchy,
             &junctions,
@@ -1137,19 +1203,43 @@ pub(super) fn candidates(
             (available.as_deref().unwrap_or_default(), compact),
             work,
         ) {
-            Ok(candidate) if candidate.xs.span < width => {
-                width = candidate.xs.span;
-                *slot = Some(candidate);
+            Ok(candidate) if candidate.xs.span < best_width => candidate,
+            Ok(_) | Err(LayoutError::InvalidInput(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        match draw(&mut candidate, work) {
+            Ok(drawing) if drawing.bounds.width <= max_width => return Ok(drawing),
+            Ok(drawing) if drawing.bounds.width < best_width => {
+                best_width = drawing.bounds.width;
+                content_limit = max_width - (best_width - candidate.xs.span).max(0.0);
+                best = Some(drawing);
             }
-            Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+            // Folding can shrink a face that supported a fixed offset in the original grid.
+            Err(LayoutError::InvalidInput(_)) => work.finish()?,
+            Ok(_) => {}
             Err(error) => return Err(error),
         }
     }
-    Ok((original, candidates))
+    match (best, original_result) {
+        (Some(drawing), None) if original.xs.span < drawing.bounds.width => {
+            match draw(&mut original, work) {
+                Ok(original) if original.bounds.width <= drawing.bounds.width => Ok(original),
+                Ok(_) => Ok(drawing),
+                Err(LayoutError::InvalidInput(_)) => {
+                    work.finish()?;
+                    Ok(drawing)
+                }
+                Err(error) => Err(error),
+            }
+        }
+        (Some(drawing), _) => Ok(drawing),
+        (None, Some(result)) => result,
+        (None, None) => draw(&mut original, work),
+    }
 }
 
 pub(super) fn materialize(
-    placed: PlacedGrid,
+    placed: &mut PlacedGrid,
     graph: &Graph,
     hierarchy: &Hierarchy,
     metrics: Metrics,
@@ -1163,7 +1253,7 @@ pub(super) fn materialize(
     } = placed;
     let mut drawing = LayoutOutput {
         direction: graph.direction,
-        node_ranks,
+        node_ranks: std::mem::take(node_ranks),
         ..Default::default()
     };
     if blocks.is_empty() {
@@ -1173,14 +1263,14 @@ pub(super) fn materialize(
         TrackAxis::Rows,
         graph,
         hierarchy,
-        &blocks,
+        blocks,
         metrics,
         options,
         work,
     )?;
     drawing.nodes = reserved(graph.nodes.len())?;
     drawing.groups = reserved(graph.groups.len())?;
-    for (item, ([x, right], [y, bottom])) in xs.ranges.into_iter().zip(ys.ranges).enumerate() {
+    for (item, ([x, right], [y, bottom])) in xs.ranges.iter().copied().zip(ys.ranges).enumerate() {
         work.visit(1)?;
         let rect = Rect {
             x,
@@ -1233,5 +1323,5 @@ pub(super) fn materialize(
     if !validate::measured(drawing.bounds) {
         return Err(PRECISION);
     }
-    Ok((drawing, [xs.gutters, ys.gutters]))
+    Ok((drawing, [std::mem::take(&mut xs.gutters), ys.gutters]))
 }

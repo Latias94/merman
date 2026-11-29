@@ -52,7 +52,7 @@ impl WidthTrial {
     pub(crate) fn refine_lanes(
         self,
         graph: &Graph,
-        drawing: &mut LayoutOutput,
+        drawing: &mut Solved,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         crate::orthogonal::refine_with(graph, drawing, &self.options, work, |trial| {
@@ -631,11 +631,11 @@ mod tests {
         };
         for cap in [0, trial.options.caps.max_ortho_grid_nodes] {
             trial.options.caps.max_ortho_grid_nodes = cap;
-            let mut drawing = LayoutOutput::default();
+            let mut drawing = Solved::flat(LayoutOutput::default());
             trial
                 .refine_lanes(&graph, &mut drawing, &mut Work::new(&mut NoWork))
                 .unwrap();
-            assert_eq!(drawing, LayoutOutput::default());
+            assert_eq!(drawing.output, LayoutOutput::default());
         }
     }
 
