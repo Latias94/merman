@@ -293,7 +293,9 @@ pub fn render_architecture_diagram_svg_typed_with_config(
 
     let diagram_id = options.diagram_id;
     #[cfg(feature = "layout-shoal")]
-    let shoal_geometry = options.canonical;
+    let shoal = options.shoal.as_ref();
+    #[cfg(feature = "layout-shoal")]
+    let shoal_geometry = shoal.map(|shoal| shoal.geometry);
     let checkpoints = ArchitectureEmitCheckpoints::new(options.work_meter);
     checkpoints.checkpoint()?;
     let typography = group_theme.typography_theme();
@@ -464,19 +466,15 @@ pub fn render_architecture_diagram_svg_typed_with_config(
             diagram_id,
             layout,
             #[cfg(feature = "layout-shoal")]
-            shoal: shoal_geometry.map(|geometry| ArchitectureShoalPaint {
-                geometry,
-                operation: options.operation,
+            shoal: shoal.map(|shoal| ArchitectureShoalPaint {
+                geometry: shoal.geometry,
+                operation: shoal.operation,
                 seed: merman_render_core::config::config_f64(
                     effective_config.as_value(),
                     &["handDrawnSeed"],
                 )
                 .unwrap_or(0.0),
-                caption_fill: shoal_caption_fill(
-                    effective_config,
-                    native,
-                    options.canvas_background,
-                ),
+                caption_fill: shoal_caption_fill(effective_config, native, shoal.canvas_background),
             }),
             model,
             node_xy: &node_xy,

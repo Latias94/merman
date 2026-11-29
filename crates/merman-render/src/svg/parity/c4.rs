@@ -28,6 +28,21 @@ pub(super) fn render_c4_diagram_svg_typed(
     options: &SvgExecution<'_>,
 ) -> Result<RootedSvg> {
     let diagram_id = options.diagram_id_or("merman");
+    let context = C4SvgContext::new(
+        diagram_id,
+        options.root_viewport(DiagramFamilyId::C4, diagram_id),
+        options.family.session().canvas_background(),
+        options.work_meter(),
+        options.family.session().operation_context(),
+    );
+    #[cfg(feature = "layout-shoal")]
+    let context = {
+        let text_measurer = options.text_measurer();
+        match shoal {
+            Some(geometry) => context.with_shoal(geometry.routed(), text_measurer),
+            None => context.with_legacy_boundary_measurer(text_measurer),
+        }
+    };
     render_c4(
         layout,
         model,
@@ -36,16 +51,6 @@ pub(super) fn render_c4_diagram_svg_typed(
         typography_theme,
         cluster_theme,
         text_paint,
-        #[cfg(feature = "layout-shoal")]
-        shoal.map(crate::c4::C4ShoalGeometry::routed),
-        C4SvgContext {
-            diagram_id,
-            viewport: options.root_viewport(DiagramFamilyId::C4, diagram_id),
-            canvas_background: options.family.session().canvas_background(),
-            work_meter: options.work_meter(),
-            operation: options.family.session().operation_context(),
-            #[cfg(feature = "layout-shoal")]
-            text_measurer: options.text_measurer(),
-        },
+        context,
     )
 }

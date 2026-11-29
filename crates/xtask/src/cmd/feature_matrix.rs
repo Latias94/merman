@@ -1325,6 +1325,18 @@ impl FeatureGraph {
                 "graph-layout-provider-unification",
             ),
             (
+                "merman-render",
+                vec![
+                    "diagram-architecture".to_string(),
+                    "diagram-c4".to_string(),
+                    "diagram-requirement".to_string(),
+                    "diagram-usecase".to_string(),
+                    "layout-cytoscape".to_string(),
+                    "merman-render-graph/layout-shoal".to_string(),
+                ],
+                "graph-shoal-provider-unification",
+            ),
+            (
                 "merman-render-flow",
                 vec!["layout-swimlane".to_string()],
                 "swimlane-measured-layout",
