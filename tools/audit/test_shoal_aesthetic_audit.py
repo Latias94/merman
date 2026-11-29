@@ -1,3 +1,4 @@
+import base64
 import builtins
 from contextlib import redirect_stderr, redirect_stdout
 import io
@@ -123,6 +124,12 @@ class AuditTest(unittest.TestCase):
             route = "M0 0 V2 H60 V40" if far else "M0 0 V2 H16 V40"
             self.assertEqual("PARALLEL_TRACKS" in self.codes(one + edge("two", route, ends)), far)
 
+    def test_an_unrelated_node_does_not_exempt_short_overlapping_tracks(self):
+        body = '<g class="node" transform="translate(0 40)"><rect width="30" height="20"/></g>'
+        one = edge("one", "M0 0 H32")
+        two = edge("two", "M0 0 H32")
+        self.assertIn("PARALLEL_TRACKS", self.codes(body + one + two))
+
     def test_rounded_corner_requires_real_orthogonal_arms(self):
         sharp = edge("sharp", "M0 0 H40 V40")
         for radius in (10, 20):
@@ -130,7 +137,14 @@ class AuditTest(unittest.TestCase):
                           f'Q{40 + radius} 0 {40 + radius} {radius}'):
                 with self.subTest(curve=curve):
                     smooth = edge("rounded", f"M0 0 H40 {curve} V40", 'transform="translate(150 0)"')
-                    self.assertEqual("MIXED_CORNERS" in self.codes(sharp + smooth), radius == 20)
+                    self.assertIn("MIXED_CORNERS", self.codes(sharp + smooth))
+                    path = self.write(smooth)
+                    root, _ = aesthetic.read_svg(path)
+                    report = aesthetic.audit_tree(path, root, witnesses={"max_rounded_arm": 14})
+                    self.assertEqual([i["code"] for i in report["issues"]],
+                                     ["OVERSIZED_CORNER"] if radius > 14 else [])
+        sweep = edge("sweep", "M150 0 C170 0 180 40 200 40")
+        self.assertNotIn("MIXED_CORNERS", self.codes(sharp + sweep))
 
     def test_hidden_or_marker_only_paths_do_not_count_as_shafts(self):
         caption = label()
@@ -180,7 +194,9 @@ class AuditTest(unittest.TestCase):
         foreign = edge("foreign", "M50 0 V60")
         caption = ('<g class="edgeLabel"><g class="label" data-id="caption" '
                    'transform="translate(50 20)"><text>Measured caption</text></g></g>')
-        report = self.audit(clip(FRAME + HOLE) + host + foreign + caption, 'aria-roledescription="c4"')
+        second_hole = "M80 5 H95 V35 H80 Z"
+        report = self.audit(clip(FRAME + HOLE + second_hole) + host + foreign + caption,
+                            'aria-roledescription="c4"')
         hits = [i["elements"] for i in report["issues"] if i["code"] == "EDGE_THROUGH_LABEL"]
         self.assertEqual(hits, [["foreign", "caption"]])
         self.assertEqual(report["coverage"]["A03"]["checks"]["edge_through_label"]["status"], "partial")
@@ -195,6 +211,28 @@ class AuditTest(unittest.TestCase):
         css = '<style>#graph .edgeLabel rect{opacity:.5;fill:white}</style>'
         self.assertIn("EDGE_THROUGH_LABEL", self.codes(
             css + shaft + label(backing='<rect width="40" height="20"/>'), 'id="graph"'))
+
+    def test_translucent_html_and_conditional_css_do_not_hide_a_crossing(self):
+        shaft = edge("shaft", "M0 20 H100")
+        for style in ('opacity: .8', 'background-color: rgb(255 255 255 / 80%)'):
+            with self.subTest(style=style):
+                caption = label().replace('<div xmlns', f'<div style="{style}" xmlns')
+                if style.startswith("opacity"):
+                    caption = caption.replace('>caption</div>', '><p style="background: white">caption</p></div>')
+                self.assertIn("EDGE_THROUGH_LABEL", self.codes(shaft + caption))
+        conditional = '<style>@media print {.edgeLabel p{background:white}}</style>'
+        self.assertIn("EDGE_THROUGH_LABEL", self.codes(
+            conditional + shaft + label().replace('>caption</div>', '><p>caption</p></div>')))
+
+    def test_swimlane_native_caption_uses_the_sibling_plate_footprint(self):
+        shaft = edge("shaft", "M0 20 H100")
+        plate = ('<rect class="merman-edge-label-background" x="27" y="8" width="46" height="24" '
+                 'rx="4" fill="#F8FAFC" fill-opacity=".88"/>')
+        caption = ('<g class="edgeLabel label" data-id="different" data-et="edge-label" '
+                   'transform="translate(50 20)"><rect width="0.1" height="0.1"/>'
+                   '<g class="label"><rect class="background"/><text>caption</text></g></g>')
+        self.assertIn("EDGE_THROUGH_LABEL", self.codes(
+            shaft + '<g class="edgeLabels">' + plate + caption + '</g>', 'aria-roledescription="swimlane"'))
 
     def test_painted_theme_plate_before_caption_covers_the_visible_shaft(self):
         svg = ('<style>#graph .edgeLabel rect{opacity:.5;fill:#00000000}</style>'
@@ -229,12 +267,59 @@ class AuditTest(unittest.TestCase):
         self.assertNotIn("BACKTRACK", self.codes(
             clipped + edge("edge", "M0 0 H100 H40", 'clip-path="url(#cl)"')))
 
+    def test_route_shape_does_not_require_authored_endpoints(self):
+        self.assertIn("SELF_INTERSECTION", self.codes(edge("crossing", "M0 0 L40 40 H0 L40 0")))
+        self.assertIn("SELF_INTERSECTION", self.codes(edge("overlap", "M0 0 H45 V12 H10 V0 H60")))
+        self.assertIn("BACKTRACK", self.codes(edge("tiny", "M0 0 H25 H24.8 V20")))
+        self.assertNotIn("SELF_INTERSECTION", self.codes(edge("closed", "M0 0 H40 V20 H0 Z")))
+        report = self.audit(edge("sketch", "M0 0 H40 M0 1 H40"))
+        for check in ("backtrack", "self_intersection", "hairpin"):
+            self.assertEqual(report["coverage"]["A04"]["checks"][check]["evaluated"], 0)
+
+    def test_orthogonal_route_witness_checks_painted_tangents(self):
+        for data, fallback in (("M0 0 H40 A10 10 0 0 1 50 10 V40", False),
+                               ("M0 0 C13 1 27 2 40 3", True)):
+            path = self.write(edge("audit", data))
+            root, _ = aesthetic.read_svg(path)
+            report = aesthetic.audit_tree(path, root, witnesses={"orthogonal_routes": ["audit"]})
+            self.assertEqual(report["coverage"]["A04"]["checks"]["orthogonal_route"]["evaluated"], 1)
+            self.assertEqual([i["code"] for i in report["issues"]],
+                             ["DIAGONAL_ROUTE_FALLBACK"] if fallback else [])
+        sketch = "M0 0 Q20 1 40 0 M0 0 Q20 -1 40 0"
+        for end_y in (0, 3):
+            receipt = base64.b64encode(json.dumps([{"x": 0, "y": 0}, {"x": 40, "y": end_y}]).encode()).decode()
+            path = self.write(edge("audit", sketch, f'data-points="{receipt}"'))
+            root, _ = aesthetic.read_svg(path)
+            report = aesthetic.audit_tree(path, root, witnesses={"orthogonal_routes": ["audit"]})
+            self.assertEqual(report["coverage"]["A04"]["checks"]["orthogonal_route"]["evaluated"], 1)
+            self.assertEqual(bool(report["issues"]), end_y != 0)
+
     def test_solid_node_intersection_uses_contours_and_endpoint_identity(self):
         body = '<g class="node" data-id="node" transform="translate(50 20)"><circle r="10" fill="gray"/></g>'
         for target, y, hit in (("target", 20, True), ("node", 20, False), ("target", 30, False)):
             with self.subTest(target=target, y=y):
                 shaft = edge("edge", f"M0 {y} H100", f'data-source="source" data-target="{target}"')
                 self.assertEqual("EDGE_THROUGH_NODE" in self.codes(shaft + body), hit)
+
+    def test_real_node_contour_and_terminal_contacts_need_no_edge_metadata(self):
+        body = ('<g class="node" data-id="Gate" data-et="node" transform="translate(55 25)">'
+                '<polygon class="label-container" points="0,-10 15,0 0,10 -15,0" fill="gray"/></g>')
+        self.assertIn("EDGE_THROUGH_NODE", self.codes(edge("audit", "M0 25 H100") + body))
+        self.assertNotIn("EDGE_THROUGH_NODE", self.codes(edge("terminal", "M0 25 H40.05") + body))
+        self.assertNotIn("EDGE_THROUGH_NODE", self.codes(edge("outside", "M0 36 H100") + body))
+        self.assertIn("EDGE_THROUGH_NODE", self.codes(
+            edge("audit", "M0 25 H100") + body.replace('fill="gray"', 'fill="gray" opacity=".65"')))
+        clipped_body = body.replace('<polygon ', '<polygon clip-path="url(#cl)" ')
+        self.assertIn("EDGE_THROUGH_NODE", self.codes(
+            clip("M-8 -5 H8 V5 H-8 Z") + edge("audit", "M0 25 H100") + clipped_body))
+        self.assertNotIn("EDGE_THROUGH_NODE", self.codes(
+            clip("M-8 -5 H8 V-2 H-8 Z") + edge("audit", "M0 25 H100") + clipped_body))
+
+    def test_container_title_uses_its_emitted_label_footprint(self):
+        title = ('<g data-et="cluster" data-id="group"><g class="cluster-label" transform="translate(40 15)">'
+                 '<foreignObject width="30" height="20"><div>Title</div></foreignObject></g></g>')
+        self.assertIn("EDGE_THROUGH_TITLE", self.codes(edge("audit", "M0 25 H100") + title))
+        self.assertNotIn("EDGE_THROUGH_TITLE", self.codes(edge("audit", "M0 50 H100") + title))
 
     def test_labeled_loop_length_and_junction_size(self):
         endpoints = 'data-source="same" data-target="same"'
@@ -246,6 +331,13 @@ class AuditTest(unittest.TestCase):
                         f'<g><rect width="{width}" height="14"/></g></g>')
             self.assertEqual("OVERSIZED_JUNCTION" in self.codes(junction), width > 56)
 
+    def test_oversized_stadium_is_a_failure(self):
+        for height in (84, 85, 300):
+            node = f'<g class="node stadium"><rect width="350" height="{height}" rx="{height / 2}"/></g>'
+            report = self.audit(node)
+            self.assertEqual(report["coverage"]["A07"]["checks"]["stadium_height"]["evaluated"], 1)
+            self.assertEqual(any(i["code"] == "OVERSIZED_STADIUM" for i in report["issues"]), height > 84)
+
     def test_style_paint_and_both_ends_of_thick_marker_range(self):
         for width in (6, 7, 30, 31):
             marker = f'<marker id="marker" markerUnits="userSpaceOnUse" markerWidth="{width}"/>'
@@ -256,6 +348,13 @@ class AuditTest(unittest.TestCase):
         self.assertTrue({"MALFORMED_STYLE", "HEX8_PAINT", "LEAKED_MARKER_DECLARATION"} <= self.codes(bad))
         good = '<g style=\'font-family: "rgb(A;B)"; fill:rgb(239, 68, 68); filter:url("data:x;y")\'/>'
         self.assertNotIn("MALFORMED_STYLE", self.codes(good))
+
+    def test_missing_and_stroke_scaled_markers(self):
+        shaft = edge("edge", "M0 0 H100", 'marker-end="url(#marker)" stroke-width="8"')
+        self.assertIn("INVALID_MARKER_REFERENCE", self.codes(shaft))
+        for width in (1, 3, 9):
+            marker = f'<marker id="marker" markerUnits="strokeWidth" markerWidth="{width}"/>'
+            self.assertEqual("MARKER_WIDTH_RATIO" in self.codes(marker + shaft), width != 3)
 
     def test_standalone_markers_use_the_width_of_the_shaft_dom_id(self):
         marker = '<marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="42"/>'
@@ -314,14 +413,26 @@ class AuditTest(unittest.TestCase):
             clip("M0 0 H40 V20 H0 Z") + node + backing
             + '<g clip-path="url(#cl)">' + hatch + '</g></g>'))
 
+    def test_hatch_inside_bounding_box_can_still_cross_the_outline(self):
+        report = self.audit('<g class="rough-node" data-look="handDrawn">'
+                            '<path class="merman-rough-backing" d="M0 20 L20 0 L40 20 L20 40 Z"/>'
+                            '<path class="merman-rough-hachure" d="M5 5 L20 20" fill="none" stroke="black"/>'
+                            '</g>')
+        self.assertIn(("HATCH_OUTSIDE_BACKING", "error"),
+                      [(i["code"], i["severity"]) for i in report["issues"]])
+
     def test_shadow_missing_requires_a_material_witness(self):
         first = '<g class="node" id="first"><rect width="30" height="20"/></g>'
         second = '<g class="node" id="second" transform="translate(100 0)"><circle r="10"/></g>'
         shadow = ('<g data-merman-theme-depth="node" transform="translate(3 2)">'
                   '<path d="M0 0 H30 V20 H0 Z" fill="black" fill-opacity=".2"/></g>')
         self.assertNotIn("MISSING_NODE_SHADOW", self.codes(first + second))
-        issues = self.audit(shadow + first + second)["issues"]
-        self.assertEqual([issue["elements"] for issue in issues if issue["code"] == "MISSING_NODE_SHADOW"], [["second"]])
+        container = ('<g data-merman-theme-depth="container" transform="translate(150 100)">'
+                     '<rect width="100" height="80"/></g>')
+        for prefix in (shadow, container + shadow):
+            issues = self.audit(prefix + first + second)["issues"]
+            self.assertEqual([issue["elements"] for issue in issues if issue["code"] == "MISSING_NODE_SHADOW"],
+                             [["second"]])
 
     def test_invisible_node_depth_is_recorded_as_a_coverage_gap(self):
         node = '<g class="node"><rect width="30" height="20"/></g>'

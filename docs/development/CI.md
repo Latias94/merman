@@ -63,7 +63,8 @@ The core, native Node, and SVG/browser owners publish separate same-run results 
   configuration, and an unloadable Fontconfig library. The GNU archive and container jobs
   exercise raw SVG conversion on the archived CLI, including the empty and missing Fontconfig cases.
 - `feature-contracts` owns Linux representative feature builds, isolated consumers, compile-fail
-  examples, Rustdoc subsets/math, feature unification, runtime adapters, FFI and ASCII contracts;
+  examples, Rustdoc subsets/math, feature unification, runtime adapters, FFI and ASCII contracts,
+  and the CLI replay of the Shoal stress corpus;
 - The exact CLI process matrix exercises Grid and Layered in separate defaults-off profiles. It
   verifies reported capabilities, diagram and site-config selection, SVG, and layout JSON;
 - `theme-contracts` verifies embedded Theme v2 preset colors and runs Rust theme, render-operation,
@@ -227,9 +228,9 @@ replace a separately registered timing confirmation.
 The planner records SVG parity as a selector inside the same owner plan rather than as a second
 owner. Pull requests select it for the SVG renderer and its shared parser/layout crates, the SVG
 comparator and root-viewport oracle, active renderer fixtures, and pinned upstream authorities.
-ASCII-only implementation changes still run the `core` workspace gate but do not run the full SVG
-corpus or install Chromium. Main pushes, scheduled runs, manual runs, and fail-broad planner results
-always select SVG parity as a safety net.
+ASCII-only implementation changes select `core` and leave the Mermaid reference DOM corpus and its
+Chromium oracle unselected. Main pushes, scheduled runs, manual runs, and fail-broad planner
+results always select SVG parity as a safety net.
 
 When selected, the Linux parity lane performs one Mermaid source parse and one local SVG render per
 fixture. Within
@@ -343,9 +344,42 @@ The pull-request feature matrix validates the complete declared feature graph bu
 set of representative products and transports. It deliberately does not compile every bounded
 pairwise combination and artifact recipe.
 Renderer library and family-admission tests also run with all diagram families selected and either
-no graph engine or only Shoal. The feature-unification checks compile the Core facade without
+no graph engine or only Shoal. The library tests also compile and run with only Agentflow selected.
+The feature-unification checks compile the Core facade without
 `editor-facts` while its parser crates enable it. They also exercise Rustdoc with graph engines
 compiled by a sibling package and verify that the macro requires its own layout features.
+
+### Shoal stress corpus
+
+The required Linux `feature-contracts` job builds `merman-cli` from the checked-out revision and
+renders the 71 manifest cases with deterministic font measurement. It also renders `S64`, `S88`, and
+`c4_8b_64c` under the constrained resource profile. Each constrained SVG must match the
+trusted-native SVG for the same case and font byte for byte. Changes to the corpus, the audit
+tools, and their Rust inputs select `core` through the CI planner. The hygiene job runs the Python
+audit contracts.
+
+The runner measures root `viewBox` widths against the manifest's `--fit-width` targets. The 420-unit
+Architecture witnesses `S44` and `S92` have hard limits. The Swimlane cases `S43`, `S65b`, `S71`,
+and `S96` and the Flowchart cases `S65a` and `S84` record best-effort overflow while still running
+the SVG audit. Each trusted-native SVG must also meet the `required_coverage` minima declared for
+its case. The `S80a`/`S80b` continuity witness checks the rendered node counts and relative changes
+in width and height once per font. A focused run with one side of the pair records the omitted case
+as the reason the comparison was skipped. [Corpus manifest](../../fixtures/_verification/shoal-stress/manifest.json)
+
+The matrix writes `target/shoal-stress/report.json` after processing the requested rows. CI retains
+the report for seven days when the audit passes or fails. Reproduce the CI recipe from the
+repository root and choose a fresh output directory for each run.
+
+```sh
+cargo build --locked -p merman-cli --bin merman-cli \
+  --no-default-features --features all-diagrams,layout-shoal,native-fonts
+python3 -B tools/audit/run_shoal_stress_matrix.py \
+  --cli target/debug/merman-cli --out-dir target/shoal-stress/local \
+  --font-measurement deterministic
+```
+
+For a native-font build, omitting `--font-measurement` runs both SVG font modes. The optional
+`--png` sample uses native fonts and requires PNG support. [Local replay guide](../rendering/SHOAL_AESTHETIC_AUDIT.md)
 
 ## GitHub Pages and Playground
 

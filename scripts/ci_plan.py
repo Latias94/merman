@@ -835,7 +835,7 @@ def _classify_path(path: str) -> tuple[frozenset[str], str, bool]:
     if path.startswith("tools/vscode-extension/"):
         return frozenset({"hygiene", "npm", "vscode"}), f"VS Code owner changed: {path}", False
     if path.startswith("tools/audit/"):
-        return frozenset({"hygiene"}), f"SVG audit tool changed: {path}", False
+        return _CORE_OWNERS, f"Shoal SVG audit tool changed: {path}", False
     if path.startswith("tools/bench/"):
         return (
             frozenset({"core", "hygiene", "performance"}),

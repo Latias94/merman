@@ -19,8 +19,10 @@ python3 -B tools/audit/run_shoal_stress_matrix.py \
 ```
 
 Omit `--png` for an SVG-only run. Repeat `--case` to focus on specific IDs, for example
-`--case S61 --case S88`. Each selected case still runs both SVG font modes. `--timeout` changes the
-per-render timeout in seconds.
+`--case S61 --case S88`. Each selected case runs both SVG font modes by default. Pass
+`--font-measurement deterministic` or `--font-measurement native` to select an SVG lane.
+`--timeout` changes the per-render timeout in seconds. The optional PNG sample always uses native
+fonts.
 
 The manifest owns the case IDs, inputs, theme and viewport arguments, budget witnesses, and visual
 sample. It covers `S41`–`S98` with the `S49`, `S65`, and `S80` variants, the `R1`–`R5` reproductions
@@ -39,13 +41,13 @@ and keep their own options. The three custom theme documents live in the corpus 
 | `report.json` | Renderer identity, exact commands, per-row diagnostics and artifact metadata, and audit findings and coverage |
 
 The regular SVG lanes use `trusted-native`. The additional constrained lanes keep the default
-layout work ceiling of 125,000 and can fail independently of a case's regular SVGs. The report keeps
-the CLI's rejection text, including the limit identifier and the first rejected work total. For a
-successful constrained run, compare its SVG hash with the corresponding regular SVG hash if you
-need to check that both profiles produced the same result.
+layout work ceiling of 125,000. Each constrained SVG must match the corresponding regular SVG byte
+for byte. The report keeps the hashes and any CLI rejection text, including the limit identifier
+and the first rejected work total. `--fit-width` is checked against the emitted `viewBox`. Cases
+with a best-effort target record their overflow and continue through the geometry checks.
 
 Use the same auditor revision when comparing baseline and candidate renderers. Compare findings by
-case ID, font mode, and rule. `summary.svg` rolls up rule counts and coverage for each font mode.
+case ID, font mode, and rule. The report summary rolls up rule counts and coverage for each font mode.
 Each audited row in `results` retains the auditor's issues and the reasons for coverage gaps. Keep
 the host font environment consistent for native comparisons. The report preserves system font
 diagnostics and records view boxes and PNG pixel dimensions. The PNG commands use bounded raster
@@ -54,7 +56,9 @@ for defects that require inspecting the rendered image.
 
 Coverage is `measured` when all applicable checks could run, `partial` when some could run, and
 `unmeasured` when all applicable checks were skipped. `not_applicable` means the audit found no
-candidate for the check. Each skipped check records its reasons.
+candidate for the check. Each skipped check records its reasons. The matrix requires the
+manifest's minimum number of observations per selected case and font. It also compares the node
+count and viewport dimensions of the paired `S80a` and `S80b` cases for each font.
 
 For a single SVG, run the audit tool directly. [Audit CLI](../../tools/audit/shoal_aesthetic_audit.py)
 
@@ -67,8 +71,8 @@ python3 -B tools/audit/shoal_aesthetic_audit.py \
 | Matrix exit code | Meaning |
 | --- | --- |
 | `0` | All requested operations completed with zero errors reported by the auditor |
-| `1` | All requested operations completed and the auditor reported errors |
-| `2` | At least one render, budget probe, or audit failed to complete, or the invocation was invalid |
+| `1` | All requested operations completed and an audit or coverage check reported errors |
+| `2` | A render, output contract, budget probe, or audit failed to complete, or the invocation was invalid |
 
 The matrix continues through per-row failures and writes the full report. Treat unsupported and
 unknown audit coverage as evidence gaps, including on a run with zero audit errors.
@@ -76,10 +80,12 @@ Keep raw reports and images in the run directory when sharing or comparing a bas
 
 ## Run the renderer witnesses
 
-The SVG audit reads painted shafts, outlines, label plates and clips. Semantic checks that need
-endpoint ownership, declared ports, rank history or a measured node size live in the layout and
-renderer tests. Test those contracts alongside the dual-font matrix, particularly when a report
-shows partial or unmeasured coverage.
+The SVG audit reads painted shafts, outlines, label plates, and clips. It infers endpoint ownership
+from unique contour contacts and uses manifest witnesses for geometry that depends on authored
+topology. `S90` checks the clearance beside the Queue and `S91` checks the painted orthogonal
+route across nested boundaries. SVG text without an emitted footprint requires a browser or a
+renderer test to verify its bounds. The report records that limitation, along with unsupported
+paint and ambiguous contacts.
 
 ```sh
 cargo nextest run --locked -p merman-layout-shoal
@@ -87,10 +93,7 @@ cargo nextest run --locked -p merman-render --features all-diagrams,layout-shoal
 python3 -B -m unittest discover -s tools/audit
 ```
 
-The renderer witnesses exercise painted track spacing, corner grammar, caption coverage,
-backtracking, marker widths and shadow silhouettes. They also check compound title avoidance,
-minimum visible loop length, themed caption contrast, declaration-order cycle breaking, and
-Architecture spine order. The SVG report marks these checks as unmeasured when the drawing lacks
-the corresponding endpoint, theme, or topology information. The CI hygiene job runs the audit
-tool's unit tests. Use the native-font replay to verify text metrics and viewports on a particular
-host.
+The Linux `feature-contracts` job builds the CLI and runs the deterministic matrix as a required
+check. It retains the report on success and failure. The CI hygiene job runs the audit tool's
+unit tests. Use the native-font replay to verify text metrics and viewports on a particular host.
+[CI recipe](../development/CI.md#shoal-stress-corpus)

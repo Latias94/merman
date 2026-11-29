@@ -7,6 +7,8 @@ and records the missing evidence for skipped observations.
 """
 
 import argparse
+import base64
+import binascii
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -30,11 +32,11 @@ CHECKS = {
     "A01": ("track_spacing",),
     "A02": ("corner_grammar",),
     "A03": ("label_overlap", "label_on_node_text", "edge_through_label"),
-    "A04": ("backtrack", "self_intersection", "hairpin"),
-    "A05": ("edge_through_node", "container_title"),
+    "A04": ("backtrack", "self_intersection", "hairpin", "orthogonal_route"),
+    "A05": ("edge_through_node", "container_title", "node_clearance"),
     "A06": ("labeled_loop_length", "loop_corner_clearance"),
     "A07": ("stadium_proportion", "stadium_height", "junction_size"),
-    "A08": ("inline_style", "paint_attributes", "thick_markers"),
+    "A08": ("inline_style", "paint_attributes", "marker_references", "thick_markers"),
     "A09": ("node_shadow",),
     "A10": ("hatch_bounds", "outline_closure", "mechanical_body"),
     "A11": ("transparent_label_contract", "surface_color"),
@@ -57,6 +59,7 @@ MARKER_OWNER = "data-merman-marker-for"
 THEME_PLATE = "merman-edge-label-background"
 THEME_DEPTH = "data-merman-theme-depth"
 LABEL_GROUPS = {"edgeLabel", "edgeTerminals", "relationshipLabelBox"}
+TITLE_GROUPS = {"cluster-label", "architecture-group-label", "c4-boundary-label"}
 NODES = {"node", "rough-node", "architecture-junction", "architecture-service"}
 DEFINITION_TAGS = {"defs", "clipPath", "mask", "marker", "pattern", "symbol", "filter", "style"}
 LOCAL_URL = re.compile(r'''url\(\s*(['"]?)#([^\s'"()]+)\1\s*\)''', re.I)
@@ -67,6 +70,7 @@ INHERITED_PAINT = {
     "fill": "black", "fill-opacity": "1", "fill-rule": "nonzero", "stroke": "none",
     "stroke-width": "1", "stroke-opacity": "1", "visibility": "visible",
     "stroke-dasharray": "none", "marker-start": "none", "marker-mid": "none", "marker-end": "none",
+    "color": "black",
 }
 STYLE_PROPERTIES = frozenset(INHERITED_PAINT) | {
     "opacity", "display", "clip-path", "clip-rule", "mask", "vector-effect", "filter",
@@ -82,6 +86,7 @@ RENDERER_SELECTORS = {
     ".flowchart-link.edge-thickness-thick", ".edgePaths .path", ".relationship-include", ".relationship-extend",
     ".edgeLabel", ".edgeLabel p", ".edgeLabel rect", ".edgeLabel .label", ".edgeLabel .label rect",
     ".edgeLabel .label span", '.edgeLabel[data-look="neo"]', '.edgeLabel[data-look="neo"] p',
+    ".label", ".label text", "span", ".edgeLabel span",
     '.edgeLabel[data-look="neo"] rect', ".labelBkg", '[data-look="neo"].labelBkg',
     ".relationshipLabelBox", ".relationshipLabelBox rect", ".relationshipLabel", ".labelBkg p",
     ".edgeLabel.usecase-panel-caption", ".usecase-panel-caption .labelBkg", ".usecase-panel-caption .edgeLabel",
@@ -172,25 +177,60 @@ def style_declarations(text):
     return declarations, bool(malformed or depth or quoted or escaped)
 
 
+def css_rules(text):
+    """Read unconditional rules. Nested conditional rules need a browser environment."""
+    start = opening = depth = 0
+    quoted = ""
+    escaped = False
+    for i, char in enumerate(text):
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif quoted:
+            if char == quoted:
+                quoted = ""
+        elif char in "'\"":
+            quoted = char
+        elif char == "{":
+            if not depth:
+                opening = i
+            depth += 1
+        elif char == "}" and depth:
+            depth -= 1
+            if not depth:
+                selector = text[start:opening].strip()
+                if selector and not selector.startswith("@"):
+                    yield selector, text[opening + 1:i]
+                start = i + 1
+        elif char == ";" and not depth:
+            start = i + 1
+
+
 class RendererPaint:
     def __init__(self, root, elements, work):
         self.work = work
         self.rules = defaultdict(list)
         root_id = root.get("id", "")
         order = 0
+        self.root = root
         for element in elements:
             if local_name(element) != "style" or not is_svg(element):
                 continue
             text = re.sub(r"/\*.*?\*/", "", element.text or "", flags=re.S)
-            for match in re.finditer(r"(?:^|[{}])([^{}]+)\{([^{}]*)", text):
+            work.charge(len(text))
+            for selector, body in css_rules(text):
                 work.charge()
-                selector, body = match.groups()
                 declarations, _ = style_declarations(body)
                 declarations = {k: v for k, v in declarations.items() if k in STYLE_PROPERTIES}
                 if not declarations:
                     continue
                 for form in selector.split(","):
                     form = form.strip()
+                    if root_id and form == f"#{root_id}":
+                        self.rules["root"].append(((1, 0, 0, order), [], declarations))
+                        order += 1
+                        continue
                     scoped = bool(root_id and form.startswith(f"#{root_id} "))
                     if scoped:
                         form = form[len(root_id) + 2:].strip()
@@ -216,10 +256,10 @@ class RendererPaint:
                        and (not token or token in node.get("class", "").split())
                        and (not name or local_name(node) == name) for look, token, name in part)
 
-        for key in (tag, "*", *sorted("." + name for name in classes)):
+        for key in ("root" if element is self.root else tag, "*", *sorted("." + name for name in classes)):
             for rank, parts, declarations in self.rules.get(key, ()):
                 self.work.charge()
-                if not matches(parts[-1], element):
+                if parts and not matches(parts[-1], element):
                     continue
                 lineage = iter(reversed(ancestors))
                 if not all(any(matches(part, ancestor) for ancestor in lineage) for part in reversed(parts[:-1])):
@@ -327,6 +367,7 @@ class Item:
     label: "Label | None" = None
     node: "Node | None" = None
     in_node_label: bool = False
+    title: "Item | None" = None
 
     @property
     def tag(self):
@@ -370,6 +411,7 @@ class Label:
     boxes: list = field(default_factory=list)
     plates: list = field(default_factory=list)
     html: list = field(default_factory=list)
+    text_items: list = field(default_factory=list)
     text: bool = False
     clip_proxy: bool = False
     uncertain_box: bool = False
@@ -395,7 +437,7 @@ class Edge:
     chains: list
     width: float | None
     dash_gap: float | None
-    endpoints: tuple[str, str] | None
+    endpoints: tuple[str | None, str | None]
     box: geo.Box
 
 
@@ -486,8 +528,9 @@ class Scene:
         self.label_plates = []
         self.nodes = []
         self.shadows = []
+        self.surfaces = []
         self.has_node_depth = False
-        self.has_titles = False
+        self.titles = {}
         elements = []
         stack = [(root, False)]
         while stack:
@@ -642,8 +685,13 @@ class Scene:
             return
         if tag == "rect" and THEME_PLATE in classes:
             self.label_plates.append(item)
-        if classes & {"cluster-label", "architecture-group-label"} or element.get("data-merman-title-struck"):
-            self.has_titles = True
+        item.title = parent.title if parent else None
+        if not item.title and (classes & TITLE_GROUPS or role == "cluster-label"):
+            item.title = item
+            self.titles[item] = []
+        if item.title and (tag == "rect" or tag == "foreignObject" and has_text(element)):
+            if footprint := self.footprint(item):
+                self.titles[item.title].append(footprint)
         owner_id = element.get(MARKER_OWNER)
         if owner_id is None and tag in {"path", "line", "polyline"} and is_edge(element):
             self.read_edge(item)
@@ -653,11 +701,13 @@ class Scene:
         ):
             # The shared cutout writer emits this path shape for unlinked markers as well.
             if references := marker_references(item):
-                self.marker_carriers.append((owner_id, references))
+                self.marker_carriers.append((item, owner_id, references))
         if item.label:
             self.read_label(item)
         elif item.node:
             self.read_node_part(item)
+        if tag in SHAPES and parent and parent.element.get(THEME_DEPTH) == "container":
+            self.surfaces.append(item)
         if tag in SHAPES and element.get(THEME_DEPTH) != "layer":
             if any(ancestor.get(THEME_DEPTH) == "node" for ancestor in (*item.ancestors, element)):
                 self.shadows.append(item)
@@ -694,47 +744,64 @@ class Scene:
             animated = item.classes & {"edge-animation-slow", "edge-animation-fast"}
             gap = dash_gap(item.paint["stroke-dasharray"], scale) if not animated and not element.get("pathLength") else None
             box = geo.bounds(p for chain in chains for p in chain)
-            self.edges.append(Edge(item, subpaths, chains, width, gap, endpoints if all(endpoints) else None, box))
+            self.edges.append(Edge(item, subpaths, chains, width, gap, endpoints, box))
         except geo.GeometryError as error:
             self.report.add("A00", "INVALID_EDGE_GEOMETRY", str(error), item.name)
             self.missed_edges.append("Invalid SVG edge geometry")
 
     def check_marker_carriers(self):
-        for owner_id, references in self.marker_carriers:
+        for carrier, owner_id, references in self.marker_carriers:
             targets = self.ids.get(owner_id, ())
             owner = self.marker_owners.get(targets[0]) if len(targets) == 1 else None
             if owner is None:
+                for reference in references:
+                    self.marker_target(carrier.name, reference)
                 self.report.skip("thick_markers", "Standalone marker shaft DOM id is missing or unresolved",
                                  len(references))
                 continue
             item, width = owner
             self.check_markers(item, width, references, shaft_id=owner_id)
 
+    def marker_target(self, name, reference):
+        identifier = url_id(reference)
+        if identifier is None:
+            self.report.skip("marker_references", "Marker is not a local SVG reference")
+            return None
+        targets = self.ids.get(identifier, ())
+        self.report.measured("marker_references")
+        if len(targets) != 1 or local_name(targets[0]) != "marker":
+            self.report.add("A08", "INVALID_MARKER_REFERENCE", "Missing, ambiguous or non-marker SVG reference",
+                            name, identifier)
+            return None
+        return targets[0]
+
     def check_markers(self, item, width, references, *, shaft_id=None):
         for reference in references:
-            identifier = url_id(reference)
-            targets = self.ids.get(identifier, ())
-            if identifier is None or len(targets) != 1 or local_name(targets[0]) != "marker":
-                self.report.skip("thick_markers", "Marker reference cannot be resolved")
+            marker = self.marker_target(shaft_id or item.name, reference)
+            if marker is None:
                 continue
-            marker = targets[0]
-            if marker.get("markerUnits") != "userSpaceOnUse" or width is not None and width < 5:
+            if width is not None and width < 5:
                 continue
             marker_width = length(marker.get("markerWidth", "3"))
-            if marker_width is None or width is None or item.local.get("vector-effect", "none") != "none":
+            units = marker.get("markerUnits", "strokeWidth")
+            if (marker_width is None or width is None or units not in {"strokeWidth", "userSpaceOnUse"}
+                    or item.local.get("vector-effect", "none") != "none"):
                 self.report.skip("thick_markers", "Marker size or stroke width needs a computed viewport")
                 continue
+            if units == "strokeWidth":
+                marker_width *= width
             self.report.measured("thick_markers")
             ratio = marker_width / width
             if not 1.35 <= ratio <= 6.0:
                 self.report.add("A08", "MARKER_WIDTH_RATIO", "Marker width / stroke width is outside [1.35, 6.0]",
-                                shaft_id or item.name, identifier, ratio=round(ratio, 3),
+                                shaft_id or item.name, marker.get("id"), ratio=round(ratio, 3),
                                 marker_width=marker_width, stroke_width=width)
 
     def read_label(self, item):
         label = item.label
         if item.tag in {"text", "foreignObject"} and has_text(item.element):
             label.text = True
+            label.text_items.append(item)
         if item.tag not in {"rect", "foreignObject"}:
             return
         if item.tag == "foreignObject" and not has_text(item.element):
@@ -872,17 +939,11 @@ def axis_tracks(edge, axis):
             yield run, width
 
 
-def track_exclusions(a, b, has_nodes):
+def track_exclusions(a, b):
     first, second = a.edge, b.edge
-    terminals = []
-    if first.endpoints and second.endpoints:
-        shared = set(first.endpoints) & set(second.endpoints)
-        for edge in (first, second):
-            terminals.extend(p for name, p in zip(edge.endpoints, draw_endpoints(edge)) if name in shared)
-    elif has_nodes:
-        # An SVG without endpoint identities can still witness a violation away from both terminal zones.
-        terminals = [p for edge in (first, second) for p in draw_endpoints(edge)]
-    for point in terminals:
+    shared = (set(first.endpoints) & set(second.endpoints)) - {None}
+    for point in (point for edge in (first, second)
+                  for owner, point in zip(edge.endpoints, draw_endpoints(edge)) if owner in shared):
         coordinate, offset = point[a.axis], point[a.axis ^ 1]
         distance = min(max(track.min_offset - offset, offset - track.max_offset, 0) for track in (a, b))
         if distance < 18:
@@ -975,7 +1036,7 @@ def check_tracks(scene):
                 if end - start < 12 or perpendicular >= required or pair in found:
                     continue
                 spans = narrow_spans(a, b, start, end, required, work)
-                for left, right in track_exclusions(a, b, bool(scene.nodes)):
+                for left, right in track_exclusions(a, b):
                     spans = [piece for lo, hi in spans for piece in ((lo, min(left, hi)), (max(lo, right), hi))
                              if piece[1] - piece[0] >= 12]
                 witness = max(spans, key=lambda span: span[1] - span[0], default=(0, 0))
@@ -989,8 +1050,6 @@ def check_tracks(scene):
                     found.add(pair)
     if len(tested) > 1:
         report.measured("track_spacing", len(tested))
-        if scene.nodes and any(not edge.endpoints for edge in tested):
-            report.skip("track_spacing", "Endpoint identities unavailable; only track interiors were compared")
 
 
 def cosine(a, b):
@@ -1005,7 +1064,7 @@ def fully_visible(points, clips, work):
                >= math.dist(a, b) - geo.EPSILON for a, b in pairwise(points) for region in clips)
 
 
-def check_corners(scene):
+def check_corners(scene, max_rounded_arm):
     sharp, rounded = set(), set()
     for edge in scene.edges:
         look = edge.item.element.get("data-look")
@@ -1031,10 +1090,14 @@ def check_corners(scene):
                 continue
             arm_a = geo.cross(chord, v) / cross * math.hypot(*u)
             arm_b = geo.cross(u, chord) / cross * math.hypot(*v)
-            if min(arm_a, arm_b) > 14 and fully_visible(curve.points, edge.item.clips, scene.work):
-                rounded.add(edge.item.name)
+            if min(arm_a, arm_b) <= 0.5 or not fully_visible(curve.points, edge.item.clips, scene.work):
+                continue
+            rounded.add(edge.item.name)
+            if max_rounded_arm is not None and max(arm_a, arm_b) > max_rounded_arm + geo.FLATNESS:
+                scene.report.add("A02", "OVERSIZED_CORNER", "Rounded corner exceeds its arm budget",
+                                 edge.item.name, arm=round(max(arm_a, arm_b), 3), limit=max_rounded_arm)
     if sharp and rounded:
-        scene.report.add("A02", "MIXED_CORNERS", "Sharp right angles coexist with rounded arms over 14 units",
+        scene.report.add("A02", "MIXED_CORNERS", "Sharp right angles coexist with rounded corners",
                          *sorted(sharp | rounded), sharp_edges=len(sharp), rounded_edges=len(rounded))
 
 
@@ -1088,7 +1151,8 @@ def self_intersects(edge, work):
             if (chain == other_chain and abs(index - other_index) <= 1) or not geo.boxes_touch(box, other):
                 continue
             hit = geo.line_intersection(a, b, c, d)
-            if hit is not None and not any(math.dist(geo.lerp(a, b, hit[0]), p) < geo.EPSILON for p in endpoints):
+            if (geo.collinear_overlap(a, b, c, d) > geo.EPSILON or
+                    hit is not None and not any(math.dist(geo.lerp(a, b, hit[0]), p) < geo.EPSILON for p in endpoints)):
                 return True
     return False
 
@@ -1099,15 +1163,14 @@ def check_route_shape(scene):
         if len(edge.subpaths) > 1:
             for check in ("backtrack", "hairpin", "self_intersection"):
                 report.skip(check, "Compound shaft may contain independent paint strokes")
-        elif not edge.endpoints:
-            report.skip("self_intersection", "Edge endpoints do not identify non-self-loop routes")
-        elif edge.endpoints[0] != edge.endpoints[1]:
-            report.measured("self_intersection")
-            if self_intersects(edge, scene.work):
-                report.add("A04", "SELF_INTERSECTION", "A non-loop shaft intersects itself", edge.item.name)
+            continue
+        report.measured("self_intersection")
+        if self_intersects(edge, scene.work):
+            report.add("A04", "SELF_INTERSECTION", "A shaft intersects itself away from its terminals", edge.item.name)
         report.measured("backtrack")
         report.measured("hairpin")
-        if any(min(math.dist(a, b), math.dist(b, c)) > 0.5
+        if any(geo.collinear_overlap(a, b, b, c) > geo.EPSILON or
+               min(math.dist(a, b), math.dist(b, c)) > 0.5
                and cosine(geo.difference(b, a), geo.difference(c, b)) <= math.cos(math.radians(170))
                for chain in edge.chains for a, b, c in zip(chain, chain[1:], chain[2:])):
             report.add("A04", "BACKTRACK", "Adjacent visible shaft segments turn back by at least 170 degrees", edge.item.name)
@@ -1138,17 +1201,44 @@ def c4_clip_box(label, edge):
     if edge.item.geometry_gap or not edge.item.local.get("clip-path") or not edge.item.clips:
         return None
     region = edge.item.clips[-1]
-    if (len(region) != 1 or not region[0].evenodd or len(region[0].contours) != 2
+    if (len(region) != 1 or not region[0].evenodd or len(region[0].contours) < 2
             or not all(clip_is_rectangular(contour) for contour in region[0].contours)):
         return None
-    outer, inner = (geo.bounds(contour) for contour in region[0].contours)
-    left, top, right, bottom = inner
+    outer, *tiles = (geo.bounds(contour) for contour in region[0].contours)
     x, y = geo.transform_point(label.item.matrix, (0, 0))
-    if not (outer[0] < left < x < right < outer[2] and outer[1] < top < y < bottom < outer[3]):
+    matches = [tile for tile in tiles if outer[0] < tile[0] <= x <= tile[2] < outer[2]
+               and outer[1] < tile[1] <= y <= tile[3] < outer[3]]
+    if len(matches) != 1:
         return None
     # The host shaft's cutout cannot independently verify its own label coverage.
+    left, top, right, bottom = matches[0]
     box = left + 2, top + 2, right - 2, bottom - 2
     return Footprint(box) if box[0] < box[2] and box[1] < box[3] else None
+
+
+def use_label_footprints(scene, labels):
+    if scene.report.diagram == "swimlane":
+        plates = {(plate.parent, plate.order): plate for plate in scene.label_plates}
+        for label in labels:
+            if label.boxes or label.uncertain_box or not (group := label.item.parent):
+                continue
+            if group.element.get("data-et") != "edge-label":
+                continue
+            # Native SVG text is a sibling of the authored-size plate. Its empty
+            # label rect and the synthetic group's 0.1px rect carry no ink bounds.
+            plate = plates.get((group.parent, group.order - 1))
+            if plate and (box := scene.footprint(plate)):
+                label.boxes.append(box)
+    elif scene.report.diagram == "c4":
+        owners = defaultdict(list)
+        for edge in scene.edges:
+            owners[edge.item.element.get("data-id")].append(edge)
+        for label in labels:
+            edges = owners.get(label.owner, ()) if label.owner else ()
+            if not label.boxes and not label.uncertain_box and len(edges) == 1:
+                if box := c4_clip_box(label, edges[0]):
+                    label.boxes.append(box)
+                    label.clip_proxy = True
 
 
 def backing_opacity(plate, edge):
@@ -1163,24 +1253,27 @@ def backing_opacity(plate, edge):
 
 
 def possible_html_backing(scene, foreign_object):
+    if foreign_object.opacity != 1:
+        return False
     stack = [(child, foreign_object.ancestors + (foreign_object.element,)) for child in foreign_object.element]
     while stack:
         element, ancestors = stack.pop()
         if not element.tag.startswith(f"{{{XHTML}}}") and "}" in element.tag:
             continue
         local = scene.styles.values(element, ancestors, scene.inline.get(element, {}))
-        if local.get("display") == "none" or local.get("visibility") == "hidden":
+        if (local.get("display") == "none" or local.get("visibility") == "hidden"
+                or opacity(local.get("opacity", "1")) != 1):
             continue
         for prop in ("background", "background-color"):
-            if prop in local and paint_alpha(local[prop]) in (None, 1.0) and opacity(local.get("opacity", "1")) != 0:
+            if prop in local and paint_alpha(local[prop]) in (None, 1.0):
                 return True
         stack.extend((child, ancestors + (element,)) for child in element)
     return False
 
 
-def exposed_length(edge, fills, work, covers=()):
+def exposed_length(edge, fills, work, covers=(), *, clips=(), boundary=True):
     longest = 0.0
-    for chain in geo.visible_chains(edge.chains, (fills,), work):
+    for chain in geo.visible_chains(edge.chains, (fills, *clips), work, boundary=boundary):
         run = 0.0
         end = None
         for a, b in pairwise(chain):
@@ -1201,16 +1294,7 @@ def check_labels(scene):
     labels = [label for label in scene.labels if label.text]
     if not labels:
         return
-    if report.diagram == "c4":
-        owners = defaultdict(list)
-        for edge in scene.edges:
-            owners[edge.item.element.get("data-id")].append(edge)
-        for label in labels:
-            edges = owners.get(label.owner, ()) if label.owner else ()
-            if not label.boxes and not label.uncertain_box and len(edges) == 1:
-                if box := c4_clip_box(label, edges[0]):
-                    label.boxes.append(box)
-                    label.clip_proxy = True
+    use_label_footprints(scene, labels)
     # Flowchart emits theme backplates beside its label groups. State and usecase
     # can emit them inside an outer label group, before the actual text group.
     plates = [(plate, scene.shape(plate)) for plate in scene.label_plates]
@@ -1219,7 +1303,8 @@ def check_labels(scene):
     for i, j in combinations(range(len(labels)), 2):
         work.charge()
         first, second = labels[i], labels[j]
-        if not first.boxes or not second.boxes or first.uncertain_box or second.uncertain_box:
+        if (not first.boxes or not second.boxes or first.uncertain_box or second.uncertain_box
+                or first.clip_proxy or second.clip_proxy):
             report.skip("label_overlap", "Label lacks a rendered layout box")
             continue
         report.measured("label_overlap")
@@ -1239,7 +1324,7 @@ def check_labels(scene):
             work.charge()
             if node.native_text:
                 report.skip("label_on_node_text", "Node SVG text has no rendered bounds")
-            if node.text_boxes:
+            if node.text_boxes and not label.clip_proxy:
                 report.measured("label_on_node_text")
                 work.charge(len(polygons[index]) * len(node.text_boxes))
                 overlap = max(overlap_witness(a, box.polygon()) for a in polygons[index] for box in node.text_boxes)
@@ -1306,70 +1391,147 @@ def box_area(box):
     return (box[2] - box[0]) * (box[3] - box[1])
 
 
+def route_receipt(edge, work):
+    encoded = edge.item.element.get("data-points")
+    if not encoded:
+        return ()
+    work.charge(len(encoded))
+    try:
+        points = json.loads(base64.b64decode(encoded, validate=True))
+    except (binascii.Error, ValueError, RecursionError):
+        return ()
+    return points if isinstance(points, list) and len(points) >= 2 else ()
+
+
+def receipt_point(edge, point):
+    return geo.transform_point(edge.item.matrix, (geo.finite(float(point["x"])),
+                                                  geo.finite(float(point["y"]))))
+
+
+def contact_points(edge, work):
+    painted = draw_endpoints(edge)
+    # The renderer's route receipt preserves contacts before the painted shaft is
+    # shortened for markers. All collision tests still use the painted path.
+    points = route_receipt(edge, work)
+    if not points:
+        return painted
+    try:
+        result = []
+        for point, tip in zip((points[0], points[-1]), painted):
+            raw = receipt_point(edge, point)
+            result.append(raw if math.dist(raw, tip) <= 24 + (edge.width or 0) else tip)
+        return tuple(result)
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return painted
+
+
+def measure_contacts(scene, bodies):
+    # Infer only unambiguous contacts on an emitted outline. Unresolved endpoints
+    # never exempt a track pair or a node penetration.
+    outlines = [(node.item.name, shape, item.clips) for node, parts in bodies.items()
+                for item, shape in parts if shape and shape.box]
+    for edge in scene.edges:
+        owners = list(edge.endpoints)
+        for index, (owner, point) in enumerate(zip(owners, contact_points(edge, scene.work))):
+            if owner is not None:
+                continue
+            matches = set()
+            for name, shape, clips in outlines:
+                scene.work.charge()
+                x, y = point
+                if not geo.boxes_touch((x, y, x, y), shape.box, 2):
+                    continue
+                scene.work.charge(len(shape.sides))
+                if (any(geo.distance_to_segment(point, a, b) <= 2 for a, b, _ in shape.sides)
+                        and all(any(fill.contains(point, scene.work) for fill in region) for region in clips)):
+                    matches.add(name)
+            if len(matches) == 1:
+                owners[index] = matches.pop()
+        edge.endpoints = tuple(owners)
+
+
 def check_node_crossings(scene, bodies):
     report, work = scene.report, scene.work
-    if scene.has_titles and (scene.edges or scene.missed_edges):
-        report.skip("container_title", "Container traversal and title exceptions need layout context")
     for node, parts in bodies.items():
         if not scene.edges:
             break
-        fills = [shape for item, shape in parts if shape and shape.box and not item.clips and
-                 known_product(paint_alpha(item.paint["fill"]), opacity(item.paint["fill-opacity"]), item.opacity) == 1]
+        ids = {node.item.name, node.item.element.get("id")} - {None}
+        checked = False
+        for item, shape in parts:
+            if not shape or not shape.box or not paint_alpha(item.paint["fill"]):
+                continue
+            checked = True
+            for edge in scene.edges:
+                work.charge()
+                if ids.intersection(edge.endpoints):
+                    continue
+                report.measured("edge_through_node")
+                if not geo.boxes_touch(edge.box, shape.box):
+                    continue
+                exposure = exposed_length(edge, (shape,), work, clips=item.clips, boundary=False)
+                if exposure > geo.FLATNESS:
+                    report.add("A05", "EDGE_THROUGH_NODE", "Shaft enters the contour of a non-endpoint node",
+                               edge.item.name, node.item.name, exposed_length=round(exposure, 3))
+        if not checked:
+            report.skip("edge_through_node", "Node lacks a verifiable painted body contour")
+    for item, boxes in scene.titles.items():
+        fills = tuple(fill for box in boxes if (fill := geo.Fill((box.polygon(inset=2),))).box)
         if not fills:
-            report.skip("edge_through_node", "Node lacks a verifiable solid body contour")
+            report.skip("container_title", "Container title lacks a measured SVG footprint")
             continue
-        outline = geo.union_bounds(fill.box for fill in fills)
         for edge in scene.edges:
             work.charge()
-            if not geo.boxes_touch(edge.box, outline):
-                continue
-            if not edge.endpoints:
-                report.skip("edge_through_node", "Edge endpoints do not identify non-host nodes")
-                continue
-            ids = {node.item.element.get(attr) for attr in ("data-id", "id")} - {None}
-            if not ids:
-                report.skip("edge_through_node", "Node identity is unavailable")
-                continue
-            if ids.intersection(edge.endpoints):
-                continue
+            report.measured("container_title")
             exposure = exposed_length(edge, fills, work)
-            if exposure > geo.FLATNESS and (edge.dash_gap is None or 0 < exposure <= edge.dash_gap):
-                report.skip("edge_through_node", "Dash phase can hide the crossing")
-                continue
-            report.measured("edge_through_node")
             if exposure > geo.FLATNESS:
-                report.add("A05", "EDGE_THROUGH_NODE", "Shaft enters the contour of a non-endpoint solid node",
-                           edge.item.name, node.item.name, exposed_length=round(exposure, 3))
+                report.add("A05", "EDGE_THROUGH_TITLE", "Shaft enters the measured title box of a container",
+                           edge.item.name, item.parent.name if item.parent else item.name,
+                           exposed_length=round(exposure, 3))
 
 
-def check_loops(scene):
+def check_loops(scene, bodies):
     labeled = {label.owner for label in scene.labels if label.text and label.owner}
+    outlines = {node.item.name: [(item, shape) for item, shape in parts if shape and shape.box]
+                for node, parts in bodies.items()}
     for edge in scene.edges:
-        if edge.item.element.get("data-id") not in labeled:
-            continue
-        if not edge.endpoints:
-            scene.report.skip("labeled_loop_length", "Labeled edge has no source and target identities")
-            scene.report.skip("loop_corner_clearance", "Loop span and corner-clearance policy need layout context")
+        is_labeled = edge.item.element.get("data-id") in labeled
+        if None in edge.endpoints:
+            if is_labeled:
+                scene.report.skip("labeled_loop_length", "Could not resolve both contacts of the labeled edge")
             continue
         if edge.endpoints[0] != edge.endpoints[1]:
             continue
-        scene.report.skip("loop_corner_clearance", "Loop span and corner-clearance policy need layout context")
-        total = sum(math.dist(a, b) for chain in edge.chains for a, b in pairwise(chain))
-        if total >= 16 and (len(edge.subpaths) > 1 or edge.dash_gap != 0):
-            scene.report.skip("labeled_loop_length", "Overlapping strokes or dashes make visible length ambiguous")
+        if contour := outlines.get(edge.endpoints[0]):
+            scene.report.measured("loop_corner_clearance")
+            intrusion = max(exposed_length(edge, (shape,), scene.work, clips=item.clips, boundary=False)
+                            for item, shape in contour)
+            if intrusion > 2 + geo.FLATNESS:
+                scene.report.add("A06", "LOOP_THROUGH_HOST", "Loop shaft penetrates its host beyond the terminal contact",
+                                 edge.item.name, edge.endpoints[0], exposed_length=round(intrusion, 3))
+        else:
+            scene.report.skip("loop_corner_clearance", "Loop has no measurable host contour")
+        if not is_labeled:
             continue
+        total = sum(math.dist(a, b) for chain in edge.chains for a, b in pairwise(chain))
+        if len(edge.subpaths) > 1:
+            # The emitted sketch can contain several passes over one shaft. Use
+            # the longest connected stroke as a lower bound and the sum as an upper bound.
+            longest = max(sum(math.dist(a, b) for a, b in pairwise(chain)) for chain in edge.chains)
+            if longest < 16 <= total:
+                scene.report.skip("labeled_loop_length", "Sketch stroke passes cannot be added as independent length")
+                continue
         scene.report.measured("labeled_loop_length")
         if total < 16:
             scene.report.add("A06", "SHORT_LABELED_LOOP", "Labeled loop has less than 16 units of visible shaft",
                              edge.item.name, visible_length=round(total, 3))
 
 
-def check_sizes(scene, bodies):
+def check_sizes(scene, bodies, stadium_ids):
     report = scene.report
     for node, parts in bodies.items():
         item = node.item
         junction = "architecture-junction" in item.classes
-        stadium = "stadium" in item.classes or item.element.get("data-shape") == "stadium"
+        stadium = "stadium" in item.classes or item.name in stadium_ids
         if not (junction or stadium):
             continue
         check = "junction_size" if junction else "stadium_proportion"
@@ -1390,32 +1552,31 @@ def check_sizes(scene, bodies):
         if stadium and width + geo.EPSILON < height:
             report.add("A07", "STADIUM_PROPORTION", "Stadium is taller than it is wide",
                        item.name, width=round(width, 3), height=round(height, 3))
-        if stadium and height <= 84:
+        if stadium:
             report.measured("stadium_height")
-        elif stadium:
-            report.skip("stadium_height", "Stadium's natural layout height is unavailable")
-    if bodies and not any(node.item.element.get("data-shape") or "stadium" in node.item.classes for node in bodies):
-        for check in ("stadium_proportion", "stadium_height"):
-            report.skip(check, "SVG does not retain stadium shape identities")
+            if height > 84 + geo.EPSILON:
+                report.add("A07", "OVERSIZED_STADIUM", "Compact stadium exceeds its 84-unit height budget",
+                           item.name, height=round(height, 3))
 
 
 def check_shadows(scene, bodies):
     # The depth emitters reserve this material for card/shape surfaces. State
     # pseudostates emit glyphs without a label group and actors use a glyph layer.
-    bodies = {node: parts for node, parts in bodies.items()
-              if not node.item.classes & {"usecase-actor", "statediagram-note"}
-              and (scene.report.diagram != "stateDiagram" or node.has_label)}
-    with_shadow = {node for node in bodies if "drop-shadow(" in node.item.local.get("filter", "")}
+    eligible = {node for node in bodies if not node.container
+                and not node.item.classes & {"usecase-actor", "statediagram-note"}
+                and (scene.report.diagram != "stateDiagram" or node.has_label)}
+    with_shadow = {node for node in eligible if "drop-shadow(" in node.item.local.get("filter", "")}
     extents = {node: geo.union_bounds(shape.box for _, shape in parts if shape and shape.box)
                for node, parts in bodies.items() if any(shape and shape.box for _, shape in parts)}
-    unmatched = False
+    ambiguous = set()
     has_visible_silhouette = False
     for item in scene.shadows:
         alpha = known_product(paint_alpha(item.paint["fill"]), opacity(item.paint["fill-opacity"]), item.opacity)
         if alpha == 0:
             continue
         if alpha is None or item.clips or not (shape := scene.shape(item)) or not shape.box:
-            unmatched = True
+            if item.node in eligible:
+                ambiguous.add(item.node)
             continue
         has_visible_silhouette = True
         if item.node in bodies:
@@ -1428,24 +1589,26 @@ def check_shadows(scene, bodies):
         matches = []
         for node, (x0, y0, x1, y1) in extents.items():
             scene.work.charge()
-            if (abs(width - (x1 - x0)) <= 2 and abs(height - (y1 - y0)) <= 2
+            if (abs(width - (x1 - x0)) <= 4 and abs(height - (y1 - y0)) <= 4
                     and x0 <= (box[0] + box[2]) / 2 <= x1 and y0 <= (box[1] + box[3]) / 2 <= y1):
                 matches.append(node)
         if len(matches) == 1:
             with_shadow.add(matches[0])
         else:
-            unmatched = True
+            ambiguous.update(matches)
     if scene.has_node_depth and not has_visible_silhouette:
         scene.report.skip("node_shadow", "Declared node depth has no verifiable visible silhouette")
         if not with_shadow:
             return
-    if not with_shadow and not unmatched:
+    if not (with_shadow & eligible or ambiguous & eligible):
         return
     for node in bodies:
+        if node not in eligible:
+            continue
         if node in with_shadow:
             scene.report.measured("node_shadow")
-        elif unmatched or node not in extents:
-            scene.report.skip("node_shadow", "Depth silhouettes cannot all be associated with primary nodes")
+        elif node in ambiguous or node not in extents:
+            scene.report.skip("node_shadow", "Could not associate this node with a unique depth silhouette")
         else:
             scene.report.measured("node_shadow")
             scene.report.add("A09", "MISSING_NODE_SHADOW", "Primary shape lacks the depth silhouette used by its peers",
@@ -1457,22 +1620,57 @@ def check_hand_drawn(scene, bodies):
     for node, parts in bodies.items():
         if node.hatches:
             check_hatches(scene, node)
-        for item in node.outlines:
+        if node.item.element.get("data-look") != "handDrawn" and "rough-node" not in node.item.classes:
+            continue
+        outlines = list(node.outlines)
+        if not outlines and len(parts) == 1 and parts[0][1] and parts[0][1].box:
+            principal = parts[0][1].box
+            # Sketch paths can contain two strokes per side. Only select a path
+            # spanning the whole body, excluding inner separators and hatch strokes.
+            for item in node.bodies:
+                if item.tag != "path" or item in node.hatches or paint_alpha(item.paint["stroke"]) == 0:
+                    continue
+                shape = scene.shape(item)
+                if shape and shape.box and max(abs(a - b) for a, b in zip(shape.box, principal)) <= 3:
+                    outlines.append(item)
+        for item in outlines:
             if item.geometry_gap or item.clips:
                 report.skip("outline_closure", "Closed outline cannot be verified after clipping")
                 continue
             paths = shape_paths(item.element, item.matrix, work)
-            if len(paths) != 1 or not paths[0]:
-                report.skip("outline_closure", "Closed outline has multiple stroke subpaths")
+            if not paths:
+                report.skip("outline_closure", "Closed outline has no stroke geometry")
+                continue
+            if item not in node.outlines and len(paths) > 1:
+                # RoughJS emits independent strokes at the corners. Measure coverage
+                # along the backing boundary so either pass can complete the outline.
+                backing = tuple(shape for backing_item, shape in parts if shape and backing_item is not item)
+                if not backing:
+                    if math.dist(paths[0][0], paths[0][-1]) <= 2:
+                        report.measured("outline_closure")
+                    else:
+                        report.skip("outline_closure", "Independent rough strokes lack a separate backing contour")
+                    continue
+                strokes = tuple(segment for path in paths for segment in pairwise(path))
+                worst = 0.0
+                for shape in backing:
+                    for a, b, _ in shape.sides:
+                        count = max(1, math.ceil(math.dist(a, b) / 4))
+                        work.charge((count + 1) * len(strokes))
+                        for i in range(count + 1):
+                            point = geo.lerp(a, b, i / count)
+                            worst = max(worst, min(geo.distance_to_segment(point, p, q) for p, q in strokes))
+                report.measured("outline_closure")
+                if worst > 3 + geo.FLATNESS:
+                    report.add("A10", "OPEN_ROUGH_OUTLINE", "Rough strokes leave part of the backing contour unpainted",
+                               node.item.name, gap=round(worst, 3))
                 continue
             report.measured("outline_closure")
-            gap = math.dist(paths[0][0], paths[0][-1])
+            gap = min(math.dist(path[0], path[-1]) for path in paths)
             if gap > 2:
                 report.add("A10", "OPEN_ROUGH_OUTLINE", "Closed hand-drawn outline has a gap over 2 units",
                            node.item.name, gap=round(gap, 3))
-        if node.item.element.get("data-look") != "handDrawn" and "rough-node" not in node.item.classes:
-            continue
-        if not node.outlines:
+        if not outlines:
             report.skip("outline_closure", "SVG does not identify the closed outline stroke")
         if not parts:
             report.skip("mechanical_body", "Primary hand-drawn body is unavailable")
@@ -1481,7 +1679,7 @@ def check_hand_drawn(scene, bodies):
         if (len(parts) == 1 and parts[0][0].tag == "rect" and
                 not any(item.tag == "path" and item not in node.hatches for item in node.bodies)):
             report.add("A10", "MECHANICAL_HAND_DRAWN_RECT", "Hand-drawn node has only a mechanical rectangle body",
-                       node.item.name, severity="warning")
+                       node.item.name)
 
 
 def check_hatches(scene, node):
@@ -1490,7 +1688,6 @@ def check_hatches(scene, node):
     if not backing or any(not shape or not shape.box for shape in backing):
         report.skip("hatch_bounds", "Hatch strokes have no verifiable backing geometry")
         return
-    left, top, right, bottom = geo.union_bounds(shape.box for shape in backing)
     overflow = 0.0
     for item in node.hatches:
         if item.geometry_gap:
@@ -1501,15 +1698,190 @@ def check_hatches(scene, node):
         paths = shape_paths(item.element, item.matrix, work)
         chains = geo.visible_chains(paths, item.clips, work)
         report.measured("hatch_bounds")
-        if chains:
-            x0, y0, x1, y1 = geo.bounds(p for chain in chains for p in chain)
-            overflow = max(overflow, left - x0, top - y0, x1 - right, y1 - bottom)
+        for chain in chains:
+            for a, b in pairwise(chain):
+                for start, end in geo.line_in_region(a, b, backing, work, inside=False):
+                    for point in (start, geo.lerp(start, end, .5), end):
+                        distance = math.inf
+                        for shape in backing:
+                            work.charge(len(shape.sides))
+                            distance = min(distance, min(geo.distance_to_segment(point, p, q) for p, q, _ in shape.sides))
+                        overflow = max(overflow, distance)
     if overflow > 2 + geo.FLATNESS:
-        report.add("A10", "HATCH_OUTSIDE_BACKING", "Visible hatch extends beyond the combined backing bounds",
-                   node.item.name, severity="warning", overflow=round(overflow, 3))
+        report.add("A10", "HATCH_OUTSIDE_BACKING", "Visible hatch extends beyond the backing contour",
+                   node.item.name, overflow=round(overflow, 3))
 
 
-def check_unavailable(scene):
+def opaque_rgb(value):
+    value = value.strip().lower()
+    if value in {"black", "white"}:
+        return (0.0,) * 3 if value == "black" else (1.0,) * 3
+    if paint_alpha(value) != 1 or not HEX_PAINT.fullmatch(value):
+        return None
+    digits = value[1:]
+    if len(digits) in {3, 4}:
+        digits = "".join(char * 2 for char in digits)
+    return tuple(int(digits[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+def contrast(a, b):
+    def luminance(rgb):
+        linear = [channel / 12.92 if channel <= .04045 else ((channel + .055) / 1.055) ** 2.4 for channel in rgb]
+        return geo.dot(linear, (.2126, .7152, .0722))
+
+    low, high = sorted((luminance(a), luminance(b)))
+    return (high + .05) / (low + .05)
+
+
+def label_inks(scene, label):
+    for item in label.text_items:
+        if item.tag == "text":
+            yield opaque_rgb(item.paint["fill"])
+            continue
+        stack = [(item.element, item.ancestors, item.paint["color"])]
+        while stack:
+            element, ancestors, inherited = stack.pop()
+            scene.work.charge()
+            style = scene.styles.values(element, ancestors, scene.inline.get(element, {}))
+            if style.get("display") == "none" or style.get("visibility") == "hidden":
+                continue
+            color = style.get("color", inherited)
+            if element.text and element.text.strip():
+                yield opaque_rgb(color)
+            if any(child.tail and child.tail.strip() for child in element):
+                yield opaque_rgb(color)
+            stack.extend((child, ancestors + (element,), color) for child in element)
+
+
+def check_caption_surfaces(scene, witnesses):
+    report, work = scene.report, scene.work
+    transparent = witnesses.get("transparent_captions", False)
+    sample_container = witnesses.get("sample_container_paint", False)
+    if not (transparent or sample_container):
+        return
+    plates = [(plate, scene.shape(plate)) for plate in scene.label_plates]
+    for label in scene.labels:
+        if not label.text or not label.boxes or label.clip_proxy:
+            continue
+        bounds = geo.bounds(point for box in label.boxes for point in box.polygon())
+        if not bounds:
+            continue
+        x0, y0, x1, y1 = bounds
+        center = ((x0 + x1) / 2, (y0 + y1) / 2)
+        enclosed = []
+        for plate, shape in plates:
+            work.charge()
+            if shape and shape.box and plate.order < label.text_items[0].order:
+                a, b, c, d = shape.box
+                if (a <= x0 + geo.FLATNESS and b <= y0 + geo.FLATNESS
+                        and c >= x1 - geo.FLATNESS and d >= y1 - geo.FLATNESS
+                        and math.dist(center, ((a + c) / 2, (b + d) / 2)) <= 1):
+                    enclosed.append(plate)
+        plate = enclosed[0] if len(enclosed) == 1 else None
+        color = opaque_rgb(plate.paint["fill"]) if plate else None
+        if transparent:
+            report.measured("transparent_label_contract")
+            inks = list(label_inks(scene, label))
+            if not color or not inks or None in inks:
+                report.add("A11", "CAPTION_BACKPLATE_MISSING", "Caption lacks a verifiable legible backplate and ink",
+                           label.item.name)
+            else:
+                alpha = known_product(plate.opacity, opacity(plate.paint["fill-opacity"]))
+                ratios = [contrast(ink, tuple(alpha * channel + (1 - alpha) * host for channel in color))
+                          for ink in inks for host in (0, 1)] if alpha is not None else []
+                if min(ratios, default=0) < 3:
+                    report.add("A11", "CAPTION_CONTRAST", "Caption contrast falls below 3:1 on a dark or light host",
+                               label.item.name, ratio=round(min(ratios, default=0), 3))
+        if sample_container:
+            enclosing = []
+            for item in scene.surfaces:
+                work.charge()
+                surface = opaque_rgb(item.paint["fill"])
+                if surface and (shape := scene.shape(item)) and shape.box and shape.contains(center, work):
+                    enclosing.append((box_area(shape.box), surface))
+            if enclosing:
+                report.measured("surface_color")
+                if min(enclosing)[1] != color:
+                    report.add("A11", "CAPTION_SURFACE_COLOR", "Auto caption plate differs from its enclosing surface",
+                               label.item.name)
+
+
+def route_directions(edge, work):
+    if len(edge.subpaths) == 1:
+        return (direction for curve in edge.subpaths[0] for direction in (curve.start_direction, curve.end_direction))
+    # Hand-drawn shafts contain multiple pen strokes with deliberately perturbed
+    # tangents. Their canonical points describe the route before sketching.
+    try:
+        points = [receipt_point(edge, point) for point in route_receipt(edge, work)]
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return None
+    return (geo.difference(b, a) for a, b in pairwise(points)) if points else None
+
+
+def check_witness_geometry(scene, bodies, witnesses):
+    report, work = scene.report, scene.work
+    node_boxes = {node.item.name: geo.union_bounds(shape.box for _, shape in parts if shape and shape.box)
+                  for node, parts in bodies.items() if any(shape and shape.box for _, shape in parts)}
+    edges = {edge.item.name: edge for edge in scene.edges}
+    if expected := witnesses.get("entry_rank"):
+        entries, first_service = expected["entries"], expected["next"]
+        if all(name in node_boxes for name in (*entries, first_service)):
+            report.measured("entry_rank")
+            first_axes = [(node_boxes[name][0] + node_boxes[name][2]) / 2 for name in entries]
+            if max(first_axes) - min(first_axes) > 1 or max(first_axes) >= node_boxes[first_service][0] - 1:
+                report.add("A12", "ENTRY_RANK", "Declared entry nodes must share the first rank",
+                           *entries, first_service)
+    if chain := witnesses.get("architecture_chain"):
+        if all(name in node_boxes for name in chain):
+            report.measured("architecture_chain")
+            if any(node_boxes[first][3] >= node_boxes[second][1] for first, second in pairwise(chain)):
+                report.add("A12", "ARCHITECTURE_CHAIN_ORDER", "The authored service chain must grow down the page",
+                           *chain)
+    for name in witnesses.get("orthogonal_routes", ()):
+        edge = edges.get(name)
+        directions = route_directions(edge, work) if edge else None
+        if directions is None:
+            report.skip("orthogonal_route", "Expected shaft has no single route or canonical route receipt")
+            continue
+        report.measured("orthogonal_route")
+        if any(min(abs(dx), abs(dy)) > geo.EPSILON * max(1, abs(dx), abs(dy)) for dx, dy in directions):
+            report.add("A04", "DIAGONAL_ROUTE_FALLBACK", "Orthogonal route has a diagonal segment or tangent",
+                       name)
+    for side, (outer, inner) in witnesses.get("nested_returns", {}).items():
+        if outer not in edges or inner not in edges:
+            continue
+        report.measured("nested_returns")
+        a, b = edges[outer], edges[inner]
+        ordered = a.box[1] < b.box[1] if side == "top" else b.box[3] < a.box[3]
+        crosses = False
+        for first in a.chains:
+            for x, y in pairwise(first):
+                for second in b.chains:
+                    work.charge(len(second) - 1)
+                    if any(geo.line_intersection(x, y, p, q) is not None for p, q in pairwise(second)):
+                        crosses = True
+                        break
+        if not ordered or crosses or not (a.box[0] < b.box[0] and b.box[2] < a.box[2]):
+            report.add("A12", "RETURN_TRACK_ORDER", "Outer return must surround and avoid the inner return", outer, inner)
+    if expected := witnesses.get("node_clearance"):
+        name, edge_name = expected["node"], expected["edge"]
+        if edge_name in edges:
+            shapes = [shape for node, parts in bodies.items() if node.item.name == name
+                      for _, shape in parts if shape and shape.box]
+            if shapes:
+                report.measured("node_clearance")
+                gap = math.inf
+                for chain in edges[edge_name].chains:
+                    for a, b in pairwise(chain):
+                        for shape in shapes:
+                            work.charge(len(shape.sides))
+                            gap = min(gap, min(geo.segment_gap(a, b, c, d) for c, d, _ in shape.sides))
+                if gap + geo.FLATNESS < expected["minimum"]:
+                    report.add("A05", "NODE_CLEARANCE", "Shaft leaves too little room beside a non-endpoint node",
+                               edge_name, name, gap=round(gap, 3), required_gap=expected["minimum"])
+
+
+def check_unavailable(scene, witnesses):
     report = scene.report
     for reason, count in Counter(scene.missed_edges).items():
         for check in ("track_spacing", "corner_grammar", "backtrack", "self_intersection", "hairpin"):
@@ -1520,28 +1892,35 @@ def check_unavailable(scene):
         if scene.nodes:
             report.skip("edge_through_node", reason, count)
     if any(label.text for label in scene.labels):
-        report.skip("transparent_label_contract", "Dark theme, backdrop and resolved label contrast need render context")
-        report.skip("surface_color", "Default versus explicit label paint needs theme provenance")
+        if not witnesses.get("transparent_captions"):
+            report.skip("transparent_label_contract", "Standalone SVG does not specify an automatic transparent caption policy")
+        if not witnesses.get("sample_container_paint"):
+            report.skip("surface_color", "Automatic container fill sampling needs theme provenance")
     if scene.edges or scene.missed_edges:
-        report.skip("entry_rank", "Declaration order, cycle breaking and rank need the graph model")
-        report.skip("nested_returns", "Layout does not identify nested feedback routes in SVG")
-        if report.diagram == "architecture":
-            report.skip("architecture_chain", "Declared port sides and chain membership need the graph model")
-        report.skip("size_continuity", "Continuity needs a paired N and N+1 layout")
+        for check, reason in (
+                ("entry_rank", "Need the declared entry nodes and rank direction"),
+                ("nested_returns", "Need the authored nested feedback relation pairs"),
+                ("architecture_chain", "Need the authored vertical service chain"),
+                ("size_continuity", "Continuity needs a paired N and N+1 layout")):
+            if not witnesses.get(check) and (check != "architecture_chain" or report.diagram == "architecture"):
+                report.skip(check, reason)
 
 
-def run_checks(scene):
+def run_checks(scene, witnesses):
+    bodies = {node: body_shapes(scene, node) for node in scene.nodes if not node.container}
+    measure_contacts(scene, bodies)
     check_tracks(scene)
-    check_corners(scene)
+    check_corners(scene, witnesses.get("max_rounded_arm"))
     check_labels(scene)
     check_route_shape(scene)
-    bodies = {node: body_shapes(scene, node) for node in scene.nodes if not node.container}
     check_node_crossings(scene, bodies)
-    check_loops(scene)
-    check_sizes(scene, bodies)
-    check_shadows(scene, bodies)
+    check_loops(scene, bodies)
+    check_sizes(scene, bodies, set(witnesses.get("stadiums", ())))
+    check_shadows(scene, bodies | {node: body_shapes(scene, node) for node in scene.nodes if node.container})
     check_hand_drawn(scene, bodies)
-    check_unavailable(scene)
+    check_caption_surfaces(scene, witnesses)
+    check_witness_geometry(scene, bodies, witnesses)
+    check_unavailable(scene, witnesses)
 
 
 class BoundedSvgTree(ET.TreeBuilder):
@@ -1602,7 +1981,7 @@ def visible_shafts_in_view_box(scene, view_box):
     return count
 
 
-def audit_tree(path, root, *, view_box=None, check_geometry=True):
+def audit_tree(path, root, *, view_box=None, check_geometry=True, witnesses=None):
     """Audit a parsed SVG, requiring a visible shaft if a matrix viewBox is supplied."""
     report = Report(path)
     report.diagram = root.get("aria-roledescription")
@@ -1613,7 +1992,7 @@ def audit_tree(path, root, *, view_box=None, check_geometry=True):
         if view_box is not None and not report.visible_shafts:
             report.add("A00", "NO_VISIBLE_SHAFTS", "Stress SVG has no visible edge shafts in the root viewBox")
         if check_geometry:
-            run_checks(scene)
+            run_checks(scene, witnesses or {})
     except geo.WorkLimit as error:
         report.stop("AUDIT_LIMIT", str(error), "Audit stopped at a resource limit")
     except geo.GeometryError as error:
