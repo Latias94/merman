@@ -1,6 +1,7 @@
 use merman_model::families::quadrant_chart::{
     QuadrantChartDiagramModel, QuadrantChartPointModel, QuadrantChartStyles,
 };
+use merman_render_core::mermaid_style::resolve_explicit_css_absolute_font_size_px;
 
 use super::model::{
     QuadrantChartAxisLabelData, QuadrantChartBorderLineData, QuadrantChartDiagramLayout,
@@ -141,9 +142,22 @@ pub fn layout_quadrantchart_diagram_typed(
 
     let quadrant_left = cfg.quadrant_padding + y_axis_space_left;
     let quadrant_top = cfg.quadrant_padding + x_axis_space_top + title_space_top;
+    let plot_min = (2.0 * cfg.quadrant_label_font_size)
+        .max(cfg.quadrant_external_border_stroke_width + 1.0)
+        .max(2.0);
+    let chart_width = cfg
+        .chart_width
+        .max(cfg.quadrant_padding * 2.0 + y_axis_space_left + y_axis_space_right + plot_min);
+    let chart_height = cfg.chart_height.max(
+        cfg.quadrant_padding * 2.0
+            + x_axis_space_top
+            + x_axis_space_bottom
+            + title_space_top
+            + plot_min,
+    );
     let quadrant_width =
-        cfg.chart_width - cfg.quadrant_padding * 2.0 - y_axis_space_left - y_axis_space_right;
-    let quadrant_height = cfg.chart_height
+        chart_width - cfg.quadrant_padding * 2.0 - y_axis_space_left - y_axis_space_right;
+    let quadrant_height = chart_height
         - cfg.quadrant_padding * 2.0
         - x_axis_space_top
         - x_axis_space_bottom
@@ -392,6 +406,7 @@ pub fn layout_quadrantchart_diagram_typed(
 
     let native_point_inks = native_point_inks.filter(|inks| !inks.is_empty());
     let mut points: Vec<QuadrantChartPointData> = Vec::new();
+    let mut painted_height = chart_height;
     for (point_index, p) in model.points.iter().enumerate() {
         let class_styles = point_class_styles(model, p);
         let point_ink = native_point_inks.map_or(theme.quadrant_point_fill.as_str(), |inks| {
@@ -409,6 +424,33 @@ pub fn layout_quadrantchart_diagram_typed(
             (quadrant_height + quadrant_top, quadrant_top),
             p.y,
         );
+        let (label_y, label_baseline) =
+            if cfg.point_labels_follow_radius && y.is_finite() && binding.radius.is_finite() {
+                let stroke = resolve_explicit_css_absolute_font_size_px(binding.stroke_width)
+                    .or_else(|| {
+                        binding
+                            .stroke_width
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|width| width.is_finite())
+                    })
+                    .unwrap_or_default();
+                let offset = binding.radius.max(0.0)
+                    + stroke.max(0.0) / 2.0
+                    + cfg.point_text_padding.max(0.0);
+                let below = y + offset;
+                let above = y - offset;
+                if below + cfg.point_label_font_size > chart_height
+                    && above >= cfg.point_label_font_size
+                {
+                    (above, "bottom")
+                } else {
+                    painted_height = painted_height.max(below + cfg.point_label_font_size);
+                    (below, "top")
+                }
+            } else {
+                (y + cfg.point_text_padding, "top")
+            };
         points.push(QuadrantChartPointData {
             x,
             y,
@@ -420,10 +462,10 @@ pub fn layout_quadrantchart_diagram_typed(
                 text: p.text.clone(),
                 fill: theme.quadrant_point_text_fill.clone(),
                 x,
-                y: y + cfg.point_text_padding,
+                y: label_y,
                 font_size: cfg.point_label_font_size,
                 vertical_pos: "center".to_string(),
-                horizontal_pos: "top".to_string(),
+                horizontal_pos: label_baseline.to_string(),
                 rotation: 0.0,
             },
         });
@@ -438,15 +480,15 @@ pub fn layout_quadrantchart_diagram_typed(
             vertical_pos: "center".to_string(),
             rotation: 0.0,
             y: cfg.title_padding,
-            x: cfg.chart_width / 2.0,
+            x: chart_width / 2.0,
         })
     } else {
         None
     };
 
     QuadrantChartDiagramLayout {
-        width: cfg.chart_width,
-        height: cfg.chart_height,
+        width: chart_width,
+        height: painted_height,
         title,
         quadrants,
         border_lines,

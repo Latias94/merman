@@ -27,6 +27,7 @@ pub fn layout_packet_diagram_typed(
     let svg_width = cfg.bit_width * cfg.bits_per_row + 2.0;
 
     let mut words: Vec<PacketWordLayout> = Vec::new();
+    let mut smallest_span = f64::INFINITY;
     for (row_number, word) in model.packet.iter().enumerate() {
         let word_y = (row_number as f64) * total_row_height + cfg.padding_y;
         let mut blocks: Vec<PacketBlockLayout> = Vec::new();
@@ -47,9 +48,9 @@ pub fn layout_packet_diagram_typed(
             // Fractional row boundaries may have end < start while their inclusive extent is
             // positive. Remainders also retain binary64 drift; a second row-containment check
             // would reject valid source fragments and change the selected positioning formula.
-            if !bits.is_finite() || bits < 0.0 {
+            if !bits.is_finite() || bits <= 0.0 {
                 return Err(Error::InvalidModel {
-                    message: "Packet geometry requires a finite, nonnegative inclusive extent"
+                    message: "Packet geometry requires a finite, positive inclusive extent"
                         .to_string(),
                 });
             }
@@ -58,12 +59,13 @@ pub fn layout_packet_diagram_typed(
                 PacketBitOrder::Descending => cfg.bits_per_row - first_column - bits,
             };
             let block_x = column * cfg.bit_width + 1.0;
-            let width = bits * cfg.bit_width - cfg.padding_x;
+            let width = bits * cfg.bit_width;
             if !block_x.is_finite() || !width.is_finite() {
                 return Err(Error::InvalidModel {
                     message: "Packet block geometry must be finite".to_string(),
                 });
             }
+            smallest_span = smallest_span.min(width);
             blocks.push(PacketBlockLayout {
                 start: block.start,
                 end: block.end,
@@ -77,6 +79,18 @@ pub fn layout_packet_diagram_typed(
         words.push(PacketWordLayout { blocks });
     }
 
+    // Keep one gap across the grid. Leave a pixel in the smallest field when possible, or half
+    // its span for narrow fractional fields. next_down also reserves space at large magnitudes.
+    let padding_x = if cfg.padding_x < smallest_span {
+        cfg.padding_x
+    } else {
+        let reserved_width = (smallest_span / 2.0).min(1.0);
+        (smallest_span - reserved_width).min(smallest_span.next_down())
+    };
+    for block in words.iter_mut().flat_map(|word| &mut word.blocks) {
+        block.width -= padding_x;
+    }
+
     Ok(PacketDiagramLayout {
         bounds: Some(Bounds {
             min_x: 0.0,
@@ -87,7 +101,7 @@ pub fn layout_packet_diagram_typed(
         width: svg_width,
         height: svg_height.max(1.0),
         row_height: cfg.row_height,
-        padding_x: cfg.padding_x,
+        padding_x,
         padding_y: cfg.padding_y,
         bit_width: cfg.bit_width,
         bits_per_row: cfg.bits_per_row,

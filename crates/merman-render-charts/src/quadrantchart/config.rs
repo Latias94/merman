@@ -39,6 +39,7 @@ pub struct QuadrantChartLayoutSettings {
     pub quadrant_label_font_size: f64,
     pub(super) quadrant_text_top_padding: f64,
     pub(super) point_text_padding: f64,
+    pub(super) point_labels_follow_radius: bool,
     pub point_label_font_size: f64,
     pub(super) point_radius: f64,
     pub(super) x_axis_position: String,
@@ -74,6 +75,7 @@ impl QuadrantChartLayoutSettings {
                 .unwrap_or(DEFAULT_QUADRANT_TEXT_TOP_PADDING),
             point_text_padding: quadrant_f64("pointTextPadding")
                 .unwrap_or(DEFAULT_POINT_TEXT_PADDING),
+            point_labels_follow_radius: false,
             point_label_font_size: quadrant_f64("pointLabelFontSize")
                 .unwrap_or(DEFAULT_POINT_LABEL_FONT_SIZE),
             point_radius: quadrant_f64("pointRadius").unwrap_or(DEFAULT_POINT_RADIUS),

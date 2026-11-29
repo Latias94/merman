@@ -84,10 +84,10 @@ every crossed edge. Capture-boundary evidence and marker paint whose capture rea
 bounded always block. Bounded capture-limit inheritance requires the same reason, a no-larger
 capture envelope, and no deeper geometry extent on any edge.
 
-The sole exceptional root-paint residual is stored in
-`fixtures/_verification/root-viewport-residuals.json`. It binds exact local and pinned-upstream SVG
-hashes, a closed reason, and a versioned fingerprint of the live Chromium facts that determine the
-containment verdict for XYChart's text-measurement-sensitive, out-of-domain linear extrapolation.
+Exact root-paint residuals are stored in `fixtures/_verification/root-viewport-residuals.json`.
+Each residual binds exact local and pinned-upstream SVG hashes, a closed reason, and a versioned
+fingerprint of the live Chromium facts that determine containment. The original XYChart receipt
+was retired after out-of-domain bars started clipping to the plot.
 The fingerprint is semantic rather than pixel-perfect: it covers root size, audit/capture state,
 sorted indeterminate reasons, and per-edge structural overflow depth. Receipt drift and unused
 receipts fail the gate; the catalog cannot express a numeric or family tolerance.
