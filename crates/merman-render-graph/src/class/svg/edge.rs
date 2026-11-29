@@ -2,7 +2,7 @@
 use super::ClassCanonicalRoutes;
 use super::ClassSvgRelation;
 use super::bounds::{
-    include_class_marker_paint_bounds, include_path_bounds_with_outset, include_xywh,
+    include_class_marker_paint_bounds, include_path_bounds_with_outset, include_rect, include_xywh,
 };
 use super::context::{ClassEmitCheckpoint, ClassRenderDetails};
 use super::defs::{class_canonical_marker, class_marker_name, class_marker_paint_spec};
@@ -24,7 +24,9 @@ use merman_render_core::svg_edge_parity::edge_label_geometry::position_edge_labe
 use merman_render_core::svg_output::{cutout, timing::RenderTiming};
 use merman_render_core::text::{MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX, TextMeasurer, TextStyle};
 #[cfg(feature = "layout-shoal")]
-use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
+use merman_render_core::theme_svg::edge_label_background::{
+    TransparentCanvasCaption, backplate_footprint,
+};
 use merman_render_core::{Bounds, LayoutEdge, LayoutLabel, LayoutPoint};
 use merman_theme_contract::v2::{Color, EdgeLabelBackground};
 use std::fmt::Write as _;
@@ -231,8 +233,12 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
                         if visible {
                             for (slot, label) in slots.zip(labels) {
                                 gaps[slot] = label.as_ref().and_then(|label| {
-                                    (label.width > 0.0 && label.height > 0.0)
-                                        .then(|| label_rect(label).inflate(4.0, 2.0))
+                                    (label.width > 0.0 && label.height > 0.0).then(|| {
+                                        backplate_footprint(
+                                            label_rect(label),
+                                            EdgeLabelBackground::Auto,
+                                        )
+                                    })
                                 });
                             }
                         }
@@ -818,12 +824,7 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         out.push_str("/>");
         #[cfg(feature = "layout-shoal")]
         if separate_markers.iter().any(Option::is_some) {
-            ctx.work_meter.charge_emit_work(render_d.len())?;
-            let _ = write!(
-                out,
-                r#"<path d="{}" fill="none" stroke="none""#,
-                escape_attr_display(render_d),
-            );
+            cutout::open_marker_carrier(out, render_d, ctx.work_meter)?;
             write_class_marker_references(out, ctx, separate_markers)?;
             out.push_str("/>");
         }
@@ -1217,14 +1218,30 @@ fn render_class_edge_terminals(
             } else {
                 label.width
             };
-            include_xywh(
-                content_bounds,
-                label.x - label.width / 2.0 + ctx.content_tx + ctx.bounds_dx,
-                label.y - label.height / 2.0 + ctx.content_ty + ctx.bounds_dy,
-                visible_width,
-                label.height,
+            let bounds = kurbo::Rect::from_origin_size(
+                (
+                    label.x - label.width / 2.0 + ctx.content_tx + ctx.bounds_dx,
+                    label.y - label.height / 2.0 + ctx.content_ty + ctx.bounds_dy,
+                ),
+                (visible_width, label.height),
             );
-            render_class_edge_terminal_group(out, label, text, visible_width, ctx);
+            #[cfg(feature = "layout-shoal")]
+            let plate = ctx.automatic_caption(Color::TRANSPARENT).map(|plate| {
+                let center = (label.x + ctx.content_tx, label.y + ctx.content_ty);
+                plate.with_surface(ctx.edge_label_fill(center).unwrap_or(Color::TRANSPARENT))
+            });
+            #[cfg(feature = "layout-shoal")]
+            let bounds = plate.map_or(bounds, |plate| plate.footprint(bounds));
+            include_rect(content_bounds, bounds.x0, bounds.y0, bounds.x1, bounds.y1);
+            render_class_edge_terminal_group(
+                out,
+                label,
+                text,
+                visible_width,
+                ctx,
+                #[cfg(feature = "layout-shoal")]
+                plate,
+            );
             out.checkpoint()?;
         }
     }
@@ -1237,9 +1254,23 @@ fn render_class_edge_terminal_group<O: SvgOutput>(
     text: &str,
     style_width: f64,
     ctx: &ClassEdgeGroupsRenderContext<'_>,
+    #[cfg(feature = "layout-shoal")] plate: Option<TransparentCanvasCaption>,
 ) {
     let x = label.x + ctx.content_tx;
     let y = label.y + ctx.content_ty;
+    let _ = write!(
+        out,
+        r#"<g class="edgeTerminals" transform="translate({}, {})">"#,
+        fmt(x),
+        fmt(y),
+    );
+    #[cfg(feature = "layout-shoal")]
+    if let Some(plate) = plate {
+        let _ = plate.write(
+            out,
+            kurbo::Rect::from_center_size((0.0, 0.0), (label.width, label.height)),
+        );
+    }
     if ctx.edge_use_html_labels {
         let overflow = if ctx.uses_canonical_routes() {
             " overflow: visible;"
@@ -1248,9 +1279,7 @@ fn render_class_edge_terminal_group<O: SvgOutput>(
         };
         let _ = write!(
             out,
-            r#"<g class="edgeTerminals" transform="translate({}, {})"><g class="inner" transform="translate({}, {})"><foreignObject width="{}" height="{}" style="width: {}px; height: {}px;{overflow}"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5;">"#,
-            fmt(x),
-            fmt(y),
+            r#"<g class="inner" transform="translate({}, {})"><foreignObject width="{}" height="{}" style="width: {}px; height: {}px;{overflow}"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5;">"#,
             fmt(-label.width / 2.0),
             fmt(-label.height / 2.0),
             fmt(label.width),
@@ -1267,9 +1296,7 @@ fn render_class_edge_terminal_group<O: SvgOutput>(
             .measure_svg_create_text_bbox_y_offset_px(text, ctx.terminal_text_style);
         let _ = write!(
             out,
-            r#"<g class="edgeTerminals" transform="translate({}, {})"><g class="inner" transform="translate(0, {})"><g><rect class="background" style="stroke: none"/>"#,
-            fmt(x),
-            fmt(y),
+            r#"<g class="inner" transform="translate(0, {})"><g><rect class="background" style="stroke: none"/>"#,
             fmt(-(bbox_y + label.height / 2.0))
         );
         write_class_svg_edge_text(out, text, false);

@@ -719,10 +719,22 @@ pub fn render_requirement_diagram_svg_model(
             }
         }
         if let (Some(label), Some(position)) = (&edge.label, &painted.label_position) {
-            min_x = min_x.min(position.x - label.width / 2.0);
-            min_y = min_y.min(position.y - label.height / 2.0);
-            max_x = max_x.max(position.x + label.width / 2.0);
-            max_y = max_y.max(position.y + label.height / 2.0);
+            #[cfg(feature = "layout-shoal")]
+            let (width, height) = if automatic_caption.is_some() {
+                let size = binding.shoal_caption_size(merman_render_core::graph_layout::Size {
+                    width: label.width,
+                    height: label.height,
+                });
+                (size.width, size.height)
+            } else {
+                (label.width, label.height)
+            };
+            #[cfg(not(feature = "layout-shoal"))]
+            let (width, height) = (label.width, label.height);
+            min_x = min_x.min(position.x - width / 2.0);
+            min_y = min_y.min(position.y - height / 2.0);
+            max_x = max_x.max(position.x + width / 2.0);
+            max_y = max_y.max(position.y + height / 2.0);
         }
     }
     let mut content_bounds =

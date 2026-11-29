@@ -3,7 +3,7 @@
 use kurbo::{BezPath, PathEl, Rect, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
-use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, Color, NativeTheme, ThemeCompiler};
 use merman_render::{LayoutOptions, family};
 use roxmltree::{Document, Node};
 
@@ -21,7 +21,7 @@ fn render(body: &str, html: bool, mode: &str, canvas: Color) -> String {
                 r#"{{"schema_version":2,"extends":"studio","form":{{"edge_label_bg":"{mode}"}}}}"#
             )
             .as_bytes(),
-            None,
+            Some(Appearance::Dark),
         )
         .unwrap();
     let session = RenderEnvironment::deterministic()
@@ -170,5 +170,52 @@ fn explicit_transparent_class_labels_cut_their_host_on_an_opaque_canvas() {
     for html in [false, true] {
         let svg = render(source, html, "transparent", Color::rgb(240, 240, 240));
         assert_cutout(&Document::parse(&svg).unwrap(), "connects", html, false);
+    }
+}
+
+#[test]
+fn class_multiplicities_use_the_automatic_backing_on_a_transparent_canvas() {
+    let source = "A \"1\" --> \"0..*\" B : dispatch\nA \"1\" *-- \"1..8\" B : owns\n";
+    for html in [false, true] {
+        for mode in ["auto", "canvas", "transparent", "pill"] {
+            let svg = render(source, html, mode, Color::TRANSPARENT);
+            let doc = Document::parse(&svg).unwrap();
+            let terminals = doc
+                .descendants()
+                .filter(|node| node.attribute("class") == Some("edgeTerminals"));
+            let mut text = Vec::new();
+            for terminal in terminals {
+                let label = terminal
+                    .descendants()
+                    .filter(Node::is_text)
+                    .filter_map(|part| part.text())
+                    .collect::<String>();
+                if label.is_empty() {
+                    continue;
+                }
+                text.push(label);
+                let plate = terminal.first_element_child().unwrap();
+                if mode == "auto" {
+                    assert_eq!(
+                        plate.attribute("class"),
+                        Some("merman-edge-label-background")
+                    );
+                    assert_eq!(plate.attribute("fill-opacity"), Some("0.88"));
+                    let fill = Color::parse(plate.attribute("fill").unwrap()).unwrap();
+                    let ink = Color::parse("#E5ECF6").unwrap();
+                    for host in [Color::rgb(0, 0, 0), Color::rgb(255, 255, 255)] {
+                        assert!(ink.contrast(fill.composite(host, 0.88)) >= 4.5);
+                    }
+                    assert_eq!(
+                        plate.next_sibling_element().unwrap().attribute("class"),
+                        Some("inner")
+                    );
+                } else {
+                    assert_eq!(plate.attribute("class"), Some("inner"));
+                }
+            }
+            text.sort_unstable();
+            assert_eq!(text, ["0..*", "1", "1", "1..8"]);
+        }
     }
 }

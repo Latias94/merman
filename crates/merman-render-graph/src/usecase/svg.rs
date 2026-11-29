@@ -53,6 +53,8 @@ mod layered;
 mod shapes;
 #[cfg(feature = "layout-shoal")]
 mod sketch;
+#[cfg(all(test, feature = "layout-shoal"))]
+mod tests;
 mod theme;
 
 #[cfg(feature = "layout-shoal")]
@@ -1185,7 +1187,7 @@ pub fn render_usecase_diagram_svg_model(
         })
     };
     #[cfg(feature = "layout-shoal")]
-    let caption_cutouts = if automatic_caption.is_some() {
+    let caption_cutouts = if uses_canonical && (transparent || panel_captions.contains(&true)) {
         options
             .work_meter
             .charge_emit_work(prepared.measured.edges.len())?;
@@ -1196,13 +1198,20 @@ pub fn render_usecase_diagram_svg_model(
                 .iter()
                 .enumerate()
                 .filter_map(|(index, plan)| {
-                    let label = plan.label.as_ref()?;
-                    let plate = caption_plate(index, label)?;
+                    let label = plan
+                        .label
+                        .as_ref()
+                        .filter(|label| !label.text.trim().is_empty())?;
                     let position = edge_geometry[plan.id.as_str()].label.as_ref()?;
-                    Some(plate.footprint(Rect::from_center_size(
+                    let bounds = Rect::from_center_size(
                         (position.x, position.y + label_y_offset),
                         (label.metrics.width, label.metrics.height),
-                    )))
+                    );
+                    if let Some(plate) = caption_plate(index, label) {
+                        Some(plate.footprint(bounds))
+                    } else {
+                        (transparent || panel_background_override(index)).then_some(bounds)
+                    }
                 }),
             options.work_meter,
         )?)
@@ -1401,61 +1410,50 @@ pub fn render_usecase_diagram_svg_model(
             }
         }
         #[cfg(feature = "layout-shoal")]
-        let (caption_cutout, separate_caption_markers) = if let Some(painted) = &canonical_edge {
-            let holes = if let Some(captions) = &caption_cutouts {
-                captions.shaft_holes(
+        let (caption_cutout, separate_caption_markers) =
+            if let (Some(painted), Some(captions)) = (&canonical_edge, &caption_cutouts) {
+                let holes = captions.shaft_holes(
                     path,
                     painted.paint_bounds,
                     css_binding.connector_width / 2.0,
                     Vec2::ZERO,
                     options.work_meter,
-                )?
-            } else if (transparent || panel_background_override(edge_index))
-                && plan.label.is_some()
-                && let Some(label) = &edge.label
-            {
-                let gap = Rect::from_center_size(
-                    (label.x, label.y + label_y_offset),
-                    (label.width, label.height),
-                );
-                (painted.paint_bounds.intersect(gap).area() > 0.0)
-                    .then_some(gap)
-                    .into_iter()
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            if holes.is_empty() {
-                (None, false)
-            } else {
-                let id = format!("{diagram_id}_usecase-edge-label-{edge_index}");
-                cutout::write_defs(
-                    &mut out,
-                    &id,
-                    painted.paint_bounds,
-                    1.0,
-                    &holes,
-                    options.work_meter,
                 )?;
-                let count = painted.points.len();
-                let separate = caption_cutouts.is_some()
-                    && count >= 2
-                    && painted
+                if holes.is_empty() {
+                    (None, false)
+                } else {
+                    let id = format!("{diagram_id}_usecase-edge-label-{edge_index}");
+                    cutout::write_defs(
+                        &mut out,
+                        &id,
+                        painted.paint_bounds,
+                        1.0,
+                        &holes,
+                        options.work_meter,
+                    )?;
+                    // Data points end at the contour. The marker reference can sit behind it.
+                    let separate = painted
                         .markers
                         .iter()
-                        .zip([(0, 1), (count - 1, count - 2)])
-                        .any(|(marker, (tip, shoulder))| {
-                            marker.as_ref().is_some_and(|marker| {
-                                let ink = marker
-                                    .paint_bounds(&painted.points[tip], &painted.points[shoulder]);
-                                holes.iter().any(|hole| hole.overlaps(ink))
-                            })
+                        .zip([painted.points.first(), painted.points.last()])
+                        .any(|(marker, contact)| {
+                            marker
+                                .as_ref()
+                                .zip(contact)
+                                .is_some_and(|(marker, contact)| {
+                                    let metrics = marker.metrics();
+                                    cutout::marker_overlaps(
+                                        &holes,
+                                        (contact.x, contact.y).into(),
+                                        (metrics.trim + metrics.depth).hypot(metrics.width / 2.0),
+                                    )
+                                })
                         });
-                (Some(id), separate)
-            }
-        } else {
-            (None, false)
-        };
+                    (Some(id), separate)
+                }
+            } else {
+                (None, false)
+            };
         let _ = write!(
             out,
             r#"<path id="{}{}-{}" data-id="{}" data-et="edge" data-edge="true" data-look="{}" data-points="{}" class="{}" d="{}""#,
@@ -1519,19 +1517,21 @@ pub fn render_usecase_diagram_svg_model(
         };
         let _ = write!(out, r#" style="{}""#, escape_attr(&source_style));
         #[cfg(feature = "layout-shoal")]
-        if separate_caption_markers {
-            if let Some(id) = &caption_cutout {
-                cutout::write_reference(&mut out, id);
+        if let Some(id) = caption_cutout {
+            cutout::write_reference(&mut out, id);
+            if separate_caption_markers {
+                out.push_str("/>");
+                cutout::open_marker_carrier(&mut out, path, options.work_meter)?;
+                // Keep whole-path effects such as opacity and visibility on the marker carrier.
+                let _ = write!(
+                    out,
+                    r#" style="{};fill:none !important;stroke:none !important;pointer-events:none !important;""#,
+                    escape_attr(&source_style),
+                );
             }
-            out.push_str("/>");
-            cutout::open_marker_carrier(&mut out, path, options.work_meter)?;
         }
         for (end, reference) in marker_references {
             let _ = write!(out, r#" marker-{end}="{}""#, escape_attr(&reference));
-        }
-        #[cfg(feature = "layout-shoal")]
-        if !separate_caption_markers && let Some(id) = caption_cutout {
-            cutout::write_reference(&mut out, id);
         }
         out.push_str("/>");
     }
