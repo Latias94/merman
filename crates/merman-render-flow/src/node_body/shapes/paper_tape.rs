@@ -3,7 +3,6 @@
 use super::super::document_shapes::generate_full_sine_wave_points;
 use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path};
 use merman_render_core::{
-    number_format::canonical_number as fmt_display,
     rough_svg::{
         closed_path_d_from_points as path_from_points,
         paths::{RoughGeometryTarget, roughjs_paths_for_svg_path},
@@ -44,19 +43,13 @@ pub(super) fn render_paper_tape(
             geometry.randomness,
         )
     }) {
-        out.push_str(r#"<g class="basic label-container">"#);
+        let styles = svg.path_layer_styles();
         let _ = write!(
             out,
-            r#"<path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/>"#,
-            escape_attr(&fill_d),
-            escape_attr(svg.fill_color),
-            escape_attr(svg.style),
-            escape_attr(&stroke_d),
-            escape_attr(svg.stroke_color),
-            fmt_display(svg.geometry.stroke_width as f64),
-            escape_attr(svg.geometry.stroke_dasharray),
-            escape_attr(svg.style),
+            r#"<g class="basic label-container"{}>"#,
+            styles.group_attr()
         );
+        svg.write_solid_path_layers(out, (&fill_d, &stroke_d), &styles, false);
         out.push_str("</g>");
     } else {
         let _ = write!(

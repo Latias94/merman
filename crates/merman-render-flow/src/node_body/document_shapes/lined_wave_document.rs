@@ -8,9 +8,7 @@ use merman_render_core::{
     svg_output::SvgOutput,
 };
 
-use super::super::{
-    NodeBodyGeometry, NodeBodySvg, OuterPathTranslation, escape_attr, prepare_node_path,
-};
+use super::super::{NodeBodyGeometry, NodeBodySvg, OuterPathTranslation, prepare_node_path};
 use super::{DocumentLabelOffset, generate_full_sine_wave_points, path_from_points};
 
 pub struct LinedWaveDocumentBody {
@@ -90,19 +88,15 @@ impl LinedWaveDocumentBody {
                 )
             })
             .unwrap_or_else(|| (path.clone(), path));
+        let styles = body.path_layer_styles();
+        let translation = fmt(-wave_amplitude / 2.0);
         let _ = write!(
             out,
-            r##"<g class="basic label-container outer-path" transform="translate(0,{})"><path d="{}" stroke="none" stroke-width="0" fill="{}" fill-rule="evenodd" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g>"##,
-            fmt(-wave_amplitude / 2.0),
-            escape_attr(&fill_d),
-            escape_attr(body.fill_color),
-            escape_attr(body.style),
-            escape_attr(&stroke_d),
-            escape_attr(body.stroke_color),
-            fmt(body.geometry.stroke_width as f64),
-            escape_attr(body.geometry.stroke_dasharray),
-            escape_attr(body.style),
+            r#"<g class="basic label-container outer-path" transform="translate(0,{translation})"{}>"#,
+            styles.group_attr()
         );
+        body.write_solid_path_layers(out, (&fill_d, &stroke_d), &styles, true);
+        out.push_str("</g>");
     }
 
     pub fn advance_rough_geometry(self, geometry: NodeBodyGeometry<'_>) {

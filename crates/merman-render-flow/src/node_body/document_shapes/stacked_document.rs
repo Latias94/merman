@@ -5,7 +5,9 @@ use merman_render_core::{
     svg_output::SvgOutput,
 };
 
-use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path};
+use super::super::{
+    NodeBodyGeometry, NodeBodySvg, PathLayerStyles, escape_attr, prepare_node_path,
+};
 use super::path_from_points;
 
 pub struct StackedDocumentBody {
@@ -24,6 +26,7 @@ impl StackedDocumentBody {
     }
 
     pub fn write(self, out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {
+        let styles = body.path_layer_styles();
         if body.geometry.hand_drawn {
             let _ = write!(
                 out,
@@ -34,14 +37,15 @@ impl StackedDocumentBody {
         } else {
             let _ = write!(
                 out,
-                r#"<g class="basic label-container outer-path" transform="translate(0,{})">"#,
+                r#"<g class="basic label-container outer-path" transform="translate(0,{})"{}>"#,
                 fmt(self.group_dy),
+                styles.group_attr(),
             );
         }
         // Each layer generates its Rough paths after its opening group is written.
-        write_layer(out, &mut body, &self.outer_path);
+        write_layer(out, &mut body, &self.outer_path, &styles);
         out.push_str("<g>");
-        write_layer(out, &mut body, &self.inner_path);
+        write_layer(out, &mut body, &self.inner_path, &styles);
         out.push_str("</g></g>");
     }
 
@@ -53,7 +57,12 @@ impl StackedDocumentBody {
     }
 }
 
-fn write_layer(out: &mut impl SvgOutput, body: &mut NodeBodySvg<'_>, path: &str) {
+fn write_layer(
+    out: &mut impl SvgOutput,
+    body: &mut NodeBodySvg<'_>,
+    path: &str,
+    styles: &PathLayerStyles<'_>,
+) {
     let paths = if body.geometry.hand_drawn {
         body.hand_drawn_path_pair(path)
     } else {
@@ -63,18 +72,7 @@ fn write_layer(out: &mut impl SvgOutput, body: &mut NodeBodySvg<'_>, path: &str)
         if body.geometry.hand_drawn {
             body.write_hand_drawn_path_pair(out, path, &fill_d, &stroke_d, 4.0);
         } else {
-            let _ = write!(
-                out,
-                r#"<path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/>"#,
-                escape_attr(&fill_d),
-                escape_attr(body.fill_color),
-                escape_attr(body.style),
-                escape_attr(&stroke_d),
-                escape_attr(body.stroke_color),
-                fmt(body.geometry.stroke_width as f64),
-                escape_attr(body.geometry.stroke_dasharray),
-                escape_attr(body.style),
-            );
+            body.write_solid_path_layers(out, (&fill_d, &stroke_d), styles, false);
         }
     } else if body.geometry.hand_drawn {
         let style = body.grouped_child_style();

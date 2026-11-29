@@ -31,27 +31,14 @@ pub fn write_odd(out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>, label_dx: 
             escape_attr(body.style),
         );
     } else if let Some((fill_d, stroke_d)) = body.solid_path_pair(&path_data) {
+        let styles = body.path_layer_styles();
         let _ = write!(
             out,
-            r#"<g class="basic label-container outer-path" transform="translate({},0)">"#,
-            fmt(dx)
+            r#"<g class="basic label-container outer-path" transform="translate({},0)"{}>"#,
+            fmt(dx),
+            styles.group_attr(),
         );
-        let _ = write!(
-            out,
-            r#"<path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/>"#,
-            escape_attr(&fill_d),
-            escape_attr(body.fill_color),
-            escape_attr(body.style)
-        );
-        let _ = write!(
-            out,
-            r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/>"#,
-            escape_attr(&stroke_d),
-            escape_attr(body.stroke_color),
-            fmt(body.geometry.stroke_width as f64),
-            escape_attr(body.geometry.stroke_dasharray),
-            escape_attr(body.style)
-        );
+        body.write_solid_path_layers(out, (&fill_d, &stroke_d), &styles, false);
         out.push_str("</g>");
     } else {
         let _ = write!(

@@ -1,8 +1,9 @@
 //! Dagre compound graph construction, solving, and ER relationship projection.
 
 use super::{
-    ErLayoutSettings, ErPreparedLabels, ErPreparedRelationshipLabel, calc_label_position,
-    er_layout_bounds, er_marker_id, er_rel_idx_from_edge_id, er_subgraph_title_metrics,
+    ErEndpointAliases, ErLayoutSettings, ErPreparedLabels, ErPreparedRelationshipLabel,
+    calc_label_position, er_layout_bounds, er_marker_id, er_rel_idx_from_edge_id,
+    er_subgraph_title_metrics,
 };
 use dugong::graphlib::{Graph, GraphOptions};
 use dugong::{EdgeLabel, GraphLabel, LabelPos, NodeLabel, RankDir};
@@ -35,6 +36,7 @@ pub fn layout(
     prepared_labels: &ErPreparedLabels,
     work_control: &mut OperationLayoutWorkControl,
 ) -> Result<ErDagreLayout> {
+    let aliases = ErEndpointAliases::new(model, |units| work_control.charge_adapter(units))?;
     let membership_count = model.subgraphs.iter().try_fold(0usize, |count, subgraph| {
         work_control.checked_add(count, subgraph.nodes.len())
     })?;
@@ -42,7 +44,8 @@ pub fn layout(
         model
             .relationships
             .iter()
-            .filter(|r| r.entity_a == r.entity_b)
+            .map(|relation| aliases.ends(relation))
+            .filter(|[source, target]| source == target)
             .count(),
         2,
     )?;
@@ -196,7 +199,8 @@ pub fn layout(
     // generic dagre pipeline, which accounts for label bbox in spacing. Mirror that by giving
     // dagre real label sizes here.
     for (idx, r) in model.relationships.iter().enumerate() {
-        if g.node(&r.entity_a).is_none() || g.node(&r.entity_b).is_none() {
+        let [source, target] = aliases.ends(r);
+        if g.node(source).is_none() || g.node(target).is_none() {
             return Err(Error::InvalidModel {
                 message: format!(
                     "relationship references missing ER nodes: {} -> {}",
@@ -209,8 +213,8 @@ pub fn layout(
         // nodes (labelRect). Mermaid initializes them at 10x10, but after `updateNodeBounds(...)`
         // an empty labelRect collapses to ~0.1x0.1 and that is what Dagre uses for spacing.
         // Match that here for layout parity.
-        if r.entity_a == r.entity_b {
-            let node_id = r.entity_a.as_str();
+        if source == target {
+            let node_id = source;
             let special_1 = format!("{node_id}---{node_id}---1");
             let special_2 = format!("{node_id}---{node_id}---2");
             let parent = g
@@ -254,7 +258,7 @@ pub fn layout(
 
             // First segment: keep start marker, no label.
             g.set_edge_named(
-                r.entity_a.clone(),
+                source.to_owned(),
                 special_1.clone(),
                 Some(format!("er-rel-{idx}-cyclic-0")),
                 Some(EdgeLabel {
@@ -287,7 +291,7 @@ pub fn layout(
             // Last segment: keep end marker, no label.
             g.set_edge_named(
                 special_2.clone(),
-                r.entity_a.clone(),
+                source.to_owned(),
                 Some(format!("er-rel-{idx}-cyclic-2")),
                 Some(EdgeLabel {
                     width: 0.0,
@@ -309,8 +313,8 @@ pub fn layout(
             .map(ErPreparedRelationshipLabel::dimensions)
             .unwrap_or_default();
         g.set_edge_named(
-            r.entity_a.clone(),
-            r.entity_b.clone(),
+            source.to_owned(),
+            target.to_owned(),
             Some(name),
             Some(EdgeLabel {
                 width: label_w.max(0.0),
@@ -568,22 +572,23 @@ pub fn layout(
     let mut render_edges: Vec<LayoutEdge> = Vec::with_capacity(model.relationships.len());
     for (idx, relationship) in model.relationships.iter().enumerate() {
         let edge_id = format!("er-rel-{idx}");
-        if relationship.entity_a == relationship.entity_b {
+        let [source, target] = aliases.ends(relationship);
+        if source == target {
             let first_id = format!("{edge_id}-cyclic-0");
             let last_id = format!("{edge_id}-cyclic-2");
             let first = edges_by_id.get(&first_id).cloned();
             let middle = edges_by_id.get(&edge_id).cloned();
             let last = edges_by_id.get(&last_id).cloned();
 
-            let Some(node) = g.node(&relationship.entity_a).cloned() else {
+            let Some(node) = g.node(source).cloned() else {
                 if let Some(edge) = middle.or(first).or(last) {
                     render_edges.push(to_layout_edge(edge));
                 }
                 continue;
             };
             let dummy_ids = [
-                format!("{}---{}---1", relationship.entity_a, relationship.entity_a),
-                format!("{}---{}---2", relationship.entity_a, relationship.entity_a),
+                format!("{source}---{source}---1"),
+                format!("{source}---{source}---2"),
             ];
             let mut hints = dummy_ids
                 .iter()
@@ -613,14 +618,12 @@ pub fn layout(
                 label.y = y;
                 label
             });
-            let self_loop_cluster = subgraph_ids
-                .contains(relationship.entity_a.as_str())
-                .then(|| relationship.entity_a.clone());
+            let self_loop_cluster = subgraph_ids.contains(source).then(|| source.to_owned());
 
             render_edges.push(LayoutEdge {
                 id: edge_id.clone(),
-                from: relationship.entity_a.clone(),
-                to: relationship.entity_b.clone(),
+                from: source.to_owned(),
+                to: target.to_owned(),
                 from_cluster: self_loop_cluster.clone(),
                 to_cluster: self_loop_cluster,
                 points,

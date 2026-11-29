@@ -27,6 +27,35 @@ pub struct PlacementHints<'a> {
     pub junctions: &'a [NodeId],
 }
 
+/// The authored child behind a group endpoint. A junction also keeps its interior wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GroupPortAnchor {
+    Service(NodeId),
+    Junction(NodeId),
+}
+
+impl GroupPortAnchor {
+    fn node(self) -> NodeId {
+        match self {
+            Self::Service(node) | Self::Junction(node) => node,
+        }
+    }
+}
+
+/// An edge's interior junction wires in source-to-target order. An absent wire is empty.
+#[derive(Debug)]
+pub struct JunctionWires {
+    pub edge: crate::EdgeId,
+    pub points: [Vec<crate::RoutePoint>; 2],
+}
+
+#[derive(Debug)]
+pub struct GroupPortLayout {
+    pub geometry: LayoutGeometry,
+    /// Only edges with an interior junction wire, in input order and in the geometry's coordinates.
+    pub junction_wires: Vec<JunctionWires>,
+}
+
 /// Lays out measured nodes and nested groups on an integer grid and routes their physical ports.
 /// Declared alignments take precedence over edge placement preferences. An occupied cell or a
 /// conflicting preference may turn an edge, while both of its declared contact sides stay fixed.
@@ -56,6 +85,20 @@ pub fn layout_with_placement_hints(
     options: &Options,
     control: &mut impl WorkControl,
 ) -> Result<LayoutGeometry, LayoutError> {
+    Ok(layout_with_group_port_anchors(graph, hints, &[], options, control)?.geometry)
+}
+
+/// Lays out the same group endpoints, using their authored children's rows and columns when
+/// seating contacts. Anchors must be direct children and are supplied in edge and endpoint order.
+/// An empty slice leaves all ports unanchored. Interior wires share the corresponding group
+/// contact, so the edge geometry still starts and ends at the marker contacts.
+pub fn layout_with_group_port_anchors(
+    graph: &Graph,
+    hints: PlacementHints<'_>,
+    group_ports: &[[Option<GroupPortAnchor>; 2]],
+    options: &Options,
+    control: &mut impl WorkControl,
+) -> Result<GroupPortLayout, LayoutError> {
     let mut work = Work::new(control);
     work.check()?;
     validate::options(options)?;
@@ -67,6 +110,23 @@ pub fn layout_with_placement_hints(
     let mut hierarchy = Hierarchy::new(graph, &mut work)?;
     let mut metrics = Metrics::new(options);
     let projections = hierarchy.edges(graph, &mut metrics, &mut work)?;
+    if !group_ports.is_empty() && group_ports.len() != graph.edges.len() {
+        return Err(LayoutError::InvalidInput(
+            "grid group port count does not match edges",
+        ));
+    }
+    for (edge, anchors) in graph.edges.iter().zip(group_ports) {
+        work.visit(1)?;
+        for (endpoint, anchor) in [edge.source, edge.target].into_iter().zip(anchors) {
+            if let Some(anchor) = anchor
+                && !matches!(endpoint, Endpoint::Group(group) if graph.nodes.get(anchor.node().0 as usize).is_some_and(|node| node.parent == Some(group)))
+            {
+                return Err(LayoutError::InvalidInput(
+                    "grid group port anchor must be a direct child",
+                ));
+            }
+        }
+    }
     let mut edges = reserved(graph.edges.len())?;
     work.charge(hints.alignments.len())?;
     for &Alignment { first, next, axis } in hints.alignments {
@@ -93,6 +153,9 @@ pub fn layout_with_placement_hints(
         ];
         edges.push((projection, sides));
     }
+    if !group_ports.is_empty() {
+        hierarchy.reserve_group_faces(graph, group_ports, &edges, metrics, options, &mut work)?;
+    }
     // Same-side edges carry less placement information than facing or perpendicular ports.
     for alike in [false, true] {
         for (edge, &(projection, sides)) in edges.iter().enumerate() {
@@ -105,18 +168,21 @@ pub fn layout_with_placement_hints(
     let draw = |placement: &mut place::PlacedGrid, work: &mut Work<'_>| -> LayoutResult<_> {
         let (mut drawing, tracks) =
             place::materialize(placement, graph, &hierarchy, metrics, options, work)?;
-        route::draw(
+        let junction_wires = route::draw(
             graph,
             &hierarchy,
             &edges,
             metrics,
             options,
             &mut drawing,
-            route::Gutters::Architecture(&tracks),
+            route::Gutters::Architecture(&tracks, group_ports),
             work,
         )?;
         work.finish()?;
-        Ok(drawing.into())
+        Ok(GroupPortLayout {
+            geometry: drawing.into(),
+            junction_wires,
+        })
     };
     place::fit(
         graph,
@@ -186,6 +252,7 @@ pub(crate) struct Scope {
     links: Vec<Link>,
     depth: usize,
     pub(crate) caption: Size,
+    pub(crate) port_minimum: Size,
 }
 
 pub(crate) struct Hierarchy {
@@ -196,6 +263,77 @@ pub(crate) struct Hierarchy {
 }
 
 impl Hierarchy {
+    fn reserve_group_faces(
+        &mut self,
+        graph: &Graph,
+        anchors: &[[Option<GroupPortAnchor>; 2]],
+        sides: &[(Projection, [Side; 2])],
+        metrics: Metrics,
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        work.charge(graph.groups.len())?;
+        let mut demand = filled(graph.groups.len(), [(0_usize, 0.0_f64); 4])?;
+        for ((edge, anchors), (_, sides)) in graph.edges.iter().zip(anchors).zip(sides) {
+            work.visit(1)?;
+            for (end, endpoint) in [edge.source, edge.target].into_iter().enumerate() {
+                let Endpoint::Group(id) = endpoint else {
+                    continue;
+                };
+                if anchors[end].is_none() {
+                    continue;
+                }
+                let (count, width) = &mut demand[id.0 as usize][sides[end] as usize];
+                *count = count.checked_add(1).ok_or(WorkError::ArithmeticOverflow)?;
+                let marker = [edge.start_marker, edge.end_marker][end];
+                *width = width.max(marker.width);
+            }
+        }
+        let clearance = options.spacing.corner_clearance.max(metrics.separation);
+        for ((faces, group), scope) in demand.into_iter().zip(&graph.groups).zip(&mut self.scopes) {
+            work.visit(1)?;
+            for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+                let (count, marker) = faces[side as usize];
+                if count < 2 || marker == 0.0 {
+                    continue;
+                }
+                let pitch = marker.max(options.spacing.port_pitch);
+                let contact_span = 2.0 * clearance.max(marker / 2.0) + (count - 1) as f64 * pitch;
+                let title = group.title.unwrap_or_default();
+                let (minimum, extra) = match side {
+                    Side::Top | Side::Bottom => {
+                        let title_span = if group.title.is_some()
+                            && place::is_top(group.title_position) == (side == Side::Top)
+                        {
+                            title.width + 2.0 * clearance
+                        } else {
+                            0.0
+                        };
+                        (&mut scope.port_minimum.width, title_span)
+                    }
+                    Side::Left | Side::Right if group.title.is_some() => {
+                        let padding = if place::is_top(group.title_position) {
+                            group.padding.top
+                        } else {
+                            group.padding.bottom
+                        };
+                        (
+                            &mut scope.port_minimum.height,
+                            title.height + padding.max(metrics.margin()) + metrics.separation,
+                        )
+                    }
+                    Side::Left | Side::Right => (&mut scope.port_minimum.height, 0.0),
+                };
+                let extent = contact_span + extra;
+                if !extent.is_finite() {
+                    return Err(WorkError::ArithmeticOverflow.into());
+                }
+                *minimum = minimum.max(extent);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn new(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<Self> {
         let root = graph.groups.len();
         let node_count = graph.nodes.len();

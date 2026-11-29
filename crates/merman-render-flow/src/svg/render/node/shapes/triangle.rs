@@ -61,20 +61,17 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
         })
         .filter(|(fill_d, stroke_d)| !fill_d.is_empty() && !stroke_d.is_empty())
     {
+        let body = super::body_svg(common, details);
+        let styles = body.path_layer_styles();
         let _ = write!(
             out,
-            r#"<g transform="translate({},{})" class="outer-path"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g>"#,
+            r#"<g transform="translate({},{})" class="outer-path"{}>"#,
             util::fmt(-h / 2.0),
             util::fmt(h / 2.0),
-            escape_attr(&fill_d),
-            escape_attr(common.fill_color),
-            escape_attr(common.style),
-            escape_attr(&stroke_d),
-            escape_attr(common.stroke_color),
-            util::fmt(common.stroke_width as f64),
-            escape_attr(common.stroke_dasharray),
-            escape_attr(common.style),
+            styles.group_attr(),
         );
+        body.write_solid_path_layers(out, (&fill_d, &stroke_d), &styles, false);
+        out.push_str("</g>");
     } else {
         let _ = write!(
             out,

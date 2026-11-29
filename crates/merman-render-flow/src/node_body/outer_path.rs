@@ -145,20 +145,10 @@ impl OuterPathBody {
         let (fill_d, stroke_d) = body
             .solid_path_pair(&self.path)
             .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()));
-        let _ = write_outer_path_group!(
-            out,
-            self.translation,
-            ",",
-            r#"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g>"#,
-            escape_attr(&fill_d),
-            escape_attr(body.fill_color),
-            escape_attr(body.style),
-            escape_attr(&stroke_d),
-            escape_attr(body.stroke_color),
-            fmt(body.geometry.stroke_width as f64),
-            escape_attr(body.geometry.stroke_dasharray),
-            escape_attr(body.style),
-        );
+        let styles = body.path_layer_styles();
+        let _ = write_outer_path_group!(out, self.translation, ",", "{}>", styles.group_attr());
+        body.write_solid_path_layers(out, (&fill_d, &stroke_d), &styles, false);
+        out.push_str("</g>");
     }
 
     pub fn advance_rough_geometry(self, geometry: NodeBodyGeometry<'_>) {

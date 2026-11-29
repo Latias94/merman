@@ -77,22 +77,21 @@ pub(super) fn write(
             randomness: geometry.randomness,
         })
     }) {
-        let _ = write!(out, r#"<g class="basic label-container outer-path">"#);
+        let styles = svg.path_layer_styles();
         let _ = write!(
             out,
-            r#"<path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/>"#,
-            escape_attr(&fill_d),
-            escape_attr(note_fill),
-            escape_attr(svg.style)
+            r#"<g class="basic label-container outer-path"{}>"#,
+            styles.group_attr()
         );
-        let _ = write!(
+        styles.write(
             out,
-            r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/>"#,
-            escape_attr(&stroke_d),
-            escape_attr(note_stroke),
-            fmt(svg.geometry.stroke_width as f64),
-            escape_attr(svg.geometry.stroke_dasharray),
-            escape_attr(svg.style)
+            (&fill_d, note_fill),
+            (&stroke_d, note_stroke),
+            (
+                f64::from(svg.geometry.stroke_width),
+                svg.geometry.stroke_dasharray,
+            ),
+            false,
         );
         out.push_str("</g>");
     } else {

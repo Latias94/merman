@@ -14,6 +14,7 @@ use crate::text::TextMeasurer;
 use crate::{Error, Result};
 use kurbo::Insets;
 use merman_model::families::er::ErDiagramModel;
+use merman_render_graph::er::ErEndpointAliases;
 use merman_theme_contract::v2::EdgeStyle;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -282,12 +283,11 @@ fn measure<'a>(
     }
 
     let mut edge_ids = Vec::with_capacity(edge_count);
+    let aliases = ErEndpointAliases::new(model, |units| work.charge_adapter(units))?;
     for (index, relationship) in model.relationships.iter().enumerate() {
         work.charge_adapter(0)?;
-        let (Some(&source), Some(&target)) = (
-            endpoints.get(relationship.entity_a.as_str()),
-            endpoints.get(relationship.entity_b.as_str()),
-        ) else {
+        let [Some(&source), Some(&target)] = aliases.ends(relationship).map(|id| endpoints.get(id))
+        else {
             return Err(Error::InvalidModel {
                 message: format!(
                     "relationship references missing ER nodes: {} -> {}",
@@ -545,7 +545,7 @@ fn project(
     let node_count = work.checked_add(input.entity_ids.len(), input.groups.len())?;
     work.charge_adapter(work.checked_add(node_count, input.edge_ids.len())?)?;
     let mut nodes = Vec::with_capacity(node_count);
-    for (id, rect) in input.entity_ids.into_iter().zip(solved.nodes) {
+    for (&id, rect) in input.entity_ids.iter().zip(solved.nodes) {
         work.charge_adapter(id.len())?;
         nodes.push(layout_node(id, rect, false));
     }
@@ -580,6 +580,10 @@ fn project(
         nodes.push(node);
     }
     let mut edges = Vec::with_capacity(input.edge_ids.len());
+    let endpoint_id = |end| match end {
+        Endpoint::Node(node) => input.entity_ids[node as usize],
+        Endpoint::Group(group) => input.groups[group as usize].id.as_str(),
+    };
     for (((id, relationship), measured), edge) in input
         .edge_ids
         .into_iter()
@@ -587,18 +591,17 @@ fn project(
         .zip(input.graph.edges)
         .zip(solved.edges)
     {
-        work.charge_adapter(work.checked_add(
-            edge.points.len(),
-            work.checked_add(relationship.entity_a.len(), relationship.entity_b.len())?,
-        )?)?;
+        let from = endpoint_id(measured.source);
+        let to = endpoint_id(measured.target);
+        work.charge_adapter(
+            work.checked_add(edge.points.len(), work.checked_add(from.len(), to.len())?)?,
+        )?;
         edges.push(LayoutEdge {
             id,
-            from: relationship.entity_a.clone(),
-            to: relationship.entity_b.clone(),
-            from_cluster: matches!(measured.source, Endpoint::Group(_))
-                .then(|| relationship.entity_a.clone()),
-            to_cluster: matches!(measured.target, Endpoint::Group(_))
-                .then(|| relationship.entity_b.clone()),
+            from: from.to_owned(),
+            to: to.to_owned(),
+            from_cluster: matches!(measured.source, Endpoint::Group(_)).then(|| from.to_owned()),
+            to_cluster: matches!(measured.target, Endpoint::Group(_)).then(|| to.to_owned()),
             points: edge
                 .points
                 .into_iter()

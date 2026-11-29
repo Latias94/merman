@@ -861,11 +861,14 @@ fn tracks(
         } else {
             0.0
         };
-        let minimum = size_on(group.min_size, axis).max(header).max(if axis == 0 {
-            scope.caption.width + metrics.margin() * 2.0
-        } else {
-            0.0
-        });
+        let minimum = size_on(group.min_size, axis)
+            .max(size_on(scope.port_minimum, axis))
+            .max(header)
+            .max(if axis == 0 {
+                scope.caption.width + metrics.margin() * 2.0
+            } else {
+                0.0
+            });
         let content = base[last + 1] - base[first] - gap;
         current[1] += (minimum - content - current[0] - current[1]).max(0.0);
         if !current.into_iter().all(f64::is_finite) {
@@ -1127,9 +1130,9 @@ pub(super) fn fit(
     junction_ids: &[NodeId],
     metrics: Metrics,
     options: &Options,
-    draw: impl Fn(&mut PlacedGrid, &mut Work<'_>) -> LayoutResult<LayoutGeometry>,
+    draw: impl Fn(&mut PlacedGrid, &mut Work<'_>) -> LayoutResult<GroupPortLayout>,
     work: &mut Work<'_>,
-) -> LayoutResult<LayoutGeometry> {
+) -> LayoutResult<GroupPortLayout> {
     let mut junctions = Vec::new();
     if !junction_ids.is_empty() {
         work.charge(hierarchy.node_count)?;
@@ -1168,9 +1171,9 @@ pub(super) fn fit(
     let original_result = if original.xs.span <= max_width {
         let result = draw(&mut original, work);
         match &result {
-            Ok(drawing) if drawing.bounds.width <= max_width => return result,
+            Ok(drawing) if drawing.geometry.bounds.width <= max_width => return result,
             Ok(drawing) => {
-                best_width = drawing.bounds.width;
+                best_width = drawing.geometry.bounds.width;
                 content_limit -= (best_width - original.xs.span).max(0.0);
             }
             Err(LayoutError::InvalidInput(_)) => work.finish()?,
@@ -1208,9 +1211,9 @@ pub(super) fn fit(
             Err(error) => return Err(error),
         };
         match draw(&mut candidate, work) {
-            Ok(drawing) if drawing.bounds.width <= max_width => return Ok(drawing),
-            Ok(drawing) if drawing.bounds.width < best_width => {
-                best_width = drawing.bounds.width;
+            Ok(drawing) if drawing.geometry.bounds.width <= max_width => return Ok(drawing),
+            Ok(drawing) if drawing.geometry.bounds.width < best_width => {
+                best_width = drawing.geometry.bounds.width;
                 content_limit = max_width - (best_width - candidate.xs.span).max(0.0);
                 best = Some(drawing);
             }
@@ -1221,9 +1224,11 @@ pub(super) fn fit(
         }
     }
     match (best, original_result) {
-        (Some(drawing), None) if original.xs.span < drawing.bounds.width => {
+        (Some(drawing), None) if original.xs.span < drawing.geometry.bounds.width => {
             match draw(&mut original, work) {
-                Ok(original) if original.bounds.width <= drawing.bounds.width => Ok(original),
+                Ok(original) if original.geometry.bounds.width <= drawing.geometry.bounds.width => {
+                    Ok(original)
+                }
                 Ok(_) => Ok(drawing),
                 Err(LayoutError::InvalidInput(_)) => {
                     work.finish()?;

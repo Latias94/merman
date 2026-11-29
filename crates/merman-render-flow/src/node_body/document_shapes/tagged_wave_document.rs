@@ -142,27 +142,17 @@ impl TaggedWaveDocumentBody {
             .solid_path_pair(&tag)
             .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()));
 
+        let styles = body.path_layer_styles();
+        let translation = fmt(-self.wave_amplitude / 2.0);
         let _ = write!(
             out,
-            r##"<g class="basic label-container outer-path" transform="translate(0,{})"><g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/></g>"##,
-            fmt(-self.wave_amplitude / 2.0),
-            escape_attr(&wave_fill_d),
-            escape_attr(body.fill_color),
-            escape_attr(body.style),
-            escape_attr(&wave_stroke_d),
-            escape_attr(body.stroke_color),
-            fmt(body.geometry.stroke_width as f64),
-            escape_attr(body.geometry.stroke_dasharray),
-            escape_attr(body.style),
-            escape_attr(&tag_fill_d),
-            escape_attr(body.fill_color),
-            escape_attr(body.style),
-            escape_attr(&tag_stroke_d),
-            escape_attr(body.stroke_color),
-            fmt(body.geometry.stroke_width as f64),
-            escape_attr(body.geometry.stroke_dasharray),
-            escape_attr(body.style),
+            r#"<g class="basic label-container outer-path" transform="translate(0,{translation})"{}><g>"#,
+            styles.group_attr()
         );
+        body.write_solid_path_layers(out, (&wave_fill_d, &wave_stroke_d), &styles, false);
+        out.push_str("</g>");
+        body.write_solid_path_layers(out, (&tag_fill_d, &tag_stroke_d), &styles, false);
+        out.push_str("</g>");
     }
 
     pub fn advance_rough_geometry(self, geometry: NodeBodyGeometry<'_>) {

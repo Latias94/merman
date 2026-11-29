@@ -26,11 +26,17 @@ pub(super) fn layout(
     work_meter: Arc<OperationWorkMeter>,
 ) -> Result<ErDiagramLayout> {
     work_meter.preflight(0)?;
+    let aliases = super::ErEndpointAliases::new(model, |units| {
+        work_meter.charge(units).map_err(Error::from)
+    })?;
     if let Some((index, _)) = model
         .relationships
         .iter()
         .enumerate()
-        .find(|(_, relationship)| relationship.entity_a == relationship.entity_b)
+        .find(|(_, relationship)| {
+            let [source, target] = aliases.ends(relationship);
+            source == target
+        })
     {
         return Err(Error::InvalidModel {
             message: format!(
@@ -163,6 +169,7 @@ pub(super) fn layout(
         .iter()
         .enumerate()
         .map(|(index, relationship)| {
+            let [source, target] = aliases.ends(relationship);
             let label = if relationship.role_a.is_empty() {
                 None
             } else {
@@ -181,14 +188,14 @@ pub(super) fn layout(
             };
             Ok(LayoutEdge {
                 id: format!("er-rel-{index}"),
-                from: relationship.entity_a.clone(),
-                to: relationship.entity_b.clone(),
+                from: source.to_owned(),
+                to: target.to_owned(),
                 from_cluster: subgraph_by_id
-                    .contains_key(relationship.entity_a.as_str())
-                    .then(|| relationship.entity_a.clone()),
+                    .contains_key(source)
+                    .then(|| source.to_owned()),
                 to_cluster: subgraph_by_id
-                    .contains_key(relationship.entity_b.as_str())
-                    .then(|| relationship.entity_b.clone()),
+                    .contains_key(target)
+                    .then(|| target.to_owned()),
                 points: Vec::new(),
                 label,
                 start_label_left: None,

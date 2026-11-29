@@ -23,6 +23,7 @@ mod label_container;
 mod lean_trapezoids;
 mod no_label;
 mod outer_path;
+mod path_layers;
 mod rectangle;
 mod rectangle_with_divider;
 mod rough_paint;
@@ -44,6 +45,7 @@ pub use label_container::{advance_hourglass, write_hourglass, write_notched_rect
 pub use lean_trapezoids::{advance_lean_hand_drawn, write_lean};
 pub use no_label::{NoLabelStyle, advance_no_label_rough_geometry, try_write_no_label};
 pub use outer_path::{OuterPathBody, OuterPathTranslation};
+pub(crate) use path_layers::PathLayerStyles;
 pub use rectangle::{RectangleBody, RectangleStyle};
 pub use rectangle_with_divider::RectangleWithDivider;
 pub use rough_paint::grouped_shape_child_style;
@@ -167,6 +169,29 @@ impl<'a> NodeBodySvg<'a> {
         })
     }
 
+    pub(crate) fn path_layer_styles(&self) -> PathLayerStyles<'a> {
+        PathLayerStyles::new(self.style, self.rough_backing.is_some())
+    }
+
+    pub(crate) fn write_solid_path_layers(
+        &self,
+        out: &mut impl SvgOutput,
+        paths: (&str, &str),
+        style: &PathLayerStyles<'_>,
+        even_odd: bool,
+    ) {
+        style.write(
+            out,
+            (paths.0, self.fill_color),
+            (paths.1, self.stroke_color),
+            (
+                f64::from(self.geometry.stroke_width),
+                self.geometry.stroke_dasharray,
+            ),
+            even_odd,
+        );
+    }
+
     fn hand_drawn_group_style(&self) -> &'a str {
         if self.rough_backing.is_some() {
             self.style
@@ -281,7 +306,7 @@ fn escape_attr(text: &str) -> EscapeAttrDisplay<&str> {
     escape_attr_display(text)
 }
 
-struct OptionalStyleAttr<'a>(&'a str);
+pub(crate) struct OptionalStyleAttr<'a>(&'a str);
 
 impl std::fmt::Display for OptionalStyleAttr<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
