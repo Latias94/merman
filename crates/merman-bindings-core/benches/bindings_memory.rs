@@ -28,7 +28,7 @@ const BASE_OPTIONS: &[u8] = br#"{
   "resources": {"profile": "trusted-native"}
 }"#;
 const VERSION_ONLY_OPTIONS: &[u8] = br#"{"version":4}"#;
-const EXPECTED_DATA: &[u8] = br#"{"type":"info","showInfo":true}"#;
+const EXPECTED_DATA: &[u8] = br#"{"showInfo":true,"type":"info"}"#;
 const EXPECTED_METADATA: &[u8] = br#"{"version":1,"operation_id":"semantic-json","media_type":"application/json","runtime_policy":"deterministic","byte_length":31}"#;
 
 #[global_allocator]

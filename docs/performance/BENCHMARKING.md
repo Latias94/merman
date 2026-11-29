@@ -343,6 +343,14 @@ JSON resolution, and catalog lookup. It uses Studio Dark and
 Cyberpunk with one engine and compiler for the timed iterations. The resolve cases check the
 response before measurement.
 
+Verify the seven compiled Theme benchmark IDs with the `bindings` corpus view. The
+`all-diagrams,analysis,ascii,svg` recipe also checks the three request-overlay cases.
+
+```bash
+python3 tools/bench/bench.py criterion-list --package merman-bindings-core \
+  --bench bindings --corpus-view bindings --features svg
+```
+
 ```bash
 CARGO_BUILD_JOBS=1 cargo bench --locked -p merman-bindings-core \
   --no-default-features --features svg --bench bindings -- --test
