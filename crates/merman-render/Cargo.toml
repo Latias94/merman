@@ -137,7 +137,6 @@ roughr = { workspace = true, default-features = false, optional = true }
 [dev-dependencies]
 base64.workspace = true
 cssparser.workspace = true
-data-encoding.workspace = true
 # Browser geometry replays require the exact captured IEEE-754 values.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 futures = { workspace = true, features = ["executor"] }

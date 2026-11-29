@@ -123,5 +123,4 @@ sha2.workspace = true
 
 [dev-dependencies]
 cc = "1.11.0"
-data-encoding.workspace = true
 libloading = "0.9.0"

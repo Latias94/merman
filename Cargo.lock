@@ -2285,7 +2285,6 @@ version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "criterion",
- "data-encoding",
  "dhat",
  "merman-analysis",
  "merman-ascii",
@@ -2568,7 +2567,6 @@ name = "merman-ffi"
 version = "0.11.0"
 dependencies = [
  "cc",
- "data-encoding",
  "libloading 0.9.0",
  "merman",
  "merman-bindings-core",
@@ -2713,7 +2711,6 @@ version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "cssparser",
- "data-encoding",
  "dugong",
  "futures",
  "indexmap",
@@ -2880,7 +2877,6 @@ version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "cssparser",
- "data-encoding",
  "indexmap",
  "kurbo 0.13.1",
  "merman-core",
