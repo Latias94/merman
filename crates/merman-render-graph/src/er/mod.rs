@@ -12,12 +12,15 @@ mod grid;
 mod labels;
 #[cfg(feature = "layout-layered")]
 mod layered;
+mod layout;
 mod markers;
 mod native_theme;
+mod preparation;
 mod source_style;
 mod stylesheet;
 mod svg;
 mod swimlane;
+mod swimlane_layout;
 mod theme;
 mod typography_admission;
 
@@ -43,10 +46,12 @@ pub use labels::{
 pub use layered::{
     ErLayeredError, ErLayeredLabels, ErLayeredLayout, ErLayeredPaint, layout as layout_layered,
 };
+pub use layout::ErDiagramLayout;
 pub use markers::{ErMarkerDefs, er_marker_id, er_unified_marker_id, write_er_marker_definitions};
 #[cfg(feature = "layout-shoal")]
 pub use markers::{er_canonical_marker, er_marker_paint_bounds};
 pub use native_theme::ErNativeStyle;
+pub use preparation::ErPreparation;
 pub use source_style::{
     ErEntitySourceStyle, ErRowVisual, ErSourceVisual, ErSubgraphSourceStyles,
     compile_er_entity_source_style, prepare_er_source_visuals, prepare_er_subgraph_source_styles,

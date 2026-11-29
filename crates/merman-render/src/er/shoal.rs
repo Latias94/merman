@@ -1,6 +1,4 @@
-use super::{
-    ErLayoutSettings, ErPreparedLabels, ErPreparedLayout, ErRoutes, ErSubgraph, er_marker_id,
-};
+use super::{ErLayoutSettings, ErPreparedLabels, ErRoutes, ErSubgraph, er_marker_id};
 use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance, theme_routing_style};
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
@@ -41,7 +39,7 @@ pub(super) fn layout(
     neo: bool,
     execution: Option<&crate::LayoutExecution<'_>>,
     work: &mut OperationLayoutWorkControl,
-) -> Result<ErPreparedLayout> {
+) -> Result<(ErDiagramLayout, ErRoutes)> {
     let native = execution.and_then(crate::LayoutExecution::native_family_theme);
     let edge_style = native.map(|theme| theme.form.edge_style);
     // Straight and Sketch share a polyline layout. Both reserve the marker room needed by
@@ -138,10 +136,10 @@ pub(super) fn layout(
         work,
     )?;
     canonical_routes.placement = placement;
-    Ok(ErPreparedLayout {
-        layout: project(model, input, solved, group_order, prepared_labels, work)?,
-        routes: ErRoutes::Canonical(Box::new(canonical_routes)),
-    })
+    Ok((
+        project(model, input, solved, group_order, prepared_labels, work)?,
+        ErRoutes::Canonical(Box::new(canonical_routes)),
+    ))
 }
 
 fn direction_name(direction: Direction) -> &'static str {
@@ -626,13 +624,11 @@ fn project(
         max_x: solved.bounds.width,
         max_y: solved.bounds.height,
     });
-    Ok(ErDiagramLayout {
+    Ok(ErDiagramLayout::from_shoal_parts(
         nodes,
         edges,
-        render_edges: Vec::new(),
-        swimlane: None,
         clusters,
         bounds,
         prepared_labels,
-    })
+    ))
 }

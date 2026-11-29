@@ -4,11 +4,10 @@ Rendering for Mermaid graph diagrams. The `diagram-architecture` feature owns Ar
 presentation and complete SVG emission. `layout-cytoscape` adds the fCoSE adapter. The
 facade selects the backend and supplies the operation context and canonical routes.
 
-The `diagram-er` feature owns ER configuration, theme
-binding, label preparation, and complete SVG emission. `merman-render` selects the layout backend,
-supplies canonical routes and the operation context, and applies terminal SVG policies.
-`layout-dagre` and `layout-elk` enable the respective ER adapters. `layout-shoal` adds marker
-footprints for routing and viewport geometry.
+The `diagram-er` feature owns ER configuration, theme binding, measured labels, layout
+preparation, and complete SVG emission. The bundled Swimlane adapter uses the shared measured
+kernel without enabling the Flow renderer. The facade selects and admits the backend, supplies the
+operation context and any canonical Shoal geometry, and applies terminal SVG policies.
 
 The `diagram-class` feature owns Class style binding, label preparation, and complete SVG
 emission. The facade selects the layout backend and supplies measurement services, the
@@ -28,10 +27,10 @@ The `diagram-git-graph` feature owns GitGraph preparation, layout, theme binding
 complete SVG emission. `merman-render` supplies routed measurement, viewport context,
 and terminal SVG policies.
 
-The `diagram-mindmap` feature owns Mindmap styles, prepared labels, TidyTree layout, and
-complete SVG emission. Optional loader features enable Dagre, ELK, or CoSE-Bilkent layout.
-`merman-render` selects the loader, supplies measurement services, the createText
-image-sizing policy, and the Swimlane service, and applies terminal SVG policies.
+The `diagram-mindmap` feature owns Mindmap styles, prepared labels, TidyTree and Swimlane
+layout, and complete SVG emission. Optional loader features enable Dagre, ELK, or CoSE-Bilkent
+layout. `merman-render` selects the loader, supplies measurement and image-sizing policies,
+and applies terminal SVG policies.
 
 The `diagram-state` feature owns State presentation binding, label measurement, and
 complete SVG emission. `merman-render` selects the layout backend, supplies its route

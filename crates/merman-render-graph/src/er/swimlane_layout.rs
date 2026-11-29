@@ -1,24 +1,23 @@
 //! ER's measured compound graph boundary for the registered Swimlane provider.
 
 use super::{
-    ErEntity, ErLayoutSettings, ErPreparedLabels, ErPreparedRelationshipLabel,
+    ErDiagramLayout, ErLayoutSettings, ErPreparedLabels, ErPreparedRelationshipLabel,
     ErSwimlanePaintLayout, er_layout_bounds, er_marker_id, er_subgraph_title_metrics,
     er_swimlane_title_metrics,
 };
-use crate::graph_layout::ir::Direction;
-use crate::model::{
-    ErDiagramLayout, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, SwimlaneDirection,
+use merman_model::families::er::{ErDiagramModel, ErEntity};
+use merman_render_core::{
+    Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, Result, SwimlaneDirection,
+    config::{ConfigLookup, json_f64, json_value_is_truthy},
+    graph_layout::Direction,
+    resources::OperationWorkMeter,
+    swimlane::{MeasuredNode, layout_compound},
+    text::{TextMeasurer, WrapMode},
 };
-use crate::resources::OperationWorkMeter;
-use crate::text::{TextMeasurer, WrapMode};
-use crate::{Error, Result};
-use merman_model::families::er::ErDiagramModel;
-use merman_render_core::config::ConfigLookup;
-use merman_render_core::swimlane::{MeasuredNode, layout_compound};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub(super) fn layout_er_diagram_swimlane_typed(
+pub(super) fn layout(
     model: &ErDiagramModel,
     config: &(impl ConfigLookup + ?Sized),
     measurer: &dyn TextMeasurer,
@@ -328,17 +327,20 @@ fn renderer_spacing(config: &(impl ConfigLookup + ?Sized), key: &str, fallback: 
     config
         .get("er")
         .and_then(|er| er.get(key))
-        .filter(|value| crate::config::json_value_is_truthy(value))
-        .and_then(crate::config::json_f64)
+        .filter(|value| json_value_is_truthy(value))
+        .and_then(json_f64)
         .unwrap_or(fallback)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resources::{RenderResourcePolicy, ResourceLimitId};
-    use crate::text::DeterministicTextMeasurer;
-    use merman_model::families::er::{ErEntity, ErRelationship};
+    use crate::er::{ErConfigView, labels::prepare_er_labels};
+    use merman_model::families::er::ErRelationship;
+    use merman_render_core::{
+        resources::{RenderResourcePolicy, ResourceLimitId},
+        text::DeterministicTextMeasurer,
+    };
     use serde_json::json;
 
     #[test]
@@ -367,12 +369,12 @@ mod tests {
             ..Default::default()
         };
         let measurer = DeterministicTextMeasurer::default();
-        let settings = super::super::test_layout_settings(&config, &model.direction, true);
-        let labels = super::super::prepare_er_labels(&model, &config, &measurer, true);
+        let settings = ErConfigView::new(&config).layout_settings_for_test(&model.direction, true);
+        let labels = prepare_er_labels(&model, &config, &measurer, true);
         let policy = RenderResourcePolicy::interactive()
             .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 100_000)
             .unwrap();
-        layout_er_diagram_swimlane_typed(
+        let prepared = layout(
             &model,
             &config,
             &measurer,
@@ -381,11 +383,36 @@ mod tests {
             Arc::new(OperationWorkMeter::new(policy)),
         )
         .expect("the small graph fits an unused operation budget");
+        assert!(!prepared.render_edges.is_empty());
+        assert!(prepared.swimlane.is_some());
+        assert!(prepared.prepared_labels.entity("A").is_some());
+        assert!(!prepared.clusters.is_empty());
+        let serialized = serde_json::to_value(&prepared).unwrap();
+        assert_eq!(
+            serialized,
+            json!({
+                "nodes": prepared.nodes,
+                "edges": prepared.edges,
+                "clusters": prepared.clusters,
+                "bounds": prepared.bounds,
+            }),
+        );
+        let mut decoded: ErDiagramLayout = serde_json::from_value(serialized).unwrap();
+        assert!(decoded.render_edges.is_empty());
+        assert!(decoded.swimlane.is_none());
+        assert!(decoded.prepared_labels.entity("A").is_none());
+        decoded.clusters.clear();
+        assert!(
+            serde_json::to_value(&decoded)
+                .unwrap()
+                .get("clusters")
+                .is_none()
+        );
+        drop(prepared);
+
         let meter = Arc::new(OperationWorkMeter::new(policy));
         meter.charge(99_999).unwrap();
-        let error =
-            layout_er_diagram_swimlane_typed(&model, &config, &measurer, &settings, labels, meter)
-                .unwrap_err();
+        let error = layout(&model, &config, &measurer, &settings, labels, meter).unwrap_err();
         let Error::ResourceLimitExceeded(limit) = error else {
             panic!("expected cumulative Swimlane resource rejection, got {error:?}");
         };
