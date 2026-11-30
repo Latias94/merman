@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use crate::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
+use crate::resources::{
+    InputResourceLimitId, InputResourcePolicy, ModelComplexity, ResourceProfile,
+};
 use crate::{MermaidConfig, OperationControl};
 
 use super::*;
@@ -230,6 +232,81 @@ fn layered_construction_preserves_first_failure_and_exact_limits() {
             assert_eq!(layered.err(), flat.err(), "{limit:?} at {ceiling}");
         }
     }
+}
+
+#[test]
+fn forked_construction_reuses_override_counts_without_changing_admission() {
+    fn site_config() -> MermaidConfig {
+        let base = MermaidConfig::from_value(json!({"themeVariables": {}}));
+        let mut config = base.clone().with_shared_sections();
+        config.set_value(
+            "themeVariables",
+            json!({"accent": ["blue", {"deep": "green"}], "padding": 4}),
+        );
+        config
+    }
+
+    fn request_config(site: &MermaidConfig) -> MermaidConfig {
+        let mut fork = site.clone();
+        fork.set_value("flowchart.padding", json!(8));
+        fork
+    }
+
+    let freeze = |values, policy: &InputResourcePolicy, control: &OperationControl| {
+        PresentationConfig::try_from_frozen_parts_controlled(
+            FrozenPresentationConfigParts::new(values),
+            policy,
+            control,
+        )
+        .map(|result| result.map(|config| config.as_value().clone()))
+    };
+    let site = site_config();
+    let policy = InputResourcePolicy::default();
+    let expected = freeze(request_config(&site), &policy, &OperationControl::new());
+    assert!(matches!(expected, Ok(Ok(_))));
+    assert!(site.construction_complexity().get().is_none());
+    let (_, mut entries) = site.section_entries().unwrap();
+    let (key, section) = entries.next_section().unwrap();
+    assert_eq!(key, "themeVariables");
+    assert_eq!(
+        section.construction_complexity().unwrap().get(),
+        Some(&ModelComplexity::new(5, 26, 3))
+    );
+    assert_eq!(
+        freeze(request_config(&site), &policy, &OperationControl::new()),
+        expected
+    );
+
+    for (limit, end) in [
+        (InputResourceLimitId::MaxModelItems, 12),
+        (InputResourceLimitId::MaxModelTextBytes, 80),
+        (InputResourceLimitId::MaxModelNestingDepth, 4),
+    ] {
+        for ceiling in 1..=end {
+            let policy = policy.with_limit(limit, ceiling).unwrap();
+            let warm = freeze(request_config(&site), &policy, &OperationControl::new());
+            let cold = freeze(
+                request_config(&site_config()),
+                &policy,
+                &OperationControl::new(),
+            );
+            assert_eq!(warm, cold, "{limit:?} at {ceiling}");
+        }
+    }
+    for after in 0..48 {
+        let run = |site| {
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(after);
+            freeze(request_config(site), &policy, &control)
+        };
+        assert_eq!(run(&site), run(&site_config()), "checkpoint {after}");
+    }
+
+    let mut changed = site.clone();
+    changed.set_value("themeVariables.padding", json!(9));
+    let (_, mut entries) = changed.section_entries().unwrap();
+    let (_, section) = entries.next_section().unwrap();
+    assert!(section.construction_complexity().unwrap().get().is_none());
 }
 
 #[test]
