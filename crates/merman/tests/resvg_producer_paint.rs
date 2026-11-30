@@ -6,7 +6,10 @@
             feature = "diagram-flowchart",
             any(feature = "layout-dagre", feature = "layout-elk")
         ),
-        all(feature = "diagram-agentflow", feature = "layout-dagre"),
+        all(
+            feature = "diagram-agentflow",
+            any(feature = "layout-dagre", feature = "layout-shoal")
+        ),
         feature = "diagram-swimlane",
         feature = "diagram-tree-view",
         feature = "diagram-zenuml",
@@ -16,6 +19,7 @@
 use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
 
 #[cfg(any(
+    all(feature = "diagram-agentflow", feature = "layout-shoal"),
     feature = "diagram-swimlane",
     feature = "diagram-tree-view",
     feature = "diagram-zenuml"
@@ -81,7 +85,10 @@ fn png(renderer: &Renderer, source: &str, request: SvgRequest) -> Vec<u8> {
         feature = "diagram-flowchart",
         any(feature = "layout-dagre", feature = "layout-elk")
     ),
-    all(feature = "diagram-agentflow", feature = "layout-dagre"),
+    all(
+        feature = "diagram-agentflow",
+        any(feature = "layout-dagre", feature = "layout-shoal")
+    ),
     feature = "diagram-swimlane",
 ))]
 mod palette {
@@ -103,6 +110,14 @@ mod palette {
         ))
     }
 
+    #[cfg(any(
+        all(
+            feature = "diagram-flowchart",
+            any(feature = "layout-dagre", feature = "layout-elk")
+        ),
+        all(feature = "diagram-agentflow", feature = "layout-dagre"),
+        feature = "diagram-swimlane",
+    ))]
     fn assert_png_colors(pixels: &[u8], colors: &[[u8; 4]]) {
         for color in colors {
             assert!(
@@ -165,6 +180,49 @@ mod palette {
         }
     }
 
+    #[cfg(all(feature = "diagram-agentflow", feature = "layout-shoal"))]
+    #[test]
+    fn agentflow_shoal_container_palette_reaches_native_paint_for_both_redux_themes() {
+        let source = "agentflow-beta LR\nflow Outer[\"Outer\"]\nstep[\"Build\"]@{ shape: tool }\nflow Closed[\"Closed\"]@{ view: collapsed }\nhidden[\"Hidden\"]@{ shape: task }\nend\nstep --> hidden\nend\nconnector api[\"API\"]\nhidden --> api\n";
+        for theme in ["redux-color", "redux-dark-color"] {
+            for look in ["classic", "neo", "handDrawn"] {
+                let renderer = renderer("shoal", theme, look);
+                let svg = resvg_svg(&renderer, source, SvgRequest::default());
+                let doc = roxmltree::Document::parse(&svg).unwrap();
+                let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+                for (id, stroke, fill) in [
+                    ("Outer", [196, 36, 87], [106, 242, 163]),
+                    ("Closed", [51, 136, 235], [239, 179, 146]),
+                ] {
+                    let node = doc
+                        .descendants()
+                        .find(|node| {
+                            node.attribute("data-id") == Some(id) && node.has_attribute("id")
+                        })
+                        .unwrap();
+                    let color =
+                        |[r, g, b]: [u8; 3]| usvg::Paint::Color(usvg::Color::new_rgb(r, g, b));
+                    let paths = paths_in(&tree, node.attribute("id").unwrap());
+                    assert!(
+                        paths.iter().any(|path| path
+                            .stroke()
+                            .is_some_and(|paint| { paint.paint() == &color(stroke) })),
+                        "{theme} {look} {id} stroke"
+                    );
+                    assert!(
+                        paths.iter().any(|path| path
+                            .fill()
+                            .is_some_and(|paint| { paint.paint() == &color(fill) })
+                            || path
+                                .stroke()
+                                .is_some_and(|paint| { paint.paint() == &color(fill) })),
+                        "{theme} {look} {id} fill"
+                    );
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "diagram-swimlane")]
     #[test]
     fn swimlane_redux_distinguishes_rough_hachure_from_both_outlines() {
@@ -213,7 +271,11 @@ mod palette {
     }
 }
 
-#[cfg(any(feature = "diagram-swimlane", feature = "diagram-zenuml"))]
+#[cfg(any(
+    all(feature = "diagram-agentflow", feature = "layout-shoal"),
+    feature = "diagram-swimlane",
+    feature = "diagram-zenuml"
+))]
 fn paths_in<'a>(tree: &'a usvg::Tree, id: &str) -> Vec<&'a usvg::Path> {
     fn collect<'a>(node: &'a usvg::Node, paths: &mut Vec<&'a usvg::Path>) {
         match node {

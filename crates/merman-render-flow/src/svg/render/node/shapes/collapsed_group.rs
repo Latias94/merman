@@ -104,15 +104,23 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
         .unwrap_or(path);
         let body = super::body_svg(common, details);
         let styles = body.path_layer_styles();
+        // Redux and authored styles target the fill layer. Keep the outline's interior empty.
+        let outline = escape_attr(&outline);
         let _ = write!(
             out,
-            r#"<g class="basic label-container {class}"{}><path class="merman-rough-outline" d="{}" fill="none" stroke="{}" stroke-width="{}" stroke-dasharray="{}" style="{}"/></g>"#,
+            concat!(
+                r#"<g class="basic label-container {}"{}>"#,
+                r#"<path class="merman-rough-backing" d="{outline}" fill="none" stroke="none" style="{}"/>"#,
+                r#"<path class="merman-rough-outline" d="{outline}" fill="none" stroke="{}" stroke-width="{}" stroke-dasharray="{}" style="{}"/></g>"#,
+            ),
+            class,
             styles.group_attr(),
-            escape_attr(&outline),
+            escape_attr(styles.fill_style()),
             escape_attr(common.stroke_color),
             fmt_display(f64::from(common.stroke_width)),
             escape_attr(common.stroke_dasharray),
             escape_attr(styles.outline_style()),
+            outline = outline,
         );
         return geometry;
     }
