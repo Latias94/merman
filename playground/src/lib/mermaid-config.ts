@@ -104,7 +104,12 @@ function insertMermaidConfig(
     return { configuredSource: source, injectedConfigSpan: null };
   }
 
-  const serializedConfig = JSON.stringify(config).replaceAll("}%%", "\\u007d%%");
+  const serializedConfig = JSON.stringify(config)
+    .replaceAll("}%%", "\\u007d%%")
+    .replaceAll("%%{", "%%\\u007b")
+    .replaceAll("'", "\\u0027")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
   const directive = `%%{init: ${serializedConfig}}%%`;
   const newline = /\r\n|[\r\n]/.exec(source)?.[0] ?? "\n";
   // Core strips a file-leading BOM before locating frontmatter; keep it at byte zero.
