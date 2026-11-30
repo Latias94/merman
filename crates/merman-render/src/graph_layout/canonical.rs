@@ -366,11 +366,7 @@ impl CanonicalRoutes {
     }
 
     /// Paints an edge whose data points are consumed before the next edge is painted.
-    #[cfg(any(
-        feature = "diagram-architecture",
-        feature = "diagram-er",
-        feature = "diagram-state"
-    ))]
+    #[cfg(any(feature = "diagram-architecture", feature = "diagram-state"))]
     pub(crate) fn paint_with_borrowed_points<'points>(
         &self,
         edge: &crate::model::LayoutEdge,
@@ -380,6 +376,25 @@ impl CanonicalRoutes {
         work: &OperationWorkMeter,
         scratch: &'points mut CanonicalPaintScratch,
     ) -> Result<CanonicalPaintedEdge<&'points [LayoutPoint]>> {
+        let painted =
+            self.paint_into_scratch(edge, translation, stroke_outset, style, work, scratch)?;
+        Ok(painted.with_data_points(scratch.data_points.as_slice()))
+    }
+
+    #[cfg(any(
+        feature = "diagram-architecture",
+        feature = "diagram-er",
+        feature = "diagram-state"
+    ))]
+    pub(crate) fn paint_into_scratch(
+        &self,
+        edge: &crate::model::LayoutEdge,
+        translation: Vec2,
+        stroke_outset: f64,
+        style: RouteStyle,
+        work: &OperationWorkMeter,
+        scratch: &mut CanonicalPaintScratch,
+    ) -> Result<CanonicalPaintedEdge<()>> {
         let route = self.fill_paint_points(
             &edge.id,
             edge.points.iter().map(|p| (p.x, p.y)),
@@ -397,7 +412,7 @@ impl CanonicalRoutes {
         )?;
         scratch.data_points.clear();
         scratch.data_points.extend(layout_points(&scratch.points));
-        Ok(painted.with_data_points(scratch.data_points.as_slice()))
+        Ok(painted)
     }
 
     // Specialize only point preparation for each source iterator.

@@ -125,7 +125,7 @@ fn class_relationship_math_matches_the_dark_label_font_and_foreground() {
 fn class_relationship_math_is_projected_for_native_export() {
     let source = format!("classDiagram\nclass A\nclass B\nA --> B : {FORMULAS}\n");
     for layout in graph_layouts() {
-        assert_native_relationship_math(&source, layout);
+        assert_native_math(&source, layout);
     }
 }
 
@@ -157,11 +157,90 @@ fn usecase_relationship_math_matches_the_dark_label_font_and_foreground() {
 fn usecase_foreign_object_math_has_a_native_projection_with_both_formulas() {
     let source = format!("usecase-beta\nA -- \"{FORMULAS}\" --> B\n");
     for layout in graph_layouts() {
-        assert_native_relationship_math(&source, layout);
+        assert_native_math(&source, layout);
     }
 }
 
-fn assert_native_relationship_math(source: &str, layout: &str) {
+#[cfg(all(feature = "diagram-agentflow", feature = "layout-shoal"))]
+#[test]
+fn agentflow_math_is_projected_for_native_export() {
+    let source =
+        format!("agentflow LR\nA[\"{FORMULAS}\"] --> B[Next]\nstyle A color:{FOREGROUND}\n");
+    assert_native_math(&source, "shoal");
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_formula_uses_the_same_ink_as_the_node_surface_labels() {
+    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_theme_contract::v2::{Appearance, BuiltinPreset};
+
+    for (preset, styles, expected) in [
+        (BuiltinPreset::Monograph, "", None),
+        (BuiltinPreset::Cyberpunk, "", None),
+        (
+            BuiltinPreset::Monograph,
+            "style A fill:#ffffff\n",
+            Some([15, 23, 42, 255]),
+        ),
+        (
+            BuiltinPreset::Monograph,
+            "style A color:#a02020\n",
+            Some([160, 32, 32, 255]),
+        ),
+    ] {
+        let source = format!("flowchart TD\nA{{\"$$x^2$$\"}} --> B[Next]\n{styles}");
+        let parsed = MermaidEngine::new()
+            .with_site_config(SourcePresentationConfig::from_value(json!({
+                "layout": "shoal", "htmlLabels": true
+            })))
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let theme = ThemeCompiler::new()
+            .compile_preset(preset, Some(Appearance::Dark))
+            .unwrap();
+        let roles = &theme.family("flowchart").roles;
+        assert!(
+            roles
+                .text_on_emphasis
+                .contrast(roles.surface_emphasis.first_color())
+                >= 4.5
+        );
+        let [r, g, b, _] = expected.unwrap_or_else(|| roles.text_on_emphasis.channels());
+        let ink = format!("rgba({r},{g},{b},1)");
+        let session = RenderEnvironment::deterministic()
+            .with_compiled_math_renderer()
+            .begin_session_with_native_theme(NativeTheme::new(theme))
+            .unwrap();
+        let rendered = family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session)
+            .unwrap()
+            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+            .unwrap();
+        let check = |svg: &str| {
+            let document = roxmltree::Document::parse(svg).unwrap();
+            let formula = document
+                .descendants()
+                .find(|node| node.has_tag_name("svg") && node.parent_element().is_some())
+                .expect("nested math SVG");
+            assert!(
+                formula.descendants().any(|node| {
+                    node.has_tag_name("path")
+                        && ["fill", "stroke"]
+                            .iter()
+                            .any(|attribute| node.attribute(*attribute) == Some(ink.as_str()))
+                }),
+                "{preset:?} {styles}: expected {ink}"
+            );
+        };
+        check(rendered.svg());
+        let native = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+        check(native.svg().as_str());
+    }
+}
+
+fn assert_native_math(source: &str, layout: &str) {
     let rendered = render(source, layout);
     let svg = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
     let document = roxmltree::Document::parse(svg.svg().as_str()).unwrap();

@@ -117,6 +117,27 @@ impl OperationLayoutWorkControl {
         }
     }
 
+    /// Reserves storage for already admitted adapter rows and preserves cancellation precedence.
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn try_vec_with_capacity<T>(&self, len: usize) -> Result<Vec<T>> {
+        self.checkpoint()?;
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(len)
+            .map_err(|_| self.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+        Ok(values)
+    }
+
+    /// Initializes a fixed set of already admitted adapter rows.
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn try_filled<T: Clone>(&self, len: usize, value: T) -> Result<Vec<T>> {
+        let mut values = self.try_vec_with_capacity(len)?;
+        values.resize(len, value);
+        Ok(values)
+    }
+
     #[cfg(feature = "layout-shoal")]
     pub fn map_shoal_error(&self, error: merman_layout_shoal::LayoutError) -> Error {
         use merman_layout_shoal::{LayoutError, WorkError};
@@ -399,6 +420,11 @@ mod shoal_tests {
             work.map_shoal_error(LayoutError::AllocationLimit),
             Error::LayoutAllocationFailed { backend: "shoal" }
         ));
+        assert!(matches!(
+            work.try_vec_with_capacity::<u64>(usize::MAX),
+            Err(Error::LayoutAllocationFailed { backend: "shoal" })
+        ));
+        assert_eq!(meter.used(), 0);
         assert!(meter.checkpoint(OperationPhase::Layout).is_ok());
 
         let Error::ResourceLimitExceeded(first) =

@@ -26,6 +26,7 @@ mod typography;
 pub use css_binding::BlockCssThemeBinding;
 pub use edge_geometry::{
     BlockEdgeMarkerGeometry, BlockEdgePoints, BlockOrthogonalRoute, block_render_edge_points,
+    block_render_marked_edge_points,
 };
 #[cfg(feature = "layout-shoal")]
 pub use elastic::{BlockLoopFootprint, BlockLoopPorts};
@@ -1345,6 +1346,7 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
                 edge_spacing,
                 typography.css_binding(),
                 shape_settings.native_radii,
+                typography.shoal_marker_style(),
             ),
             |block| resolve_geometry(&block.layout_node(), Some(block.width_in_columns)),
             work_meter,

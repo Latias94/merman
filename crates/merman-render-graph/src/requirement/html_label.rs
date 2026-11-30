@@ -36,18 +36,19 @@ pub fn sanitize_label_with_sink(
 }
 
 impl RequirementHtmlLabel {
+    const OWNER_BYTES: usize = std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>();
+
     pub(super) fn prepare(
         raw: &str,
         config: &MermaidConfig,
         work_meter: &Arc<OperationWorkMeter>,
     ) -> Result<Arc<Self>> {
-        let owner_bytes = std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>();
-        work_meter.preflight_prepared_text_retained_bytes(owner_bytes)?;
+        work_meter.preflight_prepared_text_retained_bytes(Self::OWNER_BYTES)?;
         work_meter.charge(raw.len())?;
         let max = work_meter
             .remaining_prepared_text_retained_bytes()
             .map_or(usize::MAX, |remaining| {
-                remaining.saturating_sub(owner_bytes)
+                remaining.saturating_sub(Self::OWNER_BYTES)
             });
         let parse_work = Cell::new(0);
         let sink = HtmlSanitizeSink::new(max, work_meter, &parse_work, OperationPhase::Layout);
@@ -58,7 +59,7 @@ impl RequirementHtmlLabel {
             }
             Err(SanitizeFailure::Output(HtmlOutputError::Limit { attempted })) => {
                 work_meter.preflight_prepared_text_retained_bytes(
-                    owner_bytes.saturating_add(attempted),
+                    Self::OWNER_BYTES.saturating_add(attempted),
                 )?;
                 String::new()
             }
@@ -69,8 +70,13 @@ impl RequirementHtmlLabel {
         let xhtml =
             merman_render_core::text::mermaid_markdown_to_xhtml_label_fragment(&sanitized, true);
         work_meter.checkpoint(OperationPhase::Layout)?;
-        let retained = work_meter
-            .reserve_prepared_text_retained_bytes(owner_bytes.saturating_add(xhtml.capacity()))?;
+        Self::retain(xhtml, work_meter)
+    }
+
+    pub(super) fn retain(xhtml: String, work_meter: &Arc<OperationWorkMeter>) -> Result<Arc<Self>> {
+        let retained = work_meter.reserve_prepared_text_retained_bytes(
+            Self::OWNER_BYTES.saturating_add(xhtml.capacity()),
+        )?;
         Ok(Arc::new(Self {
             xhtml,
             _retained: retained,

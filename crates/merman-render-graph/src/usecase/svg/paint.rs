@@ -4,7 +4,10 @@ use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     mermaid_style::visit_parsed_style_declarations,
     resources::OperationWorkMeter,
-    theme_svg::edge_label_background::{adaptive_text_ink, literal_fill, literal_opacity},
+    theme_svg::{
+        contrast::{self, Backdrop as ContrastBackdrop, GRAPHIC_CONTRAST},
+        edge_label_background::{adaptive_text_ink, literal_fill, literal_opacity},
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -205,11 +208,8 @@ impl<'a> PanelSurfaces<'a> {
                 _ => {}
             }
         });
-        let preferred = if stroke.is_none() && !authored_opacity {
-            unowned_ink(role, config)
-        } else {
-            None
-        };
+        let preferred = (stroke.is_none() && !authored_opacity && !role.is_authored(config))
+            .then(|| role.css());
         let marker_stroke = stroke
             .filter(|stroke| literal_fill(stroke).is_some())
             .or_else(|| (role.css() != common_stroke.css()).then(|| role.css()));
@@ -257,7 +257,7 @@ impl<'a> PanelSurfaces<'a> {
             };
             if let Some(surface) = surface {
                 style.stroke = surface.stroke_ink(preferred).or(style.stroke);
-                if marker.is_extension() && surface.panel {
+                if marker.is_extension() && surface.panel && self.canvas.channels()[3] == u8::MAX {
                     style.extension_fill = Some(surface.color);
                 }
             }
@@ -274,18 +274,16 @@ struct Backdrop {
 }
 
 impl Backdrop {
-    fn stroke_ink(self, preferred: Option<Color>) -> Option<&'static str> {
+    fn stroke_ink(self, preferred: Option<&str>) -> Option<&str> {
         let preferred = preferred?;
-        // Use the same high-contrast ink choices as text when a graphic misses 3:1.
-        if self.authored && preferred.composite(self.color, 1.0).contrast(self.color) < 3.0 {
-            return adaptive_text_ink(self.color, preferred);
-        }
-        None
+        let surface = ContrastBackdrop::new(self.color, self.authored);
+        let (ink, _) = contrast::resolve(preferred, &[surface], GRAPHIC_CONTRAST)?;
+        (ink != preferred).then_some(ink)
     }
 }
 
 pub(super) struct EdgePaint<'a> {
-    pub(super) stroke: Option<&'static str>,
+    pub(super) stroke: Option<&'a str>,
     pub(super) markers: [MarkerPaint<'a>; 2],
 }
 

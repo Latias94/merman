@@ -1115,6 +1115,7 @@ fn c4_write_unified_shape(
 struct C4ShoalSvgContext<'a> {
     routes: &'a C4RoutedGeometry,
     text_measurer: &'a dyn TextMeasurer,
+    rough_centerlines: &'a [Option<String>],
 }
 
 /// The projected SVG identity, root policy, and resources of the current operation.
@@ -1163,7 +1164,17 @@ impl<'a> C4SvgContext<'a> {
         self.shoal = Some(C4ShoalSvgContext {
             routes,
             text_measurer,
+            rough_centerlines: &[],
         });
+        self
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub fn with_rough_centerlines(mut self, centerlines: &'a [Option<String>]) -> Self {
+        if let Some(shoal) = &mut self.shoal {
+            shoal.rough_centerlines = centerlines;
+        }
         self
     }
 }
@@ -1946,6 +1957,8 @@ pub fn render_c4_diagram_svg_typed(
                     width: connector_width,
                     outline: shaft_ink.outline.map(|outline| (outline, outline_width)),
                     markers,
+                    centerline: shoal
+                        .and_then(|shoal| shoal.rough_centerlines.get(idx)?.as_deref()),
                 },
                 diagram_id,
                 (&format!("c4-rel-{idx}-label-cutout"), root_bounds, captions),

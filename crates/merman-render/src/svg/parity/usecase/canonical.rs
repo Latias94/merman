@@ -4,7 +4,7 @@ use merman_model::OperationPhase;
 use merman_render_core::{
     mermaid_style::visit_parsed_style_declarations,
     resources::ResourceLimitPhase,
-    rough_svg::{constrained_rough_edge_path, element_randomness},
+    rough_svg::{RoughCenterlineAttribute, constrained_rough_edge_path, element_randomness},
     svg_bounds::svg_path_bounds_from_d,
 };
 use merman_render_graph::usecase::UsecasePaintedEdge;
@@ -53,7 +53,7 @@ pub(super) fn prepare_edges(
         let stroke_radius = width / 2.0;
         meter.charge(edge.points.len())?;
         let geometry = routes.paint(edge, Vec2::ZERO, stroke_radius, style, meter)?;
-        let (path, path_bounds) = if let Some(randomness) = &randomness {
+        let (path, path_bounds, rough_centerline) = if let Some(randomness) = &randomness {
             meter.charge(geometry.path.d.len())?;
             let randomness =
                 element_randomness(randomness, "usecase.edge", (index as u64).to_le_bytes());
@@ -69,21 +69,27 @@ pub(super) fn prepare_edges(
             (
                 path,
                 Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
+                Some(geometry.path.d),
             )
         } else {
             let bounds = geometry.path.bounds;
             (
                 geometry.path.d,
                 Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
+                None,
             )
         };
         // These serialized paths are retained together until the root viewport is known.
-        path_bytes = path_bytes.checked_add(path.len()).ok_or_else(|| {
-            meter.terminate_svg_byte_count_overflow(
-                ResourceLimitPhase::SvgOutput,
-                OperationPhase::Emit,
-            )
-        })?;
+        let metadata = RoughCenterlineAttribute(rough_centerline.as_deref()).serialized_len();
+        path_bytes = path_bytes
+            .checked_add(path.len())
+            .and_then(|total| total.checked_add(metadata))
+            .ok_or_else(|| {
+                meter.terminate_svg_byte_count_overflow(
+                    ResourceLimitPhase::SvgOutput,
+                    OperationPhase::Emit,
+                )
+            })?;
         meter.preflight_svg_byte_count(
             path_bytes,
             ResourceLimitPhase::SvgOutput,
@@ -107,6 +113,7 @@ pub(super) fn prepare_edges(
         bounds.max_y = bounds.max_y.max(paint_bounds.y1);
         painted.push(UsecasePaintedEdge {
             path,
+            rough_centerline,
             points: geometry.data_points,
             markers,
             paint_bounds,

@@ -2,7 +2,7 @@ use super::RequirementPreparedArtifact;
 use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance, theme_routing_style};
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
-    Direction, Endpoint, Marker, MeasuredEdge, MeasuredGraph, MeasuredNode, Side, Size,
+    Direction, Endpoint, Marker, MeasuredEdge, MeasuredGraph, MeasuredNode, Side, Size, SolvedGraph,
 };
 use crate::graph_layout::placement::layered as placement;
 use crate::layout_work::OperationLayoutWorkControl;
@@ -46,15 +46,29 @@ pub(super) fn layout(
     let settings = fit_settings.as_ref().unwrap_or(&css_binding.layout);
     let RequirementMeasurements {
         direction,
-        nodes,
+        mut nodes,
         styles,
         binding: measurement_binding,
     } = measure_requirement(model, config, text_measurer, settings, work_meter)?;
     u32::try_from(nodes.len()).map_err(|_| work.record_arithmetic_overflow())?;
 
-    let (face, perpendicular) = match direction {
-        Direction::Down | Direction::Up => (Side::Top, Side::Left),
-        Direction::Right | Direction::Left => (Side::Left, Side::Top),
+    let project_node = |index: usize, width, height| {
+        let size = Size { width, height };
+        let profile = ShapePortProfile::rectangle(width, height);
+        let (face, perpendicular) = match direction {
+            Direction::Down | Direction::Up => (Side::Top, Side::Left),
+            Direction::Right | Direction::Left => (Side::Left, Side::Top),
+        };
+        let node = MeasuredNode {
+            size,
+            contour: shoal_contour(&profile, size),
+            seq: index as u32,
+            parent: None,
+            port_span: Some(profile.port_span(face)),
+            perpendicular_port_span: Some(profile.port_span(perpendicular)),
+            anchor_y: None,
+        };
+        (node, profile)
     };
     let mut graph = MeasuredGraph {
         direction,
@@ -63,27 +77,15 @@ pub(super) fn layout(
         rank_spacing: settings.ranksep,
         component_spacing: settings.nodesep.max(settings.ranksep),
         inherit_crossed_group_direction: false,
-        nodes: Vec::with_capacity(nodes.len()),
+        nodes: work.try_vec_with_capacity(nodes.len())?,
         groups: Vec::new(),
-        edges: Vec::with_capacity(model.relationships.len()),
+        edges: work.try_vec_with_capacity(model.relationships.len())?,
     };
-    let mut profiles = Vec::with_capacity(nodes.len());
+    let mut profiles = work.try_vec_with_capacity(nodes.len())?;
     for (index, (id, measured)) in nodes.iter().enumerate() {
         work.charge_adapter(id.len())?;
-        let size = Size {
-            width: measured.width,
-            height: measured.height,
-        };
-        let profile = ShapePortProfile::rectangle(size.width, size.height);
-        graph.nodes.push(MeasuredNode {
-            size,
-            contour: shoal_contour(&profile, size),
-            seq: index as u32,
-            parent: None,
-            port_span: Some(profile.port_span(face)),
-            perpendicular_port_span: Some(profile.port_span(perpendicular)),
-            anchor_y: None,
-        });
+        let (node, profile) = project_node(index, measured.width, measured.height);
+        graph.nodes.push(node);
         profiles.push(profile);
     }
 
@@ -94,7 +96,7 @@ pub(super) fn layout(
             .map(|index| Endpoint::Node(index as u32))
             .ok_or_else(|| missing_relationship_node(terminal, id))
     };
-    let mut measured_edges = Vec::with_capacity(graph.edges.capacity());
+    let mut measured_edges = work.try_vec_with_capacity(graph.edges.capacity())?;
     for (index, relationship) in model.relationships.iter().enumerate() {
         work.charge_adapter(work.checked_add(
             relationship.rel_type.len(),
@@ -122,18 +124,57 @@ pub(super) fn layout(
         measured_edges.push(edge);
     }
 
-    let (solved, placement) = placement::solve(
-        &graph,
-        nodes.keys().map(|id| id.as_ref()),
-        std::iter::empty(),
-        execution,
-        placement::Constraints {
-            allow_turn: true,
-            viewport_x_outset,
-            ..Default::default()
-        },
-        &mut work,
-    )?;
+    let solve = |graph: &MeasuredGraph,
+                 nodes: &indexmap::IndexMap<_, _>,
+                 work: &mut OperationLayoutWorkControl| {
+        placement::solve(
+            graph,
+            nodes
+                .keys()
+                .map(|id: &std::borrow::Cow<'_, str>| id.as_ref()),
+            std::iter::empty(),
+            execution,
+            placement::Constraints {
+                allow_turn: true,
+                capture_ranks: fit_execution.is_some(),
+                viewport_x_outset,
+                ..Default::default()
+            },
+            work,
+        )
+    };
+    let (mut solved, mut placement) = solve(&graph, &nodes, &mut work)?;
+    if let Some(execution) = fit_execution {
+        let width = (execution.container_width - 2.0 * viewport_x_outset).max(1.0);
+        let caps = crowded_rank_widths(&solved, width, &mut work)?;
+        let mut trial = Vec::new();
+        trial
+            .try_reserve_exact(caps.len())
+            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+        for (index, cap) in caps {
+            if let Some(measured) =
+                nodes[index].fit_shoal_width(cap, text_measurer, &styles, work_meter)?
+            {
+                let (node, profile) = project_node(index, measured.width, measured.height);
+                let old_node = std::mem::replace(&mut graph.nodes[index], node);
+                trial.push((index, old_node, measured, profile));
+            }
+        }
+        if !trial.is_empty() {
+            let (candidate, fit_placement) = solve(&graph, &nodes, &mut work)?;
+            if candidate.bounds.width < solved.bounds.width {
+                for (index, _, node, profile) in trial {
+                    nodes[index] = node;
+                    profiles[index] = profile;
+                }
+                (solved, placement) = (candidate, fit_placement);
+            } else {
+                for (index, node, _, _) in trial {
+                    graph.nodes[index] = node;
+                }
+            }
+        }
+    }
     let mut canonical_routes = CanonicalRoutes::from_solved(
         &graph,
         &solved,
@@ -144,7 +185,7 @@ pub(super) fn layout(
         &mut work,
     )?;
     canonical_routes.placement = placement;
-    let mut layout_nodes = Vec::with_capacity(nodes.len());
+    let mut layout_nodes = work.try_vec_with_capacity(nodes.len())?;
     let mut prepared_nodes = HashMap::with_capacity(nodes.len());
     for ((id, measured), rect) in nodes.into_iter().zip(solved.nodes) {
         work.charge_adapter(id.len())?;
@@ -152,7 +193,7 @@ pub(super) fn layout(
         prepared_nodes.insert(id.into_owned(), measured.into_render_plan());
     }
 
-    let mut layout_edges = Vec::with_capacity(measured_edges.len());
+    let mut layout_edges = work.try_vec_with_capacity(measured_edges.len())?;
     let mut prepared_edges = RequirementEdgeLabels::with_capacity(measured_edges.len());
     for (measured, edge) in measured_edges.into_iter().zip(solved.edges) {
         let identity = measured.identity();
@@ -197,4 +238,75 @@ pub(super) fn layout(
         ),
         canonical_routes: Some(Box::new(canonical_routes)),
     })
+}
+
+/// Each rank shares the width left after its measured gaps. Narrow cards keep their full width.
+fn crowded_rank_widths(
+    solved: &SolvedGraph,
+    width: f64,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<Vec<(usize, f64)>> {
+    if solved.bounds.width <= width
+        || matches!(solved.direction, Direction::Left | Direction::Right)
+        || solved.node_ranks.len() != solved.nodes.len()
+    {
+        return Ok(Vec::new());
+    }
+    let count = solved.nodes.len();
+    let comparisons = count
+        .checked_ilog2()
+        .map_or(0, |levels| levels as usize + 1);
+    work.charge_adapter(work.checked_mul(count, comparisons)?)?;
+    let mut cards = Vec::new();
+    let mut caps = Vec::new();
+    for storage in [&mut cards, &mut caps] {
+        storage
+            .try_reserve_exact(count)
+            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+    }
+    cards.extend(
+        solved
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| (i, node.width)),
+    );
+    cards.sort_unstable_by(|&(i, a), &(j, b)| {
+        solved.node_ranks[i]
+            .cmp(&solved.node_ranks[j])
+            .then(a.total_cmp(&b))
+            .then(i.cmp(&j))
+    });
+    for rank in cards.chunk_by(|&(i, _), &(j, _)| solved.node_ranks[i] == solved.node_ranks[j]) {
+        work.charge_adapter(rank.len())?;
+        if rank.len() < 2 {
+            continue;
+        }
+        let (low, high, used) = rank.iter().fold(
+            (f64::INFINITY, f64::NEG_INFINITY, 0.0),
+            |(low, high, used), &(index, card_width)| {
+                let rect = solved.nodes[index];
+                (
+                    low.min(rect.x),
+                    high.max(rect.x + card_width),
+                    used + card_width,
+                )
+            },
+        );
+        let span = high - low;
+        if span <= width {
+            continue;
+        }
+        let mut available = width - (span - used).max(0.0);
+        for (small, &(index, card_width)) in rank.iter().enumerate() {
+            let cap = (available / (rank.len() - small) as f64).max(1.0);
+            if card_width > cap {
+                caps.push((index, cap));
+                available -= cap;
+            } else {
+                available -= card_width;
+            }
+        }
+    }
+    Ok(caps)
 }

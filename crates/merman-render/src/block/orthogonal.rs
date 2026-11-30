@@ -3,14 +3,12 @@
 use super::edge_geometry::BlockOrthogonalRoute;
 use super::{
     BlockRectangleKind, BlockShapeBoundary, BlockShapeGeometry, BlockTypographyThemePlan,
-    block_label_is_effectively_empty, block_render_edge_points, decode_block_label_html,
-    resolve_block_node_sources,
+    block_label_is_effectively_empty, decode_block_label_html, resolve_block_node_sources,
 };
 use crate::Result;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{BlockDiagramLayout, LayoutLabel, LayoutPoint};
 use crate::resources::OperationWorkMeter;
-use crate::svg::BaseEdgeMarkerKind;
 use kurbo::{Line, Point, Rect, Vec2};
 use merman_layout_shoal::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use merman_layout_shoal::{
@@ -24,10 +22,13 @@ use merman_render_core::route_paint::{
     self, Clearance, CurveTerminals, EdgeClearance, ObstacleOwner, RoutePaintError, RouteStyle,
     TerminalContact,
 };
+#[cfg(test)]
+use merman_render_core::svg_edge_parity::markers::BaseEdgeMarkerKind;
 use merman_render_structured::block::{
     BlockEdgeMarkerGeometry, BlockLoopFootprint, BlockLoopPorts, SHOAL_CAPTION_OUTSET,
+    block_render_marked_edge_points,
 };
-use merman_theme_contract::v2::EdgeStyle;
+use merman_theme_contract::v2::{EdgeStyle, MarkerStyle};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ops::ControlFlow,
@@ -54,6 +55,7 @@ struct EdgePlacement {
     bodies: [u32; 2],
     enclosing_slot: Option<usize>,
     exterior_composites: [Option<u32>; 2],
+    marker_style: MarkerStyle,
 }
 
 impl EdgePlacement {
@@ -63,6 +65,10 @@ impl EdgePlacement {
 
     fn enclosure(self) -> Option<u32> {
         self.enclosing_slot.map(|slot| self.bodies[slot])
+    }
+
+    fn markers(self, edge: &BlockEdge) -> [Option<BlockEdgeMarkerGeometry>; 2] {
+        [true, false].map(|start| BlockEdgeMarkerGeometry::for_edge(edge, start, self.marker_style))
     }
 
     fn exterior_walls(self, bounds: &[Rect]) -> [Option<Wall>; 2] {
@@ -75,13 +81,9 @@ impl EdgePlacement {
     }
 }
 
+#[cfg(test)]
 fn edge_marker_geometry(edge: &BlockEdge, start: bool) -> Option<BlockEdgeMarkerGeometry> {
-    let arrow = if start {
-        edge.arrow_type_start.as_deref()
-    } else {
-        edge.arrow_type_end.as_deref()
-    };
-    BaseEdgeMarkerKind::from_arrow(arrow, start).and_then(BlockEdgeMarkerGeometry::from_kind)
+    BlockEdgeMarkerGeometry::for_edge(edge, start, MarkerStyle::Classic)
 }
 
 fn marker_bounds(marker: BlockEdgeMarkerGeometry, reference: Point, outward: Vec2) -> Rect {
@@ -1079,7 +1081,7 @@ struct FaceEndpoint {
     node: u32,
     side: Side,
     peer_across: f64,
-    peer_angle: f64,
+    peer_heading: merman_layout_shoal::Point,
     peer_distance: f64,
 }
 
@@ -1094,7 +1096,7 @@ fn spread_face_terminals(
     let count = work.checked_mul(requests.len(), 2)?;
     let levels = count.checked_ilog2().map_or(0, |n| n as usize + 1);
     work.charge_adapter(work.checked_mul(count, levels)?)?;
-    let mut endpoints = Vec::with_capacity(count);
+    let mut endpoints = work.try_vec_with_capacity(count)?;
     for (request, edge) in requests.iter().enumerate() {
         // An inset port must retain the lead that was checked inside its enclosure.
         if edge.placement.enclosure().is_some() {
@@ -1114,8 +1116,10 @@ fn spread_face_terminals(
                 node: edge.placement.bodies[slot],
                 side: end.side,
                 peer_across,
-                peer_angle: (peer_across - across_coordinate(contact, end.side))
-                    .atan2(peer_distance.max(0.0)),
+                peer_heading: merman_layout_shoal::Point {
+                    x: peer_distance.max(0.0),
+                    y: peer_across - across_coordinate(contact, end.side),
+                },
                 peer_distance,
             });
         }
@@ -1123,7 +1127,7 @@ fn spread_face_terminals(
     endpoints.sort_unstable_by(|a, b| {
         (a.node, a.side as u8)
             .cmp(&(b.node, b.side as u8))
-            .then_with(|| a.peer_angle.total_cmp(&b.peer_angle))
+            .then_with(|| merman_layout_shoal::geom::compare_rays(a.peer_heading, b.peer_heading))
             .then_with(|| a.peer_across.total_cmp(&b.peer_across))
             // Equal projections order from nearer to farther along the outward normal.
             .then_with(|| a.peer_distance.total_cmp(&b.peer_distance))
@@ -1473,7 +1477,7 @@ fn span_obstacles(
         })
         .collect();
     let mut seen: HashMap<_, usize> = HashMap::with_capacity(count);
-    let mut obstacles: Vec<(Obstacle, bool)> = Vec::with_capacity(count);
+    let mut obstacles: Vec<(Obstacle, bool)> = work.try_vec_with_capacity(count)?;
     for &wall in walls.iter().chain(markers) {
         let obstacle = wall.obstacle(node_outset);
         let bounds = bounds_of(obstacle);
@@ -1602,6 +1606,7 @@ pub(super) fn prepare(
         return Ok(Vec::new());
     }
     work.charge_adapter(model.edges.len())?;
+    let marker_style = typography.shoal_marker_style();
     let mut placements: Vec<_> = model
         .edges
         .iter()
@@ -1617,6 +1622,7 @@ pub(super) fn prepare(
                 bodies: nodes,
                 enclosing_slot: None,
                 exterior_composites: [None; 2],
+                marker_style,
             })
         })
         .collect();
@@ -1681,7 +1687,7 @@ pub(super) fn prepare(
     };
     let node_wall_count = walls.len();
     work.charge_adapter(work.checked_mul(model.edges.len(), 2)?)?;
-    let mut captions = vec![None; model.edges.len()];
+    let mut captions = work.try_filled(model.edges.len(), None)?;
     let mut solved: Vec<_> = (0..model.edges.len()).map(|_| None).collect();
     let mut reserved = Reservations::default();
     facing::place(
@@ -1693,7 +1699,7 @@ pub(super) fn prepare(
         &mut reserved,
         &mut captions,
         &mut solved,
-        margin,
+        (margin, typography.padding()),
         &mut work,
     )?;
     let loop_plans = loops::place(
@@ -1755,7 +1761,7 @@ pub(super) fn prepare(
         {
             return Ok(None);
         }
-        let edge = &model.edges[occurrence];
+        let markers = placement.markers(&model.edges[occurrence]);
         let centers = bodies.map(|i| {
             let shape = &layout.shape_geometries[i as usize];
             Point::new(shape.allocated.x, shape.allocated.y)
@@ -1803,7 +1809,7 @@ pub(super) fn prepare(
         for (slot, node) in bodies.into_iter().enumerate() {
             let shape = &layout.shape_geometries[node as usize];
             let bounds = bounds[slot];
-            let marker = edge_marker_geometry(edge, slot == 0);
+            let marker = markers[slot];
             let inward = enclosing_slot == Some(slot);
             let half_width = marker.map_or(0.0, |marker| marker.routing.width / 2.0);
             let inset = (half_width + margin).max(minimum_pitch(margin) / 2.0);
@@ -1931,7 +1937,7 @@ pub(super) fn prepare(
     };
     let fixed_index = WallSearch::build(&walls, &mut work)?;
     let mut requests = Vec::new();
-    let mut candidate = vec![false; model.edges.len()];
+    let mut candidate = work.try_filled(model.edges.len(), false)?;
     for &placement in &placements {
         work.charge_adapter(1)?;
         if !placement.is_loop()

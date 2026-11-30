@@ -183,6 +183,7 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
                             "M{} {}L{} {}",
                             points[0].x, points[0].y, points[1].x, points[1].y
                         ),
+                        rough_centerline: None,
                         points: points.to_vec(),
                         markers: [None, measured.marker_for_edge(edge, false)],
                         paint_bounds: Rect::from_points(

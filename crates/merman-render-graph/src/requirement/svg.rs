@@ -58,6 +58,8 @@ pub struct RequirementCanonicalEdge {
 
 struct RequirementPaintedEdge {
     d: String,
+    #[cfg(feature = "layout-shoal")]
+    rough_centerline: Option<String>,
     label_position: Option<LayoutPoint>,
     canonical: Option<RequirementCanonicalEdge>,
 }
@@ -120,6 +122,15 @@ fn shoal_hand_drawn_box(
 pub type RequirementCanonicalEdgePainter<'a> =
     dyn Fn(&LayoutEdge, f64, Option<EdgeStyle>) -> Result<(String, RequirementCanonicalEdge)> + 'a;
 
+#[cfg(feature = "layout-shoal")]
+type RequirementCanonicalSketchPainter<'a> = dyn Fn(
+        &LayoutEdge,
+        f64,
+        Option<EdgeStyle>,
+        &mut Option<String>,
+    ) -> Result<(String, RequirementCanonicalEdge)>
+    + 'a;
+
 /// Supplies the composed viewport, ID projection and operation ledger to the balanced writer.
 pub struct RequirementSvgContext<'a> {
     diagram_id: SvgId<'a>,
@@ -128,6 +139,8 @@ pub struct RequirementSvgContext<'a> {
     rough_randomness: &'a RoughRandomness,
     #[cfg(feature = "layout-shoal")]
     canonical_routes: Option<&'a RequirementCanonicalEdgePainter<'a>>,
+    #[cfg(feature = "layout-shoal")]
+    canonical_sketch_routes: Option<&'a RequirementCanonicalSketchPainter<'a>>,
 }
 
 impl<'a> RequirementSvgContext<'a> {
@@ -144,6 +157,8 @@ impl<'a> RequirementSvgContext<'a> {
             rough_randomness,
             #[cfg(feature = "layout-shoal")]
             canonical_routes: None,
+            #[cfg(feature = "layout-shoal")]
+            canonical_sketch_routes: None,
         }
     }
 
@@ -153,6 +168,16 @@ impl<'a> RequirementSvgContext<'a> {
         painter: &'a RequirementCanonicalEdgePainter<'a>,
     ) -> Self {
         self.canonical_routes = Some(painter);
+        self
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub fn with_canonical_sketch_routes(
+        mut self,
+        painter: &'a RequirementCanonicalSketchPainter<'a>,
+    ) -> Self {
+        self.canonical_sketch_routes = Some(painter);
         self
     }
 }
@@ -424,12 +449,8 @@ pub fn render_requirement_diagram_svg_model(
     #[cfg(not(feature = "layout-grid"))]
     let uses_grid = false;
     #[cfg(feature = "layout-shoal")]
-    let canonical_paint = options.canonical_routes.map(|paint| {
-        let width = binding.canonical_stroke_width(&requirement_config);
-        (paint, width / 2.0)
-    });
-    #[cfg(feature = "layout-shoal")]
-    let uses_canonical_routes = canonical_paint.is_some();
+    let uses_canonical_routes =
+        options.canonical_routes.is_some() || options.canonical_sketch_routes.is_some();
     #[cfg(feature = "layout-shoal")]
     let automatic_caption = native
         .filter(|_| uses_canonical_routes)
@@ -540,7 +561,14 @@ pub fn render_requirement_diagram_svg_model(
             })
         };
         #[cfg(feature = "layout-shoal")]
-        let (d, canonical) = if let Some((paint, stroke_outset)) = canonical_paint {
+        let mut rough_centerline = None;
+        #[cfg(feature = "layout-shoal")]
+        let stroke_outset = binding.canonical_stroke_width(&requirement_config) / 2.0;
+        #[cfg(feature = "layout-shoal")]
+        let (d, canonical) = if let Some(paint) = options.canonical_sketch_routes {
+            let (d, geometry) = paint(edge, stroke_outset, edge_style, &mut rough_centerline)?;
+            (d, Some(geometry))
+        } else if let Some(paint) = options.canonical_routes {
             let (d, geometry) = paint(edge, stroke_outset, edge_style)?;
             (d, Some(geometry))
         } else {
@@ -583,6 +611,8 @@ pub fn render_requirement_diagram_svg_model(
                 identity,
                 RequirementPaintedEdge {
                     d,
+                    #[cfg(feature = "layout-shoal")]
+                    rough_centerline,
                     label_position,
                     canonical,
                 },
@@ -1078,6 +1108,16 @@ pub fn render_requirement_diagram_svg_model(
                 &marker_attr
             },
         );
+        #[cfg(feature = "layout-shoal")]
+        if hopped_d.is_none() {
+            let _ = write!(
+                &mut out,
+                "{}",
+                merman_render_core::rough_svg::RoughCenterlineAttribute(
+                    painted.rough_centerline.as_deref()
+                )
+            );
+        }
         #[cfg(feature = "layout-shoal")]
         if let Some(id) = caption_cutout {
             cutout::write_reference(&mut out, id);

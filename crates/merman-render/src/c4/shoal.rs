@@ -45,10 +45,12 @@ const MARKER: Marker = Marker {
 pub(crate) struct C4ShoalGeometry {
     placement: GraphPlacement,
     routed: C4RoutedGeometry,
+    rough_centerlines: Vec<Option<String>>,
 }
 
 struct PaintedRelation {
     shaft: CanonicalPaintedEdge,
+    rough_centerline: Option<String>,
     label: Option<labels::PlacedRelationLabel>,
     seated: bool,
 }
@@ -60,6 +62,10 @@ impl C4ShoalGeometry {
 
     pub(crate) const fn routed(&self) -> &C4RoutedGeometry {
         &self.routed
+    }
+
+    pub(crate) fn rough_centerlines(&self) -> &[Option<String>] {
+        &self.rough_centerlines
     }
 }
 
@@ -189,7 +195,7 @@ pub(crate) fn layout_c4_shoal(
             .rels
             .iter()
             .any(|relation| relation.from_alias == root_alias || relation.to_alias == root_alias);
-    let mut group_ids = Vec::with_capacity(boundary_count);
+    let mut group_ids = work.try_vec_with_capacity(boundary_count)?;
     let mut group_indices = FxHashMap::default();
     for boundary in &model.boundaries {
         work.charge_adapter(boundary.alias.len())?;
@@ -264,13 +270,13 @@ pub(crate) fn layout_c4_shoal(
         rank_spacing: spacing,
         component_spacing: spacing,
         inherit_crossed_group_direction: false,
-        nodes: Vec::with_capacity(shape_count),
-        groups: Vec::with_capacity(group_ids.len()),
-        edges: Vec::with_capacity(relation_count),
+        nodes: work.try_vec_with_capacity(shape_count)?,
+        groups: work.try_vec_with_capacity(group_ids.len())?,
+        edges: work.try_vec_with_capacity(relation_count)?,
     };
-    let mut shapes = Vec::with_capacity(shape_count);
-    let mut profiles = Vec::with_capacity(shape_count);
-    let mut shape_offsets = Vec::with_capacity(shape_count);
+    let mut shapes = work.try_vec_with_capacity(shape_count)?;
+    let mut profiles = work.try_vec_with_capacity(shape_count)?;
+    let mut shape_offsets = work.try_vec_with_capacity(shape_count)?;
     for (ordinal, shape) in model.shapes.iter().enumerate() {
         let text_bytes = work.checked_add(
             shape.label.as_str().len(),
@@ -308,8 +314,8 @@ pub(crate) fn layout_c4_shoal(
     let title_width = execution
         .screen_available_width
         .unwrap_or(execution.container_width);
-    let mut boundaries = Vec::with_capacity(boundary_count);
-    let mut title_centers = Vec::with_capacity(boundary_count);
+    let mut boundaries = work.try_vec_with_capacity(boundary_count)?;
+    let mut title_centers = work.try_vec_with_capacity(boundary_count)?;
     for (ordinal, boundary) in model.boundaries.iter().enumerate() {
         let (mut layout, _) = prepare_c4_boundary_layout(boundary, title_width, &measure)?;
         let title = if boundary.parent_boundary.is_empty() {
@@ -342,9 +348,9 @@ pub(crate) fn layout_c4_shoal(
         title_centers.push(title.map(|ink| ink.center().y));
         boundaries.push(layout);
     }
-    let mut relations: Vec<C4RelLayout> = Vec::with_capacity(relation_count);
-    let mut labels = Vec::with_capacity(relation_count);
-    let mut ids = Vec::with_capacity(relation_count);
+    let mut relations: Vec<C4RelLayout> = work.try_vec_with_capacity(relation_count)?;
+    let mut labels = work.try_vec_with_capacity(relation_count)?;
+    let mut ids = work.try_vec_with_capacity(relation_count)?;
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
     let fit_ink_width = fit_width.then(|| conf.ink_width_for_viewport(execution.container_width));
     let paint_style = match route_style {
@@ -511,7 +517,7 @@ pub(crate) fn layout_c4_shoal(
             }
         }
     }
-    let mut painted_routes = Vec::with_capacity(relation_count);
+    let mut painted_routes = work.try_vec_with_capacity(relation_count)?;
     let mut shafts = Vec::new();
     let check_labels = labels.iter().any(Option::is_some);
     let check_titles = solved.groups.iter().any(|group| group.title.is_some());
@@ -537,6 +543,7 @@ pub(crate) fn layout_c4_shoal(
             execution.work_meter_ref(),
             &mut paint_scratch,
         )?;
+        let mut rough_centerline = None;
         let rough = if let Some(randomness) = &sketch {
             let randomness = element_randomness(randomness, "c4.relation", id);
             let (d, geometry) = constrained_rough_edge_with_geometry(
@@ -546,7 +553,7 @@ pub(crate) fn layout_c4_shoal(
                 &randomness,
             )?;
             let ink = geometry.bounding_box();
-            painted.path.d = d;
+            rough_centerline = Some(std::mem::replace(&mut painted.path.d, d));
             painted.path.bounds = Bounds {
                 min_x: ink.x0,
                 min_y: ink.y0,
@@ -584,6 +591,7 @@ pub(crate) fn layout_c4_shoal(
         });
         painted_routes.push(PaintedRelation {
             shaft: painted,
+            rough_centerline,
             label: placed_label,
             seated,
         });
@@ -682,7 +690,7 @@ pub(crate) fn layout_c4_shoal(
         shape.x = center.x - shape.width / 2.0 - dx;
         shape.y = center.y - shape.height / 2.0;
     }
-    let mut boundary_titles = Vec::with_capacity(boundary_count);
+    let mut boundary_titles = work.try_vec_with_capacity(boundary_count)?;
     for (boundary, title_y) in boundaries.iter_mut().zip(title_centers) {
         let group = group_indices
             .get(boundary.alias.as_str())
@@ -727,7 +735,11 @@ pub(crate) fn layout_c4_shoal(
         }
     }
 
-    let mut geometry = Vec::with_capacity(relation_count);
+    let mut geometry = work.try_vec_with_capacity(relation_count)?;
+    let mut rough_centerlines = sketch
+        .as_ref()
+        .map(|_| work.try_vec_with_capacity(relation_count))
+        .transpose()?;
     work.charge_adapter(relation_count)?;
     for ((rel, id), route) in relations.iter_mut().zip(ids).zip(painted_routes) {
         let [start, .., end] = route.shaft.data_points.as_slice() else {
@@ -755,6 +767,9 @@ pub(crate) fn layout_c4_shoal(
             label_reference,
             shaft_cutout,
         });
+        if let Some(centerlines) = &mut rough_centerlines {
+            centerlines.push(route.rough_centerline);
+        }
     }
     let ink_width = bounds.max_x - bounds.min_x;
     let ink_height = bounds.max_y - bounds.min_y;
@@ -779,6 +794,7 @@ pub(crate) fn layout_c4_shoal(
         layout,
         C4ShoalGeometry {
             placement,
+            rough_centerlines: rough_centerlines.unwrap_or_default(),
             routed: C4RoutedGeometry {
                 boundary_titles,
                 relations: geometry,

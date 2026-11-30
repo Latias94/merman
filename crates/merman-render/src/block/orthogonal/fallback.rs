@@ -1,8 +1,8 @@
 use super::{
     BlockDiagramLayout, BlockDiagramRenderModel, BlockShapeGeometry, EdgePlacement, EdgeStyle,
     LayoutLabel, OperationLayoutWorkControl, Point, Rect, Result, RoutePoint, Side, SolvedRequest,
-    Wall, block_render_edge_points, contact_work, edge_marker_geometry, intersects, knot_point,
-    marker_bounds, rect_bounds, to_point,
+    Wall, block_render_marked_edge_points, contact_work, intersects, knot_point, marker_bounds,
+    rect_bounds, to_point,
 };
 use kurbo::{ParamCurve, PathSeg, Shape};
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
@@ -34,14 +34,16 @@ pub(super) fn grid_edges(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<GridEdge>> {
     work.charge_adapter(work.checked_add(model.edges.len(), layout.shape_geometries.len())?)?;
-    let mut fallback = vec![GridEdge::default(); model.edges.len()];
+    let mut fallback = work.try_filled(model.edges.len(), GridEdge::default())?;
     let geometries: HashMap<&str, &BlockShapeGeometry> = layout
         .shape_geometries
         .iter()
         .map(|shape| (shape.id.as_str(), shape))
         .collect();
     work.charge_adapter(fixed.len())?;
-    let fixed = Bvh::build_controlled(fixed.to_vec(), |wall| rect_bounds(wall.rect), work)
+    let mut obstacles = work.try_vec_with_capacity(fixed.len())?;
+    obstacles.extend_from_slice(fixed);
+    let fixed = Bvh::build_controlled(obstacles, |wall| rect_bounds(wall.rect), work)
         .map_err(|error| work.map_shoal_error(error))?;
     for &placement in placements {
         let EdgePlacement {
@@ -51,7 +53,7 @@ pub(super) fn grid_edges(
             ..
         } = placement;
         let edge = &model.edges[occurrence];
-        let [start, end] = [true, false].map(|start| edge_marker_geometry(edge, start));
+        let markers = placement.markers(edge);
         let grid = &mut fallback[occurrence];
         if placement.enclosure().is_some() {
             // The compatibility path addresses the ancestor's outer face.
@@ -64,8 +66,14 @@ pub(super) fn grid_edges(
         for body in bodies {
             work.charge_adapter(contact_work(&layout.shape_geometries[body as usize]))?;
         }
-        let points =
-            block_render_edge_points(edge, edge_layout, &geometries, style).rendered_points;
+        let points = block_render_marked_edge_points(
+            edge,
+            edge_layout,
+            &geometries,
+            style,
+            placement.marker_style,
+        )
+        .rendered_points;
         if matches!(style, None | Some(EdgeStyle::Curved)) {
             work.charge_adapter(points.len())?;
             let path = curve_basis_bez_path(&points);
@@ -88,7 +96,7 @@ pub(super) fn grid_edges(
         if grid.blocked {
             continue;
         }
-        for (slot, (marker, body)) in [start, end].into_iter().zip(bodies).enumerate() {
+        for (slot, (marker, body)) in markers.into_iter().zip(bodies).enumerate() {
             let Some(marker) = marker else {
                 continue;
             };

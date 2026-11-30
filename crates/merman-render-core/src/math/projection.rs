@@ -85,6 +85,7 @@ pub fn project_prepared_math_with_checkpoints(
         family_id,
         Some(
             DiagramFamilyId::FLOWCHART
+                | DiagramFamilyId::AGENTFLOW
                 | DiagramFamilyId::SWIMLANE
                 | DiagramFamilyId::SEQUENCE
                 | DiagramFamilyId::USECASE

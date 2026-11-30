@@ -32,7 +32,7 @@ use merman_render_core::{
 };
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::Color;
-use merman_theme_contract::v2::EdgeStyle;
+use merman_theme_contract::v2::{EdgeStyle, MarkerStyle};
 
 #[cfg(feature = "layout-shoal")]
 use super::super::SHOAL_CAPTION_OUTSET;
@@ -40,7 +40,7 @@ use super::super::{
     BlockCssThemeBinding, BlockDiagramLayout, BlockEdgeMarkerGeometry, BlockNodeBindings,
     BlockOrthogonalRoute, BlockPreparedLabels, BlockRectangleKind, BlockShapeBoundary,
     BlockShapeGeometry, BlockTypographyThemePlan, SVG_EDGE_LABEL_BACKGROUND_PADDING,
-    block_label_is_effectively_empty, block_render_edge_points, resolve_block_node_sources,
+    block_label_is_effectively_empty, block_render_marked_edge_points, resolve_block_node_sources,
 };
 use super::BlockSvgContext;
 
@@ -192,8 +192,21 @@ fn block_marker_extent_radius(marker: &str) -> Option<f64> {
     Some(radius + stroke_width * scale_x.max(scale_y) / 2.0)
 }
 
-fn block_marker_bounds(point: &LayoutPoint, kind: BaseEdgeMarkerKind) -> Option<Rect> {
-    let radius = block_marker_extent_radius(kind.suffix())?;
+fn block_marker_bounds(
+    point: &LayoutPoint,
+    kind: BaseEdgeMarkerKind,
+    style: MarkerStyle,
+) -> Option<Rect> {
+    let radius = if style == MarkerStyle::Open
+        && matches!(
+            kind,
+            BaseEdgeMarkerKind::PointStart | BaseEdgeMarkerKind::PointEnd
+        ) {
+        let marker = BlockEdgeMarkerGeometry::for_kind(kind, style)?;
+        marker.routing.depth.hypot(marker.routing.width / 2.0)
+    } else {
+        block_marker_extent_radius(kind.suffix())?
+    };
     Some(Rect::new(
         point.x - radius,
         point.y - radius,
@@ -441,7 +454,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         let node_border = theme.node_border.as_str();
         let line_color = theme.line_color.as_str();
         let arrowhead_color = theme.arrowhead_color.as_str();
-        let stroke_width = theme.stroke_width.as_str();
+        let stroke_width = theme.stroke_width_css();
         let edge_label_background = if cutout_labels {
             "transparent"
         } else {
@@ -458,9 +471,9 @@ pub fn render_block_diagram_svg_model_with_theme(
         let connector_width = native.map(|style| style.form.connector_width.to_string());
         let connector_width = connector_width.as_deref().unwrap_or("2.0");
         let (cluster_stroke_width, label_opacity) = if native.is_some() {
-            (stroke_width, "1")
+            (stroke_width.as_ref(), "1")
         } else {
-            ("1", "0.5")
+            ("1px", "0.5")
         };
 
         let _ = write!(
@@ -471,7 +484,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         out.checkpoint()?;
         let _ = write!(
             out,
-            r#"#{} .edge-thickness-normal{{stroke-width:{}px;}}#{} .edge-thickness-thick{{stroke-width:3.5px;}}#{} .edge-pattern-solid{{stroke-dasharray:0;}}#{} .edge-thickness-invisible{{stroke-width:0;fill:none;}}#{} .edge-pattern-dashed{{stroke-dasharray:3;}}#{} .edge-pattern-dotted{{stroke-dasharray:2;}}"#,
+            r#"#{} .edge-thickness-normal{{stroke-width:{};}}#{} .edge-thickness-thick{{stroke-width:3.5px;}}#{} .edge-pattern-solid{{stroke-dasharray:0;}}#{} .edge-thickness-invisible{{stroke-width:0;fill:none;}}#{} .edge-pattern-dashed{{stroke-dasharray:3;}}#{} .edge-pattern-dotted{{stroke-dasharray:2;}}"#,
             diagram_id, stroke_width, diagram_id, diagram_id, diagram_id, diagram_id, diagram_id
         );
         out.checkpoint()?;
@@ -500,7 +513,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         out.checkpoint()?;
         let _ = write!(
             out,
-            r#"#{} .node rect,#{} .node circle,#{} .node ellipse,#{} .node polygon,#{} .node path{{fill:{};stroke:{};stroke-width:{}px;}}#{} .flowchart-label text{{text-anchor:middle;}}#{} .node .label{{text-align:center;}}#{} .node.clickable{{cursor:pointer;}}"#,
+            r#"#{} .node rect,#{} .node circle,#{} .node ellipse,#{} .node polygon,#{} .node path{{fill:{};stroke:{};stroke-width:{};}}#{} .flowchart-label text{{text-anchor:middle;}}#{} .node .label{{text-align:center;}}#{} .node.clickable{{cursor:pointer;}}"#,
             diagram_id,
             diagram_id,
             diagram_id,
@@ -556,7 +569,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         out.checkpoint()?;
         let _ = write!(
             out,
-            r#"#{} .node .cluster{{fill:{};stroke:{};stroke-width:{cluster_stroke_width}px;}}#{} .cluster text{{fill:{};}}#{} .cluster span,#{} .cluster p{{color:{};}}#{} .flowchartTitleText{{text-anchor:middle;font-size:18px;fill:{};}}"#,
+            r#"#{} .node .cluster{{fill:{};stroke:{};stroke-width:{cluster_stroke_width};}}#{} .cluster text{{fill:{};}}#{} .cluster span,#{} .cluster p{{color:{};}}#{} .flowchartTitleText{{text-anchor:middle;font-size:18px;fill:{};}}"#,
             diagram_id,
             cluster_bkg,
             cluster_border,
@@ -678,7 +691,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         }
     }
     if let Some(style) = native {
-        super::native::write_markers(&mut out, diagram_id, style.form.marker_style)?;
+        super::native::write_markers(&mut out, diagram_id, style.form.marker_style, options.shoal)?;
     } else {
         let mut base_edge_markers = String::new();
         markers::push_base_edge_markers(&mut base_edge_markers, diagram_id, "block");
@@ -1105,6 +1118,11 @@ pub fn render_block_diagram_svg_model_with_theme(
     }
 
     let edge_style = native.map(|style| style.form.edge_style);
+    let marker_style = if options.shoal {
+        typography_theme.shoal_marker_style()
+    } else {
+        MarkerStyle::Classic
+    };
     #[cfg(feature = "layout-shoal")]
     let cutouts = if cutout_labels || canvas_caption.is_some() {
         options.work_meter.charge_emit_work(model.edges.len())?;
@@ -1137,7 +1155,13 @@ pub fn render_block_diagram_svg_model_with_theme(
                     Some(Rect::new(b.min_x, b.min_y, b.max_x, b.max_y)),
                 );
             }
-            fallback_points = block_render_edge_points(e, le, &shape_geometries_by_id, edge_style);
+            fallback_points = block_render_marked_edge_points(
+                e,
+                le,
+                &shape_geometries_by_id,
+                edge_style,
+                marker_style,
+            );
             let (d, bounds) = match edge_style {
                 None | Some(EdgeStyle::Curved) => {
                     curve::curve_basis_path_d_and_bounds(&fallback_points.rendered_points)
@@ -1166,7 +1190,7 @@ pub fn render_block_diagram_svg_model_with_theme(
             let markers = route.map_or_else(
                 || {
                     let [start, end] = marker_kinds.map(|kind| {
-                        kind.and_then(BlockEdgeMarkerGeometry::from_kind)
+                        kind.and_then(|kind| BlockEdgeMarkerGeometry::for_kind(kind, marker_style))
                             .map(|geometry| geometry.routing)
                             .unwrap_or_default()
                     });
@@ -1192,12 +1216,13 @@ pub fn render_block_diagram_svg_model_with_theme(
         } else {
             None
         };
+        let centerline = (options.shoal && rough_d.is_some()).then_some(d);
         let d = rough_d.as_deref().unwrap_or(d);
         if let Some(b) = path_bounds {
             union_block_bounds(&mut content_bounds, (b.x0, b.y0, b.x1, b.y1));
         }
-        let marker_rects =
-            [0, 1].map(|end| block_marker_bounds(marker_refs[end]?, marker_kinds[end]?));
+        let marker_rects = [0, 1]
+            .map(|end| block_marker_bounds(marker_refs[end]?, marker_kinds[end]?, marker_style));
         for b in marker_rects.iter().flatten() {
             let extents = (b.x0, b.y0, b.x1, b.y1);
             union_block_bounds(marker_bounds.get_or_insert(extents), extents);
@@ -1286,6 +1311,11 @@ pub fn render_block_diagram_svg_model_with_theme(
         out.push_str(r#" data-edge="true" data-et="edge" data-id=""#);
         escape_attr_into(&mut out, &data_id);
         let _ = write!(&mut out, r#"" data-points="{data_points}""#);
+        let _ = write!(
+            &mut out,
+            "{}",
+            merman_render_core::rough_svg::RoughCenterlineAttribute(centerline)
+        );
 
         write_block_marker_references(&mut out, diagram_id, shaft_markers);
         #[cfg(feature = "layout-shoal")]

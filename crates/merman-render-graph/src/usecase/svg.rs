@@ -804,10 +804,11 @@ pub fn render_usecase_diagram_svg_model(
     let mut depth = Vec::new();
     if let Some(elevation) = elevation {
         for (index, plan) in prepared.measured.nodes.iter().enumerate() {
-            let Some(source) = source_nodes.get(plan.id.as_str()) else {
-                continue;
-            };
-            if source.kind == UsecaseNodeKind::Actor {
+            if plan.table.is_none()
+                && !source_nodes
+                    .get(plan.id.as_str())
+                    .is_some_and(|source| source.kind != UsecaseNodeKind::Actor)
+            {
                 continue;
             }
             let node = geometry[plan.id.as_str()];
@@ -1640,6 +1641,16 @@ pub fn render_usecase_diagram_svg_model(
             escape_attr(&data_points),
             escape_attr(&classes),
             path
+        );
+        #[cfg(feature = "layout-shoal")]
+        let _ = write!(
+            out,
+            "{}",
+            merman_render_core::rough_svg::RoughCenterlineAttribute(
+                canonical_edge
+                    .as_ref()
+                    .and_then(|painted| painted.rough_centerline.as_deref())
+            )
         );
         if !plan.dagre_recursive {
             let _ = write!(

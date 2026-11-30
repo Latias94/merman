@@ -5,6 +5,7 @@ use merman_render_core::LayoutPoint;
 
 pub struct UsecasePaintedEdge {
     pub path: String,
+    pub rough_centerline: Option<String>,
     pub points: Vec<LayoutPoint>,
     pub markers: [Option<UsecaseMarker>; 2],
     pub paint_bounds: Rect,

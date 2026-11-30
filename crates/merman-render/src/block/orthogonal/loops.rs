@@ -17,8 +17,8 @@ use super::{
     BlockDiagramLayout, BlockDiagramRenderModel, BlockEdgeMarkerGeometry, BlockLoopFootprint,
     BlockLoopPorts, BlockOrthogonalRoute, BlockShapeBoundary, BlockShapeGeometry, EdgePlacement,
     LayoutLabel, LayoutPoint, OperationLayoutWorkControl, Request, Result, RouteStyle, Terminal,
-    Wall, across_coordinate, contact_work, edge_marker_geometry, face_span, intersects, knot_point,
-    label_box, layout_point, marker_bounds, normal, route_paint, to_point,
+    Wall, across_coordinate, contact_work, face_span, intersects, knot_point, label_box,
+    layout_point, marker_bounds, normal, route_paint, to_point,
 };
 
 #[cfg(test)]
@@ -130,9 +130,7 @@ pub(super) fn place(
         ports
             .entry(placement.bodies[0] as usize)
             .or_default()
-            .add(routing_metrics(
-                [true, false].map(|start| edge_marker_geometry(edge, start)),
-            ));
+            .add(routing_metrics(placement.markers(edge)));
     }
     if ports.is_empty() {
         return Ok(Vec::new());
@@ -155,7 +153,7 @@ pub(super) fn place(
             .label
             .as_ref()
             .filter(|label| label.width > 0.0 && label.height > 0.0);
-        let markers = [true, false].map(|start| edge_marker_geometry(edge, start));
+        let markers = placement.markers(edge);
         let clearance = LoopClearance {
             placement,
             shape,
@@ -886,6 +884,7 @@ mod tests {
     use kurbo::{BezPath, ParamCurveArclen, PathSeg, Shape};
     use merman_model::families::block::BlockEdge;
 
+    use super::super::{MarkerStyle, edge_marker_geometry};
     use super::*;
     use crate::block::{BlockAllocatedBounds, BlockRectangleKind, BlockShapeBoundary};
     use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
@@ -903,6 +902,7 @@ mod tests {
             bodies: [0, 0],
             enclosing_slot: None,
             exterior_composites: [None; 2],
+            marker_style: MarkerStyle::Classic,
         }
     }
 

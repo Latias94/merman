@@ -1264,6 +1264,11 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                     .encode_string(&points_json, &mut points_base64);
             }
             let hopped_d = hop_paths.get(e.id.as_str()).map(String::as_str);
+            #[cfg(feature = "layout-shoal")]
+            let rough_centerline = paint_scratch
+                .route
+                .take_rough_centerline()
+                .filter(|_| hopped_d.is_none());
             let d = hopped_d.unwrap_or(&original_d);
             if is_grid_layout || is_layered_layout {
                 options.work_meter.charge_emit_work(d.len())?;
@@ -1376,6 +1381,14 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 escape_attr(&edge_dom_id),
                 points_base64,
                 escape_attr(data_look)
+            );
+            #[cfg(feature = "layout-shoal")]
+            let _ = write!(
+                &mut out,
+                "{}",
+                merman_render_core::rough_svg::RoughCenterlineAttribute(
+                    rough_centerline.as_deref()
+                )
             );
             marker_cutout.write_mask_reference(&mut out);
             #[cfg(feature = "layout-shoal")]

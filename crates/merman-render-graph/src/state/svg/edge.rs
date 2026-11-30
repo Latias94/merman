@@ -828,6 +828,12 @@ fn write_state_edge_path(
             None
         };
     let rendered_d = rough_d.as_deref().unwrap_or(rendered_d);
+    #[cfg(feature = "layout-shoal")]
+    let rough_centerline = (hopped_d.is_none()
+        && canonical
+            .as_ref()
+            .is_some_and(|paint| paint.rough_d.is_some()))
+    .then_some(base_d);
     #[cfg(feature = "layout-layered")]
     let axis_bytes = if let Some(paint) = layered {
         work_meter.charge_emit_work(points.len())?;
@@ -916,6 +922,12 @@ fn write_state_edge_path(
     out.push_str(r#"" data-look=""#);
     escape_attr_into(out, look);
     out.push('"');
+    #[cfg(feature = "layout-shoal")]
+    let _ = write!(
+        out,
+        "{}",
+        merman_render_core::rough_svg::RoughCenterlineAttribute(rough_centerline)
+    );
     #[cfg(feature = "layout-shoal")]
     if label_cutout {
         cutout::write_reference(

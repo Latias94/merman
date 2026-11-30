@@ -10,6 +10,7 @@ use merman_render_core::{
     config::DiagramLook,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
+    rough_svg::RoughCenterlineAttribute,
     svg_edge_parity::path_numbers::json_stringify_points_into,
     svg_edge_parity::{
         edge_path::neo_marker_mask_offset, line_hops::rewrite_style_after_line_hop_with_phase,
@@ -119,6 +120,7 @@ struct FlowchartEdgeSvgEmission<'a> {
     edge_dom_id: FlowchartDocumentId<'a>,
     edge: &'a FlowEdge,
     d: &'a str,
+    centerline: RoughCenterlineAttribute<'a>,
     data_points_b64: &'a str,
     data_look: DiagramLook<'a>,
     hand_drawn: bool,
@@ -296,6 +298,7 @@ impl FlowchartEdgeSvgEmission<'_> {
             };
         let bytes = fixed_bytes
             .checked_add(self.d.len())
+            .and_then(|bytes| bytes.checked_add(self.centerline.serialized_len()))
             .and_then(|bytes| bytes.checked_add(self.edge_dom_id.serialized_len()))
             .and_then(|bytes| bytes.checked_add(self.class_attr.len()))
             .and_then(|bytes| bytes.checked_add(projected_style_bytes))
@@ -358,6 +361,7 @@ impl FlowchartEdgeSvgEmission<'_> {
         out.write_str(DATA_LOOK_ATTRIBUTE)?;
         write!(out, "{}", escape_attr_display(self.data_look.as_str()))?;
         out.write_str(ATTRIBUTE_END)?;
+        write!(out, "{}", self.centerline)?;
         out.write_str(self.marker_attrs)?;
         out.write_str(PATH_END)
     }
@@ -683,6 +687,7 @@ mod tests {
             edge_dom_id: id_request.view(&document_ids).edge(key).unwrap(),
             edge: &edge,
             d: "M0,0L16,0",
+            centerline: RoughCenterlineAttribute(None),
             data_points_b64: "W3sieCI6MH1d",
             data_look: DiagramLook::from_raw(Some("neo")),
             hand_drawn: false,

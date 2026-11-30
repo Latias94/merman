@@ -12,6 +12,32 @@ pub mod paths;
 #[doc(hidden)]
 pub use roughr::core::RoughRandomness;
 
+/// Exact shaft supplied to the sketch painter, in the same coordinates as the SVG path.
+/// The layout contacts remain in the separate Mermaid `data-points` attribute.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct RoughCenterlineAttribute<'a>(pub Option<&'a str>);
+
+impl RoughCenterlineAttribute<'_> {
+    const PREFIX: &str = r#" data-merman-centerline=""#;
+
+    pub fn serialized_len(self) -> usize {
+        self.0.map_or(0, |path| {
+            crate::xml::escaped_attr_len(path).saturating_add(Self::PREFIX.len() + 1)
+        })
+    }
+}
+
+impl std::fmt::Display for RoughCenterlineAttribute<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(path) = self.0 {
+            formatter.write_str(Self::PREFIX)?;
+            write!(formatter, "{}\"", crate::xml::escape_attr_display(path))?;
+        }
+        Ok(())
+    }
+}
+
 /// Selects the RoughJS numeric seed and the operation's dedicated fallback random stream.
 pub fn operation_randomness(
     operation: &merman_model::runtime::OperationContext,

@@ -23,6 +23,7 @@ pub(super) struct ShaftPaint<'a> {
     pub(super) width: f64,
     pub(super) outline: Option<(Color, f64)>,
     pub(super) markers: [Option<&'a str>; 2],
+    pub(super) centerline: Option<&'a str>,
 }
 
 pub(super) fn write_shaft(
@@ -80,6 +81,11 @@ pub(super) fn write_shaft(
         fmt(paint.width),
         escape_attr_display(paint.stroke),
         escape_attr_display(&route.path),
+    );
+    let _ = write!(
+        out,
+        "{}",
+        merman_render_core::rough_svg::RoughCenterlineAttribute(paint.centerline)
     );
     write_shaft_clip(out, diagram_id, clip_id);
     let markers = |separate| {
@@ -231,6 +237,7 @@ mod tests {
                 width: 1.5,
                 outline: Some((Color::rgb(20, 27, 37), 2.8)),
                 markers: [Some("tail"), Some("tip")],
+                centerline: None,
             },
             SvgId::new("c4").unwrap(),
             (

@@ -119,39 +119,48 @@ fn block_grid_detours_keep_long_parallel_shafts_apart() {
     }
 }
 
+fn separation_route(
+    edge: u32,
+    coordinates: &[(f64, f64)],
+    sides: [Side; 2],
+) -> Option<SolvedRequest> {
+    let points: Vec<_> = coordinates
+        .iter()
+        .map(|&(x, y)| RoutePoint::new(x, y, Axis::Horizontal))
+        .collect();
+    let terminal = |point: RoutePoint, side| Terminal {
+        contact: point,
+        side,
+        anchor: point,
+        reference: knot_point(point),
+        marker: None,
+        inward: false,
+    };
+    Some(SolvedRequest {
+        request: Request {
+            placement: EdgePlacement {
+                occurrence: edge as usize,
+                index: edge as usize,
+                bodies: [2 * edge, 2 * edge + 1],
+                enclosing_slot: None,
+                exterior_composites: [None; 2],
+                marker_style: MarkerStyle::Classic,
+            },
+            ends: [
+                terminal(points[0], sides[0]),
+                terminal(points[points.len() - 1], sides[1]),
+            ],
+            label: None,
+        },
+        points,
+        reserved_shaft: edge != 0,
+    })
+}
+
 #[test]
 fn spreading_a_rounded_shaft_keeps_short_coincident_tracks_clear() {
-    let route = |edge: u32, coordinates: &[(f64, f64)]| {
-        let points: Vec<_> = coordinates
-            .iter()
-            .map(|&(x, y)| RoutePoint::new(x, y, Axis::Horizontal))
-            .collect();
-        let terminal = |point: RoutePoint, side| Terminal {
-            contact: point,
-            side,
-            anchor: point,
-            reference: knot_point(point),
-            marker: None,
-            inward: false,
-        };
-        Some(SolvedRequest {
-            request: Request {
-                placement: EdgePlacement {
-                    occurrence: edge as usize,
-                    index: edge as usize,
-                    bodies: [2 * edge, 2 * edge + 1],
-                    enclosing_slot: None,
-                    exterior_composites: [None; 2],
-                },
-                ends: [
-                    terminal(points[0], Side::Right),
-                    terminal(points[points.len() - 1], Side::Left),
-                ],
-                label: None,
-            },
-            points,
-            reserved_shaft: edge != 0,
-        })
+    let route = |edge, coordinates: &[(f64, f64)]| {
+        separation_route(edge, coordinates, [Side::Right, Side::Left])
     };
     let margin = 3.0;
     let closest_shift = -minimum_pitch(margin);
@@ -202,6 +211,47 @@ fn spreading_a_rounded_shaft_keeps_short_coincident_tracks_clear() {
             "the {radius}px turn meets the short track"
         );
     }
+}
+
+#[test]
+fn recentering_a_short_route_can_cross_the_same_shaft_past_its_runway_anchor() {
+    let mut solved = [
+        separation_route(
+            0,
+            &[
+                (-20.0, -40.0),
+                (0.0, -40.0),
+                (0.0, 0.0),
+                (100.0, 0.0),
+                (100.0, 30.0),
+            ],
+            [Side::Right, Side::Top],
+        ),
+        separation_route(
+            1,
+            &[(50.0, -30.0), (50.0, -2.0), (50.0, 30.0)],
+            [Side::Bottom, Side::Top],
+        ),
+    ];
+    let wall = Wall {
+        rect: Rect::new(70.0, 3.5, 90.0, 20.0),
+        owner: ObstacleOwner::Node(4),
+    };
+    let (_, _, _, meter) = placed("block\nA\n");
+    let mut work = OperationLayoutWorkControl::new(meter);
+    separation::separate(
+        &mut solved,
+        &[wall],
+        (&[], &[]),
+        (RouteStyle::Rounded(10.0), 2.0),
+        &mut work,
+    )
+    .unwrap();
+    let points = &solved[0].as_ref().unwrap().points;
+    assert!(points[2].y < -2.0);
+    assert_eq!(points[2].y, points[3].y);
+    assert_eq!(knot_point(points[0]), Point::new(-20.0, -40.0));
+    assert_eq!(knot_point(points[4]), Point::new(100.0, 30.0));
 }
 
 fn placed(
@@ -367,6 +417,31 @@ fn composite_gap_at_the_eight_pixel_roundoff_limit_stays_straight() {
     };
     assert_eq!((start.x, end.x), (svc.x1, peer.x0));
     assert_eq!(start.y, end.y);
+}
+
+#[test]
+fn an_edge_in_a_zero_padding_grid_gets_a_visible_straight_seam() {
+    for (edge, axis) in [("E --> F", Axis::Horizontal), ("E --> H", Axis::Vertical)] {
+        let source = format!(
+            "---\nconfig: {{layout: shoal, block: {{padding: 0}}}}\n---\n\
+             block\ncolumns 3\nA B C\nD E F\nG H I\n{edge}\n"
+        );
+        let (model, mut layout, typography, meter) = placed_with_spacing(&source, None, true);
+        let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+        let route = routes[0].as_ref().unwrap_or_else(|| panic!("{edge}"));
+        let [start, end] = layout.edges[0].points.as_slice() else {
+            panic!("expected a direct seam for {edge}: {}", route.path);
+        };
+        match axis {
+            Axis::Horizontal => assert_eq!(start.y, end.y),
+            Axis::Vertical => assert_eq!(start.x, end.x),
+        }
+        let length = (to_point(end) - to_point(start)).hypot();
+        assert!(
+            length >= 8.0 + 2.0 * SHOAL_CAPTION_OUTSET - 1e-8,
+            "{length}"
+        );
+    }
 }
 
 #[test]
@@ -1343,6 +1418,7 @@ fn tighter_batch_retry_keeps_first_pass_marker_walls() {
             bodies,
             enclosing_slot: None,
             exterior_composites: [None; 2],
+            marker_style: MarkerStyle::Classic,
         },
         ends,
         label: None,
@@ -1565,6 +1641,7 @@ fn restoring_failed_routes_evicts_conflicts_without_stale_markers() {
                 bodies: [0, 1],
                 enclosing_slot: None,
                 exterior_composites: [None; 2],
+                marker_style: MarkerStyle::Classic,
             },
             ends,
             label: None,

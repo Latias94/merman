@@ -465,14 +465,10 @@ impl PreparedNodeTerminal {
     }
 
     pub(crate) fn authored_fill_label_ink(&self, default_ink: &str) -> Option<&'static str> {
-        if self.has_structural_label_foreground
-            || self.source.has_source_label_foreground()
-            || self.source.known_fill_opacity != Some(1.0)
-        {
+        if self.has_structural_label_foreground {
             return None;
         }
-        let backdrop = literal_fill(self.source.fill.as_deref()?)?;
-        adaptive_text_ink(backdrop, literal_fill(default_ink)?)
+        authored_fill_label_ink(&self.source, default_ink)
     }
 
     // The terminal owns the compiled declarations and shares the operation's compatibility paint.
@@ -497,6 +493,35 @@ impl PreparedNodeTerminal {
             .stroke_dasharray
             .as_deref()
             .map_or("0 0", str::trim)
+    }
+}
+
+pub(crate) fn authored_fill_label_ink(
+    source: &FlowchartCompiledStyles,
+    default_ink: &str,
+) -> Option<&'static str> {
+    if source.has_source_label_foreground() || source.known_fill_opacity != Some(1.0) {
+        return None;
+    }
+    let backdrop = literal_fill(source.fill.as_deref()?)?;
+    adaptive_text_ink(backdrop, literal_fill(default_ink)?)
+}
+
+pub(crate) fn label_over_node_fill(shape: Option<FlowchartShape>) -> bool {
+    match shape {
+        Some(FlowchartShape::Bpmn(shape)) => shape == BpmnShape::Activity,
+        Some(
+            FlowchartShape::Icon
+            | FlowchartShape::IconCircle
+            | FlowchartShape::IconRounded
+            | FlowchartShape::IconSquare
+            | FlowchartShape::ImageSquare
+            | FlowchartShape::BraceLeft
+            | FlowchartShape::BraceRight
+            | FlowchartShape::Braces,
+        )
+        | None => false,
+        Some(_) => true,
     }
 }
 

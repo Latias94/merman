@@ -755,6 +755,13 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         };
 
         let _ = write!(out, r#"<path d="{}""#, escape_attr_display(render_d));
+        if uses_canonical_routes && rough_d.is_some() && hopped_d.is_none() {
+            let _ = write!(
+                out,
+                "{}",
+                merman_render_core::rough_svg::RoughCenterlineAttribute(Some(d))
+            );
+        }
         if let Some((suffix, ordinal)) = label_cutout {
             let id = ctx.diagram_id;
             cutout::write_reference(out, format_args!("{id}{suffix}{ordinal}"));

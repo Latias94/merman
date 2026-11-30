@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::borrow::Cow;
 
 #[derive(Debug, Clone)]
 pub(crate) struct BlockClassCssDeclarations {
@@ -47,13 +48,17 @@ impl BlockCssThemeBinding {
             .trim()
             .trim_end_matches("!important")
             .trim();
-        value
-            .strip_suffix("px")
-            .unwrap_or(value)
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|value| value.is_finite())
+        merman_render_core::mermaid_style::parse_svg_number_or_px(value)
+    }
+
+    pub(crate) fn stroke_width_css(&self) -> Cow<'_, str> {
+        let value = self.stroke_width.trim().trim_end_matches(';').trim_end();
+        let number = value.trim_end_matches("!important").trim_end();
+        if number.parse::<f64>().is_ok_and(f64::is_finite) {
+            Cow::Owned(format!("{number}px{}", &value[number.len()..]))
+        } else {
+            Cow::Borrowed(value)
+        }
     }
 
     pub(super) fn palette_look(config: &Value) -> String {

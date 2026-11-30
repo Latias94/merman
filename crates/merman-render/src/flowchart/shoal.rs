@@ -218,7 +218,7 @@ fn measure(
         rank_spacing: measurement.settings.ranksep,
         component_spacing: measurement.settings.nodesep,
         inherit_crossed_group_direction: true,
-        nodes: Vec::with_capacity(view.nodes.len()),
+        nodes: work.try_vec_with_capacity(view.nodes.len())?,
         groups: Vec::new(),
         edges: Vec::new(),
     };
@@ -228,14 +228,14 @@ fn measure(
     );
     let groups = groups::measure(view, measurement, config, &mut graph, &mut endpoints, work)?;
     let mut bindings = FlowchartBindings {
-        nodes: Vec::with_capacity(view.nodes.len()),
-        profiles: Vec::with_capacity(view.nodes.len()),
+        nodes: work.try_vec_with_capacity(view.nodes.len())?,
+        profiles: work.try_vec_with_capacity(view.nodes.len())?,
         groups: groups.declarations,
         edge_keys: Vec::new(),
         rank_constraints: Vec::new(),
         flow_relative_nodes: Vec::new(),
     };
-    let mut parallel_faces = Vec::with_capacity(view.nodes.len());
+    let mut parallel_faces = work.try_vec_with_capacity(view.nodes.len())?;
     for (ordinal, node) in view.nodes.iter().enumerate() {
         if matches!(endpoints.get(node.id.as_str()), Some(Endpoint::Group(_)))
             || view.collapsed_replacement(&node.id).is_some()
@@ -491,7 +491,7 @@ impl FlowchartBindings {
         let horizontal = matches!(graph.direction, Direction::Left | Direction::Right);
         let root_axes = [!horizontal || fit_width, horizontal];
         work.charge_adapter(faces.len())?;
-        let mut demand = vec![0.0_f64; faces.len()];
+        let mut demand = work.try_filled(faces.len(), 0.0_f64)?;
         for (ids, (count, widths)) in pairs {
             if count >= 3 {
                 for (i, width) in ids.into_iter().zip(widths) {
@@ -671,10 +671,12 @@ impl FlowchartBindings {
         let (clusters, struck_group_titles) =
             groups::project(&self.groups, solved.groups, model, &measurement.settings);
         work.charge_adapter(model.edges.len())?;
-        let mut routes = vec![None; model.edges.len()];
+        let mut routes = work.try_filled(model.edges.len(), None)?;
         work.charge_adapter(edge_count)?;
-        let mut svg_edges = prepare_for_svg.then(|| Vec::with_capacity(edge_count));
-        let mut edges = Vec::with_capacity(if prepare_for_svg { 0 } else { edge_count });
+        let mut svg_edges = prepare_for_svg
+            .then(|| work.try_vec_with_capacity(edge_count))
+            .transpose()?;
+        let mut edges = work.try_vec_with_capacity(if prepare_for_svg { 0 } else { edge_count })?;
         let mut label_count = 0;
         for (&key, route) in self.edge_keys.iter().zip(solved.edges) {
             work.charge_adapter(route.points.len())?;

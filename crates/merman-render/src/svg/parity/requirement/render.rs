@@ -18,20 +18,19 @@ fn paint_canonical_edge(
     edge: &crate::model::LayoutEdge,
     stroke_outset: f64,
     edge_style: Option<merman_theme_contract::v2::EdgeStyle>,
-    hand_drawn: bool,
     work_meter: &crate::resources::OperationWorkMeter,
-    randomness: &roughr::core::RoughRandomness,
+    sketch: Option<&roughr::core::RoughRandomness>,
+    centerline: &mut Option<String>,
 ) -> Result<(String, graph::RequirementCanonicalEdge)> {
     use crate::graph_layout::route_paint::RouteStyle;
     use kurbo::{Point, Rect, Vec2};
 
     work_meter.charge(edge.points.len())?;
-    use merman_theme_contract::v2::EdgeStyle;
     let style = edge_style.map_or(RouteStyle::Curved, RouteStyle::from_theme);
     let geometry = routes.paint(edge, Vec2::ZERO, stroke_outset, style, work_meter)?;
-    let (d, shaft) = if hand_drawn || edge_style == Some(EdgeStyle::Sketch) {
+    let (d, shaft) = if let Some(sketch) = sketch {
         work_meter.charge_emit_work(edge.id.len())?;
-        let randomness = element_randomness(randomness, "requirement.edge", &edge.id);
+        let randomness = element_randomness(sketch, "requirement.edge", &edge.id);
         let d = constrained_rough_edge_path(
             &geometry.path.d,
             geometry.markers,
@@ -45,6 +44,7 @@ fn paint_canonical_edge(
                 edge.id
             ),
         })?;
+        *centerline = Some(geometry.path.d);
         (
             d,
             Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
@@ -106,15 +106,19 @@ pub(crate) fn render_requirement_diagram_svg_model(
         let randomness = &randomness;
         let hand_drawn = merman_render_core::config::mermaid_config_diagram_look(sanitize_config)
             .is_hand_drawn();
-        move |edge: &merman_render_core::LayoutEdge, stroke_outset, edge_style| {
+        move |edge: &merman_render_core::LayoutEdge,
+              stroke_outset,
+              edge_style,
+              centerline: &mut Option<String>| {
             paint_canonical_edge(
                 routes,
                 edge,
                 stroke_outset,
                 edge_style,
-                hand_drawn,
                 work_meter,
-                randomness,
+                (hand_drawn || edge_style == Some(merman_theme_contract::v2::EdgeStyle::Sketch))
+                    .then_some(randomness),
+                centerline,
             )
         }
     });
@@ -126,7 +130,7 @@ pub(crate) fn render_requirement_diagram_svg_model(
     );
     #[cfg(feature = "layout-shoal")]
     let context = if let Some(painter) = &canonical_routes {
-        context.with_canonical_routes(painter)
+        context.with_canonical_sketch_routes(painter)
     } else {
         context
     };

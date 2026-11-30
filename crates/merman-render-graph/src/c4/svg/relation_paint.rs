@@ -6,7 +6,10 @@ use merman_render_core::{
     Error, Result,
     resources::OperationWorkMeter,
     svg_output::cutout::path_intersects_rect,
-    theme_svg::edge_label_background::{adaptive_text_ink, literal_fill},
+    theme_svg::{
+        contrast::{self, Backdrop, GRAPHIC_CONTRAST, TEXT_CONTRAST},
+        edge_label_background::literal_fill,
+    },
 };
 use merman_theme_contract::v2::Color;
 
@@ -14,12 +17,6 @@ use super::super::{
     C4BoundaryLayout, C4RoutedRelation, SHAFT_CLEARANCE, theme::C4BoundaryBackground,
 };
 use super::RelationInk;
-
-const BLACK: Color = Color::rgb(0, 0, 0);
-const WHITE: Color = Color::rgb(255, 255, 255);
-const EXTREME_INKS: [(&str, Color); 2] = [("#000000", BLACK), ("#FFFFFF", WHITE)];
-const GRAPHIC_CONTRAST: f64 = 3.0;
-const TEXT_CONTRAST: f64 = 4.5;
 
 pub(super) fn classic_canvas(config: &serde_json::Value) -> Color {
     config
@@ -32,52 +29,12 @@ pub(super) fn classic_canvas(config: &serde_json::Value) -> Color {
                 .and_then(serde_json::Value::as_str)
                 .and_then(|theme| MermaidThemeId::parse(theme).ok())
                 .is_some_and(MermaidThemeId::is_dark);
-            if dark { Color::rgb(51, 51, 51) } else { WHITE }
+            if dark {
+                Color::rgb(51, 51, 51)
+            } else {
+                Color::rgb(255, 255, 255)
+            }
         })
-}
-
-#[derive(Clone, Copy)]
-struct Backdrop {
-    colors: [Color; 2],
-    authored: bool,
-}
-
-impl Backdrop {
-    fn canvas(fill: Color) -> Self {
-        Self {
-            colors: [BLACK, WHITE].map(|host| fill.composite(host, 1.0)),
-            authored: false,
-        }
-    }
-
-    fn over(self, fill: Color, opacity: f64, authored: bool) -> Self {
-        Self {
-            colors: self.colors.map(|under| fill.composite(under, opacity)),
-            authored: authored || (self.authored && (fill.channels()[3] < 255 || opacity < 1.0)),
-        }
-    }
-
-    fn contrast(self, ink: Color) -> f64 {
-        let [dark, light] = self.colors;
-        // An unknown host can produce any luminance between these two composites.
-        if dark != light
-            && (dark.contrast(BLACK)..=light.contrast(BLACK)).contains(&ink.contrast(BLACK))
-        {
-            return 1.0;
-        }
-        ink.contrast(dark).min(ink.contrast(light))
-    }
-
-    fn pair_contrast(self, ink: Color, outline: Color) -> f64 {
-        let [first, second] = [ink, outline].map(|color| color.contrast(BLACK));
-        let [dark, light] = self.colors.map(|color| color.contrast(BLACK));
-        let low = first.min(second);
-        let high = first.max(second);
-        // Contrast against black is proportional to luminance plus the WCAG offset.
-        // The lighter ink wins below the geometric mean and the darker ink wins above it.
-        let worst = (low * high).sqrt().clamp(dark, light);
-        (high / worst).max(worst / low)
-    }
 }
 
 struct Surface {
@@ -96,7 +53,7 @@ pub(super) struct BoundarySurfaces<'a> {
 impl<'a> BoundarySurfaces<'a> {
     pub(super) fn new(canvas: Option<Color>, work: &'a OperationWorkMeter) -> Self {
         Self {
-            canvas: Backdrop::canvas(canvas.unwrap_or(Color::TRANSPARENT)),
+            canvas: Backdrop::new(canvas.unwrap_or(Color::TRANSPARENT), false),
             ancestors: HashMap::new(),
             surfaces: Vec::new(),
             work,
@@ -119,9 +76,11 @@ impl<'a> BoundarySurfaces<'a> {
             let fill = literal_fill(background.fill);
             if !fill.is_some_and(|fill| fill.channels()[3] == 0) {
                 backdrop = fill.map_or_else(
-                    || Backdrop {
-                        authored: parent.authored || background.authored,
-                        ..Backdrop::canvas(Color::TRANSPARENT)
+                    || {
+                        Backdrop::new(
+                            Color::TRANSPARENT,
+                            parent.is_authored() || background.authored,
+                        )
                     },
                     |fill| parent.over(fill, background.opacity, background.authored),
                 );
@@ -233,12 +192,9 @@ impl<'a> BoundarySurfaces<'a> {
         )?;
         let ink = adapt_ink(ink, &samples, TEXT_CONTRAST);
         let backing = match samples.as_slice() {
-            [
-                Backdrop {
-                    colors: [dark, light],
-                    authored: true,
-                },
-            ] if dark == light => backing.map(|_| *dark),
+            [surface] if surface.is_authored() => {
+                backing.map(|original| surface.opaque_color().unwrap_or(original))
+            }
             _ => backing,
         };
         Ok((ink, backing))
@@ -262,63 +218,8 @@ fn marker_bounds(segment: PathSeg, start: bool) -> Rect {
 }
 
 fn adapt_ink<'a>(ink: RelationInk<'a>, samples: &[Backdrop], minimum: f64) -> RelationInk<'a> {
-    if !samples.iter().any(|sample| sample.authored) {
-        return ink;
-    }
-    let Some(preferred) = literal_fill(ink.color).filter(|color| color.channels()[3] == 255) else {
-        return ink;
-    };
-    let score = |color| {
-        samples
-            .iter()
-            .map(|sample| sample.contrast(color))
-            .fold(f64::INFINITY, f64::min)
-    };
-    if score(preferred) >= minimum {
-        return RelationInk {
-            outline: None,
-            ..ink
-        };
-    }
-
-    let worst = samples
-        .iter()
-        .flat_map(|sample| sample.colors)
-        .min_by(|a, b| preferred.contrast(*a).total_cmp(&preferred.contrast(*b)));
-    let adaptive = worst
-        .and_then(|surface| adaptive_text_ink(surface, preferred))
-        .and_then(|color| Color::parse(color).ok().map(|parsed| (color, parsed)));
-    for (color, candidate) in adaptive.into_iter().chain(EXTREME_INKS) {
-        if score(candidate) >= minimum {
-            return RelationInk {
-                color,
-                outline: None,
-            };
-        }
-    }
-
-    for (_, outline) in EXTREME_INKS {
-        if preferred.contrast(outline) >= minimum
-            && samples
-                .iter()
-                .all(|sample| sample.pair_contrast(preferred, outline) >= minimum)
-        {
-            return RelationInk {
-                outline: Some(outline),
-                ..ink
-            };
-        }
-    }
-    // Black and white together cover the full range, including unknown embedding surfaces.
-    let (color, outline) = if preferred.contrast(BLACK) >= preferred.contrast(WHITE) {
-        ("#FFFFFF", BLACK)
-    } else {
-        ("#000000", WHITE)
-    };
-    RelationInk {
-        color,
-        outline: Some(outline),
-    }
+    contrast::resolve(ink.color, samples, minimum)
+        .map_or(ink, |(color, outline)| RelationInk { color, outline })
 }
 
 #[cfg(test)]
@@ -329,7 +230,7 @@ mod tests {
     fn classic_canvas_uses_configured_background_before_the_theme_default() {
         use serde_json::json;
 
-        assert_eq!(classic_canvas(&json!({})), WHITE);
+        assert_eq!(classic_canvas(&json!({})), Color::rgb(255, 255, 255));
         assert_eq!(
             classic_canvas(&json!({"theme": "dark"})),
             Color::rgb(51, 51, 51)
@@ -338,40 +239,5 @@ mod tests {
             classic_canvas(&json!({"theme": "dark", "themeVariables": {"background": "#def"}})),
             Color::rgb(221, 238, 255)
         );
-    }
-
-    #[test]
-    fn transparent_surfaces_keep_authored_ink_when_its_outline_covers_every_host() {
-        let surface = Backdrop {
-            authored: true,
-            ..Backdrop::canvas(Color::TRANSPARENT)
-        };
-        let preferred = Color::rgb(170, 187, 204);
-        assert_eq!(surface.contrast(preferred), 1.0);
-        assert!(
-            (surface.pair_contrast(preferred, BLACK) - preferred.contrast(BLACK).sqrt()).abs()
-                < 1e-12
-        );
-
-        let ink = adapt_ink(
-            RelationInk {
-                color: "#AABBCC",
-                outline: None,
-            },
-            &[surface],
-            GRAPHIC_CONTRAST,
-        );
-        assert_eq!(ink.color, "#AABBCC");
-        assert_eq!(ink.outline, Some(BLACK));
-
-        for background in [BLACK, WHITE] {
-            let solid = Backdrop::canvas(background);
-            assert_eq!(
-                solid.pair_contrast(preferred, BLACK),
-                preferred
-                    .contrast(background)
-                    .max(BLACK.contrast(background))
-            );
-        }
     }
 }

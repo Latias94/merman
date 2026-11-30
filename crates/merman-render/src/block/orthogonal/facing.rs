@@ -2,8 +2,8 @@ use super::{
     Axis, BlockDiagramLayout, BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary,
     BlockShapeGeometry, EdgePlacement, LabelPass, LayoutLabel, OperationLayoutWorkControl, Point,
     Rect, Request, Reservations, Result, RoutePoint, Side, SolvedRequest, Spacing, Terminal, Wall,
-    WallSearch, clear_pair, contact_work, containment, edge_marker_geometry, intersects,
-    is_composite, knot_point, label_box, minimum_pitch, opposite, route_paint,
+    WallSearch, clear_pair, contact_work, containment, intersects, is_composite, knot_point,
+    label_box, minimum_pitch, opposite, route_paint,
 };
 use merman_render_core::route_paint::ObstacleOwner;
 use std::collections::HashMap;
@@ -28,7 +28,7 @@ pub(super) fn place(
     reservations: &mut Reservations,
     captions: &mut [Option<LayoutLabel>],
     solved: &mut [Option<SolvedRequest>],
-    margin: f64,
+    (margin, padding): (f64, f64),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     work.charge_adapter(work.checked_mul(placements.len(), 2)?)?;
@@ -37,15 +37,15 @@ pub(super) fn place(
     let facing: Vec<_> = placements
         .iter()
         .map(|&placement| {
-            let facing = Facing::new(placement, shapes, bounds)?;
+            let facing = Facing::new(placement, shapes, bounds, padding == 0.0)?;
             let group = groups.entry(facing.nodes).or_default();
             group.count += 1;
-            for start in [true, false] {
-                if let Some(marker) =
-                    edge_marker_geometry(&model.edges[placement.occurrence], start)
-                {
-                    group.marker_width = group.marker_width.max(marker.routing.width);
-                }
+            for marker in placement
+                .markers(&model.edges[placement.occurrence])
+                .into_iter()
+                .flatten()
+            {
+                group.marker_width = group.marker_width.max(marker.routing.width);
             }
             Some(facing)
         })
@@ -110,7 +110,7 @@ struct Facing {
     nodes: [u32; 2],
     axis: Axis,
     reverse: bool,
-    composite: bool,
+    short_gaps: bool,
 }
 
 impl Facing {
@@ -118,6 +118,7 @@ impl Facing {
         placement: EdgePlacement,
         shapes: &[BlockShapeGeometry],
         bounds: &[Rect],
+        tight_grid: bool,
     ) -> Option<Self> {
         if placement.enclosure().is_some() || placement.is_loop() {
             return None;
@@ -126,17 +127,17 @@ impl Facing {
         let composite = [a, b]
             .into_iter()
             .any(|node| is_composite(&shapes[node as usize]));
-        if !composite
-            && [a, b].into_iter().all(|node| {
-                matches!(
-                    shapes[node as usize].boundary,
-                    BlockShapeBoundary::Rectangle { .. }
-                )
-            })
-        {
+        let rectangular = [a, b].into_iter().all(|node| {
+            matches!(
+                shapes[node as usize].boundary,
+                BlockShapeBoundary::Rectangle { .. }
+            )
+        });
+        if !composite && rectangular && !tight_grid {
             return None;
         }
-        let axes = std::iter::once(Axis::Horizontal).chain(composite.then_some(Axis::Vertical));
+        let short_gaps = composite || tight_grid && rectangular;
+        let axes = std::iter::once(Axis::Horizontal).chain(short_gaps.then_some(Axis::Vertical));
         for axis in axes {
             let [from, to] = [a, b].map(|body| axis_rect(axis, bounds[body as usize]));
             if from.y0 >= to.y1 || to.y0 >= from.y1 {
@@ -153,7 +154,7 @@ impl Facing {
                 nodes,
                 axis,
                 reverse: nodes[0] != a,
-                composite,
+                short_gaps,
             });
         }
         None
@@ -191,7 +192,10 @@ impl Facing {
                 coordinates(Point::new(along1, across1)),
             )
         };
-        let markers = [!self.reverse, self.reverse].map(|start| edge_marker_geometry(edge, start));
+        let mut markers = placement.markers(edge);
+        if self.reverse {
+            markers.reverse();
+        }
         let LaneGroup {
             count,
             next: rank,
@@ -220,12 +224,7 @@ impl Facing {
             (room / (slots - 1) as f64).min(Spacing::default().port_pitch.max(pitch))
         };
         let mid_lane = low.midpoint(high);
-        let shift = if slots.is_multiple_of(2) && room >= slots as f64 * lane_pitch {
-            lane_pitch / 2.0
-        } else {
-            0.0
-        };
-        let lane = (mid_lane + offset * lane_pitch - shift).clamp(low, high);
+        let lane = (mid_lane + offset * lane_pitch).clamp(low, high);
         work.charge_adapter(work.checked_add(contact_work(shapes[0]), contact_work(shapes[1]))?)?;
         let [a, b] = std::array::from_fn(|slot| {
             Terminal::new(
@@ -290,7 +289,7 @@ impl Facing {
             }
             let [left, right] = [turns[0], -turns[1]];
             if left >= right {
-                if self.composite && label.is_none() {
+                if self.short_gaps && label.is_none() {
                     // The contacts face one another across the exterior gap. A straight
                     // run keeps the shaft out of both bodies even when turn leads cannot fit.
                     let mut bounds = world_bounds;

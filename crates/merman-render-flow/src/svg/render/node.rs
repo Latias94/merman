@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use super::super::*;
 use crate::node_body::RoughBacking;
 use crate::shapes::FlowchartShape;
+use crate::style::node::label_over_node_fill;
 use merman_render_core::svg_output::timing::RenderTiming;
 use merman_render_core::theme_svg::edge_label_background::literal_fill;
 
@@ -90,24 +91,6 @@ pub(in crate::svg::render) struct FlowchartNodeLabelState<'a> {
     pub label_type: &'a str,
     pub dx: f64,
     pub dy: f64,
-}
-
-fn label_over_node_fill(shape: Option<FlowchartShape>) -> bool {
-    match shape {
-        Some(FlowchartShape::Bpmn(shape)) => shape == crate::bpmn::BpmnShape::Activity,
-        Some(
-            FlowchartShape::Icon
-            | FlowchartShape::IconCircle
-            | FlowchartShape::IconRounded
-            | FlowchartShape::IconSquare
-            | FlowchartShape::ImageSquare
-            | FlowchartShape::BraceLeft
-            | FlowchartShape::BraceRight
-            | FlowchartShape::Braces,
-        )
-        | None => false,
-        Some(_) => true,
-    }
 }
 
 #[allow(

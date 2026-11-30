@@ -1,4 +1,4 @@
-use std::fmt::Write as _;
+use std::{borrow::Cow, fmt::Write as _};
 
 use kurbo::{Affine, BezPath, Circle, Ellipse, Rect, Shape};
 use merman_theme_contract::v2::{Elevation, MarkerStyle};
@@ -15,13 +15,16 @@ use merman_render_core::{
     theme_svg::{elevation as elevation_svg, marker as marker_svg},
 };
 
-use super::super::{BlockNativeStyle, BlockShapeBoundary, BlockShapeGeometry};
+use super::super::{
+    BlockEdgeMarkerGeometry, BlockNativeStyle, BlockShapeBoundary, BlockShapeGeometry,
+};
 use super::BlockSvgContext;
 
 pub(super) fn write_markers(
     out: &mut impl SvgOutput,
     id: SvgId<'_>,
     style: MarkerStyle,
+    shoal: bool,
 ) -> Result<()> {
     let arrow = marker_svg::arrow_path(style);
     for kind in [
@@ -38,15 +41,29 @@ pub(super) fn write_markers(
             _ => None,
         };
         if let Some((path, (reference, transform))) = arrow.zip(transform) {
+            let suffix = kind.suffix();
+            let viewbox = BlockEdgeMarkerGeometry::POINT_VIEWBOX;
+            let width = BlockEdgeMarkerGeometry::POINT_WIDTH;
+            let stroke = BlockEdgeMarkerGeometry::POINT_STROKE;
+            let (reference, overflow, cap) = if shoal && style == MarkerStyle::Open {
+                let reference =
+                    marker_svg::open_arrow_ref_x(kind == BaseEdgeMarkerKind::PointStart, viewbox);
+                (
+                    Cow::Owned(fmt(reference).to_string()),
+                    r#" overflow="visible""#,
+                    "stroke-linecap:round;",
+                )
+            } else {
+                (Cow::Borrowed(reference), "", "")
+            };
             let fill = if style == MarkerStyle::Open {
                 "fill:none;"
             } else {
                 ""
             };
-            let suffix = kind.suffix();
             let _ = write!(
                 out,
-                r#"<marker id="{id}_block-{suffix}" class="marker block" viewBox="0 0 10 10" refX="{reference}" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto"><path d="{path}" transform="{transform}" class="arrowMarkerPath" style="stroke-width:1;stroke-dasharray:none;stroke-linejoin:round;{fill}"/></marker>"#,
+                r#"<marker id="{id}_block-{suffix}" class="marker block" viewBox="0 0 {viewbox} {viewbox}" refX="{reference}" refY="5" markerUnits="userSpaceOnUse" markerWidth="{width}" markerHeight="{width}" orient="auto"{overflow}><path d="{path}" transform="{transform}" class="arrowMarkerPath" style="stroke-width:{stroke};stroke-dasharray:none;{cap}stroke-linejoin:round;{fill}"/></marker>"#,
             );
         } else {
             let mut marker = String::new();
