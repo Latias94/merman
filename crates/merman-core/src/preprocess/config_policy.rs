@@ -5,7 +5,7 @@ mod sanitize;
 
 use super::PreprocessedSource;
 #[cfg(feature = "editor-facts")]
-use super::rewrite_order::FrontmatterInsertOrder;
+use super::rewrite_order::{FrontmatterConfigReplacement, FrontmatterInsertOrder};
 #[cfg(feature = "editor-facts")]
 use super::source_config::{SourceAppearanceCapture, SourceAppearanceOwner};
 #[cfg(feature = "editor-facts")]
@@ -539,13 +539,21 @@ pub(super) fn append_frontmatter_evidence(
             let full = source.try_map_span(SourceSpan::new(full.start, full.end))?;
             let body = source.try_map_span(SourceSpan::new(local_body.start, local_body.end))?;
             let insert = SourceSpan::new(body.end, body.end);
+            let config_replacement =
+                captured
+                    .config_replacement
+                    .clone()
+                    .and_then(|mut replacement| {
+                        replacement.value_span = source.try_map_span(replacement.value_span)?;
+                        Some(replacement)
+                    });
             Some(FrontmatterSourceEvidence::new(
                 full,
                 body,
                 captured.indent.clone(),
                 captured.has_config,
                 captured.rewrite_safe,
-                captured.fields.clone(),
+                config_replacement,
                 captured.insert_order.clone(),
             ))
             .map(|frontmatter| (frontmatter, insert))
@@ -600,7 +608,7 @@ pub(super) struct FrontmatterCapture {
     #[cfg(feature = "editor-facts")]
     rewrite_safe: bool,
     #[cfg(feature = "editor-facts")]
-    fields: Option<MermaidConfig>,
+    config_replacement: Option<FrontmatterConfigReplacement>,
     #[cfg(feature = "editor-facts")]
     insert_order: Option<FrontmatterInsertOrder>,
 }
@@ -638,7 +646,7 @@ pub(super) fn process_frontmatter_controlled(
             #[cfg(feature = "editor-facts")]
             rewrite_safe: true,
             #[cfg(feature = "editor-facts")]
-            fields: None,
+            config_replacement: None,
             #[cfg(feature = "editor-facts")]
             insert_order: None,
         });
@@ -666,7 +674,7 @@ pub(super) fn process_frontmatter_controlled(
                 #[cfg(feature = "editor-facts")]
                 rewrite_safe: false,
                 #[cfg(feature = "editor-facts")]
-                fields: None,
+                config_replacement: None,
                 #[cfg(feature = "editor-facts")]
                 insert_order: None,
             });
@@ -680,15 +688,11 @@ pub(super) fn process_frontmatter_controlled(
     #[cfg(feature = "editor-facts")]
     let has_config = parsed.fields.contains_key("config");
     #[cfg(feature = "editor-facts")]
-    let retain_fields = capture_mode.collects() && has_config && decoded.rewrite_safe;
-    #[cfg(not(feature = "editor-facts"))]
-    let retain_fields = false;
+    let config_replacement = decoded.config_replacement.and_then(|replacement| {
+        FrontmatterConfigReplacement::from_yaml_capture(replacement, parsed.display_mode.as_deref())
+    });
 
-    let mut config = if retain_fields {
-        parsed.project_config_values()
-    } else {
-        parsed.take_config_values()
-    };
+    let mut config = parsed.take_config_values();
     sanitize::sanitize_frontmatter_config_controlled(
         config.as_value_mut(),
         admits_extension,
@@ -699,14 +703,6 @@ pub(super) fn process_frontmatter_controlled(
         config.set_value("gantt.displayMode", Value::String(dm));
     }
 
-    #[cfg(feature = "editor-facts")]
-    let fields = if retain_fields {
-        Some(MermaidConfig::from_value(Value::Object(parsed.fields)))
-    } else {
-        crate::json_value::drop_value_nonrecursive(Value::Object(parsed.fields));
-        None
-    };
-    #[cfg(not(feature = "editor-facts"))]
     crate::json_value::drop_value_nonrecursive(Value::Object(parsed.fields));
     control.checkpoint()?;
     Ok(FrontmatterCapture {
@@ -727,7 +723,7 @@ pub(super) fn process_frontmatter_controlled(
         #[cfg(feature = "editor-facts")]
         rewrite_safe: decoded.rewrite_safe,
         #[cfg(feature = "editor-facts")]
-        fields,
+        config_replacement,
         #[cfg(feature = "editor-facts")]
         insert_order,
     })

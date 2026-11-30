@@ -18,10 +18,7 @@ pub use config::{
     parse_frontmatter_yaml_fields_controlled,
 };
 #[cfg(feature = "yaml-editor")]
-pub use config::{
-    decode_frontmatter_with_evidence_controlled, parse_frontmatter_insert_order_json,
-    read_ordered_frontmatter_controlled,
-};
+pub use config::{decode_frontmatter_with_evidence_controlled, parse_frontmatter_order_json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrontmatterByteSpan {

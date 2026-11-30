@@ -124,6 +124,11 @@ let options = AnalysisOptions::default()
 
 Enable `fixes` on the owning package or facade for that example. `FixGeneration::Omit` is the default. Omit and Generate projections reuse the same immutable analysis generation, source maps, and fence identities. Rule filtering and suppression happen before replacement materialization.
 
+Frontmatter source evidence no longer retains a copy of the full YAML document, and
+`FrontmatterSourceEvidence::fields()` has been removed. Inspect the effective configuration through
+the presentation metadata, or use the frontmatter spans to address the original source. The
+init-directive quick fix preserves frontmatter outside the `config` value.
+
 The full distributed CLI and editor/native SDK recipes retain fixes. CLI lint/check and LSP diagnostic publication omit replacement generation; the fix command and LSP code actions request it. Diagnostics-only CLI/Web/Typst profiles omit the capability. A host's broad dependency feature union does not grant fixes to an artifact that did not declare them; bindings retain the typed missing-capability response for unavailable operations. Existing capability identities remain stable, with `fixes` appended as bit 21.
 
 Full source workflows retain their parser dependencies. Removing source ingestion from a graph

@@ -1,8 +1,11 @@
 //! Bounded source construct replay for editor order evidence.
 
+#[cfg(feature = "directive-config")]
 use crate::MappedSource;
+#[cfg(feature = "directive-config")]
 use crate::text::{PreprocessMarkers, cleanup_text_controlled};
 use merman_model::json::ordered::{JsonOrderScope, OrderedJson};
+#[cfg(feature = "directive-config")]
 use merman_model::{OperationControl, OperationControlResult};
 
 pub const MAX_CONFIG_REWRITE_DEPTH: usize = 64;
@@ -13,6 +16,7 @@ pub(crate) fn ordered_yaml_json(json: &str) -> Option<OrderedJson> {
     OrderedJson::deserialize_with_scope(&mut parser, EveryMember).ok()
 }
 
+#[cfg(feature = "directive-config")]
 pub(crate) fn clean_construct(
     text: &str,
     control: &OperationControl,

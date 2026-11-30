@@ -132,13 +132,14 @@ accounting charges a shared allocation once per owning analysis object. Schema 1
 retains linear in-process memory without claiming linear wire size; edit-table deduplication belongs
 to a future schema revision.
 
-Init-directive migration fixes are optional derived artifacts. Captured source-config overrides,
-frontmatter input and materialization, nesting, edit count, and final output have independent
-bounds: 1 MiB config ownership, 1 MiB frontmatter input, 1 MiB materialized YAML, 64 levels, 128
-edits, and 2 MiB of final replacement text. Exceeding a bound suppresses only the fix, never the
-diagnostic. Discovery, YAML parsing, scanning, and output writes are controlled. Scalar formatting
-inside the serializer remains an explicitly bounded atomic region; the output bound does not claim
-an exact peak allocator capacity.
+Init-directive migration fixes are optional derived artifacts. The frontmatter decoder captures
+the existing `config` value's original span and authored order during the same parse. The fix
+replaces that value in place, retaining the other frontmatter bytes. YAML features that would be
+lost inside the replaced value, such as comments or aliases, suppress the fix. Captured overrides
+and frontmatter input are each bounded to 1 MiB. Replacement order evidence, nesting, edit count,
+and output also have independent bounds of 1 MiB, 64 levels, 128 edits, and 2 MiB, respectively.
+Exceeding a bound leaves the diagnostic available. Discovery, YAML parsing, scanning, and output
+writes observe cancellation. The output bound limits text length rather than peak allocator capacity.
 
 The alpha migration intentionally retains no deprecated Rust aliases: `AnalysisResult` became
 `AnalysisGeneration`, `Analyzer::analyze_result` became `Analyzer::analyze_generation`, and the

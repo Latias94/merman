@@ -24,8 +24,8 @@ pub(crate) use merman_core_preprocess::SourceConfigPath;
 #[cfg(feature = "editor-facts")]
 #[doc(hidden)]
 pub use rewrite_order::{
-    FrontmatterInsertOrder, FrontmatterRewrite, SourceConfigRewriteOrder,
-    source_config_rewrite_order_controlled,
+    FrontmatterConfigReplacement, FrontmatterInsertOrder, FrontmatterRewrite,
+    SourceConfigRewriteOrder, source_config_rewrite_order_controlled,
 };
 #[cfg(feature = "editor-facts")]
 pub use source_config::{

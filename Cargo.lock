@@ -2316,7 +2316,6 @@ dependencies = [
  "merman-markup",
  "merman-model",
  "serde",
- "serde-saphyr",
  "serde_json",
  "thiserror 2.0.21",
 ]

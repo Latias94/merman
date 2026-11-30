@@ -1,5 +1,7 @@
 //! Bounded YAML parsing and source-order capture for preprocessed text.
 
+#[cfg(feature = "yaml-editor")]
+mod editor;
 #[path = "grid_config.rs"]
 pub(crate) mod grid_config;
 
@@ -16,6 +18,8 @@ pub use grid_config::{
 #[cfg(feature = "yaml-editor")]
 use crate::SourceConfigPath;
 use crate::grid_coordinate::GridCoordinateField;
+#[cfg(feature = "yaml-editor")]
+use editor::ConfigSlot;
 #[cfg(feature = "yaml-editor")]
 use granit_parser::StructureStyle;
 use granit_parser::{Event, Parser, ScalarStyle, Span, Tag};
@@ -121,6 +125,8 @@ pub struct YamlValueCapture {
     pub keys: Vec<YamlConfigKeyEvidence>,
     #[cfg(feature = "yaml-editor")]
     pub rewrite_safe: bool,
+    #[cfg(feature = "yaml-editor")]
+    pub config_replacement: Option<YamlConfigReplacement>,
 }
 
 /// Ordered JSON text for requested top-level collection fields.
@@ -150,7 +156,7 @@ struct Capture<'a> {
     root_key_order: Option<&'a mut Vec<String>>,
     inline_grid_nonfinite: Option<&'a mut InlineGridNonfinite>,
     grid_placements: bool,
-    #[cfg(feature = "yaml-editor")]
+    #[cfg(all(test, feature = "yaml-editor"))]
     ordered_document: Option<&'a mut String>,
     #[cfg(feature = "yaml-editor")]
     insert_order: Option<InsertOrderCapture<'a>>,
@@ -179,6 +185,14 @@ pub enum YamlInsertOrder {
     Captured(Arc<str>),
     /// The selected routes exceeded the projection budget.
     ExceededBudget,
+}
+
+#[cfg(feature = "yaml-editor")]
+#[derive(Debug, Clone, PartialEq)]
+pub struct YamlConfigReplacement {
+    pub value_span: SourceSpan,
+    pub ordered_config: Arc<str>,
+    pub compatibility: YamlInsertOrder,
 }
 
 #[cfg(feature = "yaml-editor")]
@@ -313,8 +327,8 @@ pub fn parse_yaml_value_with_limits_controlled(
     .value)
 }
 
-#[cfg(feature = "yaml-editor")]
-pub fn parse_yaml_ordered_document_controlled(
+#[cfg(all(test, feature = "yaml-editor"))]
+fn parse_yaml_ordered_document_controlled(
     input: &str,
     max_bytes: usize,
     max_nesting_depth: usize,
@@ -359,6 +373,8 @@ fn parse_yaml_controlled(
             keys: Vec::new(),
             #[cfg(feature = "yaml-editor")]
             rewrite_safe: false,
+            #[cfg(feature = "yaml-editor")]
+            config_replacement: None,
         });
     }
     #[cfg(feature = "yaml-editor")]
@@ -410,6 +426,8 @@ fn parse_yaml_controlled(
             keys,
             #[cfg(feature = "yaml-editor")]
             rewrite_safe: false,
+            #[cfg(feature = "yaml-editor")]
+            config_replacement: None,
         });
     }
 
@@ -449,6 +467,12 @@ impl Capture<'_> {
         let builder = {
             let mut builder = builder;
             builder.frontmatter_appendable = self.insert_order.is_some();
+            if self.keys && input.len() <= crate::directives::MAX_DIRECTIVE_CONFIG_PARSE_BYTES {
+                builder.frontmatter_config_key = self
+                    .insert_order
+                    .as_ref()
+                    .map(|capture| capture.request.insert_key);
+            }
             builder
         };
         builder
@@ -501,13 +525,14 @@ fn project_yaml_capture(
     let (keys, mut rewrite_safe) = builder.take_capture();
     let mut value = builder.finish_controlled(control)?;
     #[cfg(feature = "yaml-editor")]
-    let insert_order = capture
-        .insert_order
-        .filter(|_| builder.frontmatter_appendable);
+    let insert_order = capture.insert_order;
+    #[cfg(feature = "yaml-editor")]
+    let mut config_replacement = None;
     let captured = (|| {
         if !value.as_ref().is_ok_and(Value::is_object) {
             #[cfg(feature = "yaml-editor")]
             if let Some(insert_order) = insert_order
+                && builder.frontmatter_appendable
                 && input.is_empty()
                 && builder.root.is_none()
                 && matches!(&value, Ok(Value::Null))
@@ -517,7 +542,7 @@ fn project_yaml_capture(
             return Ok(Some((YamlCollectionText::new(), None)));
         }
         let mut remaining_json_bytes = builder.materialization_budget;
-        #[cfg(feature = "yaml-editor")]
+        #[cfg(all(test, feature = "yaml-editor"))]
         if let Some(document) = capture.ordered_document
             && let Some(root) = builder.root
         {
@@ -539,23 +564,15 @@ fn project_yaml_capture(
         #[cfg(feature = "yaml-editor")]
         if let Some(insert_order) = insert_order
             && let Ok(Value::Object(fields)) = &value
-            && !fields.contains_key(insert_order.request.insert_key)
         {
             let request = insert_order.request;
-            let mut order = YamlInsertOrder::NoRoutes;
-            for (index, (key, _)) in request.routes.iter().enumerate() {
-                if index.is_multiple_of(64) {
-                    control.checkpoint()?;
-                }
-                if fields.contains_key(*key) {
-                    order = match builder.frontmatter_insert_order(request, control)? {
-                        Some(json) => YamlInsertOrder::Captured(json.into()),
-                        None => YamlInsertOrder::ExceededBudget,
-                    };
-                    break;
-                }
+            if fields.contains_key(request.insert_key) {
+                config_replacement =
+                    builder.config_replacement_controlled(input, request, fields, control)?;
+            } else if builder.frontmatter_appendable {
+                *insert_order.output =
+                    Some(builder.compatibility_order_controlled(request, fields, control)?);
             }
-            *insert_order.output = Some(order);
         }
         let grid_placements = if capture.grid_placements
             && value
@@ -593,6 +610,10 @@ fn project_yaml_capture(
             return Err(cancelled);
         }
     };
+    #[cfg(feature = "yaml-editor")]
+    if value.is_err() {
+        config_replacement = None;
+    }
     Ok(YamlValueCapture {
         value,
         error_span: None,
@@ -602,6 +623,8 @@ fn project_yaml_capture(
         keys,
         #[cfg(feature = "yaml-editor")]
         rewrite_safe,
+        #[cfg(feature = "yaml-editor")]
+        config_replacement,
     })
 }
 
@@ -722,6 +745,12 @@ struct YamlValueBuilder {
     rewrite_safe: bool,
     #[cfg(feature = "yaml-editor")]
     frontmatter_appendable: bool,
+    #[cfg(feature = "yaml-editor")]
+    frontmatter_block_root: bool,
+    #[cfg(feature = "yaml-editor")]
+    frontmatter_config_key: Option<&'static str>,
+    #[cfg(feature = "yaml-editor")]
+    config_slot: Option<ConfigSlot>,
 }
 
 impl YamlValueBuilder {
@@ -759,10 +788,20 @@ impl YamlValueBuilder {
             rewrite_safe: true,
             #[cfg(feature = "yaml-editor")]
             frontmatter_appendable: false,
+            #[cfg(feature = "yaml-editor")]
+            frontmatter_block_root: false,
+            #[cfg(feature = "yaml-editor")]
+            frontmatter_config_key: None,
+            #[cfg(feature = "yaml-editor")]
+            config_slot: None,
         }
     }
 
     fn on_event(&mut self, input: &str, event: Event<'_>, span: Span) -> Result<(), String> {
+        #[cfg(feature = "yaml-editor")]
+        if let Some(slot) = &mut self.config_slot {
+            slot.observe(&event, span, self.stack.len() > 1);
+        }
         match event {
             Event::StreamStart | Event::StreamEnd | Event::DocumentStart(..) => Ok(()),
             Event::DocumentEnd => {
@@ -815,6 +854,16 @@ impl YamlValueBuilder {
                 let role = self.reserve_role()?;
                 let raw = raw.as_ref();
                 let tag = tag.as_deref();
+                #[cfg(feature = "yaml-editor")]
+                if self.frontmatter_block_root
+                    && self.stack.len() == 1
+                    && matches!(role, Role::MappingKey)
+                    && self.frontmatter_config_key == Some(raw)
+                    && anchor_id == 0
+                    && tag.is_none()
+                {
+                    self.config_slot = ConfigSlot::after_key(input, span, style, raw);
+                }
                 let nonfinite = if !matches!(self.grid_root_scope, GridYamlScope::Ignore) {
                     yaml_nonfinite_number(raw).filter(|_| match tag {
                         None => style == ScalarStyle::Plain,
@@ -903,9 +952,10 @@ impl YamlValueBuilder {
                 let role = self.reserve_role()?;
                 let grid_scope = self.grid_scope_for_role(&role);
                 #[cfg(feature = "yaml-editor")]
-                if self.frontmatter_appendable && matches!(role, Role::Root) {
-                    self.frontmatter_appendable =
-                        _style == StructureStyle::Block && span.start.col() == 0;
+                if matches!(role, Role::Root) {
+                    let block_root = _style == StructureStyle::Block && span.start.col() == 0;
+                    self.frontmatter_block_root = block_root && anchor_id == 0 && _tag.is_none();
+                    self.frontmatter_appendable &= block_root;
                 }
                 #[cfg(feature = "yaml-editor")]
                 let path = self.path_for_role(&role);
@@ -1086,6 +1136,14 @@ impl YamlValueBuilder {
                 let key =
                     node_to_mapping_key(&self.arena[node.0], &mut self.remaining_arena_bytes)?;
                 #[cfg(feature = "yaml-editor")]
+                if self.stack.len() > 1
+                    && let Some(slot) = &mut self.config_slot
+                    && (!source_addressable
+                        || !matches!(&key, MappingKey::String { name, rewrite_safe: true, .. } if name != "<<"))
+                {
+                    slot.reject_open_slot();
+                }
+                #[cfg(feature = "yaml-editor")]
                 let mut key = key;
                 #[cfg(feature = "yaml-editor")]
                 if self.capture_keys {
@@ -1153,6 +1211,13 @@ impl YamlValueBuilder {
                 Ok(())
             }
             Role::MappingValue(key) => {
+                #[cfg(feature = "yaml-editor")]
+                if self.stack.len() == 1
+                    && let Some(slot) = &mut self.config_slot
+                    && matches!(&key, MappingKey::String { name, .. } if self.frontmatter_config_key == Some(name))
+                {
+                    slot.finish();
+                }
                 let Some(Frame {
                     container: Container::Mapping { entries, keys, .. },
                     ..
@@ -1377,6 +1442,85 @@ impl YamlValueBuilder {
         }
         *remaining_bytes -= output.len();
         Ok(Some(output))
+    }
+
+    #[cfg(feature = "yaml-editor")]
+    fn config_replacement_controlled(
+        &self,
+        input: &str,
+        request: YamlInsertOrderRequest<'_>,
+        fields: &Map<String, Value>,
+        control: &OperationControl,
+    ) -> OperationControlResult<Option<YamlConfigReplacement>> {
+        let Some(slot) = &self.config_slot else {
+            return Ok(None);
+        };
+        let Some(value_span) = slot.span_controlled(input, control)? else {
+            return Ok(None);
+        };
+        if !fields
+            .get(request.insert_key)
+            .is_some_and(|value| value.is_object() || value.is_null())
+        {
+            return Ok(None);
+        }
+        let Some(root) = self.root else {
+            return Ok(None);
+        };
+        let Some((_, node)) = self.mapping_member(root, request.insert_key, control)? else {
+            return Ok(None);
+        };
+        let max_bytes = request
+            .max_bytes
+            .min(crate::directives::MAX_DIRECTIVE_CONFIG_PARSE_BYTES);
+        let mut ordered_config = String::new();
+        if !append_ordered_yaml_json(
+            &self.arena,
+            JsonTask::Visit(node),
+            &mut ordered_config,
+            max_bytes,
+            request.max_depth.saturating_sub(1),
+            control,
+        )? {
+            return Ok(None);
+        }
+        let compatibility = self.compatibility_order_controlled(
+            YamlInsertOrderRequest {
+                max_bytes: max_bytes - ordered_config.len(),
+                ..request
+            },
+            fields,
+            control,
+        )?;
+        if compatibility == YamlInsertOrder::ExceededBudget {
+            return Ok(None);
+        }
+        Ok(Some(YamlConfigReplacement {
+            value_span,
+            ordered_config: ordered_config.into(),
+            compatibility,
+        }))
+    }
+
+    #[cfg(feature = "yaml-editor")]
+    fn compatibility_order_controlled(
+        &self,
+        request: YamlInsertOrderRequest<'_>,
+        fields: &Map<String, Value>,
+        control: &OperationControl,
+    ) -> OperationControlResult<YamlInsertOrder> {
+        for (index, (key, _)) in request.routes.iter().enumerate() {
+            if index.is_multiple_of(64) {
+                control.checkpoint()?;
+            }
+            if fields.contains_key(*key) {
+                return Ok(match self.frontmatter_insert_order(request, control)? {
+                    Some(json) => YamlInsertOrder::Captured(json.into()),
+                    None => YamlInsertOrder::ExceededBudget,
+                });
+            }
+        }
+        Ok(YamlInsertOrder::NoRoutes)
     }
 
     #[cfg(feature = "yaml-editor")]

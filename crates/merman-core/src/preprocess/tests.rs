@@ -1007,8 +1007,8 @@ fn source_config_evidence_drops_unneeded_frontmatter_field_values() {
     ))
     .source_config;
 
-    assert!(small.frontmatter().expect("frontmatter").fields().is_none());
-    assert!(large.frontmatter().expect("frontmatter").fields().is_none());
+    assert!(small.frontmatter().unwrap().config_replacement().is_none());
+    assert!(large.frontmatter().unwrap().config_replacement().is_none());
     assert_eq!(
         small.estimated_owned_heap_bytes(),
         large.estimated_owned_heap_bytes()
@@ -1017,7 +1017,7 @@ fn source_config_evidence_drops_unneeded_frontmatter_field_values() {
 
 #[cfg(feature = "editor-facts")]
 #[test]
-fn frontmatter_config_admission_preserves_original_editor_fields() {
+fn frontmatter_config_admission_preserves_config_order_evidence() {
     let captured = capture_source_config(concat!(
         "---\nconfig:\n",
         "  flowchart:\n",
@@ -1029,16 +1029,32 @@ fn frontmatter_config_admission_preserves_original_editor_fields() {
         "    filenameIcons: {WidgetFontFamily: 'fa:bell', README.md: false}\n",
         "---\nflowchart TD\nA-->B\n",
     ));
-    let fields = captured
+    let replacement = captured
         .source_config
         .frontmatter()
         .expect("frontmatter evidence")
-        .fields()
-        .expect("authored fields retained")
-        .as_value();
-    assert_eq!(fields["config"]["flowchart"]["maxEdges"], 5);
+        .config_replacement()
+        .expect("authored config order retained");
+    let order = source_config_rewrite_order_controlled(
+        "",
+        FrontmatterRewrite::Replace {
+            frontmatter: replacement,
+            config: &json!({}),
+        },
+        &[],
+        None,
+        1024,
+        MAX_REWRITE_DEPTH,
+        &OperationControl::new(),
+    )
+    .unwrap()
+    .unwrap()
+    .frontmatter_config
+    .unwrap()
+    .value;
+    assert_eq!(order["flowchart"]["maxEdges"], 5);
     assert_eq!(
-        fields["config"]["treeView"]["filenameIcons"]["README.md"].as_bool(),
+        order["treeView"]["filenameIcons"]["README.md"].as_bool(),
         Some(false)
     );
 
@@ -1055,7 +1071,7 @@ fn frontmatter_config_admission_preserves_original_editor_fields() {
 
 #[cfg(feature = "editor-facts")]
 #[test]
-fn frontmatter_rewrite_safety_distinguishes_insertion_from_materialization() {
+fn frontmatter_rewrite_safety_is_local_to_the_config_value() {
     let commented_without_config = capture_source_config(concat!(
         "---\n",
         "# keep this comment\n",
@@ -1083,14 +1099,19 @@ fn frontmatter_rewrite_safety_distinguishes_insertion_from_materialization() {
         "flowchart TD\nA-->B\n",
     ))
     .source_config;
-    assert!(!commented_with_config.rewrite_safe());
+    assert!(commented_with_config.rewrite_safe());
     assert!(
         commented_with_config
             .frontmatter()
             .expect("frontmatter")
-            .fields()
-            .is_none()
+            .config_replacement()
+            .is_some()
     );
+    let commented_config_value = capture_source_config(concat!(
+        "---\nconfig:\n  # keep\n  theme: default\n---\n",
+        "%%{init: { theme: 'dark' }}%%\nflowchart TD\nA-->B\n",
+    ));
+    assert!(!commented_config_value.source_config.rewrite_safe());
 }
 
 #[test]
