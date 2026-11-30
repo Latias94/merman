@@ -159,9 +159,10 @@ pub fn constrain_hachure_fill_to_rect(
     for batch in fill.ops.chunks_mut(64) {
         work_meter.charge_emit_work(batch.len())?;
         for op in batch {
-            for point in op.data.chunks_exact_mut(2) {
-                point[0] = point[0].clamp(bounds.x0, bounds.x1);
-                point[1] = point[1].clamp(bounds.y0, bounds.y1);
+            let (points, _) = op.data.as_chunks_mut::<2>();
+            for [x, y] in points {
+                *x = x.clamp(bounds.x0, bounds.x1);
+                *y = y.clamp(bounds.y0, bounds.y1);
             }
         }
     }
