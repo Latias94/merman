@@ -413,6 +413,8 @@ graphical canvas for any theme. For example,
 An explicit theme ID takes precedence over the selection in `--config-file`. The default
 `--theme-precedence host` also prefers the CLI selection over a source-authored Mermaid theme.
 Use `--theme-precedence source` to let a diagram that declares a Mermaid theme use that theme.
+For `parse`, an explicit `--theme` also overrides the file's theme, while source-authored
+themes keep their normal precedence. `mmdc` follows the upstream `--configFile` precedence.
 Graphical rendering writes theme notices to stderr. Use `--quiet` to suppress them.
 
 ```sh

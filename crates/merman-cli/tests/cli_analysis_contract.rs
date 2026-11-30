@@ -475,6 +475,35 @@ fn cli_lint_reports_markdown_fence_failure_as_json_from_stdin_file_name() {
 }
 
 #[test]
+fn cli_parse_theme_overrides_the_file_and_defers_to_source() {
+    let temporary = tempfile::tempdir().expect("tempdir");
+    let config = temporary.path().join("mermaid.json");
+    std::fs::write(
+        &config,
+        r#"{"theme":"forest","flowchart":{"theme":"dark"}}"#,
+    )
+    .expect("write config");
+    let path = config.to_str().expect("UTF-8 config path");
+    let source = "flowchart LR\nA-->B\n";
+    let authored = "---\nconfig:\n  theme: neutral\n---\nflowchart LR\nA-->B\n";
+    for (selector, input, expected) in [
+        (None, source, "dark"),
+        (Some("base"), source, "base"),
+        (Some("base"), authored, "neutral"),
+    ] {
+        let mut args = vec!["parse", "--meta", "--config-file", path];
+        if let Some(theme) = selector {
+            args.extend(["--theme", theme]);
+        }
+        args.push("-");
+        let output = run_with_stdin(&args, input);
+        assert!(output.status.success(), "stderr: {:?}", output.stderr);
+        let payload: Value = serde_json::from_slice(&output.stdout).expect("parse metadata JSON");
+        assert_eq!(payload["meta"]["effective_config"]["theme"], expected);
+    }
+}
+
+#[test]
 fn cli_parse_meta_reports_javascript_compatible_railroad_repeat_bounds() {
     let huge = "9".repeat(400);
     let source = format!(
