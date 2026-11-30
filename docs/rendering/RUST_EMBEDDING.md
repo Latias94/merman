@@ -189,6 +189,12 @@ Reuse the configured `Renderer` across calls when site configuration and default
 
 `SvgPipeline::resvg_safe()` prepares SVG for the supported resvg/usvg path, including conversion of HTML labels. The CSS override postprocessor is useful when the host deliberately supplies final styles; omit it when those overrides are not part of the integration. Give co-located SVGs IDs that remain unique after `sanitize_svg_id()` normalization. A resvg-compatible artifact does not authorize arbitrary browser navigation or host DOM insertion; browser hosts should use the owning browser admission APIs.
 
+Sequence scopes its generated actor IDs to the diagram, with distinct glyph and control marker IDs
+for the top and mirrored rows. Within a Sequence diagram, `data-id` identifies the participant and
+`data-et` distinguishes the participant from its lifeline. ZenUML participant groups use
+`data-participant` for the source name, and each cloud icon occurrence owns its SVG definitions and
+fragment references.
+
 ## Redraw unchanged source in development builds
 
 Use `Renderer::prepare_source(PrepareSourceRequest::new(source, control))` once and

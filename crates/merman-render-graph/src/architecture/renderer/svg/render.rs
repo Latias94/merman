@@ -358,6 +358,13 @@ pub fn render_architecture_diagram_svg_typed_with_config(
     } = drawing;
 
     let is_empty = model.nodes.is_empty() && model.groups.is_empty() && model.edges.is_empty();
+    #[cfg(feature = "layout-shoal")]
+    let diagram_title = shoal_geometry
+        .and(model.title.as_deref())
+        .map(str::trim)
+        .filter(|title| !title.is_empty());
+    #[cfg(feature = "layout-shoal")]
+    let is_empty = is_empty && diagram_title.is_none();
 
     let mut out = BoundedSvgOutput::new(options.work_meter);
     let root_viewport = &options.viewport;
@@ -523,6 +530,18 @@ pub fn render_architecture_diagram_svg_typed_with_config(
         push_architecture_groups(&mut node_render_ctx, &group_rects, !separate_group_surfaces)?;
     }
 
+    #[cfg(feature = "layout-shoal")]
+    if let Some(title) = diagram_title {
+        push_architecture_diagram_title(
+            &mut out,
+            title,
+            text_measurer,
+            &settings.text_style,
+            native,
+            &mut content_bounds,
+        )?;
+    }
+
     checkpoints.checkpoint()?;
     out.push_str("</svg>\n");
     out.checkpoint()?;
@@ -559,6 +578,84 @@ pub fn render_architecture_diagram_svg_typed_with_config(
     }
 
     Ok(rooted_svg)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn push_architecture_diagram_title(
+    out: &mut impl SvgOutput,
+    title: &str,
+    measurer: &dyn super::TextMeasurer,
+    body_style: &merman_render_core::text::TextStyle,
+    native: Option<&super::super::ArchitectureNativeStyle>,
+    bounds: &mut Option<Bounds>,
+) -> Result<()> {
+    use super::{escape_attr_into, escape_xml_into, fmt};
+    use merman_render_core::text::{
+        svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px,
+    };
+
+    const TITLE_GAP: f64 = 12.0;
+    let mut style = body_style.clone();
+    let weight = native.map_or(700, |theme| theme.title_weight);
+    style.font_weight = Some(weight.to_string());
+    if let Some(theme) = native {
+        style.font_family = Some(theme.title_family.clone());
+    }
+    let (left, right) = measurer.measure_svg_title_bbox_x(title, &style);
+    let (ascent, descent) = svg_text_vertical_extents_px(
+        measurer,
+        title,
+        &style,
+        svg_title_bbox_vertical_extents_px(&style),
+    );
+    let half_width = left.max(right);
+    let ascent = ascent.ceil();
+    let descent = descent.ceil();
+    let (x, y) = bounds.as_ref().map_or((0.0, ascent), |body| {
+        (
+            body.min_x.midpoint(body.max_x),
+            body.min_y - TITLE_GAP - descent,
+        )
+    });
+    extend_bounds(
+        bounds,
+        Bounds {
+            min_x: x - half_width,
+            min_y: y - ascent,
+            max_x: x + half_width,
+            max_y: y + descent,
+        },
+    );
+    let _ = write!(
+        out,
+        r#"<text class="architectureDiagramTitleText" text-anchor="middle" x="{}" y="{}" font-size="{}" font-weight="{weight}""#,
+        fmt(x),
+        fmt(y),
+        fmt(style.font_size),
+    );
+    let width = left + right;
+    if width.is_finite() && width > 0.0 {
+        // Font substitution can otherwise make the browser's title wider than the viewport.
+        let _ = write!(
+            out,
+            r#" textLength="{}" lengthAdjust="spacingAndGlyphs""#,
+            fmt(width),
+        );
+    }
+    if let Some(family) = &style.font_family {
+        out.push_str(r#" font-family=""#);
+        escape_attr_into(out, family);
+        out.push('"');
+    }
+    if let Some(theme) = native {
+        out.push_str(r#" fill=""#);
+        escape_attr_into(out, &theme.title_ink);
+        out.push('"');
+    }
+    out.push('>');
+    escape_xml_into(out, title);
+    out.push_str("</text>");
+    out.checkpoint()
 }
 
 #[cfg(feature = "layout-shoal")]

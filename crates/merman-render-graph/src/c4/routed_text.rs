@@ -92,9 +92,19 @@ fn relation_ink(
         (&block.text, &font.measurement_style)
     };
     let measure = |text: &str| {
-        text_ink(text, 0.0, size, style, ctx.measurer, fit_width, |units| {
-            Ok(ctx.work.charge(units)?)
-        })
+        text_ink(
+            text,
+            0.0,
+            size,
+            style,
+            ctx.measurer,
+            if fit_width {
+                InkWidth::Overhang
+            } else {
+                InkWidth::Symmetric
+            },
+            |units| Ok(ctx.work.charge(units)?),
+        )
     };
     let mut ink = measure(text)?;
     if ctx.conf.wrap && ink.is_some_and(|ink| ink.width() > RELATION_WRAP_WIDTH) {
@@ -148,38 +158,35 @@ pub(super) fn relation_label_plate(
         .flatten()
         .filter_map(|block| match block.render_plan.as_ref()? {
             C4TextRenderPlan::RelationInk(ink) => Some(*ink + Vec2::new(0.0, block.y)),
-            C4TextRenderPlan::Unified(_) => None,
+            C4TextRenderPlan::Unified(_) | C4TextRenderPlan::BoundaryRowWidths(_) => None,
         })
         .reduce(|ink, block| ink.union(block))
         .map(|ink| ink.inflate(PLATE_PAD_X, PLATE_PAD_Y))
 }
 
-pub fn title_ink(boundary: &C4BoundaryLayout, ctx: &C4Measurement<'_>) -> Result<Option<Rect>> {
-    boundary_title_footprint(boundary, ctx.typography, ctx.measurer, |units| {
-        Ok(ctx.work.charge(units)?)
-    })
-}
-
-pub(super) fn boundary_title_footprint(
-    boundary: &C4BoundaryLayout,
-    typography: &C4TypographyThemePlan,
-    measurer: &dyn TextMeasurer,
-    mut charge: impl FnMut(usize) -> Result<()>,
-) -> Result<Option<Rect>> {
-    let fonts = typography.boundary_fonts();
-    let mut measure = |block: &C4TextBlockLayout, font: &C4PreparedFont| {
-        text_ink(
+pub fn title_ink(boundary: &mut C4BoundaryLayout, ctx: &C4Measurement<'_>) -> Result<Option<Rect>> {
+    let fonts = ctx.typography.boundary_fonts();
+    let measure = |block: &mut C4TextBlockLayout, font: &C4PreparedFont| {
+        let mut widths = Vec::new();
+        let bounds = text_ink(
             &block.text,
             block.y,
             font.css_font_size_px.expect("C4 boundary font size"),
             &font.measurement_style,
-            measurer,
-            false,
-            &mut charge,
-        )
+            ctx.measurer,
+            InkWidth::BoundaryRows(&mut widths),
+            |units| Ok(ctx.work.charge(units)?),
+        )?;
+        if bounds.is_some() {
+            block.render_plan = Some(C4TextRenderPlan::BoundaryRowWidths(widths));
+        }
+        Ok::<_, merman_render_core::Error>(bounds)
     };
-    let mut ink = measure(&boundary.label, &fonts.name)?;
-    for (text, font) in [(&boundary.ty, &fonts.ty), (&boundary.descr, &fonts.descr)] {
+    let mut ink = measure(&mut boundary.label, &fonts.name)?;
+    for (text, font) in [
+        (&mut boundary.ty, &fonts.ty),
+        (&mut boundary.descr, &fonts.descr),
+    ] {
         if let Some(block) = text {
             ink = union(ink, measure(block, font)?);
         }
@@ -195,13 +202,19 @@ fn union(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
     }
 }
 
+enum InkWidth<'a> {
+    Symmetric,
+    Overhang,
+    BoundaryRows(&'a mut Vec<f64>),
+}
+
 fn text_ink(
     text: &str,
     y: f64,
     font_size: f64,
     style: &TextStyle,
     measurer: &dyn TextMeasurer,
-    include_overhang: bool,
+    mut width: InkWidth<'_>,
     mut charge: impl FnMut(usize) -> Result<()>,
 ) -> Result<Option<Rect>> {
     if style.font_size <= 0.0 {
@@ -218,11 +231,20 @@ fn text_ink(
     let mut ink = None;
     for (row, content) in rows.iter().enumerate() {
         charge(content.len().saturating_add(1))?;
-        if content.trim().is_empty() {
+        let visible = !content.trim().is_empty();
+        let measured = if visible {
+            measurer.measure_svg_tspan_text_bbox_width_px(content, style)
+        } else {
+            0.0
+        };
+        if let InkWidth::BoundaryRows(widths) = &mut width {
+            widths.push(measured);
+        }
+        if !visible {
             continue;
         }
-        let half_width = measurer.measure_svg_tspan_text_bbox_width_px(content, style) / 2.0;
-        let (left, right) = if include_overhang {
+        let half_width = measured / 2.0;
+        let (left, right) = if matches!(width, InkWidth::Overhang) {
             // SVG centers the advance. Italic and other glyph outlines can extend
             // past the symmetric tspan box that a narrow caption seat has reserved.
             charge(content.len().saturating_add(1))?;

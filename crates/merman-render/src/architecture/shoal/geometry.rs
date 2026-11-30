@@ -13,6 +13,9 @@ use merman_layout_shoal::RoutePoint;
 use merman_layout_shoal::grid::JunctionWires;
 use std::ops::Range;
 
+mod titles;
+pub(super) use titles::seat_group_titles;
+
 fn rect(body: Rect) -> InkRect {
     InkRect::new(body.x, body.y, body.x + body.width, body.y + body.height)
 }

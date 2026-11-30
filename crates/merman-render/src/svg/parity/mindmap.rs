@@ -1,6 +1,6 @@
 use merman_model::{family::DiagramFamilyId, presentation::PresentationConfig};
 use merman_render_core::root_svg::RootedSvg;
-use merman_render_graph::mindmap::{MindmapSvgContext, render_mindmap_diagram_svg_with_title};
+use merman_render_graph::mindmap::{MindmapSvgContext, render_mindmap_diagram_svg_for_target};
 
 use super::SvgExecution;
 use crate::{Result, family::MindmapFamilyArtifact};
@@ -12,7 +12,7 @@ pub(super) fn render_mindmap(
     options: &SvgExecution<'_>,
 ) -> Result<RootedSvg> {
     let diagram_id = options.diagram_id_or("mindmap");
-    render_mindmap_diagram_svg_with_title(
+    render_mindmap_diagram_svg_for_target(
         artifact.semantic(),
         config,
         artifact.layout(),
@@ -25,5 +25,6 @@ pub(super) fn render_mindmap(
             timing: options.timing(),
         },
         title,
+        options.generation == crate::svg::SvgGeneration::Full,
     )
 }

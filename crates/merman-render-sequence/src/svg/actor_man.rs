@@ -47,11 +47,6 @@ fn render_sequence_actor_man(
             node,
             ActorManGlyphPlacement {
                 footer,
-                line_index: if footer {
-                    ctx.model.actor_order.len().saturating_sub(1)
-                } else {
-                    actor_index
-                },
                 actor_index,
                 actor_height: ctx.actor_height,
                 label_box_height: ctx.label_box_height,

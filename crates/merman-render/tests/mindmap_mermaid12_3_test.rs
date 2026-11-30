@@ -186,6 +186,77 @@ fn mindmap_registered_icons_reserve_room_and_scope_internal_ids() {
 }
 
 #[test]
+fn mindmap_only_paints_unregistered_icon_backings_in_mermaid_parity() {
+    use merman_render::svg::{SvgGeneration, SvgOutputProfile};
+    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    for html_labels in [false, true] {
+        let source = format!(
+            "---\nconfig:\n  layout: tidy-tree\n  htmlLabels: {html_labels}\n---\nmindmap\n  root((Merman Core))\n    ::icon(fa fa-cubes)\n    Layout\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        for (generation, native, retain_backing) in [
+            (SvgGeneration::Full, true, false),
+            (SvgGeneration::Static, false, false),
+            (SvgGeneration::Full, false, true),
+        ] {
+            let env = RenderEnvironment::deterministic();
+            let session = if native {
+                env.begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            } else {
+                env.begin_session()
+            }
+            .unwrap();
+            let rendered =
+                family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+                    .unwrap()
+                    .render_svg_for_target(
+                        &SvgRenderOptions::default(),
+                        &SvgDebugOptions::default(),
+                        None,
+                        generation,
+                        SvgOutputProfile::MermaidV12Parity,
+                    )
+                    .unwrap();
+            let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+            if !retain_backing {
+                let mut ids = std::collections::HashSet::new();
+                assert!(
+                    document
+                        .descendants()
+                        .filter_map(|element| element.attribute("id"))
+                        .all(|id| ids.insert(id))
+                );
+            }
+            let root = node(&document, "mindmap-node_0");
+            assert_eq!(
+                root.descendants()
+                    .filter(roxmltree::Node::is_text)
+                    .filter_map(|element| element.text())
+                    .collect::<String>(),
+                "Merman Core"
+            );
+            assert_eq!(
+                root.descendants()
+                    .any(|element| match element.attribute("class") {
+                        Some("labelBkg") => true,
+                        Some("background") if element.has_tag_name("rect") =>
+                            element.attribute("width").is_some(),
+                        _ => false,
+                    }),
+                retain_backing
+            );
+        }
+    }
+}
+
+#[test]
 fn mindmap_mermaid_12_3_neo_default_has_a_square_bottom() {
     // MM-001: defaultMindmapNode.ts selects this topology before browser measurement.
     for (look, quadratic_count) in [("neo", 2), ("classic", 4)] {

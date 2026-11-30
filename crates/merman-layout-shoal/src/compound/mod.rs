@@ -112,6 +112,12 @@ struct Frames {
     dummy_caps: Vec<usize>,
 }
 
+struct ReplacedFrame {
+    level: usize,
+    frame: Option<Frame>,
+    dummy_cap: usize,
+}
+
 #[derive(Debug, PartialEq)]
 struct Drawing {
     output: LayoutOutput,
@@ -189,7 +195,7 @@ impl Frames {
     fn draw(
         &mut self,
         ctx: &Pass<'_>,
-        previous: Option<&Pass<'_>>,
+        mut previous: Option<(&Pass<'_>, &mut Vec<ReplacedFrame>)>,
         expanded: &mut Expanded,
         scoring: Option<(u64, f64)>,
         work: &mut Work<'_>,
@@ -205,7 +211,7 @@ impl Frames {
                 (self.dummy_caps[id] == remaining
                     || (frame.stats.direct_fallback_edges == 0
                         && frame.stats.dummy_nodes <= remaining))
-                    && previous.is_some_and(|previous| {
+                    && previous.as_ref().is_some_and(|(previous, _)| {
                         level.items.iter().all(|&item| {
                             let key = item_index(ctx.graph, item);
                             ctx.items[key] == previous.items[key]
@@ -213,7 +219,12 @@ impl Frames {
                         })
                     })
             });
-            let reusable = reusable_items && same_port_order(ctx, previous.unwrap(), level, work)?;
+            let reusable = if let Some((previous, _)) = previous.as_ref().filter(|_| reusable_items)
+            {
+                same_port_order(ctx, previous, level, work)?
+            } else {
+                false
+            };
             if !reusable {
                 solved_frame = true;
                 let mut options = *ctx.options;
@@ -231,7 +242,20 @@ impl Frames {
                 changed[id] = self.levels[id]
                     .as_ref()
                     .is_none_or(|old| old.bounds != frame.bounds || old.ports != frame.ports);
-                self.levels[id] = Some(frame);
+                if let Some((_, replaced)) = &mut previous {
+                    // Admit the saved slot and its possible restoration before changing it.
+                    work.charge(2)?;
+                    replaced
+                        .try_reserve(1)
+                        .map_err(|_| LayoutError::AllocationLimit)?;
+                    replaced.push(ReplacedFrame {
+                        level: id,
+                        frame: self.levels[id].replace(frame),
+                        dummy_cap: self.dummy_caps[id],
+                    });
+                } else {
+                    self.levels[id] = Some(frame);
+                }
                 self.dummy_caps[id] = remaining;
             }
             let frame = self.levels[id].as_ref().expect("solved level");
@@ -260,10 +284,44 @@ impl Frames {
         }))
     }
 
+    fn consider(
+        &mut self,
+        candidate: &Pass<'_>,
+        baseline: &Pass<'_>,
+        expanded: &mut Expanded,
+        scoring: (u64, f64),
+        work: &mut Work<'_>,
+        keep: impl FnOnce(&Drawing, &mut Work<'_>) -> LayoutResult<bool>,
+    ) -> LayoutResult<Option<Drawing>> {
+        let mut replaced = Vec::new();
+        let result = self
+            .draw(
+                candidate,
+                Some((baseline, &mut replaced)),
+                expanded,
+                Some(scoring),
+                work,
+            )
+            .and_then(|proposed| {
+                let proposed = match proposed {
+                    Some(proposed) if keep(&proposed, work)? => Some(proposed),
+                    _ => None,
+                };
+                work.finish()?;
+                Ok(proposed)
+            });
+        if !matches!(result, Ok(Some(_))) {
+            for old in replaced.into_iter().rev() {
+                self.levels[old.level] = old.frame;
+                self.dummy_caps[old.level] = old.dummy_cap;
+            }
+        }
+        result
+    }
+
     fn try_inner_order(
         &mut self,
         current: &Pass<'_>,
-        previous: &Pass<'_>,
         (output, width_limit): (&LayoutOutput, f64),
         expanded: &mut Expanded,
         work: &mut Work<'_>,
@@ -285,24 +343,22 @@ impl Frames {
             ..*current
         };
         let crossings = output.stats.routed_crossings;
-        let Some(candidate) = self.draw(
+        self.consider(
             &adjusted,
-            Some(previous),
+            current,
             expanded,
-            Some((crossings, width_limit)),
+            (crossings, width_limit),
             work,
-        )?
-        else {
-            return Ok(None);
-        };
-        work.visit(output.groups.len())?;
-        let titles_clear = output
-            .groups
-            .iter()
-            .zip(&candidate.output.groups)
-            .all(|(old, new)| old.title_struck || !new.title_struck);
-        work.finish()?;
-        Ok((titles_clear && improves(&candidate, crossings, width_limit)).then_some(candidate))
+            |candidate, work| {
+                work.visit(output.groups.len())?;
+                let titles_clear = output
+                    .groups
+                    .iter()
+                    .zip(&candidate.output.groups)
+                    .all(|(old, new)| old.title_struck || !new.title_struck);
+                Ok(titles_clear && improves(candidate, crossings, width_limit))
+            },
+        )
     }
 
     fn refine(
@@ -315,21 +371,19 @@ impl Frames {
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         let mut baseline = first;
-        let mut drawn_independently = false;
         let crossings = drawing.output.stats.routed_crossings;
         if proxy_crossings
             .is_some_and(|proxy| crossings > proxy.saturating_add(proxy / 2).saturating_add(4))
         {
-            let alternative = self.draw(
+            let alternative = self.consider(
                 independent,
-                Some(first),
+                first,
                 expanded,
-                Some((crossings, width_limit)),
+                (crossings, width_limit),
                 work,
+                |candidate, _| Ok(improves(candidate, crossings, width_limit)),
             )?;
-            work.finish()?;
-            drawn_independently = true;
-            if let Some(alternative) = alternative.filter(|d| improves(d, crossings, width_limit)) {
+            if let Some(alternative) = alternative {
                 *drawing = alternative;
                 baseline = independent;
             }
@@ -344,41 +398,27 @@ impl Frames {
                 ports: port_keys.as_deref().unwrap_or(baseline.ports),
                 ..*baseline
             };
-            // The cache follows the last trial even when its drawing was rejected.
-            let mut previous = if drawn_independently {
-                independent
-            } else {
-                &current
-            };
             let outer =
                 refine::port_hints(&current, &drawing.output, refine::PortOrder::Outer, work)?;
             let adjusted = outer.as_ref().map(|ports| Pass { ports, ..current });
             if let Some(adjusted) = &adjusted {
-                let alternative = self.draw(
+                let alternative = self.consider(
                     adjusted,
-                    Some(previous),
+                    &current,
                     expanded,
-                    Some((crossings, width_limit)),
+                    (crossings, width_limit),
                     work,
+                    |candidate, _| Ok(improves(candidate, crossings, width_limit)),
                 )?;
-                work.finish()?;
-                if let Some(alternative) =
-                    alternative.filter(|d| improves(d, crossings, width_limit))
-                {
+                if let Some(alternative) = alternative {
                     *drawing = alternative;
                     port_keys = outer;
-                    drawn_independently = false;
                     continue;
                 }
-                previous = adjusted;
             }
-            if let Some(candidate) = self.try_inner_order(
-                &current,
-                previous,
-                (&drawing.output, width_limit),
-                expanded,
-                work,
-            )? {
+            if let Some(candidate) =
+                self.try_inner_order(&current, (&drawing.output, width_limit), expanded, work)?
+            {
                 *drawing = candidate;
             }
             break;

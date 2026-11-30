@@ -10,7 +10,7 @@ use merman_model::OperationPhase;
 use crate::number_format::{CanonicalNumber, canonical_number, canonicalize_number};
 use crate::resources::OperationWorkMeter;
 use crate::svg_css::SvgId;
-use crate::svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput};
+use crate::svg_output::{BoundedSvgOutput, SVG_TYPOGRAPHY_DEFAULTS, SvgOutput, XmlTextOutput};
 use crate::text::{FontStyle, GenericFontFamily};
 use crate::xml::{escape_attr_display, is_xml_1_0_char};
 use crate::{Error, Result};
@@ -386,7 +386,7 @@ impl SceneSvgWriter<'_, '_> {
         let [width, height] = positive_size(viewport.width, viewport.height)?;
         self.elements(1)?;
         self.emit(format_args!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" id="{scope}" viewBox="{view_box}" width="{width}" height="{height}""#
+            r#"<svg xmlns="http://www.w3.org/2000/svg" id="{scope}" viewBox="{view_box}" width="{width}" height="{height}" style="{SVG_TYPOGRAPHY_DEFAULTS}""#
         ))?;
         if scene.metadata.title.is_some() {
             self.emit(format_args!(r#" aria-labelledby="{scope}-scene-title""#))?;

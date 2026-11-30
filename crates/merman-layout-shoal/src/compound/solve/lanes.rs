@@ -681,7 +681,7 @@ fn finish(
         ctx,
         graph,
         &drawing.nodes,
-        &lane_geometry,
+        &mut lane_geometry,
         frames,
         (&mut wires, deferred, !custom),
         work,
@@ -708,10 +708,10 @@ fn finish(
     if options.compact_ranks {
         compact::close(
             &mut drawing,
-            (&mut wires, &mut lane_geometry.rects),
+            &mut wires,
+            &mut lane_geometry,
             ranks,
-            lane_geometry.axes,
-            &options.spacing,
+            ctx,
             work,
         )?;
     }

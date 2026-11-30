@@ -40,11 +40,20 @@ a seed makes a reference reproducible without proving pixel identity with an arb
 Architecture labels lack shared `data-id` attributes, so semantic-label admission uses the direct
 owning edge group and path, rejects ambiguous repeated text, and requires exact label geometry.
 
+Shoal draws the authored diagram title above the final drawing bounds, including exterior edge
+ink. The single-line title uses the measured width in SVG and extends the root viewport.
+Accessible titles and descriptions retain their own SVG nodes. Mermaid-compatible Architecture
+follows the upstream accessibility DOM.
+
 `normalized` in an Architecture fixture name records import provenance, not a separate grammar
 mode or a parser-only exemption. Historical Mermaid 11.12.3 CLI rejections do not classify the
 current corpus. The [input sources](../../fixtures/architecture/) and
 [baseline manifest](../../fixtures/upstream-svgs/architecture/_baseline-manifest.json) own current
 input bytes, inclusion, and provenance; do not recreate an exclusion from the suffix.
+
+Shoal checks group headings against the routed legs through the entire title band. A heading
+moves to a continuous free interval when one fits, and its row widths are carried into SVG.
+If it remains struck, SVG cuts out the shaft at the heading and retains the endpoint markers.
 
 Owners: [parser](../../crates/merman-core-graph/src/architecture.rs),
 [Architecture layout and SVG](../../crates/merman-render-graph/src/architecture/mod.rs),
@@ -82,6 +91,10 @@ have dashed outlines in Shoal and with Theme v2. These modes render relationship
 shared sanitized SVG navigation policy and emit descriptions as SVG titles, including on
 uncaptioned relationships. The classic Mermaid-compatible renderer emits shafts and text as
 siblings, with relationship links and descriptions retained in the semantic model.
+
+Shoal checks the center and both sides of a boundary heading against painted shafts and
+marker bounds. It keeps the center when clear and uses the fewest crossings when every seat
+is occupied. SVG keeps the measured row widths and cuts affected shafts behind struck titles.
 
 Owners: [C4 parser](../../crates/merman-core-graph/src/c4/parse.rs),
 [C4 layout](../../crates/merman-render-graph/src/c4/layout.rs),
@@ -151,6 +164,14 @@ Owners: [HTML typography tests](../../crates/merman-render/tests/class_html_typo
 The [node DOM regressions](../../crates/merman-render/tests/class_mermaid12_dom_test.rs) and
 [source-color tests](../../crates/merman-render/tests/class_source_color_parity_test.rs) own the
 corresponding namespace, link, and output-specific color contracts.
+
+## Cynefin
+
+The generated Mermaid `base` palette with `themeVariables.darkMode: true` retains light domain
+fills and the light canvas. Merman checks inferred label ink against those composited surfaces and
+uses a readable foreground when one color can cover them. Explicit text and label colors remain
+author-controlled. The generated Mermaid theme table remains the reference for resolved source
+values. [SVG tests](../../crates/merman-render/tests/cynefin_svg_test.rs)
 
 ## ER
 
@@ -840,6 +861,10 @@ an explicit zero still overrides the class radius. Owners:
 Markdown delimiters select the upstream text token; they do not add rich Markdown rendering to this
 family's direct SVG text terminals. Font measurement remains subject to the shared headless boundary.
 
+Classic SVG preserves Mermaid's generated point paint with a missing HSL lightness. `ResvgSafe`
+resolves that invalid paint to black on light or unknown surfaces and uses white when the point
+sits on an opaque dark quadrant where black fails contrast. Explicit valid point paints pass through.
+
 Owners: [parser](../../crates/merman-core-structured/src/quadrant_chart.rs),
 [SVG emitter](../../crates/merman-render-charts/src/quadrantchart/svg.rs), and
 [SVG tests](../../crates/merman-render/tests/quadrantchart_svg_test.rs).
@@ -1068,9 +1093,22 @@ Owners: [Tree View parser](../../crates/merman-core-structured/src/tree_view.rs)
 
 ## Wardley
 
-Annotation sizing uses distinct text-length and bbox measurements from the operation's measurer.
-Coincident link endpoints are rejected instead of emitting upstream non-finite geometry. Browser
-font differences remain measurement diagnostics, not a fixture-specific layout rule.
+Links between coincident projected endpoints retain their source, target, dash and flow data in
+the layout. SVG omits the zero-length stroke and its markers and keeps any authored link label
+horizontal near the shared point. The pinned renderer divides by the distance when clipping
+links and placing their labels. [Mermaid link geometry](https://github.com/mermaid-js/mermaid/blob/9f93a44a36e46a36b1379f9de72fb1ee5684ee3f/packages/mermaid/src/diagrams/wardley/wardleyRenderer.ts#L384-L530)
+
+Mermaid theme rendering uses the configured or authored canvas as its viewBox, applies fixed
+label offsets, and requires `annotations [x,y]` to show the legend. Numbered annotation points
+appear with or without that directive. [Canvas](https://github.com/mermaid-js/mermaid/blob/9f93a44a36e46a36b1379f9de72fb1ee5684ee3f/packages/mermaid/src/diagrams/wardley/wardleyRenderer.ts#L80-L88) · [Label offsets](https://github.com/mermaid-js/mermaid/blob/9f93a44a36e46a36b1379f9de72fb1ee5684ee3f/packages/mermaid/src/diagrams/wardley/wardleyRenderer.ts#L779-L823) · [Annotation box](https://github.com/mermaid-js/mermaid/blob/9f93a44a36e46a36b1379f9de72fb1ee5684ee3f/packages/mermaid/src/diagrams/wardley/wardleyRenderer.ts#L825-L955)
+
+Native themes place the default annotation legend below the map when any annotation has text.
+The legend uses the same text-length and bbox measurements and stable numbering as an explicitly
+positioned box. Native layout tries nearby positions for automatic component and link labels
+against measured labels and symbols. Explicit offsets, anchor and note positions, and coordinate
+projection still follow the source. The native SVG viewBox expands around measured text and the
+legend when needed. Crowded maps may retain overlaps where local placement is exhausted, and
+CSS-dependent font sizes and browser-specific text bounds can limit measurement accuracy.
 
 Annotation numbers retain the grammar's binary64 conversion instead of saturating to `u64`.
 Point and annotation-box labels use JavaScript Number text, and numeric box sorting remains stable

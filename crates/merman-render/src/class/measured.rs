@@ -3,4 +3,4 @@
 #[cfg(feature = "layout-shoal")]
 mod shoal;
 #[cfg(feature = "layout-shoal")]
-pub(super) use shoal::measure_for_shoal;
+pub(super) use shoal::{ShoalMeasurement, measure_for_shoal};

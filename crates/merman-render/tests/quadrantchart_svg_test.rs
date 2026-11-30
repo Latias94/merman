@@ -476,10 +476,11 @@ fn native_theme_v2_quadrant_resolves_roles_before_layout_and_preserves_point_ove
         )
         .unwrap();
     let source = concat!(
-        "---\nconfig:\n  quadrantChart:\n    pointLabelFontSize: 13\n---\n",
+        "---\nconfig:\n  quadrantChart:\n    pointLabelFontSize: 13\n    xAxisPosition: bottom\n---\n",
         "quadrantChart\ntitle Value\nx-axis Low --> High\nquadrant-1 First\n",
         "Tail: [0.5, 0.0] radius: 24\n",
         "Native: [0.2, 0.7]\nStyled: [0.75, 0.9] radius: 9, color: #aabbcc\n",
+        "Small: [0.35, 0.0] radius: 3\n",
     );
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
@@ -511,7 +512,7 @@ fn native_theme_v2_quadrant_resolves_roles_before_layout_and_preserves_point_ove
             .unwrap()
     };
     let native_label = find_label("Native");
-    assert_eq!(point_for("Native").attribute("fill"), Some("#54216B"));
+    assert_eq!(point_for("Native").attribute("fill"), Some("#713336"));
     let styled = point_for("Styled");
     assert_eq!(styled.attribute("fill"), Some("#aabbcc"));
     assert_eq!(styled.attribute("r"), Some("9"));
@@ -544,6 +545,11 @@ fn native_theme_v2_quadrant_resolves_roles_before_layout_and_preserves_point_ove
     );
     assert_eq!(
         find_label("Tail").attribute("dominant-baseline"),
+        Some("text-after-edge")
+    );
+    assert!(label_y("Small") < point_y("Small"));
+    assert_eq!(
+        find_label("Small").attribute("dominant-baseline"),
         Some("text-after-edge")
     );
     assert_eq!(native_label.attribute("font-size"), Some("13"));

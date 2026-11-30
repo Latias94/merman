@@ -127,6 +127,218 @@ fn child_and_composite_share_a_short_interior_runway() {
 }
 
 #[test]
+fn composite_and_adjacent_sibling_share_a_short_exterior_runway() {
+    let source = r#"---
+config:
+  layout: shoal
+---
+block-beta
+  columns 3
+  flow<["Deploy Pipeline"]>(right):3
+  block:svc["Backend Services"]:2
+    A["API"] B["Worker"]
+  end
+  C[("Primary DB")]
+  A --> svc
+"#;
+    for (edge, reverse) in [("svc --> C", false), ("C --> svc", true)] {
+        let (model, mut layout, typography, meter) =
+            placed_with_spacing(&format!("{source}{edge}\n"), None, true);
+        let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+        assert!(routes[1].is_some(), "{edge} did not get a Shoal route");
+        let [left, right] = ["svc", "C"].map(|id| {
+            layout
+                .shape_geometries
+                .iter()
+                .find(|shape| shape.id == id)
+                .unwrap()
+        });
+        let points = &layout.edges[1].points;
+        let [left_end, right_end] = if reverse {
+            [points.last().unwrap(), &points[0]]
+        } else {
+            [&points[0], points.last().unwrap()]
+        };
+        let y = left_end.y;
+        let expected_left = left.face_contact(Side::Right, y).unwrap();
+        let expected_right = right.face_contact(Side::Left, y).unwrap();
+        assert!(
+            (to_point(left_end) - to_point(&expected_left)).hypot() < 1e-6,
+            "{edge}: {points:?}"
+        );
+        assert!(
+            (to_point(right_end) - to_point(&expected_right)).hypot() < 1e-6,
+            "{edge}: {points:?}"
+        );
+        assert!(
+            points
+                .iter()
+                .all(|p| p.y == y && (left_end.x..=right_end.x).contains(&p.x))
+        );
+    }
+}
+
+const COMPOSITE_GAP: &str = r#"block-beta
+block:svc["Backend Services"]
+  columns 2
+  A["API"] B["Worker"]
+end
+C["Primary DB"]
+"#;
+
+#[test]
+fn composite_gap_at_the_eight_pixel_roundoff_limit_stays_straight() {
+    let source = format!(
+        "---\nconfig: {{layout: shoal, htmlLabels: false}}\n---\n{}\nsvc --> C\n",
+        COMPOSITE_GAP.replacen("block-beta", "block-beta\ncolumns 2", 1)
+    );
+    let (model, mut layout, typography, meter) = placed_with_spacing(&source, None, true);
+    let [svc, peer] = ["svc", "C"]
+        .map(|id| shape_box(layout.shape_geometries.iter().find(|s| s.id == id).unwrap()));
+    let gap = peer.x0 - svc.x1;
+    assert!(gap < 8.0 && 8.0 - gap < 1e-10, "{gap}");
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    assert!(routes[0].is_some());
+    let [start, end] = layout.edges[0].points.as_slice() else {
+        panic!(
+            "expected a straight exterior run: {:?}",
+            layout.edges[0].points
+        );
+    };
+    assert_eq!((start.x, end.x), (svc.x1, peer.x0));
+    assert_eq!(start.y, end.y);
+}
+
+#[test]
+fn adjacent_composite_gaps_fit_shoal_markers_and_captions_on_both_axes() {
+    for (columns, forward) in [(1, Side::Bottom), (2, Side::Right)] {
+        for (edge, reverse, captioned) in [
+            ("svc --> C", false, false),
+            ("C --> svc", true, false),
+            ("svc <--> C", false, false),
+            ("svc --o C", false, false),
+            ("C --x svc", true, false),
+            ("C -- \"sync\" --> svc", true, true),
+            ("svc -- \"ack\" <--> C", false, true),
+        ] {
+            let body =
+                COMPOSITE_GAP.replacen("block-beta", &format!("block-beta\ncolumns {columns}"), 1);
+            let source =
+                format!("---\nconfig: {{layout: shoal, htmlLabels: false}}\n---\n{body}{edge}\n");
+            let (model, mut layout, typography, meter) = placed_with_spacing(&source, None, true);
+            let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+            let route = routes[0]
+                .as_ref()
+                .unwrap_or_else(|| panic!("{columns}: {edge}"));
+            let link = &layout.edges[0];
+            let [front, back] = if reverse {
+                [opposite(forward), forward]
+            } else {
+                [forward, opposite(forward)]
+            };
+            let arms = [&link.points[0], link.points.last().unwrap()];
+            let direction = normal(forward);
+            let along = |p: &LayoutPoint| to_point(p).to_vec2().dot(direction);
+            let range = [
+                along(arms[0]).min(along(arms[1])),
+                along(arms[0]).max(along(arms[1])),
+            ];
+            let inside_gap = |rect: Rect| {
+                let projected = [rect.origin(), Point::new(rect.x1, rect.y1)]
+                    .map(|point| point.to_vec2().dot(direction));
+                range[0] <= projected[0] + 1e-8 && projected[1] <= range[1] + 1e-8
+            };
+            let path = BezPath::from_svg(&route.path).unwrap();
+            assert!(
+                inside_gap(path.bounding_box()),
+                "{columns}: {edge}: {}",
+                route.path
+            );
+            assert_simple_orthogonal(edge, &link.points);
+            for (slot, (id, side)) in [(&link.from, front), (&link.to, back)]
+                .into_iter()
+                .enumerate()
+            {
+                let shape = layout
+                    .shape_geometries
+                    .iter()
+                    .find(|shape| &shape.id == id)
+                    .unwrap();
+                let contact = to_point(arms[slot]);
+                let on_face = shape
+                    .face_contact(side, across_coordinate(contact, side))
+                    .unwrap();
+                assert!(
+                    (contact - to_point(&on_face)).hypot() < 1e-8,
+                    "{columns}: {edge} misses {id}"
+                );
+                if let Some(marker) = edge_marker_geometry(&model.edges[0], slot == 0) {
+                    let ink =
+                        marker_bounds(marker, to_point(&route.marker_refs[slot]), normal(side));
+                    assert!(
+                        inside_gap(ink),
+                        "{columns}: {edge} marker leaves the gap: {ink:?}"
+                    );
+                    if let Some(label) = &link.label {
+                        assert!(
+                            !intersects(ink, label_box(label)),
+                            "{columns}: {edge} marker overlaps caption"
+                        );
+                    }
+                }
+            }
+            assert_eq!(link.label.is_some(), captioned);
+            if let Some(label) = &link.label {
+                assert!(
+                    inside_gap(label_box(label)),
+                    "{columns}: {edge} caption leaves the gap"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fixed_gap_too_short_for_a_marker_routes_around_the_composite() {
+    let source = format!(
+        "---\nconfig: {{layout: shoal, htmlLabels: false}}\n---\n{}\nsvc --o C\n",
+        COMPOSITE_GAP.replacen("block-beta", "block-beta\ncolumns 1", 1)
+    );
+    let (model, mut layout, typography, meter) = placed(&source);
+    let [svc, peer] = ["svc", "C"]
+        .map(|id| shape_box(layout.shape_geometries.iter().find(|s| s.id == id).unwrap()));
+    let marker = edge_marker_geometry(&model.edges[0], false).unwrap();
+    assert!(peer.y0 - svc.y1 < marker.routing.depth);
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    let route = routes[0].as_ref().expect("an exterior detour");
+    let points = &layout.edges[0].points;
+    assert!(points.len() > 2);
+    assert_simple_orthogonal("svc --o C", points);
+    let path = BezPath::from_svg(&route.path).unwrap();
+    let interior = svc.inflate(-1e-8, -1e-8);
+    for segment in path.segments() {
+        assert!(!interior.contains(segment.start()) && !interior.contains(segment.end()));
+        assert!(
+            interior.path_segments(0.0).all(|side| {
+                segment
+                    .intersect_line(Line::new(side.start(), side.end()))
+                    .is_empty()
+            }),
+            "{}",
+            route.path
+        );
+    }
+    let last = points.len() - 1;
+    let outward = to_point(&points[last - 1]) - to_point(&points[last]);
+    let ink = marker_bounds(
+        marker,
+        to_point(&route.marker_refs[1]),
+        outward / outward.hypot(),
+    );
+    assert!(!intersects(ink, interior), "{ink:?} enters {interior:?}");
+}
+
+#[test]
 fn descendant_routes_inside_its_ancestor_and_around_siblings_and_title() {
     let source = concat!(
         "---\nconfig: {layout: shoal, block: {padding: 26}}\n---\n",
@@ -933,6 +1145,91 @@ block-beta
     }
 }
 
+#[test]
+fn tighter_batch_retry_keeps_first_pass_marker_walls() {
+    let terminal =
+        |(x, y), (ax, ay), side: Side, marker: Option<BlockEdgeMarkerGeometry>| Terminal {
+            contact: RoutePoint::new(x, y, side.axis()),
+            side,
+            anchor: RoutePoint::new(ax, ay, side.axis()),
+            reference: Point::new(x, y)
+                + normal(side) * marker.map_or(0.0, |mark| mark.routing.trim),
+            marker,
+            inward: false,
+        };
+    let point_end = BlockEdgeMarkerGeometry::from_kind(BaseEdgeMarkerKind::PointEnd);
+    let marked = terminal((8.0, 0.0), (-2.0, 0.0), Side::Left, point_end);
+    let ink = marked.marker_bounds().unwrap();
+    let request = |occurrence, bodies, ends| Request {
+        placement: EdgePlacement {
+            occurrence,
+            index: occurrence,
+            bodies,
+            enclosing_slot: None,
+            exterior_composites: [None; 2],
+        },
+        ends,
+        label: None,
+    };
+    let requests = vec![
+        request(
+            0,
+            [0, 1],
+            [
+                terminal((-40.0, 0.0), (-32.0, 0.0), Side::Right, None),
+                marked,
+            ],
+        ),
+        request(
+            1,
+            [2, 3],
+            [
+                terminal((3.0, -24.0), (3.0, -16.0), Side::Bottom, None),
+                terminal((5.0, 24.0), (5.0, 16.0), Side::Top, None),
+            ],
+        ),
+    ];
+    // The extra node halo covers request 1's first anchor only in the first pass.
+    let walls = [Wall {
+        rect: Rect::new(-5.0, -25.0, 15.0, -19.0),
+        owner: ObstacleOwner::Node(2),
+    }];
+    let mut solved = [None, None];
+    let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::constrained()));
+    let mut work = OperationLayoutWorkControl::new(meter);
+    solve_requests(
+        requests,
+        &walls,
+        (4.0, RouteStyle::Linear),
+        true,
+        (&[], &[]),
+        &mut solved,
+        &mut work,
+    )
+    .unwrap();
+    assert!(solved[0].is_some());
+    let retry = solved[1]
+        .as_ref()
+        .expect("the second pass has room to detour");
+    assert!(
+        retry.points.windows(2).all(|leg| {
+            !intersects(
+                Rect::from_points(knot_point(leg[0]), knot_point(leg[1])),
+                ink,
+            )
+        }),
+        "retry crosses the first marker: {:?}",
+        retry.points
+    );
+}
+
+#[test]
+fn duplicate_face_contacts_do_not_hide_zero() {
+    let retries = retry_contacts([-10.0, 30.0], 6.0, 10.0);
+    let contacts: Vec<_> = face_contacts(10.0, None, retries, None, None).collect();
+    assert_eq!(contacts, [10.0, 0.0, 20.0, -4.0, 24.0]);
+}
+
 fn facing_ports(connections: &str) {
     let source = format!(
         "block\n  columns 1\n  A[\"First wide block\"]\n  space\n  B[\"Second wide block\"]\n{connections}"
@@ -1091,6 +1388,7 @@ fn restoring_failed_routes_evicts_conflicts_without_stale_markers() {
                 occurrence,
                 bodies: [0, 1],
                 enclosing_slot: None,
+                exterior_composites: [None; 2],
             },
             ends,
             label: None,

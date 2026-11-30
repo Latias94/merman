@@ -386,6 +386,17 @@ fn native_sequence_reserves_long_signal_note_and_self_message_spans() {
     assert!(c - a > short_c - short_a + 100.0);
     assert!(label.x - label.width / 2.0 > a && label.x + label.width / 2.0 < c);
 
+    // Hiding Unused makes the signal endpoints adjacent after source margins were measured.
+    let newly_adjacent = render_case(format!("B->>A: {prose}\nB->>C: Commit"));
+    let [(a, _), (b, _), _] = actors_for(&newly_adjacent);
+    let signal = newly_adjacent
+        .edges
+        .iter()
+        .find(|edge| edge.id.starts_with("msg-") && edge.from == "B" && edge.to == "A")
+        .unwrap();
+    let label = signal.label.as_ref().unwrap();
+    assert!(label.x - label.width / 2.0 > a && label.x + label.width / 2.0 < b);
+
     let note = render_case(format!(
         "A->>B: Ping\nB->>C: Commit\nNote over A,C: {prose}"
     ));

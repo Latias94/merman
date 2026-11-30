@@ -92,7 +92,8 @@ pub(super) fn render_sequence_actor_popup_menus(
 
         let _ = write!(
             out,
-            r##"<g id="actor{idx}_popup" class="actorPopupMenu" display="{display}">"##,
+            r##"<g id="{diagram_id}-actor{idx}_popup" class="actorPopupMenu" display="{display}">"##,
+            diagram_id = escape_attr_display(label_ctx.diagram_id),
             idx = actor_cnt,
             display = escape_attr(popup_display),
         );

@@ -46,11 +46,7 @@ pub(super) fn write_marker(
         out,
         r#" style="stroke-width:{};stroke-dasharray:0;stroke-linecap:round;stroke-linejoin:round;{}"/></marker></defs>"#,
         fmt(marker.stroke_width),
-        if marker.is_open_point() {
-            "fill:none;"
-        } else {
-            ""
-        },
+        if marker.is_hollow() { "fill:none;" } else { "" },
     );
     format!("url(#{id})")
 }

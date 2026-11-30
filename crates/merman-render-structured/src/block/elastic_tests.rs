@@ -7,7 +7,9 @@ use merman_render_core::{
     text::{DeterministicTextMeasurer, TextMeasurer, TextMetrics, TextStyle},
 };
 
-use super::{BlockDiagramLayout, prepare_block_layout, prepare_shoal_block_layout};
+use super::{
+    BlockDiagramLayout, BlockShapeBoundary, prepare_block_layout, prepare_shoal_block_layout,
+};
 
 fn layouts(source: &str, measurer: &dyn TextMeasurer) -> (BlockDiagramLayout, BlockDiagramLayout) {
     let parsed = merman_core::MermaidEngine::new()
@@ -59,6 +61,34 @@ fn tall_composites_do_not_set_the_height_of_leaf_only_rows() {
     assert_near(node(&shoal, "A").height, node(&shoal, "One").height);
     assert!(node(&shoal, "A").height < node(&shoal, "Side").height);
     assert_near(row_gap(&shoal, "Group", "A"), 8.0);
+}
+
+#[test]
+fn double_circle_reserves_its_inner_ring_for_the_measured_label() {
+    let (_, shoal) = layouts(
+        "---\nconfig: {layout: shoal, htmlLabels: false}\n---\nblock\nA(((\"I<br/>I<br/>I<br/>I\")))\n",
+        &DeterministicTextMeasurer::default(),
+    );
+    let block = node(&shoal, "A");
+    let label_corner = block
+        .label_width
+        .unwrap()
+        .hypot(block.label_height.unwrap())
+        / 2.0;
+    let BlockShapeBoundary::DoubleCircle {
+        outer_radius,
+        inner_radius,
+        ..
+    } = shoal.shape_geometries[0].boundary
+    else {
+        panic!("expected a double circle");
+    };
+    assert!(
+        inner_radius >= label_corner,
+        "label corner {label_corner} exceeds the inner radius {inner_radius}"
+    );
+    assert_near(outer_radius - inner_radius, 5.0);
+    assert!(2.0 * outer_radius <= block.width && 2.0 * outer_radius <= block.height);
 }
 
 #[test]

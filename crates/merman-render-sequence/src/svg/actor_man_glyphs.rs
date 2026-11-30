@@ -6,7 +6,6 @@ use merman_model::families::sequence::SequenceActor;
 
 pub(super) struct ActorManGlyphPlacement<'a> {
     pub(super) footer: bool,
-    pub(super) line_index: usize,
     pub(super) actor_index: usize,
     pub(super) actor_height: f64,
     pub(super) label_box_height: f64,
@@ -41,7 +40,7 @@ pub(super) fn write_actor_man_glyph(
             actor_height: placement.actor_height,
             label_box_height: placement.label_box_height,
             footer: placement.footer,
-            line_index: placement.line_index,
+            line_index: placement.actor_index,
             diagram_id: placement.diagram_id,
             bands,
             classic_label_center_y,

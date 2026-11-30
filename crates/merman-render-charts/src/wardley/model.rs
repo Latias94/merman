@@ -1,4 +1,5 @@
 use merman_model::families::wardley::WardleySourceStrategy;
+use merman_render_core::Bounds;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -240,6 +241,9 @@ pub struct WardleyArrowLayout {
 pub struct WardleyDiagramLayout {
     pub width: f64,
     pub height: f64,
+    /// Native viewport extents when visible content extends beyond the map canvas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<Bounds>,
     pub use_max_width: bool,
     pub padding: f64,
     pub chart_width: f64,

@@ -329,6 +329,85 @@ fn shoal_state_fit_width_turns_bars_and_preserves_note_sides() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_state_fit_width_turns_classic_bars_inside_note_groups() {
+    use kurbo::{BezPath, Shape};
+    use merman_render::LayoutAdaptation;
+
+    let natural = LayoutOptions::headless_svg_defaults();
+    let fitted = natural
+        .clone()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(560.0, 900.0);
+    let wide = fitted.clone().with_container_size(1_800.0, 900.0);
+    for direction in ["LR", "RL"] {
+        let source = format!(
+            "---\nconfig: {{layout: shoal, htmlLabels: false}}\n---\n\
+             stateDiagram-v2\ndirection {direction}\n\
+             state \"Validate draft request\" as Validate\n\
+             state Fan <<fork>>\nstate Combined <<join>>\n\
+             state \"Collect supporting documents\" as Collect\n\
+             state \"Verify requester account\" as Verify\n\
+             state \"Submit final decision\" as Submit\n\
+             [*] --> Validate\nValidate --> Fan\nFan --> Collect\nFan --> Verify\n\
+             Collect --> Combined\nVerify --> Combined\nCombined --> Submit\nSubmit --> [*]\n\
+             note right of Fan: Split\nnote left of Combined: Merge\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        for (turned, options) in [(false, &natural), (false, &wide), (true, &fitted)] {
+            let session = RenderEnvironment::deterministic().begin_session().unwrap();
+            let artifact = family::prepare(parsed.presentation(), options, session).unwrap();
+            let layout: StateDiagramLayout = serde_json::from_value(
+                artifact.layout_json().unwrap()["layout"]["StateDiagramV2"].clone(),
+            )
+            .unwrap();
+            let node = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+            if turned {
+                assert!(node("Validate").y < node("Submit").y, "{direction}");
+                let observation = artifact.layout_adaptation().unwrap();
+                assert!(!observation.overflowed(), "{direction}: {observation:?}");
+            }
+            let svg = artifact
+                .render_svg(&Default::default(), &Default::default())
+                .unwrap();
+            let document = roxmltree::Document::parse(svg.svg()).unwrap();
+            for (id, note_side) in [("Fan", 1.0), ("Combined", -1.0)] {
+                let bar = node(id);
+                let painted = document
+                    .descendants()
+                    .find(|element| element.attribute("data-id") == Some(id))
+                    .unwrap()
+                    .descendants()
+                    .find(|element| element.has_tag_name("path"))
+                    .unwrap();
+                let bounds = BezPath::from_svg(painted.attribute("d").unwrap())
+                    .unwrap()
+                    .bounding_box();
+                assert_eq!(bar.width > bar.height, turned, "{direction}: {bar:?}");
+                assert!(
+                    (bounds.width() - bar.width).abs() < 1e-6,
+                    "{direction}: {id}"
+                );
+                assert!(
+                    (bounds.height() - bar.height).abs() < 1e-6,
+                    "{direction}: {id}"
+                );
+                let note_prefix = format!("{id}----note-");
+                let note = layout
+                    .nodes
+                    .iter()
+                    .find(|node| node.id.starts_with(&note_prefix))
+                    .unwrap();
+                assert!(note_side * (note.x - bar.x) > (note.width + bar.width) / 2.0);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_state_preserves_the_inherited_direction_of_a_composite_with_a_note() {
     let layout = layout_state_from_text(
         "---\nconfig:\n  layout: shoal\n---\nstateDiagram-v2\ndirection TB\n\

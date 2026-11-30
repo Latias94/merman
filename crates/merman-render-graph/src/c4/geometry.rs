@@ -26,6 +26,8 @@ pub(crate) enum C4TextRenderPlan {
     /// Measured relation text bounds relative to the block's baseline.
     #[cfg(feature = "layout-shoal")]
     RelationInk(kurbo::Rect),
+    #[cfg(feature = "layout-shoal")]
+    BoundaryRowWidths(Vec<f64>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +41,16 @@ pub struct C4TextBlockLayout {
     /// serialized C4 layout retain their historical representation.
     #[serde(skip)]
     pub(crate) render_plan: Option<C4TextRenderPlan>,
+}
+
+impl C4TextBlockLayout {
+    pub(super) fn boundary_row_widths(&self) -> &[f64] {
+        #[cfg(feature = "layout-shoal")]
+        if let Some(C4TextRenderPlan::BoundaryRowWidths(widths)) = &self.render_plan {
+            return widths;
+        }
+        &[]
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

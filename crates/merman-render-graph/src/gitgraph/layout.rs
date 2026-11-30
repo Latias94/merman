@@ -14,7 +14,8 @@ use merman_render_core::{
 
 use super::{
     GitGraphArrowLayout, GitGraphBranchLayout, GitGraphCommitLayout, GitGraphDiagramLayout,
-    GitGraphTypographyThemePlan, tags::PADDING_Y,
+    GitGraphNativeStyle, GitGraphTypographyThemePlan,
+    tags::{GitGraphTagSize, PADDING_X, PADDING_Y},
 };
 
 pub(super) fn resolve_gitgraph_title<'a>(
@@ -277,15 +278,8 @@ fn native_vertical_bypass_lane(
     lane
 }
 
-fn native_lr_tag_lead(typography: &GitGraphTypographyThemePlan, tags: &[String]) -> f64 {
-    let Some(native) = typography.native().filter(|_| !tags.is_empty()) else {
-        return 0.0;
-    };
-    let size = typography.native_tag_stack_size(tags);
-    LAYOUT_OFFSET
-        + size.lr_tip_offset()
-        + (native.stroke_width + native.connector_width) / 2.0
-        + PADDING_Y
+fn native_lr_tag_lead(native: &GitGraphNativeStyle, size: GitGraphTagSize) -> f64 {
+    LAYOUT_OFFSET + size.lr_tip_offset() + native.tag_stroke_clearance() + PADDING_Y
 }
 
 fn native_arrow_path(
@@ -385,9 +379,10 @@ fn draw_arrow(
         .get(color_branch.as_str())
         .copied()
         .unwrap_or(0) as i64;
-    let d = if routing.typography.native().is_some() {
-        let lead = if !vertical && towards_later_branch {
-            native_lr_tag_lead(routing.typography, &commit_b.tags)
+    let d = if let Some(native) = routing.typography.native() {
+        let lead = if !vertical && towards_later_branch && !commit_b.tags.is_empty() {
+            let size = routing.typography.native_tag_stack_size(&commit_b.tags);
+            native_lr_tag_lead(native, size)
         } else {
             0.0
         };
@@ -875,6 +870,7 @@ pub(super) fn layout_gitgraph_diagram_typed(
     }
 
     let mut commit_pos: HashMap<&str, CommitPosition> = HashMap::new();
+    let mut lr_tag_right_edges: HashMap<&str, f64> = HashMap::new();
     let mut commits: Vec<GitGraphCommitLayout> = Vec::new();
     let mut max_pos: f64 = 0.0;
     let mut cur_pos = commit_axis_start_pos(&direction);
@@ -915,21 +911,28 @@ pub(super) fn layout_gitgraph_diagram_typed(
             });
         };
 
-        if !vertical {
-            let lead = native_lr_tag_lead(typography_theme, &commit.tags);
-            if lead > 0.0 {
-                let y = gitgraph_lr_branch_spine_y(branch_lane, use_redux_geometry);
-                for parent in commit
-                    .parents
-                    .iter()
-                    .filter_map(|id| commit_pos.get(id.as_str()))
-                {
-                    if parent.y < y {
-                        // Leave room outside the tag tip for the turn and the source bullet.
-                        cur_pos = cur_pos.max(parent.x + lead + COMMIT_RADIUS - LAYOUT_OFFSET);
-                    }
+        if let Some(native) = native.filter(|_| !vertical && !commit.tags.is_empty()) {
+            let size = typography_theme.native_tag_stack_size(&commit.tags);
+            let lead = native_lr_tag_lead(native, size);
+            let y = gitgraph_lr_branch_spine_y(branch_lane, use_redux_geometry);
+            for parent in commit
+                .parents
+                .iter()
+                .filter_map(|id| commit_pos.get(id.as_str()))
+            {
+                if parent.y < y {
+                    // Leave room outside the tag tip for the turn and the source bullet.
+                    cur_pos = cur_pos.max(parent.x + lead + COMMIT_RADIUS - LAYOUT_OFFSET);
                 }
             }
+
+            let branch = commit.branch.as_str();
+            if let Some(&right) = lr_tag_right_edges.get(branch) {
+                // Keep the last stack's outline across intervening untagged commits.
+                cur_pos =
+                    cur_pos.max(right + size.lr_tip_offset() + native.stroke_width + PADDING_X);
+            }
+            lr_tag_right_edges.insert(branch, size.lr_right_edge(cur_pos + LAYOUT_OFFSET));
         }
 
         let pos_with_offset = if mirror_parallel_bt_axis {

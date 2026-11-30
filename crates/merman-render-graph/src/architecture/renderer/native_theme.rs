@@ -15,6 +15,12 @@ pub struct ArchitectureNativeStyle {
     pub(crate) node_stroke: String,
     pub(crate) text_ink: String,
     pub(crate) icon_ink: String,
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) title_family: String,
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) title_weight: u16,
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) title_ink: String,
     pub(crate) stroke_width: f64,
     pub radius: f64,
     pub group_radius: f64,
@@ -35,11 +41,17 @@ impl ArchitectureNativeStyle {
     pub(super) fn resolve(theme: &FamilyTheme, config: &PresentationConfig) -> Self {
         let typography = &theme.typography;
         let roles = &theme.roles;
-        let body_family = ["themeVariables.fontFamily", "fontFamily"]
+        let authored_font = ["themeVariables.fontFamily", "fontFamily"]
             .into_iter()
             .filter_map(|path| authored(config, &[path]))
-            .find_map(merman_render_core::config::normalized_config_font_family)
+            .find_map(merman_render_core::config::normalized_config_font_family);
+        #[cfg(feature = "layout-shoal")]
+        let title_family = authored_font
+            .clone()
+            .unwrap_or_else(|| font_family_css(typography.stack(typography.title_family)));
+        let body_family = authored_font
             .unwrap_or_else(|| font_family_css(typography.stack(typography.body_family)));
+        let authored_ink = authored(config, &["themeVariables.textColor"]);
         let size = config
             .explicit_config_owns_path("architecture.fontSize")
             .then(|| {
@@ -77,9 +89,14 @@ impl ArchitectureNativeStyle {
                 || roles.stroke_border.first_color().to_string(),
                 str::to_owned,
             ),
-            text_ink: authored(config, &["themeVariables.textColor"])
-                .map_or_else(|| roles.text_primary.to_string(), str::to_owned),
+            text_ink: authored_ink.map_or_else(|| roles.text_primary.to_string(), str::to_owned),
             icon_ink: roles.text_title.to_string(),
+            #[cfg(feature = "layout-shoal")]
+            title_family,
+            #[cfg(feature = "layout-shoal")]
+            title_weight: typography.title_weight,
+            #[cfg(feature = "layout-shoal")]
+            title_ink: authored_ink.map_or_else(|| roles.text_title.to_string(), str::to_owned),
             stroke_width: theme.form.stroke_width,
             radius: theme.form.radius,
             group_radius: theme.form.container_radius,

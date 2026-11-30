@@ -754,6 +754,69 @@ mod tests {
     }
 
     #[test]
+    fn width_trials_score_child_shapes_on_the_enclosing_flow_within_a_fixed_scope() {
+        let mut wrapper = GroupSpec::new(0);
+        wrapper.direction = Some(Direction::Right);
+        wrapper.width_turn_direction = Some(Direction::Right);
+        wrapper.flow_relative_children_follow_parent = true;
+        let mut bar = NodeSpec::new(
+            Size {
+                width: 10.0,
+                height: 300.0,
+            },
+            0,
+        );
+        bar.parent = Some(GroupId(0));
+        bar.flow_relative_axis = Some(Axis::Horizontal);
+        let mut note = NodeSpec::new(
+            Size {
+                width: 52.0,
+                height: 36.0,
+            },
+            1,
+        );
+        note.parent = bar.parent;
+        let graph = Graph {
+            direction: Direction::Right,
+            nodes: vec![bar, note],
+            groups: vec![wrapper],
+            edges: vec![EdgeSpec::new(NodeId(0).into(), NodeId(1).into())],
+            ..Default::default()
+        };
+        let options = |allow_turn| Options {
+            width_policy: WidthPolicy::FitWidth {
+                max_width: 40.0,
+                allow_turn,
+                turn_breakpoint: 640.0,
+                fold_wide_ranks: false,
+            },
+            ..Default::default()
+        };
+        let turned_candidate = {
+            let mut graph = graph.clone();
+            let options = Options::default();
+            turn_down(
+                &mut graph,
+                &options,
+                &mut Work::new(&mut crate::NoopWorkControl),
+            )
+            .unwrap();
+            crate::layout(&graph, &options).unwrap()
+        };
+        assert_eq!(
+            turned_candidate.groups[0].effective_direction,
+            Direction::Right
+        );
+        assert_eq!(turned_candidate.nodes[0].width, 300.0);
+        assert!(turned_candidate.nodes[0].center().x < turned_candidate.nodes[1].center().x);
+        let best = crate::layout(&graph, &options(true)).unwrap();
+        let unturned = crate::layout(&graph, &options(false)).unwrap();
+        assert_eq!(best.direction, Direction::Right);
+        assert_eq!(best.bounds, unturned.bounds);
+        assert!(best.bounds.width < turned_candidate.bounds.width);
+    }
+
+    #[test]
     fn a_width_turn_maps_perpendicular_face_hints_on_flow_relative_nodes() {
         for (direction, offset) in [(Direction::Right, 12.), (Direction::Left, -12.)] {
             for mode in [None, Some(Direction::Down), Some(direction)] {

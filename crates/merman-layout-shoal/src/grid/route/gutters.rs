@@ -243,9 +243,14 @@ impl CardSkip {
         }
         let last = track_index(along, hi, work)? - 1;
         let across = gutters[1 - axis];
-        let [a, b] = [a[1 - axis], b[1 - axis]].map(|[lo, hi]| lo.midpoint(hi));
-        let at = track_index(across, a.min(b), work)?;
-        if at == 0 || across.get(at).is_none_or(|&track| track <= a.max(b)) {
+        let [[a_lo, a_hi], [b_lo, b_hi]] = [a[1 - axis], b[1 - axis]];
+        if a_lo >= b_hi || b_lo >= a_hi {
+            return Ok(None);
+        }
+        // Column gutters from another row band can lie inside these endpoints.
+        let before = track_index(across, a_lo.min(b_lo), work)?;
+        let after = track_index(across, a_hi.max(b_hi).next_up(), work)?;
+        if before == 0 || after == across.len() {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -254,8 +259,8 @@ impl CardSkip {
             } else {
                 [along[last], along[first]]
             },
-            tracks: [across[at - 1], across[at]],
-            exterior: [at == 1, at + 1 == across.len()],
+            tracks: [across[before - 1], across[after]],
+            exterior: [before == 1, after + 1 == across.len()],
         }))
     }
 

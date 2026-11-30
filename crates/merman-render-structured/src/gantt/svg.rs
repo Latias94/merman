@@ -65,11 +65,13 @@ fn gantt_insert_before_width(base: &str, insert: &str) -> String {
 fn render_gantt_axis_ticks(
     out: &mut impl SvgOutput,
     ticks: &[GanttAxisTickLayout],
+    label_visibility: &[bool],
     left_padding: f64,
     tick_size: f64,
     with_dy: bool,
 ) -> Result<()> {
-    for t in ticks {
+    let (label_y, dy) = if with_dy { ("3", "1em") } else { ("-3", "0em") };
+    for (index, t) in ticks.iter().enumerate() {
         let tx = (t.x - left_padding) + 0.5;
         let _ = write!(
             out,
@@ -83,16 +85,10 @@ fn render_gantt_axis_ticks(
             fmt(tick_size)
         );
         out.checkpoint()?;
-        if with_dy {
+        if label_visibility.get(index) != Some(&false) {
             let _ = write!(
                 out,
-                r##"<text fill="#000" y="3" dy="1em" stroke="none" font-size="10" style="text-anchor: middle;">{}</text>"##,
-                escape_xml(&t.label)
-            );
-        } else {
-            let _ = write!(
-                out,
-                r##"<text fill="#000" y="-3" dy="0em" stroke="none" font-size="10" style="text-anchor: middle;">{}</text>"##,
+                r##"<text fill="#000" y="{label_y}" dy="{dy}" stroke="none" font-size="10" style="text-anchor: middle;">{}</text>"##,
                 escape_xml(&t.label)
             );
         }
@@ -107,6 +103,7 @@ fn render_gantt_axis_group(
     out: &mut impl SvgOutput,
     layout: &GanttDiagramLayout,
     ticks: &[GanttAxisTickLayout],
+    label_visibility: &[bool],
     y: f64,
     with_dy: bool,
 ) -> Result<()> {
@@ -141,7 +138,14 @@ fn render_gantt_axis_group(
     );
     out.checkpoint()?;
 
-    render_gantt_axis_ticks(out, ticks, layout.left_padding, tick_size, with_dy)?;
+    render_gantt_axis_ticks(
+        out,
+        ticks,
+        label_visibility,
+        layout.left_padding,
+        tick_size,
+        with_dy,
+    )?;
 
     out.push_str("</g>");
     out.checkpoint()
@@ -162,9 +166,9 @@ fn gantt_native_css(diagram_id: SvgId<'_>, native: &GanttNativeStyle, body_famil
          #{id} .grid path{{stroke-width:0;}}\
          #{id} .today{{fill:none;stroke:{today};stroke-width:2px;}}\
          #{id} .task{{stroke-width:{bar_stroke_width};}}\
-         #{id} .taskText,#{id} .vertText{{text-anchor:middle;}}\
          #{id} .sectionTitle,#{id} .taskTextOutsideRight{{text-anchor:start;}}\
          #{id} .taskTextOutsideLeft{{text-anchor:end;}}\
+         #{id} .taskText,#{id} .vertText{{text-anchor:middle;}}\
          #{id} .clickable{{cursor:pointer;font-weight:bold;}}\
          #{id} .milestoneText{{font-style:italic;}}\
          #{id} .sectionTitle{{fill:{title_color};}}\
@@ -396,14 +400,24 @@ pub fn render_gantt_svg(
         out.checkpoint()?;
     }
 
+    // Both axes use the same time scale and text styling.
+    let label_visibility = style.axis_label_visibility();
     let bottom_axis_y = h - layout.top_padding;
-    render_gantt_axis_group(&mut out, layout, &layout.bottom_ticks, bottom_axis_y, true)?;
+    render_gantt_axis_group(
+        &mut out,
+        layout,
+        &layout.bottom_ticks,
+        label_visibility,
+        bottom_axis_y,
+        true,
+    )?;
 
     if layout.top_axis {
         render_gantt_axis_group(
             &mut out,
             layout,
             &layout.top_ticks,
+            label_visibility,
             layout.top_padding,
             false,
         )?;
@@ -756,7 +770,7 @@ mod tests {
             .collect::<Vec<_>>();
         let mut out = RejectAfterFirstWrite::default();
 
-        let error = render_gantt_axis_ticks(&mut out, &ticks, 75.0, -115.0, true)
+        let error = render_gantt_axis_ticks(&mut out, &ticks, &[], 75.0, -115.0, true)
             .expect_err("the rejecting sink must stop Gantt axis rendering");
 
         assert!(matches!(

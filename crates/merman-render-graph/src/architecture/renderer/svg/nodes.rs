@@ -17,7 +17,7 @@ use super::icons::{
 };
 #[cfg(feature = "layout-shoal")]
 use super::labels::write_architecture_centered_text;
-use super::labels::{write_architecture_service_title, write_svg_text_lines};
+use super::labels::{write_architecture_service_title, write_svg_text_lines_with_widths};
 use super::settings::ArchitectureRenderSettings;
 use super::{SvgDiagramId, SvgOutput, escape_attr_into, fmt};
 
@@ -626,7 +626,12 @@ pub(super) fn push_architecture_groups<'a, O: SvgOutput>(
                     super::write_geometry_attrs(out, "cluster-label", grp.id);
                 }
                 out.push_str(r#"><g><rect class="background" style="stroke: none"/>"#);
-                write_svg_text_lines(out, lines);
+                let widths = &[][..];
+                #[cfg(feature = "layout-shoal")]
+                let widths = ctx.shoal.map_or(widths, |geometry| {
+                    geometry.group_title_row_widths(group_index)
+                });
+                write_svg_text_lines_with_widths(out, lines, widths);
                 out.push_str("</g></g>");
             }
 

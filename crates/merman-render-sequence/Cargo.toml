@@ -34,6 +34,7 @@ diagram-zenuml = [
     "dep:pulldown-cmark",
     "merman-core/diagram-zenuml",
     "merman-model/diagram-zenuml",
+    "merman-render-core/icon-registry",
     "merman-render-core/root-svg",
     "merman-render-core/text-layout",
     "merman-render-core/theme-elevation",

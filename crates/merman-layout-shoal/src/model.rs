@@ -447,6 +447,9 @@ pub struct GroupSpec {
     pub direction: Option<Direction>,
     /// Optional direction for this scope when FitWidth turns the root vertical.
     pub width_turn_direction: Option<Direction>,
+    /// Align flow-relative child shapes to the enclosing scope while routing in this scope.
+    #[doc(hidden)]
+    pub flow_relative_children_follow_parent: bool,
     pub padding: Insets,
     pub title: Option<Size>,
     pub title_position: TitlePosition,

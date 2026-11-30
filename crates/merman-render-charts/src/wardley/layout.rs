@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use merman_model::families::wardley::{
-    WardleyDiagramModel, WardleyFlowDirection, WardleySourceStrategy,
+    WardleyAnnotation, WardleyDiagramModel, WardleyFlowDirection, WardleySourceStrategy,
 };
 use merman_render_core::config::{config_bool, config_f64_or};
 use merman_render_core::{Error, Result};
@@ -464,6 +464,105 @@ fn build_arrow(
     }
 }
 
+pub(super) fn build_annotations_box(
+    annotations: &[WardleyAnnotation],
+    font_size: f64,
+    mut measure_annotation: impl FnMut(&str, f64, WardleyAnnotationMeasurement) -> f64,
+    position_box: impl FnOnce(f64, f64) -> WardleyPointLayout,
+) -> WardleyAnnotationsBoxLayout {
+    let padding = 10.0;
+    let line_height = font_size + 5.0;
+    let mut sorted_annotations: Vec<_> = annotations
+        .iter()
+        // JavaScript's `filter((a) => a.text)` also excludes the empty string.
+        .filter(|annotation| {
+            annotation
+                .text
+                .as_deref()
+                .is_some_and(|text| !text.is_empty())
+        })
+        .collect();
+    // The upstream comparator subtracts Numbers; NaN (Infinity - Infinity) is equal.
+    // Stable sorting retains authored order for rounded ties and overflowing integers.
+    sorted_annotations.sort_by(|left, right| {
+        (left.number - right.number)
+            .partial_cmp(&0.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    if sorted_annotations.is_empty() {
+        return WardleyAnnotationsBoxLayout {
+            rect: None,
+            lines: Vec::new(),
+            padding,
+            line_height,
+            font_size,
+            max_text_width: 0.0,
+            max_text_height: 0.0,
+        };
+    }
+
+    let line_texts: Vec<String> = sorted_annotations
+        .iter()
+        .map(|annotation| {
+            format!(
+                "{}. {}",
+                ryu_js::Buffer::new().format(annotation.number),
+                annotation.text.as_deref().unwrap_or_default()
+            )
+        })
+        .collect();
+    let mut max_text_width: f64 = 0.0;
+    let mut max_text_height: f64 = 0.0;
+    for text in &line_texts {
+        max_text_width = max_text_width.max(measure_annotation(
+            text,
+            font_size,
+            WardleyAnnotationMeasurement::ComputedLength,
+        ));
+        max_text_height = max_text_height.max(measure_annotation(
+            text,
+            font_size,
+            WardleyAnnotationMeasurement::RawBboxHeight,
+        ));
+    }
+
+    // The extra 105px buffer follows the pinned Mermaid renderer.
+    let box_width = max_text_width + padding * 2.0 + 105.0;
+    let box_height = line_texts.len() as f64 * line_height + padding * 2.0 + max_text_height / 2.0;
+    let WardleyPointLayout { x: box_x, y: box_y } = position_box(box_width, box_height);
+    let lines = line_texts
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| {
+            text_layout(
+                text,
+                box_x + padding,
+                box_y + padding + (index + 1) as f64 * line_height,
+                font_size,
+                WardleyFontWeight::Normal,
+                WardleyTextAnchor::Start,
+                Some(WardleyDominantBaseline::Middle),
+            )
+        })
+        .collect();
+    WardleyAnnotationsBoxLayout {
+        rect: Some(WardleyRectLayout {
+            x: box_x,
+            y: box_y,
+            width: box_width,
+            height: box_height,
+            corner_radius: 4.0,
+        }),
+        lines,
+        padding,
+        line_height,
+        font_size,
+        max_text_width,
+        max_text_height,
+    }
+}
+
 /// Projects a typed map and measures annotation lines in sorted order.
 ///
 /// The caller supplies the resolved typography and the operation's selected measurement route.
@@ -627,14 +726,15 @@ pub fn layout_wardley_diagram_typed(
         let dx = target.x - source.x;
         let dy = target.y - source.y;
         let distance = dx.hypot(dy);
-        if distance == 0.0 || !distance.is_finite() {
+        if !distance.is_finite() {
             return Err(Error::InvalidModel {
                 message: format!(
-                    "wardley link `{}` -> `{}` has coincident or non-finite projected endpoints",
+                    "wardley link `{}` -> `{}` has non-finite projected endpoints",
                     link.source, link.target
                 ),
             });
         }
+        let direction = (distance > 0.0).then(|| (dx / distance, dy / distance));
         let source_radius = if source_node.is_pipeline_parent {
             square_size / 2.0_f64.sqrt()
         } else {
@@ -645,12 +745,15 @@ pub fn layout_wardley_diagram_typed(
         } else {
             settings.node_radius
         };
-        let line = WardleyLineLayout {
-            x1: source.x + dx / distance * source_radius,
-            y1: source.y + dy / distance * source_radius,
-            x2: target.x - dx / distance * target_radius,
-            y2: target.y - dy / distance * target_radius,
-        };
+        let line = direction.map_or_else(
+            || WardleyLineLayout::between(source, target),
+            |(ux, uy)| WardleyLineLayout {
+                x1: source.x + ux * source_radius,
+                y1: source.y + uy * source_radius,
+                x2: target.x - ux * target_radius,
+                y2: target.y - uy * target_radius,
+            },
+        );
         let markers = match link.flow {
             Some(WardleyFlowDirection::Forward) => WardleyFlowMarkersLayout {
                 start: false,
@@ -674,12 +777,23 @@ pub fn layout_wardley_diagram_typed(
             .as_deref()
             .filter(|label| !label.is_empty())
             .map(|label| {
-                let x = (source.x + target.x) / 2.0 + dy / distance * 8.0;
-                let y = (source.y + target.y) / 2.0 - dx / distance * 8.0;
-                let mut angle = dy.atan2(dx).to_degrees();
-                if !(-90.0..=90.0).contains(&angle) {
-                    angle += 180.0;
-                }
+                let (x, y) = direction.map_or_else(
+                    || {
+                        let mut radius = source_radius.max(target_radius);
+                        if source_node.source_strategy.is_some()
+                            || target_node.source_strategy.is_some()
+                        {
+                            radius = radius.max(settings.node_radius * 2.0);
+                        }
+                        (source.x, source.y - radius - 8.0)
+                    },
+                    |(ux, uy)| {
+                        (
+                            (source.x + target.x) / 2.0 + uy * 8.0,
+                            (source.y + target.y) / 2.0 - ux * 8.0,
+                        )
+                    },
+                );
                 let mut layout = text_layout(
                     label,
                     x,
@@ -689,10 +803,16 @@ pub fn layout_wardley_diagram_typed(
                     WardleyTextAnchor::Middle,
                     Some(WardleyDominantBaseline::Middle),
                 );
-                layout.rotation = Some(WardleyRotationLayout {
-                    degrees: angle,
-                    cx: x,
-                    cy: y,
+                layout.rotation = direction.map(|_| {
+                    let mut degrees = dy.atan2(dx).to_degrees();
+                    if !(-90.0..=90.0).contains(&degrees) {
+                        degrees += 180.0;
+                    }
+                    WardleyRotationLayout {
+                        degrees,
+                        cx: x,
+                        cy: y,
+                    }
                 });
                 layout
             });
@@ -875,112 +995,27 @@ pub fn layout_wardley_diagram_typed(
         })
         .collect();
 
-    let annotations_box = if model.annotations.is_empty() {
-        None
-    } else {
-        model.annotations_box.map(|position| {
-            let padding = 10.0;
-            let font_size = overrides.font_sizes.fixed_px.unwrap_or(11.0);
-            let line_height = font_size + 5.0;
-            let mut sorted_annotations: Vec<_> = model
-                .annotations
-                .iter()
-                // JavaScript's `filter((a) => a.text)` also excludes the empty string.
-                .filter(|annotation| {
-                    annotation
-                        .text
-                        .as_deref()
-                        .is_some_and(|text| !text.is_empty())
-                })
-                .collect();
-            // The upstream comparator subtracts Numbers; NaN (Infinity - Infinity) is equal.
-            // Stable sorting retains authored order for rounded ties and overflowing integers.
-            sorted_annotations.sort_by(|left, right| {
-                (left.number - right.number)
-                    .partial_cmp(&0.0)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-
-            if sorted_annotations.is_empty() {
-                return WardleyAnnotationsBoxLayout {
-                    rect: None,
-                    lines: Vec::new(),
-                    padding,
-                    line_height,
-                    font_size,
-                    max_text_width: 0.0,
-                    max_text_height: 0.0,
-                };
-            }
-
-            let line_texts: Vec<String> = sorted_annotations
-                .iter()
-                .map(|annotation| {
-                    format!(
-                        "{}. {}",
-                        ryu_js::Buffer::new().format(annotation.number),
-                        annotation.text.as_deref().unwrap_or_default()
-                    )
-                })
-                .collect();
-            let mut max_text_width: f64 = 0.0;
-            let mut max_text_height: f64 = 0.0;
-            for text in &line_texts {
-                max_text_width = max_text_width.max(measure_annotation(
-                    text,
-                    font_size,
-                    WardleyAnnotationMeasurement::ComputedLength,
-                ));
-                max_text_height = max_text_height.max(measure_annotation(
-                    text,
-                    font_size,
-                    WardleyAnnotationMeasurement::RawBboxHeight,
-                ));
-            }
-
-            // `+ 105` is pinned Mermaid 11.16 renderer behavior, not a local sizing heuristic.
-            let box_width = max_text_width + padding * 2.0 + 105.0;
-            let box_height =
-                line_texts.len() as f64 * line_height + padding * 2.0 + max_text_height / 2.0;
+    let annotations_box = model
+        .annotations_box
+        .filter(|_| !model.annotations.is_empty())
+        .map(|position| {
             let projected = project_point(position.x, position.y);
-            let min_x = settings.padding;
-            let max_x = width - settings.padding - box_width;
-            let min_y = settings.padding;
-            let max_y = height - settings.padding - box_height;
-            let box_x = projected.x.min(max_x).max(min_x);
-            let box_y = projected.y.min(max_y).max(min_y);
-            let lines = line_texts
-                .into_iter()
-                .enumerate()
-                .map(|(index, text)| {
-                    text_layout(
-                        text,
-                        box_x + padding,
-                        box_y + padding + (index + 1) as f64 * line_height,
-                        font_size,
-                        WardleyFontWeight::Normal,
-                        WardleyTextAnchor::Start,
-                        Some(WardleyDominantBaseline::Middle),
-                    )
-                })
-                .collect();
-            WardleyAnnotationsBoxLayout {
-                rect: Some(WardleyRectLayout {
-                    x: box_x,
-                    y: box_y,
-                    width: box_width,
-                    height: box_height,
-                    corner_radius: 4.0,
-                }),
-                lines,
-                padding,
-                line_height,
-                font_size,
-                max_text_width,
-                max_text_height,
-            }
-        })
-    };
+            build_annotations_box(
+                &model.annotations,
+                overrides.font_sizes.fixed_px.unwrap_or(11.0),
+                &mut measure_annotation,
+                |box_width, box_height| WardleyPointLayout {
+                    x: projected
+                        .x
+                        .min(width - settings.padding - box_width)
+                        .max(settings.padding),
+                    y: projected
+                        .y
+                        .min(height - settings.padding - box_height)
+                        .max(settings.padding),
+                },
+            )
+        });
 
     let notes = model
         .notes
@@ -1026,6 +1061,7 @@ pub fn layout_wardley_diagram_typed(
     let mut layout = WardleyDiagramLayout {
         width,
         height,
+        bounds: None,
         use_max_width: settings.use_max_width,
         padding: settings.padding,
         chart_width,

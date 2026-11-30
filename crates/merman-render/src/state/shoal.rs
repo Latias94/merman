@@ -17,6 +17,7 @@ use crate::graph_layout::ir::{
     RoutePoint, Side, Size, SolvedGraph, TitlePosition, direction_from_rank,
 };
 use crate::graph_layout::placement::layered as placement;
+use crate::graph_layout::shoal_bridge::GroupDirectionHint;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{
     Bounds, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, StateDiagramLayout,
@@ -45,7 +46,7 @@ struct MeasuredState<'a> {
     profiles: Vec<ShapePortProfile>,
     terminal_nodes: Vec<usize>,
     flow_relative_nodes: Vec<(usize, Axis)>,
-    width_turn_group_directions: Vec<(u32, Direction)>,
+    width_turn_groups: Vec<GroupDirectionHint>,
 }
 
 pub(super) fn layout_state_diagram_shoal(
@@ -80,7 +81,7 @@ pub(super) fn layout_state_diagram_shoal(
         placement::Constraints {
             split_incoming_ports: &input.terminal_nodes,
             flow_relative_nodes: &input.flow_relative_nodes,
-            width_turn_group_directions: &input.width_turn_group_directions,
+            width_turn_groups: &input.width_turn_groups,
             allow_turn: true,
             viewport_x_outset: STATE_VIEWPORT_PADDING + canvas_padding,
             ..Default::default()
@@ -269,18 +270,22 @@ fn measure<'a>(
     }
     let width_turn_candidates =
         fit_width && matches!(graph.direction, Direction::Left | Direction::Right);
-    let mut width_turn_group_directions = Vec::new();
+    let mut width_turn_groups = Vec::new();
     if width_turn_candidates {
         work.charge_adapter(note_groups.len())?;
-        width_turn_group_directions
+        width_turn_groups
             .try_reserve_exact(note_groups.len())
             .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
     }
     for &wrapper in note_groups.values() {
         work.charge_adapter(0)?;
         if width_turn_candidates {
-            // The left/right note relation is horizontal after the outer flow turns vertical.
-            width_turn_group_directions.push((wrapper, Direction::Right));
+            // The annotation stays beside its owner. Bars inside the wrapper turn with the flow.
+            width_turn_groups.push(GroupDirectionHint {
+                ordinal: wrapper,
+                width_turn_direction: Direction::Right,
+                flow_relative_children_follow_parent: true,
+            });
         }
         // State encodes `left of` as note -> owner and `right of` as owner -> note.
         let wrapper = &mut graph.groups[wrapper as usize];
@@ -403,15 +408,11 @@ fn measure<'a>(
                 group_directions[group as usize].unwrap_or(graph.direction)
             });
             if width_turn_candidates {
-                let local_direction = parent
-                    .filter(|&group| groups[group as usize].node.shape == "noteGroup")
-                    .and_then(|group| graph.groups[group as usize].direction)
-                    .unwrap_or(direction);
                 work.charge_adapter(1)?;
                 flow_relative_nodes.try_reserve(1).map_err(|_| {
                     work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
                 })?;
-                let axis = match local_direction {
+                let axis = match direction {
                     Direction::Left | Direction::Right => Axis::Horizontal,
                     Direction::Down | Direction::Up => Axis::Vertical,
                 };
@@ -459,7 +460,7 @@ fn measure<'a>(
         profiles,
         terminal_nodes,
         flow_relative_nodes,
-        width_turn_group_directions,
+        width_turn_groups,
     })
 }
 

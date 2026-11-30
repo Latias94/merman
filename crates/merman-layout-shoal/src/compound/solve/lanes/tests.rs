@@ -117,6 +117,87 @@ fn blocked_cross_lane_elbows_use_an_available_shell_rail() {
 }
 
 #[test]
+fn outer_handoffs_center_titles_in_the_widened_shell() {
+    let mut graph = swimlane(&[0, 1], &[(0, 1)]);
+    let mut options = orthogonal();
+    options.spacing.node = 16.0;
+    for group in &mut graph.groups {
+        group.title = Some(Size {
+            width: 12.0,
+            height: 10.0,
+        });
+    }
+    for direction in DIRECTIONS {
+        graph.direction = direction;
+        let axes = Axes::new(direction);
+        for (lane, side) in axes.cross.into_iter().enumerate() {
+            let hint = PortSideHint::Side(side);
+            graph.edges[0].source_port = hint;
+            graph.edges[0].target_port = hint;
+            let drawing = layout(&graph, &options).unwrap();
+            let route = &drawing.edges[0];
+            assert_eq!(route.points.len(), 4, "{direction:?} {side:?}: {route:?}");
+            let shell = &drawing.groups[lane];
+            let breadth = |rect: Rect| {
+                cross(
+                    axes.start,
+                    Point {
+                        x: rect.width,
+                        y: rect.height,
+                    },
+                )
+            };
+            let other = &drawing.groups[1 - lane];
+            assert!(breadth(shell.rect) > breadth(other.rect));
+            let at = shell.title_center.unwrap();
+            assert_eq!(axes.along(at), axes.along(other.title_center.unwrap()));
+            let title = cross(axes.start, at);
+            let center = cross(axes.start, shell.rect.center());
+            assert!(
+                (title - center).abs() < 1e-9,
+                "{direction:?} {side:?}: title {title}, center {center}"
+            );
+        }
+    }
+}
+
+#[test]
+fn outer_handoff_keeps_the_original_shell_when_the_moved_title_hits_a_marker() {
+    let mut graph = swimlane(&[0, 1], &[(0, 1)]);
+    let title = Size {
+        width: 40.0,
+        height: 10.0,
+    };
+    for group in &mut graph.groups {
+        group.title = Some(title);
+    }
+    let edge = &mut graph.edges[0];
+    edge.source_port = PortSideHint::Side(Side::Left);
+    edge.target_port = edge.source_port;
+    edge.start_marker = MarkerMetrics {
+        length: 8.0,
+        width: 112.0,
+    };
+    let mut options = orthogonal();
+    options.spacing.node = 16.0;
+    let drawing = layout(&graph, &options).unwrap();
+    let shell = &drawing.groups[0];
+    assert_eq!(shell.rect.width, drawing.groups[1].rect.width);
+    let route = &drawing.edges[0];
+    let marker = crate::geom::Bounds::marker(
+        point(route.points[0]),
+        route.ports.0,
+        graph.edges[0].start_marker,
+    );
+    let header = crate::geom::Bounds::centered(shell.title_center.unwrap(), title);
+    assert!(!marker.overlaps(header));
+
+    graph.groups[0].title = None;
+    let clear = layout(&graph, &options).unwrap();
+    assert!(clear.groups[0].rect.width > shell.rect.width);
+}
+
+#[test]
 fn accepted_long_handoffs_release_ranked_waypoints() {
     use crate::RankConstraint;
 
@@ -373,6 +454,121 @@ fn close_compacts_only_empty_turn_free_transition_depth() {
     let full = layout(&graph, &options).unwrap();
     options.compact_ranks = true;
     assert_eq!(layout(&graph, &options).unwrap(), full);
+}
+
+#[test]
+fn rank_compaction_keeps_the_shared_minimum_lane_depth() {
+    let mut graph = swimlane(&[0, 0], &[(0, 1)]);
+    graph.edges[0].min_rank_span = 4;
+    graph.groups.push(GroupSpec::new(1));
+    graph.lane_order.push(GroupId(1));
+    for direction in DIRECTIONS {
+        graph.direction = direction;
+        graph.groups[1].min_size = Size::default();
+        let axes = Axes::new(direction);
+        let mut options = orthogonal();
+        let full = layout(&graph, &options).unwrap();
+        let minimum = depth(axes.start, full.bounds) - 20.0;
+        let size = axes.physical(0.0, minimum);
+        graph.groups[1].min_size = Size {
+            width: size.x,
+            height: size.y,
+        };
+        options.compact_ranks = true;
+        let drawing = layout(&graph, &options).unwrap();
+        for group in drawing.groups {
+            let rect = group.rect;
+            let span = axes.along(Point {
+                x: rect.width,
+                y: rect.height,
+            });
+            assert!(
+                (span - minimum).abs() < 1e-9,
+                "{direction:?}: lane depth {span}, minimum {minimum}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rank_compaction_preserves_fixed_offsets_on_lane_side_walls() {
+    let mut graph = swimlane(&[0, 0], &[(0, 1)]);
+    graph.edges[0].min_rank_span = 4;
+    for direction in DIRECTIONS {
+        graph.direction = direction;
+        let axes = Axes::new(direction);
+        let side = axes.cross[0];
+        let full = layout(&graph, &orthogonal()).unwrap();
+        let offset = axes.along(full.nodes[0].center()) - axes.along(full.groups[0].rect.center());
+        let mut wire = EdgeSpec::new(GroupId(0).into(), NodeId(0).into());
+        wire.source_port = PortSideHint::FixedOffset { side, offset };
+        wire.target_port = PortSideHint::Side(side);
+        graph.edges.push(wire);
+        let drawing = layout(
+            &graph,
+            &Options {
+                compact_ranks: true,
+                ..orthogonal()
+            },
+        )
+        .unwrap();
+        let shell = drawing.groups[0].rect;
+        let contact = point(drawing.edges[1].points[0]);
+        let actual = axes.along(contact) - axes.along(shell.center());
+        assert_eq!(contact, face(shell, side, axes.along(contact)));
+        assert!(
+            (actual - offset).abs() < 1e-9,
+            "{direction:?} {side:?}: offset {actual}, expected {offset}"
+        );
+        graph.edges.pop();
+    }
+}
+
+#[test]
+fn rank_compaction_keeps_inward_lane_marker_runways() {
+    let mut graph = swimlane(&[1, 0], &[]);
+    graph.rank_constraints.push(crate::RankConstraint::new(
+        NodeId(0).into(),
+        NodeId(1).into(),
+        4,
+    ));
+    for direction in DIRECTIONS {
+        graph.direction = direction;
+        let axes = Axes::new(direction);
+        let mut wire = EdgeSpec::new(GroupId(0).into(), NodeId(1).into());
+        wire.source_port = PortSideHint::Side(axes.start);
+        wire.target_port = PortSideHint::Side(axes.start);
+        wire.start_marker = MarkerMetrics {
+            length: 8.0,
+            width: 6.0,
+        };
+        wire.set_marker_runways([200.0, 0.0]);
+        graph.edges = vec![wire];
+        let mut options = orthogonal();
+        let required = routing::runway(wire.marker_runways()[0], &options.spacing).unwrap();
+        let full = layout(&graph, &options).unwrap();
+        options.compact_ranks = true;
+        let drawing = layout(&graph, &options).unwrap();
+        for output in [&full, &drawing] {
+            let route = &output.edges[0];
+            assert_eq!(route.ports.0, axes.start);
+            let tip = point(route.points[0]);
+            let across = cross(axes.start, tip);
+            assert_eq!(tip, face(output.groups[0].rect, axes.start, across));
+            assert!(
+                route
+                    .points
+                    .iter()
+                    .all(|&knot| cross(axes.start, point(knot)) == across)
+            );
+            let end = point(*route.points.last().unwrap());
+            let lead = (axes.along(end) - axes.along(tip)).abs();
+            assert!(
+                lead >= required,
+                "{direction:?}: inward runway {lead}, required {required}"
+            );
+        }
+    }
 }
 
 #[test]

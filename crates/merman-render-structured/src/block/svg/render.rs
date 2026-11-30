@@ -795,6 +795,9 @@ pub fn render_block_diagram_svg_model_with_theme(
             fmt(geometry.allocated.y),
             escape_attr(look.as_str())
         );
+        if options.shoal && matches!(geometry.boundary, BlockShapeBoundary::Stadium { .. }) {
+            out.push_str(r#" data-merman-shape="stadium""#);
+        }
         if palette_size > 0
             && let Some(index) = node.color_index
         {

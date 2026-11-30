@@ -326,7 +326,7 @@ fn measure(
         };
         node.parent = None;
         node.seq = slot as u32;
-        node.align_flow(level.direction);
+        node.align_flow(level.shape_direction);
         node.order_hint = node.order_hint_in(level.direction);
         if let Some(cross_key) = ctx.items[super::item_index(ctx.graph, item)] {
             node.internal_order_hint = Some(OrderHint {

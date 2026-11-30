@@ -629,12 +629,7 @@ impl std::ops::Deref for LayoutExecution<'_> {
     }
 }
 
-#[cfg(all(test, feature = "layout-elk"))]
-#[cfg(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-swimlane",
-    feature = "diagram-agentflow"
-))]
+#[cfg(all(test, feature = "all-diagrams", feature = "layout-elk"))]
 pub(crate) fn layout_flowchart_typed_by_engine(
     model: &FlowchartModel,
     effective_config: &merman_model::presentation::PresentationConfig,

@@ -175,7 +175,6 @@ impl Cell {
 struct Row {
     height: f64,
     top: f64,
-    bottom: f64,
     bodies: Vec<usize>,
 }
 
@@ -188,25 +187,25 @@ struct Scope {
 }
 
 impl Scope {
-    fn measure_row_room(&mut self) {
-        let (Some(first), Some(last)) = (self.rows.first(), self.rows.last()) else {
-            return;
-        };
-        // Consecutive rows of authored spaces contribute to the same clear band.
-        let mut bottom = first.top;
-        for row in &self.rows {
-            self.row_room.push(bottom);
-            if !row.bodies.is_empty() {
-                bottom = row.bottom;
+    fn measure_row_room(&mut self, padding: f64) {
+        // Accumulate each band from padding and blank rows so equal authored
+        // gaps stay equal when a shape changes the positioned row coordinates.
+        self.row_room.resize(self.rows.len(), 0.0);
+        let mut start = 0;
+        let mut room = 0.0;
+        for (index, row) in self.rows.iter().enumerate() {
+            if index > 0 {
+                room += padding;
+            }
+            if row.bodies.is_empty() {
+                room += row.height;
+            } else {
+                self.row_room[start..=index].fill(room);
+                start = index + 1;
+                room = 0.0;
             }
         }
-        let mut top = last.bottom;
-        for (row, room) in self.rows.iter().zip(&mut self.row_room).rev() {
-            if !row.bodies.is_empty() {
-                top = row.top;
-            }
-            *room = top - *room;
-        }
+        self.row_room[start..].fill(room);
     }
 
     fn nearby_row_cut(&self, row: usize) -> Option<usize> {
@@ -860,6 +859,10 @@ pub(super) fn place(
             continue;
         }
         let pair = [a.min(b), a.max(b)];
+        let has_composite = pair
+            .into_iter()
+            .any(|node| records[node].block_type == "composite");
+        let marker_gap = BlockEdgeMarkerGeometry::straight_gap(markers);
         let bands = match channels.entry(pair) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -876,6 +879,16 @@ pub(super) fn place(
                     gap,
                     caption[gap.axis as usize] + 2.0 * spacing.margin - length,
                 );
+            }
+            if has_composite
+                && edge.caption.is_none()
+                && !channel.bypass
+                && channel.caption_run.is_none()
+                && marker_gap > spacing.padding
+            {
+                // A straight exterior run can use the authored gap if only the marker ink fits.
+                // Turn leads and labels use the existing larger channel reservation below.
+                reserve(&mut gaps, channel.gap, marker_gap - channel.room);
             }
             uses.entry(channel.gap).or_default().push(GapUse {
                 across: channel.across,

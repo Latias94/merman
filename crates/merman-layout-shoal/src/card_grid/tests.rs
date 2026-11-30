@@ -348,6 +348,52 @@ fn skip_routes_use_the_perimeter_even_with_a_nearer_internal_gutter() {
 }
 
 #[test]
+fn skip_routes_use_the_card_perimeter_in_a_mixed_scope() {
+    let mut graph = cards(9);
+    for (seq, width) in [312.0, 88.0].into_iter().enumerate() {
+        let mut boundary = GroupSpec::new(seq as u32);
+        boundary.min_size = Size {
+            width,
+            height: 60.0,
+        };
+        graph.groups.push(boundary);
+    }
+    let mut skip = edge(2, 8);
+    skip.end_marker = MarkerMetrics {
+        length: 11.0,
+        width: 10.0,
+    };
+    graph.edges.extend([edge(2, 5), skip]);
+    let hints = CardGridOptions::with_column_limits(Some(3), Some(2)).prefer_columns(true, true);
+    let layout =
+        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+    let blocker = layout.nodes[5];
+    let [left, right] = [layout.groups[0].rect, layout.groups[1].rect];
+    let boundary_gutter = (left.x + left.width).midpoint(right.x);
+    assert!(blocker.center().x < boundary_gutter);
+    assert!(boundary_gutter < blocker.x + blocker.width);
+    let adjacent = &layout.edges[0].points;
+    let adjacent_x = adjacent[0].x;
+    assert!(adjacent.iter().all(|point| point.x == adjacent_x));
+    let points = &layout.edges[1].points;
+    let track = skip_shaft(points, blocker, true);
+    assert!(track > blocker.x + blocker.width, "{points:?}");
+    assert!(points[0].x > adjacent_x, "{points:?}");
+    assert!(
+        points.iter().all(|point| point.x >= adjacent_x),
+        "{points:?}"
+    );
+    assert!(points.windows(2).all(|leg| {
+        layout
+            .nodes
+            .iter()
+            .copied()
+            .chain([left, right])
+            .all(|wall| !crosses(wall, [leg[0], leg[1]]))
+    }));
+}
+
+#[test]
 fn internal_skip_scores_a_real_adjacent_branch_before_track_distance() {
     for vertical in [false, true] {
         let index = |row: u32, col: u32| {

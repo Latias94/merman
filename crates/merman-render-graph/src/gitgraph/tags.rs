@@ -68,6 +68,10 @@ impl GitGraphTagSize {
         self.width / 2.0 + PADDING_X / 2.0
     }
 
+    pub(super) fn lr_right_edge(self, commit_x: f64) -> f64 {
+        commit_x + self.width / 2.0 + PADDING_X
+    }
+
     pub(super) fn lr_vertical_offset(self, stroke: f64) -> f64 {
         LR_TAG_OFFSET.max(COMMIT_RADIUS + self.height / 2.0 + PADDING_Y + stroke)
     }

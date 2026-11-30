@@ -14,6 +14,10 @@ pub const FALLBACK_BACKGROUND_FILL_DATA_ATTR: &str = "data-merman-fallback-backg
 /// Stable occurrence identity paired with [`FALLBACK_BACKGROUND_FILL_DATA_ATTR`].
 pub const FALLBACK_OCCURRENCE_DATA_ATTR: &str = "data-merman-fallback-occurrence";
 
+#[cfg(any(feature = "paint-scene", feature = "root-svg"))]
+pub(crate) const SVG_TYPOGRAPHY_DEFAULTS: &str =
+    "letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;";
+
 const MAX_HINTED_SVG_CAPACITY: usize = 32 * 1024;
 const XML_TEXT_CHUNK_BYTES: usize = 2_048;
 

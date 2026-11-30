@@ -368,6 +368,10 @@ fn write_links(
     out.checkpoint()?;
     for link in &layout.links {
         work_meter.checkpoint(OperationPhase::Emit)?;
+        // A point has no segment or flow direction to paint. Its authored label is emitted below.
+        if link.line.x1 == link.line.x2 && link.line.y1 == link.line.y2 {
+            continue;
+        }
         let class = if link.dashed {
             "wardley-link wardley-link--dashed"
         } else {
@@ -822,7 +826,18 @@ pub fn render_wardley_svg(
     let aria_describedby = acc_descr.map(|_| format!("chart-desc-{diagram_id}"));
     let theme = wardley_style.paint_binding();
 
-    let root_bounds = root_svg::DiagramBounds::from_view_box(0.0, 0.0, layout.width, layout.height);
+    let root_bounds = layout.bounds.as_ref().map_or_else(
+        || root_svg::DiagramBounds::from_view_box(0.0, 0.0, layout.width, layout.height),
+        |bounds| {
+            root_svg::DiagramBounds::from_extents(
+                bounds.min_x,
+                bounds.min_y,
+                bounds.max_x,
+                bounds.max_y,
+                0.0,
+            )
+        },
+    );
     let root_spec = root_svg::RootViewportSpec::mermaid(root_bounds, layout.use_max_width);
     let mut root_chrome = root_svg::RootChrome::new(diagram_id, "wardley");
     root_chrome.aria_labelledby = aria_labelledby.as_deref();
@@ -916,11 +931,15 @@ mod tests {
 
     use super::super::{prepare_wardley_diagram, test_support::presentation_config};
 
-    struct NoAnnotationMeasurements;
+    struct TestTextMeasurer;
 
-    impl TextMeasurer for NoAnnotationMeasurements {
-        fn measure(&self, _: &str, _: &TextStyle) -> TextMetrics {
-            panic!("fixtures without annotation boxes do not measure text");
+    impl TextMeasurer for TestTextMeasurer {
+        fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
+            TextMetrics {
+                width: text.chars().count() as f64 * style.font_size / 2.0,
+                height: style.font_size,
+                line_count: 1,
+            }
         }
     }
 
@@ -944,7 +963,7 @@ mod tests {
             None,
             &config,
             Some(native.family(DiagramFamilyId::WARDLEY.as_str())),
-            &NoAnnotationMeasurements,
+            &TestTextMeasurer,
         )
         .unwrap();
         let mut svg = String::new();
@@ -964,7 +983,7 @@ mod tests {
             None,
             &PresentationConfig::empty_object(),
             None,
-            &NoAnnotationMeasurements,
+            &TestTextMeasurer,
         )?;
         let work_meter = OperationWorkMeter::new(policy);
         let projection = SvgDiagramIdProjection::new(&work_meter);

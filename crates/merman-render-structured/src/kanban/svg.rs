@@ -9,13 +9,15 @@ use merman_render_core::{
     root_svg::{self, RootViewportContext},
     svg_css::{CssSelectorDiagramId, SvgId, escape_css_identifier},
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
+    text::{TextStyle, svg_title_bbox_vertical_extents_px},
     theme_svg::elevation,
-    xml::escape_attr,
+    xml::{escape_attr, escape_xml},
 };
 use merman_theme_contract::v2::Elevation;
 
 use super::{
-    KANBAN_LABEL_FOREIGN_OBJECT_HEIGHT_PX, KANBAN_SECTION_PADDING_PX, KanbanAppearance,
+    KANBAN_LABEL_FOREIGN_OBJECT_HEIGHT_PX, KANBAN_NATIVE_COLUMN_ACCENT_WIDTH_PX,
+    KANBAN_NATIVE_COLUMN_TITLE_INSET_PX, KANBAN_SECTION_PADDING_PX, KanbanAppearance,
     KanbanConfigView, KanbanCssBinding, KanbanItemLabelPositions, KanbanItemLayout,
     KanbanNativeStyle, KanbanPreparedArtifact, KanbanPreparedLabelGeometry, task_body,
 };
@@ -166,6 +168,7 @@ struct KanbanLabelGroup<'a> {
     text: Option<&'a str>,
     html: Option<&'a str>,
     geometry: KanbanPreparedLabelGeometry,
+    svg_lines: &'a [String],
     div_class: Option<&'a str>,
     markdown: bool,
 }
@@ -191,6 +194,7 @@ fn write_kanban_task_rect(
 fn write_kanban_label_group(
     out: &mut impl SvgOutput,
     context: &KanbanLabelRenderContext,
+    native: Option<&KanbanNativeStyle>,
     group: KanbanLabelGroup<'_>,
 ) -> Result<()> {
     let KanbanLabelGroup {
@@ -198,9 +202,25 @@ fn write_kanban_label_group(
         text,
         html,
         geometry,
+        svg_lines,
         div_class,
         markdown,
     } = group;
+    if let Some(theme) = native {
+        let class_attr = div_class
+            .map(|class| format!(" nodeLabel {class}"))
+            .unwrap_or_else(|| " nodeLabel".to_owned());
+        let _ = write!(
+            out,
+            r#"<g class="label" style="text-align:left !important" transform="translate({x}, {y})"><rect/><text class="{class_attr}" x="0" text-anchor="start">"#,
+            x = fmt(x),
+            y = fmt(y),
+            class_attr = escape_attr(&class_attr[1..]),
+        );
+        write_kanban_native_text(out, svg_lines, &theme.body, "start")?;
+        out.push_str("</text></g>");
+        return out.checkpoint();
+    }
     let max_width = context.max_width;
     let class_attr = div_class
         .map(|class| format!(r#" class="{}""#, escape_attr(class)))
@@ -241,6 +261,38 @@ fn write_kanban_label_group(
         out.push_str(html);
     }
     out.push_str("</span></div></foreignObject></g>");
+    out.checkpoint()
+}
+
+fn write_kanban_native_text(
+    out: &mut impl SvgOutput,
+    lines: &[String],
+    style: &TextStyle,
+    anchor: &str,
+) -> Result<()> {
+    let (ascent, _) = svg_title_bbox_vertical_extents_px(style);
+    let line_height = style.font_size.max(0.0) * 1.5;
+    let _ = write!(
+        out,
+        r#"<tspan x="0" dy="{dy}" text-anchor="{anchor}" xml:space="preserve">"#,
+        dy = fmt(ascent),
+        anchor = escape_attr(anchor),
+    );
+    if let Some(first) = lines.first() {
+        out.push_str(&escape_xml(first));
+        out.push_str("</tspan>");
+        for line in lines.iter().skip(1) {
+            let _ = write!(
+                out,
+                r#"<tspan x="0" dy="{dy}" text-anchor="{anchor}" xml:space="preserve">{line}</tspan>"#,
+                dy = fmt(line_height),
+                anchor = escape_attr(anchor),
+                line = escape_xml(line),
+            );
+        }
+    } else {
+        out.push_str("</tspan>");
+    }
     out.checkpoint()
 }
 
@@ -321,17 +373,6 @@ pub fn render_kanban_diagram_svg(
         let geometry = prepared_label.geometry;
         let label_width = geometry.foreign_object_width;
         let label_x = left + (s.width - label_width) / 2.0;
-        let section_div_style = if geometry.wrapped {
-            format!(
-                "display: table; white-space: break-spaces; line-height: 1.5; max-width: {width}px; text-align: center; width: {width}px;",
-                width = fmt(s.width.max(0.0)),
-            )
-        } else {
-            format!(
-                "display: table-cell; white-space: nowrap; line-height: 1.5; max-width: {}px; text-align: center;",
-                fmt(s.width.max(1.0)),
-            )
-        };
 
         let _ = write!(
             &mut out,
@@ -348,25 +389,52 @@ pub fn render_kanban_diagram_svg(
         );
         if let Some(theme) = native {
             let inset = s.rx.max(2.0).min(s.width / 2.0);
-            let y = fmt(s.rect_y + 1.5);
+            let y = fmt(s.rect_y + KANBAN_NATIVE_COLUMN_ACCENT_WIDTH_PX / 2.0);
             let _ = write!(
                 &mut out,
-                r#"<line class="kanban-column-accent" x1="{}" x2="{}" y1="{y}" y2="{y}" stroke="{}" stroke-width="3" stroke-linecap="round"/>"#,
+                r#"<line class="kanban-column-accent" x1="{}" x2="{}" y1="{y}" y2="{y}" stroke="{}" stroke-width="{KANBAN_NATIVE_COLUMN_ACCENT_WIDTH_PX}" stroke-linecap="round"/>"#,
                 fmt(left + inset),
                 fmt(left + s.width - inset),
                 theme.data.ink(section_index),
             );
         }
-        let _ = write!(
-            &mut out,
-            r##"<g class="cluster-label" transform="translate({lx}, {ly})"><foreignObject width="{lw}" height="{fo_h}"><div xmlns="http://www.w3.org/1999/xhtml" style="{div_style}"><span class="nodeLabel">{label}</span></div></foreignObject></g></g>"##,
-            lx = fmt(label_x),
-            ly = fmt(s.rect_y),
-            lw = fmt(label_width),
-            fo_h = fmt(s.label_height),
-            div_style = escape_attr(&section_div_style),
-            label = prepared_label.html.as_str(),
-        );
+        if let Some(theme) = native {
+            let _ = write!(
+                &mut out,
+                r#"<g class="cluster-label" transform="translate({x}, {y})"><text class="nodeLabel" x="0" text-anchor="middle">"#,
+                x = fmt(s.center_x),
+                y = fmt(s.rect_y + KANBAN_NATIVE_COLUMN_TITLE_INSET_PX),
+            );
+            write_kanban_native_text(
+                &mut out,
+                prepared_label.svg_lines(),
+                &theme.heading,
+                "middle",
+            )?;
+            out.push_str("</text></g></g>");
+        } else {
+            let section_div_style = if geometry.wrapped {
+                format!(
+                    "display: table; white-space: break-spaces; line-height: 1.5; max-width: {width}px; text-align: center; width: {width}px;",
+                    width = fmt(s.width.max(0.0)),
+                )
+            } else {
+                format!(
+                    "display: table-cell; white-space: nowrap; line-height: 1.5; max-width: {}px; text-align: center;",
+                    fmt(s.width.max(1.0)),
+                )
+            };
+            let _ = write!(
+                &mut out,
+                r##"<g class="cluster-label" transform="translate({lx}, {ly})"><foreignObject width="{lw}" height="{fo_h}"><div xmlns="http://www.w3.org/1999/xhtml" style="{div_style}"><span class="nodeLabel">{label}</span></div></foreignObject></g></g>"##,
+                lx = fmt(label_x),
+                ly = fmt(s.rect_y),
+                lw = fmt(label_width),
+                fo_h = fmt(s.label_height),
+                div_style = escape_attr(&section_div_style),
+                label = prepared_label.html(),
+            );
+        }
         out.checkpoint()?;
     }
     out.push_str("</g>");
@@ -431,11 +499,13 @@ pub fn render_kanban_diagram_svg(
         write_kanban_label_group(
             &mut out,
             &label_context,
+            native,
             KanbanLabelGroup {
                 position: (left_x, title_y),
                 text: Some(n.label.as_str()),
-                html: Some(prepared_item.title.html.as_str()),
+                html: Some(prepared_item.title.html()),
                 geometry: title_geometry,
+                svg_lines: prepared_item.title.svg_lines(),
                 div_class: n.icon.as_deref().map(|_| "labelBkg"),
                 markdown: true,
             },
@@ -457,11 +527,13 @@ pub fn render_kanban_diagram_svg(
         write_kanban_label_group(
             &mut out,
             &label_context,
+            native,
             KanbanLabelGroup {
                 position: (left_x, details_y),
                 text: ticket_text,
-                html: Some(prepared_item.ticket.html.as_str()),
+                html: Some(prepared_item.ticket.html()),
                 geometry: ticket_geometry,
+                svg_lines: prepared_item.ticket.svg_lines(),
                 div_class: None,
                 markdown: false,
             },
@@ -474,11 +546,13 @@ pub fn render_kanban_diagram_svg(
         write_kanban_label_group(
             &mut out,
             &label_context,
+            native,
             KanbanLabelGroup {
                 position: (right_x, details_y),
                 text: n.assigned.as_deref(),
-                html: Some(prepared_item.assigned.html.as_str()),
+                html: Some(prepared_item.assigned.html()),
                 geometry: assigned_geometry,
+                svg_lines: prepared_item.assigned.svg_lines(),
                 div_class: None,
                 markdown: false,
             },

@@ -1,9 +1,9 @@
 use super::{
-    BlockDiagramLayout, BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary, BlockShapeGeometry,
-    EdgePlacement, LabelPass, LayoutLabel, OperationLayoutWorkControl, Rect, Request, Reservations,
-    Result, RoutePoint, Side, SolvedRequest, Spacing, Terminal, Wall, WallSearch, clear_pair,
-    contact_work, containment, edge_marker_geometry, intersects, knot_point, label_box,
-    minimum_pitch, route_paint,
+    Axis, BlockDiagramLayout, BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary,
+    BlockShapeGeometry, EdgePlacement, LabelPass, LayoutLabel, OperationLayoutWorkControl, Point,
+    Rect, Request, Reservations, Result, RoutePoint, Side, SolvedRequest, Spacing, Terminal, Wall,
+    WallSearch, clear_pair, contact_work, containment, edge_marker_geometry, intersects,
+    is_composite, knot_point, label_box, minimum_pitch, opposite, route_paint,
 };
 use merman_render_core::route_paint::ObstacleOwner;
 use std::collections::HashMap;
@@ -108,7 +108,9 @@ pub(super) fn place(
 #[derive(Clone, Copy)]
 struct Facing {
     nodes: [u32; 2],
+    axis: Axis,
     reverse: bool,
+    composite: bool,
 }
 
 impl Facing {
@@ -117,32 +119,44 @@ impl Facing {
         shapes: &[BlockShapeGeometry],
         bounds: &[Rect],
     ) -> Option<Self> {
-        if placement.enclosure().is_some() {
+        if placement.enclosure().is_some() || placement.is_loop() {
             return None;
         }
         let [a, b] = placement.bodies;
-        let [from, to] = [a, b].map(|body| bounds[body as usize]);
-        let [left, right] = if from.x1 <= to.x0 {
-            [a, b]
-        } else if to.x1 <= from.x0 {
-            [b, a]
-        } else {
+        let composite = [a, b]
+            .into_iter()
+            .any(|node| is_composite(&shapes[node as usize]));
+        if !composite
+            && [a, b].into_iter().all(|node| {
+                matches!(
+                    shapes[node as usize].boundary,
+                    BlockShapeBoundary::Rectangle { .. }
+                )
+            })
+        {
             return None;
-        };
-        let rectangular = |node: u32| {
-            matches!(
-                shapes[node as usize].boundary,
-                BlockShapeBoundary::Rectangle { .. }
-            )
-        };
-        (left != right
-            && from.y0 < to.y1
-            && to.y0 < from.y1
-            && !(rectangular(left) && rectangular(right)))
-        .then_some(Self {
-            nodes: [left, right],
-            reverse: left != a,
-        })
+        }
+        let axes = std::iter::once(Axis::Horizontal).chain(composite.then_some(Axis::Vertical));
+        for axis in axes {
+            let [from, to] = [a, b].map(|body| axis_rect(axis, bounds[body as usize]));
+            if from.y0 >= to.y1 || to.y0 >= from.y1 {
+                continue;
+            }
+            let nodes = if from.x1 <= to.x0 {
+                [a, b]
+            } else if to.x1 <= from.x0 {
+                [b, a]
+            } else {
+                continue;
+            };
+            return Some(Self {
+                nodes,
+                axis,
+                reverse: nodes[0] != a,
+                composite,
+            });
+        }
+        None
     }
 
     #[expect(
@@ -164,8 +178,19 @@ impl Facing {
     ) -> Result<Option<(SolvedRequest, Option<LayoutLabel>)>> {
         let nodes = self.nodes;
         let shapes = nodes.map(|node| &shapes[node as usize]);
-        let bounds = nodes.map(|node| bounds[node as usize]);
-        let sides = [Side::Right, Side::Left];
+        let world_bounds = nodes.map(|node| bounds[node as usize]);
+        let bounds = world_bounds.map(|bounds| axis_rect(self.axis, bounds));
+        let sides = match self.axis {
+            Axis::Horizontal => [Side::Right, Side::Left],
+            Axis::Vertical => [Side::Bottom, Side::Top],
+        };
+        let coordinates = |point| axis_point(self.axis, point);
+        let rect = |along0, across0, along1, across1| {
+            Rect::from_points(
+                coordinates(Point::new(along0, across0)),
+                coordinates(Point::new(along1, across1)),
+            )
+        };
         let markers = [!self.reverse, self.reverse].map(|start| edge_marker_geometry(edge, start));
         let LaneGroup {
             count,
@@ -205,7 +230,7 @@ impl Facing {
         let [a, b] = std::array::from_fn(|slot| {
             Terminal::new(
                 shapes[slot],
-                bounds[slot],
+                world_bounds[slot],
                 sides[slot],
                 markers[slot],
                 margin,
@@ -229,8 +254,11 @@ impl Facing {
             return Ok(None);
         }
 
-        let center = label.map_or(bounds[0].x1.midpoint(bounds[1].x0), |label| label.x);
-        let shelf_step = label.map_or(pitch, |label| label.height + 2.0 * margin);
+        let label_size = label.map(|label| coordinates(Point::new(label.width, label.height)));
+        let center = label.map_or(bounds[0].x1.midpoint(bounds[1].x0), |label| {
+            coordinates(Point::new(label.x, label.y)).x
+        });
+        let shelf_step = label_size.map_or(pitch, |size| size.y + 2.0 * margin);
         let direction = if lane > mid_lane { 1.0 } else { -1.0 };
         let shelves = [
             lane,
@@ -249,7 +277,7 @@ impl Facing {
                     + route_paint::LEAD.max(marker.depth)
                     + if shelf == lane { 0.0 } else { margin };
                 let sign = if slot == 0 { 1.0 } else { -1.0 };
-                (end.contact.x + sign * runway) * sign
+                (coordinates(knot_point(end.contact)).x + sign * runway) * sign
             });
             let mut turns = [left, right];
             for slot in 0..2 {
@@ -262,10 +290,24 @@ impl Facing {
             }
             let [left, right] = [turns[0], -turns[1]];
             if left >= right {
+                if self.composite && label.is_none() {
+                    // The contacts face one another across the exterior gap. A straight
+                    // run keeps the shaft out of both bodies even when turn leads cannot fit.
+                    let mut bounds = world_bounds;
+                    if self.reverse {
+                        ends.reverse();
+                        bounds.reverse();
+                    }
+                    return Ok(Request::short_straight(
+                        placement, ends, bounds, walls, reserved, margin, work,
+                    )?
+                    .map(|request| (request.solve(std::iter::empty()), None)));
+                }
                 continue;
             }
-            for (end, x) in ends.iter_mut().zip([left, right]) {
-                end.anchor.x = x;
+            for (end, along) in ends.iter_mut().zip([left, right]) {
+                let anchor = coordinates(Point::new(along, lane));
+                end.anchor = RoutePoint::new(anchor.x, anchor.y, self.axis);
             }
             if !clear_pair(&ends[0], &ends[1], margin) {
                 continue;
@@ -278,11 +320,11 @@ impl Facing {
             {
                 continue;
             }
-            let bridge = Rect::new(left, shelf, right, shelf);
+            let bridge = rect(left, shelf, right, shelf);
             let legs = [
-                Rect::new(left, lane.min(shelf), left, lane.max(shelf)),
+                rect(left, lane, left, shelf),
                 bridge,
-                Rect::new(right, lane.min(shelf), right, lane.max(shelf)),
+                rect(right, lane, right, shelf),
             ];
             work.charge_adapter(walls.len())?;
             if walls.iter().any(|wall| {
@@ -296,8 +338,8 @@ impl Facing {
             {
                 continue;
             }
-            let caption = if let Some(label) = label {
-                let area = Rect::from_center_size((center, shelf), (label.width, label.height));
+            let caption = if let Some((label, size)) = label.zip(label_size) {
+                let area = Rect::from_center_size((center, shelf), (size.x, size.y));
                 let mut limit = [left, right];
                 for slot in 0..2 {
                     if let Some(extent) = strip_extent(
@@ -307,7 +349,7 @@ impl Facing {
                         [area.y0 - margin, area.y1 + margin],
                         work,
                     )? {
-                        let inset = extent + margin + label.width / 2.0;
+                        let inset = extent + margin + size.x / 2.0;
                         if slot == 0 {
                             limit[0] = limit[0].max(inset);
                         } else {
@@ -316,20 +358,22 @@ impl Facing {
                     }
                 }
                 for (slot, end) in ends.iter().enumerate() {
-                    if let Some(marker) = end.marker_bounds()
+                    if let Some(marker) = end
+                        .marker_bounds()
+                        .map(|bounds| axis_rect(self.axis, bounds))
                         && area.y0 < marker.y1 + margin
                         && marker.y0 - margin < area.y1
                     {
                         if slot == 0 {
-                            limit[0] = limit[0].max(marker.x1 + margin + label.width / 2.0);
+                            limit[0] = limit[0].max(marker.x1 + margin + size.x / 2.0);
                         } else {
-                            limit[1] = limit[1].min(marker.x0 - margin - label.width / 2.0);
+                            limit[1] = limit[1].min(marker.x0 - margin - size.x / 2.0);
                         }
                     }
                 }
                 if shelf != lane {
                     // Keep the caption clear of both transverse approaches to the shelf.
-                    let half = label.width / 2.0 + margin;
+                    let half = size.x / 2.0 + margin;
                     limit[0] = limit[0].max(left + half);
                     limit[1] = limit[1].min(right - half);
                 }
@@ -340,19 +384,20 @@ impl Facing {
                 // Narrow curved gaps can still fit the caption against the actual contour.
                 let mut preferred = limit;
                 if area.y0 - margin < bounds[0].y1 && bounds[0].y0 < area.y1 + margin {
-                    preferred[0] = preferred[0].max(bounds[0].x1 + margin + label.width / 2.0);
+                    preferred[0] = preferred[0].max(bounds[0].x1 + margin + size.x / 2.0);
                 }
                 if area.y0 - margin < bounds[1].y1 && bounds[1].y0 < area.y1 + margin {
-                    preferred[1] = preferred[1].min(bounds[1].x0 - margin - label.width / 2.0);
+                    preferred[1] = preferred[1].min(bounds[1].x0 - margin - size.x / 2.0);
                 }
                 let [lo, hi] = if preferred[0] <= preferred[1] {
                     preferred
                 } else {
                     limit
                 };
+                let seat = coordinates(Point::new(center.clamp(lo, hi), shelf));
                 let caption = LayoutLabel {
-                    x: center.clamp(lo, hi),
-                    y: shelf,
+                    x: seat.x,
+                    y: seat.y,
                     ..label.clone()
                 };
                 let area = label_box(&caption).inflate(margin, margin);
@@ -368,13 +413,20 @@ impl Facing {
             } else {
                 None
             };
+            let gap_knot = |along| {
+                let point = coordinates(Point::new(along, shelf));
+                RoutePoint::gap_boundary(point.x, point.y, self.axis)
+            };
             let mut inner = [
                 ends[0].anchor,
-                RoutePoint::gap_boundary(left, shelf, Side::Right.axis()),
-                RoutePoint::gap_boundary(right, shelf, Side::Left.axis()),
+                gap_knot(left),
+                gap_knot(right),
                 ends[1].anchor,
             ];
-            let mut pass = [(inner[1], Side::Left), (inner[2], Side::Right)];
+            let mut pass = [
+                (inner[1], opposite(sides[0])),
+                (inner[2], opposite(sides[1])),
+            ];
             if self.reverse {
                 ends.reverse();
                 inner.reverse();
@@ -393,7 +445,21 @@ impl Facing {
     }
 }
 
-/// Farthest extent of a facing outline over a vertical strip. The maximum is
+fn axis_point(axis: Axis, point: Point) -> Point {
+    match axis {
+        Axis::Horizontal => point,
+        Axis::Vertical => Point::new(point.y, point.x),
+    }
+}
+
+fn axis_rect(axis: Axis, rect: Rect) -> Rect {
+    match axis {
+        Axis::Horizontal => rect,
+        Axis::Vertical => Rect::new(rect.y0, rect.x0, rect.y1, rect.x1),
+    }
+}
+
+/// Farthest extent of a facing outline over a crosswise strip. The maximum is
 /// at the center for symmetric shapes and at a strip edge or vertex for polygons.
 fn strip_extent(
     shape: &BlockShapeGeometry,
@@ -407,7 +473,13 @@ fn strip_extent(
     if lo > hi {
         return Ok(None);
     }
-    let sign = if side == Side::Right { 1.0 } else { -1.0 };
+    let axis = side.axis();
+    let coordinates = |point| axis_point(axis, point);
+    let sign = if matches!(side, Side::Right | Side::Bottom) {
+        1.0
+    } else {
+        -1.0
+    };
     if let BlockShapeBoundary::Polygon {
         points,
         translation,
@@ -415,18 +487,22 @@ fn strip_extent(
     {
         work.charge_adapter(work.checked_mul(contact_work(shape), 3)?)?;
         let vertex = points.iter().filter_map(|point| {
-            let y = shape.allocated.y + (point.y + translation.y);
-            (lo..=hi)
-                .contains(&y)
-                .then_some(sign * (shape.allocated.x + (point.x + translation.x)))
+            let point = coordinates(Point::new(
+                shape.allocated.x + (point.x + translation.x),
+                shape.allocated.y + (point.y + translation.y),
+            ));
+            (lo..=hi).contains(&point.y).then_some(sign * point.x)
         });
-        let cut = [lo, hi]
-            .into_iter()
-            .filter_map(|y| shape.face_contact(side, y).map(|p| sign * p.x));
+        let cut = [lo, hi].into_iter().filter_map(|across| {
+            shape
+                .face_contact(side, across)
+                .map(|p| sign * coordinates(super::to_point(&p)).x)
+        });
         return Ok(vertex.chain(cut).reduce(f64::max));
     }
     work.charge_adapter(1)?;
+    let center = coordinates(Point::new(shape.allocated.x, shape.allocated.y));
     Ok(shape
-        .face_contact(side, shape.allocated.y.clamp(lo, hi))
-        .map(|p| sign * p.x))
+        .face_contact(side, center.y.clamp(lo, hi))
+        .map(|p| sign * coordinates(super::to_point(&p)).x))
 }

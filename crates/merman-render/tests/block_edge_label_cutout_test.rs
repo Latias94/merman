@@ -5,6 +5,7 @@ use kurbo::{BezPath, ParamCurve, Point, Rect, Shape, Vec2};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::model::LayoutPoint;
+use merman_render::resources::RenderResourcePolicy;
 use merman_render::svg::SvgRenderOptions;
 use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
 use merman_render::{LayoutOptions, family};
@@ -41,7 +42,8 @@ fn render_source(source: &str, theme: Option<NativeTheme>, canvas: Color) -> Str
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()
         .unwrap();
-    let environment = RenderEnvironment::deterministic();
+    let environment = RenderEnvironment::deterministic()
+        .with_resource_policy(RenderResourcePolicy::constrained());
     let session = if let Some(theme) = theme {
         environment.begin_session_with_native_theme(theme)
     } else {
@@ -361,32 +363,14 @@ fn shoal_block_cuts_transparent_captions_on_the_owning_shaft() {
 
 #[test]
 fn shoal_block_s61_separates_shapes_routes_and_transparent_captions() {
-    use kurbo::Line;
+    use kurbo::{Line, PathSeg};
     use merman_layout_shoal::Side;
     use merman_render::model::{BlockDiagramLayout, LayoutPoint};
     use merman_render::theme::{Appearance, BuiltinPreset};
 
-    let source = r#"---
-config:
-  layout: shoal
-  look: handDrawn
-  htmlLabels: false
----
-block-beta
-  columns 4
-  A(("Start Circle")) space B{"Decision<br/>Diamond"} C(["Stadium"])
-  space:4
-  D{{"Hexagon"}} E[/"Trapezoid"\] F[("Primary<br/>Cylinder")] G((("Double<br/>Circle")))
-  A -- "fwd" --> B
-  B -- "rev" --> A
-  B -- "p1" --> C
-  B -- "p2" --> C
-  A -- "fan1" --> F
-  D -- "fan2" --> F
-  E -- "fan3" --> F
-  F -- "sync" --> G
-  C -- "loop" --> G
-"#;
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/S61_block_bidir_parallel_shapes_trans_handdrawn.mmd"
+    );
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()
@@ -412,6 +396,11 @@ block-beta
         .render_svg(&SvgRenderOptions::default(), &Default::default())
         .unwrap();
     let document = Document::parse(svg.svg()).unwrap();
+    let mut stadiums = document
+        .descendants()
+        .filter(|node| node.attribute("data-merman-shape") == Some("stadium"));
+    assert_eq!(stadiums.next().unwrap().attribute("data-id"), Some("C"));
+    assert!(stadiums.next().is_none());
     let view_box: Vec<f64> = document
         .root_element()
         .attribute("viewBox")
@@ -460,6 +449,34 @@ block-beta
         .map(|link| caption_bounds(edge(&document, &link.id), false))
         .collect();
     let point = |p: &LayoutPoint| Point::new(p.x, p.y);
+    let [fan1, fan2] =
+        ["1-A-F", "1-D-F"].map(|id| layout.edges.iter().position(|link| link.id == id).unwrap());
+    let [first, second] = [fan1, fan2].map(|i| {
+        layout.edges[i]
+            .points
+            .windows(2)
+            .map(|pair| Line::new(point(&pair[0]), point(&pair[1])))
+            .collect::<Vec<_>>()
+    });
+    for line in first {
+        for &peer in &second {
+            let a = line.bounding_box();
+            let b = peer.bounding_box();
+            let shared = (a.width() == 0.0
+                && b.width() == 0.0
+                && a.x0 == b.x0
+                && a.y0.max(b.y0) < a.y1.min(b.y1))
+                || (a.height() == 0.0
+                    && b.height() == 0.0
+                    && a.y0 == b.y0
+                    && a.x0.max(b.x0) < a.x1.min(b.x1));
+            assert!(!shared, "fan1 and fan2 share a run: {line:?}, {peer:?}");
+            assert!(
+                PathSeg::Line(line).intersect_line(peer).is_empty(),
+                "fan1 and fan2 cross: {line:?}, {peer:?}"
+            );
+        }
+    }
     for (i, (link, &caption)) in layout.edges.iter().zip(&captions).enumerate() {
         let shaft = edge(&document, &link.id);
         let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
@@ -501,6 +518,23 @@ block-beta
                 "{} crosses caption {}",
                 link.id,
                 layout.edges[j].id
+            );
+        }
+        if i == fan1 || i == fan2 {
+            let peer = if i == fan1 { fan2 } else { fan1 };
+            let group = caption_node(edge(&document, &layout.edges[peer].id))
+                .parent_element()
+                .unwrap();
+            let backplate = group
+                .children()
+                .find(|node| node.attribute("class") == Some("merman-edge-label-background"))
+                .expect("painted caption backplate");
+            let ink_clearance = rect_in_frame(backplate, Point::ORIGIN + translation(group));
+            assert!(
+                !enters(ink_clearance.inflate(1.0, 1.0)),
+                "{} rough stroke grazes the caption of {}",
+                link.id,
+                layout.edges[peer].id
             );
         }
         let points = &link.points;

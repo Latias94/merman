@@ -286,6 +286,7 @@ struct Shaft {
 #[derive(Clone, Copy)]
 enum Paint {
     Box,
+    LaneHeader(usize),
     Shaft(Shaft),
     Marker { end: (usize, usize), at: Point },
 }
@@ -457,10 +458,15 @@ fn occupied(
             add(&mut occupied, Owner::Body(slot), bounds)?;
         }
     }
-    for (&id, &(_, title)) in ctx.graph.lane_order.iter().zip(&lanes.rects) {
+    for (lane, (&id, &(_, title))) in ctx.graph.lane_order.iter().zip(&lanes.rects).enumerate() {
         work.visit(1)?;
         if let (Some(at), Some(size)) = (title, ctx.graph.groups[id.0 as usize].title) {
-            add(&mut occupied, Owner::Header, Bounds::centered(at, size))?;
+            add_footprint(
+                &mut occupied,
+                Owner::Header,
+                Bounds::centered(at, size),
+                Paint::LaneHeader(lane),
+            )?;
         }
     }
     for (id, wire) in wires.iter().enumerate() {
@@ -530,6 +536,36 @@ struct OuterRail {
     boundary: f64,
 }
 
+impl OuterRail {
+    fn lane(self, count: usize) -> usize {
+        if self.side == 0 { 0 } else { count - 1 }
+    }
+
+    fn place(
+        self,
+        axes: Axes,
+        (mut rect, title): (Rect, Option<Point>),
+    ) -> LayoutResult<(Rect, Option<Point>)> {
+        let (origin, span) = match axes.start.axis() {
+            Axis::Vertical => (&mut rect.x, &mut rect.width),
+            Axis::Horizontal => (&mut rect.y, &mut rect.height),
+        };
+        if self.side == 0 {
+            *span = finite((*origin - self.boundary) + *span)?;
+            *origin = self.boundary;
+        } else {
+            *span = finite(self.boundary - *origin)?;
+        }
+        let at = if let Some(at) = title {
+            let center = finite(cross(axes.start, rect.center()))?;
+            Some(axes.physical(center, axes.along(at)))
+        } else {
+            None
+        };
+        Ok((rect, at))
+    }
+}
+
 pub(super) struct Handoffs {
     pub(super) accepted: Vec<bool>,
     outside: [Option<f64>; 2],
@@ -537,20 +573,11 @@ pub(super) struct Handoffs {
 
 impl Handoffs {
     pub(super) fn reserve_rails(&self, lanes: &mut Lanes<'_>) -> LayoutResult<()> {
-        let last = lanes.rects.len().saturating_sub(1);
         for (side, boundary) in self.outside.into_iter().enumerate() {
             let Some(boundary) = boundary else { continue };
-            let rect = &mut lanes.rects[if side == 0 { 0 } else { last }].0;
-            let (origin, span) = match lanes.axes.start.axis() {
-                Axis::Vertical => (&mut rect.x, &mut rect.width),
-                Axis::Horizontal => (&mut rect.y, &mut rect.height),
-            };
-            if side == 0 {
-                *span = finite((*origin - boundary) + *span)?;
-                *origin = boundary;
-            } else {
-                *span = finite(boundary - *origin)?;
-            }
+            let rail = OuterRail { side, boundary };
+            let lane = rail.lane(lanes.rects.len());
+            lanes.rects[lane] = rail.place(lanes.axes, lanes.rects[lane])?;
         }
         Ok(())
     }
@@ -1059,7 +1086,7 @@ pub(super) fn improve(
     ctx: &Pass<'_>,
     graph: &Graph,
     nodes: &[Rect],
-    lanes: &Lanes<'_>,
+    lanes: &mut Lanes<'_>,
     frames: &[Option<Frame>],
     (wires, deferred, allow_outer): (&mut [Wire], &[bool], bool),
     work: &mut Work<'_>,
@@ -1114,8 +1141,8 @@ pub(super) fn improve(
     work.charge(wires.len())?;
     let mut accepted = filled(wires.len(), false)?;
     let mut outside = [None; 2];
-    for proposal in proposals {
-        let mut safe = true;
+    let mut outer_titles = [None; 2];
+    'proposals: for proposal in proposals {
         for footprint in proposal.footprints() {
             if clear_handoff(
                 &index,
@@ -1127,25 +1154,74 @@ pub(super) fn improve(
             )?
             .is_none()
             {
-                safe = false;
-                break;
+                continue 'proposals;
             }
         }
-        if safe {
-            accepted[proposal.id] = true;
-            let id = proposal.id;
-            if let Some(rail) = proposal.outer {
-                let outer: &mut Option<f64> = &mut outside[rail.side];
-                *outer = Some(outer.map_or(rail.boundary, |before| {
-                    if rail.side == 0 {
-                        before.min(rail.boundary)
-                    } else {
-                        before.max(rail.boundary)
-                    }
-                }));
+        let id = proposal.id;
+        let wider = proposal.outer.filter(|rail| {
+            outside[rail.side].is_none_or(|before| {
+                if rail.side == 0 {
+                    rail.boundary < before
+                } else {
+                    rail.boundary > before
+                }
+            })
+        });
+        let mut titles = outer_titles;
+        let mut placement = None;
+        if let Some(rail) = wider {
+            let lane = rail.lane(lanes.rects.len());
+            let group = ctx.graph.lane_order[lane];
+            if let Some(size) = ctx.graph.groups[group.0 as usize].title
+                && let (_, Some(center)) = rail.place(lanes.axes, lanes.rects[lane])?
+            {
+                let title = Bounds::centered(center, size);
+                // Ignore only the previous header and routes superseded by accepted proposals.
+                if !title.finite()
+                    || titles[1 - rail.side].is_some_and(|other| title.overlaps(other))
+                    || !clear(
+                        &scene.occupied,
+                        title,
+                        |item| match item.owner {
+                            Owner::Header => {
+                                matches!(item.paint, Paint::LaneHeader(i) if i == lane)
+                            }
+                            Owner::Wire(wire) => wire == id || accepted[wire],
+                            Owner::Body(_) => false,
+                        },
+                        work,
+                    )?
+                    || !clear(
+                        &index,
+                        title,
+                        |item| matches!(item.owner, Owner::Wire(wire) if !accepted[wire]),
+                        work,
+                    )?
+                {
+                    continue;
+                }
+                titles[rail.side] = Some(title);
+                placement = Some((lane, center));
             }
-            proposal.apply(&mut wires[id]);
         }
+        if titles.iter().any(Option::is_some) {
+            for ink in proposal.bounds() {
+                work.visit(1)?;
+                if titles.iter().flatten().any(|title| ink.overlaps(*title)) {
+                    continue 'proposals;
+                }
+            }
+        }
+        if let Some(rail) = wider {
+            outside[rail.side] = Some(rail.boundary);
+            outer_titles = titles;
+        }
+        if let Some((lane, center)) = placement {
+            // Alignment needs the relocated title with the original lane content margins.
+            lanes.rects[lane].1 = Some(center);
+        }
+        accepted[id] = true;
+        proposal.apply(&mut wires[id]);
     }
     Ok(Handoffs { accepted, outside })
 }

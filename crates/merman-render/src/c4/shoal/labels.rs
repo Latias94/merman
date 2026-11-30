@@ -206,15 +206,50 @@ impl<'a> ShaftIndex<'a> {
         })
     }
 
-    pub(super) fn intersects(
+    /// One visit per painted shaft, even when it crosses more than one candidate.
+    pub(super) fn title_position(
         &self,
-        area: Rect,
+        candidates: [Rect; 3],
         work: &mut OperationLayoutWorkControl,
-    ) -> Result<bool> {
-        let guard = area.inflate(self.stroke_outset, self.stroke_outset);
-        self.blocks(guard, area, None, work, |segment, _| {
-            Ok(segment.intersects(guard))
-        })
+    ) -> Result<(f64, bool)> {
+        let guards = candidates.map(|area| area.inflate(self.stroke_outset, self.stroke_outset));
+        let region = guards[0].union(guards[1]).union(guards[2]);
+        let mut counts = [0usize; 3];
+        let _ = self.index.visit(|entry| -> Result<_> {
+            work.charge_adapter(1)?;
+            let shaft = match entry {
+                BvhEntry::Node(bounds) => return Ok(Continue(rects_touch(region, rect(bounds)))),
+                BvhEntry::Item(&edge) => &self.shafts[edge],
+            };
+            let mut hits = candidates.map(|area| {
+                shaft
+                    .markers
+                    .iter()
+                    .flatten()
+                    .any(|&marker| area.intersect(marker).area() > 0.0)
+            });
+            if rects_touch(region, shaft.bounds) {
+                work.charge_adapter(shaft.segments.len())?;
+                for segment in &shaft.segments {
+                    for (hit, guard) in hits.iter_mut().zip(guards) {
+                        *hit |= !*hit && segment.intersects(guard);
+                    }
+                    if hits == [true; 3] {
+                        break;
+                    }
+                }
+            }
+            for (count, hit) in counts.iter_mut().zip(hits) {
+                *count += usize::from(hit);
+            }
+            Ok(Continue(true))
+        })?;
+        let (best, hits) = counts
+            .into_iter()
+            .enumerate()
+            .min_by_key(|&(_, n)| n)
+            .unwrap();
+        Ok((candidates[best].center().x, hits > 0))
     }
 
     fn blocks(
@@ -709,6 +744,42 @@ mod tests {
             bounds: segment.bounds,
             segments: vec![segment],
             markers: [None; 2],
+        }
+    }
+
+    #[test]
+    fn c4_title_selection_counts_bending_shafts_and_marker_ink() {
+        let shaft = |d: &str, marker| {
+            let path = BezPath::from_svg(d).unwrap();
+            PaintedShaft {
+                bounds: path.bounding_box(),
+                segments: path.segments().map(ShaftSegment::new).collect(),
+                markers: [None, marker],
+            }
+        };
+        let mut work = constrained_work();
+        // Both shafts enter above the title band. The second one turns across the middle
+        // inside the band, so sampling only its top contact would miss the intersection.
+        let paths = [
+            shaft("M5,-10 L5,30", None),
+            shaft("M16,-10 L16,13 L27,13 L27,30", None),
+            shaft("M32,-10 L32,6", Some(Rect::new(31.0, 6.0, 35.0, 11.0))),
+        ];
+        let candidates = [
+            Rect::new(20.0, 10.0, 30.0, 15.0),
+            Rect::new(0.0, 10.0, 10.0, 15.0),
+            Rect::new(32.0, 10.0, 42.0, 15.0),
+        ];
+        for (shafts, expected) in [
+            (&paths[..2], (37.0, false)),
+            (&paths[1..], (5.0, false)),
+            (&paths[..], (25.0, true)),
+        ] {
+            let index = ShaftIndex::new(shafts, 0.5, &mut work).unwrap();
+            assert_eq!(
+                index.title_position(candidates, &mut work).unwrap(),
+                expected
+            );
         }
     }
 

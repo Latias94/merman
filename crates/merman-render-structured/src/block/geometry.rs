@@ -470,13 +470,15 @@ fn intrinsic_boundary_for(inputs: BlockShapeInputs<'_>) -> Option<BlockShapeBoun
             }
         }
         "doublecircle" => {
-            let outer_radius = (label_width / 2.0 + padding).max(1.0);
-            BlockShapeBoundary::DoubleCircle {
-                outer_radius,
-                inner_radius: (outer_radius - 5.0).max(0.0),
-                inner_width_attribute: (outer_radius - 5.0).max(0.0) * 2.0,
-                inner_height_attribute: (outer_radius - 5.0).max(0.0) * 2.0,
+            let mut outer_radius = (label_width / 2.0 + padding).max(1.0);
+            if shape_settings.shoal && (label_width > 0.0 || label_height > 0.0) {
+                // Fit the measured corners inside the inner ring while keeping the
+                // same vertical padding as a single circle.
+                let corner_radius = label_width.hypot(label_height) / 2.0;
+                let label_radius = corner_radius.max((label_height + padding) / 2.0);
+                outer_radius = outer_radius.max(label_radius + DOUBLE_CIRCLE_INSET);
             }
+            double_circle_boundary(outer_radius)
         }
         "stadium" => BlockShapeBoundary::Stadium {
             width: (label_width + shape_height / 4.0 + padding).max(1.0),
@@ -668,16 +670,7 @@ fn rendered_boundary_for(
         // wider common grid slot only changes the label wrapping width, not the outline radius.
         "circle" | "stadium" | "diamond" => intrinsic,
         "doublecircle" if shape_settings.shoal => intrinsic,
-        "doublecircle" => {
-            let outer_radius = (slot_width / 2.0 + padding).max(1.0);
-            let inner_radius = (outer_radius - 5.0).max(0.0);
-            BlockShapeBoundary::DoubleCircle {
-                outer_radius,
-                inner_radius,
-                inner_width_attribute: inner_radius * 2.0,
-                inner_height_attribute: inner_radius * 2.0,
-            }
-        }
+        "doublecircle" => double_circle_boundary((slot_width / 2.0 + padding).max(1.0)),
         "cylinder" if shape_settings.shoal => {
             let width = slot_width.max(intrinsic_width);
             let height = slot_height.max(intrinsic_height);
@@ -1266,6 +1259,18 @@ fn polygon_boundary(
             x: -base_width / 2.0,
             y: base_height / 2.0,
         },
+    }
+}
+
+const DOUBLE_CIRCLE_INSET: f64 = 5.0;
+
+fn double_circle_boundary(outer_radius: f64) -> BlockShapeBoundary {
+    let inner_radius = (outer_radius - DOUBLE_CIRCLE_INSET).max(0.0);
+    BlockShapeBoundary::DoubleCircle {
+        outer_radius,
+        inner_radius,
+        inner_width_attribute: inner_radius * 2.0,
+        inner_height_attribute: inner_radius * 2.0,
     }
 }
 
