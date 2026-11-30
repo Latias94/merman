@@ -511,6 +511,19 @@ fn collect_pieces(
             gap.include_terminals(incoming);
         }
     }
+    // Loops are absent from the expanded edge chains but may occupy the same rank gaps.
+    for loop_ in &ranked.component.loops {
+        work.visit(1)?;
+        let row = row(loop_.node as usize);
+        let guard = match loop_.side {
+            Side::Bottom => gaps.get_mut(row).map(|gap| &mut gap.upper_guard),
+            Side::Top => row.checked_sub(1).map(|row| &mut gaps[row].lower_guard),
+            Side::Left | Side::Right => None,
+        };
+        if let Some(guard) = guard {
+            *guard = guard.max(loop_.reach);
+        }
+    }
     Ok(gaps)
 }
 

@@ -303,16 +303,23 @@ pub(super) fn compact(
     {
         return Ok(false);
     }
-    // Count at most two parts per knot, three labels and two terminal leads per route.
-    let mut parts = drawing.nodes.len().saturating_add(lanes);
-    for route in &drawing.edges {
-        work.visit(1)?;
-        parts = parts.saturating_add(route.points.len().saturating_mul(2).saturating_add(5));
-    }
-    let levels = parts.ilog2() as usize + 1;
-    let budget = parts
-        .saturating_mul(levels + 8)
-        .saturating_add(lanes.saturating_mul(2 * (levels + 2)));
+    // The estimate is optional too. Keep the selected drawing when even this scan would
+    // consume the remaining capacity. Its exact cost is one visit per settled route.
+    let Some(budget) = work.compare_with_limit(Some(drawing.edges.len()), |trial| {
+        // Count at most two parts per knot, three labels and two terminal leads per route.
+        let mut parts = drawing.nodes.len().saturating_add(lanes);
+        for route in &drawing.edges {
+            trial.visit(1)?;
+            parts = parts.saturating_add(route.points.len().saturating_mul(2).saturating_add(5));
+        }
+        let levels = parts.ilog2() as usize + 1;
+        Ok(parts
+            .saturating_mul(levels + 8)
+            .saturating_add(lanes.saturating_mul(2 * (levels + 2))))
+    })?
+    else {
+        return Ok(false);
+    };
     let cut = match work.compare_with_limit(Some(budget), |trial| {
         plan(
             graph,

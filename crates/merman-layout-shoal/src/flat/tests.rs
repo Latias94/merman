@@ -168,6 +168,41 @@ fn opposite_self_loop_banks_do_not_collapse_each_contact_pair_on_a_point() {
     }
 }
 
+#[test]
+fn rankward_self_loop_keeps_its_marker_runway_before_the_next_rank() {
+    let mut graph = graph(2);
+    graph.nodes[0].size = Size {
+        width: 50.0,
+        height: 0.0,
+    };
+    graph.nodes[1].size.width = 180.0;
+    let mut loop_edge = edge(0, 0);
+    loop_edge.start_marker = crate::MarkerMetrics {
+        length: 24.0,
+        width: 3.0,
+    };
+    loop_edge.end_marker = loop_edge.start_marker;
+    graph.edges = vec![loop_edge, edge(0, 1)];
+    let mut options = Options::default();
+    options.spacing.rank = 8.0;
+
+    let drawing = crate::layout(&graph, &options).unwrap();
+    let route = &drawing.edges[0];
+    assert_eq!(route.ports, (Side::Bottom, Side::Bottom));
+    let [first, next, .., previous, last] = route.points.as_slice() else {
+        panic!("a marked loop needs two runway legs");
+    };
+    assert_eq!(first.x, next.x);
+    assert_eq!(last.x, previous.x);
+    assert!(next.y - first.y >= 24.0 && previous.y - last.y >= 24.0);
+    assert!(
+        route
+            .points
+            .iter()
+            .all(|point| point.y < drawing.nodes[1].y)
+    );
+}
+
 #[derive(Default)]
 struct Meter {
     used: usize,

@@ -519,6 +519,50 @@ fn fit_width_reclaims_one_unused_apron_margin_when_optional_work_is_admitted() {
 }
 
 #[test]
+fn optional_width_compaction_can_decline_without_charging_the_settled_drawing() {
+    struct Exhausted;
+    impl crate::WorkControl for Exhausted {
+        fn check(&mut self) -> Result<(), WorkError> {
+            Ok(())
+        }
+        fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+            Err(WorkError::Interrupted)
+        }
+    }
+    let graph = swimlane(&[0, 1, 2], &[(0, 2)]);
+    let mut options = orthogonal();
+    options.compact_ranks = true;
+    let mut drawing = layout(&graph, &options).unwrap();
+    options.width_policy = crate::WidthPolicy::FitWidth {
+        max_width: drawing.bounds.width / 2.0,
+        allow_turn: false,
+        turn_breakpoint: 640.0,
+        fold_wide_ranks: false,
+    };
+    let hierarchy = crate::compound::hierarchy::build(
+        &graph,
+        &options,
+        &mut Work::new(&mut crate::NoopWorkControl),
+    )
+    .unwrap();
+    let baseline = drawing.clone();
+    let mut control = Exhausted;
+    let mut work = Work::new(&mut control);
+    assert!(
+        !crate::compound::lane_width::compact(
+            &graph,
+            hierarchy.lanes.as_ref().unwrap(),
+            &mut drawing,
+            &options,
+            &mut work,
+        )
+        .unwrap()
+    );
+    work.finish().unwrap();
+    assert_eq!(drawing, baseline);
+}
+
+#[test]
 fn close_compacts_only_empty_turn_free_transition_depth() {
     let mut graph = swimlane(&[0, 0, 0], &[(0, 1), (1, 2)]);
     graph.edges[0].min_rank_span = 4;
