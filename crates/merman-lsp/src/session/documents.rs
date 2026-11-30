@@ -356,6 +356,24 @@ fn apply_available_text_changes(
     changes: Vec<TextDocumentContentChangeEvent>,
     cancellation: &AnalysisCancellationToken,
 ) -> Result<Result<String, ()>, AnalysisCancelled> {
+    if let [change] = changes.as_slice()
+        && let Some(range) = change.range
+    {
+        cancellation.checkpoint()?;
+        let range = lsp_range_to_byte_range(current_text, range);
+        cancellation.checkpoint()?;
+        let Some(range) = range else {
+            return Ok(Err(()));
+        };
+
+        let mut text = String::with_capacity(current_text.len() - range.len() + change.text.len());
+        text.push_str(&current_text[..range.start]);
+        text.push_str(&change.text);
+        text.push_str(&current_text[range.end..]);
+        cancellation.checkpoint()?;
+        return Ok(Ok(text));
+    }
+
     if let Some(replacement_index) = changes.iter().rposition(|change| change.range.is_none()) {
         apply_changes_from_full_replacement(changes, replacement_index, cancellation)
     } else {
@@ -1057,6 +1075,49 @@ fn lsp_range_to_char_range(text: &Rope, range: Range) -> Option<std::ops::Range<
     let start = char_offset_for_lsp_position(text, range.start)?;
     let end = char_offset_for_lsp_position(text, range.end)?;
     (start <= end).then_some(start..end)
+}
+
+fn lsp_range_to_byte_range(text: &str, range: Range) -> Option<std::ops::Range<usize>> {
+    if !position_le(range.start, range.end) {
+        return None;
+    }
+
+    // Match Ropey's cr_lines feature. The LF supplies the line start for a CRLF pair.
+    let bytes = text.as_bytes();
+    let mut line_starts = std::iter::once(0).chain(bytes.iter().enumerate().filter_map(
+        |(offset, &byte)| match byte {
+            b'\n' => Some(offset + 1),
+            b'\r' if bytes.get(offset + 1) != Some(&b'\n') => Some(offset + 1),
+            _ => None,
+        },
+    ));
+    let start_line = line_starts.nth(range.start.line as usize)?;
+    let start =
+        start_line + byte_offset_for_lsp_column(&text[start_line..], range.start.character)?;
+    let (end_base, end_column) = if range.start.line == range.end.line {
+        // A clamped start is already at the line's content end.
+        (start, range.end.character - range.start.character)
+    } else {
+        let lines_between = (range.end.line - range.start.line - 1) as usize;
+        (line_starts.nth(lines_between)?, range.end.character)
+    };
+    let end = end_base + byte_offset_for_lsp_column(&text[end_base..], end_column)?;
+    Some(start..end)
+}
+
+fn byte_offset_for_lsp_column(line_suffix: &str, column: u32) -> Option<usize> {
+    let target = column as usize;
+    let mut utf16 = 0;
+    for (byte, ch) in line_suffix.char_indices() {
+        if utf16 == target || matches!(ch, '\r' | '\n') {
+            return Some(byte);
+        }
+        utf16 += ch.len_utf16();
+        if utf16 > target {
+            return None;
+        }
+    }
+    Some(line_suffix.len())
 }
 
 fn char_offset_for_lsp_position(text: &Rope, position: Position) -> Option<usize> {

@@ -13,7 +13,7 @@ use merman_render_core::{
         CssSelectorDiagramId, SvgDiagramIdValue, SvgId, escape_css_identifier,
         write_mermaid_base_css_root_rule,
     },
-    svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
+    svg_output::{BoundedSvgOutput, StaticXmlText, SvgOutput, XmlTextOutput},
     theme_svg::cssom_color_value,
     write_static_css,
 };
@@ -289,30 +289,37 @@ fn write_flowchart_css(
         drop_shadow_small_id,
     };
 
-    let _ = write!(
-        &mut *out,
-        r#"#{}{{font-family:{};font-size:{}px;fill:{};}}"#,
-        id,
-        font_family,
-        canonical_number(*font_size),
-        text_color
+    // Keep the original append boundaries. Only the fixed XML text is checked at compile time;
+    // scoped IDs and theme values still use their ordinary Display and XML encoding.
+    let _ = write_static_css!(
+        out,
+        "#",
+        id => "{font-family:",
+        font_family => ";font-size:",
+        canonical_number(*font_size) => "px;fill:",
+        text_color => ";}",
     );
     if let Some(weight) = theme.root_font_weight {
-        let _ = write!(out, "#{id}{{font-weight:{weight};}}");
+        let _ = write_static_css!(out, "#", id => "{font-weight:", weight => ";}");
     }
-    out.push_str(
+    const EDGE_KEYFRAMES: StaticXmlText = StaticXmlText::new(
         r#"@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}"#,
     );
+    let _ = out.write_static_xml_text(EDGE_KEYFRAMES);
     let _ = write_static_css!(
         out,
         "#",
         id => " .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#",
         id => " .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}",
     );
-    let _ = write!(
-        &mut *out,
-        r#"#{} .error-icon{{fill:{};}}#{} .error-text{{fill:{};stroke:{};}}"#,
-        id, error_bkg, id, error_text, error_text
+    let _ = write_static_css!(
+        out,
+        "#",
+        id => " .error-icon{fill:",
+        error_bkg => ";}#",
+        id => " .error-text{fill:",
+        error_text => ";stroke:",
+        error_text => ";}",
     );
     let _ = write_static_css!(
         out,
@@ -325,18 +332,22 @@ fn write_flowchart_css(
         id => " .edge-pattern-dashed{stroke-dasharray:3;}#",
         id => " .edge-pattern-dotted{stroke-dasharray:2;}",
     );
-    let _ = write!(
-        &mut *out,
-        r#"#{} .marker{{fill:{};stroke:{};}}#{} .marker.cross{{stroke:{};}}"#,
-        id, stroke, stroke, id, stroke
+    let _ = write_static_css!(
+        out,
+        "#",
+        id => " .marker{fill:",
+        stroke => ";stroke:",
+        stroke => ";}#",
+        id => " .marker.cross{stroke:",
+        stroke => ";}",
     );
-    let _ = write!(
-        &mut *out,
-        r#"#{} svg{{font-family:{};font-size:{}px;}}#{} p{{margin:0;}}"#,
-        id,
-        font_family,
-        canonical_number(*font_size),
-        id
+    let _ = write_static_css!(
+        out,
+        "#",
+        id => " svg{font-family:",
+        font_family => ";font-size:",
+        canonical_number(*font_size) => "px;}#",
+        id => " p{margin:0;}",
     );
     out.checkpoint()?;
     let palette_offset = if *diagram_type == "agentflow" {
@@ -347,18 +358,25 @@ fn write_flowchart_css(
         palette::write_flowchart_container_css(out, id, palette, 0..palette.color_count())?;
         None
     };
-    let _ = write!(
-        &mut *out,
-        r#"#{} .label{{font-family:{};color:{};}}"#,
-        id, font_family, node_text_color
-    );
-    let _ = write!(out, "#{id} .cluster-label text{{");
-    write_cluster_title_paint(out, title_color, false);
-    let _ = write!(out, "}}#{id} .cluster-label span{{");
-    write_cluster_title_paint(out, title_color, true);
-    let _ = write!(
+    let _ = write_static_css!(
         out,
-        "}}#{id} .cluster-label span p{{background-color:transparent;}}#{id} .label text,#{id} span{{fill:{node_text_color};color:{node_text_color};}}"
+        "#",
+        id => " .label{font-family:",
+        font_family => ";color:",
+        node_text_color => ";}",
+    );
+    let _ = write_static_css!(out, "#", id => " .cluster-label text{");
+    write_cluster_title_paint(out, title_color, false);
+    let _ = write_static_css!(out, "}#", id => " .cluster-label span{");
+    write_cluster_title_paint(out, title_color, true);
+    let _ = write_static_css!(
+        out,
+        "}#",
+        id => " .cluster-label span p{background-color:transparent;}#",
+        id => " .label text,#",
+        id => " span{fill:",
+        node_text_color => ";color:",
+        node_text_color => ";}",
     );
     let _ = write_static_css!(
         out,
@@ -382,35 +400,52 @@ fn write_flowchart_css(
         id => " .icon-shape .label{text-align:center;}#",
         id => " .node.clickable{cursor:pointer;}",
     );
-    let _ = write!(
-        &mut *out,
-        r#"#{} .root .anchor path{{fill:{}!important;stroke-width:0;stroke:{};}}#{} .arrowheadPath{{fill:{};}}#{} .edgePaths .path{{stroke:{};stroke-width:{}px;}}#{} .flowchart-link{{stroke:{};fill:none;}}"#,
-        id, stroke, stroke, id, arrowhead_color, id, stroke, connector_width, id, stroke
-    );
-    let _ = write!(
-        &mut *out,
-        r#"#{} .edgeLabel{{background-color:{};text-align:center;}}#{} .edgeLabel p{{background-color:{};}}#{} .edgeLabel rect{{opacity:0.5;background-color:{};fill:{};}}#{} .labelBkg{{background-color:{};}}"#,
-        id,
-        edge_label_background,
-        id,
-        edge_label_background,
-        id,
-        edge_label_background,
-        edge_label_background,
-        id,
-        label_bkg
-    );
-    let _ = write!(
+    let _ = write_static_css!(
         out,
-        "#{id} .cluster rect{{fill:{cluster_bkg};stroke:{cluster_border};stroke-width:1px;}}#{id} .cluster text{{"
+        "#",
+        id => " .root .anchor path{fill:",
+        stroke => "!important;stroke-width:0;stroke:",
+        stroke => ";}#",
+        id => " .arrowheadPath{fill:",
+        arrowhead_color => ";}#",
+        id => " .edgePaths .path{stroke:",
+        stroke => ";stroke-width:",
+        connector_width => "px;}#",
+        id => " .flowchart-link{stroke:",
+        stroke => ";fill:none;}",
+    );
+    let _ = write_static_css!(
+        out,
+        "#",
+        id => " .edgeLabel{background-color:",
+        edge_label_background => ";text-align:center;}#",
+        id => " .edgeLabel p{background-color:",
+        edge_label_background => ";}#",
+        id => " .edgeLabel rect{opacity:0.5;background-color:",
+        edge_label_background => ";fill:",
+        edge_label_background => ";}#",
+        id => " .labelBkg{background-color:",
+        label_bkg => ";}",
+    );
+    let _ = write_static_css!(
+        out,
+        "#",
+        id => " .cluster rect{fill:",
+        cluster_bkg => ";stroke:",
+        cluster_border => ";stroke-width:1px;}#",
+        id => " .cluster text{",
     );
     write_cluster_title_paint(out, title_color, false);
-    let _ = write!(out, "}}#{id} .cluster span{{");
+    let _ = write_static_css!(out, "}#", id => " .cluster span{");
     write_cluster_title_paint(out, title_color, true);
     out.push('}');
-    let _ = write!(
-        &mut *out,
-        r#"#{id} .node .collapsed-indicator{{fill:{cluster_border};stroke:none;opacity:0.6;}}#{id} .node .collapsed-separator{{stroke:{cluster_border};stroke-width:0.75px;}}"#,
+    let _ = write_static_css!(
+        out,
+        "#",
+        id => " .node .collapsed-indicator{fill:",
+        cluster_border => ";stroke:none;opacity:0.6;}#",
+        id => " .node .collapsed-separator{stroke:",
+        cluster_border => ";stroke-width:0.75px;}",
     );
     let _ = write_static_css!(
         out,
@@ -423,18 +458,23 @@ fn write_flowchart_css(
         title_css_class(diagram_type) => "{text-anchor:middle;",
     );
     if let Some(style) = native_title {
-        let _ = write!(out, "font-size:{}px;fill:{title_color};", style.font_size);
+        let _ = write_static_css!(
+            out,
+            "font-size:",
+            style.font_size => "px;fill:",
+            title_color => ";",
+        );
         if let Some(family) = style.font_family.as_deref() {
-            let _ = write!(out, "font-family:{family};");
+            let _ = write_static_css!(out, "font-family:", family => ";");
         }
         if let Some(weight) = style.font_weight.as_deref() {
-            let _ = write!(out, "font-weight:{weight};");
+            let _ = write_static_css!(out, "font-weight:", weight => ";");
         }
     } else {
         let size = TITLE_FONT_SIZE_PX;
-        let _ = write!(out, "font-size:{size}px;fill:{text_color};");
+        let _ = write_static_css!(out, "font-size:", size => "px;fill:", text_color => ";");
     }
-    let _ = write!(out, "}}#{id} rect.text{{fill:none;stroke-width:0;}}");
+    let _ = write_static_css!(out, "}#", id => " rect.text{fill:none;stroke-width:0;}");
     let _ = write_static_css!(
         out,
         "#",

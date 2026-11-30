@@ -195,6 +195,9 @@ pub fn parse_delimited_math_line(text: &str) -> Option<DelimitedMathLine<'_>> {
 }
 
 pub fn contains_delimited_math(text: &str) -> bool {
+    if !text.contains("$$") {
+        return false;
+    }
     crate::text::split_mermaid_common_br_lines(text)
         .into_iter()
         .any(|line| parse_delimited_math_line(line).is_some())
@@ -1040,8 +1043,24 @@ mod tests {
 
     #[test]
     fn delimited_math_detection_requires_a_complete_pair_on_one_label_line() {
-        assert!(contains_delimited_math("value: $$x^2$$"));
-        assert!(!contains_delimited_math("literal $$"));
+        for (label, expected) in [
+            ("", false),
+            ("Start", false),
+            ("金额 $5<br/>退 $2", false),
+            ("$<br>$", false),
+            ("&#36;&#36;x&#36;&#36;", false),
+            ("literal $$", false),
+            ("$$$", false),
+            ("$$$$", true),
+            ("value: $$x^2$$", true),
+            (r"\$$x$$", true),
+            ("$$x$$ trailing $$", true),
+            ("$$x\ny$$", true),
+            ("$$<br class=x>$$", true),
+            ("$$<br\u{0085}>$$", true),
+        ] {
+            assert_eq!(contains_delimited_math(label), expected, "{label:?}");
+        }
         for br in ["<br>", "</BR >", "<br\u{feff}/>"] {
             assert!(contains_delimited_math(&format!("plain{br}value: $$x^2$$")));
             assert!(

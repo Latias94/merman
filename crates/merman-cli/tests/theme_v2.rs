@@ -93,6 +93,10 @@ fn full_and_minimal_exports_check_to_the_same_palette() {
         &["theme", "check", "-", "--appearance", "dark", "--json"],
         std::str::from_utf8(&full.stdout).unwrap(),
     );
+    let piped_check = run_with_stdin(
+        &["theme", "check", "--appearance", "dark", "--json"],
+        std::str::from_utf8(&full.stdout).unwrap(),
+    );
     let minimal_check = run(
         directory.path(),
         &[
@@ -105,6 +109,8 @@ fn full_and_minimal_exports_check_to_the_same_palette() {
         ],
     );
     success(&full_check);
+    success(&piped_check);
+    assert_eq!(full_check.stdout, piped_check.stdout);
     success(&minimal_check);
     let full = json(&full_check);
     let minimal = json(&minimal_check);
@@ -265,6 +271,8 @@ fn custom_theme_file_and_stdin_select_the_same_appearance() {
     let directory = tempfile::tempdir().unwrap();
     fs::write(directory.path().join("diagram.mmd"), SOURCE).unwrap();
     fs::write(directory.path().join("theme.JSON"), DOCUMENT).unwrap();
+    fs::write(directory.path().join("custom-theme"), DOCUMENT).unwrap();
+    fs::write(directory.path().join("studio"), "not a theme document").unwrap();
     let render = |theme, appearance| {
         run_with_stdin_in_dir(
             &[
@@ -282,11 +290,13 @@ fn custom_theme_file_and_stdin_select_the_same_appearance() {
         )
     };
     let file = render("theme.JSON", "dark");
+    let extensionless = render("custom-theme", "dark");
     let stdin = render("-", "dark");
     let light = render("studio", "light");
-    for output in [&file, &stdin, &light] {
+    for output in [&file, &extensionless, &stdin, &light] {
         success(output);
     }
+    assert_eq!(file.stdout, extensionless.stdout);
     assert_eq!(file.stdout, stdin.stdout);
     assert_ne!(canvas_fill(&light.stdout), canvas_fill(&file.stdout));
     assert!(canvas_fill(&file.stdout).is_some());

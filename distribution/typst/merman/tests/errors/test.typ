@@ -1,4 +1,5 @@
 #import "@preview/merman:0.7.0": mermaid, mermaid-result
+#import "../../src/errors.typ": diagram-error
 
 #let invalid-source = ""
 
@@ -27,5 +28,14 @@
 #mermaid(invalid-source, error-mode: "text")
 
 #mermaid(invalid-source, error-mode: "placeholder", width: 80%)
+
+#[
+  #set text(fill: white)
+  #let message = context {
+    assert.eq(text.fill, rgb("#b91c1c"))
+    result.message
+  }
+  #diagram-error((: ..result, message: message), "placeholder", 80%)
+]
 
 Error fixture passed.

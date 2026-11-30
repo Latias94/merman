@@ -176,12 +176,16 @@ impl FinalTreeFontEvidence {
         system_fonts: &usvg::fontdb::Database,
         control: &OperationControl,
     ) -> Result<Self> {
-        let mut system_faces = BTreeSet::new();
-        for face in system_fonts.faces() {
+        // Keep the existing Export checkpoint for every live face before walking the tree.
+        for _ in 0..system_fonts.len() {
             export_checkpoint(control)?;
-            system_faces.insert(face.id);
         }
-        Self::collect_admitted(tree, system_faces, BTreeSet::new(), control)
+        Self::collect_admitted(
+            tree,
+            SystemFaceMembership::Database(system_fonts),
+            BTreeSet::new(),
+            control,
+        )
     }
 
     #[cfg(feature = "native-fonts")]
@@ -210,12 +214,17 @@ impl FinalTreeFontEvidence {
                 }
             }
         }
-        Self::collect_admitted(tree, system_faces, caller_faces, control)
+        Self::collect_admitted(
+            tree,
+            SystemFaceMembership::Observed(system_faces),
+            caller_faces,
+            control,
+        )
     }
 
     fn collect_admitted(
         tree: &usvg::Tree,
-        system_faces: BTreeSet<usvg::fontdb::ID>,
+        system_faces: SystemFaceMembership<'_>,
         caller_faces: BTreeSet<usvg::fontdb::ID>,
         control: &OperationControl,
     ) -> Result<Self> {
@@ -233,9 +242,25 @@ impl FinalTreeFontEvidence {
     }
 }
 
+enum SystemFaceMembership<'a> {
+    Database(&'a usvg::fontdb::Database),
+    #[cfg(feature = "native-fonts")]
+    Observed(BTreeSet<usvg::fontdb::ID>),
+}
+
+impl SystemFaceMembership<'_> {
+    fn contains(&self, id: usvg::fontdb::ID) -> bool {
+        match self {
+            Self::Database(database) => database.face(id).is_some(),
+            #[cfg(feature = "native-fonts")]
+            Self::Observed(faces) => faces.contains(&id),
+        }
+    }
+}
+
 struct FinalTreeFontWalk<'a> {
     evidence: FinalTreeFontEvidence,
-    system_faces: BTreeSet<usvg::fontdb::ID>,
+    system_faces: SystemFaceMembership<'a>,
     caller_faces: BTreeSet<usvg::fontdb::ID>,
     unclassified_faces: HashSet<usvg::fontdb::ID>,
     visited_resources: HashSet<*const usvg::Group>,
@@ -398,7 +423,7 @@ impl FinalTreeFontWalk<'_> {
                     self.evidence.notdef_glyph_count =
                         self.evidence.notdef_glyph_count.saturating_add(1);
                 }
-                if self.system_faces.contains(&glyph.font) {
+                if self.system_faces.contains(glyph.font) {
                     self.evidence.used_system_fonts = true;
                 } else if !self.caller_faces.contains(&glyph.font) {
                     self.unclassified_faces.insert(glyph.font);
@@ -933,6 +958,22 @@ mod tests {
         assert!(!unadmitted.used_system_fonts);
         assert_eq!(unadmitted.unclassified_face_count, 2);
 
+        let mut admitted = environment.fontdb.as_ref().clone();
+        let sans = admitted
+            .faces()
+            .find(|face| face.weight == usvg::fontdb::Weight::BOLD)
+            .unwrap()
+            .clone();
+        let old_id = sans.id;
+        admitted.remove_face(old_id);
+        let replacement = admitted.push_face_info(sans);
+        assert_ne!(old_id, replacement);
+        assert!(tree.fontdb().face(old_id).is_some());
+        let reused = FinalTreeFontEvidence::collect(&tree, &admitted, &OperationControl::new())
+            .expect("classify against the admitted database");
+        assert!(reused.used_system_fonts);
+        assert_eq!(reused.unclassified_face_count, 1);
+
         let missing_source = source.replace("Request Volume", "Request Volume&#x10ffff;");
         let missing_tree = usvg::Tree::from_str(&missing_source, &options).unwrap();
         let missing = environment
@@ -1165,6 +1206,43 @@ mod tests {
                 .finish_with_tree(&tree, &OperationControl::new())
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn system_font_evidence_preserves_one_checkpoint_per_live_face() {
+        let mut environment = fixture_font_environment();
+        let mut sparse = environment.fontdb.as_ref().clone();
+        let removed = sparse.faces().next().unwrap().id;
+        sparse.remove_face(removed);
+        assert_eq!(sparse.len(), 1);
+        let tree = usvg::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#,
+            &usvg::Options::default(),
+        )
+        .unwrap();
+        assert!(tree.root().children().is_empty());
+
+        for database in [usvg::fontdb::Database::new(), sparse] {
+            // One visit to the root and the two surrounding finish checks.
+            let checks = database.len() + 3;
+            environment.plan.system_fonts = Arc::new(database);
+            for successful_checks in 0..checks {
+                let control = OperationControl::new();
+                control.cancel_after_checkpoints(successful_checks);
+                let error = environment
+                    .plan
+                    .finish_with_tree(&tree, &control)
+                    .unwrap_err();
+                assert!(matches!(error, ExportError::Cancelled(cancelled)
+                    if cancelled.phase == merman_model::OperationPhase::Export));
+            }
+
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(checks);
+            let plan = environment.plan.finish_with_tree(&tree, &control).unwrap();
+            assert!(!plan.used_system_fonts());
+            assert_eq!(plan.unclassified_face_count(), 0);
+        }
     }
 
     #[test]

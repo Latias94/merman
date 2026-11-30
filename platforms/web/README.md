@@ -141,8 +141,9 @@ mounted.destroy();
 `source` is the newest requested source. `result` is the last successfully published SVG and its
 metadata; `error` records the latest failure, and `status` is `pending`, `rendering`, `ready`,
 `failed`, or `destroyed`. Failed updates retain the last good DOM. A callback failure after
-publication also leaves that successful drawing in place. `destroy()` releases snapshots,
-measurement probes and listeners while leaving published DOM in place; it is idempotent.
+publication also leaves that successful drawing in place. `destroy()` and its `dispose()` alias
+release snapshots, measurement probes and listeners while leaving published DOM in place.
+Both are idempotent.
 
 `prepareOptions` supplies typed parse inputs and output defaults. `outputOptions` supplies fresh
 redraw settings. Unchanged source and exactly encoded preparation options reuse the snapshot;
@@ -325,6 +326,11 @@ lives for the page realm. The package does not create or own a Worker: a host th
 a dedicated Worker must terminate that Worker after initialization failure, replacement, or
 application teardown. Dispose every `BrowserTextMeasurementSession` created by
 `createBrowserTextMeasurementSession()` as soon as it is no longer needed.
+
+With `Symbol.dispose` available at module load, use `using` to release handles from
+`createEditorSession()`, `mountDiagram()`, `createBrowserTextMeasurementSession()`,
+`prepareSource()`, and `createRenderSession()` at scope exit. These handles also support manual
+cleanup through `dispose()`. Mounted diagrams expose the same cleanup as `destroy()`.
 
 Call `runtimeCatalog()` after initialization when an integration needs to inspect compiled
 capabilities, operations, and resource profiles. Validate the flat catalog's local relations and

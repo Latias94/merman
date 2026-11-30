@@ -23,6 +23,7 @@
       fill: rgb("#fff7f7"),
       stroke: rgb("#ef4444"),
     )[
+      #set text(fill: rgb("#b91c1c"))
       #strong[merman diagram error]
       #linebreak()
       #error-message(result)

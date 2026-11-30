@@ -10,6 +10,8 @@
 #assert.eq(context-text-style("Arial", 12pt).font_size_px, 16)
 #assert.eq(context-text-style("Arial", 16).font_size_px, 16)
 #assert.eq(context-text-style("Arial", 16.5).font_size_px, 16.5)
+#assert.eq(context-text-style((), none), none)
+#assert.eq(context-text-style((), 12pt), (font_size_px: 16))
 #assert.eq(
   context-text-style((name: "Inria Serif", covers: "latin-in-cjk"), 12pt).font_stack,
   ("Inria Serif",),
@@ -19,6 +21,14 @@
 #assert.eq(inferred-width-config.binding_options.version, 4)
 #assert(not "presentation" in inferred-width-config.binding_options)
 #assert(not "host_theme" in inferred-width-config.binding_options)
+#let inferred-width-explicit-height = config-with-context-width(
+  render-config(profile: mermaid-profile(container-height: 111), container-height: 222),
+  typst-length-to-css-px(72pt),
+)
+#assert.eq(inferred-width-explicit-height.binding_options.layout, (
+  container_width: 96,
+  container_height: 222,
+))
 #let inferred-style = context-text-style(("Arial", "sans-serif"), 12pt)
 #let preset-config = render-config(theme: "studio", appearance: "dark", context-text-style: inferred-style)
 #assert.eq(preset-config.binding_options.theme, (
@@ -51,6 +61,7 @@
   fontFamily: "Arial, sans-serif",
   themeVariables: (fontFamily: "Arial, sans-serif", fontSize: "16px"),
 ))
+#assert.eq(render-config(theme: "studio", typography: (font: ())).binding_options.theme, "studio")
 #let profile-layout-width-config = config-with-context-width(
   render-config(profile: mermaid-profile(layout: (container_width: 333))),
   typst-length-to-css-px(72pt),

@@ -4,6 +4,9 @@
   if type(value) != length {
     panic(name + " must be a Typst length")
   }
+  if value.em != 0 {
+    panic(name + " must be absolute; use pt or resolve em units in Typst context")
+  }
 
   let points = value.pt()
   if float.is-nan(points) {

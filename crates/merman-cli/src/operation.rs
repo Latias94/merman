@@ -9,7 +9,7 @@ use std::time::Duration;
 static NEXT_OPERATION_ID: AtomicU64 = AtomicU64::new(1);
 static ACTIVE_OPERATIONS: OnceLock<Mutex<OperationRegistry>> = OnceLock::new();
 static SIGINT_HANDLER: OnceLock<Result<(), String>> = OnceLock::new();
-const SIGINT_EXIT_CODE: i32 = 130;
+pub(crate) const SIGINT_EXIT_CODE: u8 = 130;
 
 /// Owns one CLI render operation from local preflight through publication.
 pub(crate) struct HostOperation {
@@ -91,7 +91,7 @@ fn cancel_active_operations() {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .interrupt();
     if action == InterruptAction::Terminate {
-        std::process::exit(SIGINT_EXIT_CODE);
+        std::process::exit(i32::from(SIGINT_EXIT_CODE));
     }
 }
 

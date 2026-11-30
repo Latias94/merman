@@ -1,6 +1,5 @@
 use serde_json::Value;
 
-use crate::config::SectionEntries;
 use crate::resources::{InputResourcePolicy, ModelComplexity};
 use crate::{MermaidConfig, OperationControl, OperationControlResult};
 
@@ -60,20 +59,10 @@ impl<'a> ConfigConstructionBudget<'a> {
         config: &MermaidConfig,
     ) -> OperationControlResult<Result<(), PresentationConfigError>> {
         let cached = config.construction_complexity();
-        if let Some(count) = cached.get()
-            && let Some(items) = self.work.items.checked_add(count.items)
-            && let Some(bytes) = self.work.text_bytes.checked_add(count.text_bytes)
+        if let Some(&count) = cached.get()
+            && self.try_charge_count(count)?
         {
-            let combined = ModelComplexity::new(
-                items,
-                bytes,
-                self.work.nesting_depth.max(count.nesting_depth),
-            );
-            if self.policy.check_model_complexity(combined).is_ok() {
-                self.control.checkpoint()?;
-                self.work = combined;
-                return Ok(Ok(()));
-            }
+            return Ok(Ok(()));
         }
         let before = self.work;
         let depth = match self.charge_json(config)? {
@@ -89,6 +78,26 @@ impl<'a> ConfigConstructionBudget<'a> {
         Ok(Ok(()))
     }
 
+    fn try_charge_count(&mut self, count: ModelComplexity) -> OperationControlResult<bool> {
+        let (Some(items), Some(bytes)) = (
+            self.work.items.checked_add(count.items),
+            self.work.text_bytes.checked_add(count.text_bytes),
+        ) else {
+            return Ok(false);
+        };
+        let combined = ModelComplexity::new(
+            items,
+            bytes,
+            self.work.nesting_depth.max(count.nesting_depth),
+        );
+        if self.policy.check_model_complexity(combined).is_err() {
+            return Ok(false);
+        }
+        self.control.checkpoint()?;
+        self.work = combined;
+        Ok(true)
+    }
+
     fn charge_json(
         &mut self,
         config: &MermaidConfig,
@@ -96,17 +105,57 @@ impl<'a> ConfigConstructionBudget<'a> {
         if let Err(error) = self.charge(1, 0, 0)? {
             return Ok(Err(error));
         }
+        let mut pending = Vec::new();
+        let Some((len, mut entries)) = config.section_entries() else {
+            return self.charge_value(config.as_value(), 0, &mut pending);
+        };
+        self.control.checkpoint()?;
+        if let Err(error) = self.charge(len, 0, 0)? {
+            return Ok(Err(error));
+        }
+
         let mut max_depth = 0;
-        let root = if let Some((len, entries)) = config.section_entries() {
+        loop {
             self.control.checkpoint()?;
-            if let Err(error) = self.charge(len, 0, 0)? {
+            let Some((key, section)) = entries.next_section() else {
+                return Ok(Ok(max_depth));
+            };
+            if let Err(error) = self.charge(0, key.len(), 0)? {
                 return Ok(Err(error));
             }
-            JsonFrame::Sections(entries)
-        } else {
-            JsonFrame::Value(config.as_value(), 0)
-        };
-        let mut pending = vec![root];
+            let cached = section.construction_complexity();
+            if let Some(&count) = cached.and_then(|cached| cached.get())
+                && !self.control.has_scheduled_cancellation()
+                && self.try_charge_count(count)?
+            {
+                max_depth = max_depth.max(count.nesting_depth);
+                continue;
+            }
+
+            let before = self.work;
+            let depth = match self.charge_value(section.as_value(), 1, &mut pending)? {
+                Ok(depth) => depth,
+                Err(error) => return Ok(Err(error)),
+            };
+            if let Some(cached) = cached {
+                let _ = cached.set(ModelComplexity::new(
+                    self.work.items - before.items,
+                    self.work.text_bytes - before.text_bytes,
+                    depth,
+                ));
+            }
+            max_depth = max_depth.max(depth);
+        }
+    }
+
+    fn charge_value<'v>(
+        &mut self,
+        value: &'v Value,
+        depth: usize,
+        pending: &mut Vec<JsonFrame<'v>>,
+    ) -> OperationControlResult<Result<usize, PresentationConfigError>> {
+        let mut max_depth = 0;
+        pending.push(JsonFrame::Value(value, depth));
         while let Some(frame) = pending.pop() {
             self.control.checkpoint()?;
             let charged = match frame {
@@ -155,18 +204,6 @@ impl<'a> ConfigConstructionBudget<'a> {
                         Ok(())
                     }
                 }
-                JsonFrame::Sections(mut values) => {
-                    if let Some((key, value)) = values.next() {
-                        let charged = self.charge(0, key.len(), 0)?;
-                        if charged.is_ok() {
-                            pending.push(JsonFrame::Sections(values));
-                            pending.push(JsonFrame::Value(value, 1));
-                        }
-                        charged
-                    } else {
-                        Ok(())
-                    }
-                }
             };
             if let Err(error) = charged {
                 return Ok(Err(error));
@@ -180,5 +217,4 @@ enum JsonFrame<'a> {
     Value(&'a Value, usize),
     Array(std::slice::Iter<'a, Value>, usize),
     Object(serde_json::map::Iter<'a>, usize),
-    Sections(SectionEntries<'a>),
 }

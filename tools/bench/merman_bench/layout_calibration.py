@@ -271,12 +271,16 @@ class WindowsJob:
             self.handle, information_class, ctypes.byref(counters), ctypes.sizeof(counters), None
         ))
 
-    def peak_commit_bytes(self) -> int | None:
+    def peak_commit_bytes(self) -> int:
         """Read the aggregate private commit high-water mark of the assigned process tree."""
+        import ctypes
+
         limits = self._extended_limits()
-        if self.query(9, limits):
-            return int(limits.PeakJobMemoryUsed)
-        return None
+        if not self.query(9, limits):
+            code = ctypes.get_last_error()
+            detail = ctypes.FormatError(code).strip()
+            raise ctypes.WinError(code, f"QueryInformationJobObject (peak job commit): {detail}")
+        return int(limits.PeakJobMemoryUsed)
 
     def assign(self, process: subprocess.Popen[str]) -> None:
         import ctypes
@@ -291,7 +295,10 @@ class WindowsJob:
             raise ctypes.WinError(ctypes.get_last_error())
 
     def close(self) -> None:
-        self.kernel.CloseHandle(self.handle)
+        handle = self.handle
+        if handle:
+            self.handle = None
+            self.kernel.CloseHandle(handle)
 
 
 def run_windows_managed_process(
@@ -302,6 +309,7 @@ def run_windows_managed_process(
         peak_path = Path(directory) / "peak-working-set.txt"
         job = WindowsJob()
         process = None
+        primary_error: BaseException | None = None
         try:
             process = subprocess.Popen(
                 [sys.executable, str(SCRIPT_PATH), "--windows-child", str(peak_path), *command],
@@ -325,20 +333,35 @@ def run_windows_managed_process(
                     raise RuntimeError(
                         "managed Windows job terminated but inherited output pipes remained open"
                     ) from error
-            return {
+            result: dict[str, Any] = {
                 "returncode": process.returncode, "timed_out": timed_out,
                 "stdout": stdout, "stderr": stderr,
                 "maximum_resident_set_size_bytes": (
                     int(peak_path.read_text(encoding="ascii")) if peak_path.is_file() else None
                 ),
-                "peak_job_commit_bytes": job.peak_commit_bytes(),
             }
+            try:
+                result["peak_job_commit_bytes"] = job.peak_commit_bytes()
+            except OSError as error:
+                result["peak_job_commit_bytes"] = None
+                result["peak_job_commit_error"] = error
+            return result
+        except BaseException as error:
+            primary_error = error
+            raise
         finally:
             job.close()
-            if process is not None and process.poll() is None:
-                # Assignment failure must also clean up the still-gated helper.
-                process.kill()
-                process.communicate(timeout=termination_grace_seconds)
+            try:
+                if process is not None and process.poll() is None:
+                    # Assignment failure must also clean up the still-gated helper.
+                    try:
+                        process.kill()
+                    finally:
+                        process.communicate(timeout=termination_grace_seconds)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                if primary_error is None:
+                    raise
+                primary_error.add_note(f"Windows calibration helper cleanup failed: {error}")
 
 
 def run_managed_process(
@@ -422,6 +445,8 @@ def run_one(
     )
     if not isinstance(peak_memory, int) or peak_memory <= 0:
         raise RuntimeError(f"{name} did not report a positive peak memory measurement")
+    if (peak_error := completed.get("peak_job_commit_error")) is not None:
+        raise RuntimeError(f"{name} failed to read peak_job_commit_bytes: {peak_error}") from peak_error
     return {
         "name": name,
         "command": command,

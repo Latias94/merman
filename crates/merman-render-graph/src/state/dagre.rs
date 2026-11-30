@@ -183,46 +183,25 @@ fn is_descendant(descendants: &HashMap<String, HashSet<String>>, id: &str, ances
         .is_some_and(|set| set.contains(id))
 }
 
-fn find_common_edges<W: StatePreparationWorkControl>(
+fn has_common_edge<W: StatePreparationWorkControl>(
     graph: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    id1: &str,
-    id2: &str,
+    cluster_id: &str,
+    leaf_id: &str,
     work_control: &mut W,
-) -> Result<Vec<(String, String)>> {
+) -> Result<bool> {
+    // Preserve State's existing layout-work admission for each anchor candidate.
     let edge_scan_work = work_control.checked_mul(graph.edge_slot_count(), 2)?;
     work_control.charge(edge_scan_work)?;
-    let edges1: Vec<(String, String)> = graph
-        .edge_keys()
-        .into_iter()
-        .filter(|e| e.v == id1 || e.w == id1)
-        .map(|e| (e.v, e.w))
-        .collect();
-    let edges2: Vec<(String, String)> = graph
-        .edge_keys()
-        .into_iter()
-        .filter(|e| e.v == id2 || e.w == id2)
-        .map(|e| (e.v, e.w))
-        .collect();
-
-    let edges1_prim: Vec<(String, String)> = edges1
-        .into_iter()
-        .map(|(v, w)| {
-            (
-                if v == id1 { id2.to_string() } else { v },
-                // Mermaid's `findCommonEdges(...)` has an asymmetry here: it maps the `w` side
-                // back to `id1` rather than `id2` (Mermaid@11.12.2).
-                if w == id1 { id1.to_string() } else { w },
-            )
-        })
-        .collect();
-
-    let mut out = Vec::new();
-    for e1 in edges1_prim {
-        if edges2.contains(&e1) {
-            out.push(e1);
-        }
+    let (Some(cluster_ix), Some(leaf_ix)) = (graph.node_ix(cluster_id), graph.node_ix(leaf_id))
+    else {
+        return Ok(false);
+    };
+    // Mermaid rewrites the source of a cluster edge to its leaf and keeps the target.
+    // Incoming edges only match when they already start at that leaf.
+    if graph.has_pinned_successor_ix(leaf_ix, cluster_ix) {
+        return Ok(true);
     }
-    Ok(out)
+    graph.try_has_common_pinned_successor_ix(cluster_ix, leaf_ix, || Ok(()))
 }
 
 fn find_non_cluster_child<W: StatePreparationWorkControl>(
@@ -249,8 +228,7 @@ fn find_non_cluster_child<W: StatePreparationWorkControl>(
             }
             continue;
         }
-        let common_edges = find_common_edges(graph, cluster_id, &node, work_control)?;
-        if !common_edges.is_empty() {
+        if has_common_edge(graph, cluster_id, &node, work_control)? {
             reserve = Some(node);
         } else {
             return Ok(Some(node));
@@ -1926,9 +1904,200 @@ mod tests {
     use super::*;
     use merman_core::{MermaidEngine, ParseOptions};
     use merman_model::presentation::RenderSemanticModel;
-    use merman_render_core::resources::{OperationWorkMeter, RenderResourcePolicy};
+    use merman_model::{OperationControl, OperationPhase};
+    use merman_render_core::resources::{
+        OperationWorkMeter, RenderResourcePolicy, ResourceLimitId,
+    };
     use merman_render_core::text::DeterministicTextMeasurer;
     use std::sync::Arc;
+
+    #[test]
+    fn common_edges_keep_directed_membership_without_changing_graph_order() {
+        let mut graph = Graph::new(GraphOptions {
+            directed: true,
+            multigraph: true,
+            compound: true,
+        });
+        for (from, to, name) in [
+            ("C", "X", "outer-first"),
+            ("A", "X", "same-target"),
+            ("C", "X", "outer-parallel"),
+            ("B", "C", "return"),
+            ("C", "D", "outgoing-only"),
+            ("Y", "C", "incoming"),
+            ("Y", "D", "same-predecessor"),
+            ("C", "C", "loop"),
+        ] {
+            graph.set_edge_named(from, to, Some(name.to_owned()), None);
+        }
+        let edge_order = graph.edge_keys();
+        let mut work_control = NoopStatePreparationWorkControl;
+
+        for (leaf, expected) in [("A", true), ("B", true), ("D", false), ("missing", false)] {
+            assert_eq!(
+                has_common_edge(&graph, "C", leaf, &mut work_control).unwrap(),
+                expected,
+                "{leaf}"
+            );
+        }
+        assert!(!graph.is_adjacency_cache_current());
+        assert_eq!(graph.edge_keys(), edge_order);
+    }
+
+    #[test]
+    fn common_edges_preserve_slot_budget_and_cancellation() {
+        let mut graph = Graph::new(GraphOptions {
+            directed: true,
+            multigraph: true,
+            compound: true,
+        });
+        graph.set_edge("C", "removed");
+        graph.set_edge("C", "X");
+        graph.set_edge("A", "X");
+        assert!(graph.remove_edge("C", "removed", None));
+        assert_eq!((graph.edge_slot_count(), graph.edge_count()), (3, 2));
+        let work = 6;
+        let policy = |limit| {
+            RenderResourcePolicy::constrained()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
+                .unwrap()
+        };
+
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(2);
+        let meter = Arc::new(OperationWorkMeter::new_with_control(policy(work), control));
+        let mut work_control = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        assert!(has_common_edge(&graph, "C", "A", &mut work_control).unwrap());
+        assert_eq!(meter.used(), work);
+
+        let meter = Arc::new(OperationWorkMeter::new(policy(work - 1)));
+        let mut work_control = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        let error = has_common_edge(&graph, "C", "A", &mut work_control).unwrap_err();
+        let Error::ResourceLimitExceeded(limit) = error else {
+            panic!("expected layout work rejection, got {error:?}");
+        };
+        assert_eq!(limit.limit, "max_layout_work_units");
+        assert_eq!((limit.actual, limit.max, meter.used()), (work, work - 1, 0));
+
+        for successful_checks in 0..2 {
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(successful_checks);
+            let meter = Arc::new(OperationWorkMeter::new_with_control(
+                policy(work - 1),
+                control,
+            ));
+            let mut work_control = OperationLayoutWorkControl::new(Arc::clone(&meter));
+            let error = has_common_edge(&graph, "C", "A", &mut work_control).unwrap_err();
+            let Error::Cancelled(cancelled) = error else {
+                panic!("expected cancellation before accounting, got {error:?}");
+            };
+            assert_eq!(cancelled.phase, OperationPhase::Layout);
+            assert_eq!(meter.used(), 0);
+        }
+    }
+
+    #[test]
+    fn common_edges_keep_parallel_feedback_routes_and_prepared_edge_order() {
+        let source = "\
+stateDiagram-v2
+state C {
+  A
+  B
+}
+C --> X: outer one
+A --> X: first child path
+C --> X: outer two
+X --> B: return
+B --> Y: exit
+Y --> X: loop
+";
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::default())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let RenderSemanticModel::State(model) = parsed.model() else {
+            panic!("expected State render model");
+        };
+        let [
+            outer_one,
+            first_child,
+            outer_two,
+            return_edge,
+            exit,
+            loop_edge,
+        ] = model.edges.as_slice()
+        else {
+            panic!("expected six authored transitions");
+        };
+        let config = parsed.metadata().effective_config.as_value();
+        let style_plan = super::super::StateStylePlan::resolve_classic(model, config, true);
+        let StateDagreInput {
+            graph,
+            mut edge_metadata,
+            dagre_id_by_semantic_id,
+            ..
+        } = build_state_diagram_dagre_input(
+            model,
+            config,
+            &style_plan,
+            &DeterministicTextMeasurer::default(),
+            None,
+            None,
+        )
+        .unwrap();
+        let [cluster, a, b, x, y] =
+            ["C", "A", "B", "X", "Y"].map(|id| dagre_id_by_semantic_id[id].as_str());
+        let mut work_control = OperationLayoutWorkControl::new(Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::constrained(),
+        )));
+        let mut prepared = prepare_graph(
+            graph,
+            &mut edge_metadata,
+            &|_| None,
+            None,
+            &mut work_control,
+        )
+        .expect("prepared State Dagre input");
+        assert!(prepared.extracted.is_empty());
+        assert_eq!(
+            prepared
+                .graph
+                .edges()
+                .map(|edge| (
+                    edge.v.as_str(),
+                    edge.w.as_str(),
+                    edge.name.as_deref().unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (a, x, first_child.id.as_str()),
+                (x, b, return_edge.id.as_str()),
+                (b, y, exit.id.as_str()),
+                (y, x, loop_edge.id.as_str()),
+                (b, x, outer_one.id.as_str()),
+                (b, x, outer_two.id.as_str()),
+            ]
+        );
+
+        let (fragments, _) = layout_prepared(&mut prepared, &edge_metadata, &mut work_control)
+            .expect("solved State Dagre routes");
+        assert_eq!(fragments.edge_segments.len(), model.edges.len());
+        for edge in &model.edges {
+            let solved = fragments
+                .edge_segments
+                .iter()
+                .find(|segment| segment.original_id == edge.id)
+                .expect("route for each authored transition");
+            assert_eq!(solved.original_from, edge.start);
+            assert_eq!(solved.original_to, edge.end);
+            assert_eq!(
+                solved.from_cluster.as_deref(),
+                (edge.start == "C").then_some(cluster)
+            );
+            assert!(solved.points.len() >= 2);
+        }
+    }
 
     #[test]
     fn state_dagre_input_interleaves_child_parent_insertion_like_mermaid() {

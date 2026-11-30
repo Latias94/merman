@@ -68,12 +68,14 @@ test("dispose during measurement retires immediately and frees after the active 
   const { api, instances } = runtime("dispose");
   await api.initMerman();
   const session = api.createRenderSession();
-  session.renderSvgWithTextMeasurer("Vehicle", () => {
-    session.dispose();
+  assert.equal(session[Symbol.dispose], session.dispose);
+  const svg = session.renderSvgWithTextMeasurer("Vehicle", () => {
+    session[Symbol.dispose]();
     session.dispose();
     assert.equal(instances[0].freeCalls, 0);
     assert.throws(() => session.layoutJson("classDiagram"), /disposed/);
   });
+  assert.match(svg, /^dispose:/);
   assert.equal(instances[0].freeCalls, 1);
 });
 

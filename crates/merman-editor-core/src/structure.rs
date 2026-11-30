@@ -53,20 +53,6 @@ impl OutlineItem {
 
         EditorMarkupContent { value }
     }
-
-    fn find_deepest(&self, offset: usize) -> Option<&OutlineItem> {
-        if !self.span.contains(offset) {
-            return None;
-        }
-
-        for child in &self.children {
-            if let Some(found) = child.find_deepest(offset) {
-                return Some(found);
-            }
-        }
-
-        Some(self)
-    }
 }
 
 fn markdown_plain_text(value: &str) -> String {
@@ -162,7 +148,6 @@ pub fn selection_range(
 ) -> Option<EditorSelectionRange> {
     let fence = snapshot.fence_at_position(position)?;
     let absolute_offset = snapshot.byte_offset_for_position(position)?;
-    let outline = outline_for_fence(fence);
     let mut spans = Vec::new();
 
     if let Some(relative_offset) = fence_relative_offset(snapshot, fence, position)
@@ -180,9 +165,17 @@ pub fn selection_range(
         );
     }
 
-    if let Some(item) = outline.find_deepest(absolute_offset) {
-        push_selection_span(&mut spans, absolute_offset, item.selection);
-        push_selection_span(&mut spans, absolute_offset, item.span);
+    if let Some(item) = outline_symbol_at_offset(fence, absolute_offset) {
+        push_selection_span(
+            &mut spans,
+            absolute_offset,
+            absolute_source_span(fence, item.selection),
+        );
+        push_selection_span(
+            &mut spans,
+            absolute_offset,
+            absolute_source_span(fence, item.span),
+        );
     }
 
     push_selection_span(&mut spans, absolute_offset, {
@@ -255,13 +248,14 @@ pub fn hover(snapshot: &DocumentSnapshot, position: Position) -> Option<EditorHo
     }
     let absolute_offset = snapshot.byte_offset_for_position(position)?;
     let relative_offset = fence_relative_offset(snapshot, fence, position)?;
-    let outline = outline_for_fence(fence);
     let item = fence
         .text_index()
         .semantic_item_at_offset(relative_offset)
-        .map(|item| outline_item_from_semantic(fence, item))
-        .or_else(|| outline.find_deepest(absolute_offset).cloned())
-        .unwrap_or(outline);
+        .or_else(|| outline_symbol_at_offset(fence, absolute_offset))
+        .map_or_else(
+            || outline_root(fence),
+            |item| outline_item_from_semantic(fence, item),
+        );
     let range = range_from_span(snapshot.source_map(), item.selection).or_else(|| {
         range_from_span(snapshot.source_map(), {
             let document_range = fence.document_range();
@@ -315,10 +309,12 @@ pub fn references(
         .collect::<Vec<_>>();
 
     if !include_declaration
-        && let Some(def_span) = fence.text_index().definition_span_for_item(item)
+        && let Some(range) = fence
+            .text_index()
+            .definition_span_for_item(item)
+            .and_then(|span| range_from_span(snapshot.source_map(), absolute_span(fence, span)))
     {
-        let def_span = absolute_span(fence, def_span);
-        locations.retain(|location| !same_span(snapshot.source_map(), location.range, def_span));
+        locations.retain(|location| location.range != range);
     }
 
     locations.sort_by(|a, b| compare_range(&a.range, &b.range));
@@ -562,6 +558,12 @@ fn rename_group_allows(
 }
 
 fn outline_for_fence(fence: &FenceSnapshot) -> OutlineItem {
+    let mut root = outline_root(fence);
+    root.children = outline_children(fence);
+    root
+}
+
+fn outline_root(fence: &FenceSnapshot) -> OutlineItem {
     OutlineItem {
         name: fence_name(fence),
         detail: fence_detail(fence),
@@ -581,18 +583,34 @@ fn outline_for_fence(fence: &FenceSnapshot) -> OutlineItem {
                 end: body_range.end,
             }
         },
-        children: outline_children(fence),
+        children: Vec::new(),
     }
 }
 
 fn outline_children(fence: &FenceSnapshot) -> Vec<OutlineItem> {
+    outline_symbols(fence)
+        .map(|item| outline_item_from_semantic(fence, item))
+        .collect()
+}
+
+fn outline_symbols(fence: &FenceSnapshot) -> impl Iterator<Item = &EditorSemanticSymbol> {
     fence
         .text_index()
         .semantic_items()
         .iter()
         .filter(|item| item.role.contributes_outline())
-        .map(|item| outline_item_from_semantic(fence, item))
-        .collect()
+}
+
+fn outline_symbol_at_offset(fence: &FenceSnapshot, offset: usize) -> Option<&EditorSemanticSymbol> {
+    let range = fence.document_range();
+    let root = ByteSpan {
+        start: range.start,
+        end: range.end,
+    };
+    if !root.contains(offset) {
+        return None;
+    }
+    outline_symbols(fence).find(|item| absolute_source_span(fence, item.span).contains(offset))
 }
 
 fn outline_item_from_semantic(fence: &FenceSnapshot, item: &EditorSemanticSymbol) -> OutlineItem {
@@ -663,9 +681,9 @@ fn fence_relative_offset(
     fence: &FenceSnapshot,
     position: Position,
 ) -> Option<usize> {
-    let offset = snapshot.byte_offset_for_position(position)?;
-    let body_range = fence.body_range();
-    (offset >= body_range.start).then_some(offset - body_range.start)
+    snapshot
+        .byte_offset_for_position(position)?
+        .checked_sub(fence.body_range().start)
 }
 
 fn absolute_span(fence: &FenceSnapshot, span: ByteSpan) -> ByteSpan {
@@ -769,13 +787,6 @@ fn range_from_span(source_map: &SourceMap, span: ByteSpan) -> Option<Range> {
             Position::new(span.lsp_range.end.line, span.lsp_range.end.character),
         )
     })
-}
-
-fn same_span(source_map: &SourceMap, range: Range, span: ByteSpan) -> bool {
-    let Some(expected) = range_from_span(source_map, span) else {
-        return false;
-    };
-    expected == range
 }
 
 fn compare_range(left: &Range, right: &Range) -> std::cmp::Ordering {

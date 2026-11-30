@@ -43,6 +43,8 @@ export function mountDiagram(target: Element, source: string, options: MountDiag
 }
 
 class DiagramMount implements MountedDiagram {
+  declare dispose: () => void;
+  declare [Symbol.dispose]: () => void;
   private requestedSource = "";
   private publishedResult: SvgRenderResult | null = null;
   private lastError: unknown = null;
@@ -248,4 +250,10 @@ class DiagramMount implements MountedDiagram {
     try { this.options.onError?.(error, this); }
     catch (callbackError) { if (this.current(version)) this.lastError = callbackError; }
   }
+}
+
+const destroyDescriptor = Object.getOwnPropertyDescriptor(DiagramMount.prototype, "destroy")!;
+Object.defineProperty(DiagramMount.prototype, "dispose", destroyDescriptor);
+if (typeof Symbol.dispose === "symbol") {
+  Object.defineProperty(DiagramMount.prototype, Symbol.dispose, destroyDescriptor);
 }

@@ -177,6 +177,24 @@ fn hover_reports_the_active_outline_entry() {
 }
 
 #[test]
+fn opening_fence_has_no_body_navigation_target() {
+    let snapshot = SnapshotHarness::new()
+        .analyze(
+            "file:///tmp/example.md",
+            1,
+            "before\r\n```mermaid\r\nflowchart TD\r\nA-->B\r\n```\r\n",
+            DocumentKind::Markdown,
+        )
+        .unwrap();
+    let opener = Position::new(1, 4);
+    assert!(snapshot.fence_at_position(opener).is_some());
+    assert!(hover(&snapshot, opener).is_none());
+    assert!(goto_definition(&snapshot, opener).is_none());
+    assert!(references(&snapshot, opener, true).is_none());
+    assert!(selection_range(&snapshot, opener).is_some());
+}
+
+#[test]
 fn hover_reports_payload_semantic_items() {
     let harness = SnapshotHarness::new();
     let snapshot = harness

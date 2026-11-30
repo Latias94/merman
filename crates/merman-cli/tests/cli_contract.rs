@@ -393,7 +393,7 @@ fn sigint_requests_cooperative_cancellation_before_publication() {
 
     let output = child.wait_with_output().expect("wait for controlled CLI");
     let stderr = stderr_reader.join().expect("join stderr reader");
-    assert_eq!(support::exit_code(output.status), 1, "stderr:\n{stderr}");
+    assert_eq!(support::exit_code(output.status), 130, "stderr:\n{stderr}");
     assert!(output.stdout.is_empty(), "SIGINT must not emit a payload");
     assert!(
         !output_path.exists(),

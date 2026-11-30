@@ -253,6 +253,10 @@ fn disjoint_source_spacing_reuses_the_site_palette_and_keeps_its_assignment() {
             crate::config::measure_config_work(|| engine.parse_metadata_sync(&source));
         let actual = result.unwrap().effective_config;
         assert_eq!(work.selected_theme_materializations, 0, "{work:?}");
+        assert!(std::ptr::eq(
+            actual.get("themeVariables").expect("request palette"),
+            baseline.get("themeVariables").expect("cached site palette"),
+        ));
         assert_eq!(
             actual
                 .get_path(&["flowchart", "nodeSpacing"])

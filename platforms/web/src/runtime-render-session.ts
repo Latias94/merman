@@ -22,6 +22,7 @@ export function createRenderSession(options: RenderSessionOptions = {}): Browser
 }
 
 class BrowserRenderSessionImpl implements BrowserRenderSession {
+  declare [Symbol.dispose]: () => void;
   private native: WasmRenderSessionBinding | null;
   private activeCalls = 0;
   private pendingFree: WasmRenderSessionBinding | null = null;
@@ -78,4 +79,12 @@ class BrowserRenderSessionImpl implements BrowserRenderSession {
       }
     }
   }
+}
+
+if (typeof Symbol.dispose === "symbol") {
+  Object.defineProperty(
+    BrowserRenderSessionImpl.prototype,
+    Symbol.dispose,
+    Object.getOwnPropertyDescriptor(BrowserRenderSessionImpl.prototype, "dispose")!,
+  );
 }
