@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Breaking changes
+
+- Upgrade the Dart package and its native assets together for Native C ABI `4` and Options JSON schema `4`. Theme v2 replaces schema-1 theme recipes with schema-2 theme documents, updates theme catalog/authoring operations, and reports `theme_outcome` in graphical metadata. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+
+### Changed and fixed
+
+- Advance to Mermaid `12.4.0` semantics, including crowded ELK arrowhead spreading, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across diagram families. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md), [#348](https://github.com/Latias94/merman/pull/348), [#385](https://github.com/Latias94/merman/pull/385), [#410](https://github.com/Latias94/merman/pull/410)
+
 ## [0.11.0] - 2026-11-21
 
 ### Breaking changes
