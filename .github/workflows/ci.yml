@@ -792,7 +792,7 @@ jobs:
             -E 'test(rustdoc_math_requires_explicit_feature)' --cargo-quiet
           cargo nextest run --locked -p merman-rustdoc --features math --test complete_svg_e2e --cargo-quiet
           cargo nextest run --locked -p merman-cli --features math --test ratex_math --cargo-quiet
-          cargo nextest run --locked -p merman-cli --features math --bin merman-cli \
+          cargo nextest run --locked -p merman-cli --features math --lib \
             -E 'test(rustdoc::document::tests::explicit_math_capability_renders_in_rustdoc_mode)' --cargo-quiet
           cargo nextest run --locked -p merman --features math --test layout_work_calibration_contract --cargo-quiet
           cargo nextest run --locked -p merman-render \

@@ -35,6 +35,12 @@ python3 scripts/cli_installation_contract.py
 The check binds the Cargo manifest to `dist-workspace.toml`, the artifact profile, and the archive
 layout accepted by `scripts/verify_cli_release_archive.py`.
 
+The `cli-release` recipe builds the `merman-cli` executable. Its internal library target houses
+the CLI implementation and unit tests. Use the `merman` crate for Rust integrations.
+Run `python3 scripts/generate_cli_assets.py --check` to compare the completions and manual pages
+under the exact `cli-release` feature selection and verify that the source package includes the
+assets and both entrypoint files.
+
 ## GNU Linux compatibility
 
 New GNU CLI and LSP builds use native Ubuntu 24.04 and Ubuntu 24.04 ARM64 runners (migrated from

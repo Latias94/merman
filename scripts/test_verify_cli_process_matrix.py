@@ -84,7 +84,7 @@ def expected_command(selection: tuple[object, ...]) -> list[str]:
             command.extend(["--features", ",".join(features)])
     command.extend(["--test", "profile_contract"])
     if case_id == "release":
-        command.extend(["--bin", "merman-cli"])
+        command.append("--lib")
         for target in CLI_MANIFEST["test"]:
             if "network-icons" in target.get("required-features", ()):
                 command.extend(["--test", target["name"]])

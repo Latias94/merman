@@ -328,7 +328,7 @@ def cargo_nextest_args(
 
     args.extend(["--test", "profile_contract"])
     if profile.case_id == "release":
-        args.extend(["--bin", "merman-cli"])
+        args.append("--lib")
         for target in RELEASE_TEST_TARGETS:
             args.extend(["--test", target])
     return args

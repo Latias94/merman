@@ -105,7 +105,8 @@ impl ErrorOutputMode {
     }
 }
 
-pub(crate) fn run_system() -> ExitCode {
+/// Runs the CLI with the process arguments, working directory, environment, and standard streams.
+pub fn run_system() -> ExitCode {
     CliApp {
         process: ProcessSnapshot::system(),
         execution: ExecutionContext::system(),
