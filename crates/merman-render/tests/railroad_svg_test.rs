@@ -29,6 +29,90 @@ fn railroad_core_dialect_sources() -> [&'static str; 4] {
 }
 
 #[test]
+fn railroad_short_choice_tracks_do_not_reverse_between_arcs() {
+    use svgtypes::{PathParser, PathSegment};
+
+    let source = r#"railroad-beta
+short = choice(terminal(""), terminal("")) ;
+"#;
+    let (_, rendered) = try_render_railroad_source(
+        source,
+        MermaidEngine::new(),
+        &RenderEnvironment::deterministic(),
+        "short-choice",
+    )
+    .unwrap();
+    let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let choice = document
+        .descendants()
+        .find(|node| node.attribute("class") == Some("railroad-choice"))
+        .unwrap();
+    let mut checked = 0;
+    for path in choice.children().filter(|node| node.has_tag_name("path")) {
+        let points: Vec<_> = PathParser::from(path.attribute("d").unwrap())
+            .map(|segment| match segment.unwrap() {
+                PathSegment::MoveTo { y, .. }
+                | PathSegment::LineTo { y, .. }
+                | PathSegment::EllipticalArc { y, .. } => y,
+                segment => panic!("unexpected choice path segment: {segment:?}"),
+            })
+            .collect();
+        let direction = (points.last().unwrap() - points[0]).signum();
+        assert!(points.windows(2).all(|p| (p[1] - p[0]) * direction >= 0.0));
+        checked += 1;
+    }
+    assert_eq!(checked, 4);
+}
+
+#[test]
+fn railroad_native_repetition_counts_retain_exact_and_bounded_abnf() {
+    use merman_render::theme::BuiltinPreset;
+
+    let source = r#"railroad-abnf-beta
+exact = 12"x" ;
+bounded = 2*4000"y" ;
+open = 7*"z" ;
+unbounded = *"w" ;
+"#;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Paper, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let prepared =
+        family::prepare(parsed.presentation(), &LayoutOptions::default(), session).unwrap();
+    let projection = prepared.layout_json().unwrap();
+    let layout: RailroadDiagramLayout =
+        serde_json::from_value(projection["layout"]["RailroadDiagram"].clone()).unwrap();
+    let rendered = prepared
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let labels: Vec<_> = document
+        .descendants()
+        .filter(|node| node.attribute("class") == Some("railroad-special railroad-repeat-count"))
+        .map(|node| node.first_element_child().unwrap().text().unwrap())
+        .collect();
+    assert_eq!(labels, ["×12", "2–4000", "≥7"]);
+
+    for rule in &layout.rules[..3] {
+        let count = rule
+            .elements
+            .iter()
+            .find(|e| e.kind == "repeat-count")
+            .unwrap();
+        assert!(count.y > rule.baseline_y);
+        assert!(count.y + count.height <= rule.height);
+        assert!(count.x + count.width <= rule.width);
+    }
+}
+
+#[test]
 fn native_theme_v2_railroad_measures_code_and_paints_all_dialects() {
     struct TerminalMeasurer;
 
