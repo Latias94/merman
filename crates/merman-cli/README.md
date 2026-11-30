@@ -801,8 +801,8 @@ different random source is explicitly selected.
 
 `render`, `batch`, `mmdc`, and `rustdoc build` / `rustdoc check` own one cooperative operation
 control from input acquisition through the final publication boundary. Pressing Ctrl-C requests
-cancellation through that control instead of relying only on abrupt process termination; pressing
-Ctrl-C again before cooperative shutdown restores an immediate exit. Use
+cooperative cancellation and returns exit status `130` after cleanup. Press Ctrl-C again for an
+immediate exit. Use
 `--operation-timeout-ms MILLISECONDS` to add a relative monotonic deadline:
 
 ```sh
