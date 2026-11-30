@@ -84,19 +84,28 @@ pub(crate) fn swimlane_color_slot(
         .subgraph_color_ordinal(id)
         .and_then(|ordinal| palette.slot_for_ordinal(diagram_type, ordinal))
         .or_else(|| {
-            let palette_len = palette.color_count();
-            (synthetic && palette_len > 0).then(|| {
-                // The synthetic lane follows the highest visible source container color ordinal.
-                model
-                    .subgraphs
-                    .iter()
-                    .filter(|subgraph| model.collapsed_replacement(&subgraph.id).is_none())
-                    .filter_map(|subgraph| model.subgraph_color_ordinal(&subgraph.id))
-                    .max()
-                    .map_or(0, |ordinal| ordinal.saturating_add(1))
-                    % palette_len
-            })
+            synthetic
+                .then(|| synthetic_swimlane_color_slot(model, palette))
+                .flatten()
         })
+}
+
+pub(crate) fn synthetic_swimlane_color_slot(
+    model: &FlowchartRenderModelRef<'_>,
+    palette: &ContainerPalette<'_>,
+) -> Option<usize> {
+    let palette_len = palette.color_count();
+    (palette_len > 0).then(|| {
+        // The synthetic lane follows the highest visible source container color ordinal.
+        model
+            .subgraphs
+            .iter()
+            .filter(|subgraph| model.collapsed_replacement(&subgraph.id).is_none())
+            .filter_map(|subgraph| model.subgraph_color_ordinal(&subgraph.id))
+            .max()
+            .map_or(0, |ordinal| ordinal.saturating_add(1))
+            % palette_len
+    })
 }
 
 /// Write the group, body and title shells, and title label into the operation sink.

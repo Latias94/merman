@@ -34,6 +34,7 @@ pub struct PreparedNodeTerminal {
     pub source_text_style: Arc<FlowchartNodeSourceTypography>,
     pub source: FlowchartCompiledStyles,
     pub(crate) has_structural_label_foreground: bool,
+    pub(crate) has_structural_fill: bool,
     pub rough_group_style: String,
     pub selection: PreparedNodeSelection,
 }
@@ -111,7 +112,8 @@ impl NodeSourcePaint {
             | FlowchartShape::LeanRight
             | FlowchartShape::Trapezoid
             | FlowchartShape::InvertedTrapezoid
-            | FlowchartShape::Subroutine => (None, false),
+            | FlowchartShape::Subroutine
+            | FlowchartShape::Text => (None, false),
             FlowchartShape::Bpmn(shape)
                 if shape.event_rings().is_some() || shape == BpmnShape::Annotation =>
             {
@@ -157,7 +159,8 @@ impl NodeSourcePaint {
             let paint = &shell.paint;
             for (applies, owner) in [
                 (
-                    paint.fill && (direct_terminal || inherits_paint),
+                    (paint.fill || (shape == FlowchartShape::Text && paint.resets_properties))
+                        && (direct_terminal || inherits_paint),
                     &mut owners.fill,
                 ),
                 // BPMN rings retain a fixed terminal width even under .rough-node.
@@ -396,11 +399,10 @@ impl PreparedNodeTerminal {
         inputs: &NodeSelectionInputs<'_>,
         work: &OperationWorkMeter,
     ) -> Result<Option<Self>> {
-        let shape = terminal_shape
-            .filter(|_| inputs.native.is_some())
-            .and_then(FlowchartShape::resolve);
+        let authored_shape = terminal_shape.and_then(FlowchartShape::resolve);
+        let shape = authored_shape.filter(|_| inputs.native.is_some());
         let terminal_sources = NodeSourcePaint::prepare_shape(
-            shape,
+            shape.or(authored_shape.filter(|shape| *shape == FlowchartShape::Text)),
             class_defs,
             // Class selectors follow the CSS writer's mode, which can differ from node labels.
             inputs.compatibility.html_labels,
@@ -452,6 +454,7 @@ impl PreparedNodeTerminal {
             source_text_style,
             source,
             has_structural_label_foreground: structural.foreground.is_some(),
+            has_structural_fill: terminal_sources.fill,
             rough_group_style,
             selection,
         }))

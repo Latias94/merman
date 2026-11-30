@@ -234,7 +234,9 @@ pub fn render_flowchart_node(
                 _ if !over_fill => Some(Color::TRANSPARENT),
                 Some(fill) => literal_fill(fill),
                 None => (canonical_shape == Some(FlowchartShape::Text)
-                    && native_fill_style.is_none())
+                    && native_fill_style.is_none()
+                    && !prepared.has_structural_fill
+                    && ctx.config.get_str("themeCSS").is_none_or(str::is_empty))
                 .then_some(Color::TRANSPARENT),
             },
             default_ink,

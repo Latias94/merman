@@ -36,13 +36,13 @@ pub(in crate::svg) fn resolve_canvas_color(
 }
 
 pub(in crate::svg) fn lane_color_slot(ctx: &FlowchartRenderCtx<'_>, id: &str) -> Option<usize> {
-    crate::cluster_shell::swimlane::swimlane_color_slot(
-        ctx.model,
-        &ctx.palette,
-        ctx.diagram_type,
-        id,
-        !ctx.subgraphs_by_id.contains_key(id),
-    )
+    ctx.model
+        .subgraph_color_ordinal(id)
+        .and_then(|ordinal| ctx.palette.slot_for_ordinal(ctx.diagram_type, ordinal))
+        .or_else(|| {
+            ctx.synthetic_lane_color_slot
+                .filter(|_| !ctx.subgraphs_by_id.contains_key(id))
+        })
 }
 
 fn swimlane_fill_layer(fill: Color, style: &FlowchartCompiledStyles) -> Option<Color> {
