@@ -9,7 +9,9 @@ use merman_render_core::text::{TextMeasurer, TextStyle, wrap_text_lines_measurer
 use merman_theme_contract::v2::FamilyTheme;
 
 use super::config::{JourneyConfigView, JourneyLayoutSettings, JourneyRenderSettings};
-use super::{JourneyCssBinding, JourneyNativeStyle, JourneyTextPlacement};
+use super::{
+    JOURNEY_LEGEND_CIRCLE_R_PX, JourneyCssBinding, JourneyNativeStyle, JourneyTextPlacement,
+};
 
 #[derive(Debug)]
 enum JourneyAppearance {
@@ -20,9 +22,15 @@ enum JourneyAppearance {
 #[derive(Debug)]
 pub(super) struct JourneyNativeText {
     pub(super) section_lines: Vec<Vec<String>>,
-    pub(super) task_lines: Vec<Vec<String>>,
+    pub(super) tasks: Vec<JourneyTaskText>,
     pub(super) section_height: f64,
     pub(super) task_height: f64,
+}
+
+#[derive(Debug)]
+pub(super) struct JourneyTaskText {
+    pub(super) lines: Vec<String>,
+    pub(super) top_inset: f64,
 }
 
 /// Resolved Journey layout and SVG presentation.
@@ -109,18 +117,25 @@ impl JourneyStyle {
         let wrap = |text: &str, width: f64| {
             wrap_text_lines_measurer(text, measurer, style, Some((width - padding).max(1.0)))
         };
-        let row_height = |labels: &[Vec<String>]| {
-            labels.iter().fold(layout.cell_height, |height, lines| {
-                let line_height = lines.iter().fold(style.font_size, |height, line| {
-                    height.max(measurer.measure_svg_raw_text_bbox_height_px(line, style))
-                });
-                let rows = style.font_size * lines.len().saturating_sub(1) as f64;
-                height.max(line_height + rows + padding)
-            })
+        let caption_height = |lines: &[String]| {
+            let line_height = lines.iter().fold(style.font_size, |height, line| {
+                height.max(measurer.measure_svg_raw_text_bbox_height_px(line, style))
+            });
+            let rows = style.font_size * lines.len().saturating_sub(1) as f64;
+            line_height + rows + padding
         };
-        let task_lines: Vec<_> = tasks
+        let task_texts: Vec<_> = tasks
             .iter()
-            .map(|task| wrap(&task.task, layout.cell_width))
+            .map(|task| {
+                let lines = wrap(&task.task, layout.cell_width);
+                let top_inset = if lines.len() > 1 && !task.people.is_empty() {
+                    // Include the circle's half stroke and a gap above the caption.
+                    JOURNEY_LEGEND_CIRCLE_R_PX + 0.5 + 3.0
+                } else {
+                    0.0
+                };
+                JourneyTaskText { lines, top_inset }
+            })
             .collect();
         let section_lines: Vec<_> = tasks
             .chunk_by(|a, b| a.section == b.section)
@@ -129,10 +144,16 @@ impl JourneyStyle {
             .map(|(_, section)| wrap(&section[0].section, layout.section_width(section.len())))
             .collect();
         self.native_text = Some(JourneyNativeText {
-            section_height: row_height(&section_lines),
-            task_height: row_height(&task_lines),
+            section_height: section_lines
+                .iter()
+                .map(|lines| caption_height(lines))
+                .fold(layout.cell_height, f64::max),
+            task_height: task_texts
+                .iter()
+                .map(|text| caption_height(&text.lines) + text.top_inset)
+                .fold(layout.cell_height, f64::max),
             section_lines,
-            task_lines,
+            tasks: task_texts,
         });
     }
 
