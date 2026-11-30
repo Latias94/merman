@@ -302,6 +302,8 @@ impl StateNodeStylePlan {
 #[derive(Debug, Clone)]
 pub struct StateStylePlan {
     compatibility: StateCompatibilityPlan,
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) transition_canvas: Option<Color>,
     base_label_typography: ResolvedLabelTypography,
     title_text_style: TextStyle,
     title_style_attr: String,
@@ -360,7 +362,29 @@ impl StateStylePlan {
             Some(native) => StateCompatibilityPlan::from_native(native, config, background),
             None => StateCompatibilityPlan::from_config(config),
         };
-        Self::prepare(model, compatibility, backend, native)
+        #[cfg(feature = "layout-shoal")]
+        let transition_canvas = {
+            let custom_edge_ink = ["themeVariables.transitionColor", "themeVariables.lineColor"]
+                .into_iter()
+                .any(|path| config.explicit_config_owns_path(path));
+            let custom_css = config
+                .get_str("themeCSS")
+                .is_some_and(|css| !css.trim().is_empty());
+            (!custom_edge_ink && !custom_css)
+                .then(|| {
+                    background.or_else(|| {
+                        merman_render_core::theme_svg::edge_label_background::literal_fill(
+                            &compatibility.background,
+                        )
+                    })
+                })
+                .flatten()
+        };
+        Self {
+            #[cfg(feature = "layout-shoal")]
+            transition_canvas,
+            ..Self::prepare(model, compatibility, backend, native)
+        }
     }
 
     fn prepare(
@@ -439,6 +463,8 @@ impl StateStylePlan {
         };
         Self {
             compatibility,
+            #[cfg(feature = "layout-shoal")]
+            transition_canvas: None,
             base_label_typography: ResolvedLabelTypography::new(base),
             title_text_style,
             title_style_attr,

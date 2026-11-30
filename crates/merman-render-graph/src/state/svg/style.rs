@@ -259,6 +259,54 @@ pub(super) fn write_state_referenced_marker(
     out.checkpoint()
 }
 
+#[cfg(feature = "layout-shoal")]
+pub(super) fn write_state_ink_marker(
+    out: &mut impl SvgOutput,
+    id: impl std::fmt::Display,
+    neo: bool,
+    spec: Option<CanonicalMarkerSpec>,
+    (ink, outline): (&str, Option<merman_theme_contract::v2::Color>),
+    casing_radius: f64,
+) -> Result<()> {
+    out.push_str("<defs>");
+    if let Some(spec) = spec {
+        match outline.zip(spec.casing(2.0 * casing_radius)) {
+            Some((outline, casing)) => {
+                casing.write_definition(out, id, ink, &outline.to_string())?
+            }
+            None => spec.write_definition(out, id, ink)?,
+        }
+    } else {
+        let barb = StateBarb::for_look(neo);
+        let glyph = barb.glyph_path();
+        let overflow = if outline.is_some() {
+            r#" overflow="visible""#
+        } else {
+            ""
+        };
+        let _ = write!(
+            out,
+            r#"<marker id="{}" refX="{}" refY="{STATE_BARB_CENTER_Y}" markerWidth="{STATE_BARB_VIEWPORT_WIDTH}" markerHeight="{STATE_BARB_VIEWPORT_HEIGHT}" markerUnits="userSpaceOnUse" orient="auto"{overflow}>"#,
+            escape_attr_display(id),
+            barb.ref_x,
+        );
+        if let Some(outline) = outline {
+            // Set the casing back by its radius so the barb still meets its contour at the tip.
+            let _ = write!(
+                out,
+                r#"<path d="{glyph}" transform="translate(-1)" fill="none" stroke="{outline}" stroke-width="2" stroke-linejoin="round"/>"#,
+            );
+        }
+        let _ = write!(
+            out,
+            r#"<path d="{glyph}" fill="{}" stroke="none"/></marker>"#,
+            escape_attr_display(ink)
+        );
+    }
+    out.push_str("</defs>");
+    out.checkpoint()
+}
+
 pub(super) fn state_root_defs<I>(
     out: &mut impl SvgOutput,
     diagram_id: I,

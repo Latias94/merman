@@ -19,6 +19,112 @@ use merman_render::text::{
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_state_resolves_transition_shaft_and_arrow_against_their_own_surfaces() {
+    use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Paper, Some(Appearance::Light))
+        .unwrap();
+    let connector = Color::parse("#4E5E54").unwrap();
+    let canvas = Color::parse("#EEEEEE").unwrap();
+    let dark = Color::parse("#0F172A").unwrap();
+    let render = |color: Option<Color>| {
+        let style = color.map_or_else(String::new, |fill| format!("style Active fill:{fill}\n"));
+        let source = format!(
+            "---\nconfig: {{layout: shoal, htmlLabels: false}}\n---\nstateDiagram-v2\n\
+             state Active {{\nA --> B: inside\n}}\nOutside --> A: enter\nB --> Exit: leave\n{style}"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap()
+            .with_canvas_background(canvas);
+        family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap()
+        .svg()
+        .to_owned()
+    };
+    let plain = render(None);
+    let authored = render(Some(dark));
+    let plain = roxmltree::Document::parse(&plain).unwrap();
+    let authored = roxmltree::Document::parse(&authored).unwrap();
+    let edges = |doc: &roxmltree::Document<'_>| {
+        doc.descendants()
+            .filter(|node| node.attribute("data-edge") == Some("true"))
+            .map(|node| node.id())
+            .collect::<Vec<_>>()
+    };
+    let inline_stroke = |style: &str| {
+        style
+            .split(';')
+            .filter_map(|decl| decl.split_once(':'))
+            .rev()
+            .find_map(|(key, value)| {
+                (key.trim() == "stroke")
+                    .then(|| Color::parse(value.trim()).ok())
+                    .flatten()
+            })
+    };
+    let mut markers = Vec::new();
+    assert!(connector.contrast(dark) < 3.0);
+    for (index, (before, after)) in edges(&plain).into_iter().zip(edges(&authored)).enumerate() {
+        let before = plain.get_node(before).unwrap();
+        let after = authored.get_node(after).unwrap();
+        for name in ["d", "data-points", "clip-path"] {
+            assert_eq!(before.attribute(name), after.attribute(name));
+        }
+        let terminal = after.attribute("marker-end").unwrap();
+        let terminal = terminal
+            .strip_prefix("url(#")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap();
+        let mut defs = authored
+            .descendants()
+            .filter(|node| node.attribute("id") == Some(terminal));
+        let marker = defs.next().unwrap();
+        assert!(defs.next().is_none());
+        assert_eq!(marker.attribute("overflow"), Some("visible"));
+        markers.push(terminal);
+        let terminal_background = if index == 2 { canvas } else { dark };
+        let terminal_ink = marker
+            .first_element_child()
+            .and_then(|node| node.attribute("stroke"))
+            .and_then(|ink| Color::parse(ink).ok())
+            .unwrap_or(connector);
+        assert!(terminal_ink.contrast(terminal_background) >= 3.0);
+
+        let shaft = inline_stroke(after.attribute("style").unwrap()).unwrap_or(connector);
+        let casing = after
+            .prev_sibling_element()
+            .filter(|node| {
+                node.attribute("aria-hidden") == Some("true")
+                    && node.attribute("d") == after.attribute("d")
+            })
+            .and_then(|node| node.attribute("style"))
+            .and_then(inline_stroke)
+            .unwrap_or(shaft);
+        assert!(shaft.contrast(dark).max(casing.contrast(dark)) >= 3.0);
+        if index != 0 {
+            assert!(shaft.contrast(canvas).max(casing.contrast(canvas)) >= 3.0);
+        }
+    }
+    assert_eq!(markers.len(), 3);
+    assert_eq!(markers[0], markers[1]);
+    assert_ne!(markers[0], markers[2]);
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_state_native_open_markers_meet_the_contour_in_both_looks() {
     use kurbo::{BezPath, ParamCurve, PathSeg};
     use merman_render::theme::{NativeTheme, ThemeCompiler};

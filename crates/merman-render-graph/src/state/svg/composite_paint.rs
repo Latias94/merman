@@ -39,6 +39,8 @@ pub(super) struct StateCompositePaint {
     header: Option<Fill>,
     body: Option<Fill>,
     canonical: bool,
+    #[cfg(feature = "layout-shoal")]
+    authored: bool,
     pub(super) adaptive_title_ink: Option<&'static str>,
 }
 
@@ -196,6 +198,8 @@ pub(super) fn prepare_composite_paints<'a>(
                 header,
                 body,
                 canonical,
+                #[cfg(feature = "layout-shoal")]
+                authored: fill_override.is_some() || opacity != Some(1.0),
                 adaptive_title_ink,
             },
         ));
@@ -206,6 +210,58 @@ pub(super) fn prepare_composite_paints<'a>(
         .into_iter()
         .map(|(_, id, paint)| (id, paint))
         .collect())
+}
+
+#[cfg(feature = "layout-shoal")]
+pub(super) fn prepare_transition_surfaces<'a>(
+    ctx: &StateRenderCtx<'a>,
+) -> Result<Option<merman_render_core::theme_svg::contrast::SurfaceStack<'a>>> {
+    use kurbo::RoundedRectRadii;
+    use merman_render_core::theme_svg::contrast::{Backdrop, SurfaceStack};
+
+    let Some(canvas) = ctx.style_plan.transition_canvas.filter(|_| {
+        ctx.uses_canonical_routes()
+            && ctx.include_edges
+            && ctx.palette_size == 0
+            && !ctx.style_plan.compatibility().is_hand_drawn()
+    }) else {
+        return Ok(None);
+    };
+    ctx.work_meter
+        .charge_emit_work(ctx.composite_paints.len())?;
+    if !ctx.composite_paints.values().any(|paint| paint.authored) {
+        return Ok(None);
+    }
+    let mut stack = SurfaceStack::new(Backdrop::new(canvas, false), ctx.work_meter);
+    let mut scratch = Vec::new();
+    for paint in ctx.composite_paints.values() {
+        let mut header = paint.outer;
+        if paint.header_stops_at_body() {
+            let mut rect = header.rect();
+            rect.y1 = paint.inner.rect().y0.min(rect.y1);
+            let radii = header.radii();
+            if rect.area() > 0.0 {
+                header = rect.to_rounded_rect(RoundedRectRadii::new(
+                    radii.top_left,
+                    radii.top_right,
+                    0.0,
+                    0.0,
+                ));
+            }
+        }
+        for (surface, fill) in [(header, paint.header), (paint.inner, paint.body)] {
+            ctx.work_meter.charge_emit_work(1)?;
+            let Some((color, opacity)) = fill.and_then(|fill| Some((fill.color, fill.opacity?)))
+            else {
+                // An unresolvable fill may obscure an earlier surface.
+                return Ok(None);
+            };
+            if !stack.push_fill(surface, color, opacity, paint.authored, &mut scratch)? {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(stack))
 }
 
 impl StateCompositePaint {

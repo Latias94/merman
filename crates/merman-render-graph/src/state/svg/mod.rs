@@ -159,6 +159,8 @@ struct StateRenderCtx<'a> {
     layout_clusters_by_id: FxHashMap<&'a str, &'a LayoutCluster>,
     composite_paints: composite_paint::StateCompositePaints<'a>,
     #[cfg(feature = "layout-shoal")]
+    transition_surfaces: Option<merman_render_core::theme_svg::contrast::SurfaceStack<'a>>,
+    #[cfg(feature = "layout-shoal")]
     canonical_routes: Option<&'a StateCanonicalEdgePainter<'a>>,
     #[cfg(feature = "layout-shoal")]
     caption_cutouts: Option<merman_render_core::svg_output::cutout::CaptionCutouts>,

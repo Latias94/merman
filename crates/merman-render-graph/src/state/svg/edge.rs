@@ -5,8 +5,6 @@ use base64::Engine as _;
 use merman_render_core::svg_bounds::svg_path_bounds_from_d;
 #[cfg(test)]
 use merman_render_core::svg_edge_parity::curve::curve_basis_path_d;
-#[cfg(feature = "layout-shoal")]
-use merman_render_core::svg_output::cutout;
 use merman_render_core::{
     svg_edge_parity::{
         curve::interpolated_path_d,
@@ -22,6 +20,11 @@ use merman_render_core::{
         marker::CanonicalMarkerSpec,
     },
     xml::escape_attr_into,
+};
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::{
+    svg_output::cutout,
+    theme_svg::contrast::{GRAPHIC_CONTRAST, InkResolver},
 };
 use merman_theme_contract::v2::{Color, EdgeLabelBackground};
 
@@ -675,10 +678,86 @@ fn state_canonical_edge_bounds(
     Ok((bounds, None))
 }
 
+#[cfg(feature = "layout-shoal")]
+const TRANSITION_CASING_OUTSET: f64 = 1.0;
+
+#[cfg(feature = "layout-shoal")]
+#[derive(Default)]
+struct StateTransitionInk<'a> {
+    shaft: Option<(&'a str, Option<Color>)>,
+    end: Option<(&'a str, Option<Color>)>,
+}
+
+#[cfg(feature = "layout-shoal")]
+impl<'a> StateTransitionInk<'a> {
+    fn prepare(
+        ctx: &StateRenderCtx<'a>,
+        d: &str,
+        (bounds, marker): (kurbo::Rect, Option<kurbo::Rect>),
+        origin: kurbo::Vec2,
+        outset: f64,
+        resolver: &mut InkResolver,
+    ) -> Result<Self> {
+        let Some(surfaces) = ctx
+            .transition_surfaces
+            .as_ref()
+            .filter(|surfaces| surfaces.has_authored_surface(bounds + origin))
+        else {
+            return Ok(Self::default());
+        };
+        let default_ink = &ctx.style_plan.compatibility().transition_color;
+        ctx.work_meter.charge_emit_work(d.len().div_ceil(16))?;
+        let Ok(path) = kurbo::BezPath::from_svg(d) else {
+            return Ok(Self::default());
+        };
+        use kurbo::Shape as _;
+        let shaft = resolver.paint(
+            surfaces,
+            path.bounding_box().inflate(outset, outset) + origin,
+            default_ink,
+            GRAPHIC_CONTRAST,
+            |rect| {
+                ctx.work_meter.charge_emit_work(path.elements().len())?;
+                Ok(cutout::path_intersects_rect(&path, rect - origin, outset))
+            },
+        )?;
+        let end = marker
+            .map(|rect| {
+                resolver.paint(
+                    surfaces,
+                    rect + origin,
+                    default_ink,
+                    GRAPHIC_CONTRAST,
+                    |_| Ok(true),
+                )
+            })
+            .transpose()?
+            .flatten();
+        Ok(Self { shaft, end })
+    }
+
+    fn casing_outset(&self) -> f64 {
+        if self.shaft.and_then(|(_, outline)| outline).is_some()
+            || self.end.and_then(|(_, outline)| outline).is_some()
+        {
+            TRANSITION_CASING_OUTSET
+        } else {
+            0.0
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+type TransitionInkKey = ([u8; 4], Option<[u8; 4]>);
+
 #[derive(Default)]
 pub(super) struct StateEdgePathScratch {
     #[cfg(feature = "layout-shoal")]
     canonical: CanonicalPaintScratch,
+    #[cfg(feature = "layout-shoal")]
+    ink: InkResolver,
+    #[cfg(feature = "layout-shoal")]
+    ink_markers: FxHashMap<TransitionInkKey, usize>,
     json: Vec<u8>,
     #[cfg(feature = "layout-layered")]
     layered_json: String,
@@ -766,6 +845,8 @@ fn write_state_edge_path(
     #[cfg(feature = "layout-shoal")]
     let mut separate_caption_marker = false;
     #[cfg(feature = "layout-shoal")]
+    let mut ink = StateTransitionInk::default();
+    #[cfg(feature = "layout-shoal")]
     let canonical = match ctx.canonical_routes {
         Some(paint) => {
             if mask_terminal {
@@ -787,17 +868,46 @@ fn write_state_edge_path(
                 randomness.as_ref(),
                 &mut scratch.canonical,
             )?;
-            let (bounds, marker_bounds) = state_canonical_edge_bounds(
+            let (mut bounds, marker_bounds) = state_canonical_edge_bounds(
                 &geometry,
                 outset,
                 native_marker.filter(|_| marker_end),
                 work_meter,
             )?;
             let d = geometry.rough_d.as_deref().unwrap_or(&geometry.d);
+            let marker_ink_bounds = marker_bounds.or_else(|| {
+                if !marker_end || geometry.end_marker.depth <= 0.0 {
+                    return None;
+                }
+                let reference = &geometry.marker_points[3];
+                let reach = geometry
+                    .end_marker
+                    .depth
+                    .max(geometry.end_marker.width * 0.5);
+                Some(
+                    kurbo::Rect::from_points(
+                        (reference.x, reference.y),
+                        (reference.x, reference.y),
+                    )
+                    .inflate(reach, reach),
+                )
+            });
+            ink = StateTransitionInk::prepare(
+                ctx,
+                d,
+                (bounds, marker_ink_bounds),
+                origin,
+                outset,
+                &mut scratch.ink,
+            )?;
+            let casing_outset = ink.casing_outset();
+            bounds = bounds.inflate(casing_outset, casing_outset);
             let mut holes = ctx
                 .caption_cutouts
                 .as_ref()
-                .map(|captions| captions.shaft_holes(d, bounds, outset, origin, work_meter))
+                .map(|captions| {
+                    captions.shaft_holes(d, bounds, outset + casing_outset, origin, work_meter)
+                })
                 .transpose()?
                 .unwrap_or_default();
             if compatibility
@@ -830,6 +940,7 @@ fn write_state_edge_path(
                 label_cutout = true;
                 separate_caption_marker = marker_end
                     && if let Some(marker_bounds) = marker_bounds {
+                        let marker_bounds = marker_bounds.inflate(casing_outset, casing_outset);
                         holes
                             .iter()
                             .any(|hole| marker_bounds.intersect(*hole).area() > 0.0)
@@ -839,7 +950,7 @@ fn write_state_edge_path(
                         cutout::marker_overlaps(
                             &holes,
                             (reference.x, reference.y).into(),
-                            (marker.trim + marker.depth).max(marker.width / 2.0),
+                            (marker.trim + marker.depth).max(marker.width / 2.0) + casing_outset,
                         )
                     };
             }
@@ -983,6 +1094,12 @@ fn write_state_edge_path(
     } else {
         "fill:none;;;fill:none"
     });
+    #[cfg(feature = "layout-shoal")]
+    if let Some((color, _)) = ink.shaft
+        && color != compatibility.transition_color
+    {
+        let _ = write!(original_style, ";stroke:{color}");
+    }
     let style = if let Some(path) = hopped_d {
         if ctx.uses_layered() {
             merman_render_core::svg_edge_parity::line_hops::rewrite_style_after_line_hop_with_phase(
@@ -997,7 +1114,37 @@ fn write_state_edge_path(
     } else {
         std::borrow::Cow::Borrowed(original_style.as_str())
     };
-    if marker_end && !scratch.marker_written && state_uses_referenced_markers(ctx) {
+    #[cfg(feature = "layout-shoal")]
+    let adapted_marker = if let Some((color, outline)) = ink.end
+        && let Some(color_key) = literal_fill(color).map(Color::channels)
+    {
+        use std::collections::hash_map::Entry;
+        let key = (color_key, outline.map(Color::channels));
+        let slot = match scratch.ink_markers.entry(key) {
+            Entry::Occupied(existing) => *existing.get(),
+            Entry::Vacant(vacant) => {
+                write_state_ink_marker(
+                    out,
+                    format_args!("{}_state-transition-ink-{ordinal}", ctx.diagram_id),
+                    neo_marker,
+                    native_marker,
+                    (color, outline),
+                    state_edge_stroke_outset(ctx) + TRANSITION_CASING_OUTSET,
+                )?;
+                *vacant.insert(ordinal)
+            }
+        };
+        Some(slot)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "layout-shoal"))]
+    let adapted_marker: Option<usize> = None;
+    if marker_end
+        && adapted_marker.is_none()
+        && !scratch.marker_written
+        && state_uses_referenced_markers(ctx)
+    {
         write_state_referenced_marker(out, ctx, neo_marker, native_marker)?;
         scratch.marker_written = true;
     }
@@ -1008,6 +1155,27 @@ fn write_state_edge_path(
             stroke_width,
             marker_end.then_some((native_marker, neo_marker)),
         )?;
+    }
+    #[cfg(feature = "layout-shoal")]
+    if let Some((_, Some(outline))) = ink.shaft {
+        work_meter.charge_emit_work(rendered_d.len().div_ceil(16))?;
+        let width = 2.0 * (state_edge_stroke_outset(ctx) + TRANSITION_CASING_OUTSET);
+        let _ = write!(
+            out,
+            r#"<path class="{}" aria-hidden="true" pointer-events="none" d="{}" style="{};stroke:{outline};stroke-width:{};stroke-linejoin:round""#,
+            escape_attr_display(classes),
+            escape_attr_display(rendered_d),
+            escape_attr_display(&style),
+            fmt(width),
+        );
+        if label_cutout {
+            cutout::write_reference(
+                out,
+                format_args!("{}_state-edge-label-{ordinal}", ctx.diagram_id),
+            );
+        }
+        out.push_str("/>");
+        out.checkpoint()?;
     }
     out.push_str(r#"<path d=""#);
     out.push_str(rendered_d);
@@ -1042,7 +1210,13 @@ fn write_state_edge_path(
         out.push_str("/>");
         cutout::open_marker_carrier(out, rendered_d, work_meter)?;
     }
-    if marker_end {
+    if let Some(slot) = adapted_marker {
+        let _ = write!(
+            out,
+            r#" marker-end="url(#{}_state-transition-ink-{slot})""#,
+            escape_attr_display(ctx.diagram_id)
+        );
+    } else if marker_end {
         let suffix = state_transition_marker_suffix(neo_marker);
         let _ = write!(
             out,

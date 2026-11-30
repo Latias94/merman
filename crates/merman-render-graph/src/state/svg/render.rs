@@ -459,6 +459,8 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         layout_clusters_by_id,
         composite_paints: Default::default(),
         #[cfg(feature = "layout-shoal")]
+        transition_surfaces: None,
+        #[cfg(feature = "layout-shoal")]
         canonical_routes,
         #[cfg(feature = "layout-shoal")]
         caption_cutouts: None,
@@ -639,6 +641,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     #[cfg(feature = "layout-shoal")]
     if ctx.uses_canonical_routes() && ctx.include_edges {
         ctx.caption_cutouts = prepare_state_caption_cutouts(&ctx, title_cutouts)?;
+        ctx.transition_surfaces = composite_paint::prepare_transition_surfaces(&ctx)?;
     }
 
     drop(_g_build_ctx);
