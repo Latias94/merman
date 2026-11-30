@@ -140,6 +140,9 @@ impl NodeSourcePaint {
         // reach these native rect/circle/polygon/path terminals. HTML `>*` selects ancestor groups,
         // except for the BPMN body's direct ring/bracket children. Terminal classes do not
         // select themselves. Keep the projections bounded to the audited native writers.
+        let text_wrapper = (shape == FlowchartShape::Text)
+            .then_some(if hand_drawn { "rough-node" } else { "node" })
+            .filter(|_| html_labels || !hand_drawn);
         let classes = ["root", "nodes"]
             .into_iter()
             .chain(
@@ -148,7 +151,8 @@ impl NodeSourcePaint {
                     .flat_map(|shape| shape.classes().split_ascii_whitespace()),
             )
             .map(|class| (class, !html_labels))
-            .chain(body_class.map(|class| (class, true)));
+            .chain(body_class.map(|class| (class, true)))
+            .chain(text_wrapper.map(|class| (class, true)));
         for (class, direct_terminal) in classes {
             work.charge(1)?;
             let Some(shell) =
@@ -418,7 +422,7 @@ impl PreparedNodeTerminal {
         let mut selection = PreparedNodeSelection::prepare(inputs, &source);
         if let Some(native) = inputs.native {
             if let Some((fill, text)) = native.node_colors(shape, ordinal, classes) {
-                if source.fill.is_none() && !terminal_sources.fill {
+                if source.fill.is_none() && !terminal_sources.fill && !source.resets_paint {
                     selection.native_fill =
                         Some(PreparedNativeNodeFill::new(&source.node_style, fill));
                 }

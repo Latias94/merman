@@ -46,6 +46,9 @@ pub(in crate::svg) fn lane_color_slot(ctx: &FlowchartRenderCtx<'_>, id: &str) ->
 }
 
 fn swimlane_fill_layer(fill: Color, style: &FlowchartCompiledStyles) -> Option<Color> {
+    if style.resets_paint {
+        return None;
+    }
     if fill.channels()[3] == 0 || style.known_fill_opacity == Some(1.0) {
         return Some(fill);
     }

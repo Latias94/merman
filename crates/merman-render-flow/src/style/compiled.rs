@@ -32,6 +32,7 @@ pub struct FlowchartCompiledStyles {
     pub fill_opacity: f64,
     // Contrast sampling requires both opacity terms to be known.
     pub(crate) known_fill_opacity: Option<f64>,
+    pub(crate) resets_paint: bool,
     pub stroke: Option<String>,
     stroke_source: Option<Arc<FlowchartStyleDeclaration>>,
     inline_stroke_source: Option<Arc<FlowchartStyleDeclaration>>,
@@ -855,8 +856,10 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
     };
     let fill_opacity = opacity("fill-opacity");
     let opacity = opacity("opacity");
+    let resets_paint = source("all").is_some();
     let known_fill_opacity = fill_opacity
         .zip(opacity)
+        .filter(|_| !resets_paint)
         .map(|(fill, opacity)| fill * opacity);
     let stroke = value("stroke");
     let stroke_width = value("stroke-width");
@@ -899,6 +902,7 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
         fill_opacity: known_fill_opacity
             .unwrap_or_else(|| fill_opacity.unwrap_or(1.0) * opacity.unwrap_or(1.0)),
         known_fill_opacity,
+        resets_paint,
         stroke,
         stroke_source,
         inline_stroke_source,

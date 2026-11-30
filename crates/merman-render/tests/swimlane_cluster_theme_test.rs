@@ -309,36 +309,66 @@ style Authored color:#704000
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_swimlane_text_respects_structural_shape_fill() {
-    let svg = render(
-        "swimlane-beta TD\nsubgraph Lane\nT@{ shape: text, label: \"Styled text\" }\nend\n\
-         style Lane fill:#000000\nclassDef nodes fill:#ffffff",
-        json!({"layout":"shoal", "look":"classic", "htmlLabels":false,
-            "flowchart":{"htmlLabels":false}, "themeVariables":{"nodeTextColor":"#333333"}}),
-        None,
-    );
-    let document = Document::parse(&svg).unwrap();
-    assert!(document.descendants().any(|node| {
-        node.has_tag_name("style")
-            && node
-                .text()
-                .is_some_and(|css| css.contains(".nodes rect{fill:rgb(255, 255, 255)!important;}"))
-    }));
-    let node = document
-        .descendants()
-        .find(|node| {
-            node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some("T")
-        })
-        .unwrap();
-    let label = node
-        .descendants()
-        .find(|child| child.has_tag_name("text"))
-        .unwrap();
-    assert!(
-        !label
-            .attribute("style")
-            .unwrap_or_default()
-            .contains("#FFFFFF")
-    );
+    for (look, html, styling, paint, adapts) in [
+        (
+            "classic",
+            false,
+            "classDef nodes fill:#ffffff",
+            ".nodes rect{fill:",
+            false,
+        ),
+        (
+            "classic",
+            false,
+            "classDef node fill:#ffffff",
+            ".node rect{fill:",
+            false,
+        ),
+        (
+            "handDrawn",
+            true,
+            "classDef rough-node fill:#ffffff",
+            ".rough-node>*{fill:",
+            false,
+        ),
+        (
+            "classic",
+            false,
+            "style T all:unset",
+            "all:unset !important",
+            false,
+        ),
+        ("classic", false, "", "", true),
+    ] {
+        let svg = render(
+            &format!(
+                "swimlane-beta TD\nsubgraph Lane\nT@{{ shape: text, label: \"Styled text\" }}\nend\nstyle Lane fill:#000000\n{styling}"
+            ),
+            json!({"layout":"shoal", "look":look, "htmlLabels":html,
+                "flowchart":{"htmlLabels":html}, "themeVariables":{"nodeTextColor":"#333333"}}),
+            None,
+        );
+        assert!(svg.contains(paint), "missing source paint: {styling}");
+        let document = Document::parse(&svg).unwrap();
+        let node = document
+            .descendants()
+            .find(|node| {
+                node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some("T")
+            })
+            .unwrap();
+        let label = node
+            .descendants()
+            .find(|child| child.has_tag_name(if html { "span" } else { "text" }))
+            .unwrap();
+        assert_eq!(
+            label
+                .attribute("style")
+                .unwrap_or_default()
+                .contains("#FFFFFF"),
+            adapts,
+            "{look}/{html}/{styling}"
+        );
+    }
 }
 
 #[cfg(feature = "layout-shoal")]

@@ -232,6 +232,7 @@ pub fn render_flowchart_node(
             compiled_styles,
             match compiled_styles.fill.as_deref() {
                 _ if !over_fill => Some(Color::TRANSPARENT),
+                _ if compiled_styles.resets_paint => None,
                 Some(fill) => literal_fill(fill),
                 None => (canonical_shape == Some(FlowchartShape::Text)
                     && native_fill_style.is_none()
