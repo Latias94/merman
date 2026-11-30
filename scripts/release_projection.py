@@ -276,6 +276,15 @@ def load_workspace_catalog(view: RepositoryView) -> WorkspaceCatalog:
             raise ReleaseProjectionError(f"duplicate workspace package name: {name}")
         seen_names.add(name)
 
+        if name in exact_version_packages:
+            publish = member_package.get("publish", True)
+            if publish == {"workspace": True}:
+                publish = package.get("publish", True)
+            if publish is False or publish == []:
+                raise ReleaseProjectionError(
+                    f"{manifest_path} must be publishable to use exact-version-packages"
+                )
+
         version_source = member_package.get("version")
         if name in independent:
             if isinstance(version_source, dict) and version_source.get("workspace") is True:
@@ -458,6 +467,11 @@ def _collect_workspace_dependency_versions(
         inherited_by_package[package_name] = dependency_key
 
     catalog_dependencies = set(inherited_by_package)
+    for package_name in sorted(catalog.exact_version_packages - catalog_dependencies):
+        errors.append(
+            "Cargo.toml [workspace.dependencies] is missing a local path projection "
+            f"for exact-version package {package_name}"
+        )
     for manifest_path in catalog.member_manifests:
         manifest = view.toml(manifest_path)
         for _kind, dependency_key, spec in _dependency_specs(manifest):
