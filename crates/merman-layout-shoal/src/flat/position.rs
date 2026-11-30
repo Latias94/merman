@@ -847,6 +847,16 @@ pub(super) struct PositionScratch {
 }
 
 impl PositionScratch {
+    pub(super) fn swap_temporaries(&mut self, other: &mut Self) {
+        use std::mem::swap;
+
+        swap(self, other);
+        // These allocations trade places with the positioned graph's output.
+        swap(&mut self.ports.source, &mut other.ports.source);
+        swap(&mut self.ports.target, &mut other.ports.target);
+        swap(&mut self.ports.spine, &mut other.ports.spine);
+    }
+
     pub(super) fn retained_bytes(&self) -> usize {
         let csr = |list: &Csr| capacity_bytes(&list.start) + capacity_bytes(&list.entries);
         let [left, right] = &self.conflicts.trees;
