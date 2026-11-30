@@ -988,6 +988,9 @@ fn native_font_error(
             crate::error::safe_path(path),
             merman::normalize_terminal_diagnostic(&message)
         ))),
+        other if crate::error::is_requested_native_font_cancellation(&other) => {
+            merman::RenderError::from(other).into()
+        }
         other => CliError::Io(std::io::Error::other(other)),
     }
 }
@@ -1184,6 +1187,68 @@ mod font_policy_tests {
             true,
         );
         assert_eq!(trusted.limits.max_bytes, unbounded.limits.max_bytes);
+    }
+
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[test]
+    fn raw_svg_font_loader_preserves_the_first_terminal_exit_status() {
+        use super::{OperationControl, PreparedRawSvgFonts};
+        use crate::cli::FontSource;
+        use merman::OperationPhase;
+        use merman::model::{
+            OperationResourceDomain, OperationResourceLimitExceeded, OperationResourceProvenance,
+        };
+        use merman::svg::export::ExportError;
+        use std::{path::Path, process::ExitCode, time::Duration};
+
+        let fonts = PreparedRawSvgFonts::from_args(
+            &FontCliArgs {
+                sources: vec![FontSource::File("unused.ttf".into())],
+                system: Some(FontSystemKind::Off),
+                ..Default::default()
+            },
+            Path::new("."),
+            ResourceProfile::TrustedNative,
+        )
+        .unwrap()
+        .expect("explicit font requires a loader");
+        let load_error = |control: &OperationControl| {
+            fonts
+                .prepare_export(|load| load(true, control).map(drop).map_err(ExportError::from))
+                .expect_err("the terminal must stop font loading")
+        };
+
+        let requested = OperationControl::new();
+        requested.cancel();
+        let error = load_error(&requested);
+        assert_eq!(error.exit_code(), ExitCode::from(130));
+        assert_eq!(
+            error.to_string(),
+            "operation cancelled during admission: requested"
+        );
+
+        let expired = OperationControl::new().with_deadline(Duration::ZERO);
+        let error = load_error(&expired);
+        assert_eq!(error.exit_code(), ExitCode::from(3));
+        assert_eq!(
+            error.to_string(),
+            "I/O error: operation cancelled during admission: deadline_exceeded"
+        );
+
+        let limited = OperationControl::new();
+        let first = limited.terminate_resource_limit(OperationResourceLimitExceeded {
+            id: "native_font_bytes",
+            phase: OperationPhase::Admission,
+            resource_phase: "native-font-load",
+            limit: 1,
+            consumed: 0,
+            requested: 2,
+            provenance: OperationResourceProvenance::new(OperationResourceDomain::Export, None, []),
+        });
+        limited.cancel();
+        let error = load_error(&limited);
+        assert_eq!(error.exit_code(), ExitCode::from(3));
+        assert_eq!(error.to_string(), format!("I/O error: {first}"));
     }
 }
 
