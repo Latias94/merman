@@ -150,11 +150,13 @@ def check_fit_width(row, case):
                    error=f"SVG viewBox width {actual:.9g} exceeds --fit-width target {requested:.9g}")
 
 
-def render(options, case_id, case, font, profile, output_format, *, count_nodes=False):
+def render(options, case_id, case, font, profile, output_format, *, count_nodes=False, work_limit=None):
     if output_format == "png":
         relative = Path("png-2x") / f"{case_id}.png"
     else:
         directory = "constrained" if profile == "constrained" else "svg"
+        if work_limit is not None:
+            directory = "layout-work"
         relative = Path(directory) / font / f"{case_id}.svg"
     output = options.out_dir / relative
     command = [str(options.cli), "render", case["input"], *case["args"],
@@ -169,6 +171,9 @@ def render(options, case_id, case, font, profile, output_format, *, count_nodes=
         "format": output_format, "font_measurement": font, "resource_profile": profile,
         "command": command,
     }
+    if work_limit is not None:
+        command.extend(("--resource-limit", f"max_layout_work_units={work_limit}"))
+        row["max_layout_work_units"] = work_limit
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
         process = run(command, options.timeout)
@@ -217,6 +222,10 @@ def render_matrix(options, manifest, selected, font_modes):
                 constrained = render(options, case_id, case, font, "constrained", "svg")
                 check_constrained_svg(constrained, reference)
                 results.append(constrained)
+            if (limit := case.get("max_layout_work_units")) is not None:
+                bounded = render(options, case_id, case, font, "constrained", "svg", work_limit=limit)
+                check_constrained_svg(bounded, reference)
+                results.append(bounded)
         if options.png and case_id in manifest["png_2x"]:
             results.append(render(options, case_id, case, "native", "trusted-native", "png"))
     return results
@@ -318,6 +327,10 @@ def check_size_continuity(results, pairs, font_modes):
 def validate_matrix_checks(manifest):
     cases = manifest["cases"]
     for case_id, case in cases.items():
+        if "max_layout_work_units" in case and (
+            type(case["max_layout_work_units"]) is not int or not 0 < case["max_layout_work_units"] < 2**64
+        ):
+            raise ValueError(f"Case {case_id} requires a positive max_layout_work_units integer")
         if "fit_width_best_effort" in case and (
             type(case["fit_width_best_effort"]) is not bool or "--fit-width" not in case["args"]
         ):
@@ -355,7 +368,9 @@ def summarize(results, font_modes):
         completed = sum(row["status"] == "audited" for row in rows)
         summary["svg"][font] = {"attempted": len(rows), "completed": completed, **audits}
     for name, rows in (
-        ("constrained", [row for row in results if row["resource_profile"] == "constrained"]),
+        ("constrained", [row for row in results if row["resource_profile"] == "constrained"
+                         and "max_layout_work_units" not in row]),
+        ("layout_work", [row for row in results if "max_layout_work_units" in row]),
         ("png_2x", [row for row in results if row["format"] == "png"]),
     ):
         summary[name] = {"attempted": len(rows), "rendered": sum(row["status"] == "rendered" for row in rows)}
@@ -374,12 +389,15 @@ def print_summary(summary, results, report_path):
                 if entry["status"] in ("partial", "unmeasured")]
         if gaps:
             print(f"  Coverage gaps  {', '.join(gaps)}")
-    for name, label in (("constrained", "Constrained SVGs"), ("png_2x", "Native PNGs at 2x")):
+    for name, label in (("constrained", "Constrained SVGs"), ("layout_work", "SVGs with explicit layout work ceilings"),
+                        ("png_2x", "Native PNGs at 2x")):
         counts = summary[name]
         if counts["attempted"]:
             print(f"{label}  {counts['rendered']}/{counts['attempted']} rendered")
     for row in results:
         label = f"{row['case']} {row['font_measurement']} {row['resource_profile']}"
+        if "max_layout_work_units" in row:
+            label += f" (layout work ≤ {row['max_layout_work_units']})"
         if "error" in row:
             print(f"{label} {row['format']} {row['status']}  {row['error'].splitlines()[0]}")
         fit_width = row.get("fit_width")

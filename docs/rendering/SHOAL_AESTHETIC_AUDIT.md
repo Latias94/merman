@@ -65,8 +65,22 @@ A01 excludes a common portion from spacing diagnostics when both paths follow it
 direction from the same source or target anchor to the first branch. The proof uses matching
 opaque strokes and clips and compares collinear segments and matching parsed curves in path order.
 A marker-trim dash can qualify when both shafts paint the whole common prefix. A common suffix
-requires a solid stroke. Nearby tracks, return passes, and overlap past a split or clip gap still
-undergo the spacing check. A spacing finding requires at least 12 SVG user units of overlap.
+requires a solid stroke. Edges with the same resolved source and target remain subject to spacing
+checks. Nearby tracks, return passes, and overlap past a split or clip gap also undergo the
+spacing check. A spacing finding requires at least 12 SVG user units of overlap.
+
+Architecture group routes with an internal wire to a junction center declare that junction as
+an endpoint. A05 uses the declared ownership and checks other shafts against the painted
+junction contour. An explicit zero-width, zero-height junction has no contour for A05 and
+counts as a measured zero size for A07. Missing or unresolved dimensions remain coverage gaps.
+
+A08 validates references on independent C4 marker paths and uses their copied shaft width for
+the marker ratio. A10 measures visible hatching against the backing contours. It checks open
+seams on individual outer passes of an unbacked outline. An inset pass qualifies when its
+drawn segments follow the painted perimeter, including when one of its sides is missing.
+When a separate intact pass establishes the perimeter, a seam fragment must follow that
+painted perimeter and join the seam. The closure check records open interior strokes,
+ambiguous geometry, and clipped outlines as skipped observations.
 
 For a single SVG, run the audit tool directly. [Audit CLI](../../tools/audit/shoal_aesthetic_audit.py)
 

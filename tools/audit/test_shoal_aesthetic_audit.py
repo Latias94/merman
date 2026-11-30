@@ -127,9 +127,10 @@ class AuditTest(unittest.TestCase):
 
     def test_shared_track_prefix_ignores_marker_trim_after_the_split(self):
         hub = '<g class="node" data-id="hub"><rect x="-20" y="-10" width="20" height="20"/></g>'
-        shared = "M0 0 V20 Q0 40 20 40"
-        one = edge("one", shared + " H90 V70", 'style="stroke-dasharray: 0 0 148 4; stroke-dashoffset: 0"')
-        two = edge("two", shared + " H45 H70 V-25", 'style="stroke-dasharray: 0 0 163 4; stroke-dashoffset: 0"')
+        one = edge("one", "M0 0 V20 Q0 40 20 40 H90 V70",
+                   'style="stroke-dasharray: 0 0 148 4; stroke-dashoffset: 0"')
+        two = edge("two", "M0 0 V20 Q0 39.99999999999999 20 39.99999999999999 H45 H70 V-25",
+                   'style="stroke-dasharray: 0 0 163 4; stroke-dashoffset: 0"')
         report = self.audit(hub + one + two)
         self.assertEqual(report["counts"]["by_rule"]["A01"], 0)
         self.assertEqual(report["coverage"]["A01"]["checks"]["track_spacing"]["evaluated"], 2)
@@ -138,6 +139,21 @@ class AuditTest(unittest.TestCase):
         one = edge("one", "M25 -40 V0 H100", 'data-source="one" data-target="hub"')
         two = edge("two", "M55 50 V0 H80 H100", 'data-source="two" data-target="hub"')
         self.assertNotIn("PARALLEL_TRACKS", self.codes(one + two))
+
+    def test_same_endpoint_pair_cannot_exempt_a_shared_run(self):
+        nodes = ('<g class="node" data-id="hub"><rect x="-20" y="-10" width="20" height="20"/></g>'
+                 '<g class="node" data-id="leaf"><rect x="60" y="40" width="50" height="20"/></g>')
+        for first, second, source, target in (
+            ("M0 0 H100 V40", "M0 0 H70 V40", "hub", "leaf"),
+            ("M100 40 V0 H0", "M70 40 V0 H0", "leaf", "hub"),
+        ):
+            for declared in (True, False):
+                with self.subTest(source=source, declared=declared):
+                    attrs = f'data-source="{source}" data-target="{target}"' if declared else ""
+                    report = self.audit(nodes + edge("one", first, attrs) + edge("two", second, attrs))
+                    issues = [i for i in report["issues"] if i["rule"] == "A01"]
+                    self.assertEqual([(i["code"], i["measurements"]["overlap"]) for i in issues],
+                                     [("PARALLEL_TRACKS", 52.0)])
 
     def test_shared_track_exclusion_retains_nearby_rejoined_and_reverse_runs(self):
         source = 'data-source="hub"'
@@ -155,6 +171,12 @@ class AuditTest(unittest.TestCase):
                 self.assertIn("PARALLEL_TRACKS", self.codes(one + edge("two", route, source)))
         other = edge("two", "M70 -40 V0 H0", 'data-target="hub"')
         self.assertIn("PARALLEL_TRACKS", self.codes(one + other))
+
+    def test_shared_track_curve_matching_stops_on_a_real_offset(self):
+        source = 'data-source="hub"'
+        one = edge("one", "M0 0 V20 Q0 40 20 40 H90 V70", source)
+        two = edge("two", "M0 0 V20 Q0 40.001 20 40.001 H70 V-25", source)
+        self.assertIn("PARALLEL_TRACKS", self.codes(one + two))
 
     def test_track_spacing_requires_sustained_overlap_at_the_end_of_a_shaft(self):
         one = edge("one", "M0 -20 V0 H80")
@@ -402,6 +424,37 @@ class AuditTest(unittest.TestCase):
             clip("M-8 -5 H8 V5 H-8 Z") + edge("audit", "M0 25 H100") + clipped_body))
         self.assertNotIn("EDGE_THROUGH_NODE", self.codes(
             clip("M-8 -5 H8 V-2 H-8 Z") + edge("audit", "M0 25 H100") + clipped_body))
+
+    def test_architecture_group_wire_uses_declared_junction_ownership(self):
+        junction = ('<g class="architecture-junction" data-id="bus" transform="translate(46 16)">'
+                    '<g><rect width="8" height="8" fill="gray"/></g></g>')
+        group_edge = edge("group-edge", "M80 20 H120 M50 20 H80", 'data-source="bus" data-target="sink"')
+        crossing = edge("crossing", "M50 0 V40", 'data-source="other" data-target="sink"')
+        report = self.audit(group_edge + crossing + junction, 'aria-roledescription="architecture"')
+        issues = [issue for issue in report["issues"] if issue["rule"] == "A05"]
+        self.assertEqual([(i["code"], i["elements"], i["measurements"]) for i in issues],
+                         [("EDGE_THROUGH_NODE", ["crossing", "bus"], {"exposed_length": 8.0})])
+        self.assertEqual(report["coverage"]["A05"]["checks"]["edge_through_node"]["evaluated"], 1)
+
+    def test_architecture_zero_size_junction_is_distinct_from_missing_geometry(self):
+        crossing = edge("crossing", "M0 20 H100", 'data-source="other" data-target="sink"')
+        for body, known_zero in (
+            ('<rect width="0" height="0" fill-opacity="0"/>', True),
+            ('<rect width="0" height="10%"/>', False),
+            ('<rect width="0"/>', False),
+            ("", False),
+        ):
+            with self.subTest(body=body):
+                junction = ('<g class="architecture-junction" data-id="bus" transform="translate(50 20)">'
+                            f'<g>{body}</g></g>')
+                report = self.audit(crossing + junction, 'aria-roledescription="architecture"')
+                self.assertEqual(report["issues"], [])
+                collision = report["coverage"]["A05"]["checks"]["edge_through_node"]
+                size = report["coverage"]["A07"]["checks"]["junction_size"]
+                self.assertEqual((collision["status"], collision["skipped"]),
+                                 ("not_applicable", 0) if known_zero else ("unmeasured", 1))
+                self.assertEqual((size["status"], size["evaluated"], size["skipped"]),
+                                 ("measured", 1, 0) if known_zero else ("unmeasured", 0, 1))
 
     def test_container_title_uses_its_emitted_label_footprint(self):
         title = ('<g data-et="cluster" data-id="group"><g class="cluster-label" transform="translate(40 15)">'
@@ -675,18 +728,33 @@ class AuditTest(unittest.TestCase):
                 self.assertEqual((coverage["evaluated"], coverage["skipped"]), (2, 0))
 
     def test_rough_unbacked_outer_pass_cannot_be_skipped_as_interior(self):
-        report = self.audit('<g class="node" data-look="handDrawn">'
-                            '<path class="outer-path" stroke="black" fill="none" '
-                            'd="M0 0 H100 V50 H0 Z M0 0 L99 1 V49 L0 50"/></g>')
-        self.assertEqual([(i["code"], i["measurements"]) for i in report["issues"]],
-                         [("OPEN_ROUGH_OUTLINE", {"subpath": 2, "gap": 50.0})])
-        coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
-        self.assertEqual((coverage["evaluated"], coverage["skipped"]), (2, 0))
+        for classes in ("outer-path", "merman-rough-outline", "er-hand-drawn-outline"):
+            with self.subTest(classes=classes):
+                report = self.audit('<g class="node" data-look="handDrawn">'
+                                    f'<path class="{classes}" stroke="black" fill="none" '
+                                    'd="M0 0 H100 V50 H0 Z M0 0 L99 1 V49 L0 50"/></g>')
+                self.assertEqual([(i["code"], i["measurements"]) for i in report["issues"]],
+                                 [("OPEN_ROUGH_OUTLINE", {"subpath": 2, "gap": 50.0})])
+                coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+                self.assertEqual((coverage["evaluated"], coverage["skipped"]), (2, 0))
+
+    def test_rough_unbacked_near_closed_double_pass_is_fully_measured(self):
+        passes = ("M0 0 H100 V50 H0 V1", "M-.8 -.8 H100.8 V50.8 H-.8 V.2")
+        for strokes in (passes, passes[::-1]):
+            with self.subTest(strokes=strokes):
+                report = self.audit('<g class="node" data-look="handDrawn" transform="rotate(35)">'
+                                    f'<path class="outer-path" stroke="black" fill="none" d="{" ".join(strokes)}"/>'
+                                    '</g>')
+                coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+                self.assertEqual(report["issues"], [])
+                self.assertEqual((coverage["evaluated"], coverage["skipped"]), (2, 0))
 
     def test_rough_unbacked_damaged_outlines_keep_their_own_footprint(self):
         for paths, subpath, gap, evaluated in (
             ("M0 0 H100 V50 H0 Z M.5 .5 H99.5 V49.5 H.5", 2, 49.0, 2),
+            ("M0 0 H100 V50 H0 Z M1 1 H99 V49 H1", 2, 48.0, 2),
             ("M0 0 H100 V50 H0 Z M0 0 H100 V50", 2, round(math.hypot(100, 50), 3), 2),
+            ("M0 0 H100 V50 H0 Z M0 0 H100 V50 M0 0 L100 50", 2, 111.803, 2),
             ("M0 0 H100 V50 M5 5 H7 V7 H5 Z", 1, round(math.hypot(100, 50), 3), 1),
             ("M90 20 H120 V21 M0 0 H100 V50 H0", 2, 50.0, 1),
         ):
@@ -700,16 +768,20 @@ class AuditTest(unittest.TestCase):
                                  evaluated)
 
     def test_rough_unbacked_outline_missing_two_sides_is_detected_after_rotation(self):
-        report = self.audit('<g class="node" data-look="handDrawn" transform="translate(10 20) rotate(35)">'
-                            '<path class="outer-path" stroke="black" fill="none" '
-                            'd="M0 0 H100 V50 H0 Z M0 0 H100 V50"/></g>')
-        self.assertEqual([(i["code"], i["measurements"]) for i in report["issues"]],
-                         [("OPEN_ROUGH_OUTLINE", {"subpath": 2, "gap": 111.803})])
+        for paths, gap in (
+            ("M0 0 H100 V50 H0 Z M0 0 H100 V50", 111.803),
+            ("M0 0 H100 V4 H0 Z M0 0 H100 V4 M0 0 L100 4", 100.08),
+        ):
+            with self.subTest(paths=paths):
+                report = self.audit('<g class="node" data-look="handDrawn" transform="translate(10 20) rotate(35)">'
+                                    f'<path class="outer-path" stroke="black" fill="none" d="{paths}"/></g>')
+                self.assertEqual([(i["code"], i["measurements"]) for i in report["issues"]],
+                                 [("OPEN_ROUGH_OUTLINE", {"subpath": 2, "gap": gap})])
 
     def test_rough_unbacked_interior_strokes_do_not_replace_the_outline(self):
         report = self.audit('<g class="node" data-look="handDrawn">'
                             '<path class="outer-path" stroke="black" fill="none" '
-                            'd="M0 0 H100 V50 H0 Z M1 1 H99 V49 H1 M0 0 L100 50"/></g>')
+                            'd="M0 0 H100 V50 H0 Z M1 1 L6 8 L11 1 H99 V49 H1 M0 0 L100 50"/></g>')
         self.assertEqual(report["issues"], [])
         coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
         self.assertEqual((coverage["evaluated"], coverage["skipped"]), (1, 2))
@@ -723,6 +795,7 @@ class AuditTest(unittest.TestCase):
             ("M0 50 Q.5 25 0 0", []),
             ("M0 50 V45 M0 5 V0", [40.0]),
             ("M0 50 V45 L10 25 L0 5 V0", [50.0]),
+            ("M0 50 V45 L-10 25 L0 5 V0", [50.0]),
         ):
             with self.subTest(seam=seam):
                 report = self.audit('<g class="node" data-look="handDrawn">'
@@ -733,15 +806,28 @@ class AuditTest(unittest.TestCase):
                 coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
                 self.assertEqual(coverage["evaluated"], 1)
 
-    def test_rough_untyped_open_rim_attaches_to_the_closed_outline(self):
-        report = self.audit('<g class="node" data-look="handDrawn">'
-                            '<path class="basic label-container outer-path" stroke="black" '
-                            'd="M0 10 Q20 -10 40 10 V30 Q20 50 0 30 Z M0 10 Q20 30 40 10"/>'
-                            '</g>')
-        self.assertEqual(report["issues"], [])
-        coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
-        self.assertEqual(coverage["evaluated"], 1)
-        self.assertEqual(coverage["reasons"], {"Open interior stroke joins the closed outline": 1})
+    def test_rough_unbacked_inset_fragments_follow_the_painted_perimeter(self):
+        for seam in ("M1 49 V1", "M1 49 Q1.5 25 1 1"):
+            with self.subTest(seam=seam):
+                report = self.audit('<g class="node" data-look="handDrawn">'
+                                    '<path class="outer-path" stroke="black" fill="none" '
+                                    f'd="M0 0 H100 V50 H0 Z M1 1 H99 V49 H1 {seam}"/></g>')
+                self.assertEqual(report["issues"], [])
+                coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+                self.assertEqual((coverage["evaluated"], coverage["skipped"]), (2, 1))
+
+    def test_rough_open_strokes_inside_the_outline_do_not_create_gaps(self):
+        for classes in ("basic label-container outer-path", "merman-rough-outline", "er-hand-drawn-outline"):
+            for paths in ("M0 10 Q20 -10 40 10 V30 Q20 50 0 30 Z M0 10 Q20 30 40 10",
+                          "M20 25 H80 M0 0 H100 V50 H0 V1"):
+                with self.subTest(classes=classes, paths=paths):
+                    report = self.audit('<g class="node" data-look="handDrawn">'
+                                        f'<path class="{classes}" stroke="black" d="{paths}"/>'
+                                        '</g>')
+                    self.assertEqual(report["issues"], [])
+                    coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+                    self.assertEqual(coverage["evaluated"], 1)
+                    self.assertEqual(coverage["reasons"], {"Open stroke lies inside the outer contour": 1})
 
     def test_rough_untyped_fragments_without_a_full_outline_report_ambiguity(self):
         report = self.audit('<g class="node" data-look="handDrawn">'

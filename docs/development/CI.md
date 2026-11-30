@@ -349,11 +349,12 @@ compiled by a sibling package and verify that the macro requires its own layout 
 ### Shoal stress corpus
 
 The required Linux `feature-contracts` job builds `merman-cli` from the checked-out revision and
-renders the 88 manifest cases with deterministic font measurement. It also renders 11 cases
+renders the 89 manifest cases with deterministic font measurement. It also renders 12 cases
 under the constrained resource profile (`S43`, `S64`, `S65b`, `S68`, `S71`, `S88`, `S90`, `S96`,
-`S105`, `P01`, and `c4_8b_64c`). Each constrained SVG must match the trusted-native SVG for the
-same case and font byte for byte. Changes to the corpus, the audit tools, and their Rust inputs
-select `core` through the CI planner. The hygiene job runs the Python audit contracts.
+`S105`, `P01`, `P09`, and `c4_8b_64c`). A separate Block replay (`P10`) sets an explicit
+315,000-unit layout work ceiling. Each budgeted SVG must match the trusted-native SVG for the same
+case and font byte for byte. Changes to the corpus, the audit tools, and their Rust inputs select
+`core` through the CI planner. The hygiene job runs the Python audit contracts.
 
 The runner measures root `viewBox` widths against the manifest's `--fit-width` targets. Hard
 limits are 420 units for Flowchart `S41`, Architecture `S44` and `S92`, and Requirement `S117`,
