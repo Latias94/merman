@@ -686,7 +686,11 @@ pub(super) fn process_frontmatter_controlled(
     } else {
         parsed.take_config_values()
     };
-    sanitize::sanitize_frontmatter_config_keys(config.as_value_mut(), admits_extension, control)?;
+    sanitize::sanitize_frontmatter_config_controlled(
+        config.as_value_mut(),
+        admits_extension,
+        control,
+    )?;
     crate::config::mirror_legacy_font_family_into_theme_variables(&mut config);
     if let Some(dm) = parsed.display_mode {
         config.set_value("gantt.displayMode", Value::String(dm));

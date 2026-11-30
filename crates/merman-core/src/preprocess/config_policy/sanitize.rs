@@ -3,16 +3,23 @@
 use crate::{OperationControl, OperationControlResult};
 use merman_model::family::FAMILY_CATALOG;
 use merman_model::text::is_ecmascript_whitespace;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-#[derive(Clone)]
-enum DirectiveValuePathSegment {
-    Key(String),
-    Index(usize),
+#[derive(Clone, Copy)]
+enum SourceConfigLocation<'a> {
+    Root,
+    Section(&'a str),
+    Nested,
 }
 
 #[derive(Clone, Copy)]
-enum DirectiveDictionaryKind {
+enum SourceConfigSyntax<'a> {
+    Directive,
+    Frontmatter(&'a dyn Fn(&str) -> bool),
+}
+
+#[derive(Clone, Copy)]
+enum SourceDictionaryKind {
     NodeColors,
     IconReferences,
 }
@@ -28,42 +35,28 @@ pub(in crate::preprocess) fn sanitize_directive_controlled(
     value: &mut Value,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
-    sanitize_directive_path(value, Vec::new(), control)
+    sanitize_source_shape(
+        value,
+        SourceConfigLocation::Root,
+        SourceConfigSyntax::Directive,
+        control,
+    )
 }
 
-pub(super) fn sanitize_frontmatter_config_keys(
+pub(super) fn sanitize_frontmatter_config_controlled(
     config: &mut Value,
     admits_extension: &dyn Fn(&str) -> bool,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
-    let Some(config) = config.as_object_mut() else {
+    if !config.is_object() {
         return Ok(());
-    };
-    let mut rejected = Vec::new();
-    for (index, key) in config.keys().enumerate() {
-        if index.is_multiple_of(64) {
-            control.checkpoint()?;
-        }
-        let admitted = is_source_config_key(&[], key)
-            || FAMILY_CATALOG.iter().any(|family| match family.config {
-                Some(config) => config.namespace == key,
-                // Appearance selection uses the diagram type for families without a namespace.
-                None => family
-                    .variants
-                    .iter()
-                    .any(|variant| variant.metadata.is_some() && variant.id == key),
-            })
-            || admits_extension(key);
-        if is_suspicious_directive_key(key) || !admitted {
-            rejected.push(key.clone());
-        }
     }
-    for key in rejected {
-        if let Some(old) = config.remove(&key) {
-            crate::json_value::drop_value_nonrecursive(old);
-        }
-    }
-    Ok(())
+    sanitize_source_shape(
+        config,
+        SourceConfigLocation::Root,
+        SourceConfigSyntax::Frontmatter(admits_extension),
+        control,
+    )
 }
 
 pub(in crate::preprocess) fn sanitize_grid_config_controlled(
@@ -73,13 +66,14 @@ pub(in crate::preprocess) fn sanitize_grid_config_controlled(
     let Some(config_object) = config.as_object_mut() else {
         return Ok(());
     };
-    match config_object.get("grid") {
+    match config_object.get_mut("grid") {
         Some(Value::Null) => {
             config_object.remove("grid");
         }
-        Some(_) => sanitize_directive_path(
-            config,
-            vec![DirectiveValuePathSegment::Key("grid".to_owned())],
+        Some(grid) => sanitize_source_shape(
+            grid,
+            SourceConfigLocation::Section("grid"),
+            SourceConfigSyntax::Directive,
             control,
         )?,
         None => {}
@@ -87,107 +81,152 @@ pub(in crate::preprocess) fn sanitize_grid_config_controlled(
     Ok(())
 }
 
-fn sanitize_directive_path(
+fn sanitize_source_shape(
     value: &mut Value,
-    root: Vec<DirectiveValuePathSegment>,
+    location: SourceConfigLocation<'_>,
+    syntax: SourceConfigSyntax<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     control.checkpoint()?;
-    let mut stack = vec![root];
+    let directive = matches!(syntax, SourceConfigSyntax::Directive);
+    let mut stack = vec![(value, location, true, false)];
     let mut visited = 0usize;
 
-    while let Some(path) = stack.pop() {
+    while let Some((current, location, literal_path, in_presentation)) = stack.pop() {
         if visited.is_multiple_of(64) {
             control.checkpoint()?;
         }
         visited = visited.saturating_add(1);
-        let Some(current) = directive_value_at_path_mut(value, &path) else {
-            continue;
-        };
 
         match current {
             Value::Object(map) => {
-                if let Some(old) = map.remove("secure") {
-                    crate::json_value::drop_value_nonrecursive(old);
-                }
-
-                let blocked_keys = map
-                    .iter()
-                    .filter(|(key, value)| {
-                        is_suspicious_directive_key(key)
-                            || !is_source_config_key(&path, key)
-                            || value.is_null()
-                    })
-                    .map(|(key, _)| key)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                for key in blocked_keys {
-                    if let Some(old) = map.remove(&key) {
-                        crate::json_value::drop_value_nonrecursive(old);
+                retain_config_keys(map, control, |key, value| {
+                    !(directive && value.is_null())
+                        && admits_config_key(syntax, location, literal_path, key)
+                })?;
+                for (key, child) in map.iter_mut().rev() {
+                    // Defer frontmatter Grid until source merging and ordered coordinate
+                    // validation. A direct placement dictionary always belongs to Grid.
+                    if literal_path {
+                        match (location, key.as_str()) {
+                            (SourceConfigLocation::Root, "grid") if !directive => continue,
+                            (SourceConfigLocation::Section("grid"), "placements") => continue,
+                            _ => {}
+                        }
                     }
-                }
-
-                let child_keys = map.keys().cloned().collect::<Vec<_>>();
-                for key in child_keys.into_iter().rev() {
-                    // The Grid policy admits this dictionary with its literal authored IDs
-                    // and uses the placement order from decoding to select the first error.
-                    if key == "placements" && is_grid_section(&path) {
-                        continue;
-                    }
-                    if let Some(kind) = directive_dictionary_kind(&key)
-                        && map
-                            .get_mut(&key)
-                            .is_some_and(|child| sanitize_directive_dictionary(child, kind))
+                    if let Some(kind) = source_dictionary_kind(location, key)
+                        && (child.is_object() || child.is_array())
                     {
+                        sanitize_source_dictionary(child, kind, directive, control)?;
                         continue;
                     }
 
-                    let mut child_path = path.clone();
-                    child_path.push(DirectiveValuePathSegment::Key(key));
-                    stack.push(child_path);
+                    let in_presentation =
+                        in_presentation || crate::config::is_presentation_field(key);
+                    if directive
+                        && !in_presentation
+                        && ["themeCSS", "fontFamily", "altFontFamily"]
+                            .iter()
+                            .any(|css_key| key.contains(css_key))
+                        && let Value::String(css) = child
+                        && !css_braces_are_balanced(css)
+                    {
+                        *css = "{ /* ERROR: Unbalanced CSS */ }".to_owned();
+                    }
+                    let child_location = match location {
+                        SourceConfigLocation::Root => SourceConfigLocation::Section(key),
+                        _ => SourceConfigLocation::Nested,
+                    };
+                    stack.push((child, child_location, literal_path, in_presentation));
                 }
             }
-            Value::Array(arr) => {
-                for idx in (0..arr.len()).rev() {
-                    let mut child_path = path.clone();
-                    child_path.push(DirectiveValuePathSegment::Index(idx));
-                    stack.push(child_path);
-                }
-            }
-            Value::String(s) => {
-                // CSS values share the final source admission boundary. Keep their original
-                // spelling here so that boundary can reject the override and preserve host values.
-                if path.iter().any(|segment| {
-                    matches!(segment, DirectiveValuePathSegment::Key(key)
-                        if crate::config::is_presentation_field(key))
-                }) {
-                    continue;
-                }
-                if directive_path_is_css(&path) && !css_braces_are_balanced(s) {
-                    *s = "{ /* ERROR: Unbalanced CSS */ }".to_string();
-                }
-                // Other strings also reach that shared boundary unchanged. Clearing a rejected
-                // value here would create an empty override instead of the upstream fallback.
-            }
+            Value::Array(items) => stack.extend(
+                items
+                    .iter_mut()
+                    .rev()
+                    .map(|child| (child, location, false, in_presentation)),
+            ),
             _ => {}
         }
     }
     control.checkpoint()
 }
 
-fn is_grid_section(path: &[DirectiveValuePathSegment]) -> bool {
-    matches!(path, [DirectiveValuePathSegment::Key(key)] if key == "grid")
+fn retain_config_keys(
+    map: &mut Map<String, Value>,
+    control: &OperationControl,
+    mut admits: impl FnMut(&str, &Value) -> bool,
+) -> OperationControlResult<()> {
+    let mut rejected = Vec::new();
+    for (index, (key, value)) in map.iter().enumerate() {
+        if index != 0 && index.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        if !admits(key, value) {
+            rejected.push(key.clone());
+        }
+    }
+    for key in rejected {
+        if let Some(old) = map.remove(&key) {
+            crate::json_value::drop_value_nonrecursive(old);
+        }
+    }
+    Ok(())
 }
 
-fn is_source_config_key(path: &[DirectiveValuePathSegment], key: &str) -> bool {
-    crate::generated::is_default_config_key(key) || is_mermaid_12_4_layout_key(path, key)
+fn admits_config_key(
+    syntax: SourceConfigSyntax<'_>,
+    location: SourceConfigLocation<'_>,
+    literal_path: bool,
+    key: &str,
+) -> bool {
+    if key == "secure" || is_reserved_object_key(key) || is_misplaced_host_key(location, key) {
+        return false;
+    }
+    let is_known = || {
+        crate::generated::is_default_config_key(key)
+            || literal_path && is_mermaid_12_4_layout_key(location, key)
+    };
+    match (syntax, location) {
+        (SourceConfigSyntax::Directive, _) => !is_suspicious_directive_key(key) && is_known(),
+        (SourceConfigSyntax::Frontmatter(admits_extension), SourceConfigLocation::Root) => {
+            !is_suspicious_directive_key(key)
+                && (is_known() || is_builtin_section(key) || admits_extension(key))
+        }
+        (SourceConfigSyntax::Frontmatter(_), _) => true,
+    }
 }
 
-fn is_mermaid_12_4_layout_key(path: &[DirectiveValuePathSegment], key: &str) -> bool {
+fn is_builtin_section(key: &str) -> bool {
+    FAMILY_CATALOG.iter().any(|family| match family.config {
+        Some(config) => config.namespace == key,
+        // Appearance selection uses the diagram type for families without a namespace.
+        None => family
+            .variants
+            .iter()
+            .any(|variant| variant.metadata.is_some() && variant.id == key),
+    })
+}
+
+fn is_misplaced_host_key(location: SourceConfigLocation<'_>, key: &str) -> bool {
+    matches!(
+        key,
+        "themeCSS"
+            | "securityLevel"
+            | "startOnLoad"
+            | "maxTextSize"
+            | "suppressErrorRendering"
+            | "maxEdges"
+            | "dompurifyConfig"
+    ) && matches!(location, SourceConfigLocation::Section(section)
+        if matches!(section, "grid" | "layered") || is_builtin_section(section))
+}
+
+fn is_mermaid_12_4_layout_key(location: SourceConfigLocation<'_>, key: &str) -> bool {
     // Keep these layout options available until the selected reference's generated config moves.
-    match path {
-        [] => matches!(key, "grid" | "layered"),
-        [DirectiveValuePathSegment::Key(section)] if section == "grid" => matches!(
+    match location {
+        SourceConfigLocation::Root => matches!(key, "grid" | "layered"),
+        SourceConfigLocation::Section("grid") => matches!(
             key,
             "cellGap"
                 | "columnGap"
@@ -202,21 +241,15 @@ fn is_mermaid_12_4_layout_key(path: &[DirectiveValuePathSegment], key: &str) -> 
                 | "titleGap"
                 | "verticalAlign"
         ),
-        [DirectiveValuePathSegment::Key(section)] if section == "layered" => {
+        SourceConfigLocation::Section("layered") => {
             matches!(key, "edgeRouting" | "lineHops")
         }
         _ => false,
     }
 }
 
-fn directive_path_is_css(path: &[DirectiveValuePathSegment]) -> bool {
-    matches!(
-        path.last(),
-        Some(DirectiveValuePathSegment::Key(key))
-            if ["themeCSS", "fontFamily", "altFontFamily"]
-                .iter()
-                .any(|css_key| key.contains(css_key))
-    )
+fn is_reserved_object_key(key: &str) -> bool {
+    matches!(key, "__proto__" | "prototype" | "constructor")
 }
 
 fn is_suspicious_directive_key(key: &str) -> bool {
@@ -240,51 +273,54 @@ fn css_braces_are_balanced(css: &str) -> bool {
     depth == 0
 }
 
-fn directive_dictionary_kind(key: &str) -> Option<DirectiveDictionaryKind> {
+fn source_dictionary_kind(
+    location: SourceConfigLocation<'_>,
+    key: &str,
+) -> Option<SourceDictionaryKind> {
     // Source: Mermaid 11.16 `sanitizeDirective.ts` DICTIONARY_CONFIG_PATTERNS.
-    match key {
-        "nodeColors" => Some(DirectiveDictionaryKind::NodeColors),
-        "filenameIcons" | "extensionIcons" => Some(DirectiveDictionaryKind::IconReferences),
+    match (location, key) {
+        (SourceConfigLocation::Section("sankey"), "nodeColors") => {
+            Some(SourceDictionaryKind::NodeColors)
+        }
+        (SourceConfigLocation::Section("treeView"), "filenameIcons" | "extensionIcons") => {
+            Some(SourceDictionaryKind::IconReferences)
+        }
         _ => None,
     }
 }
 
-fn sanitize_directive_dictionary(value: &mut Value, kind: DirectiveDictionaryKind) -> bool {
+fn sanitize_source_dictionary(
+    value: &mut Value,
+    kind: SourceDictionaryKind,
+    directive: bool,
+    control: &OperationControl,
+) -> OperationControlResult<()> {
     let is_valid_value = |value: &Value| {
         value.as_str().is_some_and(|value| match kind {
-            DirectiveDictionaryKind::NodeColors => is_valid_node_color(value),
-            DirectiveDictionaryKind::IconReferences => is_valid_icon_reference(value),
+            SourceDictionaryKind::NodeColors => !directive || is_valid_node_color(value),
+            SourceDictionaryKind::IconReferences => is_valid_icon_reference(value),
         })
     };
 
     match value {
-        Value::Object(map) => {
-            let blocked_keys = map
-                .iter()
-                .filter(|(key, value)| is_suspicious_dictionary_key(key) || !is_valid_value(value))
-                .map(|(key, _)| key.clone())
-                .collect::<Vec<_>>();
-
-            for key in blocked_keys {
-                if let Some(old) = map.remove(&key) {
-                    crate::json_value::drop_value_nonrecursive(old);
+        Value::Object(map) => retain_config_keys(map, control, |key, value| {
+            !is_reserved_object_key(key)
+                && !(directive && is_suspicious_directive_key(key))
+                && is_valid_value(value)
+        })?,
+        Value::Array(values) => {
+            for (index, value) in values.iter_mut().enumerate() {
+                if index.is_multiple_of(64) {
+                    control.checkpoint()?;
+                }
+                if !is_valid_value(value) {
+                    crate::config::replace_value_nonrecursive(value, Value::Null);
                 }
             }
-            true
         }
-        Value::Array(values) => {
-            for value in values.iter_mut().filter(|value| !is_valid_value(value)) {
-                let old = std::mem::replace(value, Value::Null);
-                crate::json_value::drop_value_nonrecursive(old);
-            }
-            true
-        }
-        _ => false,
+        _ => {}
     }
-}
-
-fn is_suspicious_dictionary_key(key: &str) -> bool {
-    is_suspicious_directive_key(key)
+    Ok(())
 }
 
 fn is_valid_icon_reference(value: &str) -> bool {
@@ -331,21 +367,4 @@ fn is_valid_node_color_function(value: &str, prefix: &str) -> bool {
         && inner.chars().all(|ch| {
             ch.is_ascii_digit() || is_ecmascript_whitespace(ch) || matches!(ch, '%' | ',' | '.')
         })
-}
-
-fn directive_value_at_path_mut<'a>(
-    mut value: &'a mut Value,
-    path: &[DirectiveValuePathSegment],
-) -> Option<&'a mut Value> {
-    for segment in path {
-        match segment {
-            DirectiveValuePathSegment::Key(key) => {
-                value = value.as_object_mut()?.get_mut(key)?;
-            }
-            DirectiveValuePathSegment::Index(idx) => {
-                value = value.as_array_mut()?.get_mut(*idx)?;
-            }
-        }
-    }
-    Some(value)
 }

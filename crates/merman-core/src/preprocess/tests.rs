@@ -1017,6 +1017,44 @@ fn source_config_evidence_drops_unneeded_frontmatter_field_values() {
 
 #[cfg(feature = "editor-facts")]
 #[test]
+fn frontmatter_config_admission_preserves_original_editor_fields() {
+    let captured = capture_source_config(concat!(
+        "---\nconfig:\n",
+        "  flowchart:\n",
+        "    maxEdges: 5\n",
+        "    examples: [{caption: Keep me}]\n",
+        "  sankey:\n",
+        "    nodeColors: {Output.Node: 'rgb(1 2 3 / 50%)'}\n",
+        "  treeView:\n",
+        "    filenameIcons: {WidgetFontFamily: 'fa:bell', README.md: false}\n",
+        "---\nflowchart TD\nA-->B\n",
+    ));
+    let fields = captured
+        .source_config
+        .frontmatter()
+        .expect("frontmatter evidence")
+        .fields()
+        .expect("authored fields retained")
+        .as_value();
+    assert_eq!(fields["config"]["flowchart"]["maxEdges"], 5);
+    assert_eq!(
+        fields["config"]["treeView"]["filenameIcons"]["README.md"].as_bool(),
+        Some(false)
+    );
+
+    let admitted = captured.into_result().expect("admitted configuration");
+    assert_eq!(
+        admitted.config.as_value(),
+        &json!({
+            "flowchart": {"examples": [{"caption": "Keep me"}]},
+            "sankey": {"nodeColors": {"Output.Node": "rgb(1 2 3 / 50%)"}},
+            "treeView": {"filenameIcons": {"WidgetFontFamily": "fa:bell"}}
+        })
+    );
+}
+
+#[cfg(feature = "editor-facts")]
+#[test]
 fn frontmatter_rewrite_safety_distinguishes_insertion_from_materialization() {
     let commented_without_config = capture_source_config(concat!(
         "---\n",
@@ -1419,6 +1457,26 @@ fn sanitize_directive_validates_dictionary_arrays_like_javascript_objects() {
     assert_eq!(
         value["treeView"]["extensionIcons"],
         json!(["logos:typescript-icon", null, null])
+    );
+}
+
+#[test]
+fn sanitize_directive_reserves_literal_dictionary_keys_only_at_family_paths() {
+    let mut value = json!({
+        "sankey": [[{"nodeColors": {"Intake.Node": "rebeccapurple"}}]],
+        "treeView": [[{"filenameIcons": {"WidgetFontFamily": "fa:bell", "Makefile": "none"}}]],
+        "flowchart": {"nodeColors": {"Intake.Node": "blue", "htmlLabels": false}}
+    });
+
+    sanitize_directive(&mut value);
+
+    assert_eq!(
+        value,
+        json!({
+            "sankey": [[{"nodeColors": {"Intake.Node": "rebeccapurple"}}]],
+            "treeView": [[{"filenameIcons": {"WidgetFontFamily": "fa:bell", "Makefile": "none"}}]],
+            "flowchart": {"nodeColors": {"htmlLabels": false}}
+        })
     );
 }
 
