@@ -67,8 +67,8 @@
 //!
 //! # Include Mermaid files
 //!
-//! Large diagrams can live in separate `.mmd` files. Paths are resolved relative to the consuming
-//! crate's `CARGO_MANIFEST_DIR`.
+//! Large diagrams can live in separate `.mmd` files. Includes resolve from the consuming crate's
+//! `CARGO_MANIFEST_DIR` to regular UTF-8 files within that directory and the source-byte budget.
 //!
 //! ```rust
 //! #[cfg_attr(all(doc, feature = "doc-diagrams"), merman_rustdoc::merman)]
@@ -94,11 +94,10 @@
 //! instruction narrows Cargo's default package-wide tracking; explicitly retain the script's
 //! other file inputs when it previously relied on that default.
 //!
-//! Watched and included paths are relative to the consuming crate's manifest directory. An
-//! include under `../shared/docs/diagrams` needs that directory watched by the consumer's script.
-//! Package diagram files with the crate, accounting for any `[package] include` allowlist, and
-//! check `cargo package --list`. Paths outside the package are local workspace inputs, not
-//! portable published resources; copy diagrams into the package or use CLI-generated fragments.
+//! Watched and included paths are relative to the consuming crate's manifest directory. Package
+//! diagram files with the crate, accounting for any `[package] include` allowlist, and check
+//! `cargo package --list`. For shared sources, copy the diagrams into the consuming crate or use
+//! CLI-generated fragments.
 //!
 //! # Embedding defaults
 //!

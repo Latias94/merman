@@ -433,8 +433,9 @@ class AndroidConsumerRulesTests(unittest.TestCase):
     def test_jni_host_text_measurement_reflection_members_are_kept(self) -> None:
         rules = ANDROID_CONSUMER_RULES.read_text(encoding="utf-8")
 
+        self.assertIn("-keep class io.merman.MermanJniStrings {", rules)
         self.assertIn(
-            "-keep,allowoptimization interface io.merman.MermanTextMeasurer {",
+            "-keep interface io.merman.MermanTextMeasurer {",
             rules,
         )
         self.assertIn(
@@ -442,11 +443,11 @@ class AndroidConsumerRulesTests(unittest.TestCase):
             rules,
         )
         self.assertIn(
-            "-keepclassmembers,allowoptimization class * implements io.merman.MermanTextMeasurer {",
+            "-keepclassmembers class * implements io.merman.MermanTextMeasurer {",
             rules,
         )
         self.assertIn(
-            "-keep,allowoptimization class io.merman.MermanTextMeasureRequest {",
+            "-keep class io.merman.MermanTextMeasureRequest {",
             rules,
         )
         self.assertIn(
@@ -454,7 +455,7 @@ class AndroidConsumerRulesTests(unittest.TestCase):
             rules,
         )
         self.assertIn(
-            "-keep,allowoptimization class io.merman.MermanTextMeasureResult {",
+            "-keep class io.merman.MermanTextMeasureResult {",
             rules,
         )
 

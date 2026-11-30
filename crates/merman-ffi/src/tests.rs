@@ -926,6 +926,49 @@ fn native_entry_points_reject_wrapping_slice_ranges_before_dereference() {
 }
 
 #[test]
+fn declared_byte_range_overlap_does_not_require_an_input_end_address() {
+    let storage = [0_u8; 4];
+    let input = storage.as_ptr();
+    let output = storage[2..].as_ptr();
+    for (len, overlaps) in [(0, false), (2, false), (3, true), (usize::MAX, true)] {
+        let result =
+            validate_declared_record_array_disjoint(input, len, "input", output, 2, "output");
+        assert_eq!(result.is_err(), overlaps, "input length {len}");
+    }
+}
+
+#[test]
+fn collect_preserves_the_unpublished_result_for_all_overlapping_input_fields() {
+    let api = api_table();
+    for field in 0..3 {
+        let mut result = native_result();
+        let result_ptr = &raw mut result;
+        let mut request = native_request(
+            MERMAN_NATIVE_OPERATION_SEMANTIC_JSON,
+            b"flowchart TD\nA --> B",
+        );
+        let overlapping = MermanNativeSlice {
+            struct_size: native_struct_size::<MermanNativeSlice>(),
+            data: result_ptr.cast(),
+            len: 1,
+        };
+        *[
+            &mut request.source,
+            &mut request.uri,
+            &mut request.options_json,
+        ][field] = overlapping;
+
+        assert_eq!(
+            unsafe { api.execute_collect.unwrap()(0, &request, result_ptr) },
+            MERMAN_NATIVE_STATUS_INVALID_ARGUMENT
+        );
+        assert_eq!(result.allocation_token, 0);
+        assert_eq!(result.status, 0);
+        assert!(result.metadata_or_error_json.data.is_null());
+    }
+}
+
+#[test]
 fn engine_new_rejects_overlapping_output_and_option_storage() {
     let api = api_table();
     let config = native_config();
@@ -3431,6 +3474,30 @@ fn try_close_is_reentrant_while_any_thread_is_in_a_host_callback() {
         unsafe { api.engine_try_close.unwrap()(token) },
         MERMAN_NATIVE_STATUS_OK
     );
+}
+
+#[cfg(feature = "native-fonts")]
+#[test]
+fn font_constructor_rejects_an_undersized_record_in_a_two_entry_array() {
+    let api = api_table();
+    let mut undersized = borrowed_slice(b"font");
+    undersized.struct_size -= 1;
+    let fonts = [undersized, borrowed_slice(b"another font")];
+    let config = MermanNativeFontEngineConfig {
+        struct_size: native_struct_size::<MermanNativeFontEngineConfig>(),
+        options_json: borrowed_slice(b""),
+        fonts: fonts.as_ptr(),
+        font_count: fonts.len(),
+        use_bundled_fonts: 0,
+    };
+    let mut engine = 0;
+    let mut result = native_result();
+    assert_eq!(
+        unsafe { api.engine_new_with_fonts.unwrap()(&config, &mut engine, &mut result) },
+        MERMAN_NATIVE_STATUS_INVALID_ARGUMENT
+    );
+    assert_eq!(engine, 0);
+    assert_constructor_failure_left_result_unwritten(&api, &mut result);
 }
 
 #[cfg(all(

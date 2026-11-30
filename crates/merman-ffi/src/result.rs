@@ -285,14 +285,15 @@ pub(super) unsafe fn result_status_boundary(
 ) -> MermanNativeStatus {
     match catch_transport_unwind(f) {
         Some(status) => status,
-        None => {
+        None => catch_transport_unwind(|| {
             let failure = NativeFailure::new(
                 MERMAN_NATIVE_STATUS_PANIC,
                 "a Rust panic was caught at the native ABI boundary",
             );
             unsafe { write_failure_if_possible(out_result, operation, &failure) }
-                .unwrap_or(failure.status)
-        }
+        })
+        .flatten()
+        .unwrap_or(MERMAN_NATIVE_STATUS_PANIC),
     }
 }
 

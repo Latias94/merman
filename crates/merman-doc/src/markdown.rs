@@ -100,7 +100,7 @@ impl fmt::Display for DocError {
             Self::UnclosedMermaidFence => f.write_str("unclosed Mermaid fence"),
             Self::InvalidInclude(message) => write!(f, "invalid include_mmd! directive: {message}"),
             Self::UnsupportedContainer => f.write_str(
-                "Mermaid include requires an explicit container prefix; indent it within its list or footnote and retain every block quote marker",
+                "Mermaid blocks require an explicit container prefix. Indent the block within its list or footnote and retain every block quote marker.",
             ),
         }
     }
@@ -156,29 +156,33 @@ pub fn visit_blocks<E>(
                 code = Some(CodeBlock {
                     mermaid,
                     body_end: None,
-                    embedding: if mermaid {
-                        embedding(source, &lines, &parents, span.start)
-                    } else {
-                        Embedding::default()
-                    },
+                    embedding: mermaid
+                        .then(|| embedding(source, &lines, &parents, span.start))
+                        .flatten(),
                     span,
                     body: String::new(),
                 });
             }
             Event::End(TagEnd::CodeBlock) => {
-                if let Some(mut code) = code.take().filter(|code| code.mermaid) {
-                    code.embedding.at_document_end = code.span.end >= content_end;
+                if let Some(code) = code.take().filter(|code| code.mermaid) {
+                    if source.get(code.span.clone()).is_none() {
+                        continue;
+                    }
                     let location = lines.location(source, code.span.start);
                     let kind = if !has_closing_fence(source, &code) {
                         BlockKind::Invalid(DocError::UnclosedMermaidFence)
+                    } else if code.embedding.is_none() {
+                        BlockKind::Invalid(DocError::UnsupportedContainer)
                     } else {
                         BlockKind::Mermaid(code.body)
                     };
+                    let mut embedding = code.embedding.unwrap_or_default();
+                    embedding.at_document_end = code.span.end >= content_end;
                     visit(Block {
                         span: lines.start(code.span.start)..code.span.end,
                         location,
                         kind,
-                        embedding: code.embedding,
+                        embedding,
                     })?;
                 }
             }
@@ -198,9 +202,13 @@ pub fn visit_blocks<E>(
                         continue;
                     }
                     let line_end = lines.end(source, offset);
-                    let nested = parents.iter().any(|parent| parent.marker_end.is_some());
+                    let nested = parents
+                        .iter()
+                        .any(|parent| is_diagram_container(parent.end));
                     let candidate_start = if nested { offset } else { line_start };
-                    let line = &source[candidate_start..line_end];
+                    let Some(line) = source.get(candidate_start..line_end) else {
+                        continue;
+                    };
                     let candidate = line.trim_start();
                     let directive_start = candidate_start + line.len() - candidate.len();
                     if directive_start < span.start || directive_start >= span.end {
@@ -212,26 +220,28 @@ pub fn visit_blocks<E>(
                     let Some(kind) = parse_include(candidate) else {
                         continue;
                     };
-                    let mut embedding = embedding(source, &lines, &parents, directive_start);
+                    let mut embedding =
+                        embedding(source, &lines, &parents, directive_start).unwrap_or_default();
                     embedding.at_document_end = line_end >= content_end;
-                    let prefix =
-                        continuation_prefix(source, &lines, &parents, directive_start, None);
-                    let content = prefix.trim_matches(|character: char| {
-                        character.is_whitespace() || character == '>'
-                    });
-                    if !(content.is_empty()
-                        || embedding.task_marker && matches!(content, "[ ]" | "[x]" | "[X]"))
-                    {
-                        continue;
+                    let prefix = continuation_prefix(source, &lines, &parents, directive_start);
+                    if let Some(prefix) = &prefix {
+                        let content = prefix.trim_matches(|character: char| {
+                            character.is_whitespace() || character == '>'
+                        });
+                        if !(content.is_empty()
+                            || embedding.task_marker && matches!(content, "[ ]" | "[x]" | "[X]"))
+                        {
+                            continue;
+                        }
                     }
-                    let explicit = embedding.explicit;
+                    let supported = prefix.is_some() && (!nested || embedding.explicit);
                     visit(Block {
                         span: line_start..line_end,
                         location: lines.location(source, directive_start),
-                        kind: if nested && !explicit {
-                            BlockKind::Invalid(DocError::UnsupportedContainer)
-                        } else {
+                        kind: if supported {
                             kind
+                        } else {
+                            BlockKind::Invalid(DocError::UnsupportedContainer)
                         },
                         embedding,
                     })?;
@@ -304,17 +314,27 @@ struct Parent {
     task_marker: Option<usize>,
 }
 
+fn is_diagram_container(tag: TagEnd) -> bool {
+    matches!(
+        tag,
+        TagEnd::Item | TagEnd::BlockQuote(_) | TagEnd::FootnoteDefinition
+    )
+}
+
 fn container_marker_end(source: &str, start: usize, tag: TagEnd) -> Option<usize> {
-    let remaining = &source[start..];
+    let remaining = source.get(start..)?;
     let marker_len = match tag {
         TagEnd::Item => remaining
             .bytes()
             .position(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))?,
-        TagEnd::BlockQuote(_) => 1,
-        TagEnd::FootnoteDefinition => remaining.find("]:")? + 2,
+        TagEnd::BlockQuote(_) if remaining.starts_with('>') => 1,
+        TagEnd::FootnoteDefinition if remaining.starts_with("[^") => {
+            remaining.split(['\r', '\n']).next()?.find("]:")? + 2
+        }
         _ => return None,
     };
-    let whitespace = remaining[marker_len..]
+    let whitespace = remaining
+        .get(marker_len..)?
         .bytes()
         .take_while(|byte| matches!(byte, b' ' | b'\t'))
         .count();
@@ -326,64 +346,55 @@ fn continuation_prefix(
     lines: &SourceLines,
     parents: &[Parent],
     content_start: usize,
-    current: Option<(usize, TagEnd)>,
-) -> String {
+) -> Option<String> {
     let line_start = lines.start(content_start);
     let mut prefix = String::new();
     let mut copied = line_start;
-    for (start, tag) in parents
-        .iter()
-        .map(|parent| (parent.start, parent.end))
-        .chain(current)
-        .filter(|(start, tag)| {
-            *start >= line_start
-                && *start < content_start
-                && matches!(tag, TagEnd::Item | TagEnd::FootnoteDefinition)
-        })
-    {
-        let Some(end) = container_marker_end(source, start, tag) else {
-            continue;
-        };
-        let end = end.min(content_start);
-        prefix.push_str(&source[copied..start]);
-        match tag {
-            TagEnd::FootnoteDefinition => prefix.push_str("    "),
-            TagEnd::Item => {
-                for character in source[start..end].chars() {
-                    if character == '\t' {
-                        prefix.push('\t');
-                    } else {
-                        prefix.push(' ');
-                    }
-                }
-            }
-            _ => unreachable!(),
+    for parent in parents.iter().filter(|parent| {
+        parent.start >= line_start
+            && parent.start < content_start
+            && matches!(parent.end, TagEnd::Item | TagEnd::FootnoteDefinition)
+    }) {
+        let marker_end = parent.marker_end?;
+        if !source.is_char_boundary(marker_end) {
+            return None;
+        }
+        let end = marker_end.min(content_start);
+        prefix.push_str(source.get(copied..parent.start)?);
+        let marker = source.get(parent.start..end)?;
+        if parent.end == TagEnd::FootnoteDefinition {
+            prefix.push_str("    ");
+        } else {
+            prefix.extend(
+                marker
+                    .chars()
+                    .map(|character| if character == '\t' { '\t' } else { ' ' }),
+            );
         }
         copied = end;
     }
-    prefix.push_str(&source[copied..content_start]);
-    prefix
+    prefix.push_str(source.get(copied..content_start)?);
+    Some(prefix)
 }
 
-fn embedding(source: &str, lines: &SourceLines, parents: &[Parent], start: usize) -> Embedding {
+fn embedding(
+    source: &str,
+    lines: &SourceLines,
+    parents: &[Parent],
+    start: usize,
+) -> Option<Embedding> {
     let Some((index, parent)) = parents
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, parent)| parent.marker_end.is_some())
+        .find(|(_, parent)| is_diagram_container(parent.end))
     else {
-        return Embedding::default();
+        return Some(Embedding::default());
     };
     // Reconstruct only the innermost container prefix when a replacement needs it.
-    let continuation = continuation_prefix(
-        source,
-        lines,
-        &parents[..index],
-        parent.marker_end.expect("container marker"),
-        Some((parent.start, parent.end)),
-    );
-    let first_prefix = source[lines.start(start)..start].to_owned();
-    let normalized = continuation_prefix(source, lines, parents, start, None);
+    let continuation = continuation_prefix(source, lines, &parents[..=index], parent.marker_end?)?;
+    let first_prefix = source.get(lines.start(start)..start)?.to_owned();
+    let normalized = continuation_prefix(source, lines, parents, start)?;
     let task_marker = parents.iter().any(|parent| {
         parent
             .task_marker
@@ -394,7 +405,7 @@ fn embedding(source: &str, lines: &SourceLines, parents: &[Parent], start: usize
         .is_some_and(|rest| {
             rest.trim().is_empty() || task_marker && matches!(rest.trim(), "[ ]" | "[x]" | "[X]")
         });
-    Embedding {
+    Some(Embedding {
         first_prefix,
         continuation_prefix: continuation,
         explicit,
@@ -404,7 +415,7 @@ fn embedding(source: &str, lines: &SourceLines, parents: &[Parent], start: usize
         }),
         task_marker,
         at_document_end: false,
-    }
+    })
 }
 
 fn prefix_shape(prefix: &str) -> String {
@@ -433,20 +444,31 @@ struct CodeBlock {
     span: Range<usize>,
     mermaid: bool,
     body_end: Option<usize>,
-    embedding: Embedding,
+    embedding: Option<Embedding>,
     body: String,
 }
 
 fn has_closing_fence(source: &str, code: &CodeBlock) -> bool {
-    let block = &source[code.span.clone()];
+    let Some(block) = source.get(code.span.clone()) else {
+        return false;
+    };
     let Some(first_end) = block.find(['\r', '\n']) else {
         return false;
     };
     let opening = &block[..first_end];
-    let marker = opening.as_bytes()[0];
+    let Some(&marker) = opening.as_bytes().first() else {
+        return false;
+    };
     let count = opening.bytes().take_while(|byte| *byte == marker).count();
-    let closing_start = code.body_end.unwrap_or(code.span.start + first_end);
-    let final_line = source[closing_start..code.span.end]
+    let opening_end = code.span.start + first_end;
+    let closing_start = code.body_end.unwrap_or(opening_end);
+    if !matches!(marker, b'`' | b'~') || count < 3 || closing_start < opening_end {
+        return false;
+    }
+    let Some(closing) = source.get(closing_start..code.span.end) else {
+        return false;
+    };
+    let final_line = closing
         .trim_end_matches(['\r', '\n'])
         .rsplit(['\r', '\n'])
         .next()
@@ -762,6 +784,52 @@ mod tests {
                 scan(source)[0].kind,
                 BlockKind::Invalid(DocError::UnsupportedContainer)
             );
+        }
+    }
+
+    #[test]
+    fn malformed_container_bounds_are_rejected_without_slicing() {
+        for (source, start, tag) in [
+            ("", 0, TagEnd::BlockQuote(None)),
+            ("é", 0, TagEnd::BlockQuote(None)),
+            ("é", 1, TagEnd::Item),
+            ("- ", 3, TagEnd::Item),
+            ("[^note\nnext]: text", 0, TagEnd::FootnoteDefinition),
+        ] {
+            assert_eq!(container_marker_end(source, start, tag), None, "{source:?}");
+        }
+
+        let source = "- - text";
+        let lines =
+            SourceLines::new(source, &mut || Ok::<_, std::convert::Infallible>(())).unwrap();
+        let item = |start, marker_end| Parent {
+            end: TagEnd::Item,
+            start,
+            marker_end: Some(marker_end),
+            task_marker: None,
+        };
+        assert!(continuation_prefix(source, &lines, &[item(0, 4), item(2, 4)], 4).is_none());
+        assert!(continuation_prefix(source, &lines, &[item(2, 1)], 4).is_none());
+        assert!(continuation_prefix(source, &lines, &[item(2, source.len() + 1)], 4).is_none());
+    }
+
+    #[test]
+    fn malformed_fence_bounds_are_rejected_without_slicing() {
+        for (source, span, body_end) in [
+            ("\n```", 0..4, None),
+            ("```mermaid\n```", 0..20, None),
+            ("```mermaid\n```", 0..14, Some(2)),
+            ("```mermaid\n```", 0..14, Some(15)),
+            ("```mermaid\né\n```", 0..17, Some(12)),
+        ] {
+            let code = CodeBlock {
+                span,
+                mermaid: true,
+                body_end,
+                embedding: None,
+                body: String::new(),
+            };
+            assert!(!has_closing_fence(source, &code), "{source:?}");
         }
     }
 
