@@ -1,6 +1,6 @@
 use super::{
-    MermaidConfig, config_values_equal, drop_value_nonrecursive,
-    mirror_legacy_font_family_into_theme_variables_value, replace_value_nonrecursive,
+    MermaidConfig, SiteConfigState, config_values_equal, drop_value_nonrecursive,
+    replace_value_nonrecursive,
 };
 use crate::{OperationControl, OperationControlResult};
 use merman_model::json::clone_value_nonrecursive;
@@ -109,6 +109,10 @@ impl SourcePresentationConfig {
         &self.inputs
     }
 
+    pub(crate) fn into_config(self) -> MermaidConfig {
+        self.inputs
+    }
+
     pub fn as_value(&self) -> &Value {
         self.inputs.as_value()
     }
@@ -142,10 +146,6 @@ impl SourcePresentationConfig {
     ) -> OperationControlResult<Option<Value>> {
         self.inputs
             .clone_value_bounded_controlled(max_retained_bytes, max_nesting_depth, control)
-    }
-
-    pub(crate) fn is_empty_object(&self) -> bool {
-        self.inputs.is_empty_object()
     }
 
     /// Resumes source construction with the configuration's authored paths.
@@ -243,10 +243,15 @@ impl SourcePresentationConfig {
             });
     }
 
-    pub(crate) fn mirror_legacy_font_family(&mut self) {
-        if super::legacy_font_family_for_mirroring(self.inputs.as_value()).is_some() {
-            mirror_legacy_font_family_into_theme_variables_value(self.inputs.as_value_mut());
-        }
+    pub(crate) fn merge_site_config(&mut self, site: &SiteConfigState) {
+        let paths = &mut self.authored_paths;
+        SiteConfigState::merge_into(
+            &site.presentation_overrides(),
+            &mut self.inputs,
+            &mut |segments| {
+                Arc::make_mut(paths).insert(Arc::from(segments.join(".")));
+            },
+        );
     }
 
     fn claim_path(&mut self, dotted_path: &str) {

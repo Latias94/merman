@@ -1,6 +1,7 @@
 //! Semantic-only parsing without resolving Mermaid themes or creating render state.
 
 use crate::common_db::sanitize_frontmatter_title_controlled;
+use crate::config::SiteConfigState;
 use crate::preprocess::{preprocess_builtin_semantic_controlled, validate_grid_for_parser};
 use crate::{Error, MermaidConfig, OperationControl, OperationControlResult, Result};
 
@@ -46,7 +47,7 @@ fn remap_semantic_source_positions(
 #[derive(Debug, Clone)]
 pub struct SemanticParser {
     site_config: MermaidConfig,
-    site_config_overrides: MermaidConfig,
+    site: SiteConfigState,
     runtime_policy: merman_model::runtime::RuntimePolicy,
 }
 
@@ -80,7 +81,7 @@ impl Default for SemanticParser {
     fn default() -> Self {
         Self {
             site_config: crate::generated::default_site_config(),
-            site_config_overrides: MermaidConfig::empty_object(),
+            site: SiteConfigState::default(),
             runtime_policy: merman_model::runtime::RuntimePolicy::deterministic(),
         }
     }
@@ -111,7 +112,7 @@ impl SemanticParser {
 
     /// Returns the cumulative host overrides applied before source-config admission.
     pub fn site_config_overrides(&self) -> &MermaidConfig {
-        &self.site_config_overrides
+        self.site.overrides()
     }
 
     pub fn begin_operation(
@@ -358,27 +359,17 @@ impl SemanticParser {
     ///
     /// Effective config is rebuilt from hardened defaults and this cumulative host layer after
     /// each update. Explicit `secure` arrays add locks to the defaults and earlier host layers.
-    pub fn with_site_config(mut self, mut overrides: MermaidConfig) -> Self {
-        if overrides.is_empty_object() {
-            return self;
+    pub fn with_site_config(mut self, overrides: MermaidConfig) -> Self {
+        if self.site.append(overrides) {
+            self.site_config = self.site.semantic_config();
         }
-        let secure = crate::config::SiteSecurityPolicy::Hardened.normalize_overrides(
-            overrides.as_value_mut(),
-            self.site_config_overrides.get("secure"),
-        );
-        self.site_config_overrides.deep_merge(overrides.as_value());
-        if let Some(secure) = secure {
-            self.site_config_overrides.set_value("secure", secure);
-        }
-        self.site_config = crate::generated::default_site_config();
-        self.site_config
-            .deep_merge(self.site_config_overrides.as_value());
-        if let Some(secure) = self.site_config_overrides.get("secure") {
-            self.site_config.set_value(
-                "secure",
-                crate::json_value::clone_value_nonrecursive(secure),
-            );
-        }
+        self
+    }
+
+    /// Replaces the host layers with an optional config over the hardened defaults.
+    pub fn with_exact_site_config(mut self, config: Option<MermaidConfig>) -> Self {
+        self.site = SiteConfigState::exact(config);
+        self.site_config = self.site.semantic_config();
         self
     }
 
@@ -613,11 +604,8 @@ impl SemanticParser {
         }
 
         let upstream_defaults = crate::generated::upstream_default_config();
-        let admitted_source = if pre.config.is_empty_object() {
-            pre.config.clone()
-        } else {
-            crate::config::source_filtered_overrides(&self.site_config, &pre.config, control)?
-        };
+        let admitted_source =
+            crate::config::source_filtered_overrides(&self.site_config, &pre.config, control)?;
         #[cfg(feature = "editor-facts")]
         if let Some(evidence) = source_config {
             evidence.freeze_appearance(diagram_type, &admitted_source);
@@ -629,16 +617,13 @@ impl SemanticParser {
         crate::config::resolve_semantic_appearance(
             diagram_type,
             &admitted_source,
-            &self.site_config_overrides,
+            self.site.overrides(),
             &upstream_defaults,
             &mut semantic_config,
             control,
         )?;
         crate::detect::builtin_config_effect(diagram_type).apply(&mut semantic_config);
-        let source_authority =
-            crate::config::authored_site_authority(&self.site_config_overrides, &upstream_defaults);
-        let config =
-            crate::config::authored_source_overrides(source_authority, pre.config, control)?;
+        let config = self.site.authored_source(pre.config, control)?;
         let title =
             sanitize_frontmatter_title_controlled(pre.title.as_deref(), &semantic_config, control)?;
         let metadata = SemanticMetadata {
@@ -1642,7 +1627,7 @@ mod tests {
             .with_site_config(MermaidConfig::from_value(json!({"theme": "dark"})));
         let defaults = crate::generated::default_site_config();
         assert_eq!(
-            host_policy.site_config_overrides.get("secure"),
+            host_policy.site_config_overrides().get("secure"),
             defaults.get("secure")
         );
         assert_eq!(

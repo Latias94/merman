@@ -273,7 +273,7 @@ fn disjoint_source_spacing_reuses_the_site_palette_and_keeps_its_assignment() {
         let decision = AppearanceDecision::resolve(
             "flowchart-v2",
             &overrides,
-            engine.site_config_overrides.as_config(),
+            engine.site.overrides(),
             &defaults,
         );
         let mut reference = OperationConfigBuilder::materialize_operation_theme(

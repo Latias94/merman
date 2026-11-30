@@ -22,11 +22,8 @@ impl OperationConfigBuilder {
             Ok(config) => config,
             Err(error) => return Ok(Err(error)),
         };
-        let source = if overrides.is_empty_object() {
-            overrides.clone()
-        } else {
-            crate::config::source_filtered_overrides(effective.as_config(), overrides, control)?
-        };
+        let source =
+            crate::config::source_filtered_overrides(effective.as_config(), overrides, control)?;
         Ok(Ok(Self {
             effective,
             source,
@@ -61,12 +58,8 @@ impl OperationConfigBuilder {
         let mut source_merged = before_detection.is_some();
         control.checkpoint()?;
         let defaults = crate::generated::upstream_default_config();
-        let decision = AppearanceDecision::resolve(
-            diagram_type,
-            &source,
-            engine.site_config_overrides.as_config(),
-            &defaults,
-        );
+        let decision =
+            AppearanceDecision::resolve(diagram_type, &source, engine.site.overrides(), &defaults);
         if !source_merged && decision.selected_theme().is_none() {
             effective.deep_merge(source.as_value());
             source_merged = true;
@@ -152,7 +145,8 @@ impl OperationConfigBuilder {
         // Every actual theme recalculation consumes raw initialization and allowed source inputs.
         // The inherited path instead keeps ordinary updates to initialized derivations.
         let initial_variables = engine
-            .site_config_overrides
+            .site
+            .overrides()
             .get("themeVariables")
             .filter(|value| theme::is_js_truthy(value))
             .map(crate::json_value::clone_value_nonrecursive)

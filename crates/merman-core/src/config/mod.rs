@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 mod appearance;
 mod appearance_selection;
 mod site_security;
+mod site_state;
 mod source_presentation;
 #[cfg(feature = "presentation")]
 pub(crate) use appearance::{AppearanceDecision, MaterializationPlan};
@@ -21,7 +22,7 @@ pub use appearance_selection::source_declares_theme;
 #[cfg(test)]
 use site_security::HARDENED_SECURE_KEYS;
 pub use site_security::lock_site_theme;
-pub(crate) use site_security::{SiteSecurityPolicy, authored_site_authority};
+pub(crate) use site_state::SiteConfigState;
 pub(crate) use source_presentation::is_presentation_field;
 pub use source_presentation::{
     UntrustedSiteConfigError, validate_untrusted_site_config,
@@ -86,7 +87,7 @@ pub(crate) fn authored_source_overrides(
     if overrides.is_empty_object() {
         return Ok(overrides);
     }
-    remove_secure_keys_recursive(authority.get("secure"), overrides.as_value_mut());
+    remove_secure_keys_recursive(authority.get("secure"), overrides.as_value_mut(), control)?;
     control.checkpoint()?;
     Ok(overrides)
 }
@@ -97,15 +98,23 @@ pub(crate) fn source_filtered_overrides(
     control: &OperationControl,
 ) -> OperationControlResult<MermaidConfig> {
     let mut filtered = overrides.clone();
+    if filtered.is_empty_object() {
+        return Ok(filtered);
+    }
+    control.checkpoint()?;
     // Normalize legacy typography before authority checks so a locked themeVariables or
     // fontFamily key cannot be reintroduced through the other spelling after filtering.
     mirror_legacy_font_family_into_theme_variables(&mut filtered);
-    remove_secure_keys_recursive(authority.get("secure"), filtered.as_value_mut());
+    remove_secure_keys_recursive(authority.get("secure"), filtered.as_value_mut(), control)?;
     source_presentation::filter(filtered.as_value_mut(), control)?;
     Ok(filtered)
 }
 
-fn remove_secure_keys_recursive(secure: Option<&Value>, overrides: &mut Value) {
+fn remove_secure_keys_recursive(
+    secure: Option<&Value>,
+    overrides: &mut Value,
+    control: &OperationControl,
+) -> OperationControlResult<()> {
     // These keys are reserved even when a host supplies a different secure list.
     const RESERVED_SOURCE_KEYS: &[&str] = &[
         "secure",
@@ -126,7 +135,12 @@ fn remove_secure_keys_recursive(secure: Option<&Value>, overrides: &mut Value) {
         .unwrap_or_default();
 
     let mut stack = vec![(overrides, ConfigPosition::Root)];
+    let mut visited = 0usize;
     while let Some((current, position)) = stack.pop() {
+        if visited.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        visited += 1;
         match current {
             Value::Object(map) => {
                 for &key in RESERVED_SOURCE_KEYS.iter().chain(&secure_keys) {
@@ -157,6 +171,7 @@ fn remove_secure_keys_recursive(secure: Option<&Value>, overrides: &mut Value) {
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
         }
     }
+    Ok(())
 }
 
 pub(crate) fn mirror_legacy_font_family_into_theme_variables(config: &mut MermaidConfig) {

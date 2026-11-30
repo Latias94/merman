@@ -1,4 +1,4 @@
-use crate::config::SiteSecurityPolicy;
+use crate::config::SiteConfigState;
 use crate::config::presentation::{SiteAppearance, SourcePresentationConfig};
 use crate::{
     DetectorRegistry, Error, MermaidConfig, MermaidThemeId, OperationControl,
@@ -33,17 +33,9 @@ struct SiteConfigInitialization {
 }
 
 impl SiteConfigInitialization {
-    fn new(overrides: &SourcePresentationConfig) -> Self {
+    fn new(state: &SiteConfigState) -> Self {
         let mut site_config = generated::default_presentation_config();
-        let mut overrides = overrides.clone();
-        overrides.mirror_legacy_font_family();
-        site_config.deep_merge(overrides.as_value());
-        if let Some(secure) = overrides.get("secure") {
-            site_config.set_value(
-                "secure",
-                crate::json_value::clone_value_nonrecursive(secure),
-            );
-        }
+        site_config.merge_site_config(state);
         let default_effective_config = build_default_effective_config(&site_config);
         Self {
             site_config,
@@ -123,18 +115,6 @@ fn build_default_effective_config(
     )))
 }
 
-fn merge_site_config_override(
-    target: &mut SourcePresentationConfig,
-    mut site_config: SourcePresentationConfig,
-    policy: SiteSecurityPolicy,
-) {
-    let secure = policy.normalize_overrides(site_config.as_value_mut(), target.get("secure"));
-    target.deep_merge(site_config.as_value());
-    if let Some(secure) = secure {
-        target.set_value("secure", secure);
-    }
-}
-
 pub use crate::ParseOptions;
 
 /// Source-phase metadata used by grammar, DB construction, and custom source callbacks.
@@ -198,8 +178,7 @@ pub struct MermaidEngine {
     diagram_registry: DiagramRegistry,
     render_diagram_registry: RenderDiagramRegistry,
     initialization: SiteConfigInitialization,
-    site_config_overrides: SourcePresentationConfig,
-    site_security_policy: SiteSecurityPolicy,
+    site: SiteConfigState,
     runtime_policy: merman_model::runtime::RuntimePolicy,
 }
 
@@ -211,8 +190,7 @@ impl Default for MermaidEngine {
             diagram_registry: DiagramRegistry::pinned_mermaid_baseline(),
             render_diagram_registry: RenderDiagramRegistry::pinned_mermaid_baseline(),
             initialization: SiteConfigInitialization::pinned_defaults(),
-            site_config_overrides: SourcePresentationConfig::empty_object(),
-            site_security_policy: SiteSecurityPolicy::Hardened,
+            site: SiteConfigState::default(),
             runtime_policy: merman_model::runtime::RuntimePolicy::deterministic(),
         }
     }
@@ -301,15 +279,9 @@ impl MermaidEngine {
     /// Applies site-level Mermaid config defaults.
     /// Explicit `secure` arrays add locks to the hardened defaults and earlier host layers.
     pub fn with_site_config(mut self, site_config: SourcePresentationConfig) -> Self {
-        if site_config.is_empty_object() {
-            return self;
+        if self.site.append(site_config.into_config()) {
+            self.initialization = SiteConfigInitialization::new(&self.site);
         }
-        merge_site_config_override(
-            &mut self.site_config_overrides,
-            site_config,
-            self.site_security_policy,
-        );
-        self.rebuild_site_config();
         self
     }
 
@@ -318,16 +290,8 @@ impl MermaidEngine {
     /// `None` restores the pinned Mermaid defaults. An explicit config is merged onto those
     /// defaults without inheriting values from the engine's previous site config.
     pub fn with_exact_site_config(mut self, site_config: Option<SourcePresentationConfig>) -> Self {
-        self.site_security_policy = SiteSecurityPolicy::Hardened;
-        self.site_config_overrides = SourcePresentationConfig::empty_object();
-        if let Some(site_config) = site_config {
-            merge_site_config_override(
-                &mut self.site_config_overrides,
-                site_config,
-                self.site_security_policy,
-            );
-        }
-        self.rebuild_site_config();
+        self.site = SiteConfigState::exact(site_config.map(SourcePresentationConfig::into_config));
+        self.initialization = SiteConfigInitialization::new(&self.site);
         self
     }
 
@@ -338,25 +302,9 @@ impl MermaidEngine {
         mut self,
         site_config: SourcePresentationConfig,
     ) -> Self {
-        self.site_security_policy = SiteSecurityPolicy::UpstreamCompat;
-        self.site_config_overrides = SourcePresentationConfig::empty_object();
-        if let Some(secure) = generated::upstream_default_config().get("secure") {
-            self.site_config_overrides.set_value(
-                "secure",
-                crate::json_value::clone_value_nonrecursive(secure),
-            );
-        }
-        merge_site_config_override(
-            &mut self.site_config_overrides,
-            site_config,
-            self.site_security_policy,
-        );
-        self.rebuild_site_config();
+        self.site = SiteConfigState::upstream_compat(site_config.into_config());
+        self.initialization = SiteConfigInitialization::new(&self.site);
         self
-    }
-
-    fn rebuild_site_config(&mut self) {
-        self.initialization = SiteConfigInitialization::new(&self.site_config_overrides);
     }
 
     /// Returns the detector registry used for automatic diagram type detection.
@@ -763,8 +711,7 @@ mod tests {
         };
 
         for competing_section in ["flowchart", "sequence"] {
-            let initialization =
-                SiteConfigInitialization::new(&SourcePresentationConfig::empty_object());
+            let initialization = SiteConfigInitialization::new(&SiteConfigState::default());
             let cache = &initialization.materialized_appearances;
             let seed = Arc::new(SiteAppearance::new(SourcePresentationConfig::empty_object()));
             cache.lock().unwrap().extend(
@@ -803,8 +750,7 @@ mod tests {
     #[cfg(panic = "unwind")]
     #[test]
     fn site_appearance_cache_resumes_memoization_after_poison() {
-        let initialization =
-            SiteConfigInitialization::new(&SourcePresentationConfig::empty_object());
+        let initialization = SiteConfigInitialization::new(&SiteConfigState::default());
         let cache = &initialization.materialized_appearances;
         let poison = || {
             let unwind = std::panic::catch_unwind(|| {

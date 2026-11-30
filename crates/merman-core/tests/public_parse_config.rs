@@ -106,6 +106,50 @@ fn malformed_site_secure_does_not_remove_authored_metadata_protection() {
 }
 
 #[test]
+fn exact_site_config_replaces_host_layers_for_both_parser_entrypoints() {
+    let source = "---\nconfig:\n  theme: forest\n  look: neo\n---\nflowchart TD\nA-->B";
+    let previous = json!({"secure": ["theme"], "maxEdges": 2, "theme": "dark"});
+    let replacement = json!({"secure": ["look"], "look": "classic"});
+    let presentation = MermaidEngine::new()
+        .with_site_config(SourcePresentationConfig::from_value(previous.clone()))
+        .with_exact_site_config(Some(SourcePresentationConfig::from_value(
+            replacement.clone(),
+        )))
+        .parse_metadata_sync(source)
+        .unwrap();
+    let semantic = SemanticParser::new()
+        .with_site_config(MermaidConfig::from_value(previous))
+        .with_exact_site_config(Some(MermaidConfig::from_value(replacement)))
+        .parse_diagram_sync(source)
+        .unwrap()
+        .metadata;
+    assert_eq!(presentation.config, semantic.config);
+    assert_eq!(semantic.config.as_value(), &json!({"theme": "forest"}));
+    for key in ["secure", "theme", "maxEdges", "look"] {
+        assert_eq!(
+            presentation.effective_config.get(key),
+            semantic.semantic_config.get(key)
+        );
+    }
+    assert_eq!(semantic.semantic_config.get_str("look"), Some("classic"));
+    assert_eq!(semantic.semantic_config.get("maxEdges"), Some(&json!(500)));
+}
+
+#[test]
+fn semantic_config_retains_an_explicit_empty_font_override() {
+    let first = json!({"fontFamily": "Inter"});
+    let later = json!({"themeVariables": {"fontFamily": ""}});
+    let parsed = SemanticParser::new()
+        .with_site_config(MermaidConfig::from_value(first))
+        .with_site_config(MermaidConfig::from_value(later))
+        .parse_diagram_sync("flowchart TD\nA-->B")
+        .unwrap();
+    let config = &parsed.metadata.semantic_config;
+    assert_eq!(config.get_str("fontFamily"), Some("Inter"));
+    assert_eq!(config.get_str("themeVariables.fontFamily"), Some(""));
+}
+
+#[test]
 fn frontmatter_titles_share_one_public_projection() {
     let site = json!({"securityLevel": "loose", "htmlLabels": true});
     let semantic = SemanticParser::new().with_site_config(MermaidConfig::from_value(site.clone()));
