@@ -71,10 +71,10 @@ fn assert_hatch_is_contained<'a, 'input>(
     let path = path_data(hatch);
     // Each subpath draws one stroke without joins. Allow for hundredth-pixel SVG rounding.
     let inner = bounds.inset(-0.994);
-    let mut strokes = path.elements().chunks_exact(2);
-    assert_ne!(strokes.len(), 0);
-    assert!(strokes.remainder().is_empty());
-    for stroke in &mut strokes {
+    let (strokes, remainder) = path.elements().as_chunks::<2>();
+    assert!(!strokes.is_empty());
+    assert!(remainder.is_empty());
+    for stroke in strokes {
         let [PathEl::MoveTo(start), PathEl::CurveTo(first, second, end)] = stroke else {
             panic!("expected an independent cubic hatch stroke, got {stroke:?}");
         };
