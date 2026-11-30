@@ -1,3 +1,5 @@
+import ast
+import inspect
 import json
 import unittest
 
@@ -150,6 +152,33 @@ class FakeEngine:
 
 
 class RuntimeCatalogTest(unittest.TestCase):
+    def test_generated_module_checks_api_signatures_before_callback_registration(self):
+        from merman import merman_uniffi
+
+        bindings = ast.parse(inspect.getsource(merman_uniffi))
+        expected_checks = [
+            "_uniffi_check_contract_api_version",
+            "_uniffi_check_api_checksums",
+        ]
+        checks = [
+            statement.value
+            for statement in bindings.body
+            if isinstance(statement, ast.Expr)
+            and isinstance(statement.value, ast.Call)
+            and isinstance(statement.value.func, ast.Name)
+            and statement.value.func.id in expected_checks
+        ]
+        self.assertEqual([check.func.id for check in checks], expected_checks)
+        registrations = [
+            call.lineno
+            for call in ast.walk(bindings)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr.startswith("uniffi_merman_uniffi_fn_init_callback_vtable_")
+        ]
+        self.assertTrue(registrations, "expected a generated native callback registration")
+        self.assertLess(checks[-1].lineno, min(registrations))
+
     def test_accepts_current_catalog_with_one_atomic_read(self):
         catalog = valid_catalog()
         engine = FakeEngine(catalog)

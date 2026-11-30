@@ -13,8 +13,9 @@ use merman_bindings_core::transport_boundary::catch_transport_unwind;
 use merman_bindings_core::transport_handles::{HandleRegistry, OperationControlRegistry};
 use merman_bindings_core::{
     BindingEngine, BindingEngineAdmission, BindingEngineAdmissionError, BindingEngineAdmissionMode,
-    BindingEngineServices, BindingError, BindingErrorKind, BindingOperationRequest,
-    BindingResourceErrorDetails, BindingStatus, OperationKey, ValidatedArtifactContract,
+    BindingEngineServices, BindingError, BindingErrorKind, BindingOperationAdmission,
+    BindingOperationRequest, BindingResourceErrorDetails, BindingStatus, OperationKey,
+    ValidatedArtifactContract,
 };
 use sha2::{Digest, Sha256};
 use std::mem::size_of;
@@ -28,9 +29,10 @@ use self::engine_config::{
 #[cfg(any(feature = "svg", test))]
 use self::records::borrowed_slice;
 use self::records::{
-    NativeOperationRequest, native_slice_bytes, native_struct_size, read_operation_request,
-    read_record_struct_size, static_slice, validate_disjoint_storage, validate_native_slice_shape,
-    validate_pointer_alignment, validate_struct_size,
+    NativeOperationRequest, borrow_operation_request, native_slice_bytes, native_struct_size,
+    read_operation_request_record, read_record_struct_size, static_slice,
+    validate_declared_record_array_disjoint, validate_disjoint_storage,
+    validate_native_slice_shape, validate_pointer_alignment, validate_struct_size,
 };
 use self::result::{
     free_native_result, native_success_json, normalized_operation, result_is_writable,
@@ -111,6 +113,7 @@ struct NativeExecution {
     media_type: &'static str,
     data: Vec<u8>,
     metadata_json: Vec<u8>,
+    admission: BindingOperationAdmission,
 }
 
 struct NativeEngineState {
@@ -341,12 +344,11 @@ fn resolve_executable_native_operation(
         .expect("validated executable native operations map to binding operation keys"))
 }
 
-fn execute_with_engine<T>(
+fn execute_with_engine(
     token: MermanNativeEngineToken,
     control_token: MermanNativeOperationControlToken,
     request: NativeOperationRequest<'_>,
-    consume: impl FnOnce(NativeExecution) -> Result<T, NativeFailure>,
-) -> Result<T, NativeFailure> {
+) -> Result<NativeExecution, NativeFailure> {
     let state = acquire_engine(token)?;
     // Clone the operation control while the registry lock is held, then release every registry
     // lock before admission and synchronous execution. Releasing the token concurrently is safe:
@@ -355,7 +357,7 @@ fn execute_with_engine<T>(
     // Freeze request classification before lifecycle admission. For a live token, NONE and
     // unknown numeric codes are caller errors regardless of transient busy/reentrant state.
     let operation = resolve_executable_native_operation(request.operation)?;
-    let _operation = state
+    let admission = state
         .admission
         .enter_operation()
         .map_err(native_failure_from_admission)?;
@@ -370,12 +372,13 @@ fn execute_with_engine<T>(
         .map_err(native_failure_from_binding)?;
     let (operation, media_type, data, metadata) = result.into_parts();
 
-    consume(NativeExecution {
+    Ok(NativeExecution {
         operation: merman_native_operation_code(operation.key())
             .expect("every native ABI operation must retain its frozen numeric code"),
         media_type,
         data,
         metadata_json: metadata.into_json_bytes(),
+        admission,
     })
 }
 
@@ -1108,10 +1111,49 @@ unsafe fn execute_collect_impl(
     request: *const MermanNativeOperationRequest,
     out_result: *mut MermanNativeResult,
 ) -> MermanNativeStatus {
+    let result_len = size_of::<MermanNativeResult>();
+    if !request.is_null()
+        && let Err(failure) = validate_disjoint_storage(
+            request.cast(),
+            size_of::<MermanNativeOperationRequest>(),
+            "request",
+            out_result.cast(),
+            result_len,
+            "out_result",
+        )
+    {
+        return failure.status;
+    }
     if let Err(failure) = unsafe { result_is_writable(out_result) } {
         return failure.status;
     }
-    let request = match unsafe { read_operation_request(request) } {
+    let request = match unsafe { read_operation_request_record(request) } {
+        Ok(request) => request,
+        Err(failure) => {
+            return unsafe {
+                write_native_failure(out_result, MERMAN_NATIVE_OPERATION_NONE, &failure)
+            };
+        }
+    };
+    for (slice, name) in [
+        (request.source, "request.source"),
+        (request.uri, "request.uri"),
+        (request.options_json, "request.options_json"),
+    ] {
+        // Check declared overlap without computing the input end address. The shape check
+        // below reports other failures in request order before it borrows any bytes.
+        if let Err(failure) = validate_declared_record_array_disjoint(
+            slice.data,
+            slice.len,
+            name,
+            out_result.cast(),
+            result_len,
+            "out_result",
+        ) {
+            return failure.status;
+        }
+    }
+    let request = match unsafe { borrow_operation_request(request) } {
         Ok(request) => request,
         Err(failure) => {
             return unsafe {
@@ -1120,20 +1162,21 @@ unsafe fn execute_collect_impl(
         }
     };
     let operation = normalized_operation(request.operation);
-    match execute_with_engine(engine, control, request, |execution| {
-        let status = unsafe {
-            write_native_result(
-                out_result,
-                MERMAN_NATIVE_STATUS_OK,
-                execution.operation,
-                Some(execution.media_type),
-                execution.data,
-                execution.metadata_json,
-            )
-        };
-        Ok(status)
-    }) {
-        Ok(status) => status,
+    match execute_with_engine(engine, control, request) {
+        Ok(execution) => {
+            let status = unsafe {
+                write_native_result(
+                    out_result,
+                    MERMAN_NATIVE_STATUS_OK,
+                    execution.operation,
+                    Some(execution.media_type),
+                    execution.data,
+                    execution.metadata_json,
+                )
+            };
+            drop(execution.admission);
+            status
+        }
         Err(failure) => unsafe { write_native_failure(out_result, operation, &failure) },
     }
 }
