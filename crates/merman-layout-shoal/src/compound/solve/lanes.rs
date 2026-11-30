@@ -701,7 +701,7 @@ fn finish(
         &mut drawing.nodes,
         &lane_geometry,
         frames,
-        (&mut wires, draw_work),
+        (&mut wires, draw_work, &handoffs.outer_titles),
         work,
     )?;
     handoffs.reserve_rails(&mut lane_geometry)?;

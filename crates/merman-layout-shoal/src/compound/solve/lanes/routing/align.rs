@@ -366,7 +366,7 @@ pub(in crate::compound::solve::lanes) fn align(
     nodes: &mut [Rect],
     lanes: &Lanes<'_>,
     frames: &[Option<Frame>],
-    (wires, draw_work): (&mut [Wire], usize),
+    (wires, draw_work, outer_titles): (&mut [Wire], usize, &[Option<Bounds>; 2]),
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     let Some(plans) = work.compare_with_limit(Some(draw_work), |work| {
@@ -412,7 +412,15 @@ pub(in crate::compound::solve::lanes) fn align(
             graph,
             nodes,
             spacing: &ctx.options.spacing,
-            occupied: occupied(ctx, graph, nodes, lanes, frames, (wires, &[]), work)?,
+            occupied: occupied(
+                ctx,
+                graph,
+                nodes,
+                lanes,
+                frames,
+                (wires, &[], outer_titles),
+                work,
+            )?,
         };
         let mut plans = reserved(candidates.len())?;
         let mut bounds = Vec::new();
