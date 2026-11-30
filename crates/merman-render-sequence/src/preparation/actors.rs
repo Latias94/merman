@@ -499,12 +499,14 @@ fn actor_message_widths(
         };
         let text = msg.message_text();
         if text.is_empty()
+            && !has_displaced_neighbor
             && (!native || is_note || from_idx != to_idx || msg.signal_semantics().is_none())
         {
             continue;
         }
 
         let is_math = text.contains("$$");
+        let displaced_side_note = has_displaced_neighbor && matches!(placement, Some(0 | 1));
         let measure_note_math = !msg.wrap
             && (has_displaced_neighbor || (native && placement == Some(2) && from_idx != to_idx));
         let (w0, h0) = if text.is_empty() {
@@ -536,14 +538,16 @@ fn actor_message_widths(
                 SequenceMathHeightMode::Bound,
                 ctx.checkpoints.text(),
             )?
-        } else if is_math {
+        } else if is_math && !displaced_side_note {
             // Wrapped notes bind prepared math only after their final effective source is known.
             measure_svg_like_with_html_br(ctx.measurer, text, style, ctx.checkpoints.text())?
         } else {
             let measured_text = if msg.wrap {
                 // Upstream uses `wrapLabel(message, conf.width - 2*wrapPadding, ...)` when
                 // computing max per-actor message widths for spacing.
-                let wrap_w = if has_displaced_neighbor && matches!(placement, Some(0 | 1)) {
+                let wrap_w = if displaced_side_note {
+                    // Side notes size their box using SVG wrap at the full default width,
+                    // including wrapped math notes whose prepared label is built later.
                     ctx.actor_width_min
                 } else {
                     ctx.actor_width_min - 2.0 * ctx.wrap_padding
@@ -575,7 +579,6 @@ fn actor_message_widths(
                 SequenceMessageBoundMetrics::new(w0.max(0.0), h0.max(0.0)),
             );
         }
-        let message_w = (w0 + 2.0 * ctx.wrap_padding).max(0.0);
         if let (Some(position), Some(slot)) = (placement, visible)
             && has_displaced_neighbor
         {
@@ -584,7 +587,7 @@ fn actor_message_widths(
                 actor_widths[from_idx],
                 ctx.actor_width_min,
                 ctx.note_margin,
-                msg.wrap,
+                msg.wrap && !text.is_empty(),
                 w0.max(0.0),
             );
             let half_margin = ctx.actor_margin / 2.0;
@@ -599,6 +602,11 @@ fn actor_message_widths(
                     .push((slot.min(peer), reach + peer_width / 2.0 + half_margin));
             }
         }
+        // Empty notes reserve their visible span without contributing to source actor margins.
+        if is_note && text.is_empty() {
+            continue;
+        }
+        let message_w = (w0 + 2.0 * ctx.wrap_padding).max(0.0);
         if native
             && let (Some(&start), Some(&end)) = (visible_index.get(from), visible_index.get(to))
         {
