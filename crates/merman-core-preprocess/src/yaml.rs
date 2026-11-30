@@ -469,12 +469,10 @@ fn scan_yaml_events_controlled(
 #[inline(never)]
 fn project_yaml_capture(
     #[cfg(feature = "yaml-editor")] input: &str,
-    builder: YamlValueBuilder,
+    mut builder: YamlValueBuilder,
     capture: Capture<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<YamlValueCapture> {
-    #[cfg(feature = "yaml-editor")]
-    let mut builder = builder;
     #[cfg(feature = "yaml-editor")]
     let (keys, rewrite_safe) = builder.take_capture();
     let value = builder.finish_controlled(control)?;
