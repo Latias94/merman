@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use merman_model::config::MermaidThemeId;
 use merman_model::families::c4::C4DiagramModel;
 use merman_model::presentation::PresentationConfig;
+use merman_render_core::mermaid_style::is_safe_css_interpolation_value;
 
 use super::C4DiagramLayout;
 
@@ -49,9 +50,10 @@ impl C4TextPaintPlan {
         let view = super::C4ConfigView::new(config.as_value());
         let native = typography.native_style().is_some();
         let config_color = |path: &str| {
-            config
-                .get_str(path)
-                .filter(|_| !native || config.explicit_config_owns_path(path))
+            config.get_str(path).filter(|value| {
+                (!native || config.explicit_config_owns_path(path))
+                    && is_safe_css_interpolation_value(value)
+            })
         };
         let dark_shoal = uses_shoal
             && !native
@@ -61,7 +63,9 @@ impl C4TextPaintPlan {
                 .is_some_and(MermaidThemeId::is_dark);
         let dark_color = |path| {
             if dark_shoal {
-                config.get_str(path)
+                config
+                    .get_str(path)
+                    .filter(|value| is_safe_css_interpolation_value(value))
             } else {
                 None
             }
@@ -90,17 +94,20 @@ impl C4TextPaintPlan {
             let text = source
                 .font_color
                 .as_deref()
+                .filter(|value| is_safe_css_interpolation_value(value))
                 .or_else(|| config_color(&format!("c4.{}_font_color", shape.type_c4_shape)))
                 .unwrap_or(&defaults.text);
             elements.push(C4ElementTerminalPaint {
                 background: source
                     .bg_color
                     .as_deref()
+                    .filter(|value| is_safe_css_interpolation_value(value))
                     .unwrap_or(&defaults.background)
                     .to_owned(),
                 border: source
                     .border_color
                     .as_deref()
+                    .filter(|value| is_safe_css_interpolation_value(value))
                     .unwrap_or(&defaults.border)
                     .to_owned(),
                 text: text.to_owned(),
@@ -131,8 +138,14 @@ impl C4TextPaintPlan {
                     model.rels.get(index)
                 };
                 C4RelationPaintOverride {
-                    text: source.and_then(|source| source.text_color.clone()),
-                    line: source.and_then(|source| source.line_color.clone()),
+                    text: source
+                        .and_then(|source| source.text_color.as_deref())
+                        .filter(|value| is_safe_css_interpolation_value(value))
+                        .map(str::to_owned),
+                    line: source
+                        .and_then(|source| source.line_color.as_deref())
+                        .filter(|value| is_safe_css_interpolation_value(value))
+                        .map(str::to_owned),
                 }
             })
             .collect();
@@ -149,6 +162,7 @@ impl C4TextPaintPlan {
                     source_boundaries
                         .get(boundary.alias.as_str())
                         .and_then(|boundary| boundary.font_color.as_deref())
+                        .filter(|value| is_safe_css_interpolation_value(value))
                         .or_else(|| config_color("c4.boundary_font_color"))
                         .or(dark_text)
                         .unwrap_or_else(|| {
@@ -168,7 +182,7 @@ impl C4TextPaintPlan {
             #[cfg(feature = "layout-shoal")]
             relationship_line_is_authored: config
                 .explicit_config_owns_path("c4.relationship_line_color")
-                && config.get_str("c4.relationship_line_color").is_some(),
+                && config_color("c4.relationship_line_color").is_some(),
             boundary_text,
         })
     }

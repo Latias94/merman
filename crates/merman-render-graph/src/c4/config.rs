@@ -2,6 +2,7 @@ use merman_render_core::config::{
     DiagramLook, config_bool, config_css_number_or_string, config_diagram_look, config_f64,
     config_f64_css_px, config_string,
 };
+use merman_render_core::mermaid_style::is_safe_css_interpolation_value;
 use merman_render_core::text::TextStyle;
 use serde_json::Value;
 
@@ -136,12 +137,15 @@ impl<'a> C4ConfigView<'a> {
     }
 
     pub(crate) fn color(&self, key: &str, fallback: &str) -> String {
-        self.c4_string(key).unwrap_or_else(|| fallback.to_string())
+        self.c4_string(key)
+            .filter(|value| is_safe_css_interpolation_value(value))
+            .unwrap_or_else(|| fallback.to_owned())
     }
 
     pub(crate) fn font_family(&self, key: &str) -> String {
         config_string(self.c4_config, &[key])
             .map(|s| s.trim().trim_end_matches(';').trim().to_string())
+            .filter(|value| is_safe_css_interpolation_value(value))
             .unwrap_or_else(|| C4_DEFAULT_FONT_FAMILY.to_string())
     }
 
@@ -151,6 +155,7 @@ impl<'a> C4ConfigView<'a> {
 
     pub(crate) fn font_weight(&self, key: &str) -> Option<String> {
         config_css_number_or_string(self.c4_config, &[key])
+            .filter(|value| is_safe_css_interpolation_value(value))
     }
 
     pub(crate) fn boundary_font(&self) -> TextStyle {

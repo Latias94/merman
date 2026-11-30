@@ -14,6 +14,7 @@ use cssparser::{
     BasicParseErrorKind, Delimiter, Delimiters, ParseError, Parser, SourcePosition, Token,
     parse_important,
 };
+use merman_model::text::is_xml_1_0_char;
 
 /// A declaration value that is invalid for the requested CSS length property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +116,9 @@ fn parse_style_declaration_with_policy(
     raw: &str,
     policy: CssValuePolicy,
 ) -> Option<ParsedStyleDeclaration<'_>> {
+    if policy != CssValuePolicy::HtmlLabelMeasurement && !raw.chars().all(is_xml_1_0_char) {
+        return None;
+    }
     let raw = raw.trim();
     let raw = raw.strip_suffix(';').unwrap_or(raw).trim();
     if raw.is_empty() {
@@ -124,7 +128,7 @@ fn parse_style_declaration_with_policy(
     let mut parser = Parser::new(raw);
     let property_start = parser.position();
     let property = parser.expect_ident_cloned().ok()?;
-    if property == "--" {
+    if property == "--" || property.eq_ignore_ascii_case("-moz-binding") {
         return None;
     }
     let property_end = parser.position();
@@ -835,6 +839,21 @@ pub fn is_resource_free_css_value(value: &str) -> bool {
     css_value_is_safe(value, CssValuePolicy::PortableTheme)
 }
 
+/// Checks a CSS value before emitting it inside a renderer-owned declaration.
+pub fn is_safe_css_interpolation_value(value: &str) -> bool {
+    if value.trim().is_empty() {
+        return value.chars().all(is_xml_1_0_char);
+    }
+    if !css_value_source_is_safe(value) {
+        return false;
+    }
+
+    let mut parser = Parser::new(value);
+    let value_start = parser.position();
+    parse_css_value_from_parser(&mut parser, value_start, CssValuePolicy::MermaidSourceStyle)
+        .is_ok()
+}
+
 pub fn is_label_style_key(key: &str) -> bool {
     let key = key.trim().to_ascii_lowercase();
     matches!(
@@ -1238,10 +1257,10 @@ struct ParsedCssValue<'a> {
 }
 
 fn parse_css_value(raw: &str, policy: CssValuePolicy) -> Option<ParsedCssValue<'_>> {
-    let raw = raw.trim().strip_suffix(';').unwrap_or(raw.trim()).trim();
     if !css_value_source_is_safe(raw) {
         return None;
     }
+    let raw = raw.trim().strip_suffix(';').unwrap_or(raw.trim()).trim();
 
     let mut parser = Parser::new(raw);
     let value_start = parser.position();
@@ -1458,13 +1477,14 @@ fn css_value_is_safe(value: &str, policy: CssValuePolicy) -> bool {
 }
 
 fn css_value_source_is_safe(value: &str) -> bool {
-    let value = value.trim();
-    !value.is_empty()
+    !value.trim().is_empty()
         && !value.contains("/*")
         && !value.contains("*/")
-        && !value
-            .chars()
-            .any(|character| character.is_control() || matches!(character, '<' | '>' | '{' | '}'))
+        && value.chars().all(|ch| {
+            is_xml_1_0_char(ch)
+                && (!ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
+                && !matches!(ch, '<' | '>' | '{' | '}')
+        })
 }
 
 fn validate_css_component<'i>(
@@ -1565,6 +1585,7 @@ fn function_is_forbidden(name: &str, policy: CssValuePolicy) -> bool {
             | "image-set"
             | "-webkit-image-set"
             | "cross-fade"
+            | "-webkit-cross-fade"
             | "element"
             | "paint"
             | "expression"
@@ -2430,5 +2451,40 @@ mod tests {
         ] {
             assert!(is_resource_free_css_value(raw), "expected accept: {raw}");
         }
+    }
+
+    #[test]
+    fn emitted_css_values_preserve_xml_legal_whitespace() {
+        let value = "rgb(1\r\n2\t3)";
+        assert!(is_safe_css_interpolation_value(value));
+        assert!(is_resource_free_css_value(value));
+        assert!(is_safe_css_interpolation_value("\t\r\n"));
+
+        let declaration = format!("fill: {value}");
+        assert_eq!(
+            parse_style_declaration(&declaration).unwrap().value(),
+            value
+        );
+    }
+
+    #[test]
+    fn emitted_css_values_reject_invalid_xml_scalars_before_trimming() {
+        for value in ["bl\u{fffe}ue", "\u{c}blue", "blue\u{b}", "\u{c}"] {
+            assert!(!is_safe_css_interpolation_value(value), "{value:?}");
+            assert!(!is_resource_free_css_value(value), "{value:?}");
+            assert!(
+                parse_style_declaration(&format!("fill: {value}")).is_none(),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn emitted_css_values_exclude_the_declaration_terminator() {
+        assert!(!is_safe_css_interpolation_value("blue;"));
+        assert_eq!(
+            parse_style_declaration("fill: blue;").unwrap().value(),
+            "blue"
+        );
     }
 }
