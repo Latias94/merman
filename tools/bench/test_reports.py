@@ -1,6 +1,7 @@
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from hashlib import sha256
 import io
 import json
 from pathlib import Path
@@ -9,7 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from merman_bench.workloads import STAGE_PHASES, main
+from bench import main as bench_main
+from merman_bench.workloads import STAGE_PHASES, main, write
 from merman_bench.report import FORMAT, add_report_parser, generate_report, render
 from merman_bench.report_surfaces import load_stages
 
@@ -35,6 +37,15 @@ def timing_row(name, times, planned=8, **fields):
                 merman_ms=median(p["merman_ms"] for p in pairs) if complete else None,
                 peer_ms=median(p["peer_ms"] for p in pairs) if complete else None,
                 ratio=dict(min=min(ratios), median=median(ratios), max=max(ratios)) if complete else None, **fields)
+
+
+def stage_samples():
+    clock = {phase: dict(elapsed_ns=0, calls=0) for phase in STAGE_PHASES}
+    clock["end_to_end"] = dict(elapsed_ns=2, calls=1)
+    counters = dict(allocations=0, allocated_bytes=0, peak_growth_bytes=0)
+    memory = {phase: counters for phase in STAGE_PHASES | {"unattributed", "end_to_end"}}
+    return dict(elapsed_ns=2, unattributed_ns=2, stages=clock), dict(counters, stages=memory)
+
 
 import sys
 from merman_bench import comment as render_perf_comment
@@ -249,12 +260,8 @@ class ReaderReportsTest(unittest.TestCase):
         self.assertIn("| unobserved | shoal | unavailable | — |", page)
 
     def test_native_stage_reader_requires_one_collection_identity(self):
-        clock = {phase: dict(elapsed_ns=0, calls=0) for phase in STAGE_PHASES}
-        clock["end_to_end"] = dict(elapsed_ns=2, calls=1)
-        counters = dict(allocations=0, allocated_bytes=0, peak_growth_bytes=0)
-        memory = {phase: counters for phase in STAGE_PHASES | {"unattributed", "end_to_end"}}
-        row = dict(samples=[dict(elapsed_ns=2, unattributed_ns=2, stages=clock)],
-                   memory_samples=[dict(counters, stages=memory)])
+        clock, memory = stage_samples()
+        row = dict(samples=[clock], memory_samples=[memory])
         options = dict(metric="stages", operation="svg-data", site_layout="dagre",
                        resource_profile="interactive", samples=1, with_memory=True)
         dagre = dict(options=options, plan_sha256="a" * 64, runner_sha256="b" * 64,
@@ -272,6 +279,7 @@ class ReaderReportsTest(unittest.TestCase):
 
             accepted = read(report)
             self.assertEqual([row["layout"] for row in accepted["rows"]], ["dagre", "elk"])
+            self.assertEqual(accepted["revision"], dagre["revision"])
             self.assertNotIn("local-host", json.dumps(accepted))
             clock_only = deepcopy(report)
             for observation in clock_only["layouts"].values():
@@ -279,7 +287,10 @@ class ReaderReportsTest(unittest.TestCase):
                 del observation["memory_runner_sha256"]
                 observation["revision"] = None
                 observation["rows"] = {"small-svg": dict(samples=row["samples"])}
-            self.assertEqual(read(clock_only)["runners"], {
+            del clock_only["layouts"]["dagre"]["revision"]
+            historical = read(clock_only)
+            self.assertNotIn("revision", historical)
+            self.assertEqual(historical["runners"], {
                 layout: {"runner_sha256": "b" * 64} for layout in ("dagre", "elk")
             })
             for field, value in (
@@ -315,6 +326,140 @@ class ReaderReportsTest(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     generate_report(args)
             self.assertEqual(json.loads((directory / "report.json").read_bytes())["format"], FORMAT)
+
+
+class FrozenStageReceiptsTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.plan = self.folder / "plan.json"
+        source = "flowchart LR\nA[Plan]"
+        request = dict(source=source, diagram_id="one", source_sha256=sha256(source.encode()).hexdigest())
+        write(self.plan, dict(schema_version=1, scenarios=[dict(id="small-svg", requests=[request])]))
+        self.common = ["stages", "--plan", str(self.plan), "--layouts", "dagre,elk", "--samples", "1"]
+        self.revision = "a" * 40
+        self.clock = self.folder / "clock.exe"
+        self.memory = self.folder / "memory.exe"
+        self.fingerprints = {}
+        for runner, key in ((self.clock, "runner_sha256"), (self.memory, "memory_runner_sha256")):
+            binary = runner.name.encode()
+            runner.write_bytes(binary)
+            self.fingerprints[key] = sha256(binary).hexdigest()
+            write(runner.with_suffix(".json"), dict(git={"revision": self.revision},
+                                                   executable={"sha256": self.fingerprints[key]}))
+        self.clock_flags = ["--runner", str(self.clock)]
+        self.memory_flags = ["--with-memory", "--memory-runner", str(self.memory)]
+        self.clock_receipt = ["--runner-receipt", str(self.clock.with_suffix(".json"))]
+        self.memory_receipt = ["--memory-runner-receipt", str(self.memory.with_suffix(".json"))]
+
+    def test_frozen_stage_build_identity_survives_collection_and_publication(self):
+        clock, memory = stage_samples()
+        svg = '<svg id="one"><text>Plan</text></svg>'
+
+        def child(executable, job):
+            with_memory = job["metric"] == "stage-memory"
+            self.assertEqual(executable, (self.memory if with_memory else self.clock).resolve())
+            response = dict(harness_sha256="d" * 64)
+            if job.get("verify_only"):
+                layout = job["site"]["layout"]
+                request = job["requests"][0]
+                response.update(outputs=[svg], layout_evidence=[dict(
+                    diagram_id=request["diagram_id"], source_sha256=request["source_sha256"],
+                    family="flowchart", backend=layout, fixed_backend=None, required_capabilities=[f"layout-{layout}"],
+                )])
+            else:
+                response.update(sizes=[len(svg)], metrics=memory if with_memory else clock)
+            return response
+
+        cases = (
+            ("verified", self.clock_flags + self.memory_flags + self.clock_receipt + self.memory_receipt, self.revision, True),
+            ("clock-only", self.clock_flags + self.clock_receipt, self.revision, False),
+            ("legacy", self.clock_flags + self.memory_flags, None, True),
+            ("legacy-mixed", self.memory_flags, None, True),
+        )
+        for name, flags, revision, with_memory in cases:
+            with (
+                self.subTest(name=name), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+                patch("merman_bench.workloads.child", side_effect=child),
+                patch("merman_bench.stages.build_runner", return_value=self.clock) as build,
+            ):
+                raw = self.folder / f"{name}-stages.json"
+                with patch("merman_bench.workloads.subprocess") as process:
+                    self.assertEqual(bench_main([*self.common, *flags, "--out", str(raw)]), 0)
+                process.check_output.assert_not_called()
+                if name == "legacy-mixed":
+                    build.assert_called_once_with("stages", shoal=False)
+                else:
+                    build.assert_not_called()
+                observations = json.loads(raw.read_bytes())["layouts"]
+                self.assertEqual({row["revision"] for row in observations.values()}, {revision})
+                page = self.folder / f"{name}-public.md"
+                self.assertEqual(bench_main(["report", "--rust-stages", str(raw), "--date", "2026-11-23", "--out", str(page)]), 0)
+                receipt = page.with_suffix(".json")
+                portable = json.loads(receipt.read_bytes())["measurements"]["rust_stages"]
+                self.assertEqual(portable.get("revision"), revision)
+                self.assertEqual(portable["plan_sha256"], sha256(self.plan.read_bytes()).hexdigest())
+                self.assertEqual(portable["report_sha256"], sha256(raw.read_bytes()).hexdigest())
+                fingerprints = self.fingerprints if with_memory else {"runner_sha256": self.fingerprints["runner_sha256"]}
+                self.assertEqual(portable["runners"], {layout: fingerprints for layout in ("dagre", "elk")})
+                summary = "Times and allocations come from independent executables on the same workload."
+                if revision:
+                    summary += f" The recorded build revision is `{revision}`."
+                self.assertIn(f"## Native phase attribution\n\n{summary}\n\n| Scenario |", page.read_text(encoding="utf-8"))
+                self.assertEqual(bench_main(["report", "--from", str(receipt), "--check"]), 0)
+
+    def test_frozen_stage_build_mismatches_fail_before_collection(self):
+        flags = self.clock_flags + self.memory_flags + self.clock_receipt + self.memory_receipt
+        cases = (
+            (self.memory, "git", "revision", "f" * 40, "different Git revisions"),
+            (self.clock, "git", "dirty", True, "dirty build receipt"),
+            (self.clock, "executable", "sha256", "f" * 64, "digest differs"),
+            (self.memory, "executable", "sha256", "f" * 64, "digest differs"),
+        )
+        for runner, object_name, field, value, message in cases:
+            path = runner.with_suffix(".json")
+            original = path.read_bytes()
+            receipt = json.loads(original)
+            receipt[object_name][field] = value
+            write(path, receipt)
+            with (
+                self.subTest(runner=runner.name, field=field), redirect_stderr(io.StringIO()) as stderr,
+                patch("merman_bench.stages.run_rust") as run,
+                patch("merman_bench.stages.build_runner", side_effect=AssertionError("unexpected build")),
+            ):
+                raw, trace = self.folder / "stages.json", self.folder / "trace.json"
+                with self.assertRaises(SystemExit) as rejected:
+                    bench_main([*self.common, *flags, "--out", str(raw), "--chrome-trace", str(trace)])
+                self.assertEqual(rejected.exception.code, 1)
+                self.assertIn(message, stderr.getvalue())
+                run.assert_not_called()
+                self.assertFalse(raw.exists())
+                self.assertFalse(trace.exists())
+            path.write_bytes(original)
+
+    def test_stage_outputs_cannot_alias_receipts_or_each_other(self):
+        receipt = self.clock.with_suffix(".json")
+        report = self.folder / "stages.json"
+        trace = self.folder / "trace.json"
+        original = receipt.read_bytes()
+        try:
+            report.hardlink_to(receipt)
+            trace.hardlink_to(report)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(f"hard links unavailable: {error}")
+
+        for flags in (
+            self.clock_flags + self.clock_receipt,
+            self.clock_flags + ["--chrome-trace", str(trace)],
+        ):
+            with redirect_stderr(io.StringIO()) as stderr, patch("merman_bench.stages.collect") as collect:
+                with self.assertRaises(SystemExit) as rejected:
+                    bench_main([*self.common, *flags, "--out", str(report)])
+                self.assertEqual(rejected.exception.code, 2)
+                self.assertIn("paths distinct", stderr.getvalue())
+                collect.assert_not_called()
+        self.assertEqual(receipt.read_bytes(), original)
 
 
 class PerfCommentContractsTest(unittest.TestCase):

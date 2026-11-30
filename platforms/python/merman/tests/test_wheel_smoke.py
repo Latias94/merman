@@ -46,6 +46,8 @@ class WheelSmokeGeometryTests(unittest.TestCase):
 
 
 class EngineShimTests(unittest.TestCase):
+    shipped_shim = Path(__file__).resolve().parents[1] / "src/merman/__init__.py"
+
     @classmethod
     def setUpClass(cls):
         class GeneratedEngine:
@@ -56,12 +58,8 @@ class EngineShimTests(unittest.TestCase):
         class BindingError(Exception):
             pass
 
-        path = (
-            Path(__file__).resolve().parents[4]
-            / "crates/merman-uniffi/python/package_init.py"
-        )
         shim_spec = importlib.util.spec_from_file_location(
-            "_merman_sdk_test", path, submodule_search_locations=[]
+            "_merman_sdk_test", cls.shipped_shim, submodule_search_locations=[]
         )
         cls.sdk = importlib.util.module_from_spec(shim_spec)
         cls.bindings = Mock(
@@ -80,6 +78,13 @@ class EngineShimTests(unittest.TestCase):
         modules[f"{shim_spec.name}.merman_uniffi"] = cls.bindings
         with patch.dict(sys.modules, modules):
             shim_spec.loader.exec_module(cls.sdk)
+
+    def test_shipped_engine_shim_matches_generator_template(self):
+        template = (
+            Path(__file__).resolve().parents[4]
+            / "crates/merman-uniffi/python/package_init.py"
+        )
+        self.assertEqual(self.shipped_shim.read_bytes(), template.read_bytes())
 
     def test_context_manager_returns_generated_engine_and_closes_on_exit(self):
         self.assertIs(self.sdk.MermanEngine, self.bindings.MermanEngine)

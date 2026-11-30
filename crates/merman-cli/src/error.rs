@@ -340,6 +340,20 @@ impl From<merman::Error> for CliError {
 }
 
 #[cfg(feature = "native-fonts")]
+pub(crate) fn is_requested_native_font_cancellation(
+    error: &merman::svg::export::NativeFontError,
+) -> bool {
+    use merman::model::OperationLedgerError;
+    use merman::svg::export::NativeFontError;
+
+    matches!(
+        error,
+        NativeFontError::Operation(OperationLedgerError::Cancelled(cancelled))
+            if cancelled.reason == merman::CancelReason::Requested
+    )
+}
+
+#[cfg(feature = "native-fonts")]
 fn font_budget_size(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     if bytes >= MIB && bytes.is_multiple_of(MIB) {
@@ -816,6 +830,16 @@ impl CliError {
             {
                 ErrorCategory::Interrupted
             }
+            #[cfg(feature = "native-fonts")]
+            Self::Render(merman::RenderError::NativeFont(error))
+                if is_requested_native_font_cancellation(error) =>
+            {
+                ErrorCategory::Interrupted
+            }
+            #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+            Self::Render(merman::RenderError::Export(
+                merman::svg::export::ExportError::NativeFont(error),
+            )) if is_requested_native_font_cancellation(error) => ErrorCategory::Interrupted,
             #[cfg(any(feature = "svg", feature = "ascii"))]
             Self::Render(_) => ErrorCategory::Content,
             #[cfg(feature = "svg")]
@@ -935,6 +959,33 @@ mod tests {
             let report = requested.ascii_error_report();
             assert_eq!(report.error.category, "content");
             assert_eq!(report.error.code, "merman.cli.content_error");
+        }
+    }
+
+    #[cfg(feature = "native-fonts")]
+    #[test]
+    fn native_font_cancellation_exit_status_tracks_reason() {
+        use merman::svg::export::NativeFontError;
+        use merman::{CancelReason, OperationCancelled, OperationPhase, RenderError};
+
+        for (reason, status) in [
+            (CancelReason::Requested, 130),
+            (CancelReason::DeadlineExceeded, 1),
+        ] {
+            let cancelled = OperationCancelled {
+                phase: OperationPhase::Layout,
+                reason,
+            };
+            let font_error = NativeFontError::Operation(cancelled.into());
+            for error in [
+                #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+                RenderError::from(merman::svg::export::ExportError::from(font_error.clone())),
+                RenderError::NativeFont(font_error),
+            ] {
+                let error = CliError::from(error);
+                assert_eq!(error.exit_code(), ExitCode::from(status));
+                assert_eq!(error.to_string(), cancelled.to_string());
+            }
         }
     }
 
