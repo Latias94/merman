@@ -80,8 +80,10 @@ counts as a measured zero size for A07. Missing or unresolved dimensions remain 
 
 A08 validates references on independent C4 marker paths and uses their copied shaft width for
 the marker ratio. A10 measures visible hatching against the backing contours. It checks open
-seams on individual outer passes of an unbacked outline. An inset pass qualifies when its
-drawn segments follow the painted perimeter, including when one of its sides is missing.
+seams on individual outer passes of an unbacked outline. An inferred inset pass qualifies
+when its drawn segments follow the painted perimeter, including when one side is missing.
+An explicitly marked inset pass can stray inward if most of its drawn length follows the
+perimeter.
 When a separate intact pass establishes the perimeter, a seam fragment must follow that
 painted perimeter and join the seam. The closure check records open interior strokes,
 ambiguous geometry, and clipped outlines as skipped observations.
