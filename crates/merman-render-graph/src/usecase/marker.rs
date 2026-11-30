@@ -118,8 +118,9 @@ impl UsecaseMarker {
         path
     }
 
-    pub(super) fn is_open_point(&self) -> bool {
-        self.kind == Kind::Point && self.style == MarkerStyle::Open
+    pub(super) fn is_hollow(&self) -> bool {
+        self.kind == Kind::Extension
+            || (self.kind == Kind::Point && self.style == MarkerStyle::Open)
     }
 
     pub fn metrics(&self) -> Marker {
