@@ -953,7 +953,7 @@ fn solve_component(
             )?;
             match placement {
                 label_place::Placement::Placed => {}
-                label_place::Placement::Restore(gaps) if restored_labels.is_empty() => {
+                retry => {
                     work.visit(c.nodes.len())?;
                     if c.constraints.is_empty()
                         && c.nodes
@@ -963,13 +963,15 @@ fn solve_component(
                         prior_order =
                             order::CaptionOrder::capture(g, c.nodes.len(), crossings, work)?;
                     }
-                    restored_labels = gaps;
-                    work.editor_choice = editor_choice;
-                    continue;
-                }
-                // A second failed placement restores every label obstacle and its routes.
-                label_place::Placement::Restore(_) | label_place::Placement::Legacy => {
-                    local.inline_labels = false;
+                    if let label_place::Placement::Restore(gaps) = retry
+                        && restored_labels.is_empty()
+                    {
+                        restored_labels = gaps;
+                    } else {
+                        // If the partial restore still fails, reserve every caption tier.
+                        // The retained strand order can seed either rebuild.
+                        local.inline_labels = false;
+                    }
                     work.editor_choice = editor_choice;
                     continue;
                 }

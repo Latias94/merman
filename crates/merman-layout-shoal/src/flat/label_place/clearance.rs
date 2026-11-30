@@ -1,5 +1,5 @@
 pub(super) use crate::geom::Bounds;
-use crate::geom::{Bvh, BvhEntry};
+use crate::geom::{BoundsIndex, Bvh, BvhEntry};
 use crate::work::{LayoutResult, Work, push};
 use crate::{MarkerMetrics, Point, RoutePoint, RoutingStyle, Side, Size, WorkError};
 use std::num::NonZeroU32;
@@ -7,7 +7,8 @@ use std::ops::ControlFlow::{Break, Continue};
 
 const MAX_WALLS: usize = 16 * 1024;
 const MAX_KNOTS: usize = 2 * MAX_WALLS;
-const MAX_CHECKS: usize = 128 * 1024;
+// Limit the speculative seat search to two visits per supported wall on average.
+const MAX_CHECKS: usize = 2 * MAX_WALLS;
 
 impl Bounds {
     pub(super) fn label(at: Point, size: Size, pad: f64) -> Self {
@@ -224,6 +225,7 @@ impl Scene {
     pub(super) fn index(self, work: &mut Work<'_>) -> LayoutResult<Clearance> {
         Ok(Clearance {
             walls: Bvh::build_with_work(self.walls, |wall| wall.bounds, work)?,
+            placed: BoundsIndex::default(),
             remaining: MAX_CHECKS,
         })
     }
@@ -231,6 +233,7 @@ impl Scene {
 
 pub(super) struct Clearance {
     walls: Bvh<Wall>,
+    placed: BoundsIndex,
     remaining: usize,
 }
 
@@ -241,6 +244,10 @@ impl Clearance {
 
     pub(super) fn visit(&mut self, work: &mut Work<'_>) -> LayoutResult<bool> {
         visit_check(&mut self.remaining, work)
+    }
+
+    pub(super) fn occupy(&mut self, label: Bounds, work: &mut Work<'_>) -> LayoutResult<()> {
+        self.placed.insert_with_work(label, work)
     }
 
     pub(super) fn clear(
@@ -261,7 +268,17 @@ impl Clearance {
                 BvhEntry::Item(_) => Continue(true),
             })
         })?;
-        Ok(result.is_continue())
+        if result.is_break() {
+            return Ok(false);
+        }
+        let before = work.incurred();
+        let occupied = self
+            .placed
+            .visit_overlaps_with_work(label, work, |_, _| Ok(true))?;
+        let checks = work.incurred() - before;
+        let within_budget = checks <= self.remaining;
+        self.remaining = self.remaining.saturating_sub(checks);
+        Ok(within_budget && !occupied)
     }
 }
 
@@ -424,5 +441,36 @@ mod tests {
         index.remaining = 1;
         assert!(!index.clear(between, 0, &mut work).unwrap());
         assert!(index.exhausted());
+    }
+
+    #[test]
+    fn seated_labels_block_closed_contact_across_index_batches() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut clearance = Scene::default().index(&mut work).unwrap();
+        for row in 0..19 {
+            let y = f64::from(row) * 10.0;
+            clearance
+                .occupy(
+                    Bounds {
+                        x: [0.0, 4.0],
+                        y: [y, y + 4.0],
+                    },
+                    &mut work,
+                )
+                .unwrap();
+        }
+        for y in [0.0, 90.0, 180.0] {
+            let touching = Bounds {
+                x: [4.0, 9.0],
+                y: [y + 4.0, y + 8.0],
+            };
+            assert!(!clearance.clear(touching, 0, &mut work).unwrap());
+            let separate = Bounds {
+                x: [4.0_f64.next_up(), 9.0],
+                ..touching
+            };
+            assert!(clearance.clear(separate, 0, &mut work).unwrap());
+        }
     }
 }

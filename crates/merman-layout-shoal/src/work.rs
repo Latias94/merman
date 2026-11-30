@@ -203,6 +203,11 @@ impl<'a> Work<'a> {
         self.total
     }
 
+    /// Includes the current traversal batch without forcing a controller checkpoint.
+    pub(crate) fn incurred(&self) -> usize {
+        self.total.saturating_add(self.pending)
+    }
+
     pub(crate) fn capture_editor_choice<T>(
         &mut self,
         draw: impl FnOnce(&mut Self) -> LayoutResult<T>,
