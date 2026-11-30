@@ -53,6 +53,9 @@ pub use style_plan::{ResolvedLabelTypography, StateNodeStylePlan, StateStylePlan
 pub use svg::{StateCanonicalEdge, StateCanonicalEdgePainter, state_canonical_marker};
 pub use svg::{StateSvgContext, StateSvgRoute, render_state_diagram_svg_model};
 
+#[doc(hidden)]
+pub const STATE_VIEWPORT_PADDING: f64 = 8.0;
+
 pub use label::{
     StateLabelMeasurement, measure_state_markdown_label, state_edge_label_xhtml,
     state_value_to_label_text,

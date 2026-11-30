@@ -396,8 +396,7 @@ fn scope_cells(
         )
     };
     let items = scope.items.as_slice();
-    if !hints.has_preferred_columns()
-        || items.first().is_none_or(|&item| item >= graph.nodes.len())
+    if items.first().is_none_or(|&item| item >= graph.nodes.len())
         || items[items.len() - 1] < graph.nodes.len()
     {
         return place_rows(items, demands, work);

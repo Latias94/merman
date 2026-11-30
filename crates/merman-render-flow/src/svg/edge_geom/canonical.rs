@@ -136,11 +136,7 @@ fn prepare<'a>(
         return Ok(None);
     };
     let invalid = || edge_paint_error(&edge.id, route_paint::RoutePaintError::InvalidGeometry);
-    let solved = ctx
-        .layout_edges_by_key
-        .get(&key)
-        .copied()
-        .ok_or_else(invalid)?;
+    let solved = ctx.layout_edge(key).ok_or_else(invalid)?;
     let solved_points = solved.points();
     if route.knots.len() != solved_points.len() || solved_points.len() < 2 {
         return Err(invalid());

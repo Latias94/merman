@@ -79,7 +79,10 @@ pub(super) fn layout(
             input.entity_ids.iter().copied(),
             input.groups.iter().map(|group| group.id.as_str()),
             execution,
-            Default::default(),
+            placement::Constraints {
+                allow_turn: true,
+                ..Default::default()
+            },
             work,
         )?;
         // Ranking can reverse an edge, and compound routing can dock on another face.

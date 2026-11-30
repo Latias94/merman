@@ -1014,13 +1014,17 @@ fn serialize<S: SanitizeOutputSink>(
     };
     // The HTML5 fragment builder's synthetic html root is not part of the fragment.
     let mut stack = Vec::new();
-    let mut child = nodes[root].last;
-    while child != NONE {
+    let child = nodes[root].first;
+    if child != NONE {
         stack.push((child, false, None));
-        child = nodes[child].prev;
     }
     while let Some((index, close, parent_name)) = stack.pop() {
         sink.checkpoint().map_err(SanitizeFailure::Output)?;
+        // Defer one sibling before a filter can skip this node or its subtree.
+        // Descending and closing still take precedence over the next sibling.
+        if !close && nodes[index].next != NONE {
+            stack.push((nodes[index].next, false, parent_name.clone()));
+        }
         if !close
             && cfg.is_some_and(|cfg| cfg.safe_for_xml)
             && let Kind::Element { name, .. } = &nodes[index].kind
@@ -1189,14 +1193,13 @@ fn serialize<S: SanitizeOutputSink>(
         }
         if descend {
             let contents = nodes[index].template;
-            let mut child = if contents == NONE {
-                nodes[index].last
+            let child = if contents == NONE {
+                nodes[index].first
             } else {
-                nodes[contents].last
+                nodes[contents].first
             };
-            while child != NONE {
-                stack.push((child, false, child_parent.clone()));
-                child = nodes[child].prev;
+            if child != NONE {
+                stack.push((child, false, child_parent));
             }
         }
     }

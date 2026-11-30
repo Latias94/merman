@@ -67,7 +67,7 @@ struct Topology {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
+    merman_model::hex_lower(&Sha256::digest(bytes))
 }
 
 fn node_index(endpoint: Endpoint) -> usize {

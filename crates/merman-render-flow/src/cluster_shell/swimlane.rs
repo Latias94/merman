@@ -196,7 +196,9 @@ pub(crate) fn write_swimlane_cluster_with_label_ink(
         input.group_origin,
         is_pool,
         input.shape.paint(),
-        input.shape.hand_drawn(input.look, canonical),
+        input
+            .shape
+            .hand_drawn(input.look, canonical, color_slot.is_some()),
     );
 
     let label_left = -label_width / 2.0;

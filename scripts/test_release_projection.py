@@ -156,7 +156,7 @@ class RepositoryViewTests(unittest.TestCase):
 class ReleaseProjectionTests(unittest.TestCase):
     ROOT = Path(__file__).resolve().parents[1]
 
-    def test_workspace_dependency_requirement_is_exact_only_for_prereleases(self) -> None:
+    def test_workspace_dependency_requirement_is_exact_for_prereleases_and_internal_spi(self) -> None:
         self.assertEqual(
             release_projection.workspace_dependency_requirement(
                 release_projection.parse_release_version("0.8.0-alpha.6")
@@ -168,6 +168,34 @@ class ReleaseProjectionTests(unittest.TestCase):
                 release_projection.parse_release_version("0.8.0")
             ),
             "0.8.0",
+        )
+        self.assertEqual(
+            release_projection.workspace_dependency_requirement(
+                release_projection.parse_release_version("0.8.0"), exact=True
+            ),
+            "=0.8.0",
+        )
+
+    def test_internal_spi_workspace_dependency_rejects_compatible_stable_range(self) -> None:
+        path = release_projection.ROOT_MANIFEST
+        root = (self.ROOT / path).read_text(encoding="utf-8")
+        stable = release_projection.verify_repository(self.ROOT).authority
+        version = release_projection.workspace_dependency_requirement(stable, exact=True)
+        name = "merman-render-flow"
+        drifted = replace_once(
+            root,
+            f'{name} = {{ path = "crates/{name}", version = "{version}"',
+            f'{name} = {{ path = "crates/{name}", version = "{stable.canonical}"',
+        )
+        result = release_projection.verify_repository(self.ROOT, overrides={path: drifted})
+        self.assertFalse(result.ok)
+        self.assertEqual(
+            [observation for observation in result.observations if not observation.matches],
+            [
+                release_projection.VersionObservation(
+                    f"Cargo workspace dependency {name}", path, version, stable.canonical
+                )
+            ],
         )
 
     def test_no_argument_verifier_covers_the_complete_current_projection(self) -> None:

@@ -7,20 +7,7 @@ fn flowchart_request<'a>(
     artifact: &'a crate::family::FlowchartFamilyArtifact<FlowchartLayout>,
     metadata: &'a merman_model::presentation::PresentationMetadata,
 ) -> Result<FlowchartSvgModelRequest<'a>> {
-    Ok(FlowchartSvgModelRequest {
-        layout: svg_layout(artifact.pair().layout()),
-        swimlane_layout: None,
-        model: artifact.pair().semantic(),
-        render_context: artifact.render_context(),
-        effective_config: &metadata.effective_config,
-        diagram_type: metadata.diagram_type.as_str(),
-        diagram_title: metadata.title.as_deref(),
-        svg_label_sidecar: artifact.svg_label_sidecar(),
-        edge_style_plan: artifact.edge_style_plan(),
-        prepared_theme: artifact.prepared_theme(),
-        prepared_nodes: artifact.prepared_nodes()?,
-        render_config: artifact.render_config(),
-    })
+    artifact.svg_request(metadata, svg_layout(artifact.pair().layout()), None)
 }
 
 pub(in crate::svg::parity) fn render_flowchart_svg_artifact(

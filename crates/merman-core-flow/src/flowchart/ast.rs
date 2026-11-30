@@ -165,6 +165,9 @@ pub struct SubgraphBlock {
     pub(super) statements: StatementList,
 }
 
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+pub(super) const SHAPE_DATA_CHECKPOINT_INTERVAL: usize = 128;
+
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub struct ShapeData {
@@ -191,23 +194,69 @@ impl NodeAction {
     }
 }
 
-/// One edge from an admitted Cartesian product, in source expansion order.
+/// One authored operator between adjacent node groups, with its admitted Cartesian count.
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub struct EdgeAction {
-    pub from: String,
-    pub to: String,
-    pub id: Option<String>,
-    pub link: LinkToken,
-    pub label: Option<LabeledText>,
+pub struct EdgeSegment {
+    pub(super) id: Option<String>,
+    pub(super) link: LinkToken,
+    pub(super) label: Option<LabeledText>,
+    pub(super) edge_count: usize,
+}
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+impl EdgeSegment {
+    pub fn edge_count(&self) -> usize {
+        self.edge_count
+    }
+
+    /// Replays the admitted pairs of the two adjacent groups in source expansion order.
+    pub fn edges<'a>(
+        &'a self,
+        from: &'a [NodeAction],
+        to: &'a [NodeAction],
+    ) -> impl Iterator<Item = EdgeAction<'a>> + 'a {
+        let named_source = from.last().map(|node| node.id.as_str());
+        let named_target = to.first().map(|node| node.id.as_str());
+        let id = self.id.as_deref();
+        let link = &self.link;
+        let label = self.label.as_ref();
+        from.iter().flat_map(move |source| {
+            let from = source.id.as_str();
+            // Any occurrence of a matching ID is eligible, including repeated endpoints.
+            let id = id.filter(|_| Some(from) == named_source);
+            to.iter().map(move |target| {
+                let to = target.id.as_str();
+                EdgeAction {
+                    from,
+                    to,
+                    id: id.filter(|_| Some(to) == named_target),
+                    link,
+                    label,
+                }
+            })
+        })
+    }
+}
+
+/// A borrowed edge from an admitted Cartesian product.
+#[derive(Debug, Clone, Copy)]
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+pub struct EdgeAction<'a> {
+    pub from: &'a str,
+    pub to: &'a str,
+    pub id: Option<&'a str>,
+    pub link: &'a LinkToken,
+    pub label: Option<&'a LabeledText>,
 }
 
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub enum Stmt {
+    /// Segment `i` joins node groups `i` and `i + 1`.
     Chain {
         node_groups: Vec<Vec<NodeAction>>,
-        edge_groups: Vec<Vec<EdgeAction>>,
+        edge_segments: Vec<EdgeSegment>,
     },
     Node(Box<NodeAction>),
     Subgraph(SubgraphBlock),
@@ -248,7 +297,9 @@ struct StatementRecord {
 pub(super) struct StatementArena {
     records: Vec<StatementRecord>,
     construction_steps: usize,
-    has_subgraphs: bool,
+    subgraph_count: usize,
+    shape_data_chain_checkpoints: usize,
+    has_shape_data: bool,
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
@@ -289,7 +340,15 @@ impl StatementListBuilder {
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 impl StatementArena {
     pub(super) fn mark_subgraph(&mut self) {
-        self.has_subgraphs = true;
+        self.subgraph_count += 1;
+    }
+
+    pub(super) fn mark_shape_data(&mut self) {
+        self.has_shape_data = true;
+    }
+
+    pub(super) fn record_chain_node_count(&mut self, count: usize) {
+        self.shape_data_chain_checkpoints += count.div_ceil(SHAPE_DATA_CHECKPOINT_INTERVAL);
     }
 
     pub(super) fn checkpoint(
@@ -309,7 +368,18 @@ impl FlowchartAst {
     pub(super) fn flat_statement_count(&self) -> Option<usize> {
         // A failed push aborts parsing and EOF publishes only when every frame is closed.
         // With no nested bodies, every arena record was linked into this root.
-        (!self.statements.has_subgraphs).then_some(self.statements.records.len())
+        (self.statements.subgraph_count == 0).then_some(self.statements.records.len())
+    }
+
+    pub(super) fn shape_data_free_checkpoint_count(&self) -> Option<usize> {
+        if self.statements.has_shape_data {
+            return None;
+        }
+        // Each linked record yields an Enter and each completed subgraph also yields an Exit.
+        // Chain node polls restart for each chain. The collector has one final checkpoint.
+        let events = self.statements.records.len() + self.statements.subgraph_count;
+        let event_checkpoints = events.div_ceil(SHAPE_DATA_CHECKPOINT_INTERVAL);
+        Some(event_checkpoints + self.statements.shape_data_chain_checkpoints + 1)
     }
 
     pub fn walk(&self) -> impl Iterator<Item = StatementEvent<'_>> + '_ {

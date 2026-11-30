@@ -241,6 +241,94 @@ fn shoal_state_keeps_left_and_right_notes_by_their_declared_hosts() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_state_fit_width_turns_bars_and_preserves_note_sides() {
+    use merman_render::LayoutAdaptation;
+    use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
+    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    const WIDTH: f64 = 520.0;
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let environment = RenderEnvironment::deterministic();
+    let natural_options = LayoutOptions::headless_svg_defaults();
+    let fitted_options = natural_options
+        .clone()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(WIDTH, 900.0);
+    for direction in ["LR", "RL"] {
+        let source = format!(
+            "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n---\n\
+             stateDiagram-v2\ndirection {direction}\n\
+             state \"Validate draft request\" as Validate\n\
+             state Fan <<fork>>\nstate Combined <<join>>\n\
+             state \"Collect supporting documents\" as Collect\n\
+             state \"Verify requester account\" as Verify\n\
+             state \"Submit final decision\" as Submit\n\
+             [*] --> Validate\nValidate --> Fan\nFan --> Collect\nFan --> Verify\n\
+             Collect --> Combined\nVerify --> Combined\nCombined --> Submit\nSubmit --> [*]\n\
+             note right of Validate: Record the current owner\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let prepare = |options| {
+            let session = environment
+                .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+                .unwrap();
+            family::prepare(&parsed, options, session).unwrap()
+        };
+        for (fit, options) in [(false, &natural_options), (true, &fitted_options)] {
+            let artifact = prepare(options);
+            let layout: StateDiagramLayout = serde_json::from_value(
+                artifact.layout_json().unwrap()["layout"]["StateDiagramV2"].clone(),
+            )
+            .unwrap();
+            let node = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+            for id in ["Fan", "Combined"] {
+                let bar = node(id);
+                assert_eq!(bar.width > bar.height, fit, "{direction}: {id}: {bar:?}");
+            }
+            let host = node("Validate");
+            let note = layout
+                .nodes
+                .iter()
+                .find(|node| node.id.starts_with("Validate----note-"))
+                .unwrap();
+            if fit {
+                let width = artifact.layout_adaptation().unwrap();
+                assert!(!width.overflowed(), "{direction}: {width:?}");
+                assert!(host.y < node("Submit").y);
+                assert!(note.x - note.width / 2.0 > host.x + host.width / 2.0);
+                let svg = artifact
+                    .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+                    .unwrap();
+                let document = roxmltree::Document::parse(svg.svg()).unwrap();
+                let viewport_width = document
+                    .root_element()
+                    .attribute("viewBox")
+                    .unwrap()
+                    .split_ascii_whitespace()
+                    .nth(2)
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap();
+                assert!(viewport_width <= WIDTH, "{direction}: {viewport_width}");
+            } else {
+                assert!(note.y - note.height / 2.0 > host.y + host.height / 2.0);
+            }
+        }
+        let tight = fitted_options.clone().with_container_size(400.0, 900.0);
+        let observation = prepare(&tight).layout_adaptation().unwrap();
+        assert_eq!(observation.requested_width(), 400.0);
+        assert!(observation.overflowed(), "{direction}: {observation:?}");
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_state_preserves_the_inherited_direction_of_a_composite_with_a_note() {
     let layout = layout_state_from_text(
         "---\nconfig:\n  layout: shoal\n---\nstateDiagram-v2\ndirection TB\n\

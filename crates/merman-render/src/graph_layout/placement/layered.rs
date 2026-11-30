@@ -1,9 +1,11 @@
-use super::{adaptation, anchors, frame, hints, previous_frame};
+use super::{anchors, frame, hints, previous_frame};
 use crate::graph_layout::ir::{Axis, MeasuredGraph, SolvedGraph};
 use crate::graph_layout::shoal_bridge;
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
-use crate::{DiagramFamilyId, Error, LayoutAdaptation, LayoutExecution, Result};
+use crate::{
+    DiagramFamilyId, Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result,
+};
 use merman_layout_shoal::{LayoutScratch, RankConstraint};
 use merman_render_core::graph_layout::shoal::{
     Constraints as BridgeConstraints, Placement, WidthPolicy,
@@ -13,6 +15,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub(crate) struct Constraints<'a> {
     pub(crate) flow_relative_nodes: &'a [(usize, Axis)],
+    pub(crate) width_turn_group_directions: &'a [(u32, merman_layout_shoal::Direction)],
     pub(crate) split_incoming_ports: &'a [usize],
     pub(crate) edge_ports: &'a [(
         merman_layout_shoal::PortSideHint,
@@ -23,6 +26,7 @@ pub(crate) struct Constraints<'a> {
     pub(crate) lane_boundaries: &'a [u32],
     pub(crate) capture_ranks: bool,
     pub(crate) allow_turn: bool,
+    pub(crate) viewport_x_outset: f64,
     pub(crate) adaptive_centered_titles: bool,
     pub(crate) flush_top_left_titles: bool,
 }
@@ -46,8 +50,11 @@ pub(crate) fn solve<'id>(
         flush_top_left_titles: constraints.flush_top_left_titles,
         ..Default::default()
     };
-    let split = constraints.split_incoming_ports;
-    let titled = constraints.adaptive_centered_titles;
+    let scope_hints = shoal_bridge::ScopeHints {
+        split_incoming_ports: constraints.split_incoming_ports,
+        width_turn_group_directions: constraints.width_turn_group_directions,
+        adaptive_centered_titles: constraints.adaptive_centered_titles,
+    };
     let Some(execution) = execution else {
         let solved = shoal_bridge::solve(
             graph,
@@ -55,17 +62,25 @@ pub(crate) fn solve<'id>(
                 constraints: projected,
                 ..Placement::default()
             },
-            split,
-            titled,
+            scope_hints,
             &mut LayoutScratch::with_max_retained_bytes(0),
             work,
         )?;
         return Ok((solved, GraphPlacement::default()));
     };
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
+    let viewport_outset = 2.0 * constraints.viewport_x_outset;
+    let observe = |solved: &SolvedGraph| {
+        fit_width.then(|| {
+            LayoutAdaptationObservation::fit_width(
+                execution.container_width,
+                solved.bounds.width + viewport_outset,
+            )
+        })
+    };
     let width = if fit_width {
         WidthPolicy::FitWidth {
-            max_width: execution.container_width,
+            max_width: (execution.container_width - viewport_outset).max(1.0),
             allow_turn: constraints.allow_turn,
             turn_breakpoint: 640.0,
             fold_wide_ranks: execution.fold_wide_ranks,
@@ -126,9 +141,9 @@ pub(crate) fn solve<'id>(
         && let Some(pool) = execution.family.session().shoal_scratch()
     {
         let solved = pool
-            .solve(|scratch| shoal_bridge::solve(graph, placement, split, titled, scratch, work))?;
+            .solve(|scratch| shoal_bridge::solve(graph, placement, scope_hints, scratch, work))?;
         let placement = GraphPlacement {
-            adaptation: adaptation(execution, &solved),
+            adaptation: observe(&solved),
             frame: None,
         };
         return Ok((solved, placement));
@@ -138,9 +153,9 @@ pub(crate) fn solve<'id>(
     } else {
         LayoutScratch::with_max_retained_bytes(0)
     };
-    let solved = shoal_bridge::solve(graph, placement, split, titled, &mut scratch, work)?;
+    let solved = shoal_bridge::solve(graph, placement, scope_hints, &mut scratch, work)?;
     let placement = GraphPlacement {
-        adaptation: adaptation(execution, &solved),
+        adaptation: observe(&solved),
         frame: if capture {
             let mut frame = frame(graph, &solved, node_ids, group_ids, family, anchors, work)?;
             if scratch.retained_bytes() != 0 {

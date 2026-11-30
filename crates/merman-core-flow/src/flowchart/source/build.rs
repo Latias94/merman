@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) struct FlowchartBuildState<'ast> {
     pub(super) nodes: Vec<Node>,
-    pub(super) node_index: HashMap<String, usize>,
+    pub(super) node_index: HashMap<&'ast str, usize>,
     pub(super) edges: Vec<Edge>,
     used_edge_ids: HashSet<Cow<'ast, str>>,
     pub(super) subgraph_ids: HashSet<String>,
@@ -43,17 +43,17 @@ impl<'ast> FlowchartBuildState<'ast> {
             match stmt {
                 Stmt::Chain {
                     node_groups,
-                    edge_groups,
+                    edge_segments,
                 } => {
-                    let has_edges = !edge_groups.is_empty();
+                    let has_edges = !edge_segments.is_empty();
                     if let Some(first_group) = node_groups.first() {
                         self.reserve_group(first_group, has_edges, control)?;
                     }
-                    for (segment_index, edges) in edge_groups.iter().enumerate() {
-                        if let Some(next_group) = node_groups.get(segment_index + 1) {
-                            self.reserve_group(next_group, true, control)?;
-                        }
-                        for (edge_index, edge) in edges.iter().enumerate() {
+                    for (groups, segment) in node_groups.windows(2).zip(edge_segments) {
+                        let from = &groups[0];
+                        let to = &groups[1];
+                        self.reserve_group(to, true, control)?;
+                        for (edge_index, edge) in segment.edges(from, to).enumerate() {
                             if edge_index % 128 == 0 {
                                 control.checkpoint()?;
                             }
@@ -91,7 +91,7 @@ impl<'ast> FlowchartBuildState<'ast> {
 
     fn reserve_group(
         &mut self,
-        nodes: &[NodeAction],
+        nodes: &'ast [NodeAction],
         has_edges: bool,
         control: &OperationControl,
     ) -> OperationControlResult<()> {
@@ -113,7 +113,7 @@ impl<'ast> FlowchartBuildState<'ast> {
         Ok(())
     }
 
-    fn reserve_node(&mut self, id: &str, provenance: FlowNodeProvenance) {
+    fn reserve_node(&mut self, id: &'ast str, provenance: FlowNodeProvenance) {
         if let Some(&idx) = self.node_index.get(id) {
             if matches!(provenance, FlowNodeProvenance::Authored) {
                 self.nodes[idx].provenance = FlowNodeProvenance::Authored;
@@ -123,7 +123,7 @@ impl<'ast> FlowchartBuildState<'ast> {
         // Reserve identity and provenance only. The existing semantic traversal owns every
         // mutable definition, so an early metadata call cannot see a later label or shape.
         let idx = self.nodes.len();
-        self.node_index.insert(id.to_string(), idx);
+        self.node_index.insert(id, idx);
         self.nodes.push(Node {
             id: id.to_string(),
             provenance,
@@ -145,11 +145,16 @@ impl<'ast> FlowchartBuildState<'ast> {
         });
     }
 
-    fn push_edge(&mut self, edge: &'ast EdgeAction) {
-        let from = edge.from.as_str();
-        let to = edge.to.as_str();
+    fn push_edge(&mut self, edge: EdgeAction<'ast>) {
+        let EdgeAction {
+            from,
+            to,
+            id,
+            link,
+            label,
+        } = edge;
         let count = self.edge_pair_counts.entry((from, to)).or_default();
-        let (id, is_user_defined_id) = match edge.id.as_deref() {
+        let (id, is_user_defined_id) = match id {
             Some(id) if self.used_edge_ids.insert(Cow::Borrowed(id)) => (id.to_owned(), true),
             _ => {
                 let counter = if *count == 0 { 0 } else { *count + 1 };
@@ -160,14 +165,11 @@ impl<'ast> FlowchartBuildState<'ast> {
         };
         *count += 1;
 
-        let mut link = edge.link.clone();
+        let mut link = link.clone();
         link.length = link.length.min(10);
-        let (label, label_type) = edge
-            .label
-            .as_ref()
-            .map_or((None, TitleKind::Text), |label| {
-                (Some(label.text.clone()), label.kind.clone())
-            });
+        let (label, label_type) = label.map_or((None, TitleKind::Text), |label| {
+            (Some(label.text.clone()), label.kind.clone())
+        });
         self.edges.push(Edge {
             from: from.to_owned(),
             to: to.to_owned(),
@@ -208,5 +210,23 @@ mod tests {
             Err(merman_model::OperationCancelled { .. })
         ));
         assert!(build.nodes.len() < 256);
+    }
+
+    #[test]
+    fn grouped_edge_projection_stops_at_the_same_pair_on_cancellation() {
+        let targets = (0..65)
+            .map(|index| format!("n{index}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        let ast = parse_ast(&format!("flowchart TB\na & b --> {targets}\n"));
+        let mut build = FlowchartBuildState::new(HashSet::new());
+        let control = OperationControl::new();
+        // The statement, the two endpoint groups, and pair zero can proceed. Pair 128 cannot.
+        control.cancel_after_checkpoints(4);
+
+        assert!(build.add_statements(&ast, &control).is_err());
+        assert_eq!(build.edges.len(), 128);
+        let last = &build.edges[127];
+        assert_eq!((last.from.as_str(), last.to.as_str()), ("b", "n62"));
     }
 }

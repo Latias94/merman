@@ -1,4 +1,112 @@
 use super::{Axis, BTreeMap, Gap, Grid, OperationWorkMeter, Result, SizedBlock, search_work};
+use crate::block::{geometry::composite_title_inset, set_block_sizes};
+
+pub(super) fn place(
+    root: usize,
+    records: &mut [SizedBlock],
+    grid: &mut Grid,
+    padding: f64,
+    work: &OperationWorkMeter,
+) -> Result<()> {
+    work.charge(records.len())?;
+    let mut natural_heights: Vec<_> = records.iter().map(|block| block.height).collect();
+    set_block_sizes(root, records, padding);
+    let title_inset = composite_title_inset(padding);
+    let mut grow_for_titles = false;
+    // Measure each row using the intrinsic heights of its own children. In particular, a
+    // multi-row composite can set the height of its row without inflating its neighbors.
+    for &parent in grid.order.iter().rev() {
+        let block = &records[parent];
+        work.charge(1 + block.children.len())?;
+        let scope = &mut grid.scopes[parent];
+        let titled = parent != root
+            && block.block_type == "composite"
+            && block.label_width > 0.0
+            && block.label_height > 0.0;
+        scope.top_inset = if titled {
+            block.label_height + 2.0 * title_inset
+        } else {
+            padding
+        };
+        if titled {
+            let extra = (block.label_width + 2.0 * title_inset - block.width).max(0.0);
+            grid.cells[parent].port_growth[Axis::Column as usize] = extra;
+            grow_for_titles |= extra > 0.0;
+        }
+        if block.children.is_empty() {
+            if titled {
+                natural_heights[parent] = scope.top_inset;
+            }
+            continue;
+        }
+        let mut spacer_height: f64 = 0.0;
+        for &child in &block.children {
+            let kind = records[child].block_type.as_str();
+            if kind != "space" {
+                let height = natural_heights[child];
+                let row = &mut scope.rows[grid.cells[child].row];
+                row.height = row.height.max(height);
+                if kind != "composite" {
+                    spacer_height = spacer_height.max(height);
+                }
+            }
+        }
+        let mut height = scope.top_inset;
+        for row in &mut scope.rows {
+            if row.bodies.is_empty() {
+                row.height = spacer_height;
+            }
+            height += row.height + padding;
+        }
+        natural_heights[parent] = height;
+    }
+
+    records[root].height = natural_heights[root];
+    for &parent in &grid.order {
+        let block = &records[parent];
+        if block.children.is_empty() {
+            continue;
+        }
+        work.charge(block.children.len())?;
+        let scope = &mut grid.scopes[parent];
+        let left = if parent == root {
+            -padding
+        } else {
+            block.x - block.width / 2.0
+        };
+        let top = block.y - block.height / 2.0 + scope.top_inset;
+        let mut offset = 0.0;
+        for row in &mut scope.rows {
+            row.top = top + offset;
+            row.bottom = row.top + row.height;
+            offset += row.height + padding;
+        }
+        scope.measure_row_room();
+        let mut row_index = usize::MAX;
+        let mut x = left;
+        for child_index in 0..records[parent].children.len() {
+            let index = records[parent].children[child_index];
+            let cell = grid.cells[index];
+            let row = &scope.rows[cell.row];
+            let child = &mut records[index];
+            if cell.row != row_index {
+                row_index = cell.row;
+                x = left;
+            }
+            child.height = row.height;
+            child.x = x + padding + child.width / 2.0;
+            x = child.x + child.width / 2.0;
+            child.y = row.top + row.height / 2.0;
+        }
+    }
+    if grow_for_titles {
+        reflow(root, records, grid, BTreeMap::new(), work)?;
+        for cell in &mut grid.cells {
+            cell.port_growth[Axis::Column as usize] = 0.0;
+        }
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 struct Offsets(Vec<(u64, f64)>);
@@ -70,7 +178,7 @@ impl Growth {
 pub(super) fn reflow(
     root: usize,
     records: &mut [SizedBlock],
-    grid: Grid,
+    grid: &Grid,
     gaps: BTreeMap<Gap, f64>,
     work: &OperationWorkMeter,
 ) -> Result<()> {
@@ -111,7 +219,7 @@ pub(super) fn reflow(
     let mut origin_shift = vec![[0.0; 2]; records.len()];
     // Keep the root grid vertically centered and retain the original left origin.
     origin_shift[root][1] = -height / 2.0;
-    for parent in grid.order {
+    for &parent in &grid.order {
         let [columns, rows] = &growth[parent];
         let [dx, dy] = origin_shift[parent];
         // The validated tree owns each child once. Use the original coordinates so growth in

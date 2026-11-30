@@ -1,6 +1,6 @@
 //! Predictive grammar shared by Flowchart and Swimlane.
 
-use super::ast::{EdgeAction, NodeAction, StatementArena, StatementListBuilder};
+use super::ast::{EdgeSegment, NodeAction, StatementArena, StatementListBuilder};
 use super::{
     FlowchartAst, FlowchartLexicalEvent, LabeledText, LexError, LinkToken, NodeLabelToken, Stmt,
     SubgraphBlock, SubgraphHeader, Tok,
@@ -442,6 +442,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
                 unreachable!();
             };
             next = self.peek()?;
+            self.statements.mark_shape_data();
             Some(super::ShapeData {
                 yaml,
                 span: SourceSpan::new(start, end),
@@ -506,24 +507,33 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
             segments.push(self.edge_segment(nested)?);
         }
 
-        // Charge and expand only once the entire chain can reduce. A malformed later segment
+        // Admit edges only once the entire chain can reduce. A malformed later segment
         // therefore wins over maxEdges on an earlier segment, as it did in the old grammar.
+        let mut node_count = first.len();
         let mut node_groups = vec![first];
-        let mut edge_groups = Vec::with_capacity(segments.len());
+        let mut edge_segments = Vec::with_capacity(segments.len());
         for segment in segments {
             let previous = node_groups
                 .last()
                 .expect("Flowchart chain starts with a node group");
-            edge_groups.push(self.expand_edges(previous, &segment)?);
+            let edge_count = self.admit_edges(previous, &segment.target)?;
+            edge_segments.push(EdgeSegment {
+                id: segment.id,
+                link: segment.link,
+                label: segment.label,
+                edge_count,
+            });
+            node_count += segment.target.len();
             node_groups.push(segment.target);
         }
+        self.statements.record_chain_node_count(node_count);
         Ok(Stmt::Chain {
             node_groups,
-            edge_groups,
+            edge_segments,
         })
     }
 
-    fn edge_segment(&mut self, nested: bool) -> ParseResult<EdgeSegment> {
+    fn edge_segment(&mut self, nested: bool) -> ParseResult<PendingEdgeSegment> {
         let id = if self.peek()? == Some(EdgeId) {
             let (_, Tok::EdgeId(id), _) = self.require(Expected::one(EdgeId))? else {
                 unreachable!();
@@ -544,7 +554,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
             unreachable!()
         };
         let first = self.node(target, SourceSpan::new(start, end), nested, false)?;
-        Ok(EdgeSegment {
+        Ok(PendingEdgeSegment {
             id,
             link: arrow.link,
             label,
@@ -552,12 +562,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
         })
     }
 
-    fn expand_edges(
-        &mut self,
-        from: &[NodeAction],
-        segment: &EdgeSegment,
-    ) -> ParseResult<Vec<EdgeAction>> {
-        let to = &segment.target;
+    fn admit_edges(&mut self, from: &[NodeAction], to: &[NodeAction]) -> ParseResult<usize> {
         let span = from
             .first()
             .and_then(|node| node.id_span)
@@ -577,30 +582,15 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
         }
         self.remaining_edges = remaining - requested;
 
-        let mut edges = Vec::with_capacity(requested);
-        for source in from {
-            for target in to {
-                self.statements.checkpoint(self.control)?;
-                // The old expansion matches IDs here, including repeated endpoints.
-                let id = if source.id == from[from.len() - 1].id && target.id == to[0].id {
-                    segment.id.clone()
-                } else {
-                    None
-                };
-                edges.push(EdgeAction {
-                    from: source.id.clone(),
-                    to: target.id.clone(),
-                    id,
-                    link: segment.link.clone(),
-                    label: segment.label.clone(),
-                });
-            }
+        // The arena counts each admitted pair as a construction step before replay.
+        for _ in 0..requested {
+            self.statements.checkpoint(self.control)?;
         }
-        Ok(edges)
+        Ok(requested)
     }
 }
 
-struct EdgeSegment {
+struct PendingEdgeSegment {
     id: Option<String>,
     link: LinkToken,
     label: Option<LabeledText>,
@@ -656,5 +646,32 @@ mod tests {
         let start = "flowchart TB\n".len();
         assert_eq!(span, Some(SourceSpan::new(start, start + 1)));
         assert_eq!(recovery_span, SourceSpan::new(source.len(), source.len()));
+    }
+
+    #[test]
+    fn admitted_edges_keep_the_arena_checkpoint_cadence() {
+        use merman_model::{CancelReason, OperationPhase};
+
+        let targets = (0..65)
+            .map(|index| format!("n{index}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        let source = format!("flowchart TB\na & b --> {targets} --> c\n");
+        let events: Vec<_> = FlowchartLexer::new(&source).collect();
+        let edge_count: usize = 2 * 65 + 65;
+        // The lone statement adds two arena steps after the admitted pairs. The wrapper also
+        // polls once after the parser returns.
+        let checkpoints = events.len().div_ceil(128) + (edge_count + 2).div_ceil(128) + 1;
+        for budget in 0..=checkpoints {
+            let control = OperationControl::new().for_phase(OperationPhase::Parse);
+            control.cancel_after_checkpoints(budget);
+            let result =
+                parse_flowchart(events.iter().cloned(), &control, edge_count, source.len());
+            if budget < checkpoints {
+                assert_eq!(result.unwrap_err().reason, CancelReason::Requested);
+            } else {
+                assert!(result.unwrap().is_ok());
+            }
+        }
     }
 }

@@ -1,4 +1,6 @@
-use merman_model::presentation::PresentationConfig;
+use std::collections::HashMap;
+
+use merman_model::{families::git_graph::GitGraphDiagramModel, presentation::PresentationConfig};
 use merman_render_core::{
     config::{
         config_f64_css_absolute_px, config_font_family_css, config_string,
@@ -8,11 +10,14 @@ use merman_render_core::{
         self, css_font_size_is_zero, css_font_size_override, parse_style_declaration,
         source_font_size_after_style,
     },
-    text::TextStyle,
+    text::{TextMeasurer, TextStyle},
 };
 use merman_theme_contract::v2::FamilyTheme;
 
-use super::{GitGraphCommitLayout, GitGraphCssBinding, GitGraphDiagramLayout, GitGraphNativeStyle};
+use super::{
+    GitGraphCommitLayout, GitGraphCssBinding, GitGraphDiagramLayout, GitGraphNativeStyle,
+    tags::GitGraphTagSize,
+};
 
 mod native;
 pub use native::unsupported_native_font_size;
@@ -125,7 +130,7 @@ impl GitGraphRoleFontWeight {
     }
 }
 
-/// Final GitGraph typography shared by preparation, layout, stylesheet emission, and text probes.
+/// Final GitGraph typography and native tag measurements shared by layout and SVG emission.
 #[derive(Debug)]
 pub struct GitGraphTypographyThemePlan {
     css_binding: GitGraphCssBinding,
@@ -136,6 +141,7 @@ pub struct GitGraphTypographyThemePlan {
     commit_label_font_weight: GitGraphRoleFontWeight,
     tag_label_font_size: GitGraphRoleFontSize,
     native: Option<GitGraphNativeStyle>,
+    native_tag_sizes: HashMap<String, GitGraphTagSize>,
 }
 
 fn configured_base_font_size(config: &PresentationConfig) -> Option<f64> {
@@ -170,6 +176,7 @@ impl GitGraphTypographyThemePlan {
             font_size_css,
             font_size_px,
             native: Some(native),
+            native_tag_sizes: HashMap::new(),
         }
     }
 
@@ -209,7 +216,38 @@ impl GitGraphTypographyThemePlan {
             commit_label_font_weight,
             tag_label_font_size,
             native: None,
+            native_tag_sizes: HashMap::new(),
         }
+    }
+
+    pub(super) fn measure_native_tags(
+        &mut self,
+        model: &GitGraphDiagramModel,
+        measurer: &dyn TextMeasurer,
+    ) {
+        if self.native.is_none() {
+            return;
+        }
+        let style = self.tag_label_style();
+        for tag in model.commits.iter().flat_map(|commit| &commit.tags) {
+            if measurer.cancellation_requested() {
+                break;
+            }
+            if !self.native_tag_sizes.contains_key(tag) {
+                self.native_tag_sizes
+                    .insert(tag.clone(), GitGraphTagSize::measure(measurer, tag, &style));
+            }
+        }
+    }
+
+    pub(super) fn native_tag_size(&self, tag: &str) -> Option<GitGraphTagSize> {
+        self.native_tag_sizes.get(tag).copied()
+    }
+
+    pub(super) fn native_tag_stack_size(&self, tags: &[String]) -> GitGraphTagSize {
+        tags.iter()
+            .filter_map(|tag| self.native_tag_size(tag))
+            .fold(GitGraphTagSize::default(), GitGraphTagSize::union)
     }
 
     pub(super) const fn css_binding(&self) -> &GitGraphCssBinding {

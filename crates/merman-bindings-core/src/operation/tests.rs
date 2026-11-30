@@ -426,7 +426,7 @@ fn operation_request_merges_wrapped_options_over_direct_engine_options() {
             operation_control: None,
         })
         .unwrap();
-    assert!(!result.data.is_empty());
+    assert!(!result.data().is_empty());
 }
 
 #[test]
@@ -452,12 +452,12 @@ fn reusable_semantic_output_is_stable_across_empty_version_and_real_overlays() {
         b"{\n  \"version\": 4\n}".as_slice(),
     ] {
         let result = execute(unchanged);
-        assert_eq!(result.data, empty.data);
+        assert_eq!(result.data(), empty.data());
         assert_eq!(result.metadata_json(), empty.metadata_json());
     }
     let real = execute(br#"{"parse":{"suppress_errors":true}}"#);
 
-    assert_eq!(real.data, empty.data);
+    assert_eq!(real.data(), empty.data());
     assert_eq!(real.metadata_json(), empty.metadata_json());
 }
 
@@ -472,7 +472,13 @@ fn reusable_byte_execution_matches_result_data_and_errors_without_metadata() {
     assert_eq!(metadata_serialization_count(), 0);
 
     reset_metadata_serialization_count();
-    assert_eq!(engine.execute_data(request).unwrap(), result.data());
+    assert_eq!(engine.execute_data(request.clone()).unwrap(), result.data());
+    let text = engine
+        .execute_data_text_with_decoded_options(request, None, |error| {
+            panic!("semantic JSON must be UTF-8: {error}")
+        })
+        .unwrap();
+    assert_eq!(text.as_bytes(), result.data());
     assert_eq!(metadata_serialization_count(), 0);
 
     for request in [
@@ -491,6 +497,26 @@ fn reusable_byte_execution_matches_result_data_and_errors_without_metadata() {
         assert_eq!(engine.execute_data(request).unwrap_err(), expected);
         assert_eq!(metadata_serialization_count(), 0);
     }
+}
+
+#[test]
+fn byte_backed_result_preserves_binary_bytes_and_checks_utf8_for_text() {
+    let bytes = vec![b'x', 0xff];
+    let allocation = bytes.as_ptr();
+    let result = operation_result(
+        BindingOperationKind(OperationKey::Png),
+        "deterministic",
+        BindingOperationOutput::plain(bytes),
+    )
+    .unwrap();
+    assert_eq!(result.data().as_ptr(), allocation);
+    assert_eq!(result.data_text().unwrap_err().valid_up_to(), 1);
+
+    let (_, media_type, bytes, metadata) = result.into_parts();
+    assert_eq!(media_type, "image/png");
+    assert_eq!(bytes, [b'x', 0xff]);
+    assert_eq!(bytes.as_ptr(), allocation);
+    assert_eq!(metadata.byte_length(), 2);
 }
 
 #[test]
@@ -1048,7 +1074,7 @@ fn every_compiled_operation_shares_one_shot_and_reusable_result_contracts() {
             );
             assert_eq!(
                 metadata["byte_length"],
-                one_shot.data.len(),
+                one_shot.data().len(),
                 "operation={}",
                 operation.operation_id()
             );
@@ -1343,7 +1369,7 @@ fn request_resource_tightening_does_not_mutate_the_engine_or_caller_control() {
             ..request
         })
         .unwrap();
-    assert!(!baseline.data.is_empty());
+    assert!(!baseline.data().is_empty());
     assert!(control.checkpoint().is_ok());
 }
 
@@ -1379,7 +1405,7 @@ fn one_shot_operation_may_choose_a_nondefault_profile() {
     })
     .unwrap();
 
-    assert!(!result.data.is_empty());
+    assert!(!result.data().is_empty());
 }
 
 #[cfg(feature = "svg")]
@@ -1509,11 +1535,11 @@ fn generic_svg_operation_produces_versioned_metadata() {
 
     assert_eq!(result.operation.operation_id(), "svg");
     assert_eq!(result.media_type, "image/svg+xml");
-    assert!(result.data.starts_with(b"<svg"));
+    assert!(result.data().starts_with(b"<svg"));
     let metadata: serde_json::Value = serde_json::from_slice(result.metadata_json()).unwrap();
     assert_eq!(metadata["version"], BINDING_OPERATION_SCHEMA_VERSION);
     assert_eq!(metadata["operation_id"], "svg");
-    assert_eq!(metadata["byte_length"], result.data.len());
+    assert_eq!(metadata["byte_length"], result.data().len());
     assert_eq!(metadata["runtime_policy"], "deterministic");
     let svg = std::str::from_utf8(result.data()).unwrap();
     let document = roxmltree::Document::parse(svg).unwrap();
@@ -1540,6 +1566,8 @@ fn generic_svg_operation_produces_versioned_metadata() {
             "mode": "mermaid_parity", "notices": [],
         })
     );
+    assert!(matches!(&result.data, BindingOperationData::Svg(_)));
+    assert_eq!(result.data_text().unwrap().as_ptr(), result.data().as_ptr());
 }
 
 #[cfg(all(feature = "svg", feature = "diagram-info"))]
@@ -1601,7 +1629,7 @@ fn generic_svg_plan_operation_reports_required_and_missing_capabilities() {
 
     assert_eq!(result.operation.operation_id(), "svg-plan-json");
     assert_eq!(result.media_type, "application/json");
-    let plan: serde_json::Value = serde_json::from_slice(&result.data).unwrap();
+    let plan: serde_json::Value = serde_json::from_slice(result.data()).unwrap();
     assert_eq!(plan["planned_operation_id"], "svg");
     assert_eq!(plan["missing_capability_ids"], serde_json::json!([]));
     assert_eq!(plan["ready"], true);
@@ -1775,7 +1803,7 @@ fn request_options_override_nested_engine_options_without_mutating_the_baseline(
             operation_control: None,
         })
         .unwrap();
-    let request_svg = String::from_utf8(request_result.data).unwrap();
+    let request_svg = String::from_utf8(request_result.into_data()).unwrap();
     assert!(request_svg.contains("id=\"request-override\""));
     assert!(request_svg.contains("data-merman-foreignobject"));
 
@@ -1788,7 +1816,7 @@ fn request_options_override_nested_engine_options_without_mutating_the_baseline(
             operation_control: None,
         })
         .unwrap();
-    let baseline_svg = String::from_utf8(baseline_result.data).unwrap();
+    let baseline_svg = String::from_utf8(baseline_result.into_data()).unwrap();
     assert!(baseline_svg.contains("id=\"base-engine\""));
 }
 
@@ -1835,7 +1863,7 @@ fn generic_png_operation_exposes_a_real_binary_output() {
         .unwrap();
 
     assert_eq!(result.media_type, "image/png");
-    assert!(result.data.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(result.data().starts_with(b"\x89PNG\r\n\x1a\n"));
     let metadata: serde_json::Value = serde_json::from_slice(result.metadata_json()).unwrap();
     assert_eq!(metadata["output_plan"]["kind"], "raster");
     assert_eq!(metadata["output_plan"]["limited"], false);

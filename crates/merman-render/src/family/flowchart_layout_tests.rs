@@ -1,5 +1,6 @@
 use super::*;
 use merman_core::{MermaidEngine, ParseOptions};
+use merman_render_flow::node_inventory::FlowchartPreparedNodes;
 
 #[test]
 fn flowchart_layout_only_preserves_geometry_and_preparation_admission() {
@@ -34,10 +35,10 @@ flowchart LR
         .with_resource_policy(policy)
         .begin_session()
         .unwrap();
-    let paint_before_render = crate::svg::FlowchartPreparedNodes::paint_table_entries_built();
+    let paint_before_render = FlowchartPreparedNodes::paint_table_entries_built();
     let render_work = Arc::clone(render_session.work_meter());
     let reference = prepare(&parsed, &options, render_session).unwrap();
-    let paint_after_render = crate::svg::FlowchartPreparedNodes::paint_table_entries_built();
+    let paint_after_render = FlowchartPreparedNodes::paint_table_entries_built();
     assert_eq!(paint_after_render - paint_before_render, 4);
     let layout_session = || {
         crate::environment::RenderEnvironment::deterministic()
@@ -51,9 +52,9 @@ flowchart LR
     let BuiltinFamilyArtifact::Flowchart(flowchart) = &layout.0.family else {
         panic!("expected Flowchart family artifact");
     };
-    assert!(flowchart.prepared_nodes.is_none());
+    assert!(!flowchart.paint.has_node_paint());
     assert_eq!(
-        crate::svg::FlowchartPreparedNodes::paint_table_entries_built(),
+        FlowchartPreparedNodes::paint_table_entries_built(),
         paint_after_render,
     );
     assert_eq!(

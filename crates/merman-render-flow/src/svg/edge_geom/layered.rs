@@ -42,10 +42,10 @@ pub(super) fn paint(
         origin_y,
         trace_enabled,
     } = request;
-    let Some(&FlowchartLayoutEdgeRef::Layered {
+    let Some(FlowchartLayoutEdgeRef::Layered {
         edge: layout,
         route,
-    }) = ctx.layout_edges_by_key.get(&key)
+    }) = ctx.layout_edge(key)
     else {
         return Ok(None);
     };

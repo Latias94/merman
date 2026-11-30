@@ -16,7 +16,7 @@ use crate::{
 use merman_core_flow::flowchart::TitleKind;
 #[cfg(feature = "editor-facts")]
 use merman_core_flow::flowchart::{
-    ClassAssignStmt, ClassDefStmt, ClickStmt, EdgeAction, FlowchartAccessibilityStatement,
+    ClassAssignStmt, ClassDefStmt, ClickStmt, FlowchartAccessibilityStatement,
     FlowchartExpectationKind, FlowchartLexicalError as LexError, FlowchartLexicalEvent,
     FlowchartLexicalExpectation, LabeledText, NodeAction, StyleStmt, SubgraphBlock, SubgraphHeader,
     shape_value_expected_span, trim_flowdb_label_text,
@@ -955,7 +955,7 @@ fn collect_editor_facts_from_statements_with_seen_edges(
         match stmt {
             Stmt::Chain {
                 node_groups,
-                edge_groups,
+                edge_segments,
             } => {
                 for (group_index, nodes) in node_groups.iter().enumerate() {
                     for (index, node) in nodes.iter().enumerate() {
@@ -975,23 +975,29 @@ fn collect_editor_facts_from_statements_with_seen_edges(
                             }
                             continue;
                         }
-                        let occurrence = if edge_groups.is_empty() || node.is_explicit() {
+                        let occurrence = if edge_segments.is_empty() || node.is_explicit() {
                             FlowchartNodeOccurrence::Definition
                         } else {
                             FlowchartNodeOccurrence::RelationEndpoint
                         };
                         push_flowchart_node_symbol(facts, node, seen_entities, occurrence);
                     }
-                    if let Some(edges) = group_index
-                        .checked_sub(1)
-                        .and_then(|index| edge_groups.get(index))
+                    if let Some(segment_index) = group_index.checked_sub(1)
+                        && let Some(segment) = edge_segments.get(segment_index)
                     {
-                        for (index, edge) in edges.iter().enumerate() {
+                        for (index, edge) in segment
+                            .edges(&node_groups[segment_index], nodes)
+                            .enumerate()
+                        {
                             if index % 128 == 0 {
                                 control.checkpoint()?;
                             }
-                            push_flowchart_edge_label_symbol(facts, edge, emitted_edge_label_spans);
-                            if let Some(id) = edge.id.as_deref() {
+                            push_flowchart_edge_label_symbol(
+                                facts,
+                                edge.label,
+                                emitted_edge_label_spans,
+                            );
+                            if let Some(id) = edge.id {
                                 seen_edge_ids.insert(id.to_string());
                             }
                         }
@@ -1100,10 +1106,10 @@ enum FlowchartNodeOccurrence {
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_edge_label_symbol(
     #[cfg(feature = "editor-facts")] facts: &mut EditorSemanticFacts,
-    edge: &EdgeAction,
+    label: Option<&LabeledText>,
     emitted_spans: &mut HashSet<(usize, usize)>,
 ) {
-    let Some(label) = &edge.label else {
+    let Some(label) = label else {
         return;
     };
     let Some(span) = label.span else {
@@ -2534,11 +2540,11 @@ A -->|second &lt; owner| B
 
         let at_limit = parse_flowchart_ast("flowchart TD\na & b --> c & d & e\n", &meta)
             .expect("an edge group at maxEdges should parse");
-        let Some(StatementEvent::Enter(Stmt::Chain { edge_groups, .. })) = at_limit.walk().next()
+        let Some(StatementEvent::Enter(Stmt::Chain { edge_segments, .. })) = at_limit.walk().next()
         else {
             panic!("expected grouped edge chain");
         };
-        assert_eq!(edge_groups[0].len(), 6);
+        assert_eq!(edge_segments[0].edge_count(), 6);
 
         let over_limit = parse_flowchart_ast("flowchart TD\na & b --> c & d & e & f\n", &meta)
             .expect_err("an edge group over maxEdges should fail during parsing");
@@ -2562,6 +2568,76 @@ A -->|second &lt; owner| B
                 .to_string()
                 .contains("only 3 of the maxEdges budget remain")
         );
+    }
+
+    #[test]
+    fn grouped_flowchart_edges_keep_repeated_id_selection_and_replay_order() {
+        let source = concat!(
+            "flowchart TD\n",
+            "A & B & A route@-->|雪 😀| C & D & C -->|tail| E\n",
+            "route@{ animate: true }\n",
+            "linkStyle 9 stroke:red\n",
+        );
+        let meta = semantic_test_meta("flowchart-v2");
+        let model = parse_flowchart_model_for_render(source, &meta).unwrap();
+        let edges: Vec<_> = model
+            .edges
+            .iter()
+            .map(|edge| (edge.from.as_str(), edge.to.as_str(), edge.id.as_str()))
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                ("A", "C", "route"),
+                ("A", "D", "L_A_D_0"),
+                ("A", "C", "L_A_C_2"),
+                ("B", "C", "L_B_C_0"),
+                ("B", "D", "L_B_D_0"),
+                ("B", "C", "L_B_C_2"),
+                ("A", "C", "L_A_C_3"),
+                ("A", "D", "L_A_D_2"),
+                ("A", "C", "L_A_C_4"),
+                ("C", "E", "L_C_E_0"),
+                ("D", "E", "L_D_E_0"),
+                ("C", "E", "L_C_E_2"),
+            ]
+        );
+        assert!(model.edges[0].is_user_defined_id);
+        assert_eq!(model.edges[0].animate, Some(true));
+        assert_eq!(model.edges[9].style, ["stroke:red", "fill:none"]);
+        assert!(
+            model.edges[..9]
+                .iter()
+                .all(|edge| edge.label.as_deref() == Some("雪 😀"))
+        );
+        assert!(
+            model.edges[9..]
+                .iter()
+                .all(|edge| edge.label.as_deref() == Some("tail"))
+        );
+
+        #[cfg(feature = "editor-facts")]
+        {
+            let ast = parse_flowchart_ast(source, &meta).unwrap();
+            let facts = editor_facts_from_flowchart_ast(&ast, &OperationControl::new()).unwrap();
+            let labels: Vec<_> = facts
+                .symbols
+                .iter()
+                .filter(|symbol| symbol.detail.as_deref() == Some("flowchart edge label"))
+                .map(|symbol| {
+                    (
+                        symbol.name.as_str(),
+                        &source[symbol.span.start..symbol.span.end],
+                        &source[symbol.selection.start..symbol.selection.end],
+                    )
+                })
+                .collect();
+            assert_eq!(
+                labels,
+                [("雪 😀", "|雪 😀|", "雪 😀"), ("tail", "|tail|", "tail")]
+            );
+            assert!(facts.symbols.iter().all(|symbol| symbol.name != "route"));
+        }
     }
 
     #[test]

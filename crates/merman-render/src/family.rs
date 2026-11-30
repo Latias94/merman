@@ -363,11 +363,7 @@ where
 pub(crate) struct FlowchartFamilyArtifact<'parsed, L> {
     pair: FamilyPair<std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartModel>, L>,
     render_context: std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartRenderContext>,
-    edge_style_plan: crate::svg::FlowchartEdgeStylePlan,
-    prepared_theme: crate::flowchart::FlowchartPreparedTheme,
-    prepared_nodes: Option<crate::svg::FlowchartPreparedNodes>,
-    render_config: crate::svg::FlowchartRenderConfig,
-    svg_label_sidecar: crate::flowchart::FlowchartSvgLabelSidecar,
+    paint: merman_render_flow::preparation::FlowchartPreparedPaint,
 }
 
 #[cfg(any(
@@ -376,22 +372,6 @@ pub(crate) struct FlowchartFamilyArtifact<'parsed, L> {
     feature = "diagram-agentflow"
 ))]
 impl<'parsed, L> FlowchartFamilyArtifact<'parsed, L> {
-    pub(crate) const fn render_config(&self) -> &crate::svg::FlowchartRenderConfig {
-        &self.render_config
-    }
-
-    pub(crate) fn prepared_nodes(&self) -> Result<&crate::svg::FlowchartPreparedNodes> {
-        self.prepared_nodes
-            .as_ref()
-            .ok_or_else(|| Error::InvalidModel {
-                message: "Flowchart node paint was not prepared for SVG".into(),
-            })
-    }
-
-    pub(crate) fn prepared_theme(&self) -> &crate::flowchart::FlowchartPreparedTheme {
-        &self.prepared_theme
-    }
-
     pub(crate) fn pair(
         &self,
     ) -> &FamilyPair<std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartModel>, L> {
@@ -402,12 +382,26 @@ impl<'parsed, L> FlowchartFamilyArtifact<'parsed, L> {
         &self.render_context
     }
 
-    pub(crate) const fn edge_style_plan(&self) -> &crate::svg::FlowchartEdgeStylePlan {
-        &self.edge_style_plan
+    pub(crate) fn svg_request<'a>(
+        &'a self,
+        metadata: &'a PresentationMetadata,
+        layout: merman_render_flow::svg::FlowchartSvgLayout<'a>,
+        swimlane_layout: Option<merman_render_flow::svg::SwimlaneSvgLayout<'a>>,
+    ) -> Result<merman_render_flow::svg::FlowchartSvgModelRequest<'a>> {
+        self.paint.svg_request(
+            crate::flowchart::FlowchartRenderModelRef::new(
+                self.pair.semantic(),
+                self.render_context(),
+            ),
+            metadata,
+            layout,
+            swimlane_layout,
+        )
     }
 
-    pub(crate) fn svg_label_sidecar(&self) -> &crate::flowchart::FlowchartSvgLabelSidecar {
-        &self.svg_label_sidecar
+    #[cfg(all(test, feature = "all-diagrams"))]
+    fn svg_label_sidecar(&self) -> &crate::flowchart::FlowchartSvgLabelSidecar {
+        self.paint.svg_label_sidecar()
     }
 }
 
@@ -1395,18 +1389,16 @@ impl BuiltinFamilyArtifact<'_> {
     fn prepared_math_evidence(&self) -> PreparedMathEvidenceLease {
         match self {
             #[cfg(feature = "diagram-agentflow")]
-            Self::Agentflow { flow, .. } => flow.svg_label_sidecar().prepared_math_evidence(),
+            Self::Agentflow { flow, .. } => flow.paint.prepared_math_evidence(),
             #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-            Self::Flowchart(artifact) => artifact.svg_label_sidecar().prepared_math_evidence(),
+            Self::Flowchart(artifact) => artifact.paint.prepared_math_evidence(),
             #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-            Self::Swimlane(artifact) => artifact.svg_label_sidecar().prepared_math_evidence(),
+            Self::Swimlane(artifact) => artifact.paint.prepared_math_evidence(),
             #[cfg(all(
                 feature = "diagram-swimlane",
                 any(feature = "layout-grid", feature = "layout-layered")
             ))]
-            Self::SwimlaneFlowchart(artifact) => {
-                artifact.svg_label_sidecar().prepared_math_evidence()
-            }
+            Self::SwimlaneFlowchart(artifact) => artifact.paint.prepared_math_evidence(),
             #[cfg(feature = "diagram-sequence")]
             Self::Sequence(artifact) => artifact.layout.math_sidecar().prepared_math_evidence(),
             #[cfg(feature = "diagram-usecase")]

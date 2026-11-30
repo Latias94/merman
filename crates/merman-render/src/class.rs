@@ -5,10 +5,10 @@ use crate::graph_layout::canonical::CanonicalRoutes;
 #[cfg(feature = "layout-shoal")]
 use crate::layout_backend::GraphLayoutBackend;
 use crate::{
-    LayoutExecution, Result, graph_label::FAMILY_CREATE_TEXT_LAYOUT,
-    layout_backend::rootless_layout_providers, model::ClassDiagramLayout,
+    LayoutExecution, Result, layout_backend::rootless_layout_providers, model::ClassDiagramLayout,
 };
 use merman_model::presentation::PresentationConfig;
+use merman_render_core::text::html_label_layout::CreateTextLayoutPolicy;
 #[cfg(all(test, feature = "layout-shoal"))]
 use merman_render_graph::class::ClassTextThemePlan;
 pub(crate) use merman_render_graph::class::class_requires_math;
@@ -26,6 +26,9 @@ mod dagre;
 mod measured;
 #[cfg(feature = "layout-shoal")]
 mod shoal;
+
+// Mermaid measures the interface rect after its shared label helper configures loaded images.
+const INTERFACE_TEXT_LAYOUT: CreateTextLayoutPolicy = CreateTextLayoutPolicy::IntrinsicImages;
 
 #[doc(hidden)]
 #[cfg(feature = "layout-dagre")]
@@ -62,7 +65,7 @@ pub(crate) fn prepare_class_diagram(
         canvas_background: session.canvas_background(),
         measurer: execution.text_measurer(),
         math_renderer: execution.math_renderer(),
-        interface_text_layout: FAMILY_CREATE_TEXT_LAYOUT,
+        interface_text_layout: INTERFACE_TEXT_LAYOUT,
         work_meter: session.work_meter(),
     };
     #[cfg(feature = "layout-shoal")]

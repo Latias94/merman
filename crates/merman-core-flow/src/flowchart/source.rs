@@ -209,7 +209,7 @@ fn build_flowchart_source(
     build.add_statements(&ast, control)?;
     let FlowchartBuildState {
         mut nodes,
-        mut node_index,
+        node_index,
         mut edges,
         ..
     } = build;
@@ -235,7 +235,7 @@ fn build_flowchart_source(
     {
         let mut semantic_ctx = FlowchartSemanticContext {
             nodes: &mut nodes,
-            node_index: &mut node_index,
+            node_index,
             edges: &mut edges,
             subgraphs: &mut builder.subgraphs,
             subgraph_declaration_owners: &builder.declaration_owners,

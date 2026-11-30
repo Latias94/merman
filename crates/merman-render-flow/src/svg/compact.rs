@@ -291,9 +291,7 @@ fn admit_edge(
     }
     let style = ctx.edge_style_plan.edge_for(render_edge.key)?;
     let layout = ctx
-        .layout_edges_by_key
-        .get(&render_edge.key)
-        .copied()
+        .layout_edge(render_edge.key)
         .ok_or_else(|| invalid("missing Flowchart layout edge"))?;
     let materialized = layout.materialized();
     let canonical_axis = ctx.layout.route_contract.is_canonical_axis();
@@ -714,7 +712,7 @@ fn render_scene(
             (Vec2::ZERO, 0.0)
         };
         if !ctx.layout.route_contract.is_canonical_axis()
-            && let Some(solved) = ctx.layout_edges_by_key.get(&edge.key)
+            && let Some(solved) = ctx.layout_edge(edge.key)
             && solved.label().is_some()
         {
             let label_route_work = solved
@@ -769,8 +767,7 @@ fn render_scene(
                 }
                 tips = geometry.tips.map(|tip| tip.map(|tip| tip + translation));
                 let label = ctx
-                    .layout_edges_by_key
-                    .get(&edge.key)
+                    .layout_edge(edge.key)
                     .and_then(|edge| edge.label())
                     .cloned()
                     .map(|mut label| {

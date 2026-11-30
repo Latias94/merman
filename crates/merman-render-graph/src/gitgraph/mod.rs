@@ -9,6 +9,7 @@ mod layout;
 mod model;
 mod native_theme;
 mod svg;
+mod tags;
 mod typography;
 
 use css_binding::GitGraphCssBinding;
@@ -27,10 +28,11 @@ pub fn prepare_gitgraph_diagram(
     native: Option<&FamilyTheme>,
     measurer: &dyn TextMeasurer,
 ) -> Result<(GitGraphDiagramLayout, GitGraphTypographyThemePlan)> {
-    let typography = match native {
+    let mut typography = match native {
         Some(theme) => GitGraphTypographyThemePlan::for_native(config, theme),
         None => GitGraphTypographyThemePlan::resolve(config),
     };
+    typography.measure_native_tags(model, measurer);
     let layout = layout::layout_gitgraph_diagram_typed(model, config, &typography, measurer)?;
     Ok((layout, typography))
 }

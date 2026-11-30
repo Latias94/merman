@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt::Write;
 
-use crate::{Result, svg_output::SvgOutput};
+use crate::{Error, Result, svg_output::SvgOutput};
 
 #[cfg(feature = "svg-css-postprocess")]
 mod css_override;
@@ -155,6 +155,54 @@ pub struct MermaidBaseCss<'a> {
     pub line_color: &'a str,
     pub error_bkg: &'a str,
     pub error_text: &'a str,
+}
+
+/// Restores stylesheet source protected from Mermaid's `#entity;` preprocessing. CSS wants
+/// its original `#` and declaration separator regardless of how the text decoder treats it.
+pub fn decode_mermaid_css_hash_placeholders<'a>(
+    css: &'a str,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<Cow<'a, str>> {
+    const CHECKPOINT_BATCH: usize = 64;
+    for (iteration, character) in css.chars().enumerate() {
+        if iteration.is_multiple_of(CHECKPOINT_BATCH) {
+            checkpoint()?;
+        }
+        if matches!(character, 'ﬂ' | '¶') {
+            let mut decoded = String::new();
+            decoded.try_reserve_exact(css.len()).map_err(|error| {
+                Error::svg_postprocess(
+                    "css-source",
+                    format!("failed to allocate decoded CSS: {error}"),
+                )
+            })?;
+            let mut remaining = css;
+            let mut iteration = 0usize;
+            while let Some(character) = remaining.chars().next() {
+                if iteration.is_multiple_of(CHECKPOINT_BATCH) {
+                    checkpoint()?;
+                }
+                iteration += 1;
+                if let Some(tail) = remaining
+                    .strip_prefix("ﬂ°°")
+                    .or_else(|| remaining.strip_prefix("ﬂ°"))
+                {
+                    decoded.push('#');
+                    remaining = tail;
+                } else if let Some(tail) = remaining.strip_prefix("¶ß") {
+                    decoded.push(';');
+                    remaining = tail;
+                } else {
+                    decoded.push(character);
+                    remaining = &remaining[character.len_utf8()..];
+                }
+            }
+            checkpoint()?;
+            return Ok(Cow::Owned(decoded));
+        }
+    }
+    checkpoint()?;
+    Ok(Cow::Borrowed(css))
 }
 
 /// Writes logical CSS. Use `XmlTextOutput` when embedding it in a `<style>` element.

@@ -12,6 +12,10 @@ use merman_render_core::{
 };
 use serde_json::Value;
 
+use crate::cluster_shell::{
+    ROUGH_CLUSTER_CLASS, ROUGH_CONTAINER_HACHURE_CLASS, ROUGH_CONTAINER_OUTLINE_CLASS,
+};
+
 const KINDS: [&str; 7] = [
     "tool",
     "task",
@@ -26,6 +30,7 @@ pub struct ContainerPalette<'a> {
     borders: &'a [Value],
     backgrounds: &'a [Value],
     look: &'a str,
+    pub(crate) has_swimlane_shells: bool,
 }
 
 impl<'a> ContainerPalette<'a> {
@@ -59,6 +64,7 @@ impl<'a> ContainerPalette<'a> {
             borders,
             backgrounds: colors("bkgColorArray"),
             look,
+            has_swimlane_shells: false,
         }
     }
 
@@ -187,6 +193,11 @@ pub(super) fn write_agentflow_container_css(
 ) -> Result<()> {
     let borders = palette.borders;
     let look = palette.look;
+    let collapsed_class = if look == "handDrawn" {
+        "rough-node"
+    } else {
+        "node"
+    };
     for ordinal in 0..borders.len().saturating_sub(KINDS.len()).max(1) {
         let slot = container_slot(ordinal, borders.len());
         if used.is_some_and(|used| !used.contains(&slot)) {
@@ -196,8 +207,9 @@ pub(super) fn write_agentflow_container_css(
         let expanded = format!(
             r##"#{diagram_id} [data-look="{look}"][data-color-id="color-{slot}"].cluster"##
         );
-        let collapsed =
-            format!(r##"#{diagram_id} [data-look="{look}"][data-color-id="color-{slot}"].node"##);
+        let collapsed = format!(
+            r##"#{diagram_id} [data-look="{look}"][data-color-id="color-{slot}"].{collapsed_class}"##
+        );
         let _ = write!(
             out,
             "{expanded} rect,{collapsed} rect,{expanded} path,{collapsed} path{{{}}}",
@@ -223,6 +235,7 @@ pub(super) fn write_flowchart_container_css(
     let mut fragments = String::new();
     for (index, slot) in slots.enumerate() {
         out.checkpoint()?;
+        let slot_start = out.len();
         let border = container_palette_value(&palette.borders[slot]);
         let background =
             backgrounds.map(|values| container_palette_value(&values[slot % values.len()]));
@@ -242,30 +255,51 @@ pub(super) fn write_flowchart_container_css(
                 format_args!("{prefix}.node {suffix},{prefix}.rough-node {suffix}"),
             )
         };
-        let lane = |fragments: &mut String, suffix: &str| {
-            append_container_fragment(
-                fragments,
-                format_args!(
-                    "{prefix}.swimlane.cluster .swimlane-title{suffix},{prefix}.swimlane.cluster .swimlane-body{suffix}"
-                ),
-            )
-        };
-        let lane_outline = lane(&mut fragments, " path:nth-of-type(2)");
-        let _ = write!(
-            out,
-            "{prefix}.cluster:not(.swimlane) rect{{stroke:{border};{fill}}}{prefix}.cluster:not(.swimlane) path{{stroke:{border};{fill}}}{prefix}.swimlane.cluster rect.swimlane-title,{prefix}.swimlane.cluster rect.swimlane-body{{stroke:{border};{fill}}}{}{{stroke:{border};}}",
-            &fragments[lane_outline],
-            fill = &fragments[fill.clone()],
-        );
-        if let Some(background) = background {
-            let lane_fill = lane(&mut fragments, " path:first-of-type");
-            let _ = write!(out, "{}{{stroke:{background};}}", &fragments[lane_fill]);
+        if palette.has_swimlane_shells {
+            let _ = write!(
+                out,
+                "{prefix}.cluster > rect{{stroke:{border};{fill}}}{prefix}.swimlane.cluster rect.swimlane-title,{prefix}.swimlane.cluster rect.swimlane-body{{stroke:{border};{fill}}}",
+                fill = &fragments[fill.clone()],
+            );
+            if look == "handDrawn" {
+                let _ = write!(
+                    out,
+                    "{prefix}.cluster > g.{ROUGH_CLUSTER_CLASS} > rect,{prefix}.cluster > g.{ROUGH_CLUSTER_CLASS} > path{{stroke:{border};{fill}}}{prefix}.swimlane.cluster > g > .{ROUGH_CONTAINER_OUTLINE_CLASS}{{stroke:{border};}}",
+                    fill = &fragments[fill.clone()],
+                );
+                if let Some(background) = background {
+                    let _ = write!(
+                        out,
+                        "{prefix}.swimlane.cluster > g > .{ROUGH_CONTAINER_HACHURE_CLASS}{{stroke:{background};}}"
+                    );
+                }
+            }
+        } else {
+            // Preserve the Mermaid stylesheet and cascade in browser-facing Flowchart SVG.
+            let lane = |fragments: &mut String, suffix: &str| {
+                append_container_fragment(
+                    fragments,
+                    format_args!(
+                        "{prefix}.swimlane.cluster .swimlane-title{suffix},{prefix}.swimlane.cluster .swimlane-body{suffix}"
+                    ),
+                )
+            };
+            let lane_outline = lane(&mut fragments, " path:nth-of-type(2)");
+            let _ = write!(
+                out,
+                "{prefix}.cluster:not(.swimlane) rect{{stroke:{border};{fill}}}{prefix}.cluster:not(.swimlane) path{{stroke:{border};{fill}}}{prefix}.swimlane.cluster rect.swimlane-title,{prefix}.swimlane.cluster rect.swimlane-body{{stroke:{border};{fill}}}{}{{stroke:{border};}}",
+                &fragments[lane_outline],
+                fill = &fragments[fill.clone()],
+            );
+            if let Some(background) = background {
+                let lane_fill = lane(&mut fragments, " path:first-of-type");
+                let _ = write!(out, "{}{{stroke:{background};}}", &fragments[lane_fill]);
+            }
         }
         let group = collapsed(&mut fragments, ".collapsed-group");
         let group_path = collapsed(&mut fragments, ".collapsed-group path");
         let indicator = collapsed(&mut fragments, ".collapsed-indicator");
         let separator = collapsed(&mut fragments, ".collapsed-separator");
-        let selector_bytes = fragments.len() - fill.len();
         let written = write!(
             out,
             "{},{}{{stroke:{border};{fill}}}{}{{fill:{border};}}{}{{stroke:{border};}}",
@@ -276,12 +310,7 @@ pub(super) fn write_flowchart_container_css(
             fill = &fragments[fill],
         );
         if index == 0 && remaining_slots != 0 && written.is_ok() {
-            // Four selectors use the prefix directly. The fragments contain the other selectors
-            // after the fill declaration. Callers visit slots in ascending order.
-            let per_slot = prefix
-                .len()
-                .saturating_mul(4)
-                .saturating_add(selector_bytes);
+            let per_slot = out.len().saturating_sub(slot_start);
             out.hint_additional_capacity(per_slot.saturating_mul(remaining_slots));
         }
     }

@@ -240,6 +240,11 @@ class WindowsJob:
             wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD
         ]
         self.kernel.SetInformationJobObject.restype = wintypes.BOOL
+        self.kernel.QueryInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        self.kernel.QueryInformationJobObject.restype = wintypes.BOOL
         self.kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
         self.kernel.AssignProcessToJobObject.restype = wintypes.BOOL
         self.kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
@@ -249,7 +254,8 @@ class WindowsJob:
         self.handle = self.kernel.CreateJobObjectW(None, None)
         if not self.handle:
             raise ctypes.WinError(ctypes.get_last_error())
-        limits = ExtendedLimitInformation()
+        self._extended_limits = ExtendedLimitInformation
+        limits = self._extended_limits()
         limits.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
         if not self.kernel.SetInformationJobObject(
             self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)
@@ -257,6 +263,20 @@ class WindowsJob:
             error = ctypes.WinError(ctypes.get_last_error())
             self.close()
             raise error
+
+    def query(self, information_class: int, counters) -> bool:
+        import ctypes
+
+        return bool(self.kernel.QueryInformationJobObject(
+            self.handle, information_class, ctypes.byref(counters), ctypes.sizeof(counters), None
+        ))
+
+    def peak_commit_bytes(self) -> int | None:
+        """Read the aggregate private commit high-water mark of the assigned process tree."""
+        limits = self._extended_limits()
+        if self.query(9, limits):
+            return int(limits.PeakJobMemoryUsed)
+        return None
 
     def assign(self, process: subprocess.Popen[str]) -> None:
         import ctypes
@@ -311,6 +331,7 @@ def run_windows_managed_process(
                 "maximum_resident_set_size_bytes": (
                     int(peak_path.read_text(encoding="ascii")) if peak_path.is_file() else None
                 ),
+                "peak_job_commit_bytes": job.peak_commit_bytes(),
             }
         finally:
             job.close()
@@ -409,6 +430,8 @@ def run_one(
         "timeout_seconds": timeout_seconds,
         "elapsed_seconds": elapsed,
         "maximum_resident_set_size_bytes": peak_memory,
+        **({"peak_job_commit_bytes": completed["peak_job_commit_bytes"]}
+           if timing_format == "windows-peak-working-set" else {}),
         "timing_format": timing_format,
         "report_path": str(report_path.relative_to(ROOT)),
         "report_bytes": len(payload),

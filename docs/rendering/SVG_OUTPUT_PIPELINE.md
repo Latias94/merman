@@ -211,6 +211,13 @@ This conversion targets Mermaid's static selector shapes. Compound suffix select
 pseudo-classes, attribute matching flags, and nested conditional rules remain unchanged; it does
 not provide general CSS3 support.
 
+### Flowchart container palettes
+
+Flowchart keeps Mermaid's container palette stylesheet for browser output. For native exports,
+`resvg_safe` projects the ordinary cluster selector onto the renderer's `data-et="cluster"` role
+before ID rebasing. Swimlane emits separate roles for its outline and hachure paths so the native
+CSS parser can apply the palette to each path.
+
 ### Fallback typography boundary
 
 The fallback stage resolves supported typography against the original SVG and XHTML source context

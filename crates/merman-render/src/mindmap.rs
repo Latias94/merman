@@ -3,6 +3,7 @@
 use merman_model::{
     families::mindmap::MindmapDiagramRenderModel, presentation::PresentationConfig,
 };
+use merman_render_core::text::html_label_layout::CreateTextLayoutPolicy;
 pub(crate) use merman_render_graph::mindmap::MindmapPreparedArtifact;
 use merman_render_graph::mindmap::{
     MindmapLayoutBackend, MindmapLayoutContext, prepare_mindmap_diagram_with_icons,
@@ -58,7 +59,8 @@ pub(crate) fn prepare(
             backend,
             text_measurer: execution.text_measurer(),
             math_renderer: execution.math_renderer(),
-            create_text_layout: crate::graph_label::FAMILY_CREATE_TEXT_LAYOUT,
+            // The HTML math fallback uses Mermaid's shared image sizing.
+            create_text_layout: CreateTextLayoutPolicy::IntrinsicImages,
             work_meter: execution.family.session().work_meter(),
         },
         execution.family.session().icon_registry(),

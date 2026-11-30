@@ -301,7 +301,7 @@ pub(in crate::svg) fn render_flowchart_edge_label(
     let placement = if source_label_empty && !ctx.edge_html_labels {
         None
     } else {
-        ctx.layout_edges_by_key.get(&key).map(|edge| {
+        ctx.layout_edge(key).map(|edge| {
             let position = placements.local_position(key, ctx, origin_x, origin_y);
             if let Some(label) = edge.label() {
                 FlowchartEdgeLabelPlacement::Layout {
@@ -381,7 +381,7 @@ pub(in crate::svg) fn render_swimlane_edge_label_node(
         ctx.default_edge_style,
     )?;
 
-    let Some(layout_edge) = ctx.layout_edges_by_key.get(&key) else {
+    let Some(layout_edge) = ctx.layout_edge(key) else {
         return Ok(());
     };
     let Some(label) = layout_edge.label() else {

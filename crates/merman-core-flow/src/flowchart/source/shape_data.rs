@@ -1,3 +1,4 @@
+use super::super::ast::SHAPE_DATA_CHECKPOINT_INTERVAL;
 use super::{FlowchartAst, Node, StatementEvent, Stmt, TitleKind};
 use merman_core_preprocess::yaml::{
     InlineGridNonfinite, parse_mermaid_inline_yaml_with_root_fields_controlled,
@@ -188,8 +189,16 @@ pub(super) fn prepare_flowchart_shape_data(
     control: &OperationControl,
 ) -> OperationControlResult<HashMap<String, std::result::Result<ShapeDataDocument, String>>> {
     let mut documents = HashMap::new();
+    if let Some(checkpoints) = ast.shape_data_free_checkpoint_count() {
+        // With no documents to prepare, the traversal's only effects are these polls.
+        for _ in 0..checkpoints {
+            control.checkpoint()?;
+        }
+        return Ok(documents);
+    }
+
     for (visited, event) in ast.walk().enumerate() {
-        if visited.is_multiple_of(128) {
+        if visited.is_multiple_of(SHAPE_DATA_CHECKPOINT_INTERVAL) {
             control.checkpoint()?;
         }
         let StatementEvent::Enter(statement) = event else {
@@ -199,7 +208,7 @@ pub(super) fn prepare_flowchart_shape_data(
         match statement {
             Stmt::Chain { node_groups, .. } => {
                 for (index, node) in node_groups.iter().flatten().enumerate() {
-                    if index % 128 == 0 {
+                    if index % SHAPE_DATA_CHECKPOINT_INTERVAL == 0 {
                         control.checkpoint()?;
                     }
                     if let Some(data) = &node.shape_data {

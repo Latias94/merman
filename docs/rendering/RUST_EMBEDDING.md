@@ -292,6 +292,10 @@ builder. A recoverable Layered failure retries with Dagre when the operation can
 toward the operation's layout work limit. Mindmap uses its CoSE-Bilkent default when the source
 and site config omit the root `layout` key.
 
+Shoal can turn horizontal ER, Requirement, and Use Case layouts when a narrow `FitWidth`
+request benefits from a vertical flow. The operation reports the resulting width and whether
+it still overflows the requested container.
+
 With `layout-shoal`, a Rust host that repeatedly lays out flat or compound layered graphs can
 clone an environment created with `SvgEnvironment::with_shoal_scratch_reuse`. This applies to
 natural-width and `FitWidth` layouts. The environment and its clones share one idle slot for up

@@ -93,6 +93,30 @@ impl LineWidthModel<'_> {
         self.finish_builtin(width)
     }
 
+    fn single_plain_html_line_width(self, text: &str, max_width: Option<f64>) -> Option<f64> {
+        if !self.html_text
+            || !matches!(
+                self.source,
+                LineWidthSource::Heuristic(
+                    HeuristicTextWidth::Calibrated | HeuristicTextWidth::Monospace,
+                    _
+                )
+            )
+            || text.is_empty()
+            || !text.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            return None;
+        }
+
+        // An alphanumeric run survives break replacement, whitespace trimming, and the
+        // whole-line candidate unchanged. The planner measures that row with this width model.
+        let width = self.width_px(text);
+        let limit = wrap_width_limit(max_width);
+        // A positive finite width also survives the planner's maximum with zero bit for bit.
+        (width.is_finite() && width > 0.0 && limit.is_none_or(|limit| width <= limit))
+            .then_some(width)
+    }
+
     fn candidate_width_px(
         self,
         width: LineWidthAccumulator,
@@ -910,13 +934,30 @@ impl DeterministicTextMeasurer {
             style,
             html_text: wrap_mode == WrapMode::HtmlLike,
         };
-        let mut layout = match wrapped_text_layout(text, max_width, wrap_mode, &mut width_model) {
-            Ok(layout) => layout,
-            Err(error) => match error {},
+        let single_line_width = width_model.single_plain_html_line_width(text, max_width);
+        let (mut metrics, raw_width) = if let Some(width) = single_line_width {
+            (
+                TextMetrics {
+                    width,
+                    height: 0.0,
+                    line_count: 1,
+                },
+                Some(width),
+            )
+        } else {
+            let layout = match wrapped_text_layout(text, max_width, wrap_mode, &mut width_model) {
+                Ok(layout) => layout,
+                Err(error) => match error {},
+            };
+            (layout.metrics, layout.raw_width)
         };
-        layout.metrics.height = layout.metrics.line_count as f64 * font_size * line_height_factor;
-        (layout.metrics, layout.raw_width)
+        metrics.height = metrics.line_count as f64 * font_size * line_height_factor;
+        (metrics, raw_width)
     }
+}
+
+fn wrap_width_limit(max_width: Option<f64>) -> Option<f64> {
+    max_width.filter(|width| width.is_finite() && *width > 0.0)
 }
 
 fn wrapped_text_layout<W: LineWidthProvider>(
@@ -925,7 +966,7 @@ fn wrapped_text_layout<W: LineWidthProvider>(
     wrap_mode: WrapMode,
     width_model: &mut W,
 ) -> Result<WrappedTextLayout, W::Error> {
-    let max_width = max_width.filter(|width| width.is_finite() && *width > 0.0);
+    let max_width = wrap_width_limit(max_width);
     let break_long_words = matches!(wrap_mode, WrapMode::SvgLike | WrapMode::SvgLikeSingleRun);
     let raw_lines = DeterministicTextMeasurer::normalized_text_lines(text);
     let raw_width = if wrap_mode == WrapMode::HtmlLike || max_width.is_none() {
@@ -1141,6 +1182,131 @@ mod tests {
     use crate::text::{TextMeasurer, TextStyle, WrapMode};
     use std::sync::{Arc, Mutex};
     use unicode_segmentation::UnicodeSegmentation;
+
+    #[cfg(all(feature = "layout-shoal", feature = "resources"))]
+    #[test]
+    fn calibrated_plain_html_line_matches_full_layout_bits() {
+        use super::{
+            CalibratedTextMeasurer, DeterministicProfile, TextMetrics, wrapped_text_layout,
+        };
+
+        let measurer = CalibratedTextMeasurer;
+        let settings = measurer.settings();
+        let bits = |metrics: TextMetrics, raw_width: Option<f64>| {
+            (
+                metrics.width.to_bits(),
+                metrics.height.to_bits(),
+                metrics.line_count,
+                raw_width.map(f64::to_bits),
+            )
+        };
+        for (family, weight, font_style) in [
+            ("Trebuchet MS", "400", "normal"),
+            ("Arial", "600", "italic"),
+            ("monospace", "700", "normal"),
+        ] {
+            for font_size in [
+                -12.5,
+                -0.0,
+                f64::from_bits(1),
+                16.0,
+                16.0_f64.next_up(),
+                37.25,
+                f64::MAX / 128.0,
+            ] {
+                let style = TextStyle {
+                    font_family: Some(family.to_owned()),
+                    font_size,
+                    font_weight: Some(weight.to_owned()),
+                    font_style: Some(font_style.to_owned()),
+                };
+                let mut width_model = LineWidthModel {
+                    font_size: font_size.max(0.0),
+                    source: settings.width_source(&style),
+                    style: &style,
+                    html_text: true,
+                };
+                for text in ["N0", "N499", "AVWiffi12"] {
+                    let width = width_model.width_px(text);
+                    let below = width.next_down();
+                    for (limit, fits) in [
+                        (None, true),
+                        (Some(120.0), width <= 120.0),
+                        (Some(width), true),
+                        (Some(width.next_up()), true),
+                        (Some(below), below <= 0.0),
+                        (Some(-0.0), true),
+                        (Some(f64::NAN), true),
+                        (Some(f64::INFINITY), true),
+                    ] {
+                        assert_eq!(
+                            width_model
+                                .single_plain_html_line_width(text, limit)
+                                .is_some(),
+                            width > 0.0 && fits,
+                            "{style:?}, {text:?}, {limit:?}"
+                        );
+                        let mut full =
+                            wrapped_text_layout(text, limit, WrapMode::HtmlLike, &mut width_model)
+                                .unwrap();
+                        full.metrics.height =
+                            full.metrics.line_count as f64 * width_model.font_size * 1.5;
+                        let (metrics, raw) = measurer.measure_wrapped_with_raw_width(
+                            text,
+                            &style,
+                            limit,
+                            WrapMode::HtmlLike,
+                        );
+                        assert_eq!(
+                            bits(metrics, raw),
+                            bits(full.metrics, full.raw_width),
+                            "{style:?}, {text:?}, {limit:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn calibrated_plain_html_line_refuses_structured_text_and_overflowing_width() {
+        let style = TextStyle::default();
+        let model = LineWidthModel {
+            font_size: style.font_size,
+            source: LineWidthSource::Heuristic(HeuristicTextWidth::Calibrated, style.font_size),
+            style: &style,
+            html_text: true,
+        };
+        for text in [
+            "",
+            " N0",
+            "N0 ",
+            "A V",
+            "A\tV",
+            "A\r\nV",
+            "A<br/>V",
+            "<b>AV</b>",
+            "A&amp;V",
+            "A\u{00a0}V",
+            "A\u{00ad}V",
+            "A-V",
+            "甲V",
+        ] {
+            assert!(
+                model.single_plain_html_line_width(text, None).is_none(),
+                "{text:?}"
+            );
+        }
+        let overflowing = LineWidthModel {
+            source: LineWidthSource::Heuristic(HeuristicTextWidth::Calibrated, f64::MAX),
+            ..model
+        };
+        assert!(
+            overflowing
+                .single_plain_html_line_width("WW", None)
+                .is_none()
+        );
+    }
 
     #[test]
     fn wrapping_uses_estimated_width_instead_of_character_count() {
@@ -1716,11 +1882,9 @@ mod tests {
         let recorded = Arc::clone(&calls);
         let measurer =
             DeterministicTextMeasurer::default().with_width_callback(move |text, style| {
-                recorded
-                    .lock()
-                    .unwrap()
-                    .push((text.to_string(), style.font_size));
-                37.0
+                let mut calls = recorded.lock().unwrap();
+                calls.push((text.to_string(), style.font_size));
+                36.0 + calls.len() as f64
             });
         let style = TextStyle {
             font_size: 99.0,
@@ -1729,6 +1893,20 @@ mod tests {
 
         assert_eq!(measurer.measure("ffi", &style).width, 37.0);
         assert_eq!(&*calls.lock().unwrap(), &[("ffi".to_string(), 99.0)]);
+        calls.lock().unwrap().clear();
+
+        let (metrics, raw) =
+            measurer.measure_wrapped_with_raw_width("ffi", &style, Some(120.0), WrapMode::HtmlLike);
+        assert_eq!(raw, Some(37.0));
+        assert_eq!(metrics.width, 40.0);
+        assert_eq!(metrics.line_count, 1);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert!(
+            calls
+                .iter()
+                .all(|(text, size)| text == "ffi" && *size == 99.0)
+        );
     }
 
     #[test]

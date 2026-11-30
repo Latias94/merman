@@ -46,8 +46,9 @@ pub(super) fn prepare_edges(
     for (edge, plan) in prepared.layout().edges.iter().zip(&measured.edges) {
         options.checkpoint_emit()?;
         let width = stroke_width(plan, measured.connector_width());
+        let stroke_radius = width / 2.0;
         meter.charge(edge.points.len())?;
-        let geometry = routes.paint(edge, Vec2::ZERO, width / 2.0, style, meter)?;
+        let geometry = routes.paint(edge, Vec2::ZERO, stroke_radius, style, meter)?;
         let (path, path_bounds) = if let Some(randomness) = &randomness {
             meter.charge(geometry.path.d.len())?;
             let path =
@@ -99,6 +100,7 @@ pub(super) fn prepare_edges(
             points: geometry.data_points,
             markers,
             paint_bounds,
+            stroke_radius,
         });
     }
     Ok(Some(painted))

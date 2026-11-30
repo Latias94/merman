@@ -114,7 +114,8 @@ impl BlockTypographyThemePlan {
         self.native.as_ref()
     }
 
-    pub(crate) const fn padding(&self) -> f64 {
+    #[doc(hidden)]
+    pub const fn padding(&self) -> f64 {
         self.padding
     }
 

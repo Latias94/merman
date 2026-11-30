@@ -25,12 +25,6 @@ pub(crate) use parity::class_canonical_marker;
 pub(crate) use parity::er_canonical_marker;
 #[cfg(all(feature = "diagram-state", feature = "layout-shoal"))]
 pub(crate) use parity::state_canonical_marker;
-#[cfg(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-swimlane",
-    feature = "diagram-agentflow"
-))]
-pub(crate) use parity::{FlowchartRenderConfig, prepare_flowchart_render_config};
 mod pipeline;
 
 pub use icon_registry::{
@@ -55,7 +49,7 @@ pub use parity::*;
     feature = "diagram-swimlane",
     feature = "diagram-agentflow"
 ))]
-pub(crate) use parity::{FlowchartEdgeStylePlan, FlowchartNodeLayoutView, FlowchartPreparedNodes};
+pub(crate) use parity::{FlowchartEdgeStylePlan, FlowchartNodeLayoutView};
 pub(crate) use parity::{edge_geometry_family_artifact, render_builtin_family_artifact};
 pub(crate) use pipeline::SvgPostprocessExecution;
 pub use pipeline::{

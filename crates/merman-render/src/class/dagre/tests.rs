@@ -1,5 +1,4 @@
-use crate::class::debug_build_class_diagram_dagre_graph;
-use crate::graph_label::FAMILY_CREATE_TEXT_LAYOUT;
+use crate::class::{INTERFACE_TEXT_LAYOUT, debug_build_class_diagram_dagre_graph};
 use crate::layout_backend::{GraphLayoutBackend, rootless_layout_providers};
 use crate::model::ClassNodeLabelPlan;
 use crate::text::DeterministicTextMeasurer;
@@ -69,7 +68,7 @@ fn class_html_prepared_labels_follow_public_layout_and_plan_owners() {
         canvas_background: None,
         measurer: &DeterministicTextMeasurer::default(),
         math_renderer: None,
-        interface_text_layout: FAMILY_CREATE_TEXT_LAYOUT,
+        interface_text_layout: INTERFACE_TEXT_LAYOUT,
         work_meter: &meter,
     }
     .prepare_noncanonical(GraphLayoutBackend::Dagre, rootless_layout_providers(None))

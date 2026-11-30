@@ -77,7 +77,7 @@ pub(super) fn write_definitions(
     let mut cutouts = FxHashMap::default();
     ctx.work_meter.charge(ctx.edge_order.len())?;
     let label_bounds = |key, cached: &FlowchartEdgePathCacheEntry| {
-        let label = ctx.layout_edges_by_key.get(&key)?.label()?;
+        let label = ctx.layout_edge(key)?.label()?;
         let position = labels.local_position(key, ctx, cached.origin_x, cached.origin_y)?;
         (label.width > 0.0 && label.height > 0.0)
             .then(|| Rect::from_center_size((position.x, position.y), (label.width, label.height)))
