@@ -10,6 +10,7 @@ mod markers;
 mod native;
 mod palette;
 mod render;
+mod surface_ink;
 
 pub use render::render_block_diagram_svg_model_with_theme;
 

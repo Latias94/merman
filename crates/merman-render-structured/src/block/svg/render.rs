@@ -5,6 +5,7 @@ use kurbo::{BezPath, Rect, Shape};
 #[cfg(feature = "layout-shoal")]
 use kurbo::{Point, Vec2};
 use merman_model::families::block::BlockEdgeThickness;
+use merman_render_core::theme_svg::edge_label_background::literal_fill;
 use merman_render_core::{
     Bounds, Error, LayoutEdge, LayoutPoint, Result,
     config::DiagramLook,
@@ -28,10 +29,7 @@ use merman_render_core::{
     xml::{escape_attr, escape_attr_into},
 };
 #[cfg(feature = "layout-shoal")]
-use merman_render_core::{
-    svg_output::cutout,
-    theme_svg::edge_label_background::{literal_fill, text_ink_style},
-};
+use merman_render_core::{svg_output::cutout, theme_svg::edge_label_background::text_ink_style};
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::Color;
 use merman_theme_contract::v2::EdgeStyle;
@@ -48,6 +46,10 @@ use super::super::{
 use super::BlockSvgContext;
 use super::markers::{
     BlockMarkerReference, marker_contacts, write_marker_definitions, write_marker_references,
+};
+use super::{
+    markers::{CASING_OUTSET, canonical_bounds, contrast_casing},
+    surface_ink::{CompositeSurface, CompositeSurfaces},
 };
 
 // Mermaid's Block renderer expands the visible group bounds by a fixed five pixels. Block has no
@@ -508,6 +510,23 @@ pub fn render_block_diagram_svg_model_with_theme(
         "render.block.roughjs",
     );
     let node_theme = typography_theme.css_binding();
+    let surface_ink = if native_paint
+        && !hand_drawn_shapes
+        && !model.edges.is_empty()
+        && !model.class_defs.contains_key("block")
+    {
+        let opaque = |ink: &str| literal_fill(ink).is_some_and(|color| color.channels()[3] == 255);
+        typography_theme
+            .surface_ink(options.canvas_background)
+            .filter(|_| opaque(&node_theme.line_color))
+            .map(|mut ink| {
+                ink.markers &= opaque(&node_theme.arrowhead_color);
+                ink
+            })
+    } else {
+        None
+    };
+    let mut composite_surfaces = Vec::new();
     #[cfg(feature = "layout-shoal")]
     let default_node_ink = options
         .shoal
@@ -679,6 +698,21 @@ pub fn render_block_diagram_svg_model_with_theme(
                 .ok_or_else(|| Error::InvalidModel {
                     message: format!("missing Block shape geometry for node `{}`", n.id),
                 })?;
+        if surface_ink.is_some()
+            && let Some(surface) = CompositeSurface::prepare(
+                geometry,
+                node,
+                binding,
+                &model.class_defs,
+                node_theme,
+                options.work_meter,
+            )?
+        {
+            composite_surfaces
+                .try_reserve(1)
+                .map_err(|_| Error::LayoutAllocationFailed { backend: "block" })?;
+            composite_surfaces.push(surface);
+        }
         #[cfg(feature = "layout-shoal")]
         if composite_fill.is_some()
             && let BlockShapeBoundary::Rectangle {
@@ -1077,6 +1111,11 @@ pub fn render_block_diagram_svg_model_with_theme(
         out.checkpoint()?;
     }
 
+    let mut composite_surfaces = if let Some(ink) = surface_ink {
+        CompositeSurfaces::prepare(composite_surfaces, ink.canvas, options.work_meter)?
+    } else {
+        None
+    };
     let edge_style = native.map(|style| style.form.edge_style);
     #[cfg(feature = "layout-shoal")]
     let cutouts = if cutout_labels || canvas_caption.is_some() {
@@ -1188,40 +1227,99 @@ pub fn render_block_diagram_svg_model_with_theme(
         let d = rough_d.as_deref().unwrap_or(d);
         let marker_specs =
             marker_references.map(|marker| marker.and_then(|marker| marker.spec(marker_theme)));
-        let painted_path = if rough_d.is_some() || marker_specs.iter().any(Option::is_some) {
-            options.work_meter.charge_emit_work(d.len().div_ceil(16))?;
-            let path = BezPath::from_svg(d).map_err(|_| Error::InvalidModel {
-                message: format!("invalid painted Block shaft geometry for `{}`", e.id),
-            })?;
-            options.work_meter.charge_emit_work(path.elements().len())?;
-            path_bounds = Some(path.bounding_box());
-            Some(path)
-        } else {
-            None
-        };
         let stroke_width = match native {
             Some(style) => native_stroke_width(style.form.connector_width, e.thickness),
             None if e.thickness == BlockEdgeThickness::Thick => 3.5,
             None => css_stroke_width,
         };
-        if let Some(b) = path_bounds {
-            viewport.include(b, stroke_width / 2.0)?;
-        }
-        let contacts = painted_path.as_ref().map_or([None; 2], marker_contacts);
-        let marker_rects = [0, 1].map(|slot| {
-            let marker = marker_references[slot]?;
-            if let Some(spec) = marker_specs[slot] {
-                let bounds = contacts[slot].and_then(|(point, direction)| {
-                    spec.bounds([point.x, point.y], [direction.x, direction.y])
-                });
-                if bounds.is_none() {
-                    marker_references[slot] = None;
-                }
-                bounds.map(|b| Rect::new(b.min_x, b.min_y, b.max_x, b.max_y))
-            } else {
-                marker.legacy_bounds(marker_positions[slot]?)
+        let canonical_markers = marker_specs.iter().any(Option::is_some);
+        let use_painted_bounds = rough_d.is_some() || canonical_markers;
+        let sample_shaft = if let Some(surfaces) = &composite_surfaces {
+            options.work_meter.charge_emit_work(1)?;
+            let outset = stroke_width / 2.0;
+            outset > 0.0
+                && path_bounds.is_some_and(|bounds| {
+                    surfaces.near_authored_surface(bounds.inflate(outset, outset))
+                })
+        } else {
+            false
+        };
+        let painted_path = if use_painted_bounds || (sample_shaft && !d.is_empty()) {
+            options.work_meter.charge_emit_work(d.len().div_ceil(16))?;
+            let path = BezPath::from_svg(d).map_err(|_| Error::InvalidModel {
+                message: format!("invalid painted Block shaft geometry for `{}`", e.id),
+            })?;
+            options.work_meter.charge_emit_work(path.elements().len())?;
+            if use_painted_bounds {
+                path_bounds = Some(path.bounding_box());
             }
-        });
+            Some(path)
+        } else {
+            None
+        };
+        let shaft_ink = if (sample_shaft || rough_d.is_some() && stroke_width > 0.0)
+            && let (Some(surfaces), Some(path), Some(bounds)) =
+                (&mut composite_surfaces, &painted_path, path_bounds)
+        {
+            let outset = stroke_width / 2.0;
+            surfaces.ink(
+                &node_theme.line_color,
+                bounds.inflate(outset, outset),
+                Some((path, outset)),
+            )?
+        } else {
+            None
+        };
+        let stroke = shaft_ink
+            .map(|(color, _)| color)
+            .filter(|&color| color != node_theme.line_color);
+        let shaft_outline = shaft_ink.and_then(|(_, outline)| outline);
+        let shaft_outset = stroke_width / 2.0 + shaft_outline.map_or(0.0, |_| CASING_OUTSET);
+        if let Some(b) = path_bounds {
+            viewport.include(b, shaft_outset)?;
+        }
+        let contacts = if canonical_markers {
+            painted_path.as_ref().map_or([None; 2], marker_contacts)
+        } else {
+            [None; 2]
+        };
+        let mut marker_rects = [None; 2];
+        for (slot, rect) in marker_rects.iter_mut().enumerate() {
+            let Some(marker) = marker_references[slot] else {
+                continue;
+            };
+            let spec = marker_specs[slot];
+            let contact = contacts[slot];
+            *rect = if let Some(spec) = spec {
+                contact.and_then(|contact| marker.bounds(spec, contact))
+            } else {
+                marker_positions[slot].and_then(|point| marker.legacy_bounds(point))
+            };
+            if spec.is_some() && rect.is_none() {
+                marker_references[slot] = None;
+            }
+            if surface_ink.is_some_and(|ink| ink.markers)
+                && let Some(surfaces) = &mut composite_surfaces
+                && let Some(bounds) = *rect
+            {
+                let survey_bounds = spec.zip(contact).and_then(|(spec, contact)| {
+                    canonical_bounds(spec, contrast_casing(spec), contact)
+                });
+                if let Some((color, outline)) = surfaces.ink(
+                    &node_theme.arrowhead_color,
+                    survey_bounds.unwrap_or(bounds),
+                    None,
+                )? && let Some(color) = literal_fill(color)
+                {
+                    let marker = marker.with_ink(color, outline);
+                    marker_references[slot] = Some(marker);
+                    *rect = spec
+                        .zip(contact)
+                        .and_then(|(spec, contact)| marker.bounds(spec, contact))
+                        .or(*rect);
+                }
+            }
+        }
         for rect in marker_rects.iter().flatten() {
             if native_paint {
                 viewport.include(*rect, 0.0)?;
@@ -1253,7 +1351,7 @@ pub fn render_block_diagram_svg_model_with_theme(
             {
                 // Include the stroke at joins, up to the default SVG miter limit of four half-widths.
                 let outset = stroke_width * 2.0 + 1.0;
-                let holes = if let Some(path) = &painted_path {
+                let holes = if use_painted_bounds && let Some(path) = &painted_path {
                     if cutouts.is_empty() {
                         Vec::new()
                     } else {
@@ -1295,6 +1393,21 @@ pub fn render_block_diagram_svg_model_with_theme(
         };
         #[cfg(not(feature = "layout-shoal"))]
         let shaft_markers = marker_references;
+        if let Some(color) = shaft_outline {
+            options.work_meter.charge_emit_work(d.len().div_ceil(16))?;
+            let _ = write!(
+                &mut out,
+                r#"<path class="merman-block-edge-casing edge-pattern-{pattern}" aria-hidden="true" pointer-events="none" fill="none" stroke="{color}" stroke-width="{}" stroke-linejoin="round" d="{}""#,
+                fmt(2.0 * shaft_outset),
+                escape_attr(d),
+            );
+            #[cfg(feature = "layout-shoal")]
+            if let Some(id) = cutout_id.as_deref() {
+                cutout::write_reference(&mut out, id);
+            }
+            out.push_str("/>");
+            out.checkpoint()?;
+        }
         let _ = write!(
             &mut out,
             r#"<path d="{}" id="{}" class="edge-thickness-{} edge-pattern-{}"#,
@@ -1305,11 +1418,18 @@ pub fn render_block_diagram_svg_model_with_theme(
         );
         if options.shoal {
             out.push_str(r#" flowchart-link""#);
+            if let Some(stroke) = stroke {
+                let _ = write!(&mut out, r#" style="stroke:{};""#, escape_attr(stroke));
+            }
         } else {
             let _ = write!(
                 &mut out,
-                r#" edge-thickness-{thickness} edge-pattern-{pattern} flowchart-link LS-a1 LE-b1" style="undefined;;;undefined""#
+                r#" edge-thickness-{thickness} edge-pattern-{pattern} flowchart-link LS-a1 LE-b1" style="undefined;;;undefined"#
             );
+            if let Some(stroke) = stroke {
+                let _ = write!(&mut out, ";stroke:{};", escape_attr(stroke));
+            }
+            out.push('"');
         }
         out.push_str(r#" data-edge="true" data-et="edge" data-id=""#);
         escape_attr_into(&mut out, &data_id);
@@ -1322,7 +1442,7 @@ pub fn render_block_diagram_svg_model_with_theme(
 
         write_marker_references(&mut out, diagram_id, shaft_markers, &mut used_markers);
         #[cfg(feature = "layout-shoal")]
-        if let Some(id) = cutout_id {
+        if let Some(id) = cutout_id.as_deref() {
             cutout::write_reference(&mut out, id);
         }
         options.checkpoint_emit()?;

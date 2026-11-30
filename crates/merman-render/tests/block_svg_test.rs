@@ -96,6 +96,295 @@ fn native_theme_v2_block_preserves_authored_fill_and_marker_references() {
     );
 }
 
+const BLOCK_SURFACE_CROSSING: &str = r#"block
+  columns 2
+  block:Panel["Panel"]
+    A["Inside"]
+  end
+  B["Outside"]
+  A -- "crossing" <--> B
+"#;
+
+fn block_crossing_shaft<'a, 'input>(
+    svg: &'a roxmltree::Document<'input>,
+) -> roxmltree::Node<'a, 'input> {
+    svg.descendants()
+        .find(|node| node.attribute("data-edge") == Some("true"))
+        .unwrap()
+}
+
+fn block_crossing_marker<'a, 'input>(
+    shaft: roxmltree::Node<'a, 'input>,
+    attribute: &str,
+) -> roxmltree::Node<'a, 'input> {
+    let reference = shaft
+        .attribute(attribute)
+        .unwrap()
+        .strip_prefix("url(#")
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap();
+    let mut definitions = shaft
+        .document()
+        .descendants()
+        .filter(|node| node.attribute("id") == Some(reference));
+    let marker = definitions.next().unwrap();
+    assert!(marker.has_tag_name("marker"));
+    assert!(definitions.next().is_none(), "duplicate {reference}");
+    marker
+}
+
+#[test]
+fn native_block_resolves_composite_ink_without_shoal_placement() {
+    use merman_render::theme::{Appearance, BuiltinPreset, Color};
+
+    let source = format!("{BLOCK_SURFACE_CROSSING}style Panel fill:#101827\n");
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Paper, Some(Appearance::Light))
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap()
+        .with_canvas_background(Color::rgb(238, 238, 238));
+    let output = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(output.svg()).unwrap();
+    let shaft = block_crossing_shaft(&document);
+    let start = block_crossing_marker(shaft, "marker-start");
+    let panel = Color::rgb(16, 24, 39);
+    assert!(
+        start
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .any(|glyph| {
+                glyph
+                    .attribute("stroke")
+                    .and_then(|ink| Color::parse(ink).ok())
+                    .is_some_and(|ink| ink.contrast(panel) >= 3.0)
+            })
+    );
+    assert_eq!(start.attribute("overflow"), Some("visible"));
+    assert!(start.attribute("id").unwrap().contains("-ink-"));
+    assert!(shaft.prev_sibling_element().is_some_and(|path| {
+        path.attribute("class")
+            .is_some_and(|class| class.contains("merman-block-edge-casing"))
+            && path.attribute("d") == shaft.attribute("d")
+    }));
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_block_resolves_crossing_shaft_and_each_terminal_on_authored_composite() {
+    use merman_render::theme::{Appearance, Color};
+
+    for (appearance, canvas, fill) in [
+        (Appearance::Light, "#EEEEEE", "#101827"),
+        (Appearance::Dark, "#191B18", "#EEEEEE"),
+    ] {
+        let canvas = Color::parse(canvas).unwrap();
+        let theme = ThemeCompiler::new()
+            .compile_json(
+                br#"{"schema_version":2,"extends":"paper","form":{"edge_label_bg":"transparent"}}"#,
+                Some(appearance),
+            )
+            .unwrap();
+        let render = |styles: &str| {
+            let source = format!(
+                "---\nconfig: {{layout: shoal, htmlLabels: false}}\n---\n{BLOCK_SURFACE_CROSSING}{styles}"
+            );
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            let session = RenderEnvironment::deterministic()
+                .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+                .unwrap()
+                .with_canvas_background(canvas);
+            family::prepare(
+                parsed.presentation(),
+                &LayoutOptions::headless_svg_defaults(),
+                session,
+            )
+            .unwrap()
+            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+            .unwrap()
+            .svg()
+            .to_owned()
+        };
+        let plain = render("");
+        let styled = render(&format!(
+            "classDef panel fill:{fill},fill-opacity:0.96\nclass Panel panel\n"
+        ));
+        let plain = roxmltree::Document::parse(&plain).unwrap();
+        let styled = roxmltree::Document::parse(&styled).unwrap();
+        let before = block_crossing_shaft(&plain);
+        let shaft = block_crossing_shaft(&styled);
+        assert_eq!(root_view_box(&plain), root_view_box(&styled));
+        let canvas_fill = canvas.to_string();
+        for document in [&plain, &styled] {
+            let background = document
+                .descendants()
+                .find(|node| node.attribute("class") == Some("merman-theme-canvas"))
+                .unwrap();
+            assert_eq!(
+                background.first_element_child().unwrap().attribute("fill"),
+                Some(canvas_fill.as_str()),
+            );
+        }
+        for name in ["d", "data-points", "clip-path", "marker-end"] {
+            assert_eq!(shaft.attribute(name), before.attribute(name), "{name}");
+        }
+        let clip_holes = |edge: roxmltree::Node<'_, '_>| {
+            let reference = edge
+                .attribute("clip-path")
+                .unwrap()
+                .trim_start_matches("url(#")
+                .trim_end_matches(')');
+            edge.document()
+                .descendants()
+                .find(|node| {
+                    node.has_tag_name("clipPath") && node.attribute("id") == Some(reference)
+                })
+                .unwrap()
+                .first_element_child()
+                .unwrap()
+                .attribute("d")
+                .unwrap()
+                .split_once('Z')
+                .unwrap()
+                .1
+                .to_owned()
+        };
+        assert_eq!(clip_holes(shaft), clip_holes(before));
+
+        let start = block_crossing_marker(shaft, "marker-start");
+        let original_start = block_crossing_marker(before, "marker-start");
+        for name in ["refX", "refY", "markerWidth", "viewBox", "orient"] {
+            assert_eq!(
+                start.attribute(name),
+                original_start.attribute(name),
+                "{name}"
+            );
+        }
+        let arrow = start.last_element_child().unwrap();
+        let original_arrow = original_start.first_element_child().unwrap();
+        assert_eq!(arrow.attribute("d"), original_arrow.attribute("d"));
+        let default_ink = Color::parse(original_arrow.attribute("stroke").unwrap()).unwrap();
+        let panel = Color::parse(fill).unwrap().composite(canvas, 0.96);
+        assert!(default_ink.contrast(panel) < 3.0);
+        for backdrop in [panel, canvas] {
+            assert!(
+                start
+                    .children()
+                    .filter(roxmltree::Node::is_element)
+                    .any(|glyph| {
+                        Color::parse(glyph.attribute("stroke").unwrap())
+                            .unwrap()
+                            .contrast(backdrop)
+                            >= 3.0
+                    })
+            );
+        }
+        assert_ne!(start.attribute("id"), original_start.attribute("id"));
+
+        let end = block_crossing_marker(shaft, "marker-end");
+        assert_eq!(end.attribute("id"), Some("merman_block-pointEnd"));
+        assert_eq!(
+            end.first_element_child().unwrap().attribute("stroke"),
+            original_arrow.attribute("stroke")
+        );
+        let casing = shaft.prev_sibling_element().unwrap();
+        assert!(
+            casing
+                .attribute("class")
+                .unwrap()
+                .contains("merman-block-edge-casing")
+        );
+        assert_eq!(casing.attribute("d"), shaft.attribute("d"));
+        assert_eq!(casing.attribute("clip-path"), shaft.attribute("clip-path"));
+        assert!(casing.attribute("marker-start").is_none());
+        let casing_ink = Color::parse(casing.attribute("stroke").unwrap()).unwrap();
+        let shaft_ink = shaft
+            .attribute("style")
+            .and_then(terminal_stroke)
+            .map_or(default_ink, |paint| Color::parse(paint).unwrap());
+        for backdrop in [panel, canvas] {
+            assert!(
+                shaft_ink
+                    .contrast(backdrop)
+                    .max(casing_ink.contrast(backdrop))
+                    >= 3.0
+            );
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn block_surface_ink_preserves_classic_markers_and_explicit_or_unknown_paint() {
+    use merman_render::theme::Color;
+
+    let adapted = render_block_svg_from_text(&format!(
+        "---\nconfig: {{layout: shoal}}\n---\n{BLOCK_SURFACE_CROSSING}style Panel fill:#101827"
+    ));
+    let adapted = roxmltree::Document::parse(&adapted).unwrap();
+    let shaft = block_crossing_shaft(&adapted);
+    let start = block_crossing_marker(shaft, "marker-start");
+    assert_eq!(start.attribute("orient"), Some("auto"));
+    let style = start
+        .first_element_child()
+        .unwrap()
+        .attribute("style")
+        .unwrap();
+    let panel = Color::parse("#101827").unwrap();
+    let contrast = |paint| Color::parse(paint).unwrap().contrast(panel);
+    assert!(
+        contrast(terminal_fill(style).unwrap()).max(contrast(terminal_stroke(style).unwrap()))
+            >= 3.0
+    );
+
+    for (config, surface) in [
+        ("{}", "#101827"),
+        (
+            r#"{layout: shoal, themeVariables: {lineColor: "rgba(78,94,84,0.5)"}}"#,
+            "#101827",
+        ),
+        ("{layout: shoal}", "var(--panel)"),
+    ] {
+        let svg = render_block_svg_from_text(&format!(
+            "---\nconfig: {config}\n---\n{BLOCK_SURFACE_CROSSING}style Panel fill:{surface}"
+        ));
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let shaft = block_crossing_shaft(&doc);
+        assert_eq!(shaft.attribute("style").and_then(terminal_stroke), None);
+        assert!(!svg.contains("merman-block-edge-casing"));
+        assert_eq!(
+            shaft.attribute("marker-start"),
+            Some("url(#merman_block-pointStart)")
+        );
+        assert_eq!(
+            shaft.attribute("marker-end"),
+            Some("url(#merman_block-pointEnd)")
+        );
+        let start = block_crossing_marker(shaft, "marker-start");
+        assert_eq!(start.attribute("orient"), Some("auto"));
+        assert_eq!(
+            start.first_element_child().unwrap().attribute("class"),
+            Some("arrowMarkerPath")
+        );
+        if config.contains("lineColor") {
+            let css = block_stylesheet_text(&svg);
+            assert!(css.contains(".flowchart-link{stroke:rgba(78,94,84,0.5);"));
+        }
+    }
+}
+
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_block_adapts_leaf_and_composite_text_to_authored_opaque_fills() {

@@ -240,12 +240,10 @@ impl BlockNodeTerminalBinding {
         work: &OperationWorkMeter,
     ) -> Result<Option<&'static str>, OperationWorkError> {
         use merman_render_core::{
-            mermaid_style::{parse_style_declaration, visit_parsed_style_declarations},
+            mermaid_style::visit_parsed_style_declarations,
             theme_svg::edge_label_background::{adaptive_text_ink, literal_fill, literal_opacity},
         };
 
-        let properties = ["fill", "opacity", "fill-opacity"];
-        let mut class_paint = [None; 3];
         let mut authored_ink = false;
         work.charge_emit_work(
             classes
@@ -258,6 +256,42 @@ impl BlockNodeTerminalBinding {
         if authored_ink {
             return Ok(None);
         }
+        let Some([fill, opacity, fill_opacity]) =
+            self.surface_styles(classes, definitions, work, true)?
+        else {
+            return Ok(None);
+        };
+        if [opacity, fill_opacity]
+            .into_iter()
+            .flatten()
+            .any(|value| literal_opacity(value) != Some(1.0))
+        {
+            return Ok(None);
+        }
+        Ok(fill
+            .and_then(literal_fill)
+            .and_then(|fill| adaptive_text_ink(fill, default_ink)))
+    }
+}
+
+impl BlockNodeTerminalBinding {
+    /// The effective fill and the two opacity declarations on a Block shell.
+    pub(crate) fn surface_styles<'a>(
+        &'a self,
+        classes: &[String],
+        definitions: &'a indexmap::IndexMap<String, merman_model::families::block::BlockClassDef>,
+        work: &OperationWorkMeter,
+        for_label: bool,
+    ) -> Result<Option<[Option<&'a str>; 3]>, OperationWorkError> {
+        use merman_render_core::mermaid_style::{
+            parse_style_declaration, visit_parsed_style_declarations,
+        };
+
+        let properties = ["fill", "opacity", "fill-opacity"];
+        let mut class_paint = [None; 3];
+        if !for_label {
+            work.charge_emit_work(classes.len())?;
+        }
         for class in ["node", "flowchart-label"]
             .into_iter()
             .chain(classes.is_empty().then_some("default"))
@@ -266,12 +300,14 @@ impl BlockNodeTerminalBinding {
             let Some((order, _, definition)) = definitions.get_full(class) else {
                 continue;
             };
-            for raw in &definition.text_styles {
-                work.charge_emit_work(1 + raw.len().div_ceil(32))?;
-                if parse_style_declaration(raw)
-                    .is_some_and(|style| matches!(style.property(), "color" | "fill" | "all"))
-                {
-                    return Ok(None);
+            if for_label {
+                for raw in &definition.text_styles {
+                    work.charge_emit_work(1 + raw.len().div_ceil(32))?;
+                    if parse_style_declaration(raw)
+                        .is_some_and(|style| matches!(style.property(), "color" | "fill" | "all"))
+                    {
+                        return Ok(None);
+                    }
                 }
             }
             for raw in &definition.styles {
@@ -282,21 +318,19 @@ impl BlockNodeTerminalBinding {
                 let key = style.property();
                 if matches!(
                     key,
-                    "color"
-                        | "all"
-                        | "mask"
-                        | "filter"
-                        | "mix-blend-mode"
-                        | "clip-path"
-                        | "transform"
-                ) {
-                    // These rules also reach the SVG/HTML label wrapper or make its surface
-                    // unknown. Preserve the stylesheet's paint in either case.
+                    "all" | "mask" | "filter" | "mix-blend-mode" | "clip-path" | "transform"
+                ) || (for_label && key == "color")
+                    || (!for_label && matches!(key, "display" | "visibility"))
+                {
                     return Ok(None);
                 }
                 if let Some(slot) = properties.iter().position(|property| *property == key)
                     && class_paint[slot].is_none_or(|(previous, _)| order >= previous)
                 {
+                    if !for_label && style.important() {
+                        // Block's class writer appends its own priority flag.
+                        return Ok(None);
+                    }
                     class_paint[slot] = Some((order, style.value()));
                 }
             }
@@ -312,17 +346,7 @@ impl BlockNodeTerminalBinding {
                 paint[slot] = Some(style.value());
             }
         });
-        let [fill, opacity, fill_opacity] = paint;
-        if [opacity, fill_opacity]
-            .into_iter()
-            .flatten()
-            .any(|value| literal_opacity(value) != Some(1.0))
-        {
-            return Ok(None);
-        }
-        Ok(fill
-            .and_then(literal_fill)
-            .and_then(|fill| adaptive_text_ink(fill, default_ink)))
+        Ok(Some(paint))
     }
 }
 
