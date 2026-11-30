@@ -103,9 +103,9 @@ paint group. Coverage records unresolved ownership and unsupported geometry per 
 | Rule | Findings |
 | --- | --- |
 | A13 | `EXCESSIVE_DETOUR` requires a non-loop shaft over three times its endpoint Manhattan distance and more than 140 units longer, or two reversals on one axis with a demonstrably shorter, clear rectilinear shortcut. `EDGE_THROUGH_OWN_NODE` requires more than 3 continuous units inside a source or target outline after discounting up to 4 units of adjoining terminal contact. |
-| A14 | `CLUSTER_REENTRY` requires a crossing count other than one for a shaft with one member endpoint. `CLUSTER_ESCAPE` requires at least two crossings and an excursion more than 4 units outside the frame when both endpoints are members. `FOREIGN_CLUSTER_CROSSING` requires penetration more than 6 units into a frame that contains neither endpoint. |
+| A14 | `CLUSTER_REENTRY` requires a crossing count other than one for a shaft with one member endpoint. `CLUSTER_ESCAPE` requires a crossing and an excursion more than 4 units outside the frame when both endpoints are members. `FOREIGN_CLUSTER_CROSSING` requires penetration more than 6 units into a frame that contains neither endpoint. |
 | A15 | `ARROW_FLOATING` requires a tip gap greater than `max(3.5, 1.5 × shaft stroke width)`. `ARROW_BURIED` requires penetration greater than `max(4, 0.45 × arrow length)`. `ARROW_MISALIGNED` warns when a tip in contact range points more than 65 degrees from the expected normal. |
-| A16 | `TEXT_OVERFLOWS_NODE` requires a text-box corner more than 2.5 units outside its internal label's node contour. `VIEWBOX_CLIP` requires a node or text extent more than 1.5 units outside the root `viewBox`. |
+| A16 | `TEXT_OVERFLOWS_NODE` requires a visible text-box corner or side more than 2.5 units outside its internal label's node contour. `VIEWBOX_CLIP` requires a node or text extent more than 1.5 units outside the root `viewBox`. |
 | A17 | `NODE_TEXT_CONTRAST` errors below 3:1 and warns below 4.5:1. `TITLE_CONTRAST` errors below 3:1. `EDGE_CONTRAST` errors below 2:1. |
 | A18 | `ROUGH_ROUTE_DRIFT` gives a distance witness for a bidirectional Hausdorff distance over 6 units. `REDUNDANT_SIBLING_CROSSING` requires an interior crossing between edges with the same unordered pair of terminal owners. |
 
@@ -115,8 +115,10 @@ nodes, frames, captions, and neighboring shafts. The penetration check applies t
 requires evidence of continuous ink through the reported run. Unverified compound paths, ambiguous
 ownership, and inconclusive dash placement leave coverage gaps.
 
-A14 counts changes of side across the transformed contour. Tangencies and travel along the border
-do not add a crossing. Depth is the distance to the nearest point on the boundary, measured on the
+A14 counts changes of side across the transformed contour. Tangencies, travel along the border, and
+individual grazing runs within contour sampling tolerance do not add a crossing. The check can use
+an A18-verified ordered route, including any separately verified Architecture wires from its junctions
+to the exterior shaft. Depth is the distance to the nearest point on the boundary, measured on the
 visible part of the excursion. Membership follows SVG ancestry where emitted and otherwise requires a
 geometrically enclosed or disjoint endpoint contour. Overlapping endpoint contours and clips that
 obscure a crossing leave coverage gaps. A route that ends directly on a container boundary has no
@@ -141,9 +143,10 @@ Unsupported positioning, nested SVG viewports, paint effects, and missing outlin
 coverage gaps.
 
 A17 resolves literal CSS colors, supported renderer selectors, and custom properties in the SVG
-cascade. It composites foreground alpha with the underlying painted surfaces and calculates
-WCAG contrast using the three sRGB channels. Transparent hosts and unresolved paint can leave
-coverage gaps. Author-selected colors are measured with the same thresholds.
+cascade. It composites foreground alpha with the underlying paint in drawing order, including
+header and row fills within nodes, and calculates WCAG contrast using the three sRGB channels.
+Unresolved text runs or shaft samples leave partial coverage even when another part of the same
+element can be measured. Author-selected colors are measured with the same thresholds.
 
 A18 compares the transformed pre-sketch shaft in `data-merman-centerline` with the drawn compound
 shaft in both directions. The attribute reflects rounding and terminal setbacks applied before

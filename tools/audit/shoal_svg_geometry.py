@@ -838,11 +838,16 @@ def visible_chains(paths, clips, work, *, boundary=True):
 
 def clipped_fill_points(fill, clips, work):
     """Vertices and intersections on the boundaries of a visible fill."""
+    for path in clipped_fill_paths(fill, clips, work):
+        yield from path
+
+
+def clipped_fill_paths(fill, clips, work):
+    """Continuous boundary paths of a visible fill, without bridging clip gaps."""
     regions = ((fill,), *clips)
     boundary_regions = regions if len(fill.contours) > 1 else clips
     for contour in fill.contours:
-        for path in visible_chains(((*contour, contour[0]),), boundary_regions, work):
-            yield from path
+        yield from visible_chains(((*contour, contour[0]),), boundary_regions, work)
     if not clips or fill.box is None:
         return
     # An intersection can lie wholly inside the subject and inherit all its
@@ -852,5 +857,4 @@ def clipped_fill_points(fill, clips, work):
             work.charge()
             if mask.box and boxes_touch(fill.box, mask.box):
                 for contour in mask.contours:
-                    for path in visible_chains(((*contour, contour[0]),), regions, work):
-                        yield from path
+                    yield from visible_chains(((*contour, contour[0]),), regions, work)

@@ -106,6 +106,19 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(checks["node_text_contrast"]["evaluated"], 1)
         self.assertEqual(checks["edge_contrast"]["status"], "unmeasured")
 
+    def test_a17_uses_secondary_fills_and_reports_unresolved_siblings(self):
+        node = ('<g class="node" data-id="card"><rect width="100" height="80" fill="white"/>'
+                '<rect width="100" height="30" fill="#222"/>'
+                '<text x="10" y="20" fill="white">Title<tspan fill="var(--unknown)">?</tspan></text>'
+                '</g>')
+        panel = ('<g data-et="cluster"><rect y="90" width="50" height="20" fill="white"/></g>')
+        shaft = edge("across", "M10 100 H45 H90")
+        report = self.audit(node + panel + shaft, 'viewBox="0 0 100 110"')
+        self.assertEqual([i for i in report["issues"] if i["rule"] == "A17"], [])
+        checks = report["coverage"]["A17"]["checks"]
+        for check in ("node_text_contrast", "edge_contrast"):
+            self.assertEqual((checks[check]["evaluated"], checks[check]["skipped"]), (1, 1))
+
     def test_a17_luminance_accounts_for_the_blue_channel(self):
         self.assertAlmostEqual(aesthetic.contrast((0, 0, 1), (0, 0, 0)), 2.444)
         self.assertAlmostEqual(aesthetic.contrast((1, 1, 1), (0, 0, 0)), 21)
@@ -167,6 +180,26 @@ class AuditTest(unittest.TestCase):
                 if expected:
                     self.assertAlmostEqual(issues[0]["measurements"]["overflow"], 8.083, delta=.08)
                 self.assertEqual(report["coverage"]["A16"]["checks"]["text_overflow"]["evaluated"], 1)
+
+    def test_text_perimeter_crosses_a_notch_even_with_contained_corners(self):
+        body = ('<g class="node" data-id="notched">'
+                '<path d="M0 0 H35 V22 H65 V0 H100 V60 H0 Z"/>'
+                + html_text(10, 6, 80, 8) + '</g>')
+        for clipped in (False, True):
+            diagram = body
+            if clipped:
+                diagram = (clip("M0 0 H30 V60 H0 Z M70 0 H100 V60 H70 Z") +
+                           body.replace('<foreignObject ', '<foreignObject clip-path="url(#cl)" '))
+            report = self.audit(diagram, 'viewBox="0 0 100 60"')
+            self.assertEqual(report["coverage"]["A16"]["checks"]["text_overflow"]["evaluated"], 1)
+            self.assertEqual("TEXT_OVERFLOWS_NODE" in {i["code"] for i in report["issues"]}, not clipped)
+
+    def test_native_text_rows_resolve_inherited_css_variables(self):
+        body = ('<g class="node" data-id="card"><rect width="100" height="50"/>'
+                '<text style="--size:16px"><tspan x="15" y="30" font-size="var(--local)" '
+                'style="--local:var(--size)">Title</tspan></text></g>')
+        report = self.audit(body, 'viewBox="0 0 100 50"')
+        self.assertEqual(report["coverage"]["A16"]["checks"]["text_overflow"]["evaluated"], 1)
 
     def test_viewbox_checks_nodes_and_all_text_but_external_text_can_leave_its_node(self):
         diagram = ('<g class="node" data-id="host"><rect width="20" height="20"/>'
@@ -481,6 +514,52 @@ class AuditTest(unittest.TestCase):
                 report = self.audit(f'<g transform="translate(200 70) rotate(31)">{diagram}</g>')
                 self.assertEqual([i["code"] for i in report["issues"] if i["rule"] == "A14"], [code] if code else [])
                 self.assertEqual(report["coverage"]["A14"]["checks"]["container_crossings"]["evaluated"], 1)
+
+    def test_container_crossings_discard_only_the_grazing_run(self):
+        frame = ('<g data-et="cluster" data-id="box"><rect width="100" height="100"/>'
+                 + node_rect("a", 10, 40, 10, 20) + node_rect("b", 60, 40, 10, 20) + '</g>'
+                 + node_rect("outside", 140, 40, 10, 20))
+        graze = "M20 50 H100.04 V50.03 H90 Q80 50 75 55"
+        trials = ((graze + " V80 H130 V50 H140", "outside", None, 0),
+                  (graze + " H-20 V80 H130 V50 H140", "outside", "CLUSTER_REENTRY", 3),
+                  ("M20 50 H125", "b", "CLUSTER_ESCAPE", 1))
+        for path, target, code, crossings in trials:
+            with self.subTest(path=path):
+                report = self.audit(frame + edge("route", path, f'data-source="a" data-target="{target}"'))
+                issues = [(i["code"], i["measurements"]["crossings"]) for i in report["issues"] if i["rule"] == "A14"]
+                self.assertEqual(issues, [(code, crossings)] if code else [])
+                self.assertEqual(report["coverage"]["A14"]["checks"]["container_crossings"]["evaluated"], 1)
+
+    def test_container_crossings_recover_ordered_rough_routes_and_measured_junction_wires(self):
+        node = node_rect("a", 10, 40, 10, 20)
+        junction = ('<g class="architecture-junction" data-id="a">'
+                    '<rect x="16" y="46" width="8" height="8"/></g>')
+        target = node_rect("b", 140, 40, 10, 20)
+        attrs = 'data-source="a" data-target="b"'
+        for start, paint, receipt, expected in (
+            (node, "M20 50 H-20 V80 H120 V50 H140", ((20, 50), (-20, 50), (-20, 80), (120, 80), (120, 50), (140, 50)),
+             ["CLUSTER_REENTRY"]),
+            (junction, "M100 50 H140 M20 50 H100", ((100, 50), (140, 50)), []),
+        ):
+            with self.subTest(paint=paint):
+                frame = ('<g data-et="cluster" data-id="box"><rect width="100" height="100"/>' + start + '</g>')
+                if start == node:
+                    paint += " " + paint
+                report = self.audit(frame + target + edge("route", paint, f'{attrs} {route_points(*receipt)}'),
+                                    'aria-roledescription="architecture"')
+                self.assertEqual(report["coverage"]["A18"]["checks"]["rough_route_order"]["evaluated"], 1)
+                self.assertEqual(report["coverage"]["A14"]["checks"]["container_crossings"]["evaluated"], 1)
+                self.assertEqual([i["code"] for i in report["issues"] if i["rule"] == "A14"], expected)
+
+    def test_marker_and_detour_checks_use_a_multicontour_body(self):
+        style = '<style>:root{--tip:#000;}</style>'
+        marker = arrow_marker('refX="10" refY="5" orient="auto" overflow="visible"',
+                              '<g style="--ink:var(--tip)"><path d="M0 0 L10 5 L0 10 Z" fill="var(--ink)"/></g>')
+        body = ('<g class="node" data-id="a"><path d="M0 0 H20 V20 H0 Z M5 5 H15 V15 H5 Z"/></g>'
+                '<g class="node" data-id="b"><path d="M100 0 H140 V40 H100 Z M105 5 H135 V35 H105 Z"/></g>')
+        shaft = edge("route", "M11 10 H94", 'data-source="a" data-target="b" marker-end="url(#arrow)"')
+        report = self.audit(style + marker + body + shaft)
+        self.assertTrue({"ARROW_FLOATING", "EDGE_THROUGH_OWN_NODE"} <= {i["code"] for i in report["issues"]})
 
     def test_container_membership_is_per_outline_and_clipped_crossings_are_unmeasured(self):
         outer = ('<g data-et="cluster" data-id="outer"><rect width="100" height="100"/>'
@@ -1413,6 +1492,33 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(report["issues"], [])
         coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
         self.assertEqual((coverage["evaluated"], coverage["skipped"]), (1, 1))
+
+    def test_a10_wall_touching_divider_is_not_an_outline_even_with_a_thick_stroke(self):
+        report = self.audit('<g class="node" data-look="handDrawn">'
+                            '<path class="merman-rough-outline" stroke="black" stroke-width="12" '
+                            'fill="none" d="M0 0 H100 V50 H0 Z M0 0 L100 12 V50"/></g>')
+        self.assertEqual(report["issues"], [])
+        coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+        self.assertEqual((coverage["evaluated"], coverage["skipped"]), (1, 1))
+
+    def test_a10_marked_pass_counts_the_length_in_the_painted_band(self):
+        shell = ((0, 0), (100, 0), (100, 50))
+        paint = ((0, 0), (100, -4), (100, 50))
+        self.assertTrue(aesthetic.follows_painted_outline(paint, shell, 3, aesthetic.geo.Work(), marked=True))
+        self.assertFalse(aesthetic.follows_painted_outline(paint, shell, 3, aesthetic.geo.Work()))
+
+    def test_a11_caption_ink_expands_nested_html_custom_properties(self):
+        plate = '<rect class="merman-edge-label-background" width="40" height="20" fill="#222"/>'
+        body = ('<g class="edgeLabel">' + plate + '<foreignObject width="40" height="20">'
+                '<div xmlns="http://www.w3.org/1999/xhtml" style="--ink:var(--caption)">'
+                '<span style="color:var(--ink)">label</span></div></foreignObject></g>')
+        for ink, expected in (("white", []), ("#333", ["CAPTION_CONTRAST"])):
+            with self.subTest(ink=ink):
+                path = self.write(f'<style>:root{{--caption:{ink};}}</style>' + body)
+                root, _ = aesthetic.read_svg(path)
+                report = aesthetic.audit_tree(path, root, witnesses={"transparent_captions": True})
+                self.assertEqual([i["code"] for i in report["issues"] if i["rule"] == "A11"], expected)
+                self.assertEqual(report["coverage"]["A11"]["checks"]["transparent_label_contract"]["evaluated"], 1)
 
     def test_rough_marked_inset_pass_with_a_deep_notch_still_needs_closure(self):
         report = self.audit('<g class="node" data-look="handDrawn">'
