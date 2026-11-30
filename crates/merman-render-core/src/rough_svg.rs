@@ -12,6 +12,8 @@ pub mod paths;
 #[doc(hidden)]
 pub use roughr::core::RoughRandomness;
 
+const CENTERLINE_ATTR_PREFIX: &str = r#" data-merman-centerline=""#;
+
 /// Exact shaft supplied to the sketch painter, in the same coordinates as the SVG path.
 /// The layout contacts remain in the separate Mermaid `data-points` attribute.
 #[doc(hidden)]
@@ -19,11 +21,9 @@ pub use roughr::core::RoughRandomness;
 pub struct RoughCenterlineAttribute<'a>(pub Option<&'a str>);
 
 impl RoughCenterlineAttribute<'_> {
-    const PREFIX: &str = r#" data-merman-centerline=""#;
-
     pub fn serialized_len(self) -> usize {
         self.0.map_or(0, |path| {
-            crate::xml::escaped_attr_len(path).saturating_add(Self::PREFIX.len() + 1)
+            crate::xml::escaped_attr_len(path).saturating_add(CENTERLINE_ATTR_PREFIX.len() + 1)
         })
     }
 }
@@ -31,7 +31,7 @@ impl RoughCenterlineAttribute<'_> {
 impl std::fmt::Display for RoughCenterlineAttribute<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(path) = self.0 {
-            formatter.write_str(Self::PREFIX)?;
+            formatter.write_str(CENTERLINE_ATTR_PREFIX)?;
             write!(formatter, "{}\"", crate::xml::escape_attr_display(path))?;
         }
         Ok(())
