@@ -90,7 +90,7 @@ fn er_classic_zero_markers_respect_the_canvas() {
 #[test]
 fn er_shoal_dashed_single_cardinalities_join_the_entity_wall() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use kurbo::{BezPath, ParamCurve, PathSeg, Point};
+    use kurbo::{BezPath, ParamCurve, PathEl, PathSeg, Point, Shape};
     use merman_render::model::LayoutPoint;
 
     for look in ["classic", "neo"] {
@@ -121,8 +121,8 @@ erDiagram
                     .unwrap()
                     .contains("edge-pattern-dashed")
             );
-            let reference = |attribute| {
-                let id = edge
+            let reference = |node: roxmltree::Node<'_, '_>, attribute| {
+                let id = node
                     .attribute(attribute)
                     .unwrap()
                     .strip_prefix("url(#")
@@ -141,11 +141,18 @@ erDiagram
             )
             .unwrap();
             let shaft = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
-            let mask = reference("mask");
-            assert_eq!(mask.attribute("mask-type"), Some("luminance"));
-            let mut holes = mask.children().filter(|shape| shape.has_tag_name("circle"));
-            let hole = holes.next().unwrap();
-            assert!(holes.next().is_none());
+            let clip = reference(edge.parent_element().unwrap(), "clip-path");
+            let clip = clip.first_element_child().unwrap();
+            assert_eq!(clip.attribute("clip-rule"), Some("evenodd"));
+            let frame = BezPath::from_svg(clip.attribute("d").unwrap()).unwrap();
+            let contours: Vec<_> = frame
+                .elements()
+                .split_inclusive(|element| matches!(element, PathEl::ClosePath))
+                .collect();
+            assert_eq!(contours.len(), 2);
+            let center = BezPath::from_vec(contours[1].to_vec())
+                .bounding_box()
+                .center();
             let number = |node: roxmltree::Node<'_, '_>, attribute| {
                 node.attribute(attribute).unwrap().parse::<f64>().unwrap()
             };
@@ -162,7 +169,7 @@ erDiagram
                 ),
             ];
             for (attribute, contact, shaft_end) in terminals {
-                let marker = reference(attribute);
+                let marker = reference(edge, attribute);
                 let x = number(marker, "refX");
                 let wall = if attribute == "marker-start" {
                     0.0
@@ -181,9 +188,9 @@ erDiagram
                 );
                 if let Some(circle) = marker.children().find(|shape| shape.has_tag_name("circle")) {
                     assert_eq!(circle.attribute("fill"), Some("none"));
-                    let center = Point::new(number(hole, "cx"), number(hole, "cy"));
                     let expected = shaft_end + stem.normalize() * number(circle, "r");
                     assert!((center - expected).hypot() < 1e-6);
+                    assert_eq!(frame.winding(center) % 2, 0);
                 }
             }
         }
@@ -200,7 +207,12 @@ fn er_shoal_reveals_the_host_behind_zero_markers_without_a_known_canvas() {
         .descendants()
         .find(|node| node.attribute("data-edge") == Some("true"))
         .unwrap();
-    assert!(edge.attribute("mask").is_some());
+    assert!(
+        edge.parent_element()
+            .unwrap()
+            .attribute("clip-path")
+            .is_some()
+    );
     for circle in document.descendants().filter(|node| {
         node.has_tag_name("circle") && node.parent_element().unwrap().has_tag_name("marker")
     }) {

@@ -1315,21 +1315,6 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 std::borrow::Cow::Borrowed(edge_style.as_str())
             };
 
-            let marker_cutout = if marker_background == "none" {
-                let id = format!("{diagram_id}_er-marker-hole-{edge_index}");
-                zero_markers::write_cutout(
-                    &mut out,
-                    &id,
-                    d,
-                    e,
-                    binding,
-                    uses_canonical_routes,
-                    options.work_meter,
-                )?
-                .then_some(id)
-            } else {
-                None
-            };
             #[cfg(feature = "layout-shoal")]
             let (caption_cutout, separate_caption_markers) = if let (Some(bounds), Some(captions)) =
                 (canonical_paint_bounds, &caption_cutouts)
@@ -1358,6 +1343,21 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             } else {
                 (None, false)
             };
+            let marker_cutout_id;
+            let marker_cutout = if marker_background == "none" {
+                marker_cutout_id = format!("{diagram_id}_er-marker-hole-{edge_index}");
+                zero_markers::open_cutout(
+                    &mut out,
+                    &marker_cutout_id,
+                    d,
+                    e,
+                    binding,
+                    uses_canonical_routes,
+                    options.work_meter,
+                )?
+            } else {
+                zero_markers::MarkerCutout::default()
+            };
 
             // The standard Base64 alphabet is safe in a quoted XML attribute.
             let _ = write!(
@@ -1377,9 +1377,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 points_base64,
                 escape_attr(data_look)
             );
-            if let Some(id) = &marker_cutout {
-                let _ = write!(&mut out, r#" mask="url(#{})""#, escape_attr(id));
-            }
+            marker_cutout.write_mask_reference(&mut out);
             #[cfg(feature = "layout-shoal")]
             if let Some(id) = caption_cutout {
                 cutout::write_reference(&mut out, id);
@@ -1396,9 +1394,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             if separate_caption_markers {
                 out.push_str(" />");
                 cutout::open_marker_carrier(&mut out, d, options.work_meter)?;
-                if let Some(id) = &marker_cutout {
-                    let _ = write!(&mut out, r#" mask="url(#{})""#, escape_attr(id));
-                }
+                marker_cutout.write_mask_reference(&mut out);
             }
             if let Some(marker) = &start_marker_id {
                 let _ = write!(&mut out, r#" marker-start="url(#{})""#, escape_attr(marker));
@@ -1408,6 +1404,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             }
             options.work_meter.checkpoint(OperationPhase::Emit)?;
             out.push_str(" />");
+            marker_cutout.close(&mut out);
             out.checkpoint()?;
         }
     }

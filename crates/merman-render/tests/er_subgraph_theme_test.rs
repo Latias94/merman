@@ -92,13 +92,21 @@ end
             .descendants()
             .filter(|node| node.attribute("data-et") == Some("edge"))
         {
-            let mask = edge
-                .attribute("mask")
+            let (owner, attribute, element) = if layout == "shoal" {
+                (edge.parent_element().unwrap(), "clip-path", "clipPath")
+            } else {
+                (edge, "mask", "mask")
+            };
+            let reference = owner
+                .attribute(attribute)
                 .expect("zero marker reveals the cluster surface");
-            let target = mask.strip_prefix("url(#").unwrap().trim_end_matches(')');
+            let target = reference
+                .strip_prefix("url(#")
+                .unwrap()
+                .trim_end_matches(')');
             assert!(
                 doc.descendants()
-                    .any(|node| node.has_tag_name("mask") && node.attribute("id") == Some(target))
+                    .any(|node| node.has_tag_name(element) && node.attribute("id") == Some(target))
             );
         }
     }

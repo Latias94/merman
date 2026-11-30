@@ -136,7 +136,7 @@ fn er_shoal_hand_draws_table_and_entity_frames_with_seeded_dividers() {
         .find(|node| node.attribute("data-et") == Some("edge"))
         .unwrap();
     assert_eq!(
-        edge.attribute("mask"),
+        edge.parent_element().unwrap().attribute("clip-path"),
         Some("url(#hand-drawn-test_er-marker-hole-0)")
     );
     assert_eq!(
