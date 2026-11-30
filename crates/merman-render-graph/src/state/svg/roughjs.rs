@@ -10,7 +10,7 @@ use std::borrow::Cow;
 
 use merman_render_core::rough_svg::{
     RoughRectSpec, closed_path_d_from_points, element_randomness, mermaid_arc_points,
-    ops_to_svg_path_d, roughjs_circle_path_d, roughjs_paths_for_rect,
+    ops_to_svg_path_d, roughjs_circle_operations, roughjs_rect_operations,
 };
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::rough_svg::{
@@ -45,6 +45,8 @@ impl StateRenderCtx<'_> {
             work_meter: self.work_meter,
             #[cfg(feature = "layout-shoal")]
             shoal,
+            #[cfg(feature = "layout-shoal")]
+            canonical_axis: self.uses_canonical_routes(),
         })
     }
 }
@@ -54,9 +56,19 @@ pub(super) struct StateRoughGeometry<'a> {
     work_meter: &'a OperationWorkMeter,
     #[cfg(feature = "layout-shoal")]
     shoal: bool,
+    #[cfg(feature = "layout-shoal")]
+    canonical_axis: bool,
 }
 
 impl StateRoughGeometry<'_> {
+    fn path_data(&self, ops: &OpSet<f64>) -> String {
+        #[cfg(feature = "layout-shoal")]
+        if self.canonical_axis {
+            return ops_to_compact_svg_path_d(ops);
+        }
+        ops_to_svg_path_d(ops)
+    }
+
     pub(super) fn rough_start_circle_path(&self, diameter: f64) -> Option<String> {
         #[cfg(feature = "layout-shoal")]
         if self.shoal {
@@ -69,7 +81,7 @@ impl StateRoughGeometry<'_> {
             // One contour shares its four cardinal contacts with the routed circle.
             return roughjs_closed_outline(&path, 0.5, self.work_meter, &self.randomness);
         }
-        roughjs_circle_path_d(diameter, &self.randomness)
+        roughjs_circle_operations(diameter, &self.randomness).map(|ops| self.path_data(&ops))
     }
 
     pub(super) fn rough_fork_join_paths(&self, w: f64, h: f64) -> Option<(String, String)> {
@@ -100,7 +112,7 @@ impl StateRoughGeometry<'_> {
         if self.shoal {
             return self.shoal_rough_shape_paths(&mermaid_rounded_rect_path_data(w, h, 0.0));
         }
-        roughjs_paths_for_rect(RoughRectSpec {
+        let (fill, stroke) = roughjs_rect_operations(RoughRectSpec {
             x: -w / 2.0,
             y: -h / 2.0,
             w,
@@ -109,7 +121,8 @@ impl StateRoughGeometry<'_> {
             work_meter: self.work_meter,
             phase: OperationPhase::Emit,
             randomness: &self.randomness,
-        })
+        })?;
+        Some((self.path_data(&fill), self.path_data(&stroke)))
     }
 
     pub(super) fn rough_rounded_rect_paths(
@@ -122,12 +135,13 @@ impl StateRoughGeometry<'_> {
         if self.shoal {
             return self.shoal_rough_shape_paths(&shoal_rounded_rect_path_data(w, h, radius));
         }
-        mermaid_rough_paths_for_svg_path(
+        let (fill, stroke) = mermaid_rough_operations_for_svg_path(
             &mermaid_rounded_rect_path_data(w, h, radius),
             1.3,
             "0 0",
             &self.randomness,
-        )
+        )?;
+        Some((self.path_data(&fill), self.path_data(&stroke)))
     }
 
     pub(super) fn rough_closed_path(
@@ -140,7 +154,13 @@ impl StateRoughGeometry<'_> {
         if self.shoal {
             return self.shoal_rough_shape_paths(path);
         }
-        mermaid_rough_paths_for_svg_path(path, stroke_width, stroke_dasharray, &self.randomness)
+        let (fill, stroke) = mermaid_rough_operations_for_svg_path(
+            path,
+            stroke_width,
+            stroke_dasharray,
+            &self.randomness,
+        )?;
+        Some((self.path_data(&fill), self.path_data(&stroke)))
     }
 
     #[cfg(feature = "layout-shoal")]
@@ -304,12 +324,12 @@ fn mermaid_choice_diamond_path_data(w: f64, h: f64) -> String {
     closed_path_d_from_points(&points)
 }
 
-fn mermaid_rough_paths_for_svg_path(
+fn mermaid_rough_operations_for_svg_path(
     svg_path_data: &str,
     stroke_width: f32,
     stroke_dasharray: &str,
     randomness: &RoughRandomness,
-) -> Option<(String, String)> {
+) -> Option<(OpSet<f64>, OpSet<f64>)> {
     let mut dash0: Option<f32> = None;
     let mut dash1: Option<f32> = None;
     for t in stroke_dasharray
@@ -394,10 +414,7 @@ fn mermaid_rough_paths_for_svg_path(
     let stroke_opset =
         roughr::renderer::svg_normalized_segments::<f64>(&normalized_segments, &mut options);
 
-    Some((
-        ops_to_svg_path_d(&fill_opset),
-        ops_to_svg_path_d(&stroke_opset),
-    ))
+    Some((fill_opset, stroke_opset))
 }
 
 #[cfg(test)]
