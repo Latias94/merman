@@ -944,7 +944,7 @@ fn strict_and_lenient_failures_retain_their_actual_preprocessing_boundaries() {
     let malformed = "---\ntitle: unfinished\nflowchart TD\nA-->B";
     assert!(matches!(
         engine.parse_diagram_sync(malformed, ParseOptions::lenient()),
-        Err(Error::MalformedFrontMatter)
+        Err(Error::MalformedFrontMatter { .. })
     ));
     let recoverable = "%%{init: {\"flowchart\": \nflowchart TD\nA-->B\n";
     assert!(matches!(

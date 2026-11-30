@@ -23,7 +23,9 @@ use merman_model::json::{
     JSON_OBJECT_ENTRY_CHARGE_BYTES, JSON_VALUE_CHARGE_BYTES, clone_value_nonrecursive,
     drop_value_nonrecursive,
 };
-use merman_model::{MAX_DIAGRAM_NESTING_DEPTH, OperationControl, OperationControlResult};
+use merman_model::{
+    MAX_DIAGRAM_NESTING_DEPTH, OperationControl, OperationControlResult, SourceSpan,
+};
 use serde_json::{Map, Number, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::size_of;
@@ -111,6 +113,8 @@ pub struct YamlConfigKeyEvidence {
 
 pub struct YamlValueCapture {
     pub value: Result<Value, String>,
+    /// Location of a scanner error in the YAML input, when available.
+    pub error_span: Option<SourceSpan>,
     pub collection_text: YamlCollectionText,
     pub grid_placements: Option<GridPlacementsSource>,
     #[cfg(feature = "yaml-editor")]
@@ -348,6 +352,7 @@ fn parse_yaml_controlled(
             value: Err(format!(
                 "YAML input exceeds the safe parser budget of {max_input_bytes} bytes"
             )),
+            error_span: None,
             collection_text: YamlCollectionText::new(),
             grid_placements: None,
             #[cfg(feature = "yaml-editor")]
@@ -380,12 +385,25 @@ fn parse_yaml_controlled(
     if let Err(error) = scan {
         #[cfg(feature = "yaml-editor")]
         let (keys, _) = builder.take_capture();
-        let message = match error {
-            YamlEventScanError::Parser(error) => error.to_string(),
-            YamlEventScanError::Value(message) => message,
+        let (message, error_span) = match error {
+            YamlEventScanError::Parser(error) => {
+                let span = error.marker().byte_offset().and_then(|offset| {
+                    let length = input.get(offset..)?.chars().next().map_or(0, |character| {
+                        if matches!(character, '\r' | '\n') {
+                            0
+                        } else {
+                            character.len_utf8()
+                        }
+                    });
+                    Some(SourceSpan::new(offset, offset + length))
+                });
+                (error.to_string(), span)
+            }
+            YamlEventScanError::Value(message) => (message, None),
         };
         return Ok(YamlValueCapture {
             value: Err(message),
+            error_span,
             collection_text: YamlCollectionText::new(),
             grid_placements: None,
             #[cfg(feature = "yaml-editor")]
@@ -577,6 +595,7 @@ fn project_yaml_capture(
     };
     Ok(YamlValueCapture {
         value,
+        error_span: None,
         collection_text,
         grid_placements,
         #[cfg(feature = "yaml-editor")]

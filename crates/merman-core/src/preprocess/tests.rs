@@ -469,7 +469,7 @@ fn frontmatter_depth_rejects_actual_flow_and_block_collections() {
             preprocess_builtin_semantic_controlled(&input, Some("error"), &OperationControl::new())
                 .expect("active operation")
                 .expect_err("real collection depth remains bounded by the YAML parser");
-        let Error::InvalidFrontMatterYaml { message } = error else {
+        let Error::InvalidFrontMatterYaml { message, .. } = error else {
             panic!("unexpected frontmatter error: {error}");
         };
         assert!(

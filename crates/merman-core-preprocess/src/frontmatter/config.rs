@@ -33,6 +33,8 @@ use std::sync::OnceLock;
 pub struct DecodedFrontmatter<'a> {
     pub full: FrontmatterByteSpan,
     pub result: Result<FrontmatterFields, String>,
+    /// Scanner error range in the input to this decoder.
+    pub error_span: Option<SourceSpan>,
     /// Grid placement order and key ranges in this decoder's input.
     pub grid_placements: Option<GridPlacementsSource>,
     #[cfg(feature = "yaml-editor")]
@@ -193,6 +195,22 @@ fn decode_frontmatter_impl<'a>(
         })
         .collect();
 
+    let error_span = match captured.error_span {
+        Some(span) => {
+            let mapped = frontmatter_source_mapping(&yaml_input, body, location, control)?;
+            mapped
+                .as_ref()
+                .unwrap_or(&yaml_input)
+                .try_map_span_to_body(span)
+                .map(|span| {
+                    SourceSpan::new(
+                        location.body.start + span.start,
+                        location.body.start + span.end,
+                    )
+                })
+        }
+        None => None,
+    };
     let result = match frontmatter_fields_from_yaml_value(captured.value) {
         Ok(fields) => {
             if let Err(cancelled) = control.checkpoint() {
@@ -238,6 +256,7 @@ fn decode_frontmatter_impl<'a>(
         insert_order,
         grid_placements,
         result,
+        error_span,
     }))
 }
 
@@ -348,6 +367,19 @@ fn map_frontmatter_yaml_span_to_preprocessed_source(
     ))
 }
 
+fn frontmatter_source_mapping<'a>(
+    yaml_input: &FrontmatterYamlInput<'_>,
+    body: &'a str,
+    location: FrontmatterBlockLocation<'a>,
+    control: &OperationControl,
+) -> OperationControlResult<Option<FrontmatterYamlInput<'a>>> {
+    if !location.indent.is_empty() && matches!(yaml_input, FrontmatterYamlInput::Plain(_)) {
+        dedented_frontmatter_yaml_input_controlled(body, location.indent, true, control).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 fn map_grid_placement_spans_controlled(
     placements: &mut GridPlacementsSource,
     yaml_input: &FrontmatterYamlInput<'_>,
@@ -355,19 +387,7 @@ fn map_grid_placement_spans_controlled(
     location: FrontmatterBlockLocation<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
-    // Plain decoding dedents without a source map. Reuse the controlled dedent mapping for
-    // indented Grid frontmatter after YAML has succeeded.
-    let mapped =
-        if !location.indent.is_empty() && matches!(yaml_input, FrontmatterYamlInput::Plain(_)) {
-            Some(dedented_frontmatter_yaml_input_controlled(
-                body,
-                location.indent,
-                true,
-                control,
-            )?)
-        } else {
-            None
-        };
+    let mapped = frontmatter_source_mapping(yaml_input, body, location, control)?;
     let source = mapped.as_ref().unwrap_or(yaml_input);
     for (index, span) in placements.key_spans_mut().enumerate() {
         if index.is_multiple_of(64) {

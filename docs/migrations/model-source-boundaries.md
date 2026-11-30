@@ -60,6 +60,11 @@ let engine = MermaidEngine::new()
 
 Custom full parser callbacks now receive `&SourcePresentationMetadata`. Completed parse results expose shared `PresentationMetadata` with immutable `PresentationConfig`. Inspect its values and ownership through read-only queries. A completed configuration is not a mutable source builder; change the source engine configuration and parse again when the source environment changes.
 
+`Error::MalformedFrontMatter { span }` identifies an unclosed opening fence.
+`Error::InvalidFrontMatterYaml { message, span }` carries the YAML scanner location when available.
+Both optional spans are UTF-8 byte ranges in the original input, including any BOM and indentation.
+Use `{ .. }` when matching either variant by kind alone.
+
 For current native themes, compile a Theme v2 document and attach the result to the render request or render session. Source parsing uses `SourcePresentationConfig`. The same parsed source can then be drawn in multiple appearances. See the [native theme guide](../rendering/custom-diagram-themes.md).
 
 ## Pass presentation data to graphical consumers

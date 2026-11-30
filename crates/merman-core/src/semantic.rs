@@ -241,6 +241,9 @@ impl SemanticParser {
                 }
             };
             let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(error) = pre.unclosed_frontmatter_controlled(control)? {
+                    return Ok(Err(error));
+                }
                 let diagram_type = match diagram_type {
                     Some(diagram_type) => diagram_type,
                     None => match crate::detect::detect_builtin_precleaned_controlled(
@@ -447,8 +450,8 @@ impl SemanticParser {
                 Err(Error::DetectType(_)) if missing_is_none => return Ok(Ok(None)),
                 Err(error) => return Ok(Err(error)),
             };
-            if pre.code().trim_start().starts_with("---") {
-                return Ok(Err(Error::MalformedFrontMatter));
+            if let Some(error) = pre.unclosed_frontmatter_controlled(&control)? {
+                return Ok(Err(error));
             }
             let diagram_type =
                 match crate::detect::detect_builtin_precleaned_controlled(pre.code(), &control)? {
@@ -502,6 +505,9 @@ impl SemanticParser {
                 Ok(pre) => pre,
                 Err(error) => return Ok(Err(error)),
             };
+            if let Some(error) = pre.unclosed_frontmatter_controlled(control)? {
+                return Ok(Err(error));
+            }
             let diagram_type = match diagram_type {
                 Some(diagram_type) => diagram_type,
                 None => {
@@ -599,10 +605,6 @@ impl SemanticParser {
         control: &OperationControl,
     ) -> OperationControlResult<Result<(SemanticMetadata, crate::PreprocessedSource)>> {
         control.checkpoint()?;
-        if pre.code().trim_start().starts_with("---") {
-            return Ok(Err(Error::MalformedFrontMatter));
-        }
-
         let upstream_defaults = crate::generated::upstream_default_config();
         let admitted_source =
             crate::config::source_filtered_overrides(&self.site_config, &pre.config, control)?;

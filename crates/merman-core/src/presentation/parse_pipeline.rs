@@ -1007,8 +1007,8 @@ impl<'a> ParsePipeline<'a> {
         control: &OperationControl,
     ) -> OperationControlResult<Result<(PreprocessedSource, SourcePresentationMetadata)>> {
         control.checkpoint()?;
-        if pre.code().trim_start().starts_with("---") {
-            return Ok(Err(Error::MalformedFrontMatter));
+        if let Some(error) = pre.unclosed_frontmatter_controlled(control)? {
+            return Ok(Err(error));
         }
 
         let mut config = match OperationConfigBuilder::new(self.engine, &pre.config, control)? {

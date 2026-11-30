@@ -416,11 +416,11 @@ pub(crate) fn core_error_candidate(
                 parse_location: Some(projection.location),
             }
         }
-        CoreError::MalformedFrontMatter => CoreErrorCandidate {
-            candidate: rule_candidate(
+        CoreError::MalformedFrontMatter { span } => CoreErrorCandidate {
+            candidate: frontmatter_error_candidate(
                 MALFORMED_FRONT_MATTER_RULE,
-                AnalysisStatus::ParseError,
-                CoreError::MalformedFrontMatter.to_string(),
+                error.to_string(),
+                *span,
                 source_map,
             ),
             diagram_type: None,
@@ -436,11 +436,11 @@ pub(crate) fn core_error_candidate(
             diagram_type: None,
             parse_location: None,
         },
-        CoreError::InvalidFrontMatterYaml { message } => CoreErrorCandidate {
-            candidate: rule_candidate(
+        CoreError::InvalidFrontMatterYaml { message, span } => CoreErrorCandidate {
+            candidate: frontmatter_error_candidate(
                 INVALID_FRONT_MATTER_YAML_RULE,
-                AnalysisStatus::ParseError,
                 format!("invalid YAML front-matter: {message}"),
+                *span,
                 source_map,
             ),
             diagram_type: None,
@@ -455,6 +455,21 @@ pub(crate) fn core_error_candidate(
             diagram_type: None,
             parse_location: None,
         },
+    }
+}
+
+fn frontmatter_error_candidate(
+    descriptor: RuleDescriptor,
+    message: String,
+    span: Option<merman_model::SourceSpan>,
+    source_map: &SourceMap,
+) -> DiagnosticCandidate {
+    match span.and_then(|span| source_map.span(span.start, span.end).ok()) {
+        Some(span) => {
+            rule_candidate_without_default_span(descriptor, AnalysisStatus::ParseError, message)
+                .with_span(span)
+        }
+        None => rule_candidate(descriptor, AnalysisStatus::ParseError, message, source_map),
     }
 }
 

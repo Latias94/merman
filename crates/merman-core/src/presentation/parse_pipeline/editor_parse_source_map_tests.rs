@@ -953,16 +953,16 @@ fn public_and_render_entrypoints_do_not_reprocess_late_frontmatter() {
     assert!(preprocessed.title.is_none());
     assert!(matches!(
         engine.parse_metadata_sync(input),
-        Err(Error::MalformedFrontMatter)
+        Err(Error::MalformedFrontMatter { .. })
     ));
     for options in [ParseOptions::strict(), ParseOptions::lenient()] {
         assert!(matches!(
             engine.parse_diagram_for_render_model_sync(input, options),
-            Err(Error::MalformedFrontMatter)
+            Err(Error::MalformedFrontMatter { .. })
         ));
         assert!(matches!(
             engine.parse_diagram_for_render_model_with_type_sync("flowchart-v2", input, options),
-            Err(Error::MalformedFrontMatter)
+            Err(Error::MalformedFrontMatter { .. })
         ));
     }
 }
@@ -985,7 +985,7 @@ fn render_rejects_a_second_frontmatter_block() {
         .parse_diagram_for_render_model_sync(input, ParseOptions::strict())
         .expect_err("render preprocessing must leave the second block visible");
 
-    assert!(matches!(error, crate::Error::MalformedFrontMatter));
+    assert!(matches!(error, crate::Error::MalformedFrontMatter { .. }));
 }
 
 #[test]

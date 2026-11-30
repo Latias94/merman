@@ -647,7 +647,10 @@ pub(super) fn process_frontmatter_controlled(
         Ok(parsed) => parsed,
         Err(message) => {
             return Ok(FrontmatterCapture {
-                result: Err(Error::InvalidFrontMatterYaml { message }),
+                result: Err(Error::InvalidFrontMatterYaml {
+                    message,
+                    span: decoded.error_span,
+                }),
                 full: Some(decoded.full),
                 #[cfg(feature = "editor-facts")]
                 body: Some(decoded.body),

@@ -161,6 +161,21 @@ impl PreprocessResult {
     pub fn code(&self) -> &str {
         self.source.text()
     }
+
+    pub(crate) fn unclosed_frontmatter_controlled(
+        &self,
+        control: &OperationControl,
+    ) -> OperationControlResult<Option<Error>> {
+        let code = self.code();
+        let trimmed = code.trim_start();
+        if !trimmed.starts_with("---") {
+            return Ok(None);
+        }
+        let start = code.len() - trimmed.len();
+        self.source.prepare_span_mapping_controlled(control)?;
+        let span = self.source.try_map_span(SourceSpan::new(start, start + 3));
+        Ok(Some(Error::MalformedFrontMatter { span }))
+    }
 }
 
 pub(crate) fn select_family_parser_source_controlled(
@@ -357,7 +372,13 @@ fn finish_source_capture_controlled(
             };
             (processed.title, processed.config, grid_source)
         }
-        Err(error) => {
+        Err(mut error) => {
+            if let Error::InvalidFrontMatterYaml { span, .. } = &mut error
+                && let Some(local_span) = *span
+            {
+                source.prepare_span_mapping_controlled(control)?;
+                *span = source.try_map_span(local_span);
+            }
             control.checkpoint()?;
             #[cfg(feature = "editor-facts")]
             {
