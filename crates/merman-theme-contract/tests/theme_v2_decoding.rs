@@ -48,6 +48,8 @@ fn reordered_fields_keep_the_same_theme_and_wire_shape() {
         document,
         serde_json::from_slice::<ThemeDocumentV2>(ordered).unwrap()
     );
+    let encoded = serde_json::to_vec(&document).unwrap();
+    assert_eq!(document, compiler.parse_json(&encoded).unwrap());
 
     let wire = serde_json::to_value(compiler.compile(&document, None).unwrap()).unwrap();
     assert_eq!(wire["roles"]["canvas"]["kind"], "linear_gradient");
@@ -67,6 +69,19 @@ fn reordered_fields_keep_the_same_theme_and_wire_shape() {
             {"dx": 1.0, "dy": 2.0, "blur": 0.0, "color": "#000000", "opacity": 1.0}
         ]}),
     );
+}
+
+#[cfg(not(feature = "presets"))]
+#[test]
+fn expansion_uses_the_compiler_error_when_presets_are_disabled() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler
+        .parse_json(br#"{"schema_version":2,"extends":"studio"}"#)
+        .unwrap();
+    let compile_error = compiler.compile(&document, None).unwrap_err();
+    let expand_error = document.expand().unwrap_err();
+    assert_eq!(expand_error.path(), Some("extends"));
+    assert_eq!(expand_error.to_string(), compile_error.to_string());
 }
 
 #[test]

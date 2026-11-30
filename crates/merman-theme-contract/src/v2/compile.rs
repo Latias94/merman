@@ -345,7 +345,7 @@ impl ThemeCompiler {
 }
 
 #[cfg(feature = "presets")]
-fn load_base(id: &str) -> Result<&'static ThemeDocumentFields, ThemeError> {
+pub(super) fn load_base(id: &str) -> Result<&'static ThemeDocumentFields, ThemeError> {
     let preset = BuiltinPreset::from_id(id)
         .ok_or_else(|| ThemeError::invalid("extends", format!("unknown built-in preset `{id}`")))?;
     let document = &preset.document()?.fields;
@@ -360,7 +360,7 @@ fn load_base(id: &str) -> Result<&'static ThemeDocumentFields, ThemeError> {
 }
 
 #[cfg(not(feature = "presets"))]
-fn load_base(id: &str) -> Result<&'static ThemeDocumentFields, ThemeError> {
+pub(super) fn load_base(id: &str) -> Result<&'static ThemeDocumentFields, ThemeError> {
     Err(ThemeError::invalid(
         "extends",
         format!("built-in preset `{id}` requires the `presets` feature"),

@@ -1,5 +1,5 @@
 use merman_theme_contract::v2::{
-    Appearance, BuiltinPreset, Color, Paint, ResolvedThemeV2, ThemeCompiler, ThemeNotice,
+    Appearance, BuiltinPreset, Color, Elevation, Paint, ResolvedThemeV2, ThemeCompiler, ThemeNotice,
 };
 use serde_json::{Value, json};
 
@@ -48,6 +48,101 @@ fn builtin_presets_match_reference_colors_in_every_appearance() {
     }
     assert_eq!(appearances, 19);
     assert_eq!(appearances, reference.len());
+}
+
+#[test]
+fn minimal_templates_expand_to_the_same_theme_in_every_preset_appearance() {
+    let compiler = ThemeCompiler::new().with_strict_contrast(true);
+    for &preset in BuiltinPreset::ALL {
+        let template = preset.minimal_document();
+        assert_eq!(
+            serde_json::to_value(&template).unwrap(),
+            json!({
+                "$schema": "https://merman.dev/schemas/theme-v2.schema.json",
+                "schema_version": 2,
+                "extends": preset,
+                "seed": {},
+                "typography": {},
+                "form": {}
+            }),
+        );
+        let expanded = template.clone().expand().unwrap();
+        assert_eq!(expanded.extends(), None);
+        assert_eq!(
+            preset.supported_appearances(),
+            expanded.appearances().collect::<Vec<_>>()
+        );
+        let encoded = serde_json::to_vec(&expanded).unwrap();
+        let decoded = compiler.parse_json(&encoded).unwrap();
+        assert_eq!(decoded, expanded, "{preset}");
+        for appearance in
+            std::iter::once(None).chain(preset.supported_appearances().iter().copied().map(Some))
+        {
+            let expected = compiler.compile(&template, appearance).unwrap();
+            let actual = compiler.compile(&decoded, appearance).unwrap();
+            assert_eq!(actual, expected, "{preset}: {appearance:?}");
+            let builtin = compiler.compile_preset(preset, appearance).unwrap();
+            assert_eq!(actual.contrast_rows(), builtin.contrast_rows(), "{preset}");
+        }
+    }
+}
+
+#[test]
+fn expansion_keeps_layer_precedence_and_ordered_family_overrides() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler
+        .parse_json(br##"{
+            "schema_version": 2,
+            "extends": "paper-cut",
+            "id": "custom-paper",
+            "default_appearance": "dark",
+            "seed": {"accent": "#28619A"},
+            "roles": {"text.muted": "#5A4A46"},
+            "typography": {"base_size_px": 16},
+            "form": {"elevation": "flat", "chart": {"line_markers": false}},
+            "appearances": {
+                "light": {"canvas": {"padding_px": 6}, "data": {"fill_ink": "auto"}},
+                "dark": {
+                    "seed": {"canvas": "#121822", "ink": "#EFF2F8", "accent": "#74ADEF"},
+                    "roles": {"text.muted": "#B0C4D4"},
+                    "elevation": {"kind": "glow", "color": "#2288FF", "blur": 4}
+                }
+            },
+            "overrides": [
+                {"families": ["pie"], "form": {"chart": {"pie_opacity": 0.9}}},
+                {"families": ["pie"], "appearance": "light", "form": {"chart": {"pie_opacity": 0.8}}}
+            ]
+        }"##)
+        .unwrap();
+    let expanded = document.clone().expand().unwrap();
+    let encoded = serde_json::to_vec(&expanded).unwrap();
+    let light = compiler
+        .compile_json(&encoded, Some(Appearance::Light))
+        .unwrap();
+    let dark = compiler.compile_json(&encoded, None).unwrap();
+    assert_eq!(
+        light,
+        compiler
+            .compile(&document, Some(Appearance::Light))
+            .unwrap()
+    );
+    assert_eq!(dark, compiler.compile(&document, None).unwrap());
+
+    assert_eq!(dark.id(), Some("custom-paper"));
+    assert_eq!(dark.appearance(), Appearance::Dark);
+    assert_eq!(json!(dark.roles().status_info), "#74ADEF");
+    assert_eq!(json!(dark.roles().text_muted), "#B0C4D4");
+    assert!(matches!(dark.elevation(), Elevation::Glow { .. }));
+    assert_eq!(dark.family("pie").form.chart.pie_opacity, 0.9);
+    assert_eq!(json!(light.roles().status_info), "#28619A");
+    assert_eq!(json!(light.roles().text_muted), "#5A4A46");
+    assert_eq!(light.elevation(), &Elevation::Flat);
+    assert_eq!(light.canvas().padding_px, 6.0);
+    assert_eq!(light.canvas().textures.len(), 1);
+    assert_eq!(light.typography().base_size_px, 16.0);
+    assert_eq!(light.form().chart.bar_radius, 3.0);
+    assert!(!light.form().chart.line_markers);
+    assert_eq!(light.family("pie").form.chart.pie_opacity, 0.8);
 }
 
 #[test]

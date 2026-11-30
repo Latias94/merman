@@ -1,5 +1,7 @@
 //! Portable authoring and compiled values for Merman native themes.
 
+#[cfg(feature = "compile")]
+mod authoring;
 mod color;
 #[cfg(feature = "compile")]
 mod compile;
@@ -16,6 +18,8 @@ mod validate;
 pub use color::{Color, InvalidColor};
 #[cfg(feature = "compile")]
 pub use compile::{ThemeCompiler, ThemeError};
+#[cfg(feature = "compile")]
+pub use contrast::ContrastRow;
 #[cfg(feature = "compile")]
 pub use document::ThemeDocumentV2;
 pub use document::{
