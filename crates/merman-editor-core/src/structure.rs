@@ -663,9 +663,9 @@ fn fence_relative_offset(
     fence: &FenceSnapshot,
     position: Position,
 ) -> Option<usize> {
-    let offset = snapshot.byte_offset_for_position(position)?;
-    let body_range = fence.body_range();
-    (offset >= body_range.start).then_some(offset - body_range.start)
+    snapshot
+        .byte_offset_for_position(position)?
+        .checked_sub(fence.body_range().start)
 }
 
 fn absolute_span(fence: &FenceSnapshot, span: ByteSpan) -> ByteSpan {
