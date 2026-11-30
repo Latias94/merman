@@ -717,19 +717,14 @@ impl YamlValueBuilder {
                 let nonfinite = if !matches!(self.grid_root_scope, GridYamlScope::Ignore) {
                     yaml_nonfinite_number(raw).filter(|_| match tag {
                         None => style == ScalarStyle::Plain,
-                        Some(tag) => {
-                            tag.core_suffix() == Some("float")
-                                && matches!(
-                                    self.grid_scope_for_role(&role),
-                                    GridYamlScope::Coordinate
-                                )
-                        }
+                        Some(tag) => tag.core_suffix() == Some("float"),
                     })
                 } else {
                     None
                 };
-                let value = if nonfinite.is_some() {
-                    // Keep the plain YAML string projection for other uses of the arena node.
+                let value = if nonfinite.is_some()
+                    && matches!(self.grid_scope_for_role(&role), GridYamlScope::Coordinate)
+                {
                     Value::String(raw.to_owned())
                 } else {
                     scalar_to_value(raw, style, tag)?
@@ -1803,6 +1798,7 @@ fn scalar_to_tagged_value(raw: &str, core_suffix: &str) -> Result<Value, String>
         "int" => parse_yaml_int(raw)
             .map(Value::Number)
             .ok_or_else(|| format!("invalid YAML integer scalar: {raw:?}")),
+        "float" if yaml_nonfinite_number(raw).is_some() => Ok(Value::Null),
         "float" => parse_yaml_float(raw)
             .map(Value::Number)
             .ok_or_else(|| format!("invalid YAML float scalar: {raw:?}")),
@@ -1823,11 +1819,10 @@ fn parse_yaml_bool(raw: &str) -> Option<bool> {
 }
 
 fn parse_yaml_int(raw: &str) -> Option<Number> {
-    let cleaned = raw.replace('_', "");
-    let (negative, body) = match cleaned.as_bytes().first()? {
-        b'-' => (true, &cleaned[1..]),
-        b'+' => (false, &cleaned[1..]),
-        _ => (false, cleaned.as_str()),
+    let (negative, body) = match raw.as_bytes().first()? {
+        b'-' => (true, &raw[1..]),
+        b'+' => (false, &raw[1..]),
+        _ => (false, raw),
     };
     if body.is_empty() {
         return None;
@@ -1837,13 +1832,13 @@ fn parse_yaml_int(raw: &str) -> Option<Number> {
         return Some(Number::from(0));
     }
 
-    if let Some(digits) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
+    if let Some(digits) = body.strip_prefix("0b") {
         return parse_nondecimal_int(digits, 2, negative);
     }
-    if let Some(digits) = body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")) {
+    if let Some(digits) = body.strip_prefix("0o") {
         return parse_nondecimal_int(digits, 8, negative);
     }
-    if let Some(digits) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+    if let Some(digits) = body.strip_prefix("0x") {
         return parse_nondecimal_int(digits, 16, negative);
     }
 
@@ -1854,29 +1849,12 @@ fn parse_yaml_int(raw: &str) -> Option<Number> {
 }
 
 fn parse_yaml_float(raw: &str) -> Option<Number> {
-    let cleaned = raw.replace('_', "");
-    let (negative, body) = match cleaned.as_bytes().first()? {
-        b'-' => (true, &cleaned[1..]),
-        b'+' => (false, &cleaned[1..]),
-        _ => (false, cleaned.as_str()),
-    };
-    if body.is_empty() {
+    let body = raw.strip_prefix(['-', '+']).unwrap_or(raw);
+    if body.is_empty() || !is_yaml_float_body(body) {
         return None;
     }
 
-    let value = match body {
-        ".inf" | ".Inf" | ".INF" => Some(f64::INFINITY),
-        ".nan" | ".NaN" | ".NAN" => Some(f64::NAN),
-        _ => {
-            if !is_yaml_float_body(body) {
-                return None;
-            }
-            body.parse::<f64>().ok()
-        }
-    }?;
-
-    let value = if negative { -value } else { value };
-    Number::from_f64(value)
+    Number::from_f64(raw.parse().ok()?)
 }
 
 fn parse_decimal_int(body: &str, negative: bool) -> Option<Number> {
@@ -1966,6 +1944,21 @@ mod tests {
     use super::*;
     use merman_model::OperationCancelled;
     use serde_json::json;
+
+    #[test]
+    fn yaml_json_schema_preserves_numeric_lookalikes() {
+        let input = "title: __0__\nvalues: [_1, 0_x_10, 1_000, 1.2_3, 0B10, 0O10, 0X10, 0b10, 0o10, -0x10, 0123, 1.2e3]\n";
+        assert_eq!(
+            parse_yaml_value(input, 16).unwrap(),
+            json!({
+                "title": "__0__",
+                "values": ["_1", "0_x_10", "1_000", "1.2_3", "0B10", "0O10", "0X10", 2, 8, -16, 123, 1200.0]
+            })
+        );
+        for input in ["value: !!int 1_000", "value: !!float 1.2_3"] {
+            assert!(parse_yaml_value(input, 16).is_err(), "{input}");
+        }
+    }
 
     #[test]
     fn inline_shape_data_uses_the_canonical_yaml_parser() {
@@ -2382,21 +2375,35 @@ config:
         assert!(fields[0].nonfinite.is_some_and(f64::is_nan));
         assert_eq!(fields[1].nonfinite, Some(f64::INFINITY));
 
-        for input in [
-            "outside: !!float .nan\nconfig: {grid: {placements: {A: {row: 1}}}}",
-            "outside: &tagged !!float .nan\nconfig: {grid: {placements: {A: {row: *tagged}}}}",
-            "config: {grid: {placements: {A: {row: !!float +.nan}}}}",
+        for (input, expected) in [
+            (
+                "outside: !!float .nan\nconfig: {grid: {placements: {A: {row: 1}}}}",
+                None,
+            ),
+            (
+                "outside: &tagged !!float '-.Inf'\nconfig: {grid: {placements: {A: {row: *tagged}}}}",
+                Some(f64::NEG_INFINITY),
+            ),
         ] {
             let captured = capture_grid_yaml(input);
             assert_eq!(captured.value, parse_yaml_value(input, 16));
-            assert!(
-                captured
-                    .value
-                    .unwrap_err()
-                    .contains("invalid YAML float scalar")
+            assert_eq!(captured.value.unwrap().get("outside"), Some(&Value::Null));
+            let source = captured.grid_placements.unwrap();
+            assert_eq!(
+                source.entries[0].occurrences[0].fields[0].nonfinite,
+                expected
             );
-            assert!(captured.grid_placements.is_none());
         }
+        let input = "config: {grid: {placements: {A: {row: !!float +.nan}}}}";
+        let captured = capture_grid_yaml(input);
+        assert_eq!(captured.value, parse_yaml_value(input, 16));
+        assert!(
+            captured
+                .value
+                .unwrap_err()
+                .contains("invalid YAML float scalar")
+        );
+        assert!(captured.grid_placements.is_none());
     }
 
     #[cfg(feature = "yaml-editor")]
