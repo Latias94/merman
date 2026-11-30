@@ -65,7 +65,10 @@ pub(super) struct SequenceActorLifecycleContext<'a> {
     pub(super) model: &'a SequenceDiagramModel,
     pub(super) actor_index: &'a HashMap<&'a str, usize>,
     pub(super) actor_base_heights: &'a [f64],
+    pub(super) actor_widths: &'a [f64],
+    pub(super) actor_label_footprints: &'a [Option<SequenceActorLabelFootprint>],
     pub(super) actor_height: f64,
+    pub(super) classic_label_box_height: Option<f64>,
     pub(super) mirror_actors: bool,
     pub(super) checkpoints: SequenceLayoutCheckpoints<'a>,
 }
@@ -556,7 +559,9 @@ fn actor_message_widths(
             if placement == Some(2) && left < right {
                 let width = w0 + 2.0 * ctx.note_margin;
                 spans[right].push((left, (width - ctx.actor_margin).max(0.0)));
-            } else if is_message && left + 1 < right {
+            } else if is_message && left < right && from_idx.abs_diff(to_idx) > 1 {
+                // Only source-adjacent messages contribute to the measured actor margins.
+                // This span can become adjacent when an unused middle actor is hidden.
                 spans[right].push((left, message_w + ctx.actor_margin));
             } else if is_message && left == right {
                 let half = message_w / 2.0 + 1.0;
@@ -844,6 +849,11 @@ pub(super) struct SequenceActorLifecycle<'a> {
     destroyed_bottom_top_y: BTreeMap<String, f64>,
 }
 
+pub(super) struct SequenceMessageEnd {
+    pub(super) cursor_y: f64,
+    pub(super) frame_bottom_y: f64,
+}
+
 pub(super) struct SequenceFooterActorContext<'a, 'b> {
     pub(super) actor_order: &'a [String],
     pub(super) actors: &'a BTreeMap<String, SequenceActor>,
@@ -903,42 +913,75 @@ impl<'a> SequenceActorLifecycle<'a> {
         self.destroyed_bottom_top_y.get(actor_id).copied()
     }
 
-    pub(super) fn apply_message_y_adjustment(
+    pub(super) fn place_message_end(
         &mut self,
         msg_idx: usize,
         message: &super::messages::SequenceMessageLayout,
         cursor_y: f64,
-    ) -> f64 {
+    ) -> SequenceMessageEnd {
         let (from, to) = (message.edge.from.as_str(), message.edge.to.as_str());
         let line_y = message.line_y;
+        let advanced = |advance| SequenceMessageEnd {
+            cursor_y: cursor_y + advance,
+            frame_bottom_y: message.inserted_bottom_y + advance,
+        };
         // Creation and ordinary mirrored destruction use the actor's pre-render height,
         // as in Mermaid. A hidden footer has no height to reserve.
         if self.created_actor_index(to) == Some(msg_idx) {
             self.created_top_center_y.insert(to.to_string(), line_y);
-            return self.actor_lifecycle_height(to) / 2.0;
+            return advanced(self.actor_lifecycle_height(to) / 2.0);
         }
         let actor = if self.destroyed_actor_index(from) == Some(msg_idx) {
             from
         } else if self.destroyed_actor_index(to) == Some(msg_idx) {
             to
         } else {
-            return 0.0;
+            return advanced(0.0);
         };
         let height = self.actor_lifecycle_height(actor);
-        let (footer_y, advance) = match (self.ctx.mirror_actors, from == to) {
-            (false, false) => (line_y, 0.0),
-            (false, true) => (message.edge.points[1].y, 0.0),
-            (true, false) => (line_y - height / 2.0, height / 2.0),
+        let (footer_y, end) = match (self.ctx.mirror_actors, from == to) {
+            (false, false) => (line_y, advanced(0.0)),
+            (false, true) => (message.edge.points[1].y, advanced(0.0)),
+            (true, false) => (line_y - height / 2.0, advanced(height / 2.0)),
             (true, true) => {
                 // The self-message has a reserved envelope that includes its return marker.
                 // A visible footer starts after it and participates in cursor advancement.
                 let top = message.inserted_bottom_y;
-                (top, (top - cursor_y).max(0.0) + height)
+                let height = self.visible_footer_height(actor, height);
+                (
+                    top,
+                    SequenceMessageEnd {
+                        cursor_y: cursor_y.max(top) + height,
+                        frame_bottom_y: top + height,
+                    },
+                )
             }
         };
         self.destroyed_bottom_top_y
             .insert(actor.to_string(), footer_y);
-        advance
+        end
+    }
+
+    fn visible_footer_height(&self, actor: &str, base_height: f64) -> f64 {
+        let (Some(&index), Some(label_box_height)) = (
+            self.ctx.actor_index.get(actor),
+            self.ctx.classic_label_box_height,
+        ) else {
+            return base_height;
+        };
+        let actor_type = self
+            .ctx
+            .model
+            .actors
+            .get(actor)
+            .map_or("participant", |actor| actor.actor_type.as_str());
+        sequence_actor_visual_height(
+            actor_type,
+            self.ctx.actor_widths[index],
+            base_height,
+            label_box_height,
+            self.ctx.actor_label_footprints[index].as_ref(),
+        )
     }
 
     pub(super) fn apply_created_top_actor_positions(&self, nodes: &mut [LayoutNode]) -> Result<()> {
