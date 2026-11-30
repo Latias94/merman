@@ -2747,6 +2747,85 @@ System(queue, "Queue", "SQS", $shape="queue")
 }
 
 #[test]
+fn native_c4_viewport_contains_each_rough_shape_with_zero_diagram_margin() {
+    use merman_render::theme::{Appearance, BuiltinPreset};
+
+    let body = r#"%%{init: {"look":"handDrawn","handDrawnSeed":19,"c4":{"diagramMarginX":0,"diagramMarginY":0}}}%%
+C4Context
+Boundary(zone, "Zone") {
+  Person(person, "Person")
+  ContainerDb(database, "Database", "PostgreSQL")
+  System(component, "Component", "Rust", $shape="component")
+  System(queue, "Queue", "SQS", $shape="queue")
+}
+"#;
+    for prefix in c4_layout_prefixes() {
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&format!("{prefix}{body}"), ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let theme = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme))
+            .unwrap();
+        let svg = family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+        let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+        let frame = doc
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .parse::<svgtypes::ViewBox>()
+            .unwrap();
+        let mut count = 0;
+        for path in doc.descendants().filter(|node| {
+            node.has_tag_name("path")
+                && matches!(
+                    node.attribute("class"),
+                    Some("rough-stroke" | "rough-frame" | "c4-boundary-outline")
+                )
+        }) {
+            count += 1;
+            let bounds = merman_render_core::svg_bounds::svg_path_bounds_from_d(
+                path.attribute("d").unwrap(),
+            )
+            .unwrap();
+            let half_width = path
+                .attribute("stroke-width")
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+                / 2.0;
+            let (x, y) = path
+                .ancestors()
+                .filter_map(|node| node.attribute("transform"))
+                .fold((0.0, 0.0), |(x, y), value| {
+                    let transform = value.parse::<svgtypes::Transform>().unwrap();
+                    assert_eq!(
+                        (transform.a, transform.b, transform.c, transform.d),
+                        (1.0, 0.0, 0.0, 1.0)
+                    );
+                    (x + transform.e, y + transform.f)
+                });
+            let pad = half_width - 1e-6;
+            assert!(bounds.min_x + x - pad >= frame.x);
+            assert!(bounds.min_y + y - pad >= frame.y);
+            assert!(bounds.max_x + x + pad <= frame.x + frame.w);
+            assert!(bounds.max_y + y + pad <= frame.y + frame.h);
+        }
+        assert!(count >= 8, "only {count} painted outlines");
+    }
+}
+
+#[test]
 fn c4_hand_drawn_look_honors_configured_seed() {
     fn rough_stroke_paths(svg: &str) -> Vec<String> {
         let document = roxmltree::Document::parse(svg).expect("valid hand-drawn C4 SVG");

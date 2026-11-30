@@ -88,6 +88,7 @@ fn fit_width_titles_share_the_requested_width_and_clear_the_painted_graph() {
             "architecture-beta\nservice api(server)[API]\n",
             "architectureDiagramTitleText",
         ),
+        ("C4Context\nSystem(api, \"API\")\n", "c4-diagram-title"),
     ] {
         let untitled = render(body, false, LayoutAdaptation::FitWidth);
         let natural = render(body, true, LayoutAdaptation::None);

@@ -6,9 +6,13 @@ use merman_model::{
     families::c4::{C4Boundary, C4DiagramModel, C4Relation, C4Shape},
     runtime::OperationContext,
 };
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::svg_output::cutout::{CaptionCutouts, is_transparent_paint};
 use merman_render_core::{
     Bounds, Error, LayoutPoint, Result, entities,
-    number_format::{canonical_number as fmt, canonical_number_with_nonfinite},
+    number_format::{
+        canonical_number as fmt, canonical_number_with_nonfinite, canonicalize_number,
+    },
     resources::OperationWorkMeter,
     root_svg::{self, RootViewportContext},
     rough_svg::{
@@ -22,12 +26,8 @@ use merman_render_core::{
         DeterministicTextMeasurer, TextMeasurer, line_break::split_mermaid_common_br_lines,
         svg_title_bbox_vertical_extents_px,
     },
+    theme_svg::viewport::{MeasuredTitle, ViewportSolver},
     xml::{escape_attr, escape_attr_display, escape_xml, escape_xml_display},
-};
-#[cfg(feature = "layout-shoal")]
-use merman_render_core::{
-    svg_output::cutout::{CaptionCutouts, is_transparent_paint},
-    text::svg_text_vertical_extents_px,
 };
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::EdgeLabelBackground;
@@ -633,7 +633,6 @@ fn c4_rounded_rect_path_d(width: f64, height: f64, radius: f64, canonical: bool)
     let right = width / 2.0;
     let top = -height / 2.0;
     let bottom = height / 2.0;
-    #[cfg(feature = "layout-shoal")]
     if canonical {
         if radius == 0.0 {
             return format!(
@@ -658,8 +657,6 @@ fn c4_rounded_rect_path_d(width: f64, height: f64, radius: f64, canonical: bool)
             r = fmt(radius),
         );
     }
-    #[cfg(not(feature = "layout-shoal"))]
-    let _ = canonical;
     let mut points = vec![(left + radius, top), (right - radius, top)];
 
     let mut append_arc = |cx: f64, cy: f64, start: f64, end: f64| {
@@ -698,34 +695,51 @@ fn c4_rounded_rect_path_d(width: f64, height: f64, radius: f64, canonical: bool)
     closed_path_d_from_points(&points)
 }
 
-fn c4_hand_drawn_stroke(
-    path_data: &str,
-    work_meter: &OperationWorkMeter,
-    randomness: &roughr::core::RoughRandomness,
-    compact: bool,
-) -> Result<String> {
-    let operations = roughjs_prepare_hand_drawn_stroke_path_for_svg_path(
-        RoughGeometryTarget::Svg,
-        path_data,
-        C4_HAND_DRAWN_ROUGHNESS,
-        work_meter,
-        randomness,
-    );
-    work_meter.checkpoint(merman_model::OperationPhase::Emit)?;
-    let operations = operations.ok_or_else(|| Error::InvalidModel {
-        message: "c4: failed to generate handDrawn stroke geometry".to_string(),
-    })?;
-    #[cfg(feature = "layout-shoal")]
-    if compact {
-        return Ok(merman_render_core::rough_svg::ops_to_compact_svg_path_d(
-            &operations,
-        ));
+struct C4RoughStroke<'a, 'work> {
+    work: &'work OperationWorkMeter,
+    randomness: &'a roughr::core::RoughRandomness,
+    viewport: Option<&'a mut ViewportSolver<'work>>,
+    origin: [f64; 2],
+    width: f64,
+}
+
+impl C4RoughStroke<'_, '_> {
+    fn prepare(&mut self, path_data: &str, offset: [f64; 2]) -> Result<String> {
+        use merman_render_core::rough_svg::{
+            ops_to_compact_svg_path_d, ops_to_svg_path_d, paths::compact_rough_path_bounds,
+        };
+
+        let operations = roughjs_prepare_hand_drawn_stroke_path_for_svg_path(
+            RoughGeometryTarget::Svg,
+            path_data,
+            C4_HAND_DRAWN_ROUGHNESS,
+            self.work,
+            self.randomness,
+        );
+        self.work.checkpoint(OperationPhase::Emit)?;
+        let operations = operations.ok_or_else(|| Error::InvalidModel {
+            message: "c4: failed to generate handDrawn stroke geometry".to_string(),
+        })?;
+        if let Some(viewport) = &mut self.viewport {
+            self.work.charge_emit_work(operations.ops.len())?;
+            if let Some(bounds) = compact_rough_path_bounds(&operations) {
+                let [x, y] = [0, 1]
+                    .map(|i| canonicalize_number(self.origin[i]) + canonicalize_number(offset[i]));
+                viewport.include(
+                    Bounds {
+                        min_x: bounds.min_x + x,
+                        min_y: bounds.min_y + y,
+                        max_x: bounds.max_x + x,
+                        max_y: bounds.max_y + y,
+                    },
+                    canonicalize_number(self.width) / 2.0,
+                )?;
+            }
+            Ok(ops_to_compact_svg_path_d(&operations))
+        } else {
+            Ok(ops_to_svg_path_d(&operations))
+        }
     }
-    #[cfg(not(feature = "layout-shoal"))]
-    let _ = compact;
-    Ok(merman_render_core::rough_svg::ops_to_svg_path_d(
-        &operations,
-    ))
 }
 
 #[derive(Clone, Copy)]
@@ -740,11 +754,10 @@ fn c4_write_hand_drawn_shape(
     out: &mut impl SvgOutput,
     silhouette: &str,
     paint: C4ShapePaint<'_>,
-    work_meter: &OperationWorkMeter,
-    randomness: &roughr::core::RoughRandomness,
-    compact: bool,
+    rough: &mut C4RoughStroke<'_, '_>,
+    offset: [f64; 2],
 ) -> Result<()> {
-    let outline = c4_hand_drawn_stroke(silhouette, work_meter, randomness, compact)?;
+    let outline = rough.prepare(silhouette, offset)?;
     let C4ShapePaint {
         fill,
         stroke,
@@ -768,17 +781,18 @@ fn c4_write_hand_drawn_shape(
     clippy::too_many_arguments,
     reason = "The SVG writer takes geometry, resolved styles, and drawing context separately."
 )]
-fn c4_write_unified_shape(
+fn c4_write_unified_shape<'work>(
     out: &mut impl SvgOutput,
     shape: &C4ShapeLayout,
     node_shape: C4NodeShape,
     fill: &str,
     stroke: &str,
     look: C4Look,
-    work_meter: &OperationWorkMeter,
+    work_meter: &'work OperationWorkMeter,
     randomness: &roughr::core::RoughRandomness,
     native: Option<&C4NativeStyle>,
     compact: bool,
+    viewport: Option<&mut ViewportSolver<'work>>,
 ) -> Result<()> {
     let width = shape.width.max(1.0);
     let height = shape.height.max(1.0);
@@ -791,6 +805,13 @@ fn c4_write_unified_shape(
     };
 
     if look.is_hand_drawn() {
+        let mut rough = C4RoughStroke {
+            work: work_meter,
+            randomness,
+            viewport,
+            origin: [shape.x + shape.width / 2.0, shape.y + shape.height / 2.0],
+            width: stroke_width,
+        };
         let paint = C4ShapePaint {
             fill,
             stroke,
@@ -806,7 +827,7 @@ fn c4_write_unified_shape(
                 let path = c4_rounded_rect_path_d(width, height, radius, compact);
                 out.push_str(r#"<g class="basic label-container">"#);
                 out.checkpoint()?;
-                c4_write_hand_drawn_shape(out, &path, paint, work_meter, randomness, compact)?;
+                c4_write_hand_drawn_shape(out, &path, paint, &mut rough, [0.0; 2])?;
                 out.push_str("</g>");
                 return out.checkpoint();
             }
@@ -814,7 +835,7 @@ fn c4_write_unified_shape(
                 let path = c4_rounded_rect_path_d(width, height, radius, compact);
                 out.push_str(r#"<g class="basic label-container">"#);
                 out.checkpoint()?;
-                c4_write_hand_drawn_shape(out, &path, paint, work_meter, randomness, compact)?;
+                c4_write_hand_drawn_shape(out, &path, paint, &mut rough, [0.0; 2])?;
                 let frame_x = width / 2.0 - C4_FRAMED_FRAME_WIDTH;
                 let frame_path = format!(
                     "M{} {} L{} {} M{} {} L{} {}",
@@ -827,7 +848,7 @@ fn c4_write_unified_shape(
                     fmt(frame_x),
                     fmt(height / 2.0),
                 );
-                let frame_d = c4_hand_drawn_stroke(&frame_path, work_meter, randomness, compact)?;
+                let frame_d = rough.prepare(&frame_path, [0.0; 2])?;
                 let _ = write!(
                     out,
                     r#"<path class="rough-frame" d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="stroke-width:{}px !important"/>"#,
@@ -864,11 +885,17 @@ fn c4_write_unified_shape(
                     fmt(body_top + body_height / 2.0)
                 );
                 out.checkpoint()?;
-                c4_write_hand_drawn_shape(out, &body_path, paint, work_meter, randomness, compact)?;
+                c4_write_hand_drawn_shape(
+                    out,
+                    &body_path,
+                    paint,
+                    &mut rough,
+                    [0.0, body_top + body_height / 2.0],
+                )?;
                 out.push_str("</g>");
                 let _ = write!(out, r#"<g transform="translate(0,{})">"#, fmt(head_y));
                 out.checkpoint()?;
-                c4_write_hand_drawn_shape(out, &head_path, paint, work_meter, randomness, compact)?;
+                c4_write_hand_drawn_shape(out, &head_path, paint, &mut rough, [0.0, head_y])?;
                 out.push_str("</g></g>");
                 return out.checkpoint();
             }
@@ -899,8 +926,9 @@ fn c4_write_unified_shape(
                     fmt(-(body_height / 2.0 + ry))
                 );
                 out.checkpoint()?;
-                c4_write_hand_drawn_shape(out, &body_path, paint, work_meter, randomness, compact)?;
-                let rim = c4_hand_drawn_stroke(&rim_path, work_meter, randomness, compact)?;
+                let offset = [-width / 2.0, -(body_height / 2.0 + ry)];
+                c4_write_hand_drawn_shape(out, &body_path, paint, &mut rough, offset)?;
+                let rim = rough.prepare(&rim_path, offset)?;
                 let _ = write!(
                     out,
                     r#"<path class="rough-stroke" d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="fill:none !important;stroke:{} !important;stroke-width:{}px !important"/>"#,
@@ -936,8 +964,9 @@ fn c4_write_unified_shape(
                 out.push_str(r#"<g class="basic label-container" transform="translate("#);
                 let _ = write!(out, "{}, {})\">", fmt(-width / 2.0), fmt(h / 2.0));
                 out.checkpoint()?;
-                c4_write_hand_drawn_shape(out, &body_path, paint, work_meter, randomness, compact)?;
-                let rim = c4_hand_drawn_stroke(&rim_path, work_meter, randomness, compact)?;
+                let offset = [-width / 2.0, h / 2.0];
+                c4_write_hand_drawn_shape(out, &body_path, paint, &mut rough, offset)?;
+                let rim = rough.prepare(&rim_path, offset)?;
                 let _ = write!(
                     out,
                     r#"<path class="rough-stroke" d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="fill:none !important;stroke:{} !important;stroke-width:{}px !important"/>"#,
@@ -1217,71 +1246,52 @@ pub fn render_c4_diagram_svg_typed(
         .or_else(|| model.title.clone())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let extra_vert_for_title = if title.is_some() { 60.0 } else { 0.0 };
-    let (title_x, title_y) = if is_shoal {
-        (
-            bounds.min_x + box_w / 2.0,
-            bounds.min_y - diagram_margin_y - extra_vert_for_title / 2.0,
-        )
+    let title_measurer = context.legacy_boundary_measurer;
+    #[cfg(feature = "layout-shoal")]
+    let title_measurer = shoal.map(|shoal| shoal.text_measurer).or(title_measurer);
+    let hand_drawn_outset = look.hand_drawn_outset();
+    let measured_title = title
+        .as_deref()
+        .filter(|_| is_shoal || native.is_some())
+        .map(|title| -> Result<_> {
+            let style = typography_theme.title_text_style();
+            let fallback = DeterministicTextMeasurer::default();
+            let measurer = title_measurer.unwrap_or(&fallback);
+            let max_width = context
+                .viewport
+                .fit_ink_width(diagram_margin_x + hand_drawn_outset);
+            MeasuredTitle::prepare(title, &style, max_width, measurer, context.work_meter)
+        })
+        .transpose()?;
+    let mut painted = (measured_title.is_some()
+        || look.is_hand_drawn() && (is_shoal || native.is_some()))
+    .then(|| ViewportSolver::new(context.work_meter));
+    if let Some(viewport) = &mut painted {
+        viewport.include(bounds.clone(), 0.0)?;
+    }
+    let compatibility_outset = if painted.is_none() {
+        hand_drawn_outset
     } else {
-        (
-            (width - 2.0 * diagram_margin_x) / 2.0 - 4.0 * diagram_margin_x,
-            bounds.min_y + diagram_margin_y,
-        )
+        0.0
+    };
+    let extra_vert_for_title = if title.is_some() && measured_title.is_none() {
+        60.0
+    } else {
+        0.0
     };
 
     let viewbox_x = bounds.min_x - diagram_margin_x;
-    let viewbox_y = if is_shoal {
+    let viewbox_y = if is_shoal || measured_title.is_some() {
         bounds.min_y - (diagram_margin_y + extra_vert_for_title)
     } else {
         -(diagram_margin_y + extra_vert_for_title)
     };
-    let hand_drawn_outset = look.hand_drawn_outset();
-    let root_bounds = root_svg::DiagramBounds::from_view_box(
-        viewbox_x - hand_drawn_outset,
-        viewbox_y - hand_drawn_outset,
-        width + 2.0 * hand_drawn_outset,
-        height + extra_vert_for_title + 2.0 * hand_drawn_outset,
+    let mut root_bounds = root_svg::DiagramBounds::from_view_box(
+        viewbox_x - compatibility_outset,
+        viewbox_y - compatibility_outset,
+        width + 2.0 * compatibility_outset,
+        height + extra_vert_for_title + 2.0 * compatibility_outset,
     );
-    #[cfg(feature = "layout-shoal")]
-    let root_bounds = if let (Some(shoal), Some(title)) = (shoal, &title) {
-        context.work_meter.charge(title.len())?;
-        let measurer = shoal.text_measurer;
-        let style = typography_theme.title_text_style();
-        let (left, right) = measurer.measure_svg_title_bbox_x(title, &style);
-        let (ascent, descent) = svg_text_vertical_extents_px(
-            measurer,
-            title,
-            &style,
-            svg_title_bbox_vertical_extents_px(&style),
-        );
-        let title_rect = kurbo::Rect::new(
-            title_x - left - diagram_margin_x,
-            title_y - ascent,
-            title_x + right + diagram_margin_x,
-            title_y + descent,
-        )
-        .inflate(hand_drawn_outset, hand_drawn_outset);
-        let viewport = kurbo::Rect::new(
-            root_bounds.min_x,
-            root_bounds.min_y,
-            root_bounds.min_x + root_bounds.width,
-            root_bounds.min_y + root_bounds.height,
-        );
-        let merged = viewport.union(title_rect);
-        if merged == viewport {
-            root_bounds
-        } else {
-            root_svg::DiagramBounds::from_view_box(
-                merged.x0,
-                merged.y0,
-                merged.width(),
-                merged.height(),
-            )
-        }
-    } else {
-        root_bounds
-    };
 
     let aria_roledescription = "c4";
 
@@ -1304,7 +1314,6 @@ pub fn render_c4_diagram_svg_typed(
             || a11y_suffixes.contains(&Some(alias))
     };
 
-    let mut root_bounds = root_bounds;
     let mut out = BoundedSvgOutput::new(context.work_meter);
     let root_spec = |bounds: root_svg::DiagramBounds| {
         root_svg::RootViewportSpec::mermaid(bounds, use_max_width)
@@ -1314,7 +1323,8 @@ pub fn render_c4_diagram_svg_typed(
     root_chrome.aria_labelledby = aria_labelledby.as_deref();
     root_chrome.aria_describedby = aria_describedby.as_deref();
     root_chrome.dom.trailing_newline = false;
-    let mut root_document = if soften_boundary_surfaces {
+    let defer_viewport = soften_boundary_surfaces || painted.is_some();
+    let mut root_document = if defer_viewport {
         context.viewport.begin_document(
             &mut out,
             root_svg::DeferredRootSpec::mermaid(use_max_width),
@@ -1482,7 +1492,7 @@ pub fn render_c4_diagram_svg_typed(
                 out.push_str(">");
                 out.checkpoint()?;
 
-                let randomness = if is_shoal && look.is_hand_drawn() {
+                let randomness = if (is_shoal || native.is_some()) && look.is_hand_drawn() {
                     context.work_meter.charge_emit_work(s.alias.len())?;
                     Some(element_randomness(
                         &hand_drawn_randomness,
@@ -1502,7 +1512,8 @@ pub fn render_c4_diagram_svg_typed(
                     context.work_meter,
                     randomness.as_ref().unwrap_or(&hand_drawn_randomness),
                     native,
-                    is_shoal,
+                    is_shoal || native.is_some(),
+                    painted.as_mut(),
                 )?;
 
                 let sections = [
@@ -1624,8 +1635,14 @@ pub fn render_c4_diagram_svg_typed(
                     context.work_meter.charge_emit_work(b.alias.len())?;
                     let randomness =
                         element_randomness(&hand_drawn_randomness, "c4.boundary", &b.alias);
-                    let outline =
-                        c4_hand_drawn_stroke(&silhouette, context.work_meter, &randomness, true)?;
+                    let mut rough = C4RoughStroke {
+                        work: context.work_meter,
+                        randomness: &randomness,
+                        viewport: painted.as_mut(),
+                        origin: [b.x + b.width / 2.0, b.y + b.height / 2.0],
+                        width: stroke_width,
+                    };
+                    let outline = rough.prepare(&silhouette, [0.0; 2])?;
                     let _ = write!(
                         &mut out,
                         r#"<path class="c4-boundary-outline" transform="translate({}, {})" d="{}" fill="none" stroke="{}" stroke-width="{}"{dash}/>"#,
@@ -1695,6 +1712,17 @@ pub fn render_c4_diagram_svg_typed(
                         )?
                     }
                 {
+                    if let Some(viewport) = &mut painted {
+                        viewport.include(
+                            Bounds {
+                                min_x: plate.min.x,
+                                min_y: plate.min.y,
+                                max_x: plate.max.x,
+                                max_y: plate.max.y,
+                            },
+                            0.0,
+                        )?;
+                    }
                     let viewport = Box2D::new(
                         Point2D::new(root_bounds.min_x, root_bounds.min_y),
                         Point2D::new(
@@ -2176,30 +2204,39 @@ pub fn render_c4_diagram_svg_typed(
     out.push_str("</g>");
     out.checkpoint()?;
 
-    if let Some(title) = title {
+    if let (Some(title), Some(viewport)) = (measured_title, &mut painted) {
+        let at = viewport.place_title(title.extents(), 12.0)?;
+        let style = native.map_or_else(
+            || format!("fill:{}", typography_theme.common_css().text_color()),
+            |native| {
+                format!(
+                    "fill:{};font-family:{};font-weight:{}",
+                    native.title_ink, native.title_family, native.title_weight
+                )
+            },
+        );
+        title.write_text(&mut out, "c4-diagram-title", at, &style)?;
+    } else if let Some(title) = title {
         let _ = write!(
             &mut out,
-            r#"<text x="{}" y="{}""#,
-            fmt(title_x),
-            fmt(title_y),
+            r#"<text x="{}" y="{}">{}</text>"#,
+            fmt((width - 2.0 * diagram_margin_x) / 2.0 - 4.0 * diagram_margin_x),
+            fmt(bounds.min_y + diagram_margin_y),
+            escape_xml(&title),
         );
-        if is_shoal {
-            out.push_str(r#" text-anchor="middle""#);
-        }
-        if let Some(native) = native {
-            let _ = write!(
-                out,
-                r#" style="fill:{};font-family:{};font-weight:{}""#,
-                escape_attr(&native.title_ink),
-                escape_attr(&native.title_family),
-                native.title_weight,
-            );
-        }
-        let _ = write!(&mut out, ">{}</text>", escape_xml(&title));
         out.checkpoint()?;
     }
 
-    if soften_boundary_surfaces {
+    if let Some(bounds) = painted.and_then(ViewportSolver::into_bounds) {
+        let [left, top, right, bottom] = [
+            root_bounds.min_x.min(bounds.min_x - diagram_margin_x),
+            root_bounds.min_y.min(bounds.min_y - diagram_margin_y),
+            (root_bounds.min_x + root_bounds.width).max(bounds.max_x + diagram_margin_x),
+            (root_bounds.min_y + root_bounds.height).max(bounds.max_y + diagram_margin_y),
+        ];
+        root_bounds = root_svg::DiagramBounds::from_view_box(left, top, right - left, bottom - top);
+    }
+    if defer_viewport {
         root_document =
             context
                 .viewport
