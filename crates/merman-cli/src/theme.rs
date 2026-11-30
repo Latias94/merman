@@ -28,40 +28,57 @@ pub(crate) enum ThemeInput {
 }
 
 impl ThemeInput {
-    pub(crate) fn parse(value: PathBuf) -> Result<Self, String> {
+    pub(crate) fn parse(value: PathBuf) -> Self {
         if value == Path::new("-") {
-            return Ok(Self::Document(ResolvedInput::Stdin));
+            return Self::Document(ResolvedInput::Stdin);
         }
-        if value
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-        {
-            return Ok(Self::Document(ResolvedInput::File(value)));
-        }
-        if let Some(id) = value.to_str() {
+        if let Some(id) = bare_theme_name(&value) {
             if let Some(preset) = BuiltinPreset::from_id(id) {
-                return Ok(Self::Preset(preset));
+                return Self::Preset(preset);
             }
             if let Some(&theme) = merman::supported_themes()
                 .iter()
                 .find(|&&theme| theme == id)
             {
-                return Ok(Self::Mermaid(theme));
+                return Self::Mermaid(theme);
             }
         }
-        if value.is_file() {
-            return Ok(Self::Document(ResolvedInput::File(value)));
-        }
-        let presets = BuiltinPreset::ALL
-            .iter()
-            .map(|preset| preset.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        Err(format!(
-            "expected a Theme v2 JSON file, '-' for stdin, a Merman preset ({presets}), or a Mermaid theme ({})",
-            merman::supported_themes().join(", ")
-        ))
+        Self::Document(ResolvedInput::File(value))
     }
+}
+
+fn bare_theme_name(path: &Path) -> Option<&str> {
+    // Compare the whole argument so prefixes, separators, `.` and `..` keep file semantics.
+    if path.file_name() != Some(path.as_os_str())
+        || path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        return None;
+    }
+    path.to_str()
+}
+
+pub(crate) fn validate_bare_document_name(
+    args: &NativeThemeCliArgs,
+    cwd: &Path,
+) -> Result<(), CliError> {
+    let Some(ThemeInput::Document(ResolvedInput::File(path))) = &args.theme else {
+        return Ok(());
+    };
+    if bare_theme_name(path).is_none() || cwd.join(path).is_file() {
+        return Ok(());
+    }
+    let presets = BuiltinPreset::ALL
+        .iter()
+        .map(|preset| preset.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(CliError::InvalidInput(format!(
+        "invalid value {} for '--theme <ID_OR_PATH>': expected a Theme v2 JSON file, '-' for stdin, a Merman preset ({presets}), or a Mermaid theme ({})",
+        crate::error::safe_path(path),
+        merman::supported_themes().join(", ")
+    )))
 }
 
 #[cfg(feature = "svg")]

@@ -783,7 +783,7 @@ pub(crate) struct NativeThemeCliArgs {
         long,
         value_name = "ID_OR_PATH",
         value_hint = ValueHint::FilePath,
-        value_parser = clap::builder::PathBufValueParser::new().try_map(crate::theme::ThemeInput::parse),
+        value_parser = clap::builder::PathBufValueParser::new().map(crate::theme::ThemeInput::parse),
         help_heading = "Theme"
     )]
     pub(crate) theme: Option<crate::theme::ThemeInput>,
@@ -2109,7 +2109,7 @@ impl TypedValueParser for MmdcOutputFormatParser {
         value: &std::ffi::OsStr,
     ) -> Result<Self::Value, clap::Error> {
         if let Some(format) = value.to_str().and_then(native_only_render_format) {
-            let message = if format.available {
+            let message = if format.compiled().is_some() {
                 format!(
                     "`mmdc` does not support `{}` output\n\nhelp: use `merman-cli render -f {} ...`",
                     format.canonical, format.canonical
@@ -2155,33 +2155,36 @@ fn mmdc_output_format_value_parser() -> MmdcOutputFormatParser {
     }
 }
 
-#[cfg(feature = "svg")]
-pub(crate) struct NativeOnlyRenderFormat {
+#[cfg(any(feature = "svg", feature = "ascii"))]
+pub(crate) struct RenderFormatSpec {
     pub(crate) canonical: &'static str,
     pub(crate) feature: &'static str,
-    pub(crate) available: bool,
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+impl RenderFormatSpec {
+    pub(crate) fn compiled(&self) -> Option<RenderFormat> {
+        RenderFormat::from_str(self.canonical, false).ok()
+    }
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+pub(crate) fn render_format_spec(value: &str) -> Option<RenderFormatSpec> {
+    let (canonical, feature) = match value {
+        "svg" => ("svg", "svg"),
+        "ascii" | "txt" => ("ascii", "ascii"),
+        "unicode" => ("unicode", "ascii"),
+        "png" => ("png", "png"),
+        "jpg" | "jpeg" => ("jpg", "jpeg"),
+        "pdf" => ("pdf", "pdf"),
+        _ => return None,
+    };
+    Some(RenderFormatSpec { canonical, feature })
 }
 
 #[cfg(feature = "svg")]
-pub(crate) fn native_only_render_format(value: &str) -> Option<NativeOnlyRenderFormat> {
-    match value {
-        "jpg" | "jpeg" => Some(NativeOnlyRenderFormat {
-            canonical: "jpg",
-            feature: "jpeg",
-            available: cfg!(feature = "jpeg"),
-        }),
-        "ascii" | "txt" => Some(NativeOnlyRenderFormat {
-            canonical: "ascii",
-            feature: "ascii",
-            available: cfg!(feature = "ascii"),
-        }),
-        "unicode" => Some(NativeOnlyRenderFormat {
-            canonical: "unicode",
-            feature: "ascii",
-            available: cfg!(feature = "ascii"),
-        }),
-        _ => None,
-    }
+pub(crate) fn native_only_render_format(value: &str) -> Option<RenderFormatSpec> {
+    render_format_spec(value).filter(|format| matches!(format.feature, "ascii" | "jpeg"))
 }
 
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
