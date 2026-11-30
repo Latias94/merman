@@ -440,6 +440,85 @@ fn same_lane_feedback_does_not_widen_the_unused_margin() {
 }
 
 #[test]
+fn fit_width_reclaims_one_unused_apron_margin_when_optional_work_is_admitted() {
+    use crate::{LayoutScratch, WidthPolicy, WorkControl, layout_with_control};
+
+    struct DeclineOptional;
+    impl WorkControl for DeclineOptional {
+        fn check(&mut self) -> Result<(), WorkError> {
+            Ok(())
+        }
+
+        fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+            Ok(())
+        }
+    }
+
+    let mut graph = swimlane(&[0, 1, 2, 3], &[(0, 2)]);
+    for group in &mut graph.groups {
+        group.title = Some(Size {
+            width: 28.0,
+            height: 12.0,
+        });
+        group.padding.left = 8.0;
+        group.padding.right = 8.0;
+    }
+    graph.edges[0].label = Some(Size {
+        width: 32.0,
+        height: 12.0,
+    });
+    graph.edges[0].end_marker = MarkerMetrics {
+        length: 20.0,
+        width: 12.0,
+    };
+    let mut options = orthogonal();
+    options.compact_ranks = true;
+    options.caps.max_dummies = 0;
+    options.width_policy = WidthPolicy::FitWidth {
+        max_width: 200.0,
+        allow_turn: false,
+        turn_breakpoint: 640.0,
+        fold_wide_ranks: false,
+    };
+    for direction in [Direction::Down, Direction::Up] {
+        graph.direction = direction;
+        let baseline = layout_with_control(
+            &graph,
+            &options,
+            &mut LayoutScratch::default(),
+            &mut DeclineOptional,
+        )
+        .unwrap();
+        let fitted = layout(&graph, &options).unwrap();
+        assert!(fitted.bounds.width + graph.groups[0].padding.left < baseline.bounds.width);
+        assert_eq!(fitted.bounds.height, baseline.bounds.height);
+        assert_eq!(fitted.node_ranks, baseline.node_ranks);
+        assert_eq!(fitted.edges[0].ports, baseline.edges[0].ports);
+        assert!(fitted.edges[0].label_center.is_some());
+        assert_eq!(layout(&graph, &options).unwrap(), fitted);
+
+        let mut narrower = 0;
+        for (before, after) in baseline.groups.iter().zip(&fitted.groups) {
+            assert!(after.rect.width <= before.rect.width + 1e-7);
+            narrower += usize::from(after.rect.width + 1e-7 < before.rect.width);
+            assert!((after.title_center.unwrap().x - after.rect.center().x).abs() < 1e-7);
+        }
+        assert_eq!(narrower, 1);
+        let route = &fitted.edges[0];
+        clear_nodes(route, &fitted);
+        for lane in [1, 3] {
+            for leg in route.points.windows(2) {
+                assert!(!fit::blocks(
+                    fitted.groups[lane].rect,
+                    point(leg[0]),
+                    point(leg[1]),
+                ));
+            }
+        }
+    }
+}
+
+#[test]
 fn close_compacts_only_empty_turn_free_transition_depth() {
     let mut graph = swimlane(&[0, 0, 0], &[(0, 1), (1, 2)]);
     graph.edges[0].min_rank_span = 4;
