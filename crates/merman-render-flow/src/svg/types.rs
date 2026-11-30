@@ -229,6 +229,7 @@ pub struct FlowchartRenderCtx<'a> {
     pub(in crate::svg) container_label_layers:
         std::cell::OnceCell<super::render::edge_label::ContainerLabelLayers>,
     pub(in crate::svg) palette: super::agentflow::ContainerPalette<'a>,
+    pub(in crate::svg) synthetic_lane_color_slot: Option<usize>,
     pub hand_drawn_seed: roughr::core::RoughRandomness,
     pub work_meter: &'a merman_render_core::resources::OperationWorkMeter,
     pub(in crate::svg) work_phase: merman_model::OperationPhase,

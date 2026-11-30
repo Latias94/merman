@@ -308,6 +308,41 @@ style Authored color:#704000
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_swimlane_text_respects_structural_shape_fill() {
+    let svg = render(
+        "swimlane-beta TD\nsubgraph Lane\nT@{ shape: text, label: \"Styled text\" }\nend\n\
+         style Lane fill:#000000\nclassDef nodes fill:#ffffff",
+        json!({"layout":"shoal", "look":"classic", "htmlLabels":false,
+            "flowchart":{"htmlLabels":false}, "themeVariables":{"nodeTextColor":"#333333"}}),
+        None,
+    );
+    let document = Document::parse(&svg).unwrap();
+    assert!(document.descendants().any(|node| {
+        node.has_tag_name("style")
+            && node
+                .text()
+                .is_some_and(|css| css.contains(".nodes rect{fill:rgb(255, 255, 255)!important;}"))
+    }));
+    let node = document
+        .descendants()
+        .find(|node| {
+            node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some("T")
+        })
+        .unwrap();
+    let label = node
+        .descendants()
+        .find(|child| child.has_tag_name("text"))
+        .unwrap();
+    assert!(
+        !label
+            .attribute("style")
+            .unwrap_or_default()
+            .contains("#FFFFFF")
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_swimlane_audit_55_keeps_all_ink_legible_on_both_lanes() {
     use kurbo::{BezPath, ParamCurve, Rect};
     use merman_render::theme::{Appearance, BuiltinPreset, Color};
