@@ -331,11 +331,13 @@ currently `-1439` through `1439`. Invalid values return `MERMAN_INVALID_ARGUMENT
 ```
 
 `site_config` must be a JSON object. Non-object values return `MERMAN_INVALID_ARGUMENT`.
-`site_config.themeCSS` and `site_config.secure` are rejected by general bindings. Raw CSS and the
-set of protected Mermaid configuration keys are host trust decisions, so callers cannot replace
-them through one-shot options, reusable constructors, or request overlays. Trusted native hosts
-must use the Rust rendering API or native CLI host configuration. Binding consumers should use the
-typed `theme` schema for diagram styling and top-level `background` for a canvas override.
+General bindings reject `themeCSS`, `secure`, `securityLevel`, `dompurifyConfig`, `maxEdges`, and
+`maxTextSize` inside `site_config`, including their snake-case spellings. These settings belong
+to the host and cannot be supplied through one-shot options, reusable constructors, or request
+overlays. CSS-bearing fields such as `themeVariables` and font options accept individual values,
+not declarations or stylesheets. Use the typed `theme` schema for diagram styling and top-level
+`background` for a canvas override. Trusted native hosts can use the Rust API or native CLI
+host configuration.
 
 Official layout selection is independent of the typed theme. Under Mermaid 12's registered-loader
 resolution, an absent ELK loader falls back to Dagre for Flowchart, Class, and ER. A compiled

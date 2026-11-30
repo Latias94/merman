@@ -1516,6 +1516,28 @@ fn parse_options_rejects_removed_nested_analysis_parse_option() {
 
 #[test]
 fn every_binding_artifact_rejects_site_config_trust_controls() {
+    for (input, path) in [
+        (
+            r#"{"site_config":{"theme_css":""}}"#,
+            "site_config.theme_css",
+        ),
+        (
+            r#"{"analysis":{"site_config":{"maxTextSize":1}}}"#,
+            "site_config.maxTextSize",
+        ),
+        (
+            r#"{"merman":{"site_config":{"max_text_size":1}}}"#,
+            "site_config.max_text_size",
+        ),
+        (
+            r#"{"site_config":{"fontFamily":"Inter;"}}"#,
+            "site_config.fontFamily",
+        ),
+    ] {
+        let error = parse_options(input.as_bytes()).unwrap_err();
+        assert_eq!(error.status(), BindingStatus::OptionsJsonError);
+        assert!(error.message().contains(path), "{input}: {error:?}");
+    }
     for input in [
         r#"{"site_config":{"themeCSS":".node {}"}}"#,
         r#"{"site_config":{"secure":[]}}"#,
@@ -1580,6 +1602,19 @@ fn every_binding_artifact_rejects_unsafe_site_config_theme_variables() {
             "{input}: {error:?}"
         );
     }
+}
+
+#[test]
+fn binding_site_config_rejection_preserves_authored_css_member_order() {
+    let error =
+        parse_options(br#"{"site_config":{"themeVariables":{"zFirst":"red;","aSecond":"blue;"}}}"#)
+            .unwrap_err();
+    assert_eq!(error.status(), BindingStatus::OptionsJsonError);
+    assert!(
+        error
+            .message()
+            .contains("site_config.themeVariables.zFirst")
+    );
 }
 
 #[cfg(feature = "analysis")]

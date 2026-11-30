@@ -103,6 +103,8 @@ pub use merman_model as model;
 pub use merman_core::generated::default_site_config;
 #[cfg(feature = "presentation")]
 pub use merman_core::presentation::SourcePresentationConfig;
+#[doc(hidden)]
+pub use merman_core::validate_untrusted_site_config_ordered;
 #[cfg(feature = "presentation")]
 pub use merman_core::{
     ConfigDetectorFn, CustomJsonRenderParser, Detector, DetectorConfig, DetectorRegistry,

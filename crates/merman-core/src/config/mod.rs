@@ -18,6 +18,10 @@ pub(crate) use appearance::{AppearanceDecision, MaterializationPlan};
 pub(crate) use appearance_selection::resolve_semantic_appearance;
 pub use appearance_selection::source_declares_theme;
 pub(crate) use source_presentation::is_presentation_field;
+pub use source_presentation::{
+    UntrustedSiteConfigError, validate_untrusted_site_config,
+    validate_untrusted_site_config_ordered,
+};
 
 /// Test-only observations of actual JSON copy-on-write and operation appearance work.
 #[cfg(test)]
