@@ -212,34 +212,63 @@ fn write_agentflow_shell(
     if let Some(rough) = rough {
         let path = rounded_rect_path_d(origin, size, 10.0);
         if let Some(stroke_d) = rough.outline_path(&path) {
-            out.push_str("<g>");
-            if rough.solid_backing {
+            out.push_str("<g");
+            rough.write_palette_class(out, ROUGH_CLUSTER_CLASS);
+            out.push('>');
+            let mut has_fill = paint.fill != "none";
+            let fill_style = if rough.paletted && !rough.solid_backing {
+                rough_style_from_node_style(paint.style, |declaration| {
+                    let property = declaration.property();
+                    has_fill |= property == "fill";
+                    matches!(property, "fill" | "fill-opacity" | "opacity")
+                        .then(|| declaration.property_css())
+                })
+            } else {
+                String::new()
+            };
+            if rough.solid_backing || (rough.paletted && has_fill) {
+                let default_fill = if rough.solid_backing {
+                    ""
+                } else {
+                    r#" fill="none""#
+                };
                 let _ = write!(
                     out,
-                    r#"<rect class="merman-rough-backing" x="{}" y="{}" width="{}" height="{}" rx="10" style=""#,
+                    r#"<rect class="merman-rough-backing" x="{}" y="{}" width="{}" height="{}" rx="10"{default_fill} style=""#,
                     number(origin.x),
                     number(origin.y),
                     number(size.width),
                     number(size.height),
                 );
-                if let Some((fill, opacity)) = canonical_fill {
-                    let _ = write!(
-                        out,
-                        "fill:{};fill-opacity:{};",
-                        escape_attr_display(fill),
-                        number(opacity)
-                    );
+                if rough.solid_backing {
+                    if let Some((fill, opacity)) = canonical_fill {
+                        let _ = write!(
+                            out,
+                            "fill:{};fill-opacity:{};",
+                            escape_attr_display(fill),
+                            number(opacity)
+                        );
+                    } else {
+                        let _ = write!(out, "fill:{};", escape_attr_display(paint.fill));
+                    }
+                    write_backing_style(out, paint.style);
                 } else {
-                    let _ = write!(out, "fill:{};", escape_attr_display(paint.fill));
+                    write_backing_style(out, &fill_style);
                 }
-                write_backing_style(out, paint.style);
             }
+            let border_style = rough
+                .paletted
+                .then(|| rough_border_style(paint.style))
+                .unwrap_or_default();
+            out.push_str("<path");
+            rough.write_palette_class(out, ROUGH_CONTAINER_OUTLINE_CLASS);
             let _ = write!(
                 out,
-                r#"<path d="{}" stroke="{}" stroke-width="0.75" fill="none" stroke-dasharray="{}"/></g>"#,
+                r#" d="{}" stroke="{}" stroke-width="0.75" fill="none" stroke-dasharray="{}"{}/></g>"#,
                 escape_attr_display(&stroke_d),
                 escape_attr_display(stroke),
                 escape_attr_display(rough.dash()),
+                rough_style_attr(&border_style),
             );
             return;
         }
@@ -303,9 +332,11 @@ fn write_flowchart_shell(
                 write_backing_style(out, paint.style);
             } else {
                 let background_style = rough_background_style(paint.style);
+                out.push_str("<path");
+                rough.write_palette_class(out, ROUGH_CONTAINER_HACHURE_CLASS);
                 let _ = write!(
                     out,
-                    r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0"{} />"#,
+                    r#" d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0"{} />"#,
                     escape_attr_display(&fill_d),
                     escape_attr_display(paint.fill),
                     number(FILL_WEIGHT as f64),
@@ -313,9 +344,11 @@ fn write_flowchart_shell(
                 );
             }
             let border_style = rough_border_style(paint.style);
+            out.push_str("<path");
+            rough.write_palette_class(out, ROUGH_CONTAINER_OUTLINE_CLASS);
             let _ = write!(
                 out,
-                r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}"{} /></g>"#,
+                r#" d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}"{} /></g>"#,
                 escape_attr_display(&stroke_d),
                 escape_attr_display(paint.stroke),
                 number(stroke_width as f64),

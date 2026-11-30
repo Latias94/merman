@@ -264,11 +264,7 @@ impl FlowchartClusterSvg<'_> {
             },
             form,
             shape
-                .hand_drawn(
-                    self.compatibility.look,
-                    solid_backing,
-                    self.palette.has_swimlane_shells && color_slot.is_some(),
-                )
+                .hand_drawn(self.compatibility.look, solid_backing, color_slot.is_some())
                 .filter(|_| self.native.is_none() || (self.canonical_axis && !agentflow)),
         );
     }

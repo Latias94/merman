@@ -164,22 +164,21 @@ pub(super) fn write_agentflow_css(
     Ok(None)
 }
 
+fn agentflow_color_value(value: &Value) -> Cow<'_, str> {
+    value
+        .as_str()
+        .map_or_else(|| Cow::Owned(value.to_string()), Cow::Borrowed)
+}
+
 fn agentflow_declarations(palette: &ContainerPalette<'_>, slot: usize) -> String {
-    let borders = palette.borders;
+    let border = agentflow_color_value(&palette.borders[slot % palette.borders.len()]);
     let backgrounds = palette.backgrounds;
-    let color_value = |value: &serde_json::Value| {
-        value
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| value.to_string())
-    };
-    let border = color_value(&borders[slot % borders.len()]);
     let fill = if backgrounds.is_empty() {
         String::new()
     } else {
         format!(
             "fill:{};",
-            color_value(&backgrounds[slot % backgrounds.len()])
+            agentflow_color_value(&backgrounds[slot % backgrounds.len()])
         )
     };
     format!("stroke:{border};{fill}")
@@ -210,11 +209,24 @@ pub(super) fn write_agentflow_container_css(
         let collapsed = format!(
             r##"#{diagram_id} [data-look="{look}"][data-color-id="color-{slot}"].{collapsed_class}"##
         );
-        let _ = write!(
-            out,
-            "{expanded} rect,{collapsed} rect,{expanded} path,{collapsed} path{{{}}}",
-            agentflow_declarations(palette, slot)
-        );
+        let declarations = agentflow_declarations(palette, slot);
+        if look == "handDrawn" {
+            let _ = write!(
+                out,
+                "{expanded} rect,{collapsed} rect,{collapsed} path{{{declarations}}}"
+            );
+            write_rough_cluster_path_css(
+                out,
+                &expanded,
+                ROUGH_CONTAINER_OUTLINE_CLASS,
+                &agentflow_color_value(&borders[slot]),
+            );
+        } else {
+            let _ = write!(
+                out,
+                "{expanded} rect,{collapsed} rect,{expanded} path,{collapsed} path{{{declarations}}}"
+            );
+        }
     }
     out.checkpoint()
 }
@@ -264,10 +276,9 @@ pub(super) fn write_flowchart_container_css(
             if look == "handDrawn" {
                 let _ = write!(
                     out,
-                    "{prefix}.cluster > g.{ROUGH_CLUSTER_CLASS} > rect,{prefix}.cluster > g.{ROUGH_CLUSTER_CLASS} > path{{stroke:{border};{fill}}}{prefix}.swimlane.cluster > g > .{ROUGH_CONTAINER_OUTLINE_CLASS}{{stroke:{border};}}",
-                    fill = &fragments[fill.clone()],
+                    "{prefix}.swimlane.cluster > g > .{ROUGH_CONTAINER_OUTLINE_CLASS}{{stroke:{border};}}"
                 );
-                if let Some(background) = background {
+                if let Some(background) = &background {
                     let _ = write!(
                         out,
                         "{prefix}.swimlane.cluster > g > .{ROUGH_CONTAINER_HACHURE_CLASS}{{stroke:{background};}}"
@@ -285,15 +296,40 @@ pub(super) fn write_flowchart_container_css(
                 )
             };
             let lane_outline = lane(&mut fragments, " path:nth-of-type(2)");
+            let color_fill = &fragments[fill.clone()];
+            let legacy_path = fmt::from_fn(|formatter| {
+                if look != "handDrawn" {
+                    write!(
+                        formatter,
+                        "{prefix}.cluster:not(.swimlane) path{{stroke:{border};{color_fill}}}"
+                    )?;
+                }
+                Ok(())
+            });
             let _ = write!(
                 out,
-                "{prefix}.cluster:not(.swimlane) rect{{stroke:{border};{fill}}}{prefix}.cluster:not(.swimlane) path{{stroke:{border};{fill}}}{prefix}.swimlane.cluster rect.swimlane-title,{prefix}.swimlane.cluster rect.swimlane-body{{stroke:{border};{fill}}}{}{{stroke:{border};}}",
+                "{prefix}.cluster:not(.swimlane) rect{{stroke:{border};{color_fill}}}{legacy_path}{prefix}.swimlane.cluster rect.swimlane-title,{prefix}.swimlane.cluster rect.swimlane-body{{stroke:{border};{color_fill}}}{}{{stroke:{border};}}",
                 &fragments[lane_outline],
-                fill = &fragments[fill.clone()],
             );
-            if let Some(background) = background {
+            if let Some(background) = &background {
                 let lane_fill = lane(&mut fragments, " path:first-of-type");
                 let _ = write!(out, "{}{{stroke:{background};}}", &fragments[lane_fill]);
+            }
+        }
+        if look == "handDrawn" {
+            write_rough_cluster_path_css(
+                out,
+                format_args!("{prefix}.cluster"),
+                ROUGH_CONTAINER_OUTLINE_CLASS,
+                &border,
+            );
+            if let Some(background) = &background {
+                write_rough_cluster_path_css(
+                    out,
+                    format_args!("{prefix}.cluster"),
+                    ROUGH_CONTAINER_HACHURE_CLASS,
+                    background,
+                );
             }
         }
         let group = collapsed(&mut fragments, ".collapsed-group");
@@ -315,6 +351,19 @@ pub(super) fn write_flowchart_container_css(
         }
     }
     out.checkpoint()
+}
+
+// Only ordinary clusters use this shell class. The direct-child rule also works in resvg.
+fn write_rough_cluster_path_css(
+    out: &mut impl SvgOutput,
+    cluster: impl fmt::Display,
+    role: &str,
+    stroke: &str,
+) {
+    let _ = write!(
+        out,
+        "{cluster} > g.{ROUGH_CLUSTER_CLASS} > path.{role}{{stroke:{stroke};}}"
+    );
 }
 
 /// The body contains the actual node and lane wrappers, plus any sanitized label markup.
