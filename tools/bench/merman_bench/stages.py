@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import re
 import subprocess
 
-from .workloads import LAYOUTS, build_runner, digest, run_rust, write, write_chrome_trace
+from .workloads import LAYOUTS, build_runner, digest, parse_workload_json, run_rust, write, write_chrome_trace
 
 
 def parse_layouts(value: str) -> list[str]:
@@ -14,6 +15,20 @@ def parse_layouts(value: str) -> list[str]:
     if any(layout not in LAYOUTS for layout in layouts) or len(set(layouts)) != len(layouts):
         raise argparse.ArgumentTypeError("select distinct layouts from dagre, elk, shoal")
     return layouts
+
+
+def _receipt_revision(path: Path, runner_hash: str) -> str:
+    receipt = parse_workload_json(path.read_bytes(), str(path))
+    try:
+        revision = receipt["git"]["revision"]
+        expected_hash = receipt["executable"]["sha256"]
+    except (KeyError, TypeError):
+        raise ValueError(f"{path}: expected build receipt fields git.revision and executable.sha256") from None
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
+        raise ValueError(f"{path}: expected a full Git revision in the build receipt")
+    if expected_hash != runner_hash:
+        raise ValueError(f"{path}: runner executable digest differs from the build receipt")
+    return revision
 
 
 def collect(args: argparse.Namespace) -> tuple[dict, bool]:
@@ -28,6 +43,11 @@ def collect(args: argparse.Namespace) -> tuple[dict, bool]:
         memory_runner = memory_runner.resolve()
     runner_hash = digest(runner.read_bytes())
     memory_hash = digest(memory_runner.read_bytes()) if memory_runner else None
+    revision = _receipt_revision(args.runner_receipt, runner_hash) if args.runner_receipt else None
+    if args.memory_runner_receipt and memory_hash is not None:
+        memory_revision = _receipt_revision(args.memory_runner_receipt, memory_hash)
+        if memory_revision != revision:
+            raise ValueError("clock and allocation build receipts name different Git revisions")
     reports = {}
     for layout in args.layouts:
         options = argparse.Namespace(
@@ -44,8 +64,9 @@ def collect(args: argparse.Namespace) -> tuple[dict, bool]:
             check_drawings=False,
             chrome=None,
             chrome_trace=args.chrome_trace,
-            runner=args.runner,
-            revision=None,
+            # When either executable is supplied, the collection revision comes from the receipts.
+            runner=runner if args.runner or args.memory_runner else None,
+            revision=revision,
             with_memory=args.with_memory,
             memory_runner=args.memory_runner,
         )
@@ -82,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--with-memory", action="store_true")
     parser.add_argument("--runner", type=Path, help="reuse a workload timing runner")
     parser.add_argument("--memory-runner", type=Path, help="reuse a stage allocation runner")
+    parser.add_argument("--runner-receipt", type=Path, help="build receipt for --runner")
+    parser.add_argument("--memory-runner-receipt", type=Path, help="build receipt for --memory-runner")
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--resource-profile", choices=("interactive", "constrained"))
@@ -94,13 +117,24 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("a scenario may only be selected once")
     if args.memory_runner and not args.with_memory:
         parser.error("--memory-runner requires --with-memory")
-    inputs = {path.resolve() for path in (args.plan, args.runner, args.memory_runner) if path}
-    outputs = {args.out.resolve()}
+    if args.memory_runner_receipt and not args.with_memory:
+        parser.error("--memory-runner-receipt requires --with-memory")
+    if args.runner_receipt or args.memory_runner_receipt:
+        if not (args.runner and args.runner_receipt):
+            parser.error("build receipt verification requires --runner and --runner-receipt")
+        if args.with_memory and not (args.memory_runner and args.memory_runner_receipt):
+            parser.error("build receipts with --with-memory require --memory-runner and --memory-runner-receipt")
+    inputs = {path.resolve() for path in (
+        args.plan, args.runner, args.memory_runner, args.runner_receipt, args.memory_runner_receipt,
+    ) if path}
+    outputs = [args.out.resolve()]
     if args.chrome_trace:
-        outputs.add(args.chrome_trace.resolve())
-    if inputs & outputs or len(outputs) != (2 if args.chrome_trace else 1):
-        parser.error("choose report and trace paths distinct from each other and the inputs")
+        outputs.append(args.chrome_trace.resolve())
     try:
+        for index, output in enumerate(outputs):
+            if any(output == other or (output.exists() and other.exists() and output.samefile(other))
+                   for other in (*inputs, *outputs[:index])):
+                parser.error("choose report and trace paths distinct from each other and the inputs")
         report, success = collect(args)
         write(args.out, report)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

@@ -1039,6 +1039,24 @@ python3 tools/bench/bench.py stages --plan target/bench/plan.json --layouts dagr
   --with-memory --chrome-trace target/bench/stages.trace.json --out target/bench/stages.json
 ```
 
+Record a build receipt alongside each frozen executable to report its source revision. The JSON
+object uses the native A/B build provenance fields `git.revision` (full Git commit ID) and
+`executable.sha256` (lowercase SHA-256 of the executable). Supply the clock runner and its receipt
+together. With `--with-memory`, supply the allocation runner and its receipt as well. The collector
+checks each executable's digest and requires both receipts to agree on the revision before launching
+either runner.
+
+```bash
+python3 tools/bench/bench.py stages --plan target/bench/plan.json --layouts dagre,elk,shoal \
+  --runner target/bench/stages-clock --runner-receipt target/bench/stages-clock.json \
+  --with-memory --memory-runner target/bench/stages-memory \
+  --memory-runner-receipt target/bench/stages-memory.json --out target/bench/stages.json
+```
+
+Frozen runs without receipts leave the collection revision unreported. `bench.py report
+--rust-stages` retains the revision when recorded along with the runner digests and accepts
+historical reports with an unreported revision.
+
 Direct `merman-render` callers can enable `SvgDebugOptions::include_timing_diagnostics` through a
 `*_with_debug` entry point. Keep those diagnostics outside the timed production path.
 
