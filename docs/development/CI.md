@@ -56,30 +56,41 @@ gate applies `-D warnings` to workspace-owned targets. See the separate
 The core, native Node, and SVG/browser owners publish separate same-run results to `pr-gate`:
 
 - `build-test` retains the Linux workspace suite, generated checks with their pinned
-  DOMPurify/Node inputs, and the three-host font/platform contracts. Its macOS host-font
+  DOMPurify/Node inputs, and the three-host font/platform contracts. On pull requests, Linux
+  always runs when `core` is selected, while macOS and Windows run when the `host_matrix`
+  sub-lane is selected (host-sensitive crates, toolchain/manifests, or fail-broad diffs), as well
+  as on merge-queue, `main` push, scheduled, and manual runs. Its macOS host-font
   run includes Core Text matching, snapshot identity and selection reuse, plus host-font
   shaping comparisons for right-to-left and Indic text.
   Linux exercises automatic CLI selection with both provider defaults, an empty Fontconfig
   configuration, and an unloadable Fontconfig library. The GNU archive and container jobs
   exercise raw SVG conversion on the archived CLI, including the empty and missing Fontconfig cases.
-- `feature-contracts` owns Linux representative feature builds, isolated consumers, compile-fail
-  examples, Rustdoc subsets/math, feature unification, runtime adapters, FFI and ASCII contracts,
-  and the CLI replay of the Shoal stress corpus;
+- `feature-contracts` (gated on `feature_matrix`) owns Linux representative feature builds,
+  isolated consumers, compile-fail examples, Rustdoc subsets/math, feature unification, runtime
+  adapters, and FFI and ASCII contracts;
+- `shoal-stress` (gated on `shoal_stress`) runs in parallel with `build-test` and
+  `feature-contracts` to execute the CLI replay of the Shoal stress corpus;
 - The exact CLI process matrix exercises Grid and Layered in separate defaults-off profiles. It
   verifies reported capabilities, diagram and site-config selection, SVG, and layout JSON;
-- `theme-contracts` verifies embedded Theme v2 preset colors and runs Rust theme, render-operation,
-  and prepared-source tests.
-- `svg-parity` owns the complete DOM comparison and Chromium containment oracle;
+- `theme-contracts` (gated on `theme_contracts`) verifies embedded Theme v2 preset colors and
+  runs Rust theme, render-operation, and prepared-source tests.
+- `svg-parity` owns the complete DOM comparison and Chromium containment oracle, with upstream
+  Mermaid parser-differential steps gated on `parser_diff`;
 - `node-contracts` runs Node-WASM and N-API as parallel matrix members on PRs and main;
 - Pages builds the standard Web package group and the Playground's Shoal WASM in one job.
   The optimized size tool builds independently. Size reporting and Playground qualification
   use the uploaded artifacts and run in parallel.
 - A shared native runtime workflow builds each non-Linux complete CLI once when both CLI
-  and VS Code are selected. The same platform job checks the analysis profile, builds LSP and
-  the complete CLI, then packages and tests VSIX. CLI-only runs retain their three-host profile
-  checks; VS Code-only runs retain all four packages without the additional analysis build;
-- GNU archives, containers and setup Action checks retain their independent paths. Arch has
-  its own source-build owner. VS Code package builds run alongside the editor contract;
+  and VS Code are selected. On pull requests and merge-queue runs, it packages and smokes
+  `linux-x64` (`ubuntu-22.04`) while Windows `build-test` validates PowerShell CLI completions;
+  `main` pushes, standalone dispatches, and release preflight run all four desktop platforms and
+  the three non-Linux CLI analysis/complete profiles;
+- GNU archives and containers run `x86_64-unknown-linux-gnu` on pull requests and both `x86_64`
+  and `aarch64` (plus `cli-analysis`) on `main` pushes and release preflight. The `setup-action`
+  check is gated on the `github_action` sub-lane because it verifies the published release
+  installer action. Arch has its own source-build owner validating the published release snapshot,
+  selected on Arch-input diffs, weekly schedules, and `all_owners=true`. VS Code package builds
+  run alongside the editor contract;
 - Central CI passes its immutable source SHA directly into the runtime workflow. Standalone
   dispatch still validates its protected branch or release tag and resolves it to a SHA before
   consumers build it. Both selected owners require the shared workflow's successful result.
@@ -91,10 +102,13 @@ blocking assertions; it changes their placement and dependencies. Runner queue t
 builds remain part of elapsed feedback time, so measured PR results are required before claiming
 a runtime target has been met.
 
-The feature and theme jobs use the `core` selector and contribute required results to `pr-gate`.
-Their Cargo recipes select features for each check. Rust caches retain registry data with
-`cache-targets: false`; these jobs do not transfer compiled targets or reuse results from a
-different source revision.
+The feature, theme, and Shoal stress jobs require the `core` selector together with their
+respective sub-lanes (`feature_matrix`, `theme_contracts`, `shoal_stress`) and contribute
+required results to `pr-gate` whenever selected. Their Cargo recipes select features for each
+check. Ordinary CI jobs retain `Swatinem/rust-cache` with `cache-targets: false` for crates.io
+registry caching and use `sccache` (backed by GitHub Actions Cache) for content-addressed
+per-crate compilation reuse across runs and sibling jobs; release and preflight workflows stay
+hermetic without `sccache`.
 
 On macOS safety-net runs, the full workspace suite completes before
 `cargo clean --workspace --profile dev` reclaims its workspace artifacts. The subsequent
@@ -113,13 +127,21 @@ The platform owner separates compiler compatibility from Apple SDK integration:
   declarations with the official Swift **5.9.2** Linux compiler, pinned by container digest.
   A temporary module map omits the published map's Darwin imports. This exercises the real
   pre-Swift-6 compiler branches; a new compiler's `-swift-version 5` mode is not a substitute.
-- `apple-uniffi-smoke` builds all five native architectures on `macos-15`, regenerates the
-  binding, checks its freshness, and runs the macOS smoke. It packages a complete local
-  SwiftPM archive, builds a separate consumer against its extracted contents for macOS and
-  iOS device/simulator, and executes the macOS and iOS Simulator consumers. The explicit
-  iOS 14 target is a build check; execution uses an installed simulator runtime, not proof
-  of the minimum supported OS. The same owner, release preflight and Apple candidates compare
-  matched original/cleaned XCFramework compression and equivalent macOS consumer output.
+- `apple-uniffi-smoke` runs on `macos-15` with `sccache`. On pull requests and merge-queue runs,
+  it builds the two Apple Silicon smoke slices (`aarch64-apple-darwin` and `aarch64-apple-ios-sim`)
+  via `scripts/build-apple-xcframework.sh --smoke-slices`, checks binding freshness and API 7
+  rejection, packages a local SwiftPM smoke archive (`--allow-smoke-slices`), and compiles and
+  executes both the macOS and iOS Simulator installed consumers (`--simulator --skip-device-build`).
+  On `main` pushes, scheduled runs, manual dispatches, and release preflight/candidates, it builds
+  all five native architectures, validates the iOS device build target, and compares matched
+  original/cleaned XCFramework compression and equivalent macOS consumer output. The explicit
+  iOS 14 target is a build check; execution uses an installed simulator runtime, not proof of the
+  minimum supported OS.
+- `android-instrumentation` runs Android JVM contract tests and the x86_64 KVM emulator smoke on
+  `ubuntu-26.04` with `sccache`. On pull requests and merge-queue runs, it compiles only the
+  emulator-executed `x86_64-linux-android` native slice (`--android-targets x86_64-linux-android`);
+  `main` pushes, scheduled runs, and release qualification build both `aarch64-linux-android` and
+  `x86_64-linux-android`.
 
 Apple package archives and qualification work directories live under `RUNNER_TEMP`, outside
 restored Cargo target caches. Packaging retains its refusal to overwrite existing outputs;
@@ -184,12 +206,16 @@ The hygiene job and `xtask verify-generated` compare the shipped Python support 
 their source templates without building a wheel. The Python wheel job runs the SDK tests against
 the newly installed wheel in the same isolated environment as the standalone smoke script.
 
-The central `CI` workflow is the pull-request and merge-queue orchestrator. Its planner compares the
-trusted base and head commits with a NUL-delimited Git name-status diff, selects owner jobs, and
-records the reasons in one validated JSON document. The detailed plan remains at the producer
-boundary; only fixed-size selectors cross into downstream jobs. Unknown paths,
-workflow or classifier changes, malformed diffs, and missing Git objects select every owner. A
-valid empty diff is the only case that runs no owner job.
+The central `CI` workflow is the pull-request and merge-queue orchestrator. Its Schema v3 planner
+compares the trusted base and head commits with a NUL-delimited Git name-status diff, selects
+owner jobs, bounded sub-lanes (`host_matrix`, `feature_matrix`, `theme_contracts`, `shoal_stress`,
+`parser_diff`, `github_action`), and fuzz target groups (`fuzz_targets`), and records the reasons
+in one validated JSON document. The detailed plan remains at the producer boundary; only fixed-size
+selectors cross into downstream jobs. Unknown paths, global-authority workflow or classifier
+changes, malformed diffs, and missing Git objects select every owner, every sub-lane, and all
+fuzz targets. Single-owner workflows and hygiene-only repository metadata/documentation paths stay
+scoped to their owners rather than failing broad. A valid empty diff is the only case that runs no
+owner job.
 
 Changes to `package.json` and `package-lock.json` also select the npm audit. Changes to
 `Cargo.toml`, `Cargo.lock`, or a canonical generated Rust license report select the Rust security
@@ -212,8 +238,12 @@ separate comment-writing job.
 
 Reusable owner workflows do not start independent pull-request runs. The central orchestrator calls
 them after classification, so one owner executes once and its result is available directly to
-`pr-gate`. Main pushes still select every owner. A weekly and manually dispatchable core safety-net
-run executes the full workspace on Linux, macOS, and Windows; routine pull requests and main pushes keep the full
+`pr-gate`. Merge-queue runs expand `core` changes to include `host_matrix`, `feature_matrix`, and
+`theme_contracts`. Main pushes run the full live-code safety net (`--push-full`: every live-code
+owner, SVG parity, every core sub-lane, and all fuzz targets), while diff-gating the two immutable
+release-snapshot checks (`arch` and `github_action`, failing closed on missing base revisions). A
+weekly and manually dispatchable core safety-net run executes the full workspace on Linux, macOS,
+and Windows alongside `arch` (weekly) and SVG parity; routine pull requests and main pushes keep the full
 Linux suite while host runners compile the workspace and run focused filesystem, process, FFI, and
 ELK stack-safety contracts. The historical KTD23 retirement authorization and its dedicated
 commands were removed with their witness. Current checks cover native preset colors, theme
@@ -240,8 +270,9 @@ ASCII-only implementation changes select `core` and leave the Mermaid reference 
 Chromium oracle unselected. Main pushes, scheduled runs, manual runs, and fail-broad planner
 results always select SVG parity as a safety net.
 
-When selected, the Linux parity lane performs one Mermaid source parse and one local SVG render per
-fixture. Within
+When selected, the Linux parity lane builds `xtask` once with `--release --features render-parity`
+and performs one Mermaid source parse and one local SVG render per fixture across parallel worker
+threads (preserving deterministic sorted report and evidence reduction). Within
 the multi-policy DOM comparator, each upstream/local SVG is normalized and XML-parsed once,
 descendant signatures are cached by the normalization profile that actually affects them, and the
 blocking `structure`, `parity`, and `parity-root` policies are evaluated. `parity` and `parity-root`
@@ -250,10 +281,12 @@ document. Specialist diagnostics may independently inspect XML, but they do not 
 parse or local SVG render. Failures retain their mode attribution, and the `parity-root` evaluation
 still emits the root-delta report at the existing
 `target/compare/<diagram>_report_parity_root.md` path. The lane
-then mounts the real `target/compare/<diagram>/*.svg` files from that comparison in Chromium and
+then mounts the real `target/compare/<diagram>/*.svg` files from that comparison across parallel
+Chromium pages (decoding transparent PNG alpha strips directly in Node.js while preserving
+deterministic sorted output) and
 checks that painted content stays inside each root viewport. It reuses that job's Node environment
 and generated SVGs, installs only the locked
-`playground/tests` dependencies and Chromium, and preserves the outer SVG's own width, height, and
+`playground/tests` dependencies and cached Chromium, and preserves the outer SVG's own width, height, and
 max-width while mounting it in a fixed-width host. A local paint failure triggers the same paint
 audit for its upstream SVG. This browser gate runs only after the same job's blocking DOM,
 semantic-label, and exact browser-text receipt checks, so fixture identity and the admitted SVG
@@ -347,7 +380,11 @@ preparation, the workflow-selected Python version, and the original native build
 
 The pull-request feature matrix validates the complete declared feature graph but compiles a curated
 set of representative products and transports. It deliberately does not compile every bounded
-pairwise combination and artifact recipe.
+pairwise combination and artifact recipe on every pull request; weekly `schedule` runs (and manual
+`workflow_dispatch` runs with `all_owners=true`) automatically escalate `feature-contracts` to
+`xtask verify-feature-matrix --strict` (installing `aarch64-linux-android` and `wasm32-wasip1` on
+demand) so single-family and capability-leaf regressions surface within a week rather than waiting
+for release preflight.
 Renderer library and family-admission tests also run with all diagram families selected and either
 no graph engine or only Shoal. The library tests also compile and run with only Agentflow selected.
 The feature-unification checks compile the Core facade without
@@ -356,8 +393,9 @@ compiled by a sibling package and verify that the macro requires its own layout 
 
 ### Shoal stress corpus
 
-The required Linux `feature-contracts` job builds `merman-cli` from the checked-out revision and
-renders the 109 manifest cases with deterministic font measurement. It also renders 14 cases
+The dedicated Linux `shoal-stress` job (selected alongside `core` via the `shoal_stress` sub-lane)
+builds `merman-cli` from the checked-out revision and renders the 109 manifest cases with
+deterministic font measurement. It also renders 14 cases
 under the constrained resource profile (`S43`, `S64`, `S65b`, `S68`, `S71`, `S88`, `S90`, `S96`,
 `S105`, `P01`, `P09`, `P09b`, `P10`, and `c4_8b_64c`). This profile caps layout work at 125,000 units.
 Each budgeted SVG must match the trusted-native SVG for the same
@@ -432,9 +470,11 @@ than immediate merge feedback.
 
 `cargo-fuzz` uses a pinned Rust nightly toolchain because sanitizer-backed fuzz instrumentation
 requires it. The workspace and release artifacts continue to use the pinned stable Rust toolchain.
-Pull requests build every harness and replay every committed seed, corpus entry, and crash
-regression without mutation. Only scheduled and manually dispatched fuzz runs perform randomized
-discovery.
+Pull requests and `main` pushes batch the planner-selected fuzz target groups (`parse`, `render`,
+`svg`, `ffi`, `tree-sitter`, or `all`) onto at most two regression runners (`merman` and
+`tree-sitter`) sharing `fuzz/target` and `sccache`, replaying every committed seed, corpus entry,
+and crash regression without mutation. Scheduled and manually dispatched fuzz runs preserve
+per-target parallel runners for randomized discovery.
 
 Performance contract jobs use the pull request's merge revision so the checked-out Cargo features
 match the workflow's build recipes even when the contributor branch predates a feature change.
@@ -449,8 +489,8 @@ the same base/head runner, receipt, artifact, summary, and outcome consumer.
 Central CI runs `python3 -m unittest discover -s tools/bench` and
 `node --test tools/bench/collectors/node_runner.test.mjs` when the classifier selects the performance
 owner. The standalone Performance workflow also runs these tests on scheduled and manual runs. Its
-standalone pull-request contracts require the performance selector or a `perf` or `perf-frontmatter`
-label. For those pull requests, it verifies the compiled ASCII benchmark list. It also verifies the
+standalone pull-request jobs require a `perf` or `perf-frontmatter` label before booting the
+eligibility runner. For those pull requests, it verifies the compiled ASCII benchmark list. It also verifies the
 broader native list and memory smoke contract on `perf` pull requests and on scheduled and manual
 runs. Actionlint owns workflow syntax and expressions, and zizmor owns workflow security checks.
 

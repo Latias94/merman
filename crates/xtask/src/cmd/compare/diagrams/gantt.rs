@@ -4,7 +4,7 @@ use crate::XtaskError;
 use crate::cmd::compare::{
     CompareFixtureResult, CompareHarnessOptions, CompareRequest, CompareRunFailure,
     CompareRunOptions, CompareRunResult, DiagramVerificationFact, ObservedRenderOperations,
-    render_semantic_svg, run_svg_compare, sanitize_svg_id, svg_request,
+    render_semantic_svg, run_svg_compare_parallel, sanitize_svg_id, svg_request,
     write_compare_result_section, write_notes_section, write_verification_policy_metadata,
 };
 use std::fmt::Write as _;
@@ -88,10 +88,11 @@ pub(super) fn compare_gantt_request(
     let layout_opts = baseline_container.layout_options();
     let environment = merman::SvgEnvironment::deterministic();
     let mut observed_operations = ObservedRenderOperations::from_environment(&environment);
+    let expected_operations = ObservedRenderOperations::from_environment(&environment);
     let probe_renderer = merman::Renderer::new()
         .with_presentation_engine(engine.clone())
         .with_parse_options(fact.parse_policy.options());
-    run_svg_compare(
+    run_svg_compare_parallel(
         CompareHarnessOptions::new(CompareRunOptions {
             diagram: fact.diagram,
             out_path: request.out_path.clone(),
@@ -120,7 +121,7 @@ pub(super) fn compare_gantt_request(
         |_, stem, _| {
             crate::cmd::upstream_svg_compare_skip_reason(fact.diagram, stem).map(str::to_string)
         },
-        |state, input| {
+        |input| {
             let fixture_renderer = match input.site_config.clone() {
                 Some(site_config) => probe_renderer
                     .clone()
@@ -170,17 +171,25 @@ pub(super) fn compare_gantt_request(
                 ),
             )
             .map_err(|err| format!("render failed for {}: {err}", input.fixture_path.display()))?;
-            let render_evidence = state.observe(input.stem, rendered.evidence())?;
+            let render_evidence =
+                expected_operations.verify_evidence(input.stem, rendered.evidence())?;
             let local_svg =
                 crate::cmd::apply_upstream_svg_capture_background("gantt", rendered.svg());
 
-            Ok(CompareFixtureResult::Rendered {
-                render_evidence,
-                local_svg,
-                compare_dom: true,
-                issues: Vec::new(),
-                notes: Vec::new(),
-            })
+            Ok((
+                CompareFixtureResult::Rendered {
+                    render_evidence,
+                    local_svg,
+                    compare_dom: true,
+                    issues: Vec::new(),
+                    notes: Vec::new(),
+                },
+                (),
+            ))
+        },
+        |_, _, _| (None, ()),
+        |state, _, _| {
+            state.mark_observed();
         },
         |_, _, _| {},
         |state, report, paths, options, failures, notes| {

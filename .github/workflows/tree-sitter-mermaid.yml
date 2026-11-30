@@ -7,8 +7,16 @@ permissions:
   contents: read
 
 jobs:
-  native:
+  linux:
+    name: linux (native, wasm, packages)
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -32,6 +40,16 @@ jobs:
         with:
           tool: nextest@0.9.151
 
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
+
       - name: Install grammar toolchain
         run: |
           npm ci --ignore-scripts --prefix distribution/tree-sitter-mermaid
@@ -42,8 +60,43 @@ jobs:
           npm run check:generated --prefix distribution/tree-sitter-mermaid
           npm run test:generation-script --prefix distribution/tree-sitter-mermaid
           npm run test:corpus --prefix distribution/tree-sitter-mermaid
-          cargo nextest run --locked -p tree-sitter-mermaid --build-jobs 1 --no-fail-fast
+          cargo nextest run --locked -p tree-sitter-mermaid --no-fail-fast
           cargo clippy --locked -p tree-sitter-mermaid --all-targets -- -D warnings
+
+      - name: Read pinned WASI SDK version
+        id: wasi-version
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+
+          provenance = json.loads(
+              Path("distribution/tree-sitter-mermaid/metadata/provenance.json").read_text()
+          )
+          version = provenance["toolchain"]["wasiSdk"]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"version={version}\n")
+
+      - name: Install pinned WASI SDK
+        id: wasi-sdk
+        uses: bytecodealliance/setup-wasi-sdk-action@v1.0.0
+        with:
+          version: ${{ steps.wasi-version.outputs.version }}
+          add-to-path: false
+
+      - name: Verify language WASM
+        env:
+          TREE_SITTER_WASI_SDK_PATH: ${{ steps.wasi-sdk.outputs.wasi-sdk-path }}
+        run: |
+          npm run check:wasm --prefix distribution/tree-sitter-mermaid
+          npm run test:wasm --prefix distribution/tree-sitter-mermaid
+
+      - name: Build local release shape
+        run: |
+          npm run prebuild --prefix distribution/tree-sitter-mermaid
+          TREE_SITTER_MERMAID_REQUIRE_PREBUILDS=1 \
+            npm run test:package-smoke --prefix distribution/tree-sitter-mermaid
 
   generation-windows:
     runs-on: windows-2025
@@ -102,82 +155,3 @@ jobs:
           npm_package_config_node_gyp_devdir: ${{ runner.temp }}/tree-sitter-node-gyp
           NODE_GYP_FORCE_PYTHON: ${{ steps.python.outputs.python-path }}
         run: npm run build:node --prefix distribution/tree-sitter-mermaid
-
-  wasm:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Node.js
-        uses: actions/setup-node@v7.1.0
-        with:
-          node-version: "26.13.0"
-          cache: npm
-          cache-dependency-path: distribution/tree-sitter-mermaid/package-lock.json
-
-      - name: Install pinned npm
-        run: npm install --global --ignore-scripts --registry=https://registry.npmjs.org/ npm@12.2.2
-
-      - name: Install grammar toolchain
-        run: |
-          npm ci --ignore-scripts --prefix distribution/tree-sitter-mermaid
-          npm rebuild tree-sitter-cli --prefix distribution/tree-sitter-mermaid
-
-      - name: Read pinned WASI SDK version
-        id: wasi-version
-        shell: python
-        run: |
-          import json
-          import os
-          from pathlib import Path
-
-          provenance = json.loads(
-              Path("distribution/tree-sitter-mermaid/metadata/provenance.json").read_text()
-          )
-          version = provenance["toolchain"]["wasiSdk"]
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"version={version}\n")
-
-      - name: Install pinned WASI SDK
-        id: wasi-sdk
-        uses: bytecodealliance/setup-wasi-sdk-action@v1.0.0
-        with:
-          version: ${{ steps.wasi-version.outputs.version }}
-          add-to-path: false
-
-      - name: Verify language WASM
-        env:
-          TREE_SITTER_WASI_SDK_PATH: ${{ steps.wasi-sdk.outputs.wasi-sdk-path }}
-        run: |
-          npm run check:wasm --prefix distribution/tree-sitter-mermaid
-          npm run test:wasm --prefix distribution/tree-sitter-mermaid
-
-  packages:
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Node.js
-        uses: actions/setup-node@v7.1.0
-        with:
-          node-version: "26.13.0"
-          cache: npm
-          cache-dependency-path: distribution/tree-sitter-mermaid/package-lock.json
-
-      - name: Install pinned npm
-        run: npm install --global --ignore-scripts --registry=https://registry.npmjs.org/ npm@12.2.2
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.0
-
-      - name: Build local release shape
-        run: |
-          npm ci --ignore-scripts --prefix distribution/tree-sitter-mermaid
-          npm run prebuild --prefix distribution/tree-sitter-mermaid
-          TREE_SITTER_MERMAID_REQUIRE_PREBUILDS=1 \
-            npm run test:package-smoke --prefix distribution/tree-sitter-mermaid

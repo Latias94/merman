@@ -34,6 +34,10 @@ on:
         description: Run committed regressions for the central CI caller
         type: boolean
         default: false
+      targets:
+        description: Comma-separated fuzz target groups (all, parse, render, svg, ffi, tree-sitter) or target names
+        type: string
+        default: all
 
 permissions:
   contents: read
@@ -63,12 +67,13 @@ jobs:
         shell: bash
         env:
           FUZZ_EVENT_NAME: ${{ inputs.ci_only && 'workflow_call' || github.event_name }}
+          CALL_TARGETS: ${{ inputs.targets }}
           DISPATCH_TARGET: ${{ inputs.target }}
           DISPATCH_PRESET: ${{ inputs.preset }}
         run: |
           case "$FUZZ_EVENT_NAME" in
             pull_request|push|merge_group|workflow_call)
-              selected_targets=all
+              selected_targets="${CALL_TARGETS:-all}"
               profile=regression
               ;;
             schedule)
@@ -101,19 +106,53 @@ jobs:
               ;;
           esac
 
-          case "$selected_targets" in
-            all) targets='parse_mermaid render_mermaid svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner' ;;
-            parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) targets="$selected_targets" ;;
-            *)
-              echo "unsupported resolved fuzz target" >&2
-              exit 1
-              ;;
-          esac
+          resolved_list=''
+          IFS=',' read -r -a requested_groups <<< "$selected_targets"
+          for group in "${requested_groups[@]}"; do
+            case "$group" in
+              all)
+                resolved_list="$resolved_list parse_mermaid render_mermaid svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner"
+                ;;
+              parse)
+                resolved_list="$resolved_list parse_mermaid"
+                ;;
+              render)
+                resolved_list="$resolved_list render_mermaid"
+                ;;
+              svg)
+                resolved_list="$resolved_list svg_pipeline"
+                ;;
+              ffi)
+                resolved_list="$resolved_list ffi_api"
+                ;;
+              tree-sitter)
+                resolved_list="$resolved_list tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner"
+                ;;
+              parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner)
+                resolved_list="$resolved_list $group"
+                ;;
+              *)
+                echo "unsupported resolved fuzz target: $group" >&2
+                exit 1
+                ;;
+            esac
+          done
 
-          matrix='{"include":['
-          separator=''
-          for target in $targets; do
-            case "$target" in
+          targets=''
+          for candidate in parse_mermaid render_mermaid svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner; do
+            case " $resolved_list " in
+              *" $candidate "*)
+                targets="$targets $candidate"
+                ;;
+            esac
+          done
+          if [[ -z "$targets" ]]; then
+            echo "resolved fuzz target list is empty" >&2
+            exit 1
+          fi
+
+          entry_for_target() {
+            case "$1" in
               parse_mermaid)
                 entry='{"target":"parse_mermaid","features":"parse","seed":"fuzz/seeds/mermaid","dictionary":"fuzz/dictionaries/mermaid.dict","max_len":262144}'
                 ;;
@@ -140,9 +179,44 @@ jobs:
                 exit 1
                 ;;
             esac
-            matrix+="$separator$entry"
-            separator=','
-          done
+          }
+
+          matrix='{"include":['
+          separator=''
+          if [[ "$profile" == regression ]]; then
+            merman_items=''
+            merman_sep=''
+            ts_items=''
+            ts_sep=''
+            for target in $targets; do
+              entry_for_target "$target"
+              case "$target" in
+                tree_sitter_mermaid_*)
+                  ts_items+="$ts_sep$entry"
+                  ts_sep=','
+                  ;;
+                *)
+                  merman_items+="$merman_sep$entry"
+                  merman_sep=','
+                  ;;
+              esac
+            done
+            if [[ -n "$merman_items" ]]; then
+              matrix+="${separator}{\"label\":\"merman\",\"items\":[${merman_items}]}"
+              separator=','
+            fi
+            if [[ -n "$ts_items" ]]; then
+              matrix+="${separator}{\"label\":\"tree-sitter\",\"items\":[${ts_items}]}"
+              separator=','
+            fi
+          else
+            for target in $targets; do
+              entry_for_target "$target"
+              row="${entry%\}},\"label\":\"${target}\",\"items\":[${entry}]}"
+              matrix+="$separator$row"
+              separator=','
+            done
+          fi
           matrix+=']}'
 
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
@@ -152,6 +226,9 @@ jobs:
     name: Complete locked fuzz coverage
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -165,6 +242,11 @@ jobs:
           cache-targets: false
           workspaces: fuzz -> fuzz/target
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
+
       - name: Check all fuzz targets and shared test helpers
         run: >-
           cargo +"$FUZZ_NIGHTLY" check --manifest-path fuzz/Cargo.toml
@@ -172,9 +254,12 @@ jobs:
 
   libfuzzer:
     needs: resolve-fuzz-plan
-    name: libFuzzer (${{ matrix.target }})
+    name: libFuzzer (${{ matrix.label }})
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.resolve-fuzz-plan.outputs.matrix) }}
@@ -184,9 +269,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.0
-
       - name: Install Rust nightly
         run: rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal --component rust-src
 
@@ -194,67 +276,108 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-targets: false
-          workspaces: |
-            . -> target
-            fuzz -> fuzz/target
+          workspaces: fuzz -> fuzz/target
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
+
+      - name: Cache cargo-fuzz binary
+        id: cargo-fuzz-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ runner.os }}-${{ env.CARGO_FUZZ_VERSION }}-${{ env.FUZZ_NIGHTLY }}
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
-
-      - name: Check fuzz workspace lockfile
-        run: >-
-          cargo +"$FUZZ_NIGHTLY" check --manifest-path fuzz/Cargo.toml --locked
-          --no-default-features --features "${{ matrix.features }}" --bin "${{ matrix.target }}"
+        if: steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
+        run: cargo +"$FUZZ_NIGHTLY" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
 
       - name: Build libFuzzer harness
+        shell: bash
+        env:
+          FUZZ_ITEMS_JSON: ${{ toJSON(matrix.items) }}
         run: |
-          cargo +"$FUZZ_NIGHTLY" fuzz build \
-            --fuzz-dir fuzz \
-            --no-default-features --features "${{ matrix.features }}" \
-            --sanitizer address \
-            "${{ matrix.target }}"
+          set -euo pipefail
+          while IFS=$'\t' read -r target features; do
+            case "$target" in
+              parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) ;;
+              *) echo "unsupported fuzz target: $target" >&2; exit 1 ;;
+            esac
+            case "$features" in
+              parse|render|svg|ffi|tree-sitter) ;;
+              *) echo "unsupported fuzz features: $features" >&2; exit 1 ;;
+            esac
+            cargo +"$FUZZ_NIGHTLY" fuzz build \
+              --fuzz-dir fuzz \
+              --no-default-features --features "$features" \
+              --sanitizer address \
+              "$target"
+          done < <(
+            python3 - <<'PY'
+          import json, os
+          for item in json.loads(os.environ["FUZZ_ITEMS_JSON"]):
+              print(f"{item['target']}\t{item['features']}")
+          PY
+          )
 
       - name: Run committed regression inputs
         shell: bash
         env:
-          FUZZ_MAX_LEN: ${{ matrix.max_len }}
-          FUZZ_TARGET: ${{ matrix.target }}
+          FUZZ_ITEMS_JSON: ${{ toJSON(matrix.items) }}
         run: |
           set -euo pipefail
-          case "$FUZZ_MAX_LEN" in
-            16384|32768|65536|262144) ;;
-            *)
-              echo "unsupported matrix max_len" >&2
+          while IFS=$'\t' read -r FUZZ_TARGET features seed dictionary FUZZ_MAX_LEN; do
+            case "$FUZZ_TARGET" in
+              parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) ;;
+              *) echo "unsupported fuzz target: $FUZZ_TARGET" >&2; exit 1 ;;
+            esac
+            case "$features" in
+              parse|render|svg|ffi|tree-sitter) ;;
+              *) echo "unsupported fuzz features: $features" >&2; exit 1 ;;
+            esac
+            case "$FUZZ_MAX_LEN" in
+              16384|32768|65536|262144) ;;
+              *)
+                echo "unsupported matrix max_len" >&2
+                exit 1
+                ;;
+            esac
+
+            inputs=()
+            while IFS= read -r -d '' input; do
+              inputs+=("$input")
+            done < <(
+              find \
+                "fuzz/corpus/$FUZZ_TARGET" \
+                "$seed" \
+                "fuzz/artifacts/$FUZZ_TARGET" \
+                -type f -print0 2>/dev/null | sort -z
+            )
+            if [[ ${#inputs[@]} -eq 0 ]]; then
+              echo "no committed regression inputs for $FUZZ_TARGET" >&2
               exit 1
-              ;;
-          esac
+            fi
 
-          inputs=()
-          while IFS= read -r -d '' input; do
-            inputs+=("$input")
+            cargo +"$FUZZ_NIGHTLY" fuzz run \
+              --fuzz-dir fuzz \
+              --no-default-features --features "$features" \
+              --sanitizer address \
+              --jobs 1 \
+              "$FUZZ_TARGET" \
+              "${inputs[@]}" \
+              -- \
+              "-dict=$dictionary" \
+              -timeout=10 \
+              "-max_len=$FUZZ_MAX_LEN"
           done < <(
-            find \
-              "fuzz/corpus/$FUZZ_TARGET" \
-              "${{ matrix.seed }}" \
-              "fuzz/artifacts/$FUZZ_TARGET" \
-              -type f -print0 2>/dev/null | sort -z
+            python3 - <<'PY'
+          import json, os
+          for item in json.loads(os.environ["FUZZ_ITEMS_JSON"]):
+              print(f"{item['target']}\t{item['features']}\t{item['seed']}\t{item['dictionary']}\t{item['max_len']}")
+          PY
           )
-          if [[ ${#inputs[@]} -eq 0 ]]; then
-            echo "no committed regression inputs for $FUZZ_TARGET" >&2
-            exit 1
-          fi
-
-          cargo +"$FUZZ_NIGHTLY" fuzz run \
-            --fuzz-dir fuzz \
-            --no-default-features --features "${{ matrix.features }}" \
-            --sanitizer address \
-            --jobs 1 \
-            "$FUZZ_TARGET" \
-            "${inputs[@]}" \
-            -- \
-            "-dict=${{ matrix.dictionary }}" \
-            -timeout=10 \
-            "-max_len=$FUZZ_MAX_LEN"
 
       - name: Run bounded randomized libFuzzer discovery
         id: fuzz-run
@@ -335,7 +458,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: fuzz-artifacts-${{ matrix.target }}
+          name: fuzz-artifacts-${{ matrix.label }}
           path: |
             fuzz/artifacts/**
             fuzz/logs/**

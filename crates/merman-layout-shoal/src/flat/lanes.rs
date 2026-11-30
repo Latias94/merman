@@ -261,8 +261,8 @@ impl RetainedOrder {
                     .checked_add(2)
                     .ok_or(WorkError::ArithmeticOverflow)?;
             }
-            // Expansion inserts at most one synthetic tier between real ranks. Name tiers
-            // relative to the preceding occupied rank so removing one does not renumber others.
+            // Expansion leaves at most one synthetic tier between occupied ranks. Its
+            // logical coordinate can shift when an earlier gap loses an inserted tier.
             ranks.push(real_rank + usize::from(!real));
         }
         Ok(ranks)
@@ -584,7 +584,7 @@ pub(crate) fn run<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EdgeSpec, NodeId, NodeSpec, NoopWorkControl, RankConstraint};
+    use crate::{EdgeSpec, NodeId, NodeSpec, NoopWorkControl, RankConstraint, RankPolicy};
 
     #[test]
     fn retained_order_follows_waypoints_when_a_synthetic_tier_disappears() {
@@ -622,6 +622,76 @@ mod tests {
             candidate.layers,
             [vec![1, 0], vec![5, 2], vec![6], vec![4, 3]]
         );
+    }
+
+    #[test]
+    fn retained_order_survives_removed_insertions_around_a_sparse_rank_gap() {
+        let mut graph = Graph {
+            nodes: (0..4)
+                .map(|seq| NodeSpec::new(Size::default(), seq))
+                .collect(),
+            edges: [(0, 1), (1, 2), (2, 3), (0, 3), (0, 3)]
+                .into_iter()
+                .map(|(a, b)| EdgeSpec::new(NodeId(a).into(), NodeId(b).into()))
+                .collect(),
+            ..Graph::default()
+        };
+        graph.edges[1].min_rank_span = 4;
+        for edge in &mut graph.edges[..3] {
+            edge.label = Some(Size {
+                width: 8.0,
+                height: 4.0,
+            });
+        }
+        let options = Options {
+            inline_labels: false,
+            rank_policy: RankPolicy::TightenedLongestPath,
+            ..Options::default()
+        };
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let component = validate::collect(&graph, &options, true, &mut work)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let ranking = expand::Ranking::new(&component, &options, &mut work).unwrap();
+        let mut build = |deferred: &[bool]| {
+            let mut expanded = Expanded::default();
+            expand::build(
+                &component,
+                &ranking,
+                &graph,
+                &options,
+                (&[], deferred),
+                &mut work,
+                &mut expanded,
+            )
+            .unwrap();
+            expanded
+        };
+        let mut baseline = build(&[]);
+        let mut candidate = build(&[true, false, true, false, false]);
+        assert_eq!(baseline.logical_rank, [0, 1, 2, 4, 6, 7, 8]);
+        assert_eq!(baseline.inserted_ranks, [1, 5]);
+        assert_eq!(candidate.logical_rank, [0, 1, 3, 5, 6]);
+        assert!(candidate.inserted_ranks.is_empty());
+
+        // Give retained waypoints the opposite order to the expansion's encounter order.
+        for layer in &mut baseline.layers {
+            layer.reverse();
+        }
+        let mut expected = candidate.layers.clone();
+        for layer in &mut expected {
+            layer.reverse();
+        }
+        let retained = RetainedOrder::capture(&baseline, graph.nodes.len(), &mut work).unwrap();
+        let owners = vec![0; candidate.rank.len()];
+        assert!(
+            retained
+                .apply(&mut candidate, &component, &owners, &mut work)
+                .unwrap()
+        );
+        assert_eq!(candidate.layers, expected);
     }
 
     #[test]

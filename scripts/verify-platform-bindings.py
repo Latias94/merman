@@ -64,6 +64,14 @@ ANDROID_NATIVE_LIBRARIES = [
     "jni/arm64-v8a/libmerman_android_jni.so",
     "jni/x86_64/libmerman_android_jni.so",
 ]
+ANDROID_TARGET_ABI_MAP = {
+    "aarch64-linux-android": "arm64-v8a",
+    "x86_64-linux-android": "x86_64",
+}
+DEFAULT_ANDROID_INSTRUMENTATION_TARGETS = (
+    "aarch64-linux-android",
+    "x86_64-linux-android",
+)
 ANDROID_MAVEN_COORDINATES = ("io.merman", "merman-android")
 ANDROID_MAVEN_LICENSES = {
     ("MIT License", "https://opensource.org/license/mit", "repo"),
@@ -159,6 +167,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Build missing Android native slices and run only the Android instrumentation smoke.",
     )
+    parser.add_argument(
+        "--android-targets",
+        nargs="+",
+        help="Optional Android Rust target triples to build for instrumentation smoke (defaults to all declared slices).",
+    )
     parser.add_argument("--gradle-path", default=os.environ.get("MERMAN_GRADLE"))
     parser.add_argument(
         "--android-ndk-home",
@@ -230,23 +243,36 @@ def resolve_gradle_command(path: str | None) -> str:
     return gradle
 
 
-def android_jni_libs_ready() -> bool:
+def resolve_android_targets(
+    targets: list[str] | tuple[str, ...] | None = None,
+) -> tuple[str, ...]:
+    selected = tuple(DEFAULT_ANDROID_INSTRUMENTATION_TARGETS if not targets else targets)
+    allowed = set(ANDROID_NATIVE_RECIPE.build_targets)
+    deduped: list[str] = []
+    for target in selected:
+        if target not in allowed or target not in ANDROID_TARGET_ABI_MAP:
+            raise RuntimeError(
+                f"artifact profile {ANDROID_NATIVE_RECIPE.profile_id!r} does not declare Android target {target!r}"
+            )
+        if target not in deduped:
+            deduped.append(target)
+    return tuple(deduped)
+
+
+def android_jni_libs_ready(
+    targets: list[str] | tuple[str, ...] | None = None,
+) -> bool:
+    selected = resolve_android_targets(targets)
     return all(
-        path.exists()
-        for path in [
+        (
             ANDROID_ROOT
             / "src"
             / "main"
             / "jniLibs"
-            / "arm64-v8a"
-            / "libmerman_android_jni.so",
-            ANDROID_ROOT
-            / "src"
-            / "main"
-            / "jniLibs"
-            / "x86_64"
-            / "libmerman_android_jni.so",
-        ]
+            / ANDROID_TARGET_ABI_MAP[target]
+            / "libmerman_android_jni.so"
+        ).exists()
+        for target in selected
     )
 
 
@@ -256,8 +282,12 @@ def android_ndk_build_args(ndk_home: str | Path | None) -> list[str]:
     return ["--ndk-home", str(Path(ndk_home).expanduser().resolve())]
 
 
-def ensure_android_native_slices(ndk_home: str | Path | None = None) -> None:
-    if android_jni_libs_ready():
+def ensure_android_native_slices(
+    ndk_home: str | Path | None = None,
+    targets: list[str] | tuple[str, ...] | None = None,
+) -> None:
+    selected = resolve_android_targets(targets)
+    if android_jni_libs_ready(selected):
         return
     step("Android native slices")
     run(
@@ -266,8 +296,7 @@ def ensure_android_native_slices(ndk_home: str | Path | None = None) -> None:
             str(ANDROID_ROOT / "build-android.py"),
             *android_ndk_build_args(ndk_home),
             "--targets",
-            "aarch64-linux-android",
-            "x86_64-linux-android",
+            *selected,
         ]
     )
 
@@ -275,8 +304,12 @@ def ensure_android_native_slices(ndk_home: str | Path | None = None) -> None:
 def run_android_instrumentation_smoke(
     gradle_path: str | None,
     ndk_home: str | Path | None = None,
+    targets: list[str] | tuple[str, ...] | None = None,
 ) -> None:
-    ensure_android_native_slices(ndk_home)
+    if targets is None:
+        ensure_android_native_slices(ndk_home)
+    else:
+        ensure_android_native_slices(ndk_home, targets)
     gradle = resolve_gradle_command(gradle_path)
     run([gradle, "-p", str(ANDROID_ROOT), "connectedAndroidTest", "--stacktrace"])
 
@@ -822,9 +855,18 @@ def main() -> int:
             print(f"Android Maven publication contract verified: {version_dir}")
             return 0
 
+        if args.android_targets and not args.only_android_instrumentation_smoke:
+            raise RuntimeError(
+                "--android-targets is only supported with --only-android-instrumentation-smoke"
+            )
+
         if args.only_android_instrumentation_smoke:
             step("Android instrumentation smoke")
-            run_android_instrumentation_smoke(args.gradle_path, args.android_ndk_home)
+            run_android_instrumentation_smoke(
+                args.gradle_path,
+                args.android_ndk_home,
+                args.android_targets,
+            )
             print()
             print("Android instrumentation smoke completed.")
             return 0

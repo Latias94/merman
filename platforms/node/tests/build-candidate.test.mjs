@@ -71,7 +71,15 @@ test("candidate builds project diagram selection, capabilities, and one transpor
     );
     assert.equal(invocation.args.includes("--no-default-features"), true);
     assert.equal(invocation.args.includes("--locked"), true);
-    assert.equal(invocation.args.includes("-j1"), true);
+    assert.equal(invocation.args.includes("-j1"), false);
+    const serializedInvocation = candidateBuildInvocation(recipe, "/tmp/merman-node-candidate", {
+      MERMAN_NODE_CARGO_JOBS: "1",
+    });
+    assert.equal(serializedInvocation.args.includes("-j1"), true);
+    assert.throws(
+      () => candidateBuildInvocation(recipe, "/tmp/merman-node-candidate", { MERMAN_NODE_CARGO_JOBS: "0" }),
+      /Invalid MERMAN_NODE_CARGO_JOBS/u,
+    );
     assert.equal(invocation.args.join(" ").includes("rust-static-svg"), false);
     if (item.candidate === "napi") {
       assert.equal(recipe.cargoProfile, "native-sdk");

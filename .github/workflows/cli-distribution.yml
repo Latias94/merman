@@ -2,6 +2,15 @@ name: CLI Distribution Checks
 
 on:
   workflow_call:
+    inputs:
+      run_setup_action:
+        description: Run the 5-OS setup-action download check for the published CLI release
+        type: boolean
+        default: true
+      all_targets:
+        description: Build and test both x86_64 and aarch64 GNU archives/containers (false runs x86_64 only on PRs)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -14,14 +23,11 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_RELEASE_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
+      matrix: ${{ fromJSON(inputs.all_targets && '{"include":[{"os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu"},{"os":"ubuntu-22.04-arm","target":"aarch64-unknown-linux-gnu"}]}' || '{"include":[{"os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu"}]}') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -45,12 +51,18 @@ jobs:
         with:
           cache-targets: false
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
+
       - name: Install Fontconfig runtime
         run: |
           sudo apt-get update --error-on=any
           sudo apt-get install --no-install-recommends --yes libfontconfig1
 
       - name: Build exact CLI artifact profiles
+        if: inputs.all_targets
         run: |
           python3 scripts/artifact_profile_recipe.py cli-analysis --build-host --locked
       - name: Install pinned cargo-dist on the GNU baseline
@@ -108,6 +120,7 @@ jobs:
 
   setup-action:
     name: setup-action (${{ matrix.os }})
+    if: ${{ inputs.run_setup_action }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -140,12 +153,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-26.04
-          - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-26.04-arm
+      matrix: ${{ fromJSON(inputs.all_targets && '{"include":[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-26.04"},{"target":"aarch64-unknown-linux-gnu","runner":"ubuntu-26.04-arm"}]}' || '{"include":[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-26.04"}]}') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:

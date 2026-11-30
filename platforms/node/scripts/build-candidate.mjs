@@ -115,9 +115,23 @@ function buildNodeWasm(stage, recipe) {
   run(invocation.command, invocation.args);
 }
 
+export function resolveCandidateCargoJobs(environment = process.env) {
+  const raw = environment.MERMAN_NODE_CARGO_JOBS;
+  if (raw === undefined || raw === null || String(raw).trim() === "") return null;
+  const trimmed = String(raw).trim();
+  if (!/^[1-9]\d*$/u.test(trimmed)) {
+    throw new Error(`Invalid MERMAN_NODE_CARGO_JOBS value: ${raw}. Expected a positive integer.`);
+  }
+  return trimmed;
+}
+
 export function candidateBuildInvocation(recipe, stage, environment = process.env) {
   const featureArgument = recipe.cargoFeatures.join(",");
-  const cargoArguments = ["--locked", "-j1"];
+  const cargoJobs = resolveCandidateCargoJobs(environment);
+  const cargoArguments = ["--locked"];
+  if (cargoJobs !== null) {
+    cargoArguments.push(`-j${cargoJobs}`);
+  }
   if (recipe.rustTarget === "x86_64-pc-windows-msvc") {
     cargoArguments.push("--config", WINDOWS_MSVC_REPRODUCIBLE_LINK_CONFIG);
   }
@@ -1166,14 +1180,18 @@ function localPackageSource(manifestPath) {
 }
 
 function run(command, args, environment = {}) {
+  const cargoJobs = resolveCandidateCargoJobs(process.env);
+  const env = {
+    ...process.env,
+    CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR || path.join(repositoryRoot, "target"),
+    ...environment,
+  };
+  if (cargoJobs !== null) {
+    env.CARGO_BUILD_JOBS = cargoJobs;
+  }
   const result = spawnSync(command, args, {
     cwd: nodeRoot,
-    env: {
-      ...process.env,
-      CARGO_BUILD_JOBS: "1",
-      CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR || path.join(repositoryRoot, "target"),
-      ...environment,
-    },
+    env,
     stdio: "inherit",
   });
   if (result.error) throw new Error(`Failed to run ${command}: ${result.error.message}`);

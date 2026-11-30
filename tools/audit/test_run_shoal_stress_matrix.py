@@ -263,8 +263,19 @@ class StressMatrixTests(unittest.TestCase):
                 for directory in ("svg", "constrained")
             })
         self.assertEqual(exit_code, 1)
-        self.assertEqual([call.kwargs.get("witnesses") for call in audit_tree.call_args_list],
-                         [witnesses, None, witnesses, None])
+        observed_witnesses = [
+            (call.args[0].parent.parent.name, call.args[0].parent.name, call.kwargs.get("witnesses"))
+            for call in audit_tree.call_args_list
+        ]
+        self.assertCountEqual(
+            observed_witnesses,
+            [
+                ("svg", "deterministic", witnesses),
+                ("constrained", "deterministic", None),
+                ("svg", "native", witnesses),
+                ("constrained", "native", None),
+            ],
+        )
         deterministic, _, native, _ = report["results"]
         self.assertEqual(deterministic["audit"]["counts"]["errors"], 0)
         self.assertEqual(native["audit"]["counts"]["errors"], 1)
@@ -483,6 +494,16 @@ class StressMatrixTests(unittest.TestCase):
         for row in report["results"]:
             self.assertTrue(row["stderr"].startswith("font diagnostics "))
             self.assertLessEqual(len(row["stderr"]), 4096)
+
+    def test_parallel_workers_preserve_manifest_order_and_summary(self):
+        serial_exit, serial = self.run_matrix("--font-measurement", "deterministic", "--jobs", "1")
+        parallel_exit, parallel = self.run_matrix("--font-measurement", "deterministic", "--jobs", "4")
+        self.assertEqual((serial_exit, parallel_exit), (0, 0))
+        self.assertEqual(parallel["summary"], serial["summary"])
+        self.assertEqual(
+            [(row["case"], row["resource_profile"], row["output"], row["status"]) for row in parallel["results"]],
+            [(row["case"], row["resource_profile"], row["output"], row["status"]) for row in serial["results"]],
+        )
 
 
 if __name__ == "__main__":

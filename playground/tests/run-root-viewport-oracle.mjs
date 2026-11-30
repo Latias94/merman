@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import path from "node:path";
 import process from "node:process";
 
@@ -52,70 +53,95 @@ const environment = {
   upstreamPaintAudit:
     "collected after any local overflow or indeterminate evidence; otherwise omitted",
 };
-const entries = [];
+const entries = new Array(localFiles.length);
+const matchedResidualFixtures = new Array(localFiles.length).fill(null);
+const workerCount = Math.min(options.concurrency, localFiles.length);
+let nextIndex = 0;
+
 try {
-  const page = await browser.newPage({ locale: "en-US", timezoneId: "UTC" });
-  for (const relativePath of localFiles) {
-    const localPath = path.join(localRoot, relativePath);
-    const upstreamPath = path.join(upstreamRoot, relativePath);
-    const localSvg = await readFile(localPath, "utf8");
-    const local = await auditMountedSvg(page, {
-      svgSource: localSvg,
-    });
-    const compareWithUpstream =
-      local.paintAudit.status !== "collected" || local.violations.length > 0;
-    const upstreamSvg = compareWithUpstream
-      ? await readFile(upstreamPath, "utf8").catch(() => null)
-      : null;
-    const upstream =
-      upstreamSvg === null
-        ? null
-        : await auditMountedSvg(page, {
-            svgSource: upstreamSvg,
+  const pages = await Promise.all(
+    Array.from({ length: workerCount }, () =>
+      browser.newPage({ locale: "en-US", timezoneId: "UTC" }),
+    ),
+  );
+  try {
+    await Promise.all(
+      pages.map(async (page) => {
+        while (true) {
+          const index = nextIndex;
+          if (index >= localFiles.length) break;
+          nextIndex += 1;
+
+          const relativePath = localFiles[index];
+          const localPath = path.join(localRoot, relativePath);
+          const upstreamPath = path.join(upstreamRoot, relativePath);
+          const localSvg = await readFile(localPath, "utf8");
+          const local = await auditMountedSvg(page, {
+            svgSource: localSvg,
           });
-    const baseContainmentClassification = classifyRootViewportContainment(local, upstream);
-    const fixture = relativePath.replaceAll(path.sep, "/").replace(/\.svg$/u, "");
-    const localSha256 = sha256(localSvg);
-    const upstreamSha256 = upstreamSvg === null ? null : sha256(upstreamSvg);
-    const auditEvidenceSha256 = rootViewportResidualAuditEvidenceSha256(
-      local,
-      upstream,
-      baseContainmentClassification,
-    );
-    const localReport = reportAudit(local);
-    const upstreamReport = upstream === null ? null : reportAudit(upstream);
-    let residual = null;
-    if (baseContainmentClassification === "blocking") {
-      if (exactRootViewportResidualEvidenceIsEligible(local, upstream)) {
-        residual = matchingRootViewportResidual(
-          residualCatalog, fixture, localSha256, upstreamSha256, auditEvidenceSha256,
-        );
-      } else {
-        const auditSha256 = filteredTitleFontAuditSha256(environment, localReport, upstreamReport);
-        if (auditSha256 !== null) {
-          residual = matchingRootViewportResidual(
-            residualCatalog, fixture, localSha256, upstreamSha256, auditEvidenceSha256, auditSha256,
+          const compareWithUpstream =
+            local.paintAudit.status !== "collected" || local.violations.length > 0;
+          const upstreamSvg = compareWithUpstream
+            ? await readFile(upstreamPath, "utf8").catch(() => null)
+            : null;
+          const upstream =
+            upstreamSvg === null
+              ? null
+              : await auditMountedSvg(page, {
+                  svgSource: upstreamSvg,
+                });
+          const baseContainmentClassification = classifyRootViewportContainment(local, upstream);
+          const fixture = relativePath.replaceAll(path.sep, "/").replace(/\.svg$/u, "");
+          const localSha256 = sha256(localSvg);
+          const upstreamSha256 = upstreamSvg === null ? null : sha256(upstreamSvg);
+          const auditEvidenceSha256 = rootViewportResidualAuditEvidenceSha256(
+            local,
+            upstream,
+            baseContainmentClassification,
           );
+          const localReport = reportAudit(local);
+          const upstreamReport = upstream === null ? null : reportAudit(upstream);
+          let residual = null;
+          if (baseContainmentClassification === "blocking") {
+            if (exactRootViewportResidualEvidenceIsEligible(local, upstream)) {
+              residual = matchingRootViewportResidual(
+                residualCatalog, fixture, localSha256, upstreamSha256, auditEvidenceSha256,
+              );
+            } else {
+              const auditSha256 = filteredTitleFontAuditSha256(environment, localReport, upstreamReport);
+              if (auditSha256 !== null) {
+                residual = matchingRootViewportResidual(
+                  residualCatalog, fixture, localSha256, upstreamSha256, auditEvidenceSha256, auditSha256,
+                );
+              }
+            }
+          }
+          if (residual !== null) matchedResidualFixtures[index] = residual.fixture;
+          const containmentClassification =
+            residual === null ? baseContainmentClassification : "exact-residual";
+          entries[index] = {
+            fixture,
+            localSha256,
+            upstreamSha256,
+            auditEvidenceSha256,
+            baseContainmentClassification,
+            containmentClassification,
+            residualReason: residual?.reason ?? null,
+            local: localReport,
+            upstream: upstreamReport,
+          };
         }
-      }
-    }
-    if (residual !== null) usedResidualFixtures.add(residual.fixture);
-    const containmentClassification =
-      residual === null ? baseContainmentClassification : "exact-residual";
-    entries.push({
-      fixture,
-      localSha256,
-      upstreamSha256,
-      auditEvidenceSha256,
-      baseContainmentClassification,
-      containmentClassification,
-      residualReason: residual?.reason ?? null,
-      local: localReport,
-      upstream: upstreamReport,
-    });
+      }),
+    );
+  } finally {
+    await Promise.all(pages.map((page) => page.close().catch(() => {})));
   }
 } finally {
   await browser.close();
+}
+
+for (const fixture of matchedResidualFixtures) {
+  if (fixture !== null) usedResidualFixtures.add(fixture);
 }
 
 const unusedResidualFixtures = unusedRootViewportResidualFixtures(
@@ -181,6 +207,7 @@ function parseArguments(arguments_) {
     upstream: "fixtures/upstream-svgs",
     output: "target/root-viewport-diagnostic.json",
     residuals: null,
+    concurrency: Math.min(4, Math.max(1, availableParallelism())),
   };
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
@@ -191,6 +218,12 @@ function parseArguments(arguments_) {
       options.output = requiredValue(arguments_, ++index, argument);
     } else if (argument === "--residuals") {
       options.residuals = requiredValue(arguments_, ++index, argument);
+    } else if (argument === "--concurrency") {
+      const raw = requiredValue(arguments_, ++index, argument);
+      if (!/^[1-9]\d*$/u.test(raw)) {
+        throw new Error(`--concurrency requires a positive integer, got: ${raw}`);
+      }
+      options.concurrency = Number.parseInt(raw, 10);
     } else {
       throw new Error(`Unknown root viewport oracle argument: ${argument}`);
     }
