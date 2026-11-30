@@ -1,7 +1,7 @@
 //! Bridges the operation environment and canonical routes to the Architecture writer.
 
 use crate::{DiagramFamilyId, Result, family::ArchitectureFamilyArtifact};
-use merman_model::presentation::PresentationConfig;
+use merman_model::presentation::PresentationMetadata;
 use merman_render_core::root_svg::RootedSvg;
 use merman_render_graph::architecture::{self, ArchitectureSvgContext};
 
@@ -12,7 +12,7 @@ mod shoal_tests;
 
 pub(super) fn render(
     artifact: &ArchitectureFamilyArtifact<'_>,
-    effective_config: &PresentationConfig,
+    metadata: &PresentationMetadata,
     options: &SvgExecution<'_>,
 ) -> Result<RootedSvg> {
     let diagram_id = options.diagram_id_or("architecture");
@@ -28,18 +28,26 @@ pub(super) fn render(
     let context = match artifact.shoal() {
         Some(geometry) => {
             let session = options.family.session();
-            context.with_shoal(
-                geometry,
-                session.operation_context(),
-                session.canvas_background(),
-            )
+            let title_viewport_width = geometry.placement().adaptation.map(|adaptation| {
+                let canvas_padding = session
+                    .native_theme()
+                    .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
+                adaptation.requested_width() - 2.0 * canvas_padding
+            });
+            context
+                .with_shoal(
+                    geometry,
+                    session.operation_context(),
+                    session.canvas_background(),
+                )
+                .with_shoal_title(metadata.title.as_deref(), title_viewport_width)
         }
         None => context,
     };
     architecture::render_architecture_diagram_svg_typed_with_config(
         artifact.pair().layout(),
         artifact.pair().semantic(),
-        effective_config,
+        &metadata.effective_config,
         &context,
     )
 }

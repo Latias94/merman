@@ -2,12 +2,13 @@ use std::fmt::Write as _;
 
 use merman_model::{OperationPhase, families::wardley::WardleyDiagramModel};
 use merman_render_core::{
-    Result,
+    Bounds, Result,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg::{self, RootViewportContext, RootedSvg},
     svg_css::SvgId,
     svg_output::{BoundedSvgOutput, SvgOutput},
+    text::TextMeasurer,
     xml::{escape_attr_display, escape_xml_display},
 };
 
@@ -47,13 +48,21 @@ struct WardleyTextStyle<'a> {
     include_font_weight: bool,
 }
 
+struct TextPaint<'a> {
+    style: &'a WardleyStyle,
+    viewport: Option<&'a Bounds>,
+    measurer: Option<&'a dyn TextMeasurer>,
+    work: &'a OperationWorkMeter,
+}
+
 fn write_text(
     out: &mut impl SvgOutput,
     text: &WardleyTextLayout,
     style: WardleyTextStyle<'_>,
     role: WardleyTextRole,
-    wardley_style: &WardleyStyle,
+    paint: &TextPaint<'_>,
 ) -> Result<()> {
+    let wardley_style = paint.style;
     let fallback_size;
     let font_size = match wardley_style.font_size(role) {
         Some(size) => size,
@@ -100,6 +109,18 @@ fn write_text(
             fmt(rotation.cx),
             fmt(rotation.cy)
         );
+    }
+    if let (Some(viewport), Some(measurer)) = (paint.viewport, paint.measurer) {
+        paint.work.charge_emit_work(text.text.len())?;
+        if let Some(length) =
+            super::geometry::viewport_text_length(text, role, wardley_style, measurer, viewport)
+        {
+            let _ = write!(
+                out,
+                r#" textLength="{}" lengthAdjust="spacingAndGlyphs""#,
+                fmt(length)
+            );
+        }
     }
     let _ = write!(out, ">{}</text>", escape_xml_display(&text.text));
     out.checkpoint()
@@ -191,9 +212,9 @@ fn write_accessibility(
 fn write_axes(
     out: &mut impl SvgOutput,
     layout: &WardleyDiagramLayout,
-    wardley_style: &WardleyStyle,
+    paint: &TextPaint<'_>,
 ) -> Result<()> {
-    let theme = wardley_style.paint_binding();
+    let theme = paint.style.paint_binding();
     out.push_str(r#"<g class="wardley-axes">"#);
     out.checkpoint()?;
     write_line(
@@ -221,7 +242,7 @@ fn write_axes(
             include_font_weight: true,
         },
         WardleyTextRole::AxisLabel,
-        wardley_style,
+        paint,
     )?;
     write_text(
         out,
@@ -232,7 +253,7 @@ fn write_axes(
             include_font_weight: true,
         },
         WardleyTextRole::AxisLabel,
-        wardley_style,
+        paint,
     )?;
     out.push_str("</g>");
     out.checkpoint()
@@ -241,9 +262,9 @@ fn write_axes(
 fn write_stages(
     out: &mut impl SvgOutput,
     layout: &WardleyDiagramLayout,
-    wardley_style: &WardleyStyle,
+    paint: &TextPaint<'_>,
 ) -> Result<()> {
-    let theme = wardley_style.paint_binding();
+    let theme = paint.style.paint_binding();
     if layout.stages.is_empty() {
         return Ok(());
     }
@@ -271,7 +292,7 @@ fn write_stages(
                 include_font_weight: false,
             },
             WardleyTextRole::StageLabel,
-            wardley_style,
+            paint,
         )?;
     }
     out.push_str("</g>");
@@ -360,10 +381,9 @@ fn write_links(
     out: &mut impl SvgOutput,
     layout: &WardleyDiagramLayout,
     diagram_id: SvgId<'_>,
-    work_meter: &OperationWorkMeter,
-    wardley_style: &WardleyStyle,
+    paint: &TextPaint<'_>,
 ) -> Result<()> {
-    let theme = wardley_style.paint_binding();
+    let (theme, work_meter) = (paint.style.paint_binding(), paint.work);
     out.push_str(r#"<g class="wardley-links">"#);
     out.checkpoint()?;
     for link in &layout.links {
@@ -413,7 +433,7 @@ fn write_links(
                     include_font_weight: false,
                 },
                 WardleyTextRole::LinkLabel,
-                wardley_style,
+                paint,
             )?;
         }
     }
@@ -516,9 +536,9 @@ fn write_source_overlay(
 fn write_nodes(
     out: &mut impl SvgOutput,
     layout: &WardleyDiagramLayout,
-    wardley_style: &WardleyStyle,
+    paint: &TextPaint<'_>,
 ) -> Result<()> {
-    let theme = wardley_style.paint_binding();
+    let theme = paint.style.paint_binding();
     out.push_str(r#"<g class="wardley-nodes">"#);
     out.checkpoint()?;
     for node in &layout.nodes {
@@ -577,7 +597,7 @@ fn write_nodes(
                 include_font_weight: true,
             },
             label_role,
-            wardley_style,
+            paint,
         )?;
         out.push_str("</g>");
         out.checkpoint()?;
@@ -589,9 +609,9 @@ fn write_nodes(
 fn write_annotations_box(
     out: &mut impl SvgOutput,
     annotations_box: &WardleyAnnotationsBoxLayout,
-    wardley_style: &WardleyStyle,
+    paint: &TextPaint<'_>,
 ) -> Result<()> {
-    let theme = wardley_style.paint_binding();
+    let theme = paint.style.paint_binding();
     out.push_str(r#"<g class="wardley-annotations-box">"#);
     out.checkpoint()?;
     if let Some(rect) = annotations_box.rect {
@@ -619,7 +639,7 @@ fn write_annotations_box(
                 include_font_weight: false,
             },
             WardleyTextRole::AnnotationBoxLine,
-            wardley_style,
+            paint,
         )?;
     }
     out.push_str("</g>");
@@ -629,9 +649,9 @@ fn write_annotations_box(
 fn write_annotations(
     out: &mut impl SvgOutput,
     layout: &WardleyDiagramLayout,
-    wardley_style: &WardleyStyle,
+    paint: &TextPaint<'_>,
 ) -> Result<()> {
-    let theme = wardley_style.paint_binding();
+    let theme = paint.style.paint_binding();
     if layout.annotations.is_empty() {
         return Ok(());
     }
@@ -671,14 +691,14 @@ fn write_annotations(
                     include_font_weight: true,
                 },
                 WardleyTextRole::AnnotationPoint,
-                wardley_style,
+                paint,
             )?;
             out.push_str("</g>");
             out.checkpoint()?;
         }
     }
     if let Some(annotations_box) = &layout.annotations_box {
-        write_annotations_box(out, annotations_box, wardley_style)?;
+        write_annotations_box(out, annotations_box, paint)?;
     }
     out.push_str("</g>");
     out.checkpoint()
@@ -687,9 +707,9 @@ fn write_annotations(
 fn write_notes(
     out: &mut impl SvgOutput,
     layout: &WardleyDiagramLayout,
-    wardley_style: &WardleyStyle,
+    paint: &TextPaint<'_>,
 ) -> Result<()> {
-    let theme = wardley_style.paint_binding();
+    let theme = paint.style.paint_binding();
     if layout.notes.is_empty() {
         return Ok(());
     }
@@ -705,7 +725,7 @@ fn write_notes(
                 include_font_weight: true,
             },
             WardleyTextRole::Note,
-            wardley_style,
+            paint,
         )?;
     }
     out.push_str("</g>");
@@ -716,9 +736,9 @@ fn write_arrow(
     out: &mut impl SvgOutput,
     arrow: &WardleyArrowLayout,
     role: WardleyTextRole,
-    wardley_style: &WardleyStyle,
+    paint: &TextPaint<'_>,
 ) -> Result<()> {
-    let theme = wardley_style.paint_binding();
+    let theme = paint.style.paint_binding();
     out.push_str(r#"<path d="M "#);
     out.checkpoint()?;
     for (index, point) in arrow.path.iter().enumerate() {
@@ -744,7 +764,7 @@ fn write_arrow(
             include_font_weight: true,
         },
         role,
-        wardley_style,
+        paint,
     )
 }
 
@@ -753,7 +773,7 @@ fn write_arrows(
     class: &str,
     arrows: &[WardleyArrowLayout],
     role: WardleyTextRole,
-    wardley_style: &WardleyStyle,
+    paint: &TextPaint<'_>,
 ) -> Result<()> {
     if arrows.is_empty() {
         return Ok(());
@@ -761,7 +781,7 @@ fn write_arrows(
     let _ = write!(out, r#"<g class="{}">"#, escape_attr_display(class));
     out.checkpoint()?;
     for arrow in arrows {
-        write_arrow(out, arrow, role, wardley_style)?;
+        write_arrow(out, arrow, role, paint)?;
     }
     out.push_str("</g>");
     out.checkpoint()
@@ -818,6 +838,28 @@ pub fn render_wardley_svg(
     wardley_style: &WardleyStyle,
     context: &WardleySvgContext<'_>,
 ) -> Result<RootedSvg> {
+    render_document(layout, model, wardley_style, context, None)
+}
+
+/// Keeps the measured width of labels bordering the native viewport during standalone painting.
+#[doc(hidden)]
+pub fn render_wardley_svg_with_measured_text(
+    layout: &WardleyDiagramLayout,
+    model: &WardleyDiagramModel,
+    wardley_style: &WardleyStyle,
+    context: &WardleySvgContext<'_>,
+    measurer: &dyn TextMeasurer,
+) -> Result<RootedSvg> {
+    render_document(layout, model, wardley_style, context, Some(measurer))
+}
+
+fn render_document(
+    layout: &WardleyDiagramLayout,
+    model: &WardleyDiagramModel,
+    wardley_style: &WardleyStyle,
+    context: &WardleySvgContext<'_>,
+    measurer: Option<&dyn TextMeasurer>,
+) -> Result<RootedSvg> {
     let diagram_id = context.diagram_id;
     let work_meter = context.work_meter;
     let acc_title = model.acc_title.as_deref().filter(|value| !value.is_empty());
@@ -825,6 +867,12 @@ pub fn render_wardley_svg(
     let aria_labelledby = acc_title.map(|_| format!("chart-title-{diagram_id}"));
     let aria_describedby = acc_descr.map(|_| format!("chart-desc-{diagram_id}"));
     let theme = wardley_style.paint_binding();
+    let text = TextPaint {
+        style: wardley_style,
+        viewport: layout.bounds.as_ref().filter(|_| wardley_style.is_native()),
+        measurer,
+        work: work_meter,
+    };
 
     let root_bounds = layout.bounds.as_ref().map_or_else(
         || root_svg::DiagramBounds::from_view_box(0.0, 0.0, layout.width, layout.height),
@@ -881,31 +929,31 @@ pub fn render_wardley_svg(
                 include_font_weight: true,
             },
             WardleyTextRole::Title,
-            wardley_style,
+            &text,
         )?;
     }
-    write_axes(&mut out, layout, wardley_style)?;
-    write_stages(&mut out, layout, wardley_style)?;
+    write_axes(&mut out, layout, &text)?;
+    write_stages(&mut out, layout, &text)?;
     write_grid(&mut out, layout, theme)?;
     write_pipelines(&mut out, layout, model, theme)?;
-    write_links(&mut out, layout, diagram_id, work_meter, wardley_style)?;
+    write_links(&mut out, layout, diagram_id, &text)?;
     write_trends(&mut out, layout, theme, diagram_id, work_meter)?;
-    write_nodes(&mut out, layout, wardley_style)?;
-    write_annotations(&mut out, layout, wardley_style)?;
-    write_notes(&mut out, layout, wardley_style)?;
+    write_nodes(&mut out, layout, &text)?;
+    write_annotations(&mut out, layout, &text)?;
+    write_notes(&mut out, layout, &text)?;
     write_arrows(
         &mut out,
         "wardley-accelerators",
         &layout.accelerators,
         WardleyTextRole::Accelerator,
-        wardley_style,
+        &text,
     )?;
     write_arrows(
         &mut out,
         "wardley-deaccelerators",
         &layout.deaccelerators,
         WardleyTextRole::Deaccelerator,
-        wardley_style,
+        &text,
     )?;
     out.push_str("</g>");
     out.checkpoint()?;
@@ -967,7 +1015,14 @@ mod tests {
         )
         .unwrap();
         let mut svg = String::new();
-        write_nodes(&mut svg, &layout, &style).unwrap();
+        let work = OperationWorkMeter::new(RenderResourcePolicy::trusted_native());
+        let paint = TextPaint {
+            style: &style,
+            viewport: None,
+            measurer: None,
+            work: &work,
+        };
+        write_nodes(&mut svg, &layout, &paint).unwrap();
         let document = roxmltree::Document::parse(&svg).unwrap();
         let label = document
             .descendants()

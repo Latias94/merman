@@ -1,7 +1,6 @@
 use merman_model::families::wardley::{WardleyDiagramModel, WardleyNode};
 use merman_render_core::{
-    Bounds,
-    text::{TextMeasurer, TextStyle},
+    Bounds, entities::decode_mermaid_entities_for_render_text, text::TextMeasurer,
 };
 
 use super::{
@@ -219,38 +218,47 @@ fn rect_bounds(rect: WardleyRectLayout) -> Bounds {
     }
 }
 
+pub(super) fn viewport_text_length(
+    label: &WardleyTextLayout,
+    role: WardleyTextRole,
+    style: &WardleyStyle,
+    measurer: &dyn TextMeasurer,
+    viewport: &Bounds,
+) -> Option<f64> {
+    let (bounds, _, width) = measure_text_bounds(label, role, style, measurer)?;
+    // The enclosing viewport leaves this margin around the measured ink box. Keep labels
+    // close to a viewport edge inside their measured span when the painting font differs.
+    (bounds.min_x <= (viewport.min_x + LABEL_CLEARANCE).next_up()
+        || bounds.max_x >= (viewport.max_x - LABEL_CLEARANCE).next_down()
+        || bounds.min_y <= (viewport.min_y + LABEL_CLEARANCE).next_up()
+        || bounds.max_y >= (viewport.max_y - LABEL_CLEARANCE).next_down())
+    .then_some(width)
+}
+
 fn text_footprint(
     label: &WardleyTextLayout,
     role: WardleyTextRole,
     style: &WardleyStyle,
     measurer: &dyn TextMeasurer,
 ) -> Option<Footprint> {
-    let font_size = style.font_size(role)?.used_px?;
-    if font_size == 0.0
-        || label.text.trim().is_empty()
-        || !label.x.is_finite()
-        || !label.y.is_finite()
-    {
+    let (bounds, rotated, _) = measure_text_bounds(label, role, style, measurer)?;
+    Some(Footprint { bounds, rotated })
+}
+
+fn measure_text_bounds(
+    label: &WardleyTextLayout,
+    role: WardleyTextRole,
+    style: &WardleyStyle,
+    measurer: &dyn TextMeasurer,
+) -> Option<(Bounds, Option<RotatedRect>, f64)> {
+    if label.text.trim().is_empty() || !label.x.is_finite() || !label.y.is_finite() {
         return None;
     }
-    let font_family = if role == WardleyTextRole::Title {
-        style
-            .native_title_family()
-            .unwrap_or_else(|| style.font_family_css())
-    } else {
-        style.font_family_css()
-    };
-    let text_style = TextStyle {
-        font_family: Some(font_family.to_owned()),
-        font_size,
-        font_weight: style
-            .native_font_weight(role)
-            .map(|weight| weight.to_string()),
-        font_style: None,
-    };
-    let text = &label.text;
-    let width = measurer.measure_svg_raw_text_bbox_width_px(text, &text_style);
-    let height = measurer.measure_svg_raw_text_bbox_height_px(text, &text_style);
+    let text_style = style.native_text_style(role)?;
+    let font_size = text_style.font_size;
+    let text = decode_mermaid_entities_for_render_text(&label.text);
+    let width = measurer.measure_svg_raw_text_bbox_width_px(&text, &text_style);
+    let height = measurer.measure_svg_raw_text_bbox_height_px(&text, &text_style);
     if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
         return None;
     }
@@ -265,7 +273,7 @@ fn text_footprint(
         _ => (label.y - height, label.y + font_size / 4.0),
     };
     let right = left + width;
-    let footprint = if let Some(rotation) = label.rotation {
+    let (bounds, rotated) = if let Some(rotation) = label.rotation {
         let (sin, cos) = rotation.degrees.to_radians().sin_cos();
         let bounds = Bounds::from_points(
             [(left, top), (right, top), (left, bottom), (right, bottom)].map(|(x, y)| {
@@ -277,24 +285,27 @@ fn text_footprint(
                 )
             }),
         )?;
-        Footprint {
+        (
             bounds,
-            rotated: Some(RotatedRect {
+            Some(RotatedRect {
                 sin,
                 cos,
                 half_width: width / 2.0,
                 half_height: (bottom - top) / 2.0,
             }),
-        }
+        )
     } else {
-        Footprint::axis_aligned(Bounds {
-            min_x: left,
-            min_y: top,
-            max_x: right,
-            max_y: bottom,
-        })
+        (
+            Bounds {
+                min_x: left,
+                min_y: top,
+                max_x: right,
+                max_y: bottom,
+            },
+            None,
+        )
     };
-    finite_bounds(&footprint.bounds).then_some(footprint)
+    finite_bounds(&bounds).then_some((bounds, rotated, width))
 }
 
 struct Footprint {

@@ -142,9 +142,10 @@ mod tests {
     use super::*;
     #[cfg(feature = "layout-dagre")]
     use crate::environment::{RenderEnvironment, TextMeasurementPhase};
-    use crate::resources::{RenderResourcePolicy, ResourceLimitId};
+    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
+    use crate::resources::RenderResourcePolicy;
     #[cfg(feature = "layout-dagre")]
-    use crate::resources::{ResourceLimitCause, ResourceLimitPhase};
+    use crate::resources::{ResourceLimitCause, ResourceLimitId, ResourceLimitPhase};
     #[cfg(feature = "layout-dagre")]
     use crate::svg::{SvgDebugOptions, SvgExecution};
     #[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]

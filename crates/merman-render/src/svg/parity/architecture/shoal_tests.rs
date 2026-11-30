@@ -235,16 +235,147 @@ a:T -- T:b
 }
 
 #[test]
-fn architecture_shoal_renders_a_title_without_services() {
-    let (_, svg) = render("architecture-beta\ntitle Service map\n");
-    let doc = Document::parse(&svg).unwrap();
-    let root = doc.root_element();
-    assert!(
-        root.children()
-            .any(|node| { node.has_tag_name("text") && node.text() == Some("Service map") })
+fn architecture_shoal_fit_width_wraps_body_and_frontmatter_titles() {
+    let title = "Public gateway and the internal service network from the client & the load \
+                 balancer to the regional data store and its asynchronous workers";
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_container_size(320.0, 600.0)
+        .with_adaptation(LayoutAdaptation::FitWidth);
+    for (frontmatter, body) in [
+        (None, Some(title)),
+        (Some(title), None),
+        (Some("Alternate title from YAML"), Some(title)),
+    ] {
+        let frontmatter = frontmatter.map_or_else(String::new, |text| format!("title: '{text}'\n"));
+        let body = body.map_or_else(String::new, |text| format!("title {text}\n"));
+        let source = format!(
+            "---\n{frontmatter}config:\n  layout: shoal\n  architecture: {{padding: 40}}\n---\n\
+             architecture-beta\n{body}accTitle: System overview\n\
+             accDescr: Routes into the network\nservice api(server)[API]\n"
+        );
+        let (_, svg) = render_with_options(&source, None, &options);
+        let doc = Document::parse(&svg).unwrap();
+        let root = doc.root_element();
+        let mut headings = root
+            .children()
+            .filter(|node| node.attribute("class") == Some("architectureDiagramTitleText"));
+        let heading = headings.next().expect("visible diagram title");
+        assert!(headings.next().is_none());
+        assert_eq!(heading.attribute("text-anchor"), Some("middle"));
+        let rows: Vec<_> = heading
+            .children()
+            .filter(|row| row.has_tag_name("tspan"))
+            .collect();
+        assert!(rows.len() > 1, "title should wrap at the requested width");
+        let row_text: Vec<_> = rows.iter().map(|row| row.text().unwrap()).collect();
+        assert_eq!(row_text.join(" "), title);
+
+        let view_box: svgtypes::ViewBox = root.attribute("viewBox").unwrap().parse().unwrap();
+        assert!(view_box.w <= 320.0 + 1e-6, "{view_box:?}");
+        assert!((number(heading, "x") - view_box.x - view_box.w / 2.0).abs() < 1e-6);
+        for row in &rows {
+            assert_eq!(row.attribute("x"), heading.attribute("x"));
+            assert_eq!(row.attribute("lengthAdjust"), Some("spacingAndGlyphs"));
+            assert!(number(*row, "textLength") <= 240.0 + 1e-6);
+            assert!(number(*row, "y") > view_box.y);
+        }
+        assert!(
+            rows.windows(2)
+                .all(|pair| number(pair[0], "y") < number(pair[1], "y"))
+        );
+        for (tag, attribute, expected) in [
+            ("title", "aria-labelledby", "System overview"),
+            ("desc", "aria-describedby", "Routes into the network"),
+        ] {
+            let a11y = root.children().find(|node| node.has_tag_name(tag)).unwrap();
+            assert_eq!(a11y.text(), Some(expected));
+            assert_eq!(root.attribute(attribute), a11y.attribute("id"));
+        }
+    }
+}
+
+#[test]
+fn architecture_shoal_fit_width_reserves_theme_canvas_padding_for_title() {
+    let title = "Public gateway and the internal service network from the client and the load \
+                 balancer to the regional data store and its asynchronous workers";
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_json(
+                br#"{"schema_version":2,"extends":"blueprint","appearances":{"dark":{"canvas":{"padding_px":24}}}}"#,
+                None,
+            )
+            .unwrap(),
     );
-    let view_box: svgtypes::ViewBox = root.attribute("viewBox").unwrap().parse().unwrap();
-    assert!(view_box.w > 0.0 && view_box.h > 0.0);
+    let source = format!(
+        "---\ntitle: '{title}'\nconfig:\n  layout: shoal\n  architecture: {{padding: 40}}\n---\n\
+         architecture-beta\nservice api(server)[API]\n"
+    );
+    for adaptation in [LayoutAdaptation::FitWidth, LayoutAdaptation::None] {
+        let options = LayoutOptions::headless_svg_defaults()
+            .with_container_size(320.0, 600.0)
+            .with_adaptation(adaptation);
+        let (_, svg) = render_with_options(&source, Some(theme.clone()), &options);
+        let doc = Document::parse(&svg).unwrap();
+        let root = doc.root_element();
+        let heading = root
+            .children()
+            .find(|node| node.attribute("class") == Some("architectureDiagramTitleText"))
+            .expect("visible diagram title");
+        if adaptation == LayoutAdaptation::None {
+            assert_eq!(heading.text(), Some(title));
+            assert!(!heading.children().any(|row| row.is_element()));
+            continue;
+        }
+
+        let rows: Vec<_> = heading
+            .children()
+            .filter(|row| row.has_tag_name("tspan"))
+            .collect();
+        assert!(rows.len() > 1);
+        let row_text: Vec<_> = rows.iter().map(|row| row.text().unwrap()).collect();
+        assert_eq!(row_text.join(" "), title);
+        let view_box: svgtypes::ViewBox = root.attribute("viewBox").unwrap().parse().unwrap();
+        let widest = rows
+            .iter()
+            .map(|&row| number(row, "textLength"))
+            .fold(0.0_f64, f64::max);
+        assert!(widest <= 192.0 + 1e-6, "widest title row: {widest}");
+        assert!(view_box.w <= 320.0 + 1e-6, "{view_box:?}");
+        assert!(view_box.w - widest >= 128.0 - 1e-6, "{view_box:?}");
+    }
+}
+
+#[test]
+fn architecture_shoal_renders_a_title_without_services() {
+    for source in [
+        "---\nconfig: {layout: shoal}\n---\narchitecture-beta\ntitle Service < 2 & map\n",
+        "---\ntitle: 'Service < 2 & map'\nconfig: {layout: shoal}\n---\narchitecture-beta\n",
+    ] {
+        let (_, svg) = render_configured(source, None);
+        let doc = Document::parse(&svg).unwrap();
+        let root = doc.root_element();
+        assert!(
+            root.children().any(|node| {
+                node.has_tag_name("text") && node.text() == Some("Service < 2 & map")
+            }),
+            "missing title for {source:?}"
+        );
+        assert!(root.attribute("aria-labelledby").is_none());
+        let view_box: svgtypes::ViewBox = root.attribute("viewBox").unwrap().parse().unwrap();
+        assert!(view_box.w > 0.0 && view_box.h > 0.0);
+    }
+}
+
+#[cfg(feature = "layout-cytoscape")]
+#[test]
+fn architecture_cytoscape_preserves_mermaid_diagram_title_parity() {
+    let source = "architecture-beta\naccTitle: System overview\nservice api(server)[API]\n";
+    let (_, baseline) = render_configured(source, None);
+    let (_, with_titles) = render_configured(
+        &format!("---\ntitle: Frontmatter heading\n---\n{source}title Body heading\n"),
+        None,
+    );
+    assert_eq!(with_titles, baseline);
 }
 
 fn element<'a, 'i>(doc: &'a Document<'i>, kind: &str, id: &str) -> Node<'a, 'i> {

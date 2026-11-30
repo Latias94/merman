@@ -87,6 +87,11 @@ fn free_title_start(
     let band = InkRect::new(left, title.y0, right, title.y1)
         .inflate(0.0, clearance)
         .intersect(frame);
+    let padded_ink_in_band = |ink: InkRect| {
+        // Require frame overlap before reserving stroke and baseline clearance.
+        let padded = ink.inflate(clearance, 0.0);
+        (overlaps(frame, ink) && overlaps(band, padded)).then_some(padded)
+    };
     intervals.clear();
     let mut crosses_title = false;
     let _ = index.visit(|entry| -> Result<_> {
@@ -94,14 +99,11 @@ fn free_title_start(
         let ink = match entry {
             BvhEntry::Node(bounds) => {
                 let ink = InkRect::new(bounds.x[0], bounds.y[0], bounds.x[1], bounds.y[1]);
-                return Ok(Continue(overlaps(band, ink.inflate(clearance, 0.0))));
+                return Ok(Continue(padded_ink_in_band(ink).is_some()));
             }
-            BvhEntry::Item(&ink) => ink,
+            BvhEntry::Item(&ink) => padded_ink_in_band(ink),
         };
-        // Padding covers the shaft stroke and SVG baseline variation. Each orthogonal
-        // leg contributes only its own X interval at the height of the heading.
-        let ink = ink.inflate(clearance, 0.0);
-        if overlaps(band, ink) {
+        if let Some(ink) = ink {
             crosses_title |= overlaps_x(title, ink);
             intervals
                 .try_reserve(1)
@@ -242,5 +244,26 @@ mod tests {
             free_title_start(&index, frame, title, 12.0, &mut Vec::new(), &mut work).unwrap(),
             Some(title.x0)
         );
+    }
+
+    #[test]
+    fn title_clearance_ignores_exterior_side_shafts() {
+        let mut work = OperationLayoutWorkControl::new(std::sync::Arc::new(
+            OperationWorkMeter::new(RenderResourcePolicy::constrained()),
+        ));
+        let frame = InkRect::new(0.0, 0.0, 165.0, 100.0);
+        let mut intervals = Vec::new();
+        for (title_x, shaft_x, expected_start) in
+            [(6.0, -2.0, 6.0), (87.0, 167.0, 87.0), (6.0, 16.0, 28.0)]
+        {
+            let title = InkRect::new(title_x, 6.0, title_x + 72.0, 26.0);
+            let shaft = InkRect::new(shaft_x, -4.0, shaft_x, 40.0);
+            let index = Bvh::build_controlled(vec![shaft], spatial_bounds, &mut work).unwrap();
+            assert_eq!(
+                free_title_start(&index, frame, title, 12.0, &mut intervals, &mut work).unwrap(),
+                Some(expected_start),
+                "shaft at {shaft_x}"
+            );
+        }
     }
 }

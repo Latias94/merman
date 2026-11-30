@@ -5,6 +5,7 @@ use merman_render_core::{
         normalize_css_font_family, value_at,
     },
     mermaid_style::{css_font_family_override, font_family_css},
+    text::TextStyle,
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
 
@@ -272,6 +273,25 @@ impl WardleyStyle {
         self.native.as_ref().map(|native| match role {
             WardleyTextRole::Title => native.title_weight,
             _ => native.label_weight,
+        })
+    }
+
+    pub(super) fn native_text_style(&self, role: WardleyTextRole) -> Option<TextStyle> {
+        let font_weight = self.native_font_weight(role)?;
+        let font_size = self.font_size(role)?.used_px?;
+        if font_size <= 0.0 {
+            return None;
+        }
+        let family = if role == WardleyTextRole::Title {
+            self.native_title_family().unwrap_or(&self.font_family_css)
+        } else {
+            &self.font_family_css
+        };
+        Some(TextStyle {
+            font_family: Some(family.to_owned()),
+            font_size,
+            font_weight: Some(font_weight.to_string()),
+            font_style: None,
         })
     }
 
