@@ -45,6 +45,13 @@ pub(in crate::svg) fn lane_color_slot(ctx: &FlowchartRenderCtx<'_>, id: &str) ->
     )
 }
 
+fn swimlane_fill_layer(fill: Color, style: &FlowchartCompiledStyles) -> Option<Color> {
+    if fill.channels()[3] == 0 || style.known_fill_opacity == Some(1.0) {
+        return Some(fill);
+    }
+    Some(fill.composite(Color::TRANSPARENT, style.known_fill_opacity?))
+}
+
 pub(in crate::svg) fn swimlane_label_ink(
     ctx: &FlowchartRenderCtx<'_>,
     id: &str,
@@ -62,10 +69,12 @@ pub(in crate::svg) fn swimlane_label_ink(
             .terminal_foreground;
         return Ok(ink.map(|ink| Cow::Owned(ink.value().to_owned())));
     }
-    let Some((fill, default_ink)) = fill.zip(literal_fill(default_ink)) else {
+    let Some((mut backdrop, default_ink)) = fill
+        .and_then(|fill| swimlane_fill_layer(fill, style))
+        .zip(literal_fill(default_ink))
+    else {
         return Ok(None);
     };
-    let mut backdrop = fill.composite(Color::TRANSPARENT, style.fill_opacity);
     let mut parent = ctx.parent.get(id).copied();
     while backdrop.channels()[3] != u8::MAX {
         let Some(id) = parent else { break };
@@ -79,8 +88,10 @@ pub(in crate::svg) fn swimlane_label_ink(
                 .or_else(|| ctx.native.map(|native| native.container))
                 .or_else(|| literal_fill(&terminal.fill)),
         };
-        let Some(fill) = fill else { return Ok(None) };
-        let layer = fill.composite(Color::TRANSPARENT, terminal.compiled.fill_opacity);
+        let Some(layer) = fill.and_then(|fill| swimlane_fill_layer(fill, &terminal.compiled))
+        else {
+            return Ok(None);
+        };
         backdrop = backdrop.composite(layer, 1.0);
         parent = ctx.parent.get(id).copied();
     }
