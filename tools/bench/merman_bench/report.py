@@ -385,8 +385,10 @@ def native_attribution(stages, layouts):
                              number(stage.get("peak_growth_bytes"))))
             if not case["stages"]:
                 rows.append((case["scenario"], layout, case["status"], "—", "—", "—", "—"))
-        sections.append("## Native phase attribution\n\n"
-                        "Times and allocations come from independent executables on the same workload.\n\n" +
+        summary = "Times and allocations come from independent executables on the same workload."
+        if revision := stages.get("revision"):
+            summary += f" The recorded build revision is `{text(revision)}`."
+        sections.append(f"## Native phase attribution\n\n{summary}\n\n" +
                         table(("Scenario", "Layout", "Phase", "Median ms", "Allocations", "Allocated bytes", "Peak growth bytes"), rows))
     if layouts:
         rows = []

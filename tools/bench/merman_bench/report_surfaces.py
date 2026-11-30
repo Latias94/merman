@@ -380,6 +380,7 @@ def load_stages(path):
     plans = set()
     runners = {}
     collection_identity = None
+    revision = None
     for layout, observation in layouts.items():
         options = observation["options"]
         if (options["metric"], options["operation"], options["site_layout"]) != ("stages", "svg-data", layout):
@@ -390,11 +391,12 @@ def load_stages(path):
         if ("runner_sha256" not in fingerprints
                 or ("memory_runner_sha256" in fingerprints) != options.get("with_memory", False)):
             raise ValueError(f"stage observation for {layout} has inconsistent clock and allocation runner fingerprints")
+        revision = observation.get("revision")
         identity = (
             fingerprints,
             _digest(observation["harness_sha256"]),
             observation["host"],
-            observation.get("revision"),
+            revision,
             {key: value for key, value in options.items() if key != "site_layout"},
             observation["rows"].keys(),
         )
@@ -428,7 +430,10 @@ def load_stages(path):
                 row["stages"].append(dict(stage=stage, elapsed_ns=median(timing), **counters))
     if len(plans) != 1:
         raise ValueError("stage observations must use one frozen plan")
-    return dict(plan_sha256=plans.pop(), report_sha256=report_sha, runners=runners, rows=rows)
+    result = dict(plan_sha256=plans.pop(), report_sha256=report_sha, runners=runners, rows=rows)
+    if revision is not None:
+        result["revision"] = _identifier(revision)
+    return result
 
 
 def load_layouts(path):

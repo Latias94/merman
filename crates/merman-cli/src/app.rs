@@ -642,6 +642,7 @@ fn nonempty_environment_value(value: Option<&OsStr>) -> bool {
 
 fn write_command_help_to_stderr(name: &str, stderr: &SharedWriter) -> io::Result<()> {
     let mut root = cli_command();
+    root.build();
     let mut subcommand = &mut root;
     for part in name.split_ascii_whitespace() {
         let Some(child) = subcommand.find_subcommand_mut(part) else {
@@ -1070,6 +1071,28 @@ mod tests {
         let stderr = bytes(&stderr_bytes);
         assert!(
             stderr.contains("Usage:") && stderr.contains("render"),
+            "{stderr}"
+        );
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn missing_theme_check_input_prints_the_full_command_path() {
+        let (stdout, stdout_bytes) = capture();
+        let (stderr, stderr_bytes) = capture();
+        let app = CliApp {
+            process: snapshot(&["theme", "check"], Ok(PathBuf::from(".")), true),
+            execution: execution(io::empty(), stdout, stderr),
+        };
+        assert_eq!(app.execute(), ExitCode::from(2));
+        assert!(bytes(&stdout_bytes).is_empty());
+        let stderr = bytes(&stderr_bytes);
+        assert!(
+            stderr.contains("Usage: merman-cli theme check "),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("no input was provided to `theme check`"),
             "{stderr}"
         );
     }

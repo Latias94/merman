@@ -799,17 +799,18 @@ different random source is explicitly selected.
 
 ## Operation Control
 
-`render`, `batch`, `mmdc`, and `rustdoc build` / `rustdoc check` own one cooperative operation
-control from input acquisition through the final publication boundary. Pressing Ctrl-C requests
-cooperative cancellation and returns exit status `130` after cleanup. Press Ctrl-C again for an
-immediate exit. Use
-`--operation-timeout-ms MILLISECONDS` to add a relative monotonic deadline:
+`render`, `batch`, `mmdc`, `layout`, `theme check`, `theme export`, `rustdoc build`, and
+`rustdoc check` use cooperative cancellation from input acquisition through publication. Ctrl-C
+requests cancellation and returns exit status `130` after cleanup. Press Ctrl-C again for an
+immediate exit. Use `--operation-timeout-ms MILLISECONDS` on commands that expose it to add a
+relative monotonic deadline:
 
 ```sh
 merman-cli render diagram.mmd --operation-timeout-ms 5000
 merman-cli batch README.md --operation-timeout-ms 30000
 merman-cli mmdc -i diagram.mmd -o diagram.svg --operation-timeout-ms 5000
 merman-cli layout diagram.mmd --operation-timeout-ms 5000
+merman-cli theme check theme.json --operation-timeout-ms 5000
 merman-cli rustdoc check --operation-timeout-ms 30000
 ```
 

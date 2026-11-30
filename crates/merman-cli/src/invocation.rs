@@ -901,7 +901,7 @@ fn normalize_render(
         runtime_policy,
         resources,
         working_directory(facts)?,
-    );
+    )?;
     #[cfg(all(
         feature = "svg",
         any(feature = "layout-shoal", feature = "diagram-kanban")
@@ -1007,7 +1007,7 @@ fn normalize_batch(
         runtime_policy,
         resources,
         working_directory(facts)?,
-    );
+    )?;
 
     Ok(ResolvedBatchRender {
         input,
@@ -1217,17 +1217,20 @@ fn infer_native_format(
     let Some(path) = output else {
         return Ok(requested.unwrap_or_default());
     };
+    let extension = path.extension();
     // ASCII and Unicode share the default filename extension .txt.
     if let Some(format) = requested
-        && path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case(format.extension()))
+        && extension.is_some_and(|extension| extension.eq_ignore_ascii_case(format.extension()))
     {
         return Ok(format);
     }
-    let extension = path.extension().and_then(OsStr::to_str);
-    match (requested, extension.and_then(format_from_extension)) {
-        (Some(requested), Some(inferred)) if requested != inferred => {
+    let inferred = extension
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+        .and_then(crate::cli::render_format_spec);
+    match (requested, inferred) {
+        (Some(requested), Some(inferred)) if inferred.compiled() != Some(requested) => {
             let value = requested
                 .to_possible_value()
                 .expect("render format has a CLI value");
@@ -1239,7 +1242,14 @@ fn infer_native_format(
             )))
         }
         (Some(requested), _) => Ok(requested),
-        (None, Some(inferred)) => Ok(inferred),
+        (None, Some(inferred)) => inferred.compiled().ok_or_else(|| {
+            CliError::InvalidInput(format!(
+                "cannot infer a compiled output format from {}: `{}` output is unavailable because this binary was built without the `{}` feature",
+                crate::error::safe_path(path),
+                inferred.canonical,
+                inferred.feature
+            ))
+        }),
         (None, None) if extension.is_some() => Err(CliError::InvalidInput(format!(
             "cannot infer a compiled output format from {}",
             crate::error::safe_path(path)
@@ -1275,25 +1285,6 @@ fn infer_mmdc_format(
         #[cfg(feature = "pdf")]
         "pdf" => Ok(RenderFormat::Pdf),
         _ => Err(invalid_mmdc_output_extension(output)),
-    }
-}
-
-#[cfg(any(feature = "svg", feature = "ascii"))]
-fn format_from_extension(extension: &str) -> Option<RenderFormat> {
-    match extension.to_ascii_lowercase().as_str() {
-        #[cfg(feature = "svg")]
-        "svg" => Some(RenderFormat::Svg),
-        #[cfg(feature = "ascii")]
-        "txt" | "ascii" => Some(RenderFormat::Ascii),
-        #[cfg(feature = "ascii")]
-        "unicode" => Some(RenderFormat::Unicode),
-        #[cfg(feature = "png")]
-        "png" => Some(RenderFormat::Png),
-        #[cfg(feature = "jpeg")]
-        "jpg" | "jpeg" => Some(RenderFormat::Jpeg),
-        #[cfg(feature = "pdf")]
-        "pdf" => Some(RenderFormat::Pdf),
-        _ => None,
     }
 }
 
@@ -1651,7 +1642,7 @@ fn resolve_native_common(
     runtime_policy: RuntimePolicy,
     resources: ResolvedResourcePolicy,
     cwd: &Path,
-) -> ResolvedRenderCommon {
+) -> Result<ResolvedRenderCommon, CliError> {
     let crate::cli::GraphicalRenderCliArgs {
         #[cfg(feature = "svg")]
         css_file,
@@ -1665,12 +1656,13 @@ fn resolve_native_common(
         render,
         ..
     } = options;
+    crate::theme::validate_bare_document_name(&theme, cwd)?;
     let mut parse = resolve_parse_options(parse, None, runtime_policy);
     if let Some(crate::theme::ThemeInput::Mermaid(id)) = &theme.theme {
         parse.theme = Some((*id).to_owned());
         parse.theme_precedence = Some(theme.theme_precedence);
     }
-    ResolvedRenderCommon {
+    Ok(ResolvedRenderCommon {
         cwd: cwd.to_path_buf(),
         operation_timeout: operation.timeout_ms.map(Duration::from_millis),
         parse,
@@ -1693,7 +1685,7 @@ fn resolve_native_common(
             #[cfg(feature = "network-icons")]
             allow_private_network: icons.allow_private_network,
         },
-    }
+    })
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -2148,7 +2140,7 @@ fn invalid_mmdc_output_extension(path: &Path) -> CliError {
         .as_deref()
         .and_then(crate::cli::native_only_render_format)
     {
-        if format.available {
+        if format.compiled().is_some() {
             return CliError::InvalidInput(format!(
                 "`mmdc` does not support .{} output; use `merman-cli render -f {} ...`",
                 format.canonical, format.canonical
@@ -2227,6 +2219,169 @@ mod tests {
         }
     }
 
+    #[cfg(all(any(unix, windows), any(feature = "svg", feature = "ascii")))]
+    fn non_unicode_path(prefix: &str) -> PathBuf {
+        #[cfg(unix)]
+        let name = {
+            use std::os::unix::ffi::OsStringExt;
+            let mut bytes = prefix.as_bytes().to_vec();
+            bytes.push(0xff);
+            std::ffi::OsString::from_vec(bytes)
+        };
+        #[cfg(windows)]
+        let name = {
+            use std::os::windows::ffi::OsStringExt;
+            let units: Vec<_> = prefix.encode_utf16().chain([0xd800]).collect();
+            std::ffi::OsString::from_wide(&units)
+        };
+        PathBuf::from(name)
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[test]
+    fn native_theme_paths_use_the_invocation_directory_and_remain_protected() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path();
+        std::fs::create_dir(cwd.join("themes")).unwrap();
+        let names = [
+            PathBuf::from(cwd.file_name().unwrap()),
+            Path::new("themes").join("saved-theme"),
+            #[cfg(any(unix, windows))]
+            non_unicode_path("saved-theme-"),
+        ];
+        let document = merman::theme::BuiltinPreset::Studio.json();
+        let mut facts = facts(true);
+        facts.cwd = Some(cwd.to_path_buf());
+        let control = merman::OperationControl::new();
+
+        for relative in names {
+            let path = cwd.join(&relative);
+            std::fs::write(&path, document).unwrap();
+            let args = ["merman-cli", "render", "-", "--theme"].map(OsStr::new);
+            let args = args.into_iter().chain([relative.as_os_str()]);
+            let cli = Cli::try_parse_from(args.clone()).unwrap();
+            let resolved = resolve(cli, &facts).unwrap();
+            let (invocation, _) = crate::output::preflight(resolved, cwd, &control)
+                .unwrap()
+                .into_parts();
+            let ResolvedInvocation::Render(render) = invocation else {
+                panic!("expected the native render invocation");
+            };
+            assert!(matches!(
+                &render.common.theme.theme,
+                Some(crate::theme::ThemeInput::Document(ResolvedInput::File(file))) if file == &path
+            ));
+            assert!(
+                crate::theme::prepare(&render.common.theme, &mut std::io::empty(), &control)
+                    .unwrap()
+                    .is_some()
+            );
+
+            let cli =
+                Cli::try_parse_from(args.chain([OsStr::new("--output"), relative.as_os_str()]))
+                    .unwrap();
+            let resolved = resolve(cli, &facts).unwrap();
+            assert!(matches!(
+                crate::output::preflight(resolved, cwd, &control),
+                Err(CliError::InvalidOutput(message)) if message.contains("theme document input")
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), document.as_bytes());
+        }
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[test]
+    fn native_theme_explicit_paths_report_auxiliary_file_errors() {
+        use crate::error::InputRole;
+        use crate::input::InputReadError;
+
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path();
+        std::fs::create_dir(cwd.join("themes")).unwrap();
+        let cases = [
+            (PathBuf::from("missing-theme.JSON"), false),
+            (PathBuf::from("themes/missing-theme"), false),
+            (PathBuf::from("./missing-theme"), false),
+            (cwd.join("missing-theme"), false),
+            #[cfg(any(unix, windows))]
+            (non_unicode_path("missing-theme-"), false),
+            (PathBuf::from("."), true),
+            (PathBuf::from(".."), true),
+            (PathBuf::from("themes/"), true),
+        ];
+        let mut facts = facts(true);
+        facts.cwd = Some(cwd.to_path_buf());
+        let control = merman::OperationControl::new();
+
+        for (path, is_directory) in cases {
+            let args = ["merman-cli", "render", "-", "--theme"].map(OsStr::new);
+            let cli = Cli::try_parse_from(args.into_iter().chain([path.as_os_str()])).unwrap();
+            let resolved = resolve(cli, &facts).unwrap();
+            let Err(error) = crate::output::preflight(resolved, cwd, &control) else {
+                panic!("preflight accepted {path:?}");
+            };
+            assert!(
+                matches!(
+                    (is_directory, &error),
+                    (
+                        true,
+                        CliError::Input {
+                            role: InputRole::Auxiliary,
+                            error: InputReadError::NotRegularFile { .. },
+                        }
+                    ) | (
+                        false,
+                        CliError::Input {
+                            role: InputRole::Auxiliary,
+                            error: InputReadError::NotFound { .. },
+                        }
+                    ),
+                ),
+                "{path:?}: {error}"
+            );
+        }
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[test]
+    fn native_theme_bare_name_lookup_follows_invocation_validation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut facts = facts(true);
+        facts.cwd = Some(directory.path().to_path_buf());
+        for &(extra, expected) in &[
+            (&[][..], "expected a Theme v2 JSON file"),
+            (
+                &["--output", "unrecognized.extension"][..],
+                "cannot infer a compiled output format",
+            ),
+            #[cfg(feature = "system-timezone")]
+            (
+                &["--system-timezone", "--fixed-local-offset-minutes", "60"][..],
+                "--system-timezone cannot be combined with --fixed-local-offset-minutes",
+            ),
+        ] {
+            let args = ["merman-cli", "render", "-", "--theme", "missing-theme"];
+            let cli = Cli::try_parse_from(args.into_iter().chain(extra.iter().copied())).unwrap();
+            assert!(
+                matches!(
+                    resolve(cli, &facts),
+                    Err(CliError::InvalidInput(message)) if message.contains(expected)
+                ),
+                "{extra:?}"
+            );
+        }
+
+        #[cfg(feature = "markdown")]
+        {
+            let cli = Cli::try_parse_from(["merman-cli", "batch", "-", "--theme", "missing-theme"])
+                .unwrap();
+            assert!(matches!(
+                resolve(cli, &facts),
+                Err(CliError::InvalidInput(message)) if message.contains("batch stdin requires --stdin-file-name and --output-dir")
+            ));
+        }
+    }
+
     #[cfg(feature = "svg")]
     #[test]
     fn mmdc_accepts_kebab_case_config_and_svg_id() {
@@ -2277,6 +2432,73 @@ mod tests {
             error
                 .to_string()
                 .contains("cannot infer a compiled output format")
+        );
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[test]
+    fn native_format_recognizes_known_suffixes_even_when_unavailable() {
+        use clap::ValueEnum;
+
+        let requested = RenderFormat::default();
+        let requested_name = requested.to_possible_value().unwrap();
+        for (suffix, format, feature, available) in [
+            ("SvG", "svg", "svg", cfg!(feature = "svg")),
+            ("PNG", "png", "png", cfg!(feature = "png")),
+            ("jpg", "jpg", "jpeg", cfg!(feature = "jpeg")),
+            ("JPEG", "jpg", "jpeg", cfg!(feature = "jpeg")),
+            ("pdf", "pdf", "pdf", cfg!(feature = "pdf")),
+            ("txt", "ascii", "ascii", cfg!(feature = "ascii")),
+            ("ascii", "ascii", "ascii", cfg!(feature = "ascii")),
+            ("unicode", "unicode", "ascii", cfg!(feature = "ascii")),
+        ] {
+            let path = PathBuf::from(format!("diagram.{suffix}"));
+            let inference = infer_native_format(Some(&path), None);
+            if available {
+                assert_eq!(
+                    inference.unwrap().to_possible_value().unwrap().get_name(),
+                    format,
+                    "{path:?}"
+                );
+            } else {
+                let error = inference.unwrap_err().to_string();
+                assert!(
+                    error.contains(&format!("without the `{feature}` feature")),
+                    "{error}"
+                );
+            }
+            let explicit = infer_native_format(Some(&path), Some(requested));
+            if requested_name.get_name() == format {
+                assert_eq!(explicit.unwrap(), requested);
+            } else {
+                let error = explicit.unwrap_err().to_string();
+                assert!(error.contains("conflicts with output path"), "{error}");
+            }
+        }
+    }
+
+    #[cfg(all(any(unix, windows), any(feature = "svg", feature = "ascii")))]
+    #[test]
+    fn native_format_distinguishes_non_unicode_suffixes_from_no_suffix() {
+        let with_suffix = non_unicode_path("diagram.");
+        assert!(
+            with_suffix
+                .extension()
+                .is_some_and(|suffix| suffix.to_str().is_none())
+        );
+        assert!(matches!(
+            infer_native_format(Some(&with_suffix), None),
+            Err(CliError::InvalidInput(message)) if message.contains("cannot infer a compiled output format")
+        ));
+        let format = RenderFormat::default();
+        assert_eq!(
+            infer_native_format(Some(&with_suffix), Some(format)).unwrap(),
+            format
+        );
+        let without_suffix = non_unicode_path("diagram-");
+        assert_eq!(
+            infer_native_format(Some(&without_suffix), None).unwrap(),
+            format
         );
     }
 
