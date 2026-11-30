@@ -11,12 +11,13 @@ import tomllib
 import unittest
 
 
-
 ROOT = Path(__file__).resolve().parents[1]
 POLICY_PATH = ROOT / "nix/source-policy.json"
 PACKAGE_PATH = ROOT / "nix/package.nix"
 FLAKE_PATH = ROOT / "flake.nix"
 LOCK_PATH = ROOT / "flake.lock"
+ARTIFACT_PROFILES_PATH = ROOT / "capabilities/artifact-profiles-v2.json"
+COMPONENTS_PATH = ROOT / "docs/release/THIRD_PARTY_COMPONENTS.json"
 SOURCE_SIZE_BUDGET = 128 * 1024 * 1024
 
 
@@ -29,33 +30,28 @@ def workspace_members() -> list[str]:
     return workspace["workspace"]["members"]
 
 
-def included_by_policy(relative: str, *, is_directory: bool = False) -> bool:
+def included_by_policy(relative: str, *, entry_type: str = "regular") -> bool:
     policy = source_policy()
     path = PurePosixPath(relative)
     parts = path.parts
-    if not parts or relative.startswith("/") or ".." in parts:
+    if entry_type not in {"directory", "regular"} or path.is_absolute() or ".." in parts:
         return False
-    directory_parts = parts if is_directory else parts[:-1]
-    if set(directory_parts) & set(policy["excluded_directory_names"]):
+    is_directory = entry_type == "directory"
+    if set(parts if is_directory else parts[:-1]) & set(policy["excluded_directory_names"]):
         return False
-    if not is_directory and path.name in policy["excluded_file_names"]:
-        return False
-    if len(parts) == 1:
-        allowed_trees = policy["root_directories"] + workspace_members()
-        return (
-            relative in policy["root_files"]
-            or any(tree == relative or tree.startswith(f"{relative}/") for tree in allowed_trees)
-            or relative == "scripts"
-        )
-    if parts[0] == "scripts":
-        return relative in policy["script_files"]
     allowed_trees = policy["root_directories"] + workspace_members()
-    return any(
-        relative == tree
-        or relative.startswith(f"{tree}/")
-        or tree.startswith(f"{relative}/")
-        for tree in allowed_trees
-    )
+    in_tree = any(relative.startswith(f"{tree}/") for tree in allowed_trees)
+    if is_directory:
+        return relative in {"", "scripts"} or in_tree or any(
+            relative == tree or tree.startswith(f"{relative}/") for tree in allowed_trees
+        )
+    if relative in policy["root_files"]:
+        return True
+    if path.name in policy["excluded_file_names"]:
+        return False
+    if parts and parts[0] == "scripts":
+        return relative in policy["script_files"]
+    return in_tree
 
 
 def selected_source_files() -> list[Path]:
@@ -73,9 +69,9 @@ def selected_source_files() -> list[Path]:
                 if name not in excluded and not (Path(directory) / name).is_symlink()
             ]
             selected.extend(
-                Path(directory) / name
-                for name in files
-                if name not in excluded_files and not (Path(directory) / name).is_symlink()
+                path
+                for path in (Path(directory) / name for name in files if name not in excluded_files)
+                if path.is_file() and not path.is_symlink()
             )
     return selected
 
@@ -112,6 +108,12 @@ class NixPackageContractTests(unittest.TestCase):
         required = {
             "Cargo.toml",
             "Cargo.lock",
+            "LICENSE-APACHE",
+            "LICENSE-MIT",
+            "THIRD_PARTY_NOTICES.md",
+            "THIRD_PARTY_LICENSES/eclipse-elk/LICENSE.md",
+            "THIRD_PARTY_LICENSES/katex-fonts/FONT_NOTICE.txt",
+            "THIRD_PARTY_LICENSES/katex-fonts/OFL.txt",
             "THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
             "capabilities/artifact-profiles-v2.json",
             "crates/merman-bindings-core/src/generated/capability_surface.rs",
@@ -144,8 +146,14 @@ class NixPackageContractTests(unittest.TestCase):
             "scripts/test_nix_package.py",
             "target/release/merman-cli",
             "tools/upstreams/REPOS.lock.json",
+            "crates/merman/.git",
+            "crates/merman/docs/generated/merman-rustdoc/.merman.lock",
+            "crates/merman/docs/generated/merman-rustdoc/.merman.transaction/output.json",
+            "crates/merman/examples/standalone_resvg/Cargo.lock",
             "crates/merman-node/target/release/merman-cli",
             "crates/merman-wasm/pkg/merman.js",
+            "crates/xtask/tests/fixtures/diagram-features/Cargo.lock",
+            "distribution/tree-sitter-mermaid/.tree-sitter/cache.json",
             "distribution/tree-sitter-mermaid/build/parser.c",
             "vendor/unlisted/src/lib.rs",
             "vendor/usvg/target/debug/usvg",
@@ -153,6 +161,29 @@ class NixPackageContractTests(unittest.TestCase):
         for relative in excluded:
             with self.subTest(relative=relative):
                 self.assertFalse(included_by_policy(relative))
+
+    def test_source_policy_distinguishes_directories_and_regular_files(self) -> None:
+        for relative in ("", "crates", "vendor", "distribution", "scripts", "crates/merman-cli"):
+            with self.subTest(relative=relative):
+                self.assertTrue(included_by_policy(relative, entry_type="directory"))
+                self.assertFalse(included_by_policy(relative))
+        for relative in ("Cargo.lock", "scripts/verify_cli_installation.py"):
+            with self.subTest(relative=relative):
+                self.assertTrue(included_by_policy(relative))
+                self.assertFalse(included_by_policy(relative, entry_type="directory"))
+        for entry_type in ("symlink", "unknown"):
+            with self.subTest(entry_type=entry_type):
+                self.assertFalse(included_by_policy("Cargo.lock", entry_type=entry_type))
+                self.assertFalse(
+                    included_by_policy("crates/merman-cli/Cargo.toml", entry_type=entry_type)
+                )
+        for relative in (
+            "crates/merman/.git",
+            "crates/merman/.merman.transaction",
+            "distribution/tree-sitter-mermaid/.tree-sitter",
+        ):
+            with self.subTest(relative=relative):
+                self.assertFalse(included_by_policy(relative, entry_type="directory"))
 
     def test_filtered_source_inventory_stays_bounded(self) -> None:
         files = selected_source_files()
@@ -169,13 +200,48 @@ class NixPackageContractTests(unittest.TestCase):
         self.assertIn("buildFeatures = profile.cargo.features;", text)
         self.assertIn("source-policy.json", text)
         self.assertIn("verify_cli_installation.py", text)
-        self.assertIn('top = if segments == [ ] then "" else builtins.head segments;', text)
+        self.assertIn('type == "regular"', text)
         self.assertNotRegex(text, r"buildFeatures\s*=\s*\[")
 
     def test_package_keeps_bundled_aws_lc_under_nixpkgs_system_library_hook(self) -> None:
         text = PACKAGE_PATH.read_text(encoding="utf-8")
         self.assertIn("dontCargoUseSystemLibs = true;", text)
         self.assertIn('AWS_LC_SYS_USE_SYSTEM = "0";', text)
+
+    def test_metadata_uses_workspace_homepage_or_repository(self) -> None:
+        package = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"][
+            "package"
+        ]
+        self.assertRegex(package.get("homepage") or package["repository"], r"^https://")
+        self.assertIn(
+            "homepage = workspace.workspace.package.homepage or workspace.workspace.package.repository;",
+            PACKAGE_PATH.read_text(encoding="utf-8"),
+        )
+
+    def test_metadata_names_the_release_elk_and_embedded_font_licenses(self) -> None:
+        profiles = json.loads(ARTIFACT_PROFILES_PATH.read_text(encoding="utf-8"))["profiles"]
+        profile = next(profile for profile in profiles if profile["id"] == "cli-release")
+        self.assertLessEqual({"layout-elk", "math"}, set(profile["cargo"]["features"]))
+
+        inventory = json.loads(COMPONENTS_PATH.read_text(encoding="utf-8"))
+        scopes = {scope["id"]: scope for scope in inventory["artifact_scopes"]}
+        components = {component["id"]: component for component in inventory["components"]}
+        self.assertLessEqual({"elk-render", "ratex-render"}, set(scopes["cli-release"]["extends"]))
+        self.assertIn("eclipse-elk", scopes["elk-render"]["components"])
+        self.assertIn("katex-fonts", scopes["ratex-render"]["components"])
+        license_fields = re.search(
+            r"license\s*=\s*with lib\.licenses;\s*\[([^\]]*)\];",
+            PACKAGE_PATH.read_text(encoding="utf-8"),
+        )
+        self.assertIsNotNone(license_fields)
+        nixpkgs_licenses = {"EPL-2.0": "epl20", "OFL-1.1": "ofl"}
+        self.assertEqual(
+            {"asl20", "mit"} | {
+                nixpkgs_licenses[components["eclipse-elk"]["selected_license"]],
+                nixpkgs_licenses[components["katex-fonts"]["license_expression"]],
+            },
+            set(license_fields[1].split()),
+        )
 
     def test_flake_is_thin_and_lock_is_immutable(self) -> None:
         flake = FLAKE_PATH.read_text(encoding="utf-8")

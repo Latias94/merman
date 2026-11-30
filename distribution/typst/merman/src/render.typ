@@ -80,12 +80,12 @@
 ) = context {
   let inferred-text-style = context-text-style(text.font, text.size)
   let base-config = render-config(context-text-style: inferred-text-style, ..args)
-  if base-config.direct_layout != none or base-config.direct_container_width != none or base-config.direct_options != none or base-config.profile_options != none or base-config.profile_layout_container_width != none {
-    operation(base-config)
-  } else {
+  if base-config.infer_context_width {
     typst-layout(size => {
       operation(config-with-context-width(base-config, context-width-css-px(size.width)))
     })
+  } else {
+    operation(base-config)
   }
 }
 

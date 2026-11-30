@@ -165,9 +165,9 @@ Rendering is explicit by default. Set `document-context: true` to forward the cu
 )
 ```
 
-`typography.size` accepts CSS `px` strings, absolute Typst lengths, or numeric CSS pixels. Typst lengths use SVG's 96-DPI coordinates, so `12pt` becomes `16px`. With a Merman theme, the wrapper applies font and size as a Theme v2 `typography` patch, using the `sans` slot for body text. A single font name gets a `sans-serif` fallback. Inferred document typography uses up to eight font families and a size between 10 and 24 CSS pixels. Family-specific typography can override these values. With classic Mermaid rendering, the wrapper sets Mermaid typography variables. Font descriptors supply their family names. Font files and Typst `covers` constraints stay in the Typst document.
+`typography.size` accepts CSS `px` strings, absolute Typst lengths, or numeric CSS pixels. Typst lengths use SVG's 96-DPI coordinates, so `12pt` becomes `16px`. With a Merman theme, the wrapper applies the font stack to the active Theme v2 body role (`sans`, `serif`, or `mono`) and patches the base size. A single font name gets the generic fallback for that role. Inferred document typography uses up to eight font families and a size between 10 and 24 CSS pixels. Family-specific typography can override these values. With classic Mermaid rendering, the wrapper sets Mermaid typography variables. Font descriptors supply their family names. Font files and Typst `covers` constraints stay in the Typst document.
 
-The renderer uses its built-in `deterministic` measurer. Check wrapping in the final document when font metrics matter. On an auto-width page, the context bridge keeps the renderer's default width.
+The renderer uses its built-in `deterministic` measurer. Check wrapping in the final document when font metrics matter. The context bridge infers finite width when only a container height is supplied. On an auto-width page, it keeps the renderer's default width.
 
 ## Edit a Theme Document
 

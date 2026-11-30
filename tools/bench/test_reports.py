@@ -52,6 +52,10 @@ from merman_bench import comment as render_perf_comment
 
 
 class ReaderReportsTest(unittest.TestCase):
+    def test_stage_revision_code_span_preserves_underscores(self):
+        page = page_for(rust_stages=dict(revision="probe_revision", rows=[]))
+        self.assertIn("The recorded build revision is `probe_revision`.", page)
+
     def test_published_markdown_replays_from_the_portable_receipt_alone(self):
         receipts = sorted(REPORTS.glob("*.json"))
         self.assertTrue(receipts)
@@ -414,6 +418,7 @@ class FrozenStageReceiptsTest(unittest.TestCase):
         cases = (
             (self.memory, "git", "revision", "f" * 40, "different Git revisions"),
             (self.clock, "git", "dirty", True, "dirty build receipt"),
+            (self.clock, "git", "dirty_disposition", "explicitly_allowed", "dirty build receipt"),
             (self.clock, "executable", "sha256", "f" * 64, "digest differs"),
             (self.memory, "executable", "sha256", "f" * 64, "digest differs"),
         )

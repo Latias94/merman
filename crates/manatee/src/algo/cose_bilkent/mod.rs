@@ -124,10 +124,7 @@ struct SimNode {
     active: bool,
 
     // FR-grid indices computed by `update_grid` for repulsion candidate lookup.
-    start_x: i32,
-    finish_x: i32,
-    start_y: i32,
-    finish_y: i32,
+    grid_bounds: GridBounds,
 
     // Forces (reset each iteration), matching `FDLayoutNode` / `CoSENode`.
     spring_fx: f64,
@@ -231,7 +228,39 @@ impl Bounds {
     }
 }
 
-fn checked_grid_dimension(span: f64, range: f64) -> std::result::Result<usize, WorkFailure> {
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct GridBounds {
+    start_x: u32,
+    finish_x: u32,
+    start_y: u32,
+    finish_y: u32,
+}
+
+impl GridBounds {
+    fn cell_count(self) -> std::result::Result<u128, WorkFailure> {
+        let width = self
+            .finish_x
+            .checked_sub(self.start_x)
+            .ok_or(WorkFailure::ArithmeticOverflow)?;
+        let height = self
+            .finish_y
+            .checked_sub(self.start_y)
+            .ok_or(WorkFailure::ArithmeticOverflow)?;
+        Ok((u128::from(width) + 1) * (u128::from(height) + 1))
+    }
+
+    fn cells(self) -> impl Iterator<Item = (u32, u32)> {
+        (self.start_x..=self.finish_x)
+            .flat_map(move |x| (self.start_y..=self.finish_y).map(move |y| (x, y)))
+    }
+
+    fn intersects(self, other: Self) -> bool {
+        self.start_x.max(other.start_x) <= self.finish_x.min(other.finish_x)
+            && self.start_y.max(other.start_y) <= self.finish_y.min(other.finish_y)
+    }
+}
+
+fn checked_grid_dimension(span: f64, range: f64) -> std::result::Result<u32, WorkFailure> {
     if !(span.is_finite() && range.is_finite() && range > 0.0) {
         return Err(WorkFailure::ArithmeticOverflow);
     }
@@ -239,7 +268,7 @@ fn checked_grid_dimension(span: f64, range: f64) -> std::result::Result<usize, W
     if !dimension.is_finite() || dimension > i32::MAX as f64 {
         return Err(WorkFailure::ArithmeticOverflow);
     }
-    Ok(dimension as usize)
+    Ok(dimension as u32)
 }
 
 fn implicit_grid_work_units(node_count: usize) -> std::result::Result<usize, WorkFailure> {
@@ -267,10 +296,10 @@ enum SimGridStorageKind {
 
 #[derive(Debug, Clone, Copy)]
 struct SimGridPlan {
-    size_x: usize,
-    size_y: usize,
-    total_cell_count: usize,
-    cell_reference_count: usize,
+    size_x: u32,
+    size_y: u32,
+    total_cell_count: u128,
+    cell_reference_count: u128,
     active_node_count: usize,
     storage_kind: SimGridStorageKind,
     work_units: usize,
@@ -278,14 +307,14 @@ struct SimGridPlan {
 
 impl SimGridPlan {
     fn new(
-        size_x: usize,
-        size_y: usize,
-        cell_reference_count: usize,
+        size_x: u32,
+        size_y: u32,
+        cell_reference_count: u128,
         active_node_count: usize,
     ) -> std::result::Result<Self, WorkFailure> {
-        let total_cell_count = size_x
-            .checked_mul(size_y)
-            .ok_or(WorkFailure::ArithmeticOverflow)?;
+        // Only the selected representation's concrete work needs to fit usize. In particular,
+        // the logical grid of a sparse or implicit plan may exceed a 32-bit address space.
+        let total_cell_count = u128::from(size_x) * u128::from(size_y);
         let candidates = [
             (
                 SimGridStorageKind::Dense,
@@ -297,7 +326,9 @@ impl SimGridPlan {
             ),
             (
                 SimGridStorageKind::Implicit,
-                implicit_grid_work_units(active_node_count).ok(),
+                implicit_grid_work_units(active_node_count)
+                    .ok()
+                    .map(|work| work as u128),
             ),
         ];
         let (storage_kind, storage_work) = candidates
@@ -305,6 +336,8 @@ impl SimGridPlan {
             .filter_map(|(kind, work)| work.map(|work| (kind, work)))
             .min_by_key(|(_, work)| *work)
             .ok_or(WorkFailure::ArithmeticOverflow)?;
+        let storage_work =
+            usize::try_from(storage_work).map_err(|_| WorkFailure::ArithmeticOverflow)?;
         let work_units = storage_work
             .checked_add(active_node_count)
             .ok_or(WorkFailure::ArithmeticOverflow)?;
@@ -323,14 +356,14 @@ impl SimGridPlan {
 #[derive(Debug, Clone)]
 enum SimGridCells {
     Dense(Vec<Vec<usize>>),
-    Sparse(HashMap<(usize, usize), Vec<usize>>),
+    Sparse(HashMap<(u32, u32), Vec<usize>>),
     Implicit(Vec<usize>),
 }
 
 #[derive(Debug, Clone)]
 struct SimGrid {
-    size_x: usize,
-    size_y: usize,
+    size_x: u32,
+    size_y: u32,
     cells: SimGridCells,
 }
 
@@ -347,14 +380,6 @@ impl Default for SimGrid {
 impl SimGrid {
     fn is_empty(&self) -> bool {
         self.size_x == 0 || self.size_y == 0
-    }
-
-    fn size_x(&self) -> usize {
-        self.size_x
-    }
-
-    fn size_y(&self) -> usize {
-        self.size_y
     }
 
     fn is_implicit(&self) -> bool {
@@ -377,13 +402,7 @@ impl SimGrid {
         }
     }
 
-    fn reset(
-        &mut self,
-        plan: SimGridPlan,
-        _left: f64,
-        _top: f64,
-        _range: f64,
-    ) -> std::result::Result<(), WorkFailure> {
+    fn reset(&mut self, plan: SimGridPlan) -> std::result::Result<(), WorkFailure> {
         self.size_x = plan.size_x;
         self.size_y = plan.size_y;
         match plan.storage_kind {
@@ -394,7 +413,9 @@ impl SimGrid {
                 let SimGridCells::Dense(cells) = &mut self.cells else {
                     unreachable!("dense grid selected above")
                 };
-                reset_dense_cells(cells, plan.total_cell_count)?;
+                let count = usize::try_from(plan.total_cell_count)
+                    .map_err(|_| WorkFailure::ArithmeticOverflow)?;
+                reset_dense_cells(cells, count)?;
             }
             SimGridStorageKind::Sparse => {
                 if !matches!(self.cells, SimGridCells::Sparse(_)) {
@@ -404,8 +425,10 @@ impl SimGrid {
                     unreachable!("sparse grid selected above")
                 };
                 cells.clear();
+                let count = usize::try_from(plan.cell_reference_count.min(plan.total_cell_count))
+                    .map_err(|_| WorkFailure::ArithmeticOverflow)?;
                 cells
-                    .try_reserve(plan.cell_reference_count.min(plan.total_cell_count))
+                    .try_reserve(count)
                     .map_err(|_| WorkFailure::ArithmeticOverflow)?;
             }
             SimGridStorageKind::Implicit => {
@@ -425,15 +448,17 @@ impl SimGrid {
     }
 
     #[inline]
-    fn idx(&self, x: usize, y: usize) -> usize {
-        (x * self.size_y) + y
+    fn dense_index(size_y: u32, x: u32, y: u32) -> usize {
+        // Dense reset has checked size_x * size_y and all coordinates are in bounds.
+        x as usize * size_y as usize + y as usize
     }
 
     #[inline]
-    fn push(&mut self, x: usize, y: usize, node_idx: usize) {
-        let i = self.idx(x, y);
+    fn push(&mut self, x: u32, y: u32, node_idx: usize) {
         match &mut self.cells {
-            SimGridCells::Dense(cells) => cells[i].push(node_idx),
+            SimGridCells::Dense(cells) => {
+                cells[Self::dense_index(self.size_y, x, y)].push(node_idx)
+            }
             SimGridCells::Sparse(cells) => cells.entry((x, y)).or_default().push(node_idx),
             SimGridCells::Implicit(_) => {}
         }
@@ -445,41 +470,97 @@ impl SimGrid {
         }
     }
 
-    fn cell_scan_work(&self, x: usize, y: usize) -> usize {
+    fn materialized_cell(&self, x: u32, y: u32) -> &[usize] {
         match &self.cells {
-            SimGridCells::Dense(cells) => cells[self.idx(x, y)].len(),
-            SimGridCells::Sparse(cells) => cells.get(&(x, y)).map(Vec::len).unwrap_or_default(),
-            SimGridCells::Implicit(node_order) => node_order.len(),
+            SimGridCells::Dense(cells) => &cells[Self::dense_index(self.size_y, x, y)],
+            SimGridCells::Sparse(cells) => cells.get(&(x, y)).map(Vec::as_slice).unwrap_or(&[]),
+            SimGridCells::Implicit(_) => unreachable!("implicit grid has no materialized cells"),
         }
     }
 
-    fn fill_cell_candidates(
+    fn query_bounds(&self, node: &SimNode) -> GridBounds {
+        let bounds = node.grid_bounds;
+        GridBounds {
+            start_x: bounds.start_x.saturating_sub(1),
+            finish_x: bounds.finish_x.saturating_add(1).min(self.size_x - 1),
+            start_y: bounds.start_y.saturating_sub(1),
+            finish_y: bounds.finish_y.saturating_add(1).min(self.size_y - 1),
+        }
+    }
+
+    fn admit_refresh<W: WorkControl + ?Sized>(
         &self,
         nodes: &[SimNode],
-        x: usize,
-        y: usize,
+        work_control: &mut W,
+    ) -> std::result::Result<(), WorkFailure> {
+        if self.is_implicit() {
+            // The build plan has prepaid the all-node queries and their ordering.
+            return work_control.check(0);
+        }
+
+        let queries = || {
+            nodes
+                .iter()
+                .filter(|node| node.active)
+                .map(|node| self.query_bounds(node))
+        };
+        let scan_work = queries().try_fold(0usize, |work, bounds| {
+            let cells = usize::try_from(bounds.cell_count()?)
+                .map_err(|_| WorkFailure::ArithmeticOverflow)?;
+            work.checked_add(cells)
+                .ok_or(WorkFailure::ArithmeticOverflow)
+        })?;
+        if scan_work == 0 {
+            return Ok(());
+        }
+
+        // The one-cell halo visits at most nine cells per reference counted at build time.
+        // Check the scan before looking up cell lengths, then charge it and its candidate
+        // visits together before rebuilding the lists.
+        work_control.check(scan_work)?;
+        let refresh_work =
+            queries()
+                .flat_map(GridBounds::cells)
+                .try_fold(scan_work, |work, (x, y)| {
+                    work.checked_add(self.materialized_cell(x, y).len())
+                        .ok_or(WorkFailure::ArithmeticOverflow)
+                })?;
+        admit_dynamic_work(work_control, refresh_work)
+    }
+
+    fn for_each_candidate(
+        &self,
+        nodes: &[SimNode],
+        query: GridBounds,
         candidates: &mut Vec<usize>,
+        mut visit: impl FnMut(usize),
     ) {
-        candidates.clear();
-        match &self.cells {
-            SimGridCells::Dense(cells) => {
-                candidates.extend_from_slice(&cells[self.idx(x, y)]);
+        if let SimGridCells::Implicit(node_order) = &self.cells {
+            candidates.clear();
+            candidates.extend(
+                node_order
+                    .iter()
+                    .copied()
+                    .filter(|&idx| query.intersects(nodes[idx].grid_bounds)),
+            );
+            // Recreate the first visit in x/y/cell-insertion order without enumerating cells.
+            // This flat simulation inserts nodes in ascending index order.
+            candidates.sort_unstable_by_key(|&idx| {
+                let bounds = nodes[idx].grid_bounds;
+                (
+                    query.start_x.max(bounds.start_x),
+                    query.start_y.max(bounds.start_y),
+                    idx,
+                )
+            });
+            for &idx in candidates.iter() {
+                visit(idx);
             }
-            SimGridCells::Sparse(cells) => {
-                if let Some(cell) = cells.get(&(x, y)) {
-                    candidates.extend_from_slice(cell);
+        } else {
+            for (x, y) in query.cells() {
+                for &idx in self.materialized_cell(x, y) {
+                    visit(idx);
                 }
-            }
-            SimGridCells::Implicit(node_order) => {
-                let x = x as i32;
-                let y = y as i32;
-                candidates.extend(node_order.iter().copied().filter(|&node_idx| {
-                    let node = &nodes[node_idx];
-                    node.start_x <= x
-                        && x <= node.finish_x
-                        && node.start_y <= y
-                        && y <= node.finish_y
-                }));
             }
         }
     }
@@ -575,10 +656,7 @@ impl SimGraph {
                 edges: Vec::new(),
                 surrounding: Vec::new(),
                 active: true,
-                start_x: 0,
-                finish_x: 0,
-                start_y: 0,
-                finish_y: 0,
+                grid_bounds: GridBounds::default(),
                 spring_fx: 0.0,
                 spring_fy: 0.0,
                 repulsion_fx: 0.0,
@@ -845,49 +923,29 @@ impl SimGraph {
         let size_x = checked_grid_dimension(right_with_margin - left_with_margin, repulsion_range)?;
         let size_y = checked_grid_dimension(bottom_with_margin - top_with_margin, repulsion_range)?;
 
-        let clamp_x = |v: i32| v.clamp(0, (size_x as i32) - 1);
-        let clamp_y = |v: i32| v.clamp(0, (size_y as i32) - 1);
-        let node_grid_bounds = |n: &SimNode| {
-            let start_x = ((n.left - left_with_margin) / repulsion_range).floor() as i32;
-            let finish_x = ((n.right() - left_with_margin) / repulsion_range).floor() as i32;
-            let start_y = ((n.top - top_with_margin) / repulsion_range).floor() as i32;
-            let finish_y = ((n.bottom() - top_with_margin) / repulsion_range).floor() as i32;
-            (
-                clamp_x(start_x),
-                clamp_x(finish_x),
-                clamp_y(start_y),
-                clamp_y(finish_y),
-            )
+        let grid_coordinate = |position: f64, origin: f64, size: u32| {
+            (((position - origin) / repulsion_range).floor() as u32).min(size - 1)
+        };
+        let node_grid_bounds = |n: &SimNode| GridBounds {
+            start_x: grid_coordinate(n.left, left_with_margin, size_x),
+            finish_x: grid_coordinate(n.right(), left_with_margin, size_x),
+            start_y: grid_coordinate(n.top, top_with_margin, size_y),
+            finish_y: grid_coordinate(n.bottom(), top_with_margin, size_y),
         };
 
         admit_dynamic_work(work_control, self.nodes.len())?;
-        let mut cell_reference_count = 0usize;
+        let mut cell_reference_count = 0u128;
         for n in &self.nodes {
             if !n.active {
                 continue;
             }
-            let (start_x, finish_x, start_y, finish_y) = node_grid_bounds(n);
-            let width = usize::try_from(finish_x - start_x)
-                .map_err(|_| WorkFailure::ArithmeticOverflow)?
-                .checked_add(1)
-                .ok_or(WorkFailure::ArithmeticOverflow)?;
-            let height = usize::try_from(finish_y - start_y)
-                .map_err(|_| WorkFailure::ArithmeticOverflow)?
-                .checked_add(1)
-                .ok_or(WorkFailure::ArithmeticOverflow)?;
-            cell_reference_count = cell_reference_count
-                .checked_add(
-                    width
-                        .checked_mul(height)
-                        .ok_or(WorkFailure::ArithmeticOverflow)?,
-                )
-                .ok_or(WorkFailure::ArithmeticOverflow)?;
+            cell_reference_count =
+                cell_reference_count.saturating_add(node_grid_bounds(n).cell_count()?);
         }
 
         let plan = SimGridPlan::new(size_x, size_y, cell_reference_count, active_node_count)?;
         admit_dynamic_work(work_control, plan.work_units)?;
-        self.grid
-            .reset(plan, left_with_margin, top_with_margin, repulsion_range)?;
+        self.grid.reset(plan)?;
         let implicit = self.grid.is_implicit();
 
         for (idx, n) in self.nodes.iter_mut().enumerate() {
@@ -896,21 +954,62 @@ impl SimGraph {
             }
             // `FDLayout.addNodeToGrid(v, left, top)` where `(left,top)` are root graph bounds
             // (already including `DEFAULT_GRAPH_MARGIN`).
-            let (start_x, finish_x, start_y, finish_y) = node_grid_bounds(n);
-            n.start_x = start_x;
-            n.finish_x = finish_x;
-            n.start_y = start_y;
-            n.finish_y = finish_y;
+            n.grid_bounds = node_grid_bounds(n);
 
             if implicit {
                 self.grid.register_implicit_node(idx);
             } else {
-                for gx in (n.start_x as usize)..=(n.finish_x as usize) {
-                    for gy in (n.start_y as usize)..=(n.finish_y as usize) {
-                        self.grid.push(gx, gy, idx);
-                    }
+                for (x, y) in n.grid_bounds.cells() {
+                    self.grid.push(x, y, idx);
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn refresh_surrounding<W: WorkControl + ?Sized>(
+        &mut self,
+        repulsion_range: f64,
+        processed: &mut [bool],
+        candidates: &mut Vec<usize>,
+        work_control: &mut W,
+    ) -> std::result::Result<(), WorkFailure> {
+        self.grid.admit_refresh(&self.nodes, work_control)?;
+
+        // Forces cannot move nodes until the later move phase, so all surroundings can be
+        // refreshed before accumulating forces, in the original node and candidate order.
+        for a in 0..self.nodes.len() {
+            if !self.nodes[a].active {
+                continue;
+            }
+            let mut surrounding = std::mem::take(&mut self.nodes[a].surrounding);
+            surrounding.clear();
+            self.repulsion_seen_gen = self.repulsion_seen_gen.wrapping_add(1);
+            if self.repulsion_seen_gen == 0 {
+                self.repulsion_seen.fill(0);
+                self.repulsion_seen_gen = 1;
+            }
+            let seen_gen = self.repulsion_seen_gen;
+            let nodes = &self.nodes;
+            let seen = &mut self.repulsion_seen;
+            let na = &nodes[a];
+            self.grid
+                .for_each_candidate(nodes, self.grid.query_bounds(na), candidates, |b| {
+                    if processed[b] || b == a || !nodes[b].active || seen[b] == seen_gen {
+                        return;
+                    }
+                    let nb = &nodes[b];
+                    let dist_x =
+                        (na.center_x() - nb.center_x()).abs() - (na.half_w() + nb.half_w());
+                    let dist_y =
+                        (na.center_y() - nb.center_y()).abs() - (na.half_h() + nb.half_h());
+                    if dist_x <= repulsion_range && dist_y <= repulsion_range {
+                        seen[b] = seen_gen;
+                        surrounding.push(b);
+                    }
+                });
+            self.nodes[a].surrounding = surrounding;
+            processed[a] = true;
         }
         Ok(())
     }
@@ -1298,8 +1397,8 @@ impl SimGraph {
                 .ok_or(WorkFailure::ArithmeticOverflow)?,
         )?;
         let mut processed_repulsion: Vec<bool> = vec![false; self.nodes.len()];
-        let mut cell_candidates = Vec::new();
-        cell_candidates
+        let mut implicit_candidates = Vec::new();
+        implicit_candidates
             .try_reserve_exact(self.nodes.len())
             .map_err(|_| WorkFailure::ArithmeticOverflow)?;
 
@@ -1403,89 +1502,13 @@ impl SimGraph {
             processed_repulsion.fill(false);
 
             if !self.grid.is_empty() {
-                let size_x_i32 = self.grid.size_x().min(i32::MAX as usize) as i32;
-                let size_y_i32 = self.grid.size_y().min(i32::MAX as usize) as i32;
-
                 if rebuild_surrounding {
-                    let mut refresh_work = 0usize;
-                    for node in self.nodes.iter().filter(|node| node.active) {
-                        let gx0 = (node.start_x - 1).max(0) as usize;
-                        let gy0 = (node.start_y - 1).max(0) as usize;
-                        let gx1 = (node.finish_x + 1).min(size_x_i32.saturating_sub(1)) as usize;
-                        let gy1 = (node.finish_y + 1).min(size_y_i32.saturating_sub(1)) as usize;
-                        let scan_cell_count = gx1
-                            .checked_sub(gx0)
-                            .and_then(|width| width.checked_add(1))
-                            .and_then(|width| {
-                                gy1.checked_sub(gy0)
-                                    .and_then(|height| height.checked_add(1))
-                                    .and_then(|height| width.checked_mul(height))
-                            })
-                            .ok_or(WorkFailure::ArithmeticOverflow)?;
-                        refresh_work = refresh_work
-                            .checked_add(scan_cell_count)
-                            .ok_or(WorkFailure::ArithmeticOverflow)?;
-                        for gx in gx0..=gx1 {
-                            for gy in gy0..=gy1 {
-                                refresh_work = refresh_work
-                                    .checked_add(self.grid.cell_scan_work(gx, gy))
-                                    .ok_or(WorkFailure::ArithmeticOverflow)?;
-                            }
-                        }
-                    }
-                    admit_dynamic_work(work_control, refresh_work)?;
-
-                    // Build all cached surrounding lists before applying forces. The source
-                    // filters candidates with `processedNodeSet`, but forces do not move nodes
-                    // until the later move phase, so this preserves both candidate order and
-                    // floating-point accumulation order while reducing control callbacks.
-                    for a in 0..self.nodes.len() {
-                        if !self.nodes[a].active {
-                            continue;
-                        }
-                        self.nodes[a].surrounding.clear();
-                        self.repulsion_seen_gen = self.repulsion_seen_gen.wrapping_add(1);
-                        if self.repulsion_seen_gen == 0 {
-                            self.repulsion_seen.fill(0);
-                            self.repulsion_seen_gen = 1;
-                        }
-                        let seen_gen = self.repulsion_seen_gen;
-                        let ni = &self.nodes[a];
-                        let gx0 = (ni.start_x - 1).max(0) as usize;
-                        let gy0 = (ni.start_y - 1).max(0) as usize;
-                        let gx1 = (ni.finish_x + 1).min(size_x_i32.saturating_sub(1)) as usize;
-                        let gy1 = (ni.finish_y + 1).min(size_y_i32.saturating_sub(1)) as usize;
-                        for gx in gx0..=gx1 {
-                            for gy in gy0..=gy1 {
-                                self.grid.fill_cell_candidates(
-                                    &self.nodes,
-                                    gx,
-                                    gy,
-                                    &mut cell_candidates,
-                                );
-                                for &b in &cell_candidates {
-                                    if processed_repulsion[b]
-                                        || b == a
-                                        || !self.nodes[b].active
-                                        || self.repulsion_seen[b] == seen_gen
-                                    {
-                                        continue;
-                                    }
-                                    let na = &self.nodes[a];
-                                    let nb = &self.nodes[b];
-                                    let dist_x = (na.center_x() - nb.center_x()).abs()
-                                        - (na.half_w() + nb.half_w());
-                                    let dist_y = (na.center_y() - nb.center_y()).abs()
-                                        - (na.half_h() + nb.half_h());
-                                    if dist_x <= repulsion_range && dist_y <= repulsion_range {
-                                        self.repulsion_seen[b] = seen_gen;
-                                        self.nodes[a].surrounding.push(b);
-                                    }
-                                }
-                            }
-                        }
-                        processed_repulsion[a] = true;
-                    }
+                    self.refresh_surrounding(
+                        repulsion_range,
+                        &mut processed_repulsion,
+                        &mut implicit_candidates,
+                        work_control,
+                    )?;
                 }
 
                 let surrounding_work = self.nodes.iter().try_fold(0usize, |work, node| {
@@ -1630,62 +1653,21 @@ impl SimGraph {
         }
 
         // Repulsion forces (FR-grid, tick #1: rebuild surrounding).
-        let mut processed_repulsion: Vec<bool> = vec![false; self.nodes.len()];
-        processed_repulsion.fill(false);
-        let mut cell_candidates = Vec::with_capacity(self.nodes.len());
         if !self.grid.is_empty() {
-            let size_x_i32 = self.grid.size_x().min(i32::MAX as usize) as i32;
-            let size_y_i32 = self.grid.size_y().min(i32::MAX as usize) as i32;
+            let mut processed_repulsion = vec![false; self.nodes.len()];
+            let mut implicit_candidates = Vec::with_capacity(self.nodes.len());
+            self.refresh_surrounding(
+                repulsion_range,
+                &mut processed_repulsion,
+                &mut implicit_candidates,
+                &mut work_control,
+            )
+            .expect("unbounded test grid refresh");
 
             for a in 0..self.nodes.len() {
                 if !self.nodes[a].active {
                     continue;
                 }
-
-                self.nodes[a].surrounding.clear();
-
-                self.repulsion_seen_gen = self.repulsion_seen_gen.wrapping_add(1);
-                if self.repulsion_seen_gen == 0 {
-                    self.repulsion_seen.fill(0);
-                    self.repulsion_seen_gen = 1;
-                }
-                let seen_gen = self.repulsion_seen_gen;
-
-                let ni = &self.nodes[a];
-                let gx0 = (ni.start_x - 1).max(0) as usize;
-                let gy0 = (ni.start_y - 1).max(0) as usize;
-                let gx1 = (ni.finish_x + 1).min(size_x_i32.saturating_sub(1)) as usize;
-                let gy1 = (ni.finish_y + 1).min(size_y_i32.saturating_sub(1)) as usize;
-
-                for gx in gx0..=gx1 {
-                    for gy in gy0..=gy1 {
-                        self.grid
-                            .fill_cell_candidates(&self.nodes, gx, gy, &mut cell_candidates);
-                        for &b in &cell_candidates {
-                            if processed_repulsion[b] {
-                                continue;
-                            }
-                            if b == a || !self.nodes[b].active {
-                                continue;
-                            }
-                            if self.repulsion_seen[b] == seen_gen {
-                                continue;
-                            }
-
-                            let na = &self.nodes[a];
-                            let nb = &self.nodes[b];
-                            let dist_x =
-                                (na.center_x() - nb.center_x()).abs() - (na.half_w() + nb.half_w());
-                            let dist_y =
-                                (na.center_y() - nb.center_y()).abs() - (na.half_h() + nb.half_h());
-                            if dist_x <= repulsion_range && dist_y <= repulsion_range {
-                                self.repulsion_seen[b] = seen_gen;
-                                self.nodes[a].surrounding.push(b);
-                            }
-                        }
-                    }
-                }
-
                 let surrounding = self.nodes[a].surrounding.clone();
                 for b in surrounding {
                     let (rfx, rfy) = self.calc_repulsion_force(a, b, repulsion_constant);
@@ -1695,8 +1677,6 @@ impl SimGraph {
                     nb.repulsion_fx -= rfx;
                     nb.repulsion_fy -= rfy;
                 }
-
-                processed_repulsion[a] = true;
             }
         }
 
@@ -1970,8 +1950,8 @@ fn decide_directions_for_overlapping_nodes(a: &SimNode, b: &SimNode) -> (i32, i3
 #[cfg(test)]
 mod tests {
     use super::{
-        IndexedEdge, IndexedNode, NoopWorkControl, SimGraph, SimGrid, SimGridCells, SimGridPlan,
-        SimGridStorageKind, layout, layout_indexed, layout_indexed_with_work_control,
+        GridBounds, IndexedEdge, IndexedNode, NoopWorkControl, SimGraph, SimGrid, SimGridCells,
+        SimGridPlan, SimGridStorageKind, layout, layout_indexed, layout_indexed_with_work_control,
         layout_with_work_control,
     };
     use crate::{BoundsExtras, Compound, Edge, Error, Graph, Node, WorkControl, WorkFailure};
@@ -2443,77 +2423,182 @@ mod tests {
             SimGridStorageKind::Implicit
         );
         assert!(matches!(
-            SimGridPlan::new(usize::MAX, 2, 0, 0),
+            SimGridPlan::new(2, 2, u128::MAX, usize::MAX),
             Err(WorkFailure::ArithmeticOverflow)
         ));
     }
 
     #[test]
-    fn dense_sparse_and_implicit_grids_preserve_candidate_order() {
-        let nodes = vec![
-            IndexedNode {
-                width: 10.0,
-                height: 10.0,
-                x: 0.0,
-                y: 0.0,
-            };
-            3
-        ];
-        let mut sim = SimGraph::from_indexed(&nodes, &[]);
-        let bounds = [(0, 1), (1, 2), (0, 2)];
-        for (node, (start_x, finish_x)) in sim.nodes.iter_mut().zip(bounds) {
-            node.start_x = start_x;
-            node.finish_x = finish_x;
-            node.start_y = 0;
-            node.finish_y = 0;
-        }
+    fn grid_planner_supports_sparse_and_implicit_extents_wider_than_32_bits() {
+        let size = 65_537;
+        let sparse = SimGridPlan::new(size, size, 1, 1).expect("sparse plan");
+        assert_eq!(sparse.storage_kind, SimGridStorageKind::Sparse);
+        assert!(sparse.total_cell_count > u128::from(u32::MAX));
+        let mut grid = SimGrid::default();
+        grid.reset(sparse).expect("one sparse cell");
+        grid.push(size - 1, size - 1, 0);
+        assert_eq!(grid.materialized_cell(size - 1, size - 1), &[0]);
 
-        let mut outputs = Vec::new();
+        let implicit = SimGridPlan::new(size, size, sparse.total_cell_count, 1)
+            .expect("implicit plan with wide reference count");
+        assert_eq!(implicit.storage_kind, SimGridStorageKind::Implicit);
+        assert_eq!(implicit.work_units, 3);
+    }
+
+    #[test]
+    fn grid_refresh_preserves_first_hit_order_across_storage_kinds() {
+        let nodes = [IndexedNode {
+            width: 10.0,
+            height: 10.0,
+            x: 0.0,
+            y: 0.0,
+        }; 5];
+        let bounds = [
+            (1, 1, 1, 1),
+            (0, 1, 2, 2),
+            (1, 1, 0, 1),
+            (0, 1, 1, 2),
+            (0, 0, 1, 2),
+        ];
+        let expected = [&[3, 4, 1, 2][..], &[3, 4, 2], &[3, 4], &[4], &[]];
+
         for storage_kind in [
             SimGridStorageKind::Dense,
             SimGridStorageKind::Sparse,
             SimGridStorageKind::Implicit,
         ] {
-            let mut grid = SimGrid::default();
-            grid.reset(
-                SimGridPlan {
+            let mut sim = SimGraph::from_indexed(&nodes, &[]);
+            sim.grid
+                .reset(SimGridPlan {
                     size_x: 3,
-                    size_y: 1,
-                    total_cell_count: 3,
-                    cell_reference_count: 7,
-                    active_node_count: 3,
+                    size_y: 3,
+                    total_cell_count: 9,
+                    cell_reference_count: 11,
+                    active_node_count: nodes.len(),
                     storage_kind,
                     work_units: 0,
-                },
-                0.0,
-                0.0,
-                1.0,
-            )
-            .expect("grid reset");
-            if storage_kind == SimGridStorageKind::Implicit {
-                for node_idx in 0..sim.nodes.len() {
-                    grid.register_implicit_node(node_idx);
-                }
-            } else {
-                for (node_idx, node) in sim.nodes.iter().enumerate() {
-                    for x in node.start_x as usize..=node.finish_x as usize {
-                        grid.push(x, 0, node_idx);
+                })
+                .expect("grid reset");
+            for (idx, (node, (start_x, finish_x, start_y, finish_y))) in
+                sim.nodes.iter_mut().zip(bounds).enumerate()
+            {
+                node.grid_bounds = GridBounds {
+                    start_x,
+                    finish_x,
+                    start_y,
+                    finish_y,
+                };
+                if storage_kind == SimGridStorageKind::Implicit {
+                    sim.grid.register_implicit_node(idx);
+                } else {
+                    for (x, y) in node.grid_bounds.cells() {
+                        sim.grid.push(x, y, idx);
                     }
                 }
             }
 
-            let mut by_cell = Vec::new();
-            let mut candidates = Vec::new();
-            for x in 0..3 {
-                grid.fill_cell_candidates(&sim.nodes, x, 0, &mut candidates);
-                by_cell.push(candidates.clone());
+            sim.refresh_surrounding(
+                100.0,
+                &mut [false; 5],
+                &mut Vec::with_capacity(nodes.len()),
+                &mut NoopWorkControl,
+            )
+            .expect("grid refresh");
+            for (node, surrounding) in sim.nodes.iter().zip(expected) {
+                assert_eq!(node.surrounding.as_slice(), surrounding, "{storage_kind:?}");
             }
-            outputs.push(by_cell);
+        }
+    }
+
+    #[test]
+    fn grid_refresh_preflights_scan_and_charges_exact_candidate_work() {
+        let nodes = [IndexedNode {
+            width: 10.0,
+            height: 10.0,
+            x: 0.0,
+            y: 0.0,
+        }; 2];
+        let mut sim = SimGraph::from_indexed(&nodes, &[]);
+        sim.update_grid(100.0, &mut NoopWorkControl)
+            .expect("one dense cell");
+        assert!(matches!(&sim.grid.cells, SimGridCells::Dense(_)));
+        sim.nodes[1].surrounding.push(0);
+        let mut processed = [false; 2];
+        let mut candidates = Vec::with_capacity(nodes.len());
+
+        // Both queries scan the same cell and each would visit its two entries.
+        for (limit, interrupt_at, calls) in [
+            (1, None, &[WorkCall::Check(2)][..]),
+            (5, None, &[WorkCall::Check(2), WorkCall::Check(6)]),
+            (6, Some(0), &[WorkCall::Check(2)]),
+            (
+                6,
+                Some(2),
+                &[WorkCall::Check(2), WorkCall::Check(6), WorkCall::Charge(6)],
+            ),
+        ] {
+            let mut work = RecordingWorkControl {
+                calls: Some(Vec::new()),
+                failure_at: interrupt_at.map(|index| (index, WorkFailure::Interrupted)),
+                ..RecordingWorkControl::limited(limit)
+            };
+            assert_eq!(
+                sim.refresh_surrounding(100.0, &mut processed, &mut candidates, &mut work),
+                Err(WorkFailure::Interrupted)
+            );
+            assert_eq!(work.calls.as_deref(), Some(calls));
+            assert_eq!(work.used, 0);
+            assert_eq!(processed, [false; 2]);
+            assert!(sim.nodes[0].surrounding.is_empty());
+            assert_eq!(sim.nodes[1].surrounding, [0]);
         }
 
-        assert_eq!(outputs[0], vec![vec![0, 2], vec![0, 1, 2], vec![1, 2]]);
-        assert_eq!(outputs[1], outputs[0]);
-        assert_eq!(outputs[2], outputs[0]);
+        let mut exact = RecordingWorkControl {
+            calls: Some(Vec::new()),
+            ..RecordingWorkControl::limited(6)
+        };
+        sim.refresh_surrounding(100.0, &mut processed, &mut candidates, &mut exact)
+            .expect("exact materialized refresh work");
+        assert_eq!(
+            exact.calls.unwrap(),
+            [WorkCall::Check(2), WorkCall::Check(6), WorkCall::Charge(6)]
+        );
+        assert_eq!(exact.used, 6);
+        assert_eq!(sim.nodes[0].surrounding, [1]);
+        assert!(sim.nodes[1].surrounding.is_empty());
+    }
+
+    #[test]
+    fn grid_implicit_refresh_uses_prepaid_work() {
+        let nodes = [
+            IndexedNode {
+                width: 240.0,
+                height: 10.0,
+                x: 0.0,
+                y: 0.0,
+            },
+            IndexedNode {
+                width: 10.0,
+                height: 10.0,
+                x: 60.0,
+                y: 0.0,
+            },
+        ];
+        let mut sim = SimGraph::from_indexed(&nodes, &[]);
+        let mut work = RecordingWorkControl::limited(12);
+        sim.update_grid(100.0, &mut work).expect("implicit grid");
+        assert!(sim.grid.is_implicit());
+        assert_eq!(work.used, 12);
+        sim.refresh_surrounding(
+            100.0,
+            &mut [false; 2],
+            &mut Vec::with_capacity(nodes.len()),
+            &mut work,
+        )
+        .expect("refresh was prepaid");
+        assert_eq!(work.used, 12);
+        assert_eq!(sim.nodes[0].surrounding, [1]);
+        assert!(sim.nodes[1].surrounding.is_empty());
     }
 
     #[test]
@@ -2539,7 +2624,7 @@ mod tests {
         let previous_bounds = sim
             .nodes
             .iter()
-            .map(|node| (node.start_x, node.finish_x, node.start_y, node.finish_y))
+            .map(|node| node.grid_bounds)
             .collect::<Vec<_>>();
 
         sim.nodes[1].left = 1_000_000_000.0;
@@ -2552,7 +2637,7 @@ mod tests {
         assert_eq!(
             sim.nodes
                 .iter()
-                .map(|node| (node.start_x, node.finish_x, node.start_y, node.finish_y))
+                .map(|node| node.grid_bounds)
                 .collect::<Vec<_>>(),
             previous_bounds
         );

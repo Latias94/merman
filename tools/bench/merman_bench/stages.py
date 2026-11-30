@@ -27,7 +27,7 @@ def _receipt_revision(path: Path, runner_hash: str) -> str:
         raise ValueError(f"{path}: expected build receipt fields git.revision and executable.sha256") from None
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
         raise ValueError(f"{path}: expected a full Git revision in the build receipt")
-    if git.get("dirty", False) is not False:
+    if git.get("dirty", False) is not False or git.get("dirty_disposition") not in (None, "clean"):
         raise ValueError(f"{path}: a dirty build receipt cannot identify one source revision")
     if expected_hash != runner_hash:
         raise ValueError(f"{path}: runner executable digest differs from the build receipt")

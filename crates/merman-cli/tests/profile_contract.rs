@@ -37,6 +37,7 @@ const ALL_OPTIONAL_COMMANDS: &[&str] = &[
     "mmdc",
     "render",
     "rustdoc",
+    "theme",
 ];
 
 const DEFAULT_CAPABILITIES: &[&str] = &[

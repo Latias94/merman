@@ -130,12 +130,13 @@ test("ordinary SVG continues rejecting general SMIL", () => {
 test("Web admissions revalidate Step at mount and preserve the navigation capability split", () => {
   const svg = fixture();
   const ownerDocument = { URL: "https://example.com/diagram", baseURI: "https://example.com/diagram" };
+  const rootFor = (outerHTML) => ({ outerHTML, ownerDocument, querySelector: () => null });
   const admission = publicHost.assertSelfContainedSvgForDom(svg);
-  assert.doesNotThrow(() => publicHost.prepareSelfContainedSvgForDomMount(admission, { outerHTML: svg, ownerDocument }, ownerDocument));
+  assert.doesNotThrow(() => publicHost.prepareSelfContainedSvgForDomMount(admission, rootFor(svg), ownerDocument));
   const mutated = svg.replace("<animateMotion ", "<animateMotion href=\"#outside\" ");
-  assert.throws(() => publicHost.prepareSelfContainedSvgForDomMount(admission, { outerHTML: mutated, ownerDocument }, ownerDocument), /Step animation/i);
+  assert.throws(() => publicHost.prepareSelfContainedSvgForDomMount(admission, rootFor(mutated), ownerDocument), /Step animation/i);
   const navigable = svg.replace("</svg>", '<a href="https://example.com/docs"><text>docs</text></a></svg>');
   assert.throws(() => publicHost.assertSelfContainedSvgForDom(navigable), /external resource/i);
   const navigation = publicHost.assertNavigableSvgForDom(navigable);
-  assert.throws(() => publicHost.prepareSelfContainedSvgForDomMount(navigation, { outerHTML: navigable, ownerDocument }, ownerDocument), /navigable capability/i);
+  assert.throws(() => publicHost.prepareSelfContainedSvgForDomMount(navigation, rootFor(navigable), ownerDocument), /navigable capability/i);
 });

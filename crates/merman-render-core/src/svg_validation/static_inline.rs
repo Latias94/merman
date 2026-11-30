@@ -242,6 +242,11 @@ fn validate(
         }
 
         if element.eq_ignore_ascii_case("style") {
+            if node.child_elements().next().is_some() {
+                return Err(static_validation_error(
+                    "a <style> element contains nested XML elements",
+                ));
+            }
             let mut css = String::new();
             for (child_iteration, text) in node.style_children().enumerate() {
                 checkpoint_loop(child_iteration, &mut checkpoint)?;
@@ -1401,6 +1406,22 @@ mod tests {
 
     fn validate(svg: &str) -> Result<()> {
         validate_static_with_limits(svg, RenderResourcePolicy::trusted_native())
+    }
+
+    #[test]
+    fn static_stylesheets_reject_element_children() {
+        let svg = "<svg id='root'><style>#root{color:red}<g/></style></svg>";
+        let policy = RenderResourcePolicy::trusted_native();
+        for result in [
+            validate_static_with_limits(svg, policy),
+            validate_admission_with_limits(svg, policy),
+        ] {
+            assert!(matches!(
+                result,
+                Err(Error::SvgPostprocess { pass, message })
+                    if pass == STATIC_VALIDATION_PASS && message.contains("nested XML elements")
+            ));
+        }
     }
 
     #[test]
