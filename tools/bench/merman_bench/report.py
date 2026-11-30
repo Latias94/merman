@@ -44,6 +44,15 @@ def text(value):
     return escaped
 
 
+def code_span(value):
+    value = " ".join(str(value).split())
+    ticks = max((len(run) for run in re.findall(r"`+", value)), default=0)
+    if ticks == 0:
+        return f"`{value}`"
+    fence = "`" * (ticks + 1)
+    return f"{fence} {value} {fence}"
+
+
 def report_notes(note):
     overview, cli = [], []
     for paragraph in re.split(r"\n\s*\n", (note or "").strip()):
@@ -334,7 +343,7 @@ def rust_section(raw):
     counts = raw["coverage"]
     total = counts["reported_topologies"]
     revision = raw["products"]["merman"].get("revision")
-    build = f"recorded revision `{text(revision)}`" if revision else "revision unreported"
+    build = f"recorded revision {code_span(revision)}" if revision else "revision unreported"
     blocks = [f"The local Rust runner ({build}) measured {total}/{counts['planned_topologies']} planned Flowchart "
               f"stress controls on {host_label(raw['host'])}. At the default budget, geometry completed on "
               f"**{counts['layout_default'].get('accepted', 0)}/{total}** observed cases and public SVG on "
@@ -387,7 +396,7 @@ def native_attribution(stages, layouts):
                 rows.append((case["scenario"], layout, case["status"], "—", "—", "—", "—"))
         summary = "Times and allocations come from independent executables on the same workload."
         if revision := stages.get("revision"):
-            summary += f" The recorded build revision is `{text(revision)}`."
+            summary += f" The recorded build revision is {code_span(revision)}."
         sections.append(f"## Native phase attribution\n\n{summary}\n\n" +
                         table(("Scenario", "Layout", "Phase", "Median ms", "Allocations", "Allocated bytes", "Peak growth bytes"), rows))
     if layouts:
@@ -448,7 +457,7 @@ def render(data, filename):
         date=date.fromisoformat(data["date"]).isoformat(), overview="\n".join(overview),
         coverage=coverage_section(matrix), rounds=rounds_detail, startup=startup_section(rounds),
         cli=cli, browser=browser_section(browser), rust=rust_section(rust),
-        rust_build=f" · local `{text(revision[:9])}`" if revision else "",
+        rust_build=f" · local {code_span(revision[:9])}" if revision else "",
         native_attribution=native_attribution(lanes.get("rust_stages"), lanes.get("rust_layouts")),
         receipt=quote(filename, safe="-._~"), raw_bundle=raw_link(data.get("raw_url")),
     )

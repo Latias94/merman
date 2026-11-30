@@ -254,8 +254,15 @@ def invoke(command, timeout, run_dir, executor):
                     resources = waiter.result()
                 elapsed = (time.perf_counter_ns() - start) / 1e6
                 if job:
-                    resources.update(windows_job_cpu(job))
-                    resources["peak_job_commit_bytes"] = job.peak_commit_bytes()
+                    try:
+                        resources.update(windows_job_cpu(job))
+                    except OSError as error:
+                        resources["job_cpu_error"] = str(error)
+                    try:
+                        resources["peak_job_commit_bytes"] = job.peak_commit_bytes()
+                    except OSError as error:
+                        resources["peak_job_commit_bytes"] = None
+                        resources["peak_job_commit_error"] = str(error)
                 status = "exit_error" if process.returncode else "ok"
                 if timed_out:
                     status = "timeout"
