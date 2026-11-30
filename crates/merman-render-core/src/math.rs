@@ -227,13 +227,9 @@ fn normalized_math_text(text: &str) -> Cow<'_, str> {
 fn ratex_formula_row_has_only_formulas<'a>(
     mut fragments: impl Iterator<Item = DelimitedMathFragment<'a>>,
 ) -> bool {
-    // Browser flex rows collapse ASCII whitespace between formulas.
-    fragments.next().is_none_or(|first| {
-        first.leading_text.trim().is_empty()
-            && fragments.all(|fragment| {
-                crate::text::trim_html_collapsible_ascii_whitespace(fragment.leading_text)
-                    .is_empty()
-            })
+    // The browser flex row collapses ASCII spaces while preserving Unicode separators as prose.
+    fragments.all(|fragment| {
+        crate::text::trim_html_collapsible_ascii_whitespace(fragment.leading_text).is_empty()
     })
 }
 
@@ -533,7 +529,9 @@ fn ratex_math_only_lines(text: &str) -> Option<Vec<&str>> {
         let fragments = first.into_iter().chain(std::iter::from_fn(|| {
             take_delimited_math_fragment(&mut line)
         }));
-        if !ratex_formula_row_has_only_formulas(fragments) || !line.trim().is_empty() {
+        if !ratex_formula_row_has_only_formulas(fragments)
+            || !crate::text::trim_html_collapsible_ascii_whitespace(line).is_empty()
+        {
             return None;
         }
     }
