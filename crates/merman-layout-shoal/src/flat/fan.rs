@@ -356,11 +356,18 @@ impl Fan {
             let shoulder_x = (bus_x + self.lane).min(guide_x);
             let shelf_x = if curved { shoulder_x } else { bus_x };
             let release = if curved { self.lane } else { 0.0 };
+            let trunk = if curved {
+                point(bus_x, draw_y(seat.shelf + self.lane), Axis::Vertical)
+            } else {
+                // Keep an identical arm at the shared turn before any branch can peel away.
+                // The first caption shelf starts another lane beyond this boundary.
+                RoutePoint::gap_boundary(bus_x, draw_y(self.exit_y - self.lane), Axis::Vertical)
+            };
             let mut branch = [
                 point(tip_x, tip_y, Axis::Vertical),
                 point(tip_x, draw_y(seat.shelf), Axis::Vertical),
                 point(shelf_x, draw_y(seat.shelf), Axis::Horizontal),
-                point(bus_x, draw_y(seat.shelf + self.lane), Axis::Vertical),
+                trunk,
                 point(bus_x, draw_y(self.exit_y), Axis::Vertical),
                 point(
                     shoulder_x,

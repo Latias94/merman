@@ -1,5 +1,5 @@
 use merman_layout_shoal::{
-    Axis, Direction, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets, LayoutError,
+    Axis, Direction, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets, KnotKind, LayoutError,
     LayoutGeometry, LayoutOutput, LayoutScratch, MarkerMetrics, NodeId, NodeSpec, Options,
     OrderHint, PackingPolicy, PortSideHint, Rect, RoutePoint, RoutingStyle, Side, Size,
     WidthPolicy, WorkControl, WorkError, layout, layout_geometry_with_control, layout_with_control,
@@ -641,6 +641,19 @@ fn folded_fan_captions_clear_the_other_leaves_and_shafts() {
                 .windows(2)
                 .any(|pair| pair[0].y != pair[1].y)
         );
+        let is_shared = |point: &&RoutePoint| {
+            drawing
+                .edges
+                .iter()
+                .all(|route| route.points.contains(point))
+        };
+        let route = &drawing.edges[0].points;
+        let last_trunk_point = if incoming {
+            route.iter().find(is_shared)
+        } else {
+            route.iter().rev().find(is_shared)
+        };
+        assert_eq!(last_trunk_point.unwrap().kind, KnotKind::GapBoundary);
         for (index, route) in drawing.edges.iter().enumerate() {
             let at = route.label_center.unwrap();
             let label = graph.edges[index].label.unwrap();
