@@ -125,6 +125,93 @@ class AuditTest(unittest.TestCase):
             route = "M0 0 V2 H60 V40" if far else "M0 0 V2 H16 V40"
             self.assertEqual("PARALLEL_TRACKS" in self.codes(one + edge("two", route, ends)), far)
 
+    def test_shared_track_prefix_ignores_marker_trim_after_the_split(self):
+        hub = '<g class="node" data-id="hub"><rect x="-20" y="-10" width="20" height="20"/></g>'
+        shared = "M0 0 V20 Q0 40 20 40"
+        one = edge("one", shared + " H90 V70", 'style="stroke-dasharray: 0 0 148 4; stroke-dashoffset: 0"')
+        two = edge("two", shared + " H45 H70 V-25", 'style="stroke-dasharray: 0 0 163 4; stroke-dashoffset: 0"')
+        report = self.audit(hub + one + two)
+        self.assertEqual(report["counts"]["by_rule"]["A01"], 0)
+        self.assertEqual(report["coverage"]["A01"]["checks"]["track_spacing"]["evaluated"], 2)
+
+    def test_shared_track_suffix_reaches_the_same_target_anchor(self):
+        one = edge("one", "M25 -40 V0 H100", 'data-source="one" data-target="hub"')
+        two = edge("two", "M55 50 V0 H80 H100", 'data-source="two" data-target="hub"')
+        self.assertNotIn("PARALLEL_TRACKS", self.codes(one + two))
+
+    def test_shared_track_exclusion_retains_nearby_rejoined_and_reverse_runs(self):
+        source = 'data-source="hub"'
+        one = edge("one", "M0 0 H100 V30", source)
+        for route in (
+            "M0 0 H40 V2 H90 V-40",
+            "M0 0 H40 V20 H55 V0 H90 V-40",
+            "M0 0 H80 H35 V-40",
+            "M0 2 H10 V0 H75 V-40",
+            "M0 0 Q35 .04 70 0 V-40",
+            "M0 0 H100 V30",
+            "M0 0 H55",
+        ):
+            with self.subTest(route=route):
+                self.assertIn("PARALLEL_TRACKS", self.codes(one + edge("two", route, source)))
+        other = edge("two", "M70 -40 V0 H0", 'data-target="hub"')
+        self.assertIn("PARALLEL_TRACKS", self.codes(one + other))
+
+    def test_track_spacing_requires_sustained_overlap_at_the_end_of_a_shaft(self):
+        one = edge("one", "M0 -20 V0 H80")
+        for overlap in (0, 8, 12, 20):
+            with self.subTest(overlap=overlap):
+                two = edge("two", f"M{80 - overlap} 20 V0 H110")
+                self.assertEqual("PARALLEL_TRACKS" in self.codes(one + two), overlap >= 12)
+
+    def test_shared_track_exclusion_stops_inside_a_nearly_parallel_run(self):
+        source = 'data-source="hub"'
+        one = edge("one", "M0 0 H120 V40", source)
+        two = edge("two", "M0 0 H70 L120 2 V-40", source)
+        for scale in (1, -1):
+            with self.subTest(scale=scale):
+                report = self.audit(f'<g transform="scale({scale} 1)">{one}{two}</g>')
+                overlaps = [i["measurements"]["overlap"] for i in report["issues"] if i["rule"] == "A01"]
+                self.assertEqual(overlaps, [50])
+
+    def test_shared_track_collinearity_uses_the_original_straight_segment(self):
+        source = 'data-source="hub"'
+        one = edge("one", "M0 0 H100 V40", source)
+        steps = "".join(f" L{x} {x * 2e-8}" for x in range(1, 71))
+        two = edge("two", "M0 0" + steps + " V-40", source)
+        self.assertIn("PARALLEL_TRACKS", self.codes(one + two))
+
+    def test_shared_track_requires_compatible_visible_stroke(self):
+        source = 'data-source="hub"'
+        one = edge("one", "M0 0 H100 V40", source)
+        for style in (
+            "stroke:red", "stroke-width:2", "stroke-opacity:0.5", "stroke-linecap:round",
+            "stroke-linejoin:bevel", "stroke-dasharray:2 2",
+            "stroke-dasharray:0 0 30 4",
+            "stroke-dasharray:0 0 100 4; stroke-dashoffset:-4",
+        ):
+            with self.subTest(style=style):
+                two = edge("two", "M0 0 H70 V-40", f'{source} style="{style}"')
+                self.assertIn("PARALLEL_TRACKS", self.codes(one + two))
+
+    def test_shared_track_exclusion_requires_a_visible_chain_from_the_anchor(self):
+        attrs = 'data-source="hub" clip-path="url(#cl)"'
+        one = edge("one", "M0 0 H100 V40", attrs)
+        two = edge("two", "M0 0 H70 V-40", attrs)
+        for region, overlap in (
+            ("M-10 -60 H20 V60 H-10 Z M35 -60 H110 V60 H35 Z", 35),
+            ("M25 -60 H110 V60 H25 Z", 45),
+        ):
+            with self.subTest(region=region):
+                report = self.audit(clip(region) + one + two)
+                overlaps = [i["measurements"]["overlap"] for i in report["issues"] if i["rule"] == "A01"]
+                self.assertEqual(overlaps, [overlap])
+
+    def test_shared_track_requires_compatible_clipping_even_with_the_same_centerline(self):
+        half = clip("M-10 0 H110 V60 H-10 Z")
+        one = edge("one", "M0 0 H100 V40", 'data-source="hub" clip-path="url(#cl)"')
+        two = edge("two", "M0 0 H70 V-40", 'data-source="hub"')
+        self.assertIn("PARALLEL_TRACKS", self.codes(half + one + two))
+
     def test_an_unrelated_node_does_not_exempt_short_overlapping_tracks(self):
         body = '<g class="node" transform="translate(0 40)"><rect width="30" height="20"/></g>'
         one = edge("one", "M0 0 H32")

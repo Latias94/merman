@@ -12,7 +12,8 @@ import binascii
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from itertools import combinations, pairwise
+from functools import lru_cache
+from itertools import accumulate, combinations, pairwise
 import json
 import math
 import os
@@ -71,12 +72,14 @@ COLOR_FUNCTION = re.compile(r"(?:rgb|hsl)a?\((.*)\)$", re.I | re.S)
 INHERITED_PAINT = {
     "fill": "black", "fill-opacity": "1", "fill-rule": "nonzero", "stroke": "none",
     "stroke-width": "1", "stroke-opacity": "1", "visibility": "visible",
-    "stroke-dasharray": "none", "marker-start": "none", "marker-mid": "none", "marker-end": "none",
+    "stroke-dasharray": "none", "stroke-dashoffset": "0", "stroke-linecap": "butt",
+    "stroke-linejoin": "miter", "stroke-miterlimit": "4",
+    "marker-start": "none", "marker-mid": "none", "marker-end": "none",
     "color": "black",
 }
 STYLE_PROPERTIES = frozenset(INHERITED_PAINT) | {
     "opacity", "display", "clip-path", "clip-rule", "mask", "vector-effect", "filter",
-    "background", "background-color", "transform",
+    "background", "background-color", "transform", "mix-blend-mode",
 }
 
 # Only read the paint declarations on selectors used by the SVG emitters. Text
@@ -891,15 +894,20 @@ def max_linear_scale(matrix):
     return math.sqrt((x + y + math.hypot(x - y, 2 * geo.dot(u, v))) / 2)
 
 
-def dash_gap(value, scale):
-    """Upper bound on the visible-space length of a single off interval."""
+def dash_pattern(value):
     if value.strip() == "none":
-        return 0.0
+        return []
     parts = [length(part) for part in re.split(r"[\s,]+", value.strip()) if part]
     if any(part is None or part < 0 for part in parts):
         return None
-    if len(parts) % 2:
-        parts *= 2
+    return parts * 2 if len(parts) % 2 else parts
+
+
+def dash_gap(value, scale):
+    """Upper bound on the visible-space length of a single off interval."""
+    parts = dash_pattern(value)
+    if parts is None:
+        return None
     if not any(parts):
         return 0.0
     longest = gap = 0.0
@@ -916,6 +924,9 @@ class Track:
     positions: tuple
     offsets: tuple
     width: float
+    chain_index: int
+    chain_distances: tuple[float, float, float]
+    increasing: bool
     min_offset: float = field(init=False)
     max_offset: float = field(init=False)
 
@@ -928,38 +939,188 @@ class Track:
         t = (coordinate - self.positions[i]) / (self.positions[i + 1] - self.positions[i])
         return self.offsets[i] + (self.offsets[i + 1] - self.offsets[i]) * t
 
+    def distances_from_anchor(self, end):
+        start, finish, total = self.chain_distances
+        return (total - finish, total - start) if end else (start, finish)
+
 
 def axis_tracks(edge, axis):
     matrix = edge.item.matrix
     width = edge.width * math.hypot(matrix[axis ^ 1], matrix[(axis ^ 1) + 2])
-    for chain in edge.chains:
+    for chain_index, chain in enumerate(edge.chains):
+        distances = tuple(accumulate((math.dist(a, b) for a, b in pairwise(chain)), initial=0.0))
         run = []
-        direction = 0
-        for a, b in pairwise(chain):
+        direction = first_segment = 0
+        for index, (a, b) in enumerate(pairwise(chain)):
             dx, dy = b[axis] - a[axis], b[axis ^ 1] - a[axis ^ 1]
             heading = (1 if dx > 0 else -1) if abs(dx) > geo.EPSILON and abs(dy) <= 0.053 * abs(dx) else 0
             if heading != direction and run:
-                yield run, width
+                yield run, width, chain_index, (distances[first_segment], distances[index], distances[-1])
                 run = []
             if heading:
                 if not run:
                     run = [a]
+                    first_segment = index
                 run.append(b)
             direction = heading
         if run:
-            yield run, width
+            yield run, width, chain_index, (distances[first_segment], distances[-1], distances[-1])
 
 
-def track_exclusions(a, b):
+@dataclass(frozen=True)
+class TrackStroke:
+    signature: tuple
+    continuous_prefix: float
+
+
+def track_stroke(scene, edge):
+    """Resolve the opaque brush and the length it paints from the start."""
+    item, paint = edge.item, edge.item.paint
+    stroke = paint["stroke"].strip().lower()
+    if (len(edge.subpaths) != 1 or edge.width <= 0 or item.opacity != 1 or paint_alpha(stroke) != 1
+            or opacity(paint["stroke-opacity"]) != 1 or paint["marker-mid"] != "none"):
+        return None
+    cap, join = paint["stroke-linecap"].strip().lower(), paint["stroke-linejoin"].strip().lower()
+    try:
+        fill = known_product(paint_alpha(paint["fill"]), opacity(paint["fill-opacity"]))
+        miter = length(paint["stroke-miterlimit"])
+        dash_offset = length(paint["stroke-dashoffset"]) if edge.dash_gap else 0
+    except geo.GeometryError:
+        return None
+    if (fill != 0 or cap not in {"butt", "round", "square"}
+            or join not in {"arcs", "bevel", "miter", "miter-clip", "round"}
+            or miter is None or miter < 1):
+        return None
+    ancestor = item
+    while ancestor is not None:
+        scene.work.charge()
+        if (ancestor.local.get("filter", "none") != "none"
+                or ancestor.local.get("mix-blend-mode", "normal") != "normal"):
+            return None
+        ancestor = ancestor.parent
+
+    prefix = math.inf
+    if edge.dash_gap:
+        if dash_offset != 0:
+            return None
+        parts = dash_pattern(paint["stroke-dasharray"])
+        scene.work.charge(len(parts))
+        prefix = 0.0
+        for on, off in zip(parts[::2], parts[1::2]):
+            prefix += on
+            if off > 0:
+                break
+        # Use the minimum affine scale to bound the uninterrupted ink in root units.
+        x, y, z, w = item.matrix[:4]
+        prefix *= abs(x * w - y * z) / max_linear_scale(item.matrix)
+    signature = stroke, edge.width, cap, join, miter, item.matrix[:4], item.clips
+    return TrackStroke(signature, prefix)
+
+
+def common_track_run(first, second, end, ink, work):
+    """Walk the painted paths from an endpoint to their first divergence."""
+    tip = -1 if end else 0
+    first_tip, second_tip = draw_endpoints(first)[end], draw_endpoints(second)[end]
+    if (math.dist(first_tip, second_tip) > geo.EPSILON
+            or math.dist(first.chains[tip][tip], first_tip) > geo.EPSILON
+            or math.dist(second.chains[tip][tip], second_tip) > geo.EPSILON):
+        return None
+    first_path, second_path = first.subpaths[0], second.subpaths[0]
+    left = reversed(first_path) if end else iter(first_path)
+    right = reversed(second_path) if end else iter(second_path)
+    first_curve, second_curve = next(left, None), next(right, None)
+    head, tail = (0, -1) if end else (-1, 0)
+    point = first_tip
+    walked = length_slack = 0.0
+    while first_curve is not None and second_curve is not None:
+        work.charge()
+        p, q = first_curve.points[head], second_curve.points[head]
+        dp, dq = math.dist(point, p), math.dist(point, q)
+        if not first_curve.curved and dp <= geo.EPSILON:
+            first_curve = next(left, None)
+            continue
+        if not second_curve.curved and dq <= geo.EPSILON:
+            second_curve = next(right, None)
+            continue
+        if first_curve.curved or second_curve.curved:
+            work.charge(min(len(first_curve.points), len(second_curve.points)))
+            if first_curve != second_curve or math.dist(point, first_curve.points[tail]) > geo.EPSILON:
+                break
+            walked += sum(math.dist(u, v) for u, v in pairwise(first_curve.points))
+            # Bound the extra curve length over the flattened chords before a dash gap.
+            length_slack += 4 * geo.FLATNESS * (len(first_curve.points) - 1)
+            advance_first = advance_second = True
+        else:
+            if geo.dot(geo.difference(p, point), geo.difference(q, point)) <= 0:
+                break
+            # Use the original commands so consumed vertices cannot bend the other path.
+            advance_first = (dp <= dq + geo.EPSILON
+                             and geo.distance_to_segment(p, second_curve.points[tail], q) <= geo.EPSILON)
+            advance_second = (dq <= dp + geo.EPSILON
+                              and geo.distance_to_segment(q, first_curve.points[tail], p) <= geo.EPSILON)
+            if not (advance_first or advance_second):
+                break
+            walked += min(dp, dq)
+            length_slack += geo.EPSILON
+        if walked + length_slack + geo.EPSILON >= ink:
+            return None
+        point = p if advance_first else q
+        if advance_first:
+            first_curve = next(left, None)
+        if advance_second:
+            second_curve = next(right, None)
+    # Both branches must continue past the common stroke.
+    if walked > geo.EPSILON and first_curve is not None and second_curve is not None:
+        return walked, point
+    return None
+
+
+def track_exclusions(a, b, strokes, common_run):
     first, second = a.edge, b.edge
     shared = (set(first.endpoints) & set(second.endpoints)) - {None}
-    for point in (point for edge in (first, second)
-                  for owner, point in zip(edge.endpoints, draw_endpoints(edge)) if owner in shared):
+    first_tips, second_tips = draw_endpoints(first), draw_endpoints(second)
+    for point in (point for owners, tips in ((first.endpoints, first_tips), (second.endpoints, second_tips))
+                  for owner, point in zip(owners, tips) if owner in shared):
         coordinate, offset = point[a.axis], point[a.axis ^ 1]
         distance = min(max(track.min_offset - offset, offset - track.max_offset, 0) for track in (a, b))
         if distance < 18:
             radius = math.sqrt(18 ** 2 - distance ** 2)
             yield coordinate - radius, coordinate + radius
+
+    if not shared or a.increasing != b.increasing:
+        return
+    first_stroke, second_stroke = strokes[first], strokes[second]
+    if not first_stroke or not second_stroke or first_stroke.signature != second_stroke.signature:
+        return
+    ink = min(first_stroke.continuous_prefix, second_stroke.continuous_prefix)
+    if ink <= 0:
+        return
+    for end, marker in enumerate(("marker-start", "marker-end")):
+        if (not first.endpoints[end] or first.endpoints[end] != second.endpoints[end]
+                or first.item.paint[marker] != second.item.paint[marker]
+                or math.dist(first_tips[1 - end], second_tips[1 - end]) <= geo.EPSILON
+                or a.chain_index != (len(first.chains) - 1 if end else 0)
+                or b.chain_index != (len(second.chains) - 1 if end else 0)
+                or (end and ink != math.inf)):
+            continue
+        left, right = (first, second) if first.item.order < second.item.order else (second, first)
+        run = common_run(left, right, end, ink)
+        if run is None:
+            continue
+        distance, split = run
+        start_a, end_a = a.distances_from_anchor(end)
+        start_b, end_b = b.distances_from_anchor(end)
+        if max(start_a, start_b) + geo.EPSILON >= min(end_a, end_b, distance):
+            continue
+        # A later pass can have the same coordinates and a different route interval.
+        start, finish = max(a.positions[0], b.positions[0]), min(a.positions[-1], b.positions[-1])
+        if distance < min(end_a, end_b):
+            if a.increasing != bool(end):
+                finish = min(finish, split[a.axis])
+            else:
+                start = max(start, split[a.axis])
+        if start < finish:
+            yield start, finish
 
 
 def draw_endpoints(edge):
@@ -1006,6 +1167,11 @@ def check_tracks(scene):
             eligible.append(edge)
 
     names = Counter(edge.item.name for edge in eligible)
+    strokes = {edge: track_stroke(scene, edge) for edge in eligible if edge.endpoints != (None, None)}
+
+    @lru_cache(maxsize=1024)
+    def common_run(first, second, end, ink):
+        return common_track_run(first, second, end, ink, work)
 
     def track_name(item):
         name = item.name
@@ -1019,12 +1185,14 @@ def check_tracks(scene):
     for axis in (0, 1):
         tracks = []
         for edge in eligible:
-            for run, width in axis_tracks(edge, axis):
-                if abs(run[-1][axis] - run[0][axis]) < 12:
+            for run, width, chain_index, distances in axis_tracks(edge, axis):
+                delta = run[-1][axis] - run[0][axis]
+                if abs(delta) < 12:
                     continue
-                if run[-1][axis] < run[0][axis]:
+                if delta < 0:
                     run.reverse()
-                tracks.append(Track(edge, axis, tuple(p[axis] for p in run), tuple(p[axis ^ 1] for p in run), width))
+                tracks.append(Track(edge, axis, tuple(p[axis] for p in run), tuple(p[axis ^ 1] for p in run),
+                                    width, chain_index, distances, delta > 0))
         if not tracks:
             continue
         tested.update(track.edge for track in tracks)
@@ -1047,9 +1215,13 @@ def check_tracks(scene):
                 if end - start < 12 or perpendicular >= required or pair in found:
                     continue
                 spans = narrow_spans(a, b, start, end, required, work)
-                for left, right in track_exclusions(a, b):
+                if not spans:
+                    continue
+                for left, right in track_exclusions(a, b, strokes, common_run):
                     spans = [piece for lo, hi in spans for piece in ((lo, min(left, hi)), (max(lo, right), hi))
                              if piece[1] - piece[0] >= 12]
+                    if not spans:
+                        break
                 witness = max(spans, key=lambda span: span[1] - span[0], default=(0, 0))
                 overlap = witness[1] - witness[0]
                 if overlap >= 12:

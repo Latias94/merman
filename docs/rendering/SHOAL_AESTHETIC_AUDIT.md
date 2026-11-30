@@ -60,6 +60,13 @@ candidate for the check. Each skipped check records its reasons. The matrix requ
 manifest's minimum number of observations per selected case and font. It also compares the node
 count and viewport dimensions of the paired `S80a` and `S80b` cases for each font.
 
+A01 excludes a common portion from spacing diagnostics when both paths follow it in the same
+direction from the same source or target anchor to the first branch. The proof uses matching
+opaque strokes and clips and compares collinear segments and matching parsed curves in path order.
+A marker-trim dash can qualify when both shafts paint the whole common prefix. A common suffix
+requires a solid stroke. Nearby tracks, return passes, and overlap past a split or clip gap still
+undergo the spacing check. A spacing finding requires at least 12 SVG user units of overlap.
+
 For a single SVG, run the audit tool directly. [Audit CLI](../../tools/audit/shoal_aesthetic_audit.py)
 
 ```sh
