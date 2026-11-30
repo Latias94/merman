@@ -4,10 +4,16 @@ use super::SvgExecution;
 use crate::{DiagramFamilyId, Result, class::ClassRoutes, family::ClassFamilyArtifact};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{root_svg::RootedSvg, text::TextMeasurer};
-use merman_render_graph::class::{self, ClassSvgContext, ClassSvgRoute};
+#[cfg(not(feature = "layout-shoal"))]
+use merman_render_graph::class::render_class_diagram_svg_model_with_config as write_class_svg;
+#[cfg(feature = "layout-shoal")]
+use merman_render_graph::class::render_class_diagram_svg_with_title_cutouts as write_class_svg;
+use merman_render_graph::class::{ClassSvgContext, ClassSvgRoute};
 
 #[cfg(feature = "layout-shoal")]
-pub(crate) use class::class_canonical_marker;
+pub(crate) use merman_render_graph::class::class_canonical_marker;
+#[cfg(feature = "layout-shoal")]
+use merman_render_graph::class::{ClassCanonicalEdge, ClassCanonicalRoutes};
 
 pub(super) fn render(
     artifact: &ClassFamilyArtifact<'_>,
@@ -47,14 +53,14 @@ pub(super) fn render(
                     work_meter,
                     scratch,
                 )?;
-                Ok(class::ClassCanonicalEdge {
+                Ok(ClassCanonicalEdge {
                     path: painted.path,
                     marker_points: painted.marker_points,
                     data_points: painted.data_points,
                     markers: painted.markers,
                 })
             };
-            canonical = class::ClassCanonicalRoutes {
+            canonical = ClassCanonicalRoutes {
                 paint: &paint,
                 rough_stroke: merman_render_core::rough_svg::constrained_rough_edge_path,
             };
@@ -77,7 +83,7 @@ pub(super) fn render(
         ),
         route,
     };
-    class::render_class_diagram_svg_with_title_cutouts(
+    write_class_svg(
         artifact.pair().layout(),
         artifact.pair().semantic(),
         render_plan,

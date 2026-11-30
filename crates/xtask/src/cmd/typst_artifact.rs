@@ -38,7 +38,7 @@ const WASM_OPT_ARGS: [&str; 10] = [
     "--enable-reference-types",
     "--enable-sign-ext",
     // Typst 0.15 uses Wasmi 1.0.9, which can panic when translating branches in large inlined functions.
-    "--inline-max-combined-binary-size=32768",
+    "--inline-max-combined-binary-size=16384",
 ];
 
 #[derive(Debug, Clone)]
