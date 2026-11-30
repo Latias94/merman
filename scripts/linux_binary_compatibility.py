@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check GNU CLI/LSP version needs against the Ubuntu 22.04 glibc baseline."""
+"""Check GNU CLI/LSP version needs against the Ubuntu 24.04 glibc baseline."""
 
 from __future__ import annotations
 
@@ -11,7 +11,8 @@ import subprocess
 import sys
 
 
-GLIBC_CEILING = (2, 35)
+GLIBC_CEILING = (2, 39)
+GLIBC_CEILING_TEXT = ".".join(map(str, GLIBC_CEILING))
 
 
 def required_glibc_version(version_info: str) -> tuple[int, ...]:
@@ -42,7 +43,7 @@ def verify_binary(binary: Path) -> tuple[int, ...]:
     required = required_glibc_version(result.stdout)
     if required > GLIBC_CEILING:
         version = ".".join(map(str, required))
-        raise RuntimeError(f"{binary} requires GLIBC_{version}, above GLIBC_2.35")
+        raise RuntimeError(f"{binary} requires GLIBC_{version}, above GLIBC_{GLIBC_CEILING_TEXT}")
     return required
 
 
@@ -53,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     for binary in (args.cli_binary, args.lsp_binary):
         required = verify_binary(binary)
-        print(f"{binary}: GLIBC_{'.'.join(map(str, required))} <= GLIBC_2.35")
+        print(f"{binary}: GLIBC_{'.'.join(map(str, required))} <= GLIBC_{GLIBC_CEILING_TEXT}")
     return 0
 
 

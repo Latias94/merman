@@ -359,8 +359,8 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         native = workflow_job(runtime, "cli-profiles")
         self.assertNotIn("unknown-linux-gnu", native)
         gnu = workflow_job(distribution, "gnu-archives")
-        self.assertIn('"os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu"', gnu)
-        self.assertIn('"os":"ubuntu-22.04-arm","target":"aarch64-unknown-linux-gnu"', gnu)
+        self.assertIn('"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"', gnu)
+        self.assertIn('"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu"', gnu)
         self.assertIn("inputs.all_targets", gnu)
         self.assertIn("all_targets: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}", caller)
         self.assertIn("scripts/linux_binary_compatibility.py", gnu)
@@ -587,6 +587,23 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("'x86_64-linux-android'", android)
         self.assertIn("'aarch64-linux-android,x86_64-linux-android'", android)
         self.assertIn("--only-android-instrumentation-smoke --android-targets x86_64-linux-android", android)
+
+    def test_no_deprecated_runner_labels_remain_in_workflows(self) -> None:
+        deprecated = (
+            "macos-14",
+            "ubuntu-22.04",
+            "ubuntu-22.04-arm",
+            "windows-2025-vs2026",
+            "windows-11-vs2026-arm",
+        )
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            for label in deprecated:
+                with self.subTest(workflow=path.name, label=label):
+                    self.assertNotIn(label, text)
+        actionlint_cfg = (ROOT / ".github/actionlint.yaml").read_text(encoding="utf-8")
+        for label in ("macos-26", "ubuntu-26.04", "ubuntu-26.04-arm"):
+            self.assertIn(f"- {label}", actionlint_cfg)
 
 
 if __name__ == "__main__":
