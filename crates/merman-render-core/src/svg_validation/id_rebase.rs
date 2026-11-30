@@ -1412,7 +1412,7 @@ mod tests {
             .with_limit(ResourceLimitId::MaxSvgBytes, rendered.len() - 1)
             .unwrap();
         let meter = OperationWorkMeter::new(policy);
-        assert!(rendered.len() - 1 >= svg.len());
+        assert!(rendered.len() > svg.len());
         assert!(
             SvgIdRebase::new("diagram")
                 .apply(Cow::Borrowed(svg), SvgValidation::new(&meter))

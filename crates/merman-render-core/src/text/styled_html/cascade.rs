@@ -1528,26 +1528,25 @@ impl CascadeIndex {
                     previous_text_node_path = None;
                 }
                 let next_depth = path.len().saturating_add(1);
-                if !self.budget.matching_exhausted {
-                    if self
+                if !self.budget.matching_exhausted
+                    && self
                         .budget
                         .check_ancestry_depth(next_depth, selector_limit)?
-                    {
-                        let element = Self::source_element(tag, Namespace::Xhtml, checkpoint)?;
-                        if !is_void_html_element(&element.local_name) && !self_closing {
-                            path.push(element);
-                            node_path.push(next_node_id);
-                            next_node_id = next_node_id.saturating_add(1);
-                            let style = self.resolve_path(
-                                &path,
-                                computed_styles.last(),
-                                root_font_size,
-                                checkpoint,
-                                selector_limit,
-                            )?;
-                            has_text_geometry |= style.text_geometry != HtmlTextGeometry::default();
-                            computed_styles.push(style);
-                        }
+                {
+                    let element = Self::source_element(tag, Namespace::Xhtml, checkpoint)?;
+                    if !is_void_html_element(&element.local_name) && !self_closing {
+                        path.push(element);
+                        node_path.push(next_node_id);
+                        next_node_id = next_node_id.saturating_add(1);
+                        let style = self.resolve_path(
+                            &path,
+                            computed_styles.last(),
+                            root_font_size,
+                            checkpoint,
+                            selector_limit,
+                        )?;
+                        has_text_geometry |= style.text_geometry != HtmlTextGeometry::default();
+                        computed_styles.push(style);
                     }
                 }
                 if let Some(ordered) = list_kind
