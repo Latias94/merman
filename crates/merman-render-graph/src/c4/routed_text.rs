@@ -17,6 +17,7 @@ use super::{
 
 const RELATION_WRAP_WIDTH: f64 = 190.0;
 pub const SHAFT_CLEARANCE: f64 = 2.0;
+pub const CLASSIC_SHAFT_OUTLINE_WIDTH: f64 = 2.0;
 const PLATE_PAD_X: f64 = 6.0;
 const PLATE_PAD_Y: f64 = 3.0;
 
@@ -35,7 +36,7 @@ impl C4TypographyThemePlan {
 }
 
 impl C4NativeStyle {
-    /// Maximum painted shaft width, including the transparent-canvas contrast outline.
+    /// Maximum painted shaft width, including a contrast outline.
     pub fn routed_shaft_outline_width(&self) -> f64 {
         let halo = (self.connector_width / 2.0).min(0.65);
         self.connector_width + 2.0 * halo
