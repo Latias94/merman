@@ -2382,6 +2382,82 @@ json Config@{"rotationDays":30,"algorithm":"AES-256-GCM"}
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn usecase_shoal_json_insets_follow_the_painted_stroke_width() {
+    let source = r#"usecase-beta
+json Data@{"key":"value"}
+classDef earlier stroke-width:16px !important
+classDef heavy stroke-width:8px !important
+class Data earlier,heavy
+"#;
+    let cases: [(&str, &[&str], f64); 8] = [
+        ("stroke-width:2px", &["8px"], 8.0),
+        ("all:initial,stroke-width:2px", &["8px"], 8.0),
+        ("all:initial !important,stroke-width:2px", &["1"], 1.0),
+        ("all:unset !important", &["inherit"], 1.0),
+        (
+            "all:initial !important,STROKE-WIDTH:9pt !important",
+            &["9pt"],
+            12.0,
+        ),
+        ("stroke-width:0 !important", &["0"], 0.0),
+        ("stroke-width:bogus !important", &["8px", "bogus"], 8.0),
+        (
+            "stroke-width:var(--width) !important",
+            &["8px", "var(--width)"],
+            1.0,
+        ),
+    ];
+    for (inline, painted, inset) in cases {
+        let (_, svg) = render_config(
+            &format!("{source}style Data {inline}\n"),
+            json!({"layout": "shoal", "look": "classic", "htmlLabels": false}),
+        );
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let rect = |class| {
+            doc.descendants()
+                .find(|node| {
+                    node.has_tag_name("rect")
+                        && node.attribute("class").is_some_and(|classes| {
+                            classes.split_ascii_whitespace().any(|name| name == class)
+                        })
+                })
+                .unwrap()
+        };
+        let border = rect("usecase-json-border");
+        let title = rect("usecase-json-title-cell");
+        let number = |node: roxmltree::Node<'_, '_>, attr| {
+            node.attribute(attr).unwrap().parse::<f64>().unwrap()
+        };
+        assert_eq!(number(title, "x") - number(border, "x"), inset, "{inline}");
+        assert_eq!(number(title, "y") - number(border, "y"), inset, "{inline}");
+        assert_eq!(
+            number(border, "width") - number(title, "width"),
+            2.0 * inset,
+            "{inline}"
+        );
+        for rect in [
+            border,
+            title,
+            rect("usecase-json-key-cell"),
+            rect("usecase-json-value-cell"),
+        ] {
+            let widths: Vec<_> = rect
+                .attribute("style")
+                .unwrap()
+                .split(';')
+                .filter_map(|declaration| {
+                    let (name, value) = declaration.split_once(':')?;
+                    name.eq_ignore_ascii_case("stroke-width")
+                        .then(|| value.strip_suffix(" !important").unwrap())
+                })
+                .collect();
+            assert_eq!(widths, painted, "{inline}");
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn usecase_shoal_business_nodes_share_typography_and_json_text_has_no_stroke() {
     let (_, svg) = render_config(
         "usecase-beta\nA(Review the access request)\nB(Review the access request)@{business:true}\njson Claims@{\"role\":\"editor\"}\n",

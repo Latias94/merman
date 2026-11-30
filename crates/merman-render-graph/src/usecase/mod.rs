@@ -8,7 +8,7 @@ use merman_render_core::{
     Bounds, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result,
     layout_work::OperationLayoutWorkControl,
     math::{MathRenderer, PreparedMathEvidenceLease},
-    resources::OperationWorkMeter,
+    resources::{OperationWorkMeter, PreparedTextRetainedReservation},
     text::{TextMeasurer, TextMetrics, TextStyle},
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
@@ -39,6 +39,7 @@ mod measure;
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 mod parity_routes;
 mod preparation;
+mod source_style;
 mod svg;
 mod theme;
 
@@ -133,6 +134,7 @@ pub(crate) struct UsecaseJsonTablePlan {
 pub struct UsecaseNodePlan {
     pub id: String,
     pub(crate) source_style: String,
+    _source_style_retained: Option<Arc<PreparedTextRetainedReservation>>,
     pub parent: Option<String>,
     pub(crate) source_label: String,
     pub label: UsecaseLabelPlan,
@@ -153,6 +155,7 @@ pub struct UsecaseNodePlan {
 pub struct UsecaseEdgePlan {
     pub id: String,
     pub source_style: String,
+    _source_style_retained: Option<Arc<PreparedTextRetainedReservation>>,
     #[cfg(feature = "layout-layered")]
     pub(crate) layered_marker_stroke: Option<String>,
     pub animated: bool,
