@@ -16,9 +16,18 @@ pub(in crate::svg) fn render_swimlane_cluster(
     origin_y: f64,
     pass: FlowchartClusterPass,
 ) -> merman_render_core::Result<()> {
-    if !pass.draws_swimlane() {
+    let struck = ctx
+        .layout
+        .route_contract
+        .struck_group_titles()
+        .is_some_and(|titles| titles.contains(&cluster.id));
+    let pass = if struck {
+        pass
+    } else if pass.draws_swimlane() {
+        FlowchartClusterPass::Complete
+    } else {
         return Ok(());
-    }
+    };
     ctx.checkpoint_emit()?;
     if !super::is_lane_or_pool_cluster(ctx, lane.id.as_str()) {
         return Err(merman_render_core::Error::InvalidModel {
@@ -40,7 +49,7 @@ pub(in crate::svg) fn render_swimlane_cluster(
     let canonical = ctx.layout.route_contract.group_parents().is_some();
     let is_pool = super::uses_pool_shell(ctx, lane.id.as_str());
     let color_slot = lane_color_slot(ctx, &lane.id);
-    let label_ink = if canonical {
+    let label_ink = if canonical && pass != FlowchartClusterPass::Background {
         let title_text_style = ctx
             .svg_label_sidecar
             .and_then(|sidecar| {
@@ -72,8 +81,11 @@ pub(in crate::svg) fn render_swimlane_cluster(
     } else {
         None
     };
-    let randomness =
-        ctx.rough_shape_randomness("flow.lane", cluster_id, merman_model::OperationPhase::Emit)?;
+    let randomness = if pass != FlowchartClusterPass::Label {
+        ctx.rough_shape_randomness("flow.lane", cluster_id, merman_model::OperationPhase::Emit)?
+    } else {
+        None
+    };
     write_swimlane_cluster_with_label_ink(
         out,
         SwimlaneClusterSvg {
@@ -105,5 +117,6 @@ pub(in crate::svg) fn render_swimlane_cluster(
         },
         color_slot,
         label_ink.as_deref(),
+        pass,
     )
 }

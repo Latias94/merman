@@ -54,6 +54,8 @@ pub(super) struct ClassEdgeGroupsRenderContext<'a> {
     pub layered: Option<super::layered::ClassLayeredSvg<'a>>,
     #[cfg(feature = "layout-shoal")]
     pub canonical_routes: Option<&'a ClassCanonicalRoutes<'a>>,
+    #[cfg(feature = "layout-shoal")]
+    pub title_cutouts: &'a [kurbo::Rect],
     pub diagram_marker_class: &'a str,
     pub diagram_id: SvgDiagramId<'a>,
     pub content_tx: f64,
@@ -195,57 +197,60 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         };
         ctx.work_meter
             .charge_emit_work(ctx.edges.len().saturating_mul(5))?;
-        Some(cutout::CaptionCutouts::new(
-            ctx.edges.iter().flat_map(|edge| {
-                let mut gaps = [None; 5];
-                if let Some(relation) = ctx.relations_by_id.get(edge.id.as_str()) {
-                    if let Some(label) = edge.label.as_ref()
-                        && relation_has_caption(relation)
-                    {
-                        let bounds = label_rect(label);
-                        let center = bounds.center();
-                        gaps[0] = if let Some(plate) = plate {
-                            Some(plate.footprint(bounds))
-                        } else {
-                            ctx.edge_label_fill((center.x, center.y))
-                                .is_some_and(is_transparent)
-                                .then_some(bounds)
-                        };
-                    }
-                    for (slots, text, labels) in [
-                        (
-                            1..3,
-                            relation.relation_title_1.as_deref(),
-                            [&edge.start_label_left, &edge.start_label_right],
-                        ),
-                        (
-                            3..5,
-                            relation.relation_title_2.as_deref(),
-                            [&edge.end_label_left, &edge.end_label_right],
-                        ),
-                    ] {
-                        let text = text.unwrap_or_default();
-                        let visible = if ctx.edge_use_html_labels {
-                            !text.trim().is_empty()
-                        } else {
-                            !decode_entities_minimal_cow(text).trim().is_empty()
-                        };
-                        if visible {
-                            for (slot, label) in slots.zip(labels) {
-                                gaps[slot] = label.as_ref().and_then(|label| {
-                                    (label.width > 0.0 && label.height > 0.0).then(|| {
-                                        backplate_footprint(
-                                            label_rect(label),
-                                            EdgeLabelBackground::Auto,
-                                        )
-                                    })
-                                });
-                            }
+        let title_shift = kurbo::Vec2::new(ctx.content_tx, ctx.content_ty);
+        let titles = ctx.title_cutouts.iter().map(|&bounds| bounds + title_shift);
+        let labels = ctx.edges.iter().flat_map(|edge| {
+            let mut gaps = [None; 5];
+            if let Some(relation) = ctx.relations_by_id.get(edge.id.as_str()) {
+                if let Some(label) = edge.label.as_ref()
+                    && relation_has_caption(relation)
+                {
+                    let bounds = label_rect(label);
+                    let center = bounds.center();
+                    gaps[0] = if let Some(plate) = plate {
+                        Some(plate.footprint(bounds))
+                    } else {
+                        ctx.edge_label_fill((center.x, center.y))
+                            .is_some_and(is_transparent)
+                            .then_some(bounds)
+                    };
+                }
+                for (slots, text, labels) in [
+                    (
+                        1..3,
+                        relation.relation_title_1.as_deref(),
+                        [&edge.start_label_left, &edge.start_label_right],
+                    ),
+                    (
+                        3..5,
+                        relation.relation_title_2.as_deref(),
+                        [&edge.end_label_left, &edge.end_label_right],
+                    ),
+                ] {
+                    let text = text.unwrap_or_default();
+                    let visible = if ctx.edge_use_html_labels {
+                        !text.trim().is_empty()
+                    } else {
+                        !decode_entities_minimal_cow(text).trim().is_empty()
+                    };
+                    if visible {
+                        for (slot, label) in slots.zip(labels) {
+                            gaps[slot] = label.as_ref().and_then(|label| {
+                                (label.width > 0.0 && label.height > 0.0).then(|| {
+                                    backplate_footprint(
+                                        label_rect(label),
+                                        EdgeLabelBackground::Auto,
+                                    )
+                                })
+                            });
                         }
                     }
                 }
-                gaps.into_iter().flatten()
-            }),
+            }
+            gaps.into_iter().flatten()
+        });
+        Some(cutout::CaptionCutouts::new(
+            titles.chain(labels),
             ctx.work_meter,
         )?)
     } else {

@@ -616,6 +616,8 @@ fn render_class_split_edges_for_namespace<O: SvgOutput>(
         layered: None,
         #[cfg(feature = "layout-shoal")]
         canonical_routes: edge_ctx.canonical_routes,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts: edge_ctx.title_cutouts,
         diagram_marker_class: edge_ctx.diagram_marker_class,
         diagram_id: edge_ctx.diagram_id,
         content_tx: if in_namespace_root {

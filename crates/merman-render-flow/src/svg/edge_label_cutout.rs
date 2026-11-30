@@ -67,12 +67,22 @@ pub(super) fn applies(ctx: &FlowchartRenderCtx<'_>, services: &FlowchartSvgServi
         .is_some_and(|canvas| canvas.channels()[3] == 0)
 }
 
+pub(super) fn protects_swimlane_titles(ctx: &FlowchartRenderCtx<'_>) -> bool {
+    ctx.swimlane_layout.is_some()
+        && ctx
+            .layout
+            .route_contract
+            .struck_group_titles()
+            .is_some_and(|titles| !titles.is_empty())
+}
+
 pub(super) fn write_definitions(
     out: &mut impl SvgOutput,
     ctx: &FlowchartRenderCtx<'_>,
     cache: &FxHashMap<FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
     labels: &super::paint::FlowchartEdgeLabels,
     viewport: Rect,
+    cuts_edge_labels: bool,
 ) -> Result<FxHashMap<FlowchartEdgeKey, FlowchartCaptionClip>> {
     let mut cutouts = FxHashMap::default();
     ctx.work_meter.charge(ctx.edge_order.len())?;
@@ -85,18 +95,34 @@ pub(super) fn write_definitions(
     let origin =
         |cached: &FlowchartEdgePathCacheEntry| Vec2::new(cached.origin_x, cached.abs_top_transform);
     let plate = automatic_caption(ctx, Color::TRANSPARENT);
-    let captions = cutout::CaptionCutouts::new(
-        ctx.edge_order.iter().filter_map(|edge| {
-            let cached = cache.get(&edge.key)?;
-            let text = ctx.model.edge_label_for_occurrence(edge.key, edge.edge)?;
-            if super::label::flowchart_label_is_empty_for_render(text) {
-                return None;
-            }
-            let bounds = label_bounds(edge.key, cached)?;
-            Some(plate.map_or(bounds, |plate| plate.footprint(bounds)) + origin(cached))
-        }),
-        ctx.work_meter,
-    )?;
+    let titles = if protects_swimlane_titles(ctx) {
+        ctx.layout.clusters
+    } else {
+        &[]
+    };
+    ctx.work_meter.charge_emit_work(titles.len())?;
+    let titles = titles.iter().filter_map(|cluster| {
+        let struck = ctx.layout.route_contract.struck_group_titles()?;
+        if !struck.contains(&cluster.id) {
+            return None;
+        }
+        Some(cutout::title_footprint(&cluster.title_label)? + Vec2::new(ctx.tx, ctx.ty))
+    });
+    let edge_labels = if cuts_edge_labels {
+        ctx.edge_order.as_slice()
+    } else {
+        &[]
+    };
+    let labels = edge_labels.iter().filter_map(|edge| {
+        let cached = cache.get(&edge.key)?;
+        let text = ctx.model.edge_label_for_occurrence(edge.key, edge.edge)?;
+        if super::label::flowchart_label_is_empty_for_render(text) {
+            return None;
+        }
+        let bounds = label_bounds(edge.key, cached)?;
+        Some(plate.map_or(bounds, |plate| plate.footprint(bounds)) + origin(cached))
+    });
+    let captions = cutout::CaptionCutouts::new(titles.chain(labels), ctx.work_meter)?;
     if captions.is_empty() {
         return Ok(cutouts);
     }

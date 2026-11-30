@@ -26,7 +26,7 @@ use merman_render_core::route_types::Marker;
 use merman_render_flow::node_geometry::contour as flow_contour;
 use merman_render_flow::projection::{FlowchartEdgeKey, ProjectedFlowchartEdge};
 use merman_render_flow::swimlane::CanonicalFlowSwimlaneInput;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 
 mod columns;
@@ -510,6 +510,7 @@ impl Bindings {
             order += 1;
         }
         let group_parents: Vec<_> = solved.groups.iter().map(|group| group.parent).collect();
+        let mut struck_group_titles = FxHashSet::default();
         for (id, (&slot, group)) in group_slots.iter().zip(solved.groups).enumerate() {
             work.charge_adapter(1)?;
             let parent_id = group
@@ -524,6 +525,10 @@ impl Bindings {
             node.parent_id = parent_id;
             node.requested_dir = Some(swimlane_direction(group.direction).as_str().to_owned());
             if let Some(mut label) = group.title {
+                if group.title_struck {
+                    work.charge_adapter(node.id.len())?;
+                    struck_group_titles.insert(node.id.clone());
+                }
                 if turned && is_lane_shell(node) {
                     std::mem::swap(&mut label.width, &mut label.height);
                 }
@@ -609,7 +614,7 @@ impl Bindings {
             AxisRoutes {
                 nodes: profiles,
                 group_parents,
-                struck_group_titles: Default::default(),
+                struck_group_titles,
                 border_stitches: solved.border_stitches,
                 clearance: AxisClearance::new(obstacles),
                 routes,

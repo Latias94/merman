@@ -640,6 +640,31 @@ pub fn render_er_diagram_svg_model(
     measurer: &dyn TextMeasurer,
     options: &ErSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
+    render_er_diagram_svg_model_with_title_cutouts(
+        layout,
+        model,
+        entity_theme,
+        effective_config,
+        diagram_title,
+        measurer,
+        options,
+        #[cfg(feature = "layout-shoal")]
+        &[],
+    )
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_er_diagram_svg_model_with_title_cutouts(
+    layout: ErPreparedSvgLayout<'_>,
+    model: &ErDiagramModel,
+    entity_theme: &ErEntityThemePlan,
+    effective_config: &PresentationConfig,
+    diagram_title: Option<&str>,
+    measurer: &dyn TextMeasurer,
+    options: &ErSvgContext<'_>,
+    #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
+) -> Result<root_svg::RootedSvg> {
     let ErPreparedSvgLayout {
         geometry: layout,
         swimlane,
@@ -1063,10 +1088,17 @@ pub fn render_er_diagram_svg_model(
     out.checkpoint()?;
     if options.include_edges {
         #[cfg(feature = "layout-shoal")]
-        let caption_cutouts = if automatic_caption.is_some() || cutout_labels {
-            options.work_meter.charge_emit_work(edges.len())?;
-            Some(cutout::CaptionCutouts::new(
-                edges.iter().filter_map(|edge| {
+        let caption_cutouts =
+            if automatic_caption.is_some() || cutout_labels || !title_cutouts.is_empty() {
+                let caption_edges = if automatic_caption.is_some() || cutout_labels {
+                    edges
+                } else {
+                    &[]
+                };
+                options.work_meter.charge_emit_work(caption_edges.len())?;
+                let offset = kurbo::Vec2::new(translate_x, translate_y);
+                let titles = title_cutouts.iter().map(|&bounds| bounds + offset);
+                let labels = caption_edges.iter().filter_map(|edge| {
                     let label = edge.label.as_ref()?;
                     let relation = model
                         .relationships
@@ -1079,12 +1111,14 @@ pub fn render_er_diagram_svg_model(
                         (label.width, label.height),
                     );
                     Some(automatic_caption.map_or(bounds, |plate| plate.footprint(bounds)))
-                }),
-                options.work_meter,
-            )?)
-        } else {
-            None
-        };
+                });
+                Some(cutout::CaptionCutouts::new(
+                    titles.chain(labels),
+                    options.work_meter,
+                )?)
+            } else {
+                None
+            };
         #[cfg(feature = "layout-shoal")]
         let mut paint_scratch = CanonicalPaintScratch::default();
         let mut points_json = Vec::new();

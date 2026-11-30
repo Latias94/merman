@@ -58,6 +58,8 @@ pub use model::{
 };
 pub use node_binding::ClassNodeVisualPlan;
 pub use preparation::{ClassPreparation, ClassRenderPlan, ClassRoutePlan};
+#[doc(hidden)]
+pub use svg::render_class_diagram_svg_with_title_cutouts;
 #[cfg(feature = "layout-shoal")]
 pub use svg::{ClassCanonicalEdge, ClassCanonicalRoutes, class_canonical_marker};
 pub use svg::{ClassSvgContext, ClassSvgRoute, render_class_diagram_svg_model_with_config};

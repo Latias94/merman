@@ -50,6 +50,12 @@ pub(crate) struct CanonicalRoutes {
     stitches: Vec<BorderStitch>,
     stitch_contacts: Vec<RoutePoint>,
     clearance: AxisClearance,
+    #[cfg(any(
+        feature = "diagram-class",
+        feature = "diagram-er",
+        feature = "diagram-state"
+    ))]
+    pub(crate) title_cutouts: Vec<kurbo::Rect>,
 }
 
 #[derive(Clone, Copy)]
@@ -183,7 +189,15 @@ impl CanonicalRoutes {
         work.charge_adapter(work.checked_add(edge_ids.len(), solved.border_stitches.len())?)?;
         let mut paths = FxHashMap::with_capacity_and_hasher(edge_ids.len(), Default::default());
         let mut stitch_contacts = Vec::with_capacity(solved.border_stitches.len());
-        let mut obstacles = obstacle_inventory(solved, captions, work)?;
+        let ObstacleInventory {
+            mut obstacles,
+            #[cfg(any(
+                feature = "diagram-class",
+                feature = "diagram-er",
+                feature = "diagram-state"
+            ))]
+            title_cutouts,
+        } = obstacle_inventory(solved, captions, work)?;
         let contours = RouteContours { solved, profiles };
         let contact = |endpoint, side, point, neighbor| {
             contours.terminal(endpoint, side, point, neighbor, &group_corner_radius)
@@ -264,6 +278,12 @@ impl CanonicalRoutes {
             stitches: solved.border_stitches.clone(),
             stitch_contacts,
             clearance: AxisClearance::new(obstacles),
+            #[cfg(any(
+                feature = "diagram-class",
+                feature = "diagram-er",
+                feature = "diagram-state"
+            ))]
+            title_cutouts,
         })
     }
 
@@ -498,13 +518,24 @@ fn label_bounds(label: &LayoutLabel) -> kurbo::Rect {
     kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height))
 }
 
+#[derive(Default)]
+struct ObstacleInventory {
+    obstacles: Vec<(kurbo::Rect, ObstacleOwner)>,
+    #[cfg(any(
+        feature = "diagram-class",
+        feature = "diagram-er",
+        feature = "diagram-state"
+    ))]
+    title_cutouts: Vec<kurbo::Rect>,
+}
+
 fn obstacle_inventory(
     solved: &SolvedGraph,
     captions: CaptionClearance<'_>,
     work: &mut OperationLayoutWorkControl,
-) -> Result<Vec<(kurbo::Rect, ObstacleOwner)>> {
+) -> Result<ObstacleInventory> {
     if solved.edges.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ObstacleInventory::default());
     }
     let mut shapes = work.checked_add(solved.nodes.len(), solved.groups.len())?;
     if matches!(captions, CaptionClearance::AvoidWithPaintedNodes(_)) {
@@ -531,9 +562,30 @@ fn obstacle_inventory(
             entries.push((bounds(node), ObstacleOwner::Node(index as u32)));
         }
     }
+    #[cfg(any(
+        feature = "diagram-class",
+        feature = "diagram-er",
+        feature = "diagram-state"
+    ))]
+    let mut title_cutouts = Vec::new();
     for (index, group) in solved.groups.iter().enumerate() {
         if let Some(title) = &group.title {
             entries.push((label_bounds(title), ObstacleOwner::GroupTitle(index as u32)));
+            #[cfg(any(
+                feature = "diagram-class",
+                feature = "diagram-er",
+                feature = "diagram-state"
+            ))]
+            if group.title_struck
+                && let Some(footprint) =
+                    merman_render_core::svg_output::cutout::title_footprint(title)
+            {
+                work.charge_adapter(1)?;
+                title_cutouts
+                    .try_reserve(1)
+                    .map_err(|_| Error::LayoutAllocationFailed { backend: "shoal" })?;
+                title_cutouts.push(footprint);
+            }
         }
     }
     if captions.avoids_captions() {
@@ -546,7 +598,15 @@ fn obstacle_inventory(
             }
         }
     }
-    Ok(entries)
+    Ok(ObstacleInventory {
+        obstacles: entries,
+        #[cfg(any(
+            feature = "diagram-class",
+            feature = "diagram-er",
+            feature = "diagram-state"
+        ))]
+        title_cutouts,
+    })
 }
 
 #[cfg(test)]

@@ -60,11 +60,20 @@ pub(crate) fn render_er_diagram_svg_model(
     let work_meter = options.work_meter();
     #[cfg(feature = "layout-shoal")]
     let canonical_painter;
+    #[cfg(feature = "layout-shoal")]
+    let title_cutouts: &[kurbo::Rect];
     let route = match routes {
-        ErRoutes::Prepared(plan) => ErSvgRoute::Prepared(plan),
+        ErRoutes::Prepared(plan) => {
+            #[cfg(feature = "layout-shoal")]
+            {
+                title_cutouts = &[];
+            }
+            ErSvgRoute::Prepared(plan)
+        }
         #[cfg(feature = "layout-shoal")]
         ErRoutes::Canonical(routes) => {
             canonical_painter = er_canonical_edge_painter(routes, binding, work_meter);
+            title_cutouts = &routes.title_cutouts;
             ErSvgRoute::Canonical(&canonical_painter)
         }
     };
@@ -98,7 +107,7 @@ pub(crate) fn render_er_diagram_svg_model(
         include_edges: options.debug.include_edges,
         viewbox_padding: options.viewbox_padding,
     };
-    er::render_er_diagram_svg_model(
+    er::render_er_diagram_svg_model_with_title_cutouts(
         layout.svg_layout(),
         model,
         entity_theme,
@@ -106,5 +115,7 @@ pub(crate) fn render_er_diagram_svg_model(
         diagram_title,
         measurer,
         &context,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts,
     )
 }

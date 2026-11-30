@@ -78,8 +78,16 @@ pub(super) fn render_state_diagram_svg_model(
 ) -> Result<RootedSvg> {
     #[cfg(feature = "layout-shoal")]
     let canonical_painter;
+    #[cfg(feature = "layout-shoal")]
+    let title_cutouts: &[kurbo::Rect];
     let route = match routes {
-        StateRoutes::Prepared(plan) => StateSvgRoute::Prepared(plan),
+        StateRoutes::Prepared(plan) => {
+            #[cfg(feature = "layout-shoal")]
+            {
+                title_cutouts = &[];
+            }
+            StateSvgRoute::Prepared(plan)
+        }
         #[cfg(feature = "layout-shoal")]
         StateRoutes::Canonical(routes) => {
             canonical_painter = state_canonical_edge_painter(
@@ -87,6 +95,7 @@ pub(super) fn render_state_diagram_svg_model(
                 style_plan.compatibility().native_edge_style(),
                 options.work_meter(),
             );
+            title_cutouts = &routes.title_cutouts;
             StateSvgRoute::Canonical(&canonical_painter)
         }
     };
@@ -104,7 +113,7 @@ pub(super) fn render_state_diagram_svg_model(
         include_nodes: options.debug.include_nodes,
         native_theme: options.native_family_theme(),
     };
-    merman_render_graph::state::render_state_diagram_svg_model(
+    merman_render_graph::state::render_state_diagram_svg_model_with_title_cutouts(
         layout,
         model,
         label_sidecar,
@@ -113,6 +122,8 @@ pub(super) fn render_state_diagram_svg_model(
         diagram_title,
         measurer,
         &context,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts,
     )
 }
 

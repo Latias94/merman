@@ -18,7 +18,7 @@ use merman_render_core::{
             write_measured_svg_title, write_svg_text_markdown_from_create_text_source_with_style,
         },
     },
-    theme_svg::edge_label_background::literal_fill,
+    theme_svg::edge_label_background::{adaptive_text_ink, literal_fill},
     xml::escape_attr_display,
 };
 use merman_theme_contract::v2::Color;
@@ -39,9 +39,9 @@ use crate::{
     stylesheet::ContainerPalette,
     svg_label::{
         FlowchartPreparedLabelResolution, FlowchartSvgLabelOwner, FlowchartSvgLabelRenderPlan,
-        FlowchartSvgLabelSidecar, OptionalStyleAttr, flowchart_label_html_with_prepared_label,
-        write_flowchart_svg_label_plan_with_style, write_flowchart_svg_text_markdown,
-        write_flowchart_svg_text_markdown_wrapped,
+        FlowchartSvgLabelSidecar, OptionalStyleAttr, append_native_label_color,
+        flowchart_label_html_with_prepared_label, write_flowchart_svg_label_plan_with_style,
+        write_flowchart_svg_text_markdown, write_flowchart_svg_text_markdown_wrapped,
         write_flowchart_svg_text_markdown_wrapped_with_style,
     },
     theme::{FlowchartCompatibilityBinding, FlowchartNativeStyle},
@@ -142,12 +142,21 @@ impl FlowchartClusterSvg<'_> {
         if pass == FlowchartClusterPass::Background {
             return self.write_background(out, shape, solid_backing);
         }
-        let halo = self
-            .struck
-            .then(|| self.title_halo_color(canvas, shape.work_meter))
-            .transpose()?
-            .flatten();
-        self.write_foreground(out, pass, shape, title, halo, solid_backing);
+        let styles = &shape.terminal.compiled;
+        let default_ink =
+            (self.canonical_axis && styles.fill.is_some() && !styles.has_source_label_foreground())
+                .then(|| literal_fill(&self.compatibility.title_color))
+                .flatten();
+        let surface = if self.struck || default_ink.is_some() {
+            self.title_surface(canvas, shape.work_meter)?
+        } else {
+            None
+        };
+        let halo = surface.filter(|_| self.struck);
+        let ink = surface
+            .zip(default_ink)
+            .and_then(|(surface, ink)| adaptive_text_ink(surface, ink));
+        self.write_foreground(out, pass, shape, title, (halo, ink), solid_backing);
         Ok(())
     }
 
@@ -170,7 +179,7 @@ impl FlowchartClusterSvg<'_> {
         }
     }
 
-    fn title_halo_color(
+    fn title_surface(
         &self,
         canvas: Option<Color>,
         work: &OperationWorkMeter,
@@ -180,24 +189,18 @@ impl FlowchartClusterSvg<'_> {
         while let Some(id) = current {
             work.charge(1)?;
             let terminal = self.prepared_nodes.cluster(id)?;
-            let fill = terminal
-                .compiled
-                .fill
-                .as_deref()
-                .and_then(literal_fill)
-                .or_else(|| {
-                    let fill = if self.is_agentflow() {
-                        FlowchartClusterShape::agentflow_fill(
-                            &terminal.fill,
-                            self.palette,
-                            self.color_slot(id),
-                        )
-                    } else {
-                        &terminal.fill
-                    };
-                    literal_fill(fill)
-                })
-                .unwrap_or(Color::TRANSPARENT);
+            let fill = terminal.compiled.fill.as_deref().unwrap_or_else(|| {
+                let slot = self.color_slot(id);
+                if self.is_agentflow() {
+                    FlowchartClusterShape::agentflow_fill(&terminal.fill, self.palette, slot)
+                } else {
+                    slot.and_then(|slot| self.palette.background_color(slot))
+                        .unwrap_or(&terminal.fill)
+                }
+            });
+            let Some(fill) = literal_fill(fill) else {
+                return Ok(None);
+            };
             let layer = fill.composite(Color::TRANSPARENT, terminal.compiled.fill_opacity);
             surface = surface.composite(layer, 1.0);
             if surface.channels()[3] == u8::MAX {
@@ -333,7 +336,7 @@ impl FlowchartClusterSvg<'_> {
         pass: FlowchartClusterPass,
         shape: FlowchartClusterShape<'_>,
         title: FlowchartClusterTitle<'_>,
-        halo: Option<Color>,
+        title_paint: (Option<Color>, Option<&str>),
         solid_backing: bool,
     ) {
         let color_slot = self.color_slot(self.semantic_id);
@@ -359,7 +362,14 @@ impl FlowchartClusterSvg<'_> {
         if pass == FlowchartClusterPass::Complete {
             self.write_shape(out, shape, color_slot, solid_backing);
         }
-        title.write(out, cluster_dom_id, frame_top, terminal, halo, overlay);
+        title.write(
+            out,
+            cluster_dom_id,
+            frame_top,
+            terminal,
+            title_paint,
+            overlay,
+        );
         out.push_str("</g></g>");
     }
 }
@@ -400,7 +410,7 @@ impl FlowchartClusterTitle<'_> {
         cluster_dom_id: FlowchartDocumentId<'_>,
         frame_top: f64,
         terminal: &FlowchartPreparedCluster,
-        halo: Option<Color>,
+        (halo, ink): (Option<Color>, Option<&str>),
         overlay: bool,
     ) {
         let Self {
@@ -422,6 +432,17 @@ impl FlowchartClusterTitle<'_> {
             math_renderer,
         } = self;
         let label_style = terminal.compiled.label_style.trim();
+        let styled;
+        let label_style = if let Some(ink) = ink {
+            styled = {
+                let mut style = label_style.to_owned();
+                append_native_label_color(&mut style, ink);
+                style
+            };
+            &styled
+        } else {
+            label_style
+        };
         let title_text_style = terminal.title_text_style.as_ref();
         let label_w = painted_markdown
             .map_or(layout.title_label.width, |metrics| metrics.width)

@@ -49,6 +49,8 @@ pub use measure::{
 pub use preparation::{StatePreparation, StateRoutePlan};
 use style_plan::StateCssDeclaration;
 pub use style_plan::{ResolvedLabelTypography, StateNodeStylePlan, StateStylePlan};
+#[doc(hidden)]
+pub use svg::render_state_diagram_svg_model_with_title_cutouts;
 #[cfg(feature = "layout-shoal")]
 pub use svg::{StateCanonicalEdge, StateCanonicalEdgePainter, state_canonical_marker};
 pub use svg::{StateSvgContext, StateSvgRoute, render_state_diagram_svg_model};

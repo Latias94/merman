@@ -221,3 +221,5 @@ impl StateRenderCtx<'_> {
 
 mod render;
 pub use render::render_state_diagram_svg_model;
+#[doc(hidden)]
+pub use render::render_state_diagram_svg_model_with_title_cutouts;

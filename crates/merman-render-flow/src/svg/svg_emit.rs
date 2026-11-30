@@ -200,7 +200,9 @@ pub fn render_parity(
                 },
                 |out| {
                     edge_fills.write_clips(out, ctx)?;
-                    let label_cutouts = if cutout_labels {
+                    let label_cutouts = if cutout_labels
+                        || super::edge_label_cutout::protects_swimlane_titles(ctx)
+                    {
                         super::edge_label_cutout::write_definitions(
                             out,
                             ctx,
@@ -208,6 +210,7 @@ pub fn render_parity(
                             &edge_labels,
                             kurbo::Rect::new(bbox_min_x, bbox_min_y, bbox_max_x, bbox_max_y)
                                 .inflate(diagram_padding, diagram_padding),
+                            cutout_labels,
                         )?
                     } else {
                         FxHashMap::default()

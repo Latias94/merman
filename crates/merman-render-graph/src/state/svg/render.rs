@@ -19,7 +19,10 @@ enum StateRenderPass {
 }
 
 #[cfg(feature = "layout-shoal")]
-fn prepare_state_caption_cutouts(ctx: &StateRenderCtx<'_>) -> Result<Option<CaptionCutouts>> {
+fn prepare_state_caption_cutouts(
+    ctx: &StateRenderCtx<'_>,
+    title_cutouts: &[kurbo::Rect],
+) -> Result<Option<CaptionCutouts>> {
     use merman_theme_contract::v2::EdgeLabelBackground;
 
     let theme = ctx.style_plan.compatibility();
@@ -39,7 +42,11 @@ fn prepare_state_caption_cutouts(ctx: &StateRenderCtx<'_>) -> Result<Option<Capt
         }),
     };
     if plate.is_none() && !cutout_labels {
-        return Ok(None);
+        return if title_cutouts.is_empty() {
+            Ok(None)
+        } else {
+            CaptionCutouts::new(title_cutouts.iter().copied(), ctx.work_meter).map(Some)
+        };
     }
 
     // Auto may leave a label unbacked when the sampled composite surface is translucent.
@@ -71,7 +78,11 @@ fn prepare_state_caption_cutouts(ctx: &StateRenderCtx<'_>) -> Result<Option<Capt
         }
         envelopes.push(plate.map_or(bounds, |plate| plate.footprint(bounds)));
     }
-    CaptionCutouts::new(envelopes, ctx.work_meter).map(Some)
+    CaptionCutouts::new(
+        title_cutouts.iter().copied().chain(envelopes),
+        ctx.work_meter,
+    )
+    .map(Some)
 }
 
 #[cfg(all(test, feature = "layout-shoal"))]
@@ -148,16 +159,18 @@ mod tests {
         let diagram_id = SvgDiagramId::new("state-caption-test").unwrap();
         let measurer = DeterministicTextMeasurer::default();
         for html in [false, true] {
-            for (html_paint, svg_paint, clear_in_html) in [
-                ("none", "#ffffff", true),
-                ("#ffffff", "rgba(10, 20, 30, 0)", false),
+            let title = kurbo::Rect::new(58.0, 15.0, 69.0, 25.0);
+            for (html_paint, svg_paint, title_windows, clear_in_html) in [
+                ("none", "#ffffff", [].as_slice(), Some(true)),
+                ("#ffffff", "rgba(10, 20, 30, 0)", [].as_slice(), Some(false)),
+                ("#ffffff", "#ffffff", std::slice::from_ref(&title), None),
             ] {
                 let config = json!({"look":"classic", "htmlLabels":html, "themeVariables":{
                     "edgeLabelBackground":html_paint, "labelBackgroundColor":svg_paint
                 }});
                 let style = crate::state::StateStylePlan::resolve_classic(&model, &config, false);
                 let work = OperationWorkMeter::new(RenderResourcePolicy::constrained());
-                let svg = render_state_diagram_svg_model(
+                let svg = render_state_diagram_svg_model_with_title_cutouts(
                     &layout,
                     &model,
                     &Default::default(),
@@ -180,6 +193,7 @@ mod tests {
                         include_nodes: false,
                         native_theme: None,
                     },
+                    title_windows,
                 )
                 .unwrap()
                 .into_string_for(DiagramFamilyId::STATE)
@@ -192,7 +206,7 @@ mod tests {
                     })
                     .unwrap();
                 let clip = shaft.attribute("clip-path");
-                if html == clear_in_html {
+                if clear_in_html.is_none_or(|clear| html == clear) {
                     let id = clip
                         .unwrap()
                         .strip_prefix("url(#")
@@ -206,10 +220,20 @@ mod tests {
                         .first_element_child()
                         .unwrap();
                     let clip = BezPath::from_svg(shape.attribute("d").unwrap()).unwrap();
-                    for point in [Point::new(30.0, 20.0), Point::new(94.0, 20.0)] {
+                    let holes: &[Point] = if clear_in_html.is_some() {
+                        &[Point::new(30.0, 20.0), Point::new(94.0, 20.0)]
+                    } else {
+                        &[Point::new(63.0, 20.0)]
+                    };
+                    for &point in holes {
                         assert_eq!(clip.winding(point) % 2, 0);
                     }
                     assert_ne!(clip.winding(Point::new(100.0, 20.0)) % 2, 0);
+                    if clear_in_html.is_none() {
+                        assert!(shaft.attribute("marker-end").is_some());
+                        assert_ne!(clip.winding(Point::new(30.0, 20.0)) % 2, 0);
+                        continue;
+                    }
                     assert!(shaft.attribute("marker-end").is_none());
                     let marker = shaft.next_sibling_element().unwrap();
                     assert_eq!(marker.attribute("aria-hidden"), Some("true"));
@@ -238,6 +262,33 @@ pub fn render_state_diagram_svg_model(
     diagram_title: Option<&str>,
     measurer: &dyn TextMeasurer,
     options: &StateSvgContext<'_>,
+) -> Result<root_svg::RootedSvg> {
+    render_state_diagram_svg_model_with_title_cutouts(
+        layout,
+        model,
+        label_sidecar,
+        style_plan,
+        effective_config,
+        diagram_title,
+        measurer,
+        options,
+        #[cfg(feature = "layout-shoal")]
+        &[],
+    )
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_state_diagram_svg_model_with_title_cutouts(
+    layout: &StateDiagramLayout,
+    model: &StateSvgModel,
+    label_sidecar: &crate::state::StateLabelSidecar,
+    style_plan: &crate::state::StateStylePlan,
+    effective_config: &serde_json::Value,
+    diagram_title: Option<&str>,
+    measurer: &dyn TextMeasurer,
+    options: &StateSvgContext<'_>,
+    #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
 ) -> Result<root_svg::RootedSvg> {
     let elk_parity = options.route.elk_parity();
     #[cfg(feature = "layout-shoal")]
@@ -591,7 +642,7 @@ pub fn render_state_diagram_svg_model(
     }
     #[cfg(feature = "layout-shoal")]
     if ctx.uses_canonical_routes() && ctx.include_edges {
-        ctx.caption_cutouts = prepare_state_caption_cutouts(&ctx)?;
+        ctx.caption_cutouts = prepare_state_caption_cutouts(&ctx, title_cutouts)?;
     }
 
     drop(_g_build_ctx);

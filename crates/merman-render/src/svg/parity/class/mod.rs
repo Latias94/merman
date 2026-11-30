@@ -22,8 +22,16 @@ pub(super) fn render(
     let paint;
     #[cfg(feature = "layout-shoal")]
     let canonical;
+    #[cfg(feature = "layout-shoal")]
+    let title_cutouts: &[kurbo::Rect];
     let route = match artifact.routes() {
-        ClassRoutes::Prepared(plan) => ClassSvgRoute::Prepared(plan),
+        ClassRoutes::Prepared(plan) => {
+            #[cfg(feature = "layout-shoal")]
+            {
+                title_cutouts = &[];
+            }
+            ClassSvgRoute::Prepared(plan)
+        }
         #[cfg(feature = "layout-shoal")]
         ClassRoutes::Canonical(routes) => {
             paint = |edge: &merman_render_core::LayoutEdge,
@@ -50,6 +58,7 @@ pub(super) fn render(
                 paint: &paint,
                 rough_stroke: merman_render_core::rough_svg::constrained_rough_edge_path,
             };
+            title_cutouts = &routes.title_cutouts;
             ClassSvgRoute::Canonical(&canonical)
         }
     };
@@ -68,7 +77,7 @@ pub(super) fn render(
         ),
         route,
     };
-    class::render_class_diagram_svg_model_with_config(
+    class::render_class_diagram_svg_with_title_cutouts(
         artifact.pair().layout(),
         artifact.pair().semantic(),
         render_plan,
@@ -76,5 +85,7 @@ pub(super) fn render(
         diagram_title,
         measurer,
         context,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts,
     )
 }
