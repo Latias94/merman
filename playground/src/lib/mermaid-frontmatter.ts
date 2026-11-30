@@ -17,7 +17,7 @@ const lineBreakEnd = (source: string, position: number): number => {
 };
 
 /**
- * Match Mermaid 12.1.0's greedy opening and lazy closing fences, with CRLF as one break.
+ * Match Mermaid's greedy opening and lazy closing fences, with CRLF as one break.
  * Source: packages/mermaid/src/diagram-api/regexes.ts at
  * 21f72f07ea22c0af48a3149c550654e80d8e40cb. The public API does not expose this locator.
  */
@@ -30,13 +30,18 @@ export function locateMermaidFrontmatter(source: string): MermaidFrontmatter | u
   if (!source.startsWith("---", cursor)) return undefined;
 
   const afterOpeningFence = cursor + 3;
-  let firstOpeningEnd = -1;
-  let openingWhitespaceEnd = afterOpeningFence;
-  while (openingWhitespaceEnd < source.length && whitespace.test(source[openingWhitespaceEnd])) {
-    if (firstOpeningEnd === -1) firstOpeningEnd = lineBreakEnd(source, openingWhitespaceEnd);
-    openingWhitespaceEnd++;
+  let openingBreak = -1;
+  let bodyStart = -1;
+  let previousOpeningEnd = -1;
+  for (let position = afterOpeningFence; position < source.length && whitespace.test(source[position]); position++) {
+    const end = lineBreakEnd(source, position);
+    if (end !== -1) {
+      previousOpeningEnd = bodyStart;
+      openingBreak = position;
+      bodyStart = end;
+    }
   }
-  if (firstOpeningEnd === -1) return undefined;
+  if (bodyStart === -1) return undefined;
 
   const closingFence = `${indent}---`;
   const closingEnd = (position: number): number => {
@@ -50,23 +55,13 @@ export function locateMermaidFrontmatter(source: string): MermaidFrontmatter | u
     return end;
   };
 
-  // Fence suffixes are disjoint whitespace runs, so these passes cannot backtrack quadratically.
-  let lastClosingFence = -1;
-  for (let position = firstOpeningEnd; position < source.length; position++) {
-    if (closingEnd(position) !== -1) lastClosingFence = position;
-  }
-  if (lastClosingFence === -1) return undefined;
-
-  // Choose the longest opening that still leaves a closing fence, without retaining an index array.
-  let bodyStart = firstOpeningEnd;
-  const openingLimit = Math.min(openingWhitespaceEnd, lastClosingFence);
-  for (let position = firstOpeningEnd; position < openingLimit; position++) {
-    const breakEnd = lineBreakEnd(source, position);
-    if (breakEnd !== -1 && breakEnd <= lastClosingFence) bodyStart = breakEnd;
-  }
-  for (let bodyEnd = bodyStart; bodyEnd <= lastClosingFence; bodyEnd++) {
+  for (let bodyEnd = bodyStart; bodyEnd < source.length; bodyEnd++) {
     const end = closingEnd(bodyEnd);
     if (end !== -1) return { indent, bodyStart, bodyEnd, end };
+  }
+  if (previousOpeningEnd !== -1) {
+    const end = closingEnd(openingBreak);
+    if (end !== -1) return { indent, bodyStart: previousOpeningEnd, bodyEnd: openingBreak, end };
   }
   return undefined;
 }

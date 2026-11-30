@@ -3,6 +3,7 @@
 use crate::scan::controlled::{
     ControlledScanCheckpoints, find_line_break_controlled, push_str_controlled,
 };
+use merman_model::text::is_ecmascript_whitespace;
 use merman_model::{OperationControl, OperationControlResult};
 #[cfg(feature = "yaml")]
 use serde_json::{Map, Value};
@@ -101,62 +102,58 @@ pub fn locate_frontmatter_block_controlled<'a>(
 
     // Match Mermaid's greedy opening whitespace and lazy body without regex backtracking.
     let after_opening_fence = indent_end + 3;
-    let mut opening_ends = Vec::new();
+    let mut last_opening = None;
+    let mut previous_opening_end = None;
     for (offset, ch) in input[after_opening_fence..].char_indices() {
         checkpoints.scanned(ch.len_utf8())?;
-        if !is_frontmatter_whitespace(ch) {
+        if !is_ecmascript_whitespace(ch) {
             break;
         }
-        if let Some(end) = frontmatter_line_break_end(input, after_opening_fence + offset) {
-            opening_ends.push(end);
+        let position = after_opening_fence + offset;
+        if let Some(end) = frontmatter_line_break_end(input, position) {
+            previous_opening_end = last_opening.replace((position, end)).map(|(_, end)| end);
         }
     }
-    let Some(&earliest_body_start) = opening_ends.first() else {
+    let Some((opening_break, body_start)) = last_opening else {
         checkpoints.finish()?;
         return Ok(None);
     };
-    let mut last_closing_fence = None;
-    for (offset, ch) in input[earliest_body_start..].char_indices() {
-        checkpoints.scanned(ch.len_utf8())?;
-        let position = earliest_body_start + offset;
-        if matches!(ch, '\n' | '\r')
-            && frontmatter_closing_end_controlled(input, position, indent, &mut checkpoints)?
-                .is_some()
-        {
-            last_closing_fence = Some(position);
-        }
-    }
-    let Some(last_closing_fence) = last_closing_fence else {
-        checkpoints.finish()?;
-        return Ok(None);
-    };
-    let body_start = opening_ends
-        .into_iter()
-        .rfind(|&end| end <= last_closing_fence)
-        .unwrap_or(earliest_body_start);
-    for (offset, ch) in input[body_start..=last_closing_fence].char_indices() {
-        checkpoints.scanned(ch.len_utf8())?;
-        if !matches!(ch, '\n' | '\r') {
-            continue;
-        }
-        let body_end = body_start + offset;
+
+    let mut search_start = body_start;
+    let (body_start, body_end, end) = loop {
+        let Some((body_end, next_line_start)) =
+            find_physical_line_ending_controlled(input, search_start, &mut checkpoints)?
+        else {
+            if let Some(previous_end) = previous_opening_end
+                && let Some(end) = frontmatter_closing_end_controlled(
+                    input,
+                    opening_break,
+                    indent,
+                    &mut checkpoints,
+                )?
+            {
+                break (previous_end, opening_break, end);
+            }
+            checkpoints.finish()?;
+            return Ok(None);
+        };
         if let Some(end) =
             frontmatter_closing_end_controlled(input, body_end, indent, &mut checkpoints)?
         {
-            checkpoints.finish()?;
-            return Ok(Some(FrontmatterBlockLocation {
-                full: FrontmatterByteSpan { start: 0, end },
-                body: FrontmatterByteSpan {
-                    start: body_start,
-                    end: body_end,
-                },
-                indent,
-                stripped: &input[end..],
-            }));
+            break (body_start, body_end, end);
         }
-    }
+        search_start = next_line_start;
+    };
     checkpoints.finish()?;
-    Ok(None)
+    Ok(Some(FrontmatterBlockLocation {
+        full: FrontmatterByteSpan { start: 0, end },
+        body: FrontmatterByteSpan {
+            start: body_start,
+            end: body_end,
+        },
+        indent,
+        stripped: &input[end..],
+    }))
 }
 
 /// Splits an optional frontmatter block while observing cooperative cancellation.
@@ -202,16 +199,12 @@ fn frontmatter_indent_end_controlled(
     let mut end = 0usize;
     for (idx, ch) in line.char_indices() {
         checkpoints.scanned(ch.len_utf8())?;
-        if ch == '\n' || ch == '\r' || !is_frontmatter_whitespace(ch) {
+        if ch == '\n' || ch == '\r' || !is_ecmascript_whitespace(ch) {
             break;
         }
         end = idx + ch.len_utf8();
     }
     Ok(end)
-}
-
-fn is_frontmatter_whitespace(ch: char) -> bool {
-    (ch.is_whitespace() && ch != '\u{0085}') || ch == '\u{feff}'
 }
 
 fn frontmatter_line_break_end(input: &str, position: usize) -> Option<usize> {
@@ -243,7 +236,7 @@ fn frontmatter_closing_end_controlled(
     let mut end = None;
     for (offset, ch) in input[whitespace_start..].char_indices() {
         checkpoints.scanned(ch.len_utf8())?;
-        if !is_frontmatter_whitespace(ch) {
+        if !is_ecmascript_whitespace(ch) {
             break;
         }
         if let Some(break_end) = frontmatter_line_break_end(input, whitespace_start + offset) {
@@ -307,4 +300,22 @@ pub fn dedent_frontmatter_body_controlled<'a>(
     }
     checkpoints.finish()?;
     Ok(Cow::Owned(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locator_stops_after_the_closing_fence() {
+        let body = "flowchart TD\r\n".to_owned() + &"A-->B\r\n".repeat(10_000);
+        let source = format!("---\r\ntitle: Example\r\n---\r\n{body}");
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(3);
+        let block = locate_frontmatter_block_controlled(&source, &control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(block.stripped, body);
+        assert_eq!(&source[block.body.start..block.body.end], "title: Example");
+    }
 }
