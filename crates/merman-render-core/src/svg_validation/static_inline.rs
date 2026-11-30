@@ -1119,6 +1119,7 @@ fn is_allowed_root_presentation_property(property: &str) -> bool {
             | "text-anchor"
             | "text-decoration"
             | "text-rendering"
+            | "text-transform"
             | "unicode-bidi"
             | "visibility"
             | "white-space"
