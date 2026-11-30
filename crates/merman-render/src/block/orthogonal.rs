@@ -459,6 +459,59 @@ struct Request {
 }
 
 impl Request {
+    fn short_straight(
+        placement: EdgePlacement,
+        mut ends: [Terminal; 2],
+        walls: &[Wall],
+        reserved: &Reservations,
+        margin: f64,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<Option<Self>> {
+        let [a, b] = ends.each_ref().map(|end| knot_point(end.contact));
+        let direction = normal(ends[0].direction());
+        let length = (b - a).dot(direction);
+        let occupied = ends
+            .iter()
+            .filter_map(|end| end.marker)
+            .map(|mark| mark.routing.trim + mark.routing.depth)
+            .sum::<f64>();
+        if length <= 0.0 || length < occupied {
+            return Ok(None);
+        }
+        // A straight gap needs space for the marker ink without the leads used to turn.
+        for end in &mut ends {
+            end.anchor = end.contact;
+        }
+        if !clear_pair(&ends[0], &ends[1], 0.0) {
+            return Ok(None);
+        }
+        let shaft = Rect::from_points(a, b);
+        let ink = ends.each_ref().map(Terminal::marker_bounds);
+        let [from, to] = placement.bodies;
+        work.charge_adapter(walls.len())?;
+        if walls.iter().any(|wall| {
+            if matches!(wall.owner, ObstacleOwner::Node(node) if node == from || node == to)
+                || wall.text_behind(from, &ends[0])
+                || wall.text_behind(to, &ends[1])
+            {
+                return false;
+            }
+            let obstacle = wall.rect.inflate(margin, margin);
+            intersects(shaft, obstacle)
+                || ink.iter().flatten().any(|&rect| intersects(rect, obstacle))
+        }) || !reserved.clear_box(shaft.inflate(margin, margin), work)?
+            || !reserved.clear(&ends[0], from, margin, work)?
+            || !reserved.clear(&ends[1], to, margin, work)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            placement,
+            ends,
+            label: None,
+        }))
+    }
+
     fn score(&self) -> f64 {
         score(&self.ends[0], &self.ends[1], self.label)
     }
@@ -1076,6 +1129,32 @@ fn retry_contacts(bounds: [f64; 2], inset: f64, pitch: f64) -> impl Iterator<Ite
     .filter(move |coord| (lo..=hi).contains(coord))
 }
 
+fn face_contacts(
+    center: f64,
+    projection: Option<f64>,
+    retry: impl Iterator<Item = f64>,
+    shoulders: Option<[f64; 2]>,
+    beside_text: Option<[f64; 2]>,
+) -> impl Iterator<Item = f64> {
+    // The center and peer projection, seven pitch samples, and two auxiliary pairs
+    // can coincide. Keep only the occupied prefix so zero remains a valid contact.
+    let mut tried = [0.0; 2 + 7 + 2 + 2];
+    let mut tried_len = 0;
+    std::iter::once(center)
+        .chain(projection)
+        .chain(retry)
+        .chain(shoulders.into_iter().flatten())
+        .chain(beside_text.into_iter().flatten())
+        .filter(move |&across| {
+            if tried[..tried_len].contains(&across) {
+                return false;
+            }
+            tried[tried_len] = across;
+            tried_len += 1;
+            true
+        })
+}
+
 fn fixed_walls(
     model: &BlockDiagramRenderModel,
     layout: &BlockDiagramLayout,
@@ -1210,6 +1289,14 @@ fn solve_batch(
     solved: &mut [Option<SolvedRequest>],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
+    // Every request owns the same terminals throughout the two clearance passes.
+    // Keep the solved terminals' marker ink in the obstacle set for the retries.
+    work.charge_adapter(work.checked_mul(requests.len(), 2)?)?;
+    let markers: Vec<Wall> = requests
+        .iter()
+        .flat_map(Request::marker_walls)
+        .flatten()
+        .collect();
     let pitch = parallel_spacing(edge_sep / 2.0);
     let extra = (pitch - edge_sep) / 2.0;
     // A detour should use the available channel instead of tracing the ink halo.
@@ -1222,12 +1309,15 @@ fn solve_batch(
         if requests.is_empty() {
             break;
         }
-        let obstacles = span_obstacles(walls, &requests, node_outset, work)?;
+        let obstacles = span_obstacles(walls, &markers, node_outset, work)?;
         let spans: Vec<_> = requests.iter().flat_map(Request::spans).collect();
         work.charge_adapter(solved.len())?;
         let tracks: Vec<_> = solved
             .iter()
             .flatten()
+            // The bypass pass already has the fixed shafts as walls. Score the
+            // free routes as tracks to preserve their spacing and crossing costs.
+            .filter(|route| !prefer_node_clearance || !route.reserved_shaft)
             .map(|route| route.points.as_slice())
             .collect();
         let mut paths = route_separated_spans(
@@ -1271,11 +1361,11 @@ fn solve_batch(
 
 fn span_obstacles(
     walls: &[Wall],
-    requests: &[Request],
+    markers: &[Wall],
     node_outset: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<Obstacle>> {
-    let count = work.checked_add(walls.len(), work.checked_mul(requests.len(), 2)?)?;
+    let count = work.checked_add(walls.len(), markers.len())?;
     work.charge_adapter(work.checked_add(count, walls.len())?)?;
     let bounds_of = |r: Obstacle| rect_bounds(Rect::new(r.x, r.y, r.x + r.width, r.y + r.height));
     let bodies: HashMap<_, _> = walls
@@ -1287,11 +1377,7 @@ fn span_obstacles(
         .collect();
     let mut seen = HashSet::with_capacity(count);
     let mut obstacles = Vec::with_capacity(count);
-    for wall in walls
-        .iter()
-        .copied()
-        .chain(requests.iter().flat_map(Request::marker_walls).flatten())
-    {
+    for &wall in walls.iter().chain(markers) {
         let obstacle = wall.obstacle(node_outset);
         let bounds = bounds_of(obstacle);
         // A node and an enclosed caption give the same exclusion region as the node alone.
@@ -1310,6 +1396,48 @@ fn span_obstacles(
         {
             obstacles.push(obstacle);
         }
+    }
+    if node_outset > 0.0 {
+        // Nested rectangles receive the same router halo. Only the outer one can
+        // bound a corridor, so keep the inner walls for terminal and paint checks.
+        work.charge_adapter(obstacles.len())?;
+        let index = Bvh::build_controlled(
+            obstacles
+                .iter()
+                .copied()
+                .filter(|obstacle| obstacle.width > 0.0 && obstacle.height > 0.0)
+                .map(bounds_of)
+                .collect(),
+            |bounds| *bounds,
+            work,
+        )
+        .map_err(|error| work.map_shoal_error(error))?;
+        let encloses = |outer: Bounds, inner: Bounds| {
+            outer.x[0] <= inner.x[0]
+                && inner.x[1] <= outer.x[1]
+                && outer.y[0] <= inner.y[0]
+                && inner.y[1] <= outer.y[1]
+        };
+        let mut kept = 0;
+        for index_in_input in 0..obstacles.len() {
+            let obstacle = obstacles[index_in_input];
+            let bounds = bounds_of(obstacle);
+            let covered = index.visit(|entry| -> Result<_> {
+                work.charge_adapter(1)?;
+                Ok(match entry {
+                    BvhEntry::Node(outer) => ControlFlow::Continue(encloses(outer, bounds)),
+                    BvhEntry::Item(&outer) if outer != bounds && encloses(outer, bounds) => {
+                        ControlFlow::Break(())
+                    }
+                    BvhEntry::Item(_) => ControlFlow::Continue(true),
+                })
+            })?;
+            if covered.is_continue() {
+                obstacles[kept] = obstacle;
+                kept += 1;
+            }
+        }
+        obstacles.truncate(kept);
     }
     Ok(obstacles)
 }
@@ -1574,20 +1702,8 @@ pub(super) fn prepare(
                     [(lo - half_width).next_down(), (hi + half_width).next_up()]
                 });
                 let center = across_coordinate(centers[slot], side);
-                let contacts = std::iter::once(center)
-                    .chain(frame.map(|_| across_coordinate(targets[slot], side)))
-                    .chain(retry)
-                    .chain(shoulders.into_iter().flatten())
-                    .chain(beside_text.into_iter().flatten());
-                // The center, pitch stencil, and shoulders can coincide on narrow faces.
-                // Query each distinct contact before checking its marker and both elbows.
-                // Center and peer projection, seven pitch samples, and two auxiliary pairs.
-                let mut tried = [0.0; 2 + 7 + 2 + 2];
-                for (index, across) in contacts.enumerate() {
-                    if tried[..index].contains(&across) {
-                        continue;
-                    }
-                    tried[index] = across;
+                let projection = frame.map(|_| across_coordinate(targets[slot], side));
+                for across in face_contacts(center, projection, retry, shoulders, beside_text) {
                     work.charge_adapter(contact_work(shape))?;
                     if let Some(terminal) =
                         Terminal::new(shape, bounds, side, marker, margin, Some(across), inward)
@@ -1751,9 +1867,26 @@ pub(super) fn prepare(
             .total_cmp(&b.score())
             .then_with(|| a.placement.occurrence.cmp(&b.placement.occurrence))
     });
-    let (bypasses, direct): (Vec<_>, Vec<_>) = admitted
-        .into_iter()
-        .partition(|request| grid[request.placement.occurrence].blocked);
+    // Defer a later branch when a bypass already precedes it on the same fan face.
+    // Otherwise the direct pass can seal the inner lane before the nearer branch uses it.
+    work.charge_adapter(work.checked_mul(admitted.len(), 2)?)?;
+    let mut bypass_faces = HashSet::new();
+    let (bypasses, direct): (Vec<_>, Vec<_>) = admitted.into_iter().partition(|request| {
+        let faces = [0, 1].map(|slot| {
+            (
+                request.placement.bodies[slot],
+                request.ends[slot].side as u8,
+                request.placement.enclosure(),
+                slot,
+            )
+        });
+        let defer = grid[request.placement.occurrence].blocked
+            || faces.iter().any(|face| bypass_faces.contains(face));
+        if defer {
+            bypass_faces.extend(faces);
+        }
+        defer
+    });
     let draft_wall_start = seating_walls.len();
     work.charge_adapter(work.checked_mul(bypasses.len(), 2)?)?;
     seating_walls.extend(bypasses.iter().flat_map(Request::marker_walls).flatten());

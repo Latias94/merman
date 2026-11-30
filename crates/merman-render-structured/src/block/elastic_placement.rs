@@ -78,10 +78,9 @@ pub(super) fn place(
         let mut offset = 0.0;
         for row in &mut scope.rows {
             row.top = top + offset;
-            row.bottom = row.top + row.height;
             offset += row.height + padding;
         }
-        scope.measure_row_room();
+        scope.measure_row_room(padding);
         let mut row_index = usize::MAX;
         let mut x = left;
         for child_index in 0..records[parent].children.len() {

@@ -2,8 +2,8 @@ use super::{
     BlockDiagramLayout, BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary, BlockShapeGeometry,
     EdgePlacement, LabelPass, LayoutLabel, OperationLayoutWorkControl, Rect, Request, Reservations,
     Result, RoutePoint, Side, SolvedRequest, Spacing, Terminal, Wall, WallSearch, clear_pair,
-    contact_work, containment, edge_marker_geometry, intersects, knot_point, label_box,
-    minimum_pitch, route_paint,
+    contact_work, containment, edge_marker_geometry, intersects, is_composite, knot_point,
+    label_box, minimum_pitch, route_paint,
 };
 use merman_render_core::route_paint::ObstacleOwner;
 use std::collections::HashMap;
@@ -37,7 +37,8 @@ pub(super) fn place(
     let facing: Vec<_> = placements
         .iter()
         .map(|&placement| {
-            let facing = Facing::new(placement, shapes, bounds)?;
+            let unlabeled = layout.edges[placement.index].label.is_none();
+            let facing = Facing::new(placement, shapes, bounds, unlabeled)?;
             let group = groups.entry(facing.nodes).or_default();
             group.count += 1;
             for start in [true, false] {
@@ -109,6 +110,7 @@ pub(super) fn place(
 struct Facing {
     nodes: [u32; 2],
     reverse: bool,
+    short_exterior: bool,
 }
 
 impl Facing {
@@ -116,6 +118,7 @@ impl Facing {
         placement: EdgePlacement,
         shapes: &[BlockShapeGeometry],
         bounds: &[Rect],
+        unlabeled: bool,
     ) -> Option<Self> {
         if placement.enclosure().is_some() {
             return None;
@@ -135,13 +138,18 @@ impl Facing {
                 BlockShapeBoundary::Rectangle { .. }
             )
         };
+        let short_exterior = unlabeled
+            && [left, right]
+                .into_iter()
+                .any(|node| is_composite(&shapes[node as usize]));
         (left != right
             && from.y0 < to.y1
             && to.y0 < from.y1
-            && !(rectangular(left) && rectangular(right)))
+            && (short_exterior || !(rectangular(left) && rectangular(right))))
         .then_some(Self {
             nodes: [left, right],
             reverse: left != a,
+            short_exterior,
         })
     }
 
@@ -262,6 +270,24 @@ impl Facing {
             }
             let [left, right] = [turns[0], -turns[1]];
             if left >= right {
+                if self.short_exterior
+                    && ends
+                        .iter()
+                        .zip(bounds.into_iter().rev())
+                        .all(|(end, peer)| {
+                            end.marker_bounds().is_none_or(|ink| !intersects(ink, peer))
+                        })
+                {
+                    // The contacts face one another across the exterior gap. A straight
+                    // run keeps the shaft out of both bodies even when turn leads cannot fit.
+                    if self.reverse {
+                        ends.reverse();
+                    }
+                    return Ok(Request::short_straight(
+                        placement, ends, walls, reserved, margin, work,
+                    )?
+                    .map(|request| (request.solve(std::iter::empty()), None)));
+                }
                 continue;
             }
             for (end, x) in ends.iter_mut().zip([left, right]) {

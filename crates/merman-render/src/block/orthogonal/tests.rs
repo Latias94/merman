@@ -127,6 +127,58 @@ fn child_and_composite_share_a_short_interior_runway() {
 }
 
 #[test]
+fn composite_and_adjacent_sibling_share_a_short_exterior_runway() {
+    let source = r#"---
+config:
+  layout: shoal
+---
+block-beta
+  columns 3
+  flow<["Deploy Pipeline"]>(right):3
+  block:svc["Backend Services"]:2
+    A["API"] B["Worker"]
+  end
+  C[("Primary DB")]
+  A --> svc
+"#;
+    for (edge, reverse) in [("svc --> C", false), ("C --> svc", true)] {
+        let (model, mut layout, typography, meter) =
+            placed_with_spacing(&format!("{source}{edge}\n"), None, true);
+        let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+        assert!(routes[1].is_some(), "{edge} did not get a Shoal route");
+        let [left, right] = ["svc", "C"].map(|id| {
+            layout
+                .shape_geometries
+                .iter()
+                .find(|shape| shape.id == id)
+                .unwrap()
+        });
+        let points = &layout.edges[1].points;
+        let [left_end, right_end] = if reverse {
+            [points.last().unwrap(), &points[0]]
+        } else {
+            [&points[0], points.last().unwrap()]
+        };
+        let y = left_end.y;
+        let expected_left = left.face_contact(Side::Right, y).unwrap();
+        let expected_right = right.face_contact(Side::Left, y).unwrap();
+        assert!(
+            (to_point(left_end) - to_point(&expected_left)).hypot() < 1e-6,
+            "{edge}: {points:?}"
+        );
+        assert!(
+            (to_point(right_end) - to_point(&expected_right)).hypot() < 1e-6,
+            "{edge}: {points:?}"
+        );
+        assert!(
+            points
+                .iter()
+                .all(|p| p.y == y && (left_end.x..=right_end.x).contains(&p.x))
+        );
+    }
+}
+
+#[test]
 fn descendant_routes_inside_its_ancestor_and_around_siblings_and_title() {
     let source = concat!(
         "---\nconfig: {layout: shoal, block: {padding: 26}}\n---\n",
@@ -931,6 +983,90 @@ block-beta
             layout.edges[index].id
         );
     }
+}
+
+#[test]
+fn tighter_batch_retry_keeps_first_pass_marker_walls() {
+    let terminal =
+        |(x, y), (ax, ay), side: Side, marker: Option<BlockEdgeMarkerGeometry>| Terminal {
+            contact: RoutePoint::new(x, y, side.axis()),
+            side,
+            anchor: RoutePoint::new(ax, ay, side.axis()),
+            reference: Point::new(x, y)
+                + normal(side) * marker.map_or(0.0, |mark| mark.routing.trim),
+            marker,
+            inward: false,
+        };
+    let point_end = BlockEdgeMarkerGeometry::from_kind(BaseEdgeMarkerKind::PointEnd);
+    let marked = terminal((8.0, 0.0), (-2.0, 0.0), Side::Left, point_end);
+    let ink = marked.marker_bounds().unwrap();
+    let request = |occurrence, bodies, ends| Request {
+        placement: EdgePlacement {
+            occurrence,
+            index: occurrence,
+            bodies,
+            enclosing_slot: None,
+        },
+        ends,
+        label: None,
+    };
+    let requests = vec![
+        request(
+            0,
+            [0, 1],
+            [
+                terminal((-40.0, 0.0), (-32.0, 0.0), Side::Right, None),
+                marked,
+            ],
+        ),
+        request(
+            1,
+            [2, 3],
+            [
+                terminal((3.0, -24.0), (3.0, -16.0), Side::Bottom, None),
+                terminal((5.0, 24.0), (5.0, 16.0), Side::Top, None),
+            ],
+        ),
+    ];
+    // The extra node halo covers request 1's first anchor only in the first pass.
+    let walls = [Wall {
+        rect: Rect::new(-5.0, -25.0, 15.0, -19.0),
+        owner: ObstacleOwner::Node(2),
+    }];
+    let mut solved = [None, None];
+    let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::constrained()));
+    let mut work = OperationLayoutWorkControl::new(meter);
+    solve_requests(
+        requests,
+        &walls,
+        (4.0, RouteStyle::Linear),
+        true,
+        &[],
+        &mut solved,
+        &mut work,
+    )
+    .unwrap();
+    assert!(solved[0].is_some());
+    let retry = solved[1]
+        .as_ref()
+        .expect("the second pass has room to detour");
+    assert!(
+        retry.points.windows(2).all(|leg| {
+            !intersects(
+                Rect::from_points(knot_point(leg[0]), knot_point(leg[1])),
+                ink,
+            )
+        }),
+        "retry crosses the first marker: {:?}",
+        retry.points
+    );
+}
+
+#[test]
+fn duplicate_face_contacts_do_not_hide_zero() {
+    let retries = retry_contacts([-10.0, 30.0], 6.0, 10.0);
+    let contacts: Vec<_> = face_contacts(10.0, None, retries, None, None).collect();
+    assert_eq!(contacts, [10.0, 0.0, 20.0, -4.0, 24.0]);
 }
 
 fn facing_ports(connections: &str) {
