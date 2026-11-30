@@ -684,6 +684,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
+      STRICT_FEATURE_MATRIX: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.all_owners || false)) }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -693,7 +694,12 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Install feature contract Rust targets
-        run: rustup target add wasm32-unknown-unknown
+        run: |
+          if [[ "$STRICT_FEATURE_MATRIX" == "true" ]]; then
+            rustup target add aarch64-linux-android wasm32-unknown-unknown wasm32-wasip1
+          else
+            rustup target add wasm32-unknown-unknown
+          fi
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2.90.6
@@ -727,8 +733,13 @@ jobs:
           sudo apt-get update --error-on=any
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev pkg-config fonts-dejavu-core fonts-noto-cjk
 
-      - name: Verify representative Cargo feature matrix and isolated layout consumers
-        run: cargo run --locked -p xtask -- verify-feature-matrix
+      - name: Verify Cargo feature matrix and isolated layout consumers
+        run: |
+          if [[ "$STRICT_FEATURE_MATRIX" == "true" ]]; then
+            cargo run --locked -p xtask -- verify-feature-matrix --strict
+          else
+            cargo run --locked -p xtask -- verify-feature-matrix
+          fi
 
       - name: Test standalone SVG producer profiles
         run: |

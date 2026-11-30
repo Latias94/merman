@@ -380,7 +380,11 @@ preparation, the workflow-selected Python version, and the original native build
 
 The pull-request feature matrix validates the complete declared feature graph but compiles a curated
 set of representative products and transports. It deliberately does not compile every bounded
-pairwise combination and artifact recipe.
+pairwise combination and artifact recipe on every pull request; weekly `schedule` runs (and manual
+`workflow_dispatch` runs with `all_owners=true`) automatically escalate `feature-contracts` to
+`xtask verify-feature-matrix --strict` (installing `aarch64-linux-android` and `wasm32-wasip1` on
+demand) so single-family and capability-leaf regressions surface within a week rather than waiting
+for release preflight.
 Renderer library and family-admission tests also run with all diagram families selected and either
 no graph engine or only Shoal. The library tests also compile and run with only Agentflow selected.
 The feature-unification checks compile the Core facade without

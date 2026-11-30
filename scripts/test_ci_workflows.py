@@ -505,8 +505,10 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
 
         self.assertNotIn("aarch64-linux-android", build_test)
         self.assertNotIn("wasm32-unknown-unknown", build_test)
-        self.assertNotIn("aarch64-linux-android", feature)
+        self.assertIn("STRICT_FEATURE_MATRIX: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.all_owners || false)) }}", feature)
+        self.assertIn("rustup target add aarch64-linux-android wasm32-unknown-unknown wasm32-wasip1", feature)
         self.assertIn("rustup target add wasm32-unknown-unknown", feature)
+        self.assertIn("cargo run --locked -p xtask -- verify-feature-matrix --strict", feature)
         self.assertNotIn("docker image prune", build_test)
         self.assertNotIn("docker image prune", feature)
 
