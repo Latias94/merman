@@ -7,7 +7,6 @@ use super::edge::{
     ClassEdgeGroupsRenderContext, ClassEdgePathEmission, render_class_edge_labels,
     render_class_edge_paths,
 };
-#[cfg(feature = "layout-shoal")]
 use super::relation_ink::ClassRelationInk;
 use crate::class::model::{Bounds, LayoutEdge, LayoutPoint};
 use merman_render_core::svg_css::SvgId as SvgDiagramId;
@@ -64,7 +63,7 @@ pub(super) fn render_class_split_edge_groups<O: SvgOutput>(
     ctx: &ClassSplitEdgeGroupsRenderContext<'_>,
     bounds_dx: f64,
     bounds_dy: f64,
-    #[cfg(feature = "layout-shoal")] relation_ink: Option<&mut ClassRelationInk<'_>>,
+    relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> merman_render_core::Result<()> {
     let ClassSplitEdgeGroupsRenderState {
         content_bounds,
@@ -77,7 +76,6 @@ pub(super) fn render_class_split_edge_groups<O: SvgOutput>(
         ctx,
         bounds_dx,
         bounds_dy,
-        #[cfg(feature = "layout-shoal")]
         relation_ink,
     )?;
     render_class_split_edge_labels(
@@ -98,17 +96,10 @@ pub(super) fn render_class_split_edge_paths<'edges, O: SvgOutput>(
     ctx: &ClassSplitEdgeGroupsRenderContext<'edges>,
     bounds_dx: f64,
     bounds_dy: f64,
-    #[cfg(feature = "layout-shoal")] relation_ink: Option<&mut ClassRelationInk<'_>>,
+    relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> merman_render_core::Result<ClassEdgePathEmission<'edges>> {
     let local_ctx = local_edge_context(ctx, bounds_dx, bounds_dy);
-    render_class_edge_paths(
-        out,
-        content_bounds,
-        detail,
-        &local_ctx,
-        #[cfg(feature = "layout-shoal")]
-        relation_ink,
-    )
+    render_class_edge_paths(out, content_bounds, detail, &local_ctx, relation_ink)
 }
 
 pub(super) fn render_class_split_edge_labels<O: SvgOutput>(

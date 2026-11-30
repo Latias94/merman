@@ -6,7 +6,6 @@ use super::SvgDiagramId;
 use super::bounds::include_xywh;
 use super::context::ClassEmitCheckpoint;
 use super::label::{class_math_html_label, write_class_svg_plain_node_text};
-#[cfg(feature = "layout-shoal")]
 use super::relation_ink::ClassRelationInk;
 use super::{SvgOutput, escape_attr_display, escape_xml_display, fmt};
 use merman_render_core::Result;
@@ -65,7 +64,7 @@ pub(super) fn render_class_namespace_cluster_group<'a>(
     content_bounds: &mut Option<Bounds>,
     clusters: impl IntoIterator<Item = &'a LayoutCluster>,
     ctx: ClassNamespaceClusterGroupContext<'_>,
-    #[cfg(feature = "layout-shoal")] mut relation_ink: Option<&mut ClassRelationInk<'_>>,
+    mut relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> merman_render_core::Result<std::time::Duration> {
     let clusters_start = ctx.timing.start();
     out.push_str(r#"<g class="clusters">"#);
@@ -80,7 +79,6 @@ pub(super) fn render_class_namespace_cluster_group<'a>(
                 c.y - c.height.max(1.0) / 2.0 + ctx.content_ty,
             ),
             ctx,
-            #[cfg(feature = "layout-shoal")]
             relation_ink.as_deref_mut(),
         )?;
     }
@@ -97,7 +95,7 @@ fn render_class_namespace_cluster_at(
     cluster: &LayoutCluster,
     (left, top): (f64, f64),
     ctx: ClassNamespaceClusterGroupContext<'_>,
-    #[cfg(feature = "layout-shoal")] relation_ink: Option<&mut ClassRelationInk<'_>>,
+    relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> Result<()> {
     let w = cluster.width.max(1.0);
     let h = cluster.height.max(1.0);
@@ -108,7 +106,6 @@ fn render_class_namespace_cluster_at(
         w,
         h,
     );
-    #[cfg(feature = "layout-shoal")]
     if let Some(ink) = relation_ink {
         ink.push_namespace(kurbo::Rect::from_origin_size(
             (left + ctx.bounds_dx, top + ctx.bounds_dy),
@@ -204,7 +201,7 @@ pub(super) fn render_class_namespace_clusters_in_root(
     root_ns_id: &str,
     root_dx: f64,
     root_dy: f64,
-    #[cfg(feature = "layout-shoal")] mut relation_ink: Option<&mut ClassRelationInk<'_>>,
+    mut relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> merman_render_core::Result<()> {
     out.push_str(r#"<g class="clusters">"#);
     out.checkpoint()?;
@@ -234,7 +231,6 @@ pub(super) fn render_class_namespace_clusters_in_root(
                 bounds_dy: root_dy + ctx.bounds_dy,
                 ..ctx
             },
-            #[cfg(feature = "layout-shoal")]
             relation_ink.as_deref_mut(),
         )?;
     }

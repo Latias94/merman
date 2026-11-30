@@ -27,7 +27,6 @@ pub struct ClassRelationThemePlan {
     pub(crate) native_edge_label_fill: Option<Color>,
     #[cfg(feature = "layout-shoal")]
     pub(crate) automatic_caption: Option<TransparentCanvasCaption>,
-    #[cfg(feature = "layout-shoal")]
     pub(crate) relation_canvas: Option<(Color, bool)>,
     pub(crate) sketch_edges: bool,
     pub(crate) rough_backing: bool,
@@ -39,7 +38,6 @@ impl ClassRelationThemePlan {
         config: &PresentationConfig,
         canvas: Option<Color>,
     ) -> Self {
-        #[cfg(feature = "layout-shoal")]
         let relation_canvas = {
             use merman_theme_contract::v2::Paint;
 
@@ -77,7 +75,6 @@ impl ClassRelationThemePlan {
                 native_edge_label_fill: Some(label_fill),
                 #[cfg(feature = "layout-shoal")]
                 automatic_caption: TransparentCanvasCaption::for_theme(theme, canvas),
-                #[cfg(feature = "layout-shoal")]
                 relation_canvas,
                 sketch_edges: theme.form.edge_style == EdgeStyle::Sketch,
                 rough_backing: true,
@@ -115,7 +112,6 @@ impl ClassRelationThemePlan {
             native_edge_label_fill: None,
             #[cfg(feature = "layout-shoal")]
             automatic_caption: None,
-            #[cfg(feature = "layout-shoal")]
             relation_canvas,
             sketch_edges: false,
             // Keep Mermaid's hachure-only shapes in the compatibility presentation.

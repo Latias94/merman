@@ -37,7 +37,7 @@ diagram-class = [
     "merman-render-core/graph-layout", "merman-render-core/inline-raster-size",
     "merman-render-core/markdown-labels", "merman-render-core/math-labels",
     "merman-render-core/resources-class", "merman-render-core/root-svg", "merman-render-core/rough-svg", "merman-render-core/styled-html-labels",
-    "merman-render-core/svg-edge-parity",
+    "merman-render-core/svg-edge-parity", "merman-render-core/theme-label-background",
 ]
 diagram-er = [
     "dep:base64", "dep:cssparser", "dep:indexmap", "dep:kurbo", "dep:merman-markup", "dep:merman-model",

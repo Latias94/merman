@@ -5,7 +5,6 @@ use super::bounds::{
     include_class_marker_paint_bounds, include_path_bounds_with_outset, include_rect, include_xywh,
 };
 use super::context::{ClassEmitCheckpoint, ClassRenderDetails};
-#[cfg(feature = "layout-shoal")]
 use super::defs::CLASS_RELATION_CASING_OUTSET;
 use super::defs::{
     class_canonical_marker, class_marker_name, class_marker_paint_spec, mark_class_marker,
@@ -14,7 +13,6 @@ use super::label::{
     ClassHtmlLabelSpec, class_html_div_style, class_math_html_label, render_class_html_label,
     write_class_svg_edge_text,
 };
-#[cfg(feature = "layout-shoal")]
 use super::relation_ink::{ClassEdgeInk, ClassRelationInk};
 use super::rough::class_rough_hand_drawn_stroke_path_for_svg_path;
 use base64::Engine as _;
@@ -175,7 +173,7 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
     content_bounds: &mut Option<Bounds>,
     detail: &mut ClassRenderDetails,
     ctx: &ClassEdgeGroupsRenderContext<'edges>,
-    #[cfg(feature = "layout-shoal")] mut relation_ink: Option<&mut ClassRelationInk<'_>>,
+    mut relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> merman_render_core::Result<ClassEdgePathEmission<'edges>> {
     let mut edge_points_json_buf = String::new();
     let mut edge_points_json_ryu = ryu_js::Buffer::new();
@@ -331,13 +329,11 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             .and(width_binding.paint_width())
             .or(uses_canonical_routes.then_some(1.0));
         let stroke_outset = relation_stroke_width.map_or(0.0, |width| f64::from(width) / 2.0);
-        let shaft_markers = [
+        let mut shaft_markers = [
             relation.and_then(|relation| class_marker_name(relation.relation.type1, true)),
             relation.and_then(|relation| class_marker_name(relation.relation.type2, false)),
         ]
         .map(|marker| marker.map(ClassMarkerReference::Shared));
-        #[cfg(feature = "layout-shoal")]
-        let mut shaft_markers = shaft_markers;
         let start_marker_paint = relation
             .and_then(|rel| class_marker_paint_spec(rel.relation.type1, true, ctx.look == "neo"));
         let end_marker_paint = relation
@@ -592,21 +588,22 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             None
         }
         .or_else(|| svg_path_bounds_from_d(render_d));
-        #[cfg(feature = "layout-shoal")]
         let ink_stroke_outset = if ctx.look == "handDrawn" && stroke_outset > 0.0 {
             stroke_outset.max(CLASS_HAND_DRAWN_EDGE_STROKE_WIDTH / 2.0)
         } else {
             stroke_outset
         };
-        #[cfg(feature = "layout-shoal")]
         let edge_ink = if let (Some(ink), Some(bounds), Some(_)) =
             (relation_ink.as_deref_mut(), &path_bounds, relation)
         {
+            #[cfg(feature = "layout-shoal")]
             let segments = if canonical.is_some() && rough_d.is_none() && hopped_d.is_none() {
                 paint_scratch.route.segments()
             } else {
                 &[]
             };
+            #[cfg(not(feature = "layout-shoal"))]
+            let segments = &[];
             ink.paint(
                 (render_d, segments),
                 kurbo::Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
@@ -617,9 +614,7 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         } else {
             ClassEdgeInk::default()
         };
-        #[cfg(feature = "layout-shoal")]
         let casing = edge_ink.shaft.and_then(|(_, outline)| outline);
-        #[cfg(feature = "layout-shoal")]
         let path_paint_outset = if casing.is_some() {
             path_paint_outset.max(ink_stroke_outset + CLASS_RELATION_CASING_OUTSET)
         } else {
@@ -663,7 +658,6 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
 
         #[cfg(feature = "layout-shoal")]
         let mut marker_casing = [0.0; 2];
-        #[cfg(feature = "layout-shoal")]
         if let Some(ink) = relation_ink.as_deref_mut() {
             for (index, (paint, spec)) in edge_ink
                 .markers
@@ -677,7 +671,10 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
                     shaft_markers[index] = Some(ClassMarkerReference::Adapted(slot));
                     if paint.1.is_some() {
                         let outset = CLASS_RELATION_CASING_OUTSET;
-                        marker_casing[index] = outset;
+                        #[cfg(feature = "layout-shoal")]
+                        {
+                            marker_casing[index] = outset;
+                        }
                         let bounds = bounds.inflate(outset, outset);
                         include_rect(content_bounds, bounds.x0, bounds.y0, bounds.x1, bounds.y1);
                     }
@@ -869,7 +866,6 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
                 ctx.look == "handDrawn",
             ));
         }
-        #[cfg(feature = "layout-shoal")]
         if let Some((ink, _)) = edge_ink.shaft
             && ink != ctx.relation_theme.relation_css_default()
         {
@@ -887,7 +883,6 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         } else {
             std::borrow::Cow::Borrowed(edge_style_buf.as_str())
         };
-        #[cfg(feature = "layout-shoal")]
         if let Some(outline) = casing {
             ctx.work_meter
                 .charge_emit_work(render_d.len().div_ceil(16))?;
@@ -984,7 +979,6 @@ fn separate_class_edge_markers(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClassMarkerReference {
     Shared(&'static str),
-    #[cfg(feature = "layout-shoal")]
     Adapted(usize),
 }
 
@@ -997,7 +991,6 @@ fn write_class_marker_references(
         let name = match marker {
             None => continue,
             Some(ClassMarkerReference::Shared(name)) => name,
-            #[cfg(feature = "layout-shoal")]
             Some(ClassMarkerReference::Adapted(slot)) => {
                 let _ = write!(
                     out,

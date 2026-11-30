@@ -79,7 +79,6 @@ impl ClassMarkerPaintSpec {
         dx.hypot(dy)
     }
 
-    #[cfg(feature = "layout-shoal")]
     pub(super) fn key(self) -> u32 {
         marker_bit(self.ty, usize::from(!self.start), self.margin)
     }
