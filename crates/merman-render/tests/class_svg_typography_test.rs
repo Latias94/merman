@@ -217,11 +217,15 @@ fn class_html_cardinalities_preserve_breaks_and_entity_depth_in_measured_content
 
 #[cfg(feature = "math")]
 #[test]
-fn class_svg_math_cardinalities_measure_the_emitted_literal_text() {
+fn class_math_cardinalities_use_prepared_geometry_with_either_label_mode() {
     let source = "classDiagram\nA \"$$x$$\" --> \"$$x^2$$\" B\n";
-    for layout in ["dagre", "elk"]
+    for layout in ["dagre", "elk", "shoal"]
         .into_iter()
-        .filter(|layout| *layout != "elk" || cfg!(feature = "layout-elk"))
+        .filter(|layout| match *layout {
+            "elk" => cfg!(feature = "layout-elk"),
+            "shoal" => cfg!(feature = "layout-shoal"),
+            _ => true,
+        })
     {
         for html in [false, true] {
             let (svg, projection) =
@@ -240,22 +244,22 @@ fn class_svg_math_cardinalities_measure_the_emitted_literal_text() {
             for ((label, terminal), text) in
                 labels.into_iter().zip(terminals).zip(["$$x$$", "$$x^2$$"])
             {
-                if html {
-                    assert!(terminal.descendants().any(|node| node.has_tag_name("svg")));
-                    assert!(label.width < text.len() as f64 * 8.0);
-                } else {
-                    let emitted: String = terminal
-                        .descendants()
-                        .filter(|node| node.is_text())
-                        .filter_map(|node| node.text())
-                        .collect();
-                    assert_eq!(emitted, text);
-                    assert_eq!(label.width, text.len() as f64 * 8.0);
-                    assert_eq!(label.height, 11.0);
+                let wrapper = terminal
+                    .descendants()
+                    .find(|node| node.has_tag_name("foreignObject"))
+                    .expect("prepared browser math wrapper");
+                assert!(wrapper.descendants().any(|node| node.has_tag_name("svg")));
+                assert!(label.width > 0.0 && label.width < text.len() as f64 * 8.0);
+                assert!(label.height > 0.0);
+                for (attribute, measured) in [("width", label.width), ("height", label.height)] {
+                    let emitted = wrapper
+                        .attribute(attribute)
+                        .unwrap()
+                        .parse::<f64>()
+                        .unwrap();
                     assert!(
-                        !terminal
-                            .descendants()
-                            .any(|node| node.has_tag_name("foreignObject"))
+                        (emitted - measured).abs() < 1e-6,
+                        "{layout} {html} {attribute}"
                     );
                 }
             }
