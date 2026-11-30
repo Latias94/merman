@@ -191,6 +191,10 @@ boundary; only fixed-size selectors cross into downstream jobs. Unknown paths,
 workflow or classifier changes, malformed diffs, and missing Git objects select every owner. A
 valid empty diff is the only case that runs no owner job.
 
+Changes to `package.json` and `package-lock.json` also select the npm audit. Changes to
+`Cargo.toml`, `Cargo.lock`, or a canonical generated Rust license report select the Rust security
+owner. These checks apply alongside the ordinary path rules for each package or tool.
+
 Every selected owner completes in that same workflow run. The final `pr-gate` check rejects failed,
 cancelled, skipped, missing, or malformed selected results; unselected owners appear as deliberate
 skips. It aggregates the bounded selector map and explicit job results rather than transporting the

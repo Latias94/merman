@@ -412,6 +412,19 @@ _NONCANONICAL_SCRIPT_SUFFIXES = (
     ".tmp",
     "~",
 )
+# Additional outputs checked by generate-rust-license-report.py. The root and
+# per-target Python reports are covered by the existing legal path rules.
+_RUST_LICENSE_REPORT_PATHS = frozenset({
+    "platforms/android/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
+    "platforms/apple/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
+    "platforms/flutter/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
+    "platforms/python/merman/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
+    "platforms/web/legal/rust-cargo-dependencies/web-analysis.json",
+    "platforms/web/legal/rust-cargo-dependencies/web-ascii.json",
+    "platforms/web/legal/rust-cargo-dependencies/web-editor.json",
+    "platforms/web/legal/rust-cargo-dependencies/web-full.json",
+    "platforms/web/legal/rust-cargo-dependencies/web-render.json",
+})
 _STATUS_PATH_COUNTS = {
     "A": 1,
     "B": 1,
@@ -494,6 +507,10 @@ def plan_changes(changes: Sequence[Change], *, base: str, head: str) -> dict[str
             for owner in selected:
                 owners[owner] = True
                 reasons[owner].append(reason)
+            audit_owner = _dependency_audit_owner(path)
+            if audit_owner is not None and audit_owner not in selected:
+                owners[audit_owner] = True
+                reasons[audit_owner].append(f"dependency audit input changed: {path}")
             if _requires_svg_parity(path):
                 selector_reason = f"SVG parity input changed: {path}"
                 svg_parity = True
@@ -788,6 +805,17 @@ def _requires_svg_parity(path: str) -> bool:
     )
 
 
+def _dependency_audit_owner(path: str) -> str | None:
+    filename = posixpath.basename(path)
+    # audit_plan discovers locks by basename. npm ci also checks package manifests,
+    # and the Rust dependency policy resolves the graph from Cargo manifests.
+    if filename in {"package-lock.json", "package.json"}:
+        return "npm"
+    if filename in {"Cargo.lock", "Cargo.toml"} or path in _RUST_LICENSE_REPORT_PATHS:
+        return "security"
+    return None
+
+
 def _classify_path(path: str) -> tuple[frozenset[str], str, bool]:
     workflow_paths = (
         ".github/workflows/",
@@ -804,7 +832,8 @@ def _classify_path(path: str) -> tuple[frozenset[str], str, bool]:
 
     if path in {"Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "dist-workspace.toml"}:
         return _ALL_OWNERS, f"shared Rust authority changed: {path}", True
-    if posixpath.basename(path) in {"README.md", "CHANGELOG.md"}:
+    filename = posixpath.basename(path)
+    if filename in {"README.md", "CHANGELOG.md"}:
         for prefix, selected in _PACKAGE_DOCUMENT_OWNER_RULES:
             if path.startswith(prefix):
                 return (
@@ -838,10 +867,10 @@ def _classify_path(path: str) -> tuple[frozenset[str], str, bool]:
             )
         ) or path == "distribution/tree-sitter-mermaid/grammar.js":
             owners.add("fuzz")
-        if path.endswith(("package.json", "package-lock.json")):
+        if filename in {"package.json", "package-lock.json"}:
             owners.update({"npm", "security"})
         elif (
-            path.endswith("Cargo.toml")
+            filename == "Cargo.toml"
             or path.endswith("/LICENSE")
             or "/THIRD_PARTY_LICENSES/" in path
             or path.endswith("/THIRD_PARTY_NOTICES.md")
@@ -999,7 +1028,7 @@ def _classify_path(path: str) -> tuple[frozenset[str], str, bool]:
         )
     if path.startswith("platforms/python/"):
         owners = {"hygiene", "python"}
-        if path.endswith(("Cargo.lock", "Cargo.toml")) or "/legal/" in path:
+        if filename in {"Cargo.lock", "Cargo.toml"} or "/legal/" in path:
             owners.add("security")
         return frozenset(owners), f"Python owner changed: {path}", False
     if path.startswith("platforms/wasi/"):

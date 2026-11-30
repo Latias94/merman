@@ -362,7 +362,7 @@ class PlannerTests(unittest.TestCase):
                 "hygiene",
                 "performance",
             },
-            "crates/merman/Cargo.toml": {"core", "fuzz", "hygiene", "performance"},
+            "crates/merman/Cargo.toml": {"core", "fuzz", "hygiene", "performance", "security"},
         }
 
         for path, expected in fixtures.items():
@@ -403,7 +403,7 @@ class PlannerTests(unittest.TestCase):
 
     def test_xtask_changes_select_their_artifact_consumers(self) -> None:
         fixtures = {
-            "crates/xtask/Cargo.toml": {"core", "hygiene", "typst"},
+            "crates/xtask/Cargo.toml": {"core", "hygiene", "security", "typst"},
             "crates/xtask/src/cmd/profile_budget.rs": {"core", "hygiene", "typst"},
             "crates/xtask/src/cmd/wasm_size_matrix.rs": {
                 "core",
@@ -599,6 +599,60 @@ class PlannerTests(unittest.TestCase):
                 self.assertEqual(actual, selected)
                 if path.startswith(("fixtures/_verification/shoal-stress/", "tools/audit/")):
                     self.assertFalse(plan["svg_parity"])
+
+    def test_dependency_basenames_add_audit_owners_to_surface_owners(self) -> None:
+        fixtures = {
+            "tools/bench/node-reference/package-lock.json": {"core", "hygiene", "npm", "performance"},
+            "tools/bench/node-reference/package.json": {"core", "hygiene", "npm", "performance"},
+            "distribution/arch/helper/package-lock.json": {"arch", "hygiene", "npm"},
+            "distribution/arch/helper/package.json": {"arch", "hygiene", "npm"},
+            "distribution/arch/helper/Cargo.toml": {"arch", "hygiene", "security"},
+            "distribution/tree-sitter-mermaid/future/Cargo.lock": {"grammar", "hygiene", "security"},
+            "distribution/tree-sitter-mermaid/package.json": {"grammar", "hygiene", "npm", "security"},
+            "distribution/tree-sitter-mermaid/fake-package.json": {"grammar", "hygiene"},
+            "distribution/tree-sitter-mermaid/fake-Cargo.toml": {"grammar", "hygiene"},
+            "platforms/python/fake-Cargo.lock": {"hygiene", "python"},
+            "distribution/arch/helper/Cargo.lock.expected": {"arch", "hygiene"},
+        }
+        for path, expected in fixtures.items():
+            with self.subTest(path=path):
+                plan = plan_changes(
+                    parse_name_status_z(f"M\0{path}\0".encode()), base="a" * 40, head="b" * 40,
+                )
+                self.assertFalse(plan["fallback"])
+                self.assertFalse(plan["svg_parity"])
+                selected = {name for name, enabled in plan["owners"].items() if enabled}
+                self.assertEqual(selected, expected)
+                for owner in expected & {"npm", "security"}:
+                    self.assertEqual(len(plan["reasons"][owner]), 1)
+
+    def test_security_selects_rust_license_reports_checked_by_the_generator(self) -> None:
+        report = "THIRD_PARTY_LICENSES/rust-cargo-dependencies.json"
+        web_reports = "platforms/web/legal/rust-cargo-dependencies"
+        profiles = json.loads(
+            (Path(__file__).resolve().parents[1] / "capabilities/artifact-profiles-v2.json")
+            .read_text(encoding="utf-8")
+        )["profiles"]
+        fixtures = {
+            f"platforms/android/{report}": {"hygiene", "platform", "security"},
+            f"platforms/apple/{report}": {"hygiene", "platform", "security"},
+            f"platforms/flutter/{report}": {"hygiene", "platform", "security"},
+            f"platforms/python/merman/{report}": {"hygiene", "python", "security"},
+            f"platforms/web/{report}": {"hygiene", "npm", "web"},
+            f"{web_reports}/web-unlisted.json": {"hygiene", "npm", "web"},
+            f"{web_reports}/web-full.json.bak": {"hygiene", "npm", "web"},
+        }
+        for profile in profiles:
+            if profile["semantic_target"] == "web":
+                fixtures[f"{web_reports}/{profile['id']}.json"] = {"hygiene", "npm", "security", "web"}
+        for path, expected in fixtures.items():
+            with self.subTest(path=path):
+                plan = plan_changes(
+                    parse_name_status_z(f"M\0{path}\0".encode()), base="a" * 40, head="b" * 40,
+                )
+                self.assertFalse(plan["fallback"])
+                selected = {name for name, enabled in plan["owners"].items() if enabled}
+                self.assertEqual(selected, expected)
 
     def test_typst_package_inputs_select_typst_and_hygiene(self) -> None:
         for relative in (
@@ -823,6 +877,7 @@ class PlannerTests(unittest.TestCase):
             "scripts/strict_json.py.generated",
             "scripts/test_publish.py.tmp",
             "crates/new-unclassified-crate/src/lib.rs",
+            "unowned/tool/package-lock.json",
             "unowned/new-surface.txt",
         ):
             with self.subTest(path=path):
@@ -847,6 +902,21 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue(plan["owners"]["hygiene"])
         self.assertTrue(plan["owners"]["web"])
         self.assertTrue(plan["owners"]["npm"])
+
+    def test_dependency_renames_select_audit_owners_from_both_sides(self) -> None:
+        plan = plan_changes(
+            parse_name_status_z(
+                b"R100\0tools/bench/node-reference/package-lock.json\0docs/npm-lock.json\0"
+                b"R100\0docs/rust-deps.toml\0platforms/apple/helper/Cargo.toml\0"
+            ),
+            base="a" * 40,
+            head="b" * 40,
+        )
+        self.assertFalse(plan["fallback"])
+        self.assertEqual(
+            {name for name, enabled in plan["owners"].items() if enabled},
+            {"core", "hygiene", "npm", "performance", "platform", "security"},
+        )
 
     def test_missing_base_and_diff_errors_select_every_owner(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
