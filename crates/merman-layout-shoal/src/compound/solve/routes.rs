@@ -1,5 +1,5 @@
 use super::*;
-use crate::geom::{Bounds, Bvh, BvhEntry};
+use crate::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use crate::work::push;
 use crate::{MarkerMetrics, Options};
 use fit::blocks;
@@ -357,8 +357,102 @@ impl RouteWalls {
     }
 }
 
-fn overlaps(a: Rect, b: Rect) -> bool {
-    a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+#[derive(Clone, Copy)]
+enum CaptionOwner {
+    Fixed,
+    Seat(usize),
+    Shaft(usize, usize),
+}
+
+struct CaptionWall {
+    bounds: Bounds,
+    owner: CaptionOwner,
+}
+
+struct CaptionScene {
+    original: Bvh<CaptionWall>,
+    moved: Vec<bool>,
+    placed: BoundsIndex,
+}
+
+impl CaptionScene {
+    fn new<'a>(
+        fixed: impl Iterator<Item = Rect>,
+        seats: &[Rect],
+        routes: impl Iterator<Item = (usize, &'a EdgeGeometry)>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        let mut walls = Vec::new();
+        let mut add = |bounds, owner| -> LayoutResult<()> {
+            work.visit(1)?;
+            push(&mut walls, CaptionWall { bounds, owner })
+        };
+        for rect in fixed {
+            add(Bounds::of(rect), CaptionOwner::Fixed)?;
+        }
+        for (slot, &seat) in seats.iter().enumerate() {
+            add(Bounds::of(seat), CaptionOwner::Seat(slot))?;
+        }
+        for (edge, route) in routes {
+            for (segment, leg) in route.points.windows(2).enumerate() {
+                add(
+                    Bounds::between(point(leg[0]), point(leg[1])),
+                    CaptionOwner::Shaft(edge, segment),
+                )?;
+            }
+        }
+        work.charge(seats.len())?;
+        Ok(Self {
+            original: Bvh::build_with_work(walls, |wall| wall.bounds, work)?,
+            moved: filled(seats.len(), false)?,
+            placed: BoundsIndex::default(),
+        })
+    }
+
+    fn clear(
+        &self,
+        rect: Rect,
+        own_seat: Option<usize>,
+        host: Option<(usize, usize)>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let bounds = Bounds::of(rect);
+        let hits = self.original.visit(|entry| -> LayoutResult<_> {
+            work.visit(1)?;
+            Ok(match entry {
+                BvhEntry::Node(node) => ControlFlow::Continue(bounds.overlaps_strictly(node)),
+                BvhEntry::Item(wall) if bounds.overlaps_strictly(wall.bounds) => {
+                    let active = match wall.owner {
+                        CaptionOwner::Fixed => true,
+                        CaptionOwner::Seat(slot) => Some(slot) != own_seat && !self.moved[slot],
+                        CaptionOwner::Shaft(edge, segment) => {
+                            rect.width > 0.0 && rect.height > 0.0 && Some((edge, segment)) != host
+                        }
+                    };
+                    if active {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(true)
+                    }
+                }
+                BvhEntry::Item(_) => ControlFlow::Continue(true),
+            })
+        })?;
+        Ok(hits.is_continue()
+            && !self
+                .placed
+                .visit_overlaps_with_work(bounds, work, |wall, _| {
+                    Ok(bounds.overlaps_strictly(wall))
+                })?)
+    }
+
+    fn place(&mut self, rect: Rect, slot: Option<usize>, work: &mut Work<'_>) -> LayoutResult<()> {
+        self.placed.insert_with_work(Bounds::of(rect), work)?;
+        if let Some(slot) = slot {
+            self.moved[slot] = true;
+        }
+        Ok(())
+    }
 }
 
 fn labels(
@@ -369,6 +463,7 @@ fn labels(
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<[Option<Point>; 3]>> {
     let mut placed = filled(wires.len(), [None; 3])?;
+    let mut scene = None;
     for (index, seats) in fit.seats.iter().enumerate() {
         work.visit(1)?;
         for (label, &seat) in seats.iter().enumerate() {
@@ -406,38 +501,27 @@ fn labels(
                     {
                         continue;
                     }
-                    let mut clear = true;
-                    for wall in walls
-                        .boxes
-                        .iter()
-                        .chain(&walls.title)
-                        .chain(walls.markers.iter().map(|entry| &entry.2))
-                        .chain(fit.seats.iter().flatten().flatten())
-                    {
-                        work.visit(1)?;
-                        if overlaps(*wall, candidate) {
-                            clear = false;
-                            break;
+                    let scene = match &mut scene {
+                        Some(scene) => scene,
+                        slot @ None => slot.insert(CaptionScene::new(
+                            walls
+                                .boxes
+                                .iter()
+                                .copied()
+                                .chain(walls.title)
+                                .chain(walls.markers.iter().map(|entry| entry.2))
+                                .chain(fit.seats.iter().flatten().flatten().copied()),
+                            &[],
+                            wires.iter().enumerate().filter_map(|(edge, wire)| {
+                                wire.route.as_ref().map(|route| (edge, route))
+                            }),
+                            work,
+                        )?),
+                    };
+                    if scene.clear(candidate, None, None, work)? {
+                        if candidate != rect {
+                            scene.place(candidate, None, work)?;
                         }
-                    }
-                    if !clear {
-                        continue;
-                    }
-                    for wire in wires {
-                        if let Some(route) = &wire.route {
-                            for segment in route.points.windows(2) {
-                                work.visit(1)?;
-                                if blocks(candidate, point(segment[0]), point(segment[1])) {
-                                    clear = false;
-                                    break;
-                                }
-                            }
-                        }
-                        if !clear {
-                            break;
-                        }
-                    }
-                    if clear {
                         rect = candidate;
                         break;
                     }
@@ -1331,6 +1415,7 @@ fn rehome_detached_border_captions(
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     let gap = options.spacing.edge.max(4.0);
+    let mut scene = None;
     for index in 0..wires.len() {
         work.visit(1)?;
         if !wires[index].uses_caption_band() {
@@ -1450,50 +1535,25 @@ fn rehome_detached_border_captions(
                         {
                             continue;
                         }
-                        let mut clear_ok = true;
-                        for &wall in base_boxes
-                            .iter()
-                            .chain(title.iter())
-                            .chain(markers.iter().map(|entry| &entry.2))
-                        {
-                            work.visit(1)?;
-                            if overlaps(wall, footprint) {
-                                clear_ok = false;
-                                break;
-                            }
-                        }
-                        if !clear_ok {
-                            continue;
-                        }
-                        for (other_slot, &other_label) in label_boxes.iter().enumerate() {
-                            if other_slot == box_slot {
-                                continue;
-                            }
-                            work.visit(1)?;
-                            if overlaps(other_label, footprint) {
-                                clear_ok = false;
-                                break;
-                            }
-                        }
-                        if !clear_ok {
-                            continue;
-                        }
-                        for (other_idx, other_leg) in legs.iter().enumerate() {
-                            for (segment, seg) in other_leg.points.windows(2).enumerate() {
-                                work.visit(1)?;
-                                if !beside && other_idx == index && segment == host {
-                                    continue;
-                                }
-                                if blocks(footprint, point(seg[0]), point(seg[1])) {
-                                    clear_ok = false;
-                                    break;
-                                }
-                            }
-                            if !clear_ok {
-                                break;
-                            }
-                        }
-                        if clear_ok {
+                        let scene = match &mut scene {
+                            Some(scene) => scene,
+                            slot @ None => slot.insert(CaptionScene::new(
+                                base_boxes
+                                    .iter()
+                                    .copied()
+                                    .chain(title)
+                                    .chain(markers.iter().map(|entry| entry.2)),
+                                label_boxes,
+                                legs.iter().enumerate(),
+                                work,
+                            )?),
+                        };
+                        if scene.clear(
+                            footprint,
+                            Some(box_slot),
+                            (!beside).then_some((index, host)),
+                            work,
+                        )? {
                             chosen = Some(center);
                             break 'search;
                         }
@@ -1502,8 +1562,12 @@ fn rehome_detached_border_captions(
             }
         }
         if let Some(center) = chosen {
+            let rect = centered(center, size);
+            // Only the new box should block later captions. Preserve the original
+            // BVH and publish the moved footprint in the append-only index.
+            scene.as_mut().unwrap().place(rect, Some(box_slot), work)?;
             legs[index].label_center = Some(center);
-            label_boxes[box_slot] = centered(center, size);
+            label_boxes[box_slot] = rect;
         }
     }
     Ok(())
@@ -1841,6 +1905,61 @@ mod route_unit_tests {
         assert_eq!(legs[0].label_center, Some(boxes[0].center()));
         assert_ne!(boxes[0].center(), seat);
         boxes[0]
+    }
+
+    #[test]
+    fn caption_scene_drops_the_old_seat_and_ignores_only_the_host_segment() {
+        let rect = |x, y| Rect {
+            x,
+            y,
+            width: 10.0,
+            height: 10.0,
+        };
+        let old = rect(0.0, 0.0);
+        let new = rect(20.0, 0.0);
+        let route = EdgeGeometry {
+            points: vec![
+                RoutePoint::new(40.0, 45.0, Axis::Horizontal),
+                RoutePoint::new(60.0, 45.0, Axis::Horizontal),
+                RoutePoint::new(60.0, 70.0, Axis::Vertical),
+            ],
+            ports: (Side::Right, Side::Top),
+            label_center: None,
+            start_label_center: None,
+            end_label_center: None,
+            shared_bus: false,
+            corridor_clearance: 0.0,
+            reversed_for_ranking: false,
+        };
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut scene = CaptionScene::new(
+            std::iter::empty(),
+            &[old],
+            [(7, &route)].into_iter(),
+            &mut work,
+        )
+        .unwrap();
+        assert!(!scene.clear(old, None, None, &mut work).unwrap());
+        assert!(scene.clear(old, Some(0), None, &mut work).unwrap());
+        scene.place(new, Some(0), &mut work).unwrap();
+        assert!(scene.clear(old, None, None, &mut work).unwrap());
+        assert!(!scene.clear(new, None, None, &mut work).unwrap());
+        assert!(
+            !scene
+                .clear(rect(45.0, 40.0), None, None, &mut work)
+                .unwrap()
+        );
+        assert!(
+            scene
+                .clear(rect(45.0, 40.0), None, Some((7, 0)), &mut work)
+                .unwrap()
+        );
+        assert!(
+            !scene
+                .clear(rect(55.0, 40.0), None, Some((7, 0)), &mut work)
+                .unwrap()
+        );
     }
 
     #[test]
