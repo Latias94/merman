@@ -68,7 +68,7 @@ pub fn measure_xhtml_label_fragment_with_terminal_fonts(
 
 /// Lets a deliberately width-constrained card break an overwide plain XHTML word.
 /// Ordinary spaces and Unicode line-break opportunities still take precedence.
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "resources")]
 #[doc(hidden)]
 pub fn add_plain_xhtml_emergency_breaks(
     fragment: &str,

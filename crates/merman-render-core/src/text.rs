@@ -140,7 +140,7 @@ pub use markdown_label::{
     mermaid_markdown_to_xhtml_label_fragment, mermaid_markdown_wants_paragraph_wrap,
 };
 pub use whitespace::*;
-#[cfg(all(feature = "layout-shoal", feature = "xhtml-labels"))]
+#[cfg(all(feature = "resources", feature = "xhtml-labels"))]
 #[doc(hidden)]
 pub use xhtml_label::add_plain_xhtml_emergency_breaks;
 #[cfg(feature = "xhtml-labels")]

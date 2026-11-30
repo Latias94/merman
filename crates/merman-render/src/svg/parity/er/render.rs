@@ -3,7 +3,13 @@
 use crate::{DiagramFamilyId, Result, er::ErRoutes, model::ErDiagramLayout};
 use merman_model::{families::er::ErDiagramModel, presentation::PresentationConfig};
 use merman_render_core::{root_svg::RootedSvg, text::TextMeasurer};
-use merman_render_graph::er::{self, ErEntityThemePlan, ErSvgContext, ErSvgRoute};
+#[cfg(not(feature = "layout-shoal"))]
+use merman_render_graph::er::render_er_diagram_svg_model as write_er_svg;
+#[cfg(feature = "layout-shoal")]
+use merman_render_graph::er::render_er_diagram_svg_model_with_title_cutouts as write_er_svg;
+#[cfg(feature = "layout-shoal")]
+use merman_render_graph::er::{ErCanonicalEdge, ErCssBinding};
+use merman_render_graph::er::{ErEntityThemePlan, ErSvgContext, ErSvgRoute};
 use merman_theme_contract::v2::{Paint, Texture};
 
 use super::super::SvgExecution;
@@ -14,14 +20,14 @@ mod canonical;
 #[cfg(feature = "layout-shoal")]
 fn er_canonical_edge_painter<'a>(
     routes: &'a crate::graph_layout::canonical::CanonicalRoutes,
-    binding: &'a er::ErCssBinding,
+    binding: &'a ErCssBinding,
     work_meter: &'a crate::resources::OperationWorkMeter,
 ) -> impl for<'points> Fn(
     &merman_render_core::LayoutEdge,
     kurbo::Vec2,
     &roughr::core::RoughRandomness,
     &'points mut merman_render_core::route_paint::CanonicalPaintScratch,
-) -> Result<er::ErCanonicalEdge<'points>>
+) -> Result<ErCanonicalEdge<'points>>
 + 'a {
     move |edge, translation, randomness, scratch| {
         let painted = canonical::paint_edge(
@@ -33,7 +39,7 @@ fn er_canonical_edge_painter<'a>(
             randomness,
             scratch,
         )?;
-        Ok(er::ErCanonicalEdge {
+        Ok(ErCanonicalEdge {
             d: painted.d,
             points: painted.points,
             bounds: painted.bounds,
@@ -107,7 +113,7 @@ pub(crate) fn render_er_diagram_svg_model(
         include_edges: options.debug.include_edges,
         viewbox_padding: options.viewbox_padding,
     };
-    er::render_er_diagram_svg_model_with_title_cutouts(
+    write_er_svg(
         layout.svg_layout(),
         model,
         entity_theme,
