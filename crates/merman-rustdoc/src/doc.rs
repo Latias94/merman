@@ -1,6 +1,8 @@
 use crate::error::{Error, Result};
 use crate::options::{FailMode, Options, SourceMode};
-use crate::render::{RenderedDiagram, read_include_mmd, render_mermaid_diagram, source_preview};
+use crate::render::{
+    DiagramOrigin, RenderedDiagram, read_include_mmd, render_mermaid_diagram, source_preview,
+};
 use merman_doc::{BlockKind, SvgVariants};
 
 /// Prepare the lexical comment sugar before rustdoc's common indentation pass.
@@ -80,17 +82,28 @@ pub(crate) fn rewrite_document(source: &str, options: &Options, namespace: &str)
     let mut output = String::with_capacity(source.len());
     let mut copied = 0;
     for (index, block) in merman_doc::scan(source).into_iter().enumerate() {
-        output.push_str(&source[copied..block.span.start]);
+        let before = source.get(copied..block.span.start);
+        let original = source.get(block.span.clone());
+        let (Some(before), Some(original)) = (before, original) else {
+            return Err(Error::new("invalid Mermaid block range in Markdown"));
+        };
+        output.push_str(before);
         let rendered = (|| {
-            let diagram_source = match block.kind {
-                BlockKind::Mermaid(source) => source,
-                BlockKind::Include(path) => read_include_mmd(&path)?,
+            let (diagram_source, origin) = match block.kind {
+                BlockKind::Mermaid(source) => (source, DiagramOrigin::Inline),
+                BlockKind::Include(path) => {
+                    (read_include_mmd(&path, options)?, DiagramOrigin::Include)
+                }
                 BlockKind::Invalid(error) => return Err(Error::new(error.to_string())),
             };
-            let diagram = render_mermaid_diagram(&diagram_source, index, options, namespace)
-                .map_err(|err| {
-                    Error::new(format!("near `{}`: {err}", source_preview(&diagram_source)))
-                })?;
+            let diagram =
+                render_mermaid_diagram(&diagram_source, index, options, namespace, origin)
+                    .map_err(|err| match origin {
+                        DiagramOrigin::Inline => {
+                            Error::new(format!("near `{}`: {err}", source_preview(&diagram_source)))
+                        }
+                        DiagramOrigin::Include => err,
+                    })?;
             let variants = match &diagram {
                 RenderedDiagram::Single(svg) => SvgVariants::Single(svg),
                 RenderedDiagram::RustdocTheme { light, dark } => {
@@ -114,9 +127,7 @@ pub(crate) fn rewrite_document(source: &str, options: &Options, namespace: &str)
                 .with_trailing_boundary()
                 .write_html(&mut output, &html)
                 .map_err(|_| Error::new("failed to embed diagram in its Markdown container"))?,
-            Err(_) if options.fail == FailMode::KeepSource => {
-                output.push_str(&source[block.span.clone()])
-            }
+            Err(_) if options.fail == FailMode::KeepSource => output.push_str(original),
             Err(err) => {
                 return Err(Error::new(format!(
                     "Mermaid block at doc line {}, column {}: {err}",

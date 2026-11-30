@@ -38,15 +38,26 @@ fn proc_macro_accepts_only_selected_diagram_families() {
     ] {
         let source_path = temp.path().join(format!("{family}.rs"));
         let documentation = format!("```mermaid\n{source}```");
-        fs::write(
-            &source_path,
-            format!(
-                "#[merman_rustdoc::merman(theme = \"default\")]\n#[doc = {documentation:?}]\npub fn selected_diagram() {{}}\n"
-            ),
-        )
-        .unwrap();
+        let mut rust_source = format!(
+            "#[merman_rustdoc::merman(theme = \"default\")]\n#[doc = {documentation:?}]\npub fn selected_diagram() {{}}\n"
+        );
+        const INCLUDE_MARKER: &str = "INERT_FEATURE_SELECTION_FIXTURE";
+        if !selected {
+            let include_name = format!("{family}.mmd");
+            fs::write(
+                temp.path().join(&include_name),
+                format!("{source}%% {INCLUDE_MARKER}\n"),
+            )
+            .unwrap();
+            let include = format!("include_mmd!({include_name:?})");
+            rust_source.push_str(&format!(
+                "#[merman_rustdoc::merman(theme = \"default\")]\n#[doc = {include:?}]\npub fn included_diagram() {{}}\n"
+            ));
+        }
+        fs::write(&source_path, rust_source).unwrap();
         let output_dir = temp.path().join(format!("{family}-doc"));
         let output = Command::new(std::env::var_os("RUSTDOC").unwrap_or_else(|| "rustdoc".into()))
+            .env("CARGO_MANIFEST_DIR", temp.path())
             .arg("--edition=2024")
             .args(["--crate-name", family])
             .arg("--extern")
@@ -84,6 +95,13 @@ fn proc_macro_accepts_only_selected_diagram_families() {
                 stderr.contains(&format!("Unsupported diagram type: {diagram_type}")),
                 "unselected {family} must report its missing parser: {stderr}"
             );
+            assert!(
+                stderr.contains(&format!(
+                    "Enable the `diagram-{family}` or `all-diagrams` Cargo feature on the `merman-rustdoc` dependency."
+                )),
+                "included {family} must suggest its feature: {stderr}"
+            );
+            assert!(!stderr.contains(INCLUDE_MARKER), "{stderr}");
         }
     }
 }

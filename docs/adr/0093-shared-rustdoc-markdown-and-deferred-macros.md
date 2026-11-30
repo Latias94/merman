@@ -119,11 +119,10 @@ dedicated directory covers modifications, additions, deletions, and missing-file
 the first explicit rerun instruction requires retaining any other inputs previously covered by
 Cargo's default package-wide tracking.
 
-Paths are relative to the consumer's manifest, including cross-package or package-external inputs.
-A local include under `../shared/docs/diagrams` needs that directory watched by the consumer.
-Published crates must contain their required diagrams, accounting for package include allowlists;
-workspace-relative external inputs are not portable publication resources. CLI generation and
-freshness checks remain an alternative for committed documentation fragments.
+The resolved include must stay within the consumer's manifest directory and refer to a regular
+UTF-8 file within the configured source-byte limit. Published crates must contain their required
+diagrams, including when they use package include allowlists. CLI generation and freshness checks
+remain an alternative for committed documentation fragments that use shared workspace sources.
 
 Do not append source data to generated HTML or inject unrelated items to simulate file dependency
 tracking. The build-script contract keeps file invalidation with Cargo and rendering with the macro.
