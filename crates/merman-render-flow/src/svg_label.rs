@@ -9,6 +9,12 @@ pub use occurrence::{
     FlowchartSvgLabelRenderPlan, FlowchartSvgLabelSidecar, PendingFlowchartSvgLabels,
     PreparedFlowchartHtmlLabel, PreparedFlowchartMathLabel,
 };
+#[cfg(any(
+    feature = "layout-elk",
+    feature = "layout-grid",
+    feature = "layout-layered",
+    feature = "layout-shoal"
+))]
 pub(crate) use preparation::measure_flowchart_svg_label_for_layout_with_wrapping;
 pub use preparation::{
     FlowchartSvgLabelSidecarBuilder,

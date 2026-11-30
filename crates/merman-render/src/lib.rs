@@ -1957,16 +1957,13 @@ pub use resources::ZenumlComplexity;
 #[cfg(all(
     test,
     any(
+        feature = "diagram-agentflow",
         feature = "diagram-flowchart",
         feature = "diagram-swimlane",
         feature = "diagram-mindmap",
         feature = "diagram-wardley",
         feature = "diagram-xychart",
         all(feature = "diagram-class", feature = "layout-dagre"),
-        all(
-            feature = "diagram-agentflow",
-            any(feature = "layout-dagre", feature = "layout-elk"),
-        ),
         all(
             feature = "diagram-requirement",
             any(feature = "layout-dagre", feature = "layout-shoal"),
