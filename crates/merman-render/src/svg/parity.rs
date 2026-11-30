@@ -922,7 +922,7 @@ fn render_builtin_family_artifact_raw(
         }
         #[cfg(feature = "diagram-mindmap")]
         BuiltinFamilyArtifact::Mindmap(artifact) => {
-            mindmap::render_mindmap(artifact, effective_config, options)
+            mindmap::render_mindmap(artifact, effective_config, title, options)
         }
         #[cfg(feature = "diagram-state")]
         BuiltinFamilyArtifact::State(artifact) => state::render_state_diagram_svg_model(
