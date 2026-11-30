@@ -89,7 +89,7 @@ class StressMatrixTests(unittest.TestCase):
         manifest = json.loads((matrix.CORPUS / "manifest.json").read_text(encoding="utf-8"))
         cases = manifest["cases"]
         stress_cases = {f"S{number}" for number in range(41, 99)} - {"S49", "S65", "S80"}
-        stress_cases |= {"S49a", "S49b", "S65a", "S65b", "S80a", "S80b"}
+        stress_cases |= {"S49a", "S49b", "S65a", "S65b", "S80a", "S80b", "S114"}
         repros = {"R1", "R1b", "R1c", "R1d", "R2", "R2b", "R3", "R4c", "R5"}
         self.assertEqual(cases.keys(), stress_cases | repros | {"c4_8b_64c"})
         self.assertEqual(
@@ -100,10 +100,24 @@ class StressMatrixTests(unittest.TestCase):
         for first, second in (("S46", "S84"), ("S49a", "S49b"), ("R2", "R2b")):
             self.assertEqual(cases[first]["input"], cases[second]["input"])
             self.assertNotEqual(cases[first]["args"], cases[second]["args"])
-        for case in ("S44", "S92"):
-            args = cases[case]["args"]
-            self.assertIn("--fit-width", args)
-            self.assertEqual(args[args.index("--width") + 1], "420")
+        hard_widths = {
+            case_id: case["args"][case["args"].index("--width") + 1]
+            for case_id, case in cases.items()
+            if "--fit-width" in case["args"] and not case.get("fit_width_best_effort")
+        }
+        self.assertEqual(hard_widths, {"S41": "420", "S42": "480", "S44": "420", "S92": "420"})
+
+    def test_corpus_requires_stadium_coverage_for_all_witnesses(self):
+        cases = json.loads((matrix.CORPUS / "manifest.json").read_text(encoding="utf-8"))["cases"]
+        for case_id, stadiums in (("S46", ["Hub", "Sink"]), ("S51", ["S1"]),
+                                  ("S84", ["Hub", "Sink"]), ("S90", ["C"])):
+            with self.subTest(case=case_id):
+                case = cases[case_id]
+                self.assertEqual(case["audit"]["stadiums"], stadiums)
+                for check in ("stadium_height", "stadium_proportion"):
+                    self.assertEqual(case["required_coverage"][check], len(stadiums))
+        self.assertEqual(cases["S61"]["required_coverage"],
+                         {"stadium_height": 1, "stadium_proportion": 1})
 
     def test_renders_both_fonts_and_only_selected_pngs(self):
         exit_code, report = self.run_matrix("--case", "S42", "--case", "S49a", "--png")
@@ -132,12 +146,16 @@ class StressMatrixTests(unittest.TestCase):
         self.assertNotIn("--raster-fit-height", png["command"])
 
     def test_deterministic_filter_replays_the_complete_svg_corpus(self):
+        manifest = json.loads((matrix.CORPUS / "manifest.json").read_text(encoding="utf-8"))
+        cases = len(manifest["cases"])
+        constrained = len(manifest["constrained"])
         exit_code, report = self.run_matrix("--font-measurement", "deterministic")
         self.assertEqual(exit_code, 0)
         self.assertEqual(set(report["summary"]["svg"]), {"deterministic"})
-        self.assertEqual(report["summary"]["svg"]["deterministic"]["completed"], 71)
-        self.assertEqual(report["summary"]["constrained"], {"attempted": 9, "rendered": 9})
-        self.assertEqual(len(report["results"]), 80)
+        self.assertEqual(report["summary"]["svg"]["deterministic"]["completed"], cases)
+        self.assertEqual(report["summary"]["constrained"],
+                         {"attempted": constrained, "rendered": constrained})
+        self.assertEqual(len(report["results"]), cases + constrained)
         for row in report["results"]:
             self.assertEqual(row["font_measurement"], "deterministic")
             self.assertNotIn("--font-system", row["command"])

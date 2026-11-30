@@ -1,6 +1,6 @@
 use super::{anchors, frame, hints, previous_frame};
 use crate::graph_layout::ir::{Axis, MeasuredGraph, SolvedGraph};
-use crate::graph_layout::shoal_bridge;
+use crate::graph_layout::shoal_bridge::{self, GroupDirectionHint};
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::{
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub(crate) struct Constraints<'a> {
     pub(crate) flow_relative_nodes: &'a [(usize, Axis)],
-    pub(crate) width_turn_group_directions: &'a [(u32, merman_layout_shoal::Direction)],
+    pub(crate) width_turn_groups: &'a [GroupDirectionHint],
     pub(crate) split_incoming_ports: &'a [usize],
     pub(crate) edge_ports: &'a [(
         merman_layout_shoal::PortSideHint,
@@ -52,7 +52,7 @@ pub(crate) fn solve<'id>(
     };
     let scope_hints = shoal_bridge::ScopeHints {
         split_incoming_ports: constraints.split_incoming_ports,
-        width_turn_group_directions: constraints.width_turn_group_directions,
+        width_turn_groups: constraints.width_turn_groups,
         adaptive_centered_titles: constraints.adaptive_centered_titles,
     };
     let Some(execution) = execution else {

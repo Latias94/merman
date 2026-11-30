@@ -727,15 +727,21 @@ pub fn render_journey_svg(
                 &style.text
             }
         });
+        let native_caption = native_text.and_then(|text| {
+            usize::try_from(task.index)
+                .ok()
+                .and_then(|index| text.tasks.get(index))
+        });
+        let top_inset = native_caption.map_or(0.0, |caption| caption.top_inset);
         write_text_candidate(
             &mut out,
             &task.task,
             "task",
             JourneyTextBox {
                 x: task.x,
-                y: task.y,
+                y: task.y + top_inset,
                 width: task.width,
-                height: task.height,
+                height: task.height - top_inset,
             },
             JourneyTextStyle {
                 placement: render_settings.text_placement,
@@ -744,13 +750,7 @@ pub fn render_journey_svg(
                 native_weight: native.map(|style| style.label_weight),
                 section_colour,
                 native_fill: task_text_fill,
-                prepared_lines: native_text
-                    .and_then(|text| {
-                        usize::try_from(task.index)
-                            .ok()
-                            .and_then(|index| text.task_lines.get(index))
-                    })
-                    .map(Vec::as_slice),
+                prepared_lines: native_caption.map(|caption| caption.lines.as_slice()),
             },
             style.text_color(),
         )?;

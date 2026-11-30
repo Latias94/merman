@@ -38,6 +38,8 @@ mod theme;
 mod tidy_tree;
 
 #[doc(hidden)]
+pub use svg::render_mindmap_diagram_svg_for_target;
+#[doc(hidden)]
 pub use svg::render_mindmap_diagram_svg_with_title;
 pub use svg::{MindmapSvgContext, render_mindmap_diagram_svg};
 

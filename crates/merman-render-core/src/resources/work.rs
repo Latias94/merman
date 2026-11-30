@@ -766,15 +766,18 @@ impl OperationWorkMeter {
         if actual > reserved {
             return self.charge_svg_bytes(actual - reserved);
         }
+        self.release_svg_bytes(reserved - actual);
+        Ok(())
+    }
 
-        let released = reserved - actual;
+    /// Releases unused capacity even after a producer has failed or been cancelled.
+    pub(crate) fn release_svg_bytes(&self, released: usize) {
         if released != 0 {
             let previous = self
                 .projected_svg_bytes
                 .fetch_sub(released, std::sync::atomic::Ordering::Relaxed);
             debug_assert!(previous >= released);
         }
-        Ok(())
     }
 
     pub fn used(&self) -> usize {

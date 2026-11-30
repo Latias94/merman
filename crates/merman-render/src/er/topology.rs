@@ -2,6 +2,12 @@ use crate::{Error, Result, layout_work::OperationLayoutWorkControl};
 use merman_model::families::er::{ErDiagramModel, ErGroupMember, ErRenderTopology};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+fn bad_topology() -> Error {
+    Error::InvalidModel {
+        message: "ER source topology does not match the model occurrences".into(),
+    }
+}
+
 /// Resolve ambiguous source names before measuring boxes and sharing the layout with the painter.
 pub(crate) fn project(
     model: &ErDiagramModel,
@@ -11,9 +17,6 @@ pub(crate) fn project(
     if model.subgraphs.is_empty() {
         return Ok(None);
     }
-    let bad_topology = || Error::InvalidModel {
-        message: "ER source topology does not match the model occurrences".into(),
-    };
     if let Some(source) = source
         && (source.declared_entities.len() != model.entities.len()
             || source.group_members.len() != model.subgraphs.len()
@@ -32,14 +35,20 @@ pub(crate) fn project(
         by_alias.contains_key(id) || (declared(index) && by_alias.contains_key(name))
     };
     work.charge_adapter(model.entities.len())?;
-    if by_alias.len() == model.subgraphs.len()
+    let unique_names = by_alias.len() == model.subgraphs.len()
         && !model
             .entities
             .iter()
             .enumerate()
-            .any(|(index, (name, entity))| collides(index, name, &entity.id))
-    {
-        return Ok(None);
+            .any(|(index, (name, entity))| collides(index, name, &entity.id));
+    if unique_names {
+        match source {
+            None => return Ok(None),
+            Some(source) if group_membership_matches(model, source, &by_alias, work)? => {
+                return Ok(None);
+            }
+            Some(_) => {}
+        }
     }
 
     let mut by_entity_id = FxHashMap::default();
@@ -183,4 +192,40 @@ pub(crate) fn project(
     projected.relationships = relationships;
     projected.subgraphs = subgraphs;
     Ok(Some(projected))
+}
+
+fn group_membership_matches(
+    model: &ErDiagramModel,
+    source: &ErRenderTopology,
+    by_alias: &FxHashMap<&str, usize>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<bool> {
+    work.charge_adapter(model.subgraphs.len())?;
+    let mut declared_parents = vec![None; model.subgraphs.len()];
+    for (parent, members) in source.group_members.iter().enumerate() {
+        work.charge_adapter(members.len())?;
+        for &member in members {
+            if let ErGroupMember::Subgraph(child) = member {
+                let slot = declared_parents.get_mut(child).ok_or_else(bad_topology)?;
+                if slot.replace(parent).is_some() {
+                    return Err(bad_topology());
+                }
+            }
+        }
+    }
+
+    // The Mermaid-compatible member list also collects relationship endpoints. Compare
+    // the group aliases in it with the actual nesting captured by the parser.
+    for (parent, group) in model.subgraphs.iter().enumerate() {
+        work.charge_adapter(group.nodes.len())?;
+        for name in &group.nodes {
+            if let Some(&child) = by_alias.get(name.as_str())
+                && child != parent
+                && declared_parents[child].take() != Some(parent)
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(declared_parents.into_iter().all(|parent| parent.is_none()))
 }

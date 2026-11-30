@@ -2053,6 +2053,124 @@ fn upstream_gantt_milestone_transform(
     ))
 }
 
+fn canonical_sequence_actor_id(
+    node: roxmltree::Node<'_, '_>,
+    attribute: &str,
+    value: &str,
+) -> Option<String> {
+    let root = node.document().root_element();
+    if !root.has_tag_name("svg") || root.attribute("aria-roledescription") != Some("sequence") {
+        return None;
+    }
+    let diagram_id = root.attribute("id")?;
+    let scoped = value
+        .strip_prefix(diagram_id)
+        .and_then(|id| id.strip_prefix('-'));
+    let ordinal = |id: &str| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit());
+
+    if attribute == "id"
+        && let Some(local_id) = scoped
+    {
+        let occurrence = match (node.tag_name().name(), node.attribute("data-et")) {
+            ("line", Some("life-line")) if has_class_token(node, "actor-line") => {
+                local_id.strip_prefix("actor")
+            }
+            ("g", Some("participant")) => local_id.strip_prefix("root-"),
+            ("g", _) if has_class_token(node, "actorPopupMenu") => local_id
+                .strip_prefix("actor")
+                .and_then(|id| id.strip_suffix("_popup")),
+            _ => None,
+        };
+        if occurrence.is_some_and(ordinal) {
+            return Some(local_id.to_owned());
+        }
+    }
+
+    let glyph = match (node.tag_name().name(), attribute) {
+        ("line", "id" | "marker-end") => node.parent_element()?,
+        ("marker", "id") => node.parent_element()?.parent_element()?,
+        _ => return None,
+    };
+    if !glyph.has_tag_name("g")
+        || glyph.parent_element() != Some(root)
+        || glyph.attribute("name").is_none()
+        || !has_class_token(glyph, "actor-man")
+    {
+        return None;
+    }
+    let placement = if has_class_token(glyph, "actor-top") {
+        "-top"
+    } else if has_class_token(glyph, "actor-bottom") {
+        "-bottom"
+    } else {
+        return None;
+    };
+
+    if node.has_tag_name("line") && attribute == "id" {
+        let local_id = match scoped {
+            Some(local_id) => local_id.strip_suffix(placement)?,
+            None => value,
+        };
+        for role in ["actor-man-torso", "actor-man-arms"] {
+            if local_id.strip_prefix(role).is_some_and(ordinal) {
+                // Mermaid reuses its final actor counter throughout the mirrored row.
+                return Some(
+                    if placement == "-bottom" {
+                        role
+                    } else {
+                        local_id
+                    }
+                    .to_owned(),
+                );
+            }
+        }
+        return None;
+    }
+
+    let marker_id = if attribute == "marker-end" {
+        value.strip_prefix("url(#")?.strip_suffix(')')?
+    } else {
+        value
+    };
+    const CONTROL_MARKER: &str = "filled-head-control";
+    let local_id = marker_id.strip_prefix(diagram_id)?.strip_prefix('-')?;
+    if local_id != CONTROL_MARKER {
+        let index = local_id
+            .strip_prefix(CONTROL_MARKER)?
+            .strip_prefix('-')?
+            .strip_suffix(placement)?;
+        if !ordinal(index)
+            || root
+                .descendants()
+                .filter(|n| n.attribute("id") == Some(marker_id))
+                .take(2)
+                .count()
+                != 1
+        {
+            return None;
+        }
+    }
+    let definition = glyph
+        .children()
+        .filter(|child| child.has_tag_name("defs"))
+        .flat_map(|defs| defs.children())
+        .find(|child| child.has_tag_name("marker") && child.attribute("id") == Some(marker_id))?;
+    let marker_url = format!("url(#{marker_id})");
+    if (attribute == "id" && definition != node)
+        || !glyph.children().any(|child| {
+            child.has_tag_name("line") && child.attribute("marker-end") == Some(marker_url.as_str())
+        })
+    {
+        return None;
+    }
+    let canonical_id = format!("{diagram_id}-{CONTROL_MARKER}");
+    Some(if attribute == "marker-end" {
+        format!("url(#{canonical_id})")
+    } else {
+        canonical_id
+    })
+}
+
 fn build_node(
     n: roxmltree::Node<'_, '_>,
     mode: DomMode,
@@ -2475,6 +2593,14 @@ fn build_node(
                 {
                     val = normalized;
                 }
+            }
+
+            if mode != DomMode::Strict
+                && a.namespace().is_none()
+                && matches!(key.as_str(), "id" | "marker-end")
+                && let Some(normalized) = canonical_sequence_actor_id(n, &key, &val)
+            {
+                val = normalized;
             }
 
             if matches!(mode, DomMode::Parity | DomMode::ParityRoot)
@@ -3643,6 +3769,47 @@ mod tests {
         for unknown in ["", "unknown", "structural", "PARITY"] {
             assert!(unknown.parse::<DomMode>().is_err(), "mode={unknown:?}");
         }
+    }
+
+    #[test]
+    fn sequence_actor_identity_normalization_keeps_marker_ownership_and_strict_ids() {
+        let upstream = r##"<svg id="seq" aria-roledescription="sequence">
+            <g><line class="actor-line 200" data-et="life-line" id="actor0"/><g data-et="participant" id="root-1"/></g>
+            <g class="actorPopupMenu" id="actor1_popup"/>
+            <g name="A" class="actor-man actor-top"><line id="actor-man-torso0"/></g>
+            <g name="A" class="actor-man actor-bottom"><line id="actor-man-torso7"/></g>
+            <g name="C" class="actor-man actor-top"><defs><marker id="seq-filled-head-control"/></defs><line marker-end="url(#seq-filled-head-control)"/></g>
+            <g name="C" class="actor-man actor-bottom"><defs><marker id="seq-filled-head-control"/></defs><line marker-end="url(#seq-filled-head-control)"/></g>
+        </svg>"##;
+        let scoped = r##"<svg id="seq" aria-roledescription="sequence">
+            <g><line class="actor-line 200" data-et="life-line" id="seq-actor0"/><g data-et="participant" id="seq-root-1"/></g>
+            <g class="actorPopupMenu" id="seq-actor1_popup"/>
+            <g name="A" class="actor-man actor-top"><line id="seq-actor-man-torso0-top"/></g>
+            <g name="A" class="actor-man actor-bottom"><line id="seq-actor-man-torso0-bottom"/></g>
+            <g name="C" class="actor-man actor-top"><defs><marker id="seq-filled-head-control-1-top"/></defs><line marker-end="url(#seq-filled-head-control-1-top)"/></g>
+            <g name="C" class="actor-man actor-bottom"><defs><marker id="seq-filled-head-control-1-bottom"/></defs><line marker-end="url(#seq-filled-head-control-1-bottom)"/></g>
+        </svg>"##;
+        let wrong_owner = scoped.replace(
+            "url(#seq-filled-head-control-1-bottom)",
+            "url(#seq-filled-head-control-1-top)",
+        );
+        for mode in [DomMode::Structure, DomMode::Parity, DomMode::ParityRoot] {
+            let expected = dom_signature(upstream, mode, 3).unwrap();
+            assert_eq!(
+                expected,
+                dom_signature(scoped, mode, 3).unwrap(),
+                "{mode:?}"
+            );
+            assert_ne!(
+                expected,
+                dom_signature(&wrong_owner, mode, 3).unwrap(),
+                "{mode:?}"
+            );
+        }
+        assert_ne!(
+            dom_signature(upstream, DomMode::Strict, 3).unwrap(),
+            dom_signature(scoped, DomMode::Strict, 3).unwrap(),
+        );
     }
 
     #[test]

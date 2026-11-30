@@ -94,6 +94,38 @@ fn journey_native_measured_labels_wrap_and_survive_resvg() {
                 .any(|node| node.has_tag_name("foreignObject")),
             mode.is_some()
         );
+        let actor = raw
+            .descendants()
+            .find(|node| {
+                node.has_tag_name("circle")
+                    && node.attribute("class") == Some("actor-0")
+                    && node.first_element_child().is_some()
+            })
+            .unwrap();
+        let first_line = raw
+            .descendants()
+            .find(|node| node.has_tag_name("text") && node.attribute("class") == Some("task"))
+            .unwrap();
+        let number = |node: roxmltree::Node<'_, '_>, field| {
+            node.attribute(field).unwrap().parse::<f64>().unwrap()
+        };
+        let font_size = first_line
+            .attribute("style")
+            .unwrap()
+            .split(';')
+            .find_map(|rule| {
+                rule.trim()
+                    .strip_prefix("font-size: ")?
+                    .strip_suffix("px")?
+                    .parse::<f64>()
+                    .ok()
+            })
+            .unwrap();
+        let first_center =
+            number(first_line, "y") + number(first_line.first_element_child().unwrap(), "dy");
+        let actor_bottom = number(actor, "cy") + number(actor, "r") + 0.5;
+        assert!(first_center - font_size / 2.0 >= actor_bottom + 2.0);
+
         let safe = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
         let document = roxmltree::Document::parse(safe.svg().as_str()).unwrap();
         assert!(

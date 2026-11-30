@@ -7,7 +7,7 @@ use merman_render::resources::{
     RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
 
 fn kanban_root_font_size_css(svg: &str, diagram_id: &str) -> String {
     let document = roxmltree::Document::parse(svg).expect("valid Kanban SVG");
@@ -71,6 +71,33 @@ fn parse_layout_and_render(source: &str) -> (KanbanDiagramLayout, String) {
     let artifact = family::prepare(&parsed, &LayoutOptions::default(), session)
         .expect("prepare Kanban layout");
     render_kanban_artifact(artifact).expect("render Kanban SVG")
+}
+
+fn parse_native_layout_and_render(source: &str) -> (KanbanDiagramLayout, String) {
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .expect("parse native Kanban")
+        .expect("detect native Kanban")
+        .into_presentation();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .expect("compile native Kanban theme");
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .expect("start native Kanban render session");
+    render_kanban_artifact(family::prepare(&parsed, &LayoutOptions::default(), session).unwrap())
+        .expect("render native Kanban SVG")
+}
+
+fn translate_x(node: roxmltree::Node<'_, '_>) -> f64 {
+    node.attribute("transform")
+        .expect("Kanban label transform")
+        .trim_start_matches("translate(")
+        .split_once(',')
+        .expect("Kanban label translation")
+        .0
+        .parse()
+        .expect("Kanban label x translation")
 }
 
 fn try_render_kanban_svg_with_resource_policy(
@@ -138,6 +165,190 @@ fn kanban_family_svg_accepts_exact_max_svg_bytes_and_rejects_one_byte_less() {
         resource_override.id == ResourceLimitId::MaxSvgBytes
             && resource_override.value == below_exact
     }));
+}
+
+#[test]
+fn kanban_native_metadata_labels_use_separate_measurable_svg_columns() {
+    let source = concat!(
+        "kanban\n",
+        "  ready[Ready]\n",
+        "    task[Release candidate]@{ ticket: 'PLATFORM-RELEASE-1234', ",
+        "assigned: 'Alexandria van der Meer', priority: 'High' }\n",
+    );
+    let (layout, svg) = parse_native_layout_and_render(source);
+    let document = roxmltree::Document::parse(&svg).expect("valid native Kanban SVG");
+    assert!(
+        !document
+            .descendants()
+            .any(|node| node.has_tag_name("foreignObject")),
+        "native Kanban labels must be portable SVG text: {svg}"
+    );
+    let card = document
+        .descendants()
+        .find(|node| node.attribute("id") == Some("kanban-markdown-task"))
+        .expect("native Kanban card");
+    let labels = card
+        .children()
+        .filter(|node| node.attribute("class") == Some("label"))
+        .collect::<Vec<_>>();
+    assert_eq!(labels.len(), 3);
+    assert!(
+        translate_x(labels[2]) >= 0.0,
+        "assigned metadata must start after the ticket column: {svg}"
+    );
+    assert!(
+        labels
+            .iter()
+            .all(|label| { label.descendants().any(|node| node.has_tag_name("text")) })
+    );
+    assert!(layout.items[0].height > 50.0);
+}
+
+#[test]
+fn kanban_native_multiline_metadata_reserves_its_full_detail_height() {
+    let source = concat!(
+        "kanban\n",
+        "  ready[Ready]\n",
+        "    task[Ship release]@{ ticket: 'REL-123', ",
+        "assigned: 'Alexandria<br/>QA<br/>Release lead<br/>Operations' }\n",
+    );
+    let (layout, svg) = parse_native_layout_and_render(source);
+    let document = roxmltree::Document::parse(&svg).expect("valid native Kanban SVG");
+    let card = document
+        .descendants()
+        .find(|node| node.attribute("id") == Some("kanban-markdown-task"))
+        .expect("native Kanban card");
+    let rect = card
+        .children()
+        .find(|node| node.has_tag_name("rect"))
+        .expect("native Kanban card rectangle");
+    let card_height: f64 = rect.attribute("height").unwrap().parse().unwrap();
+    assert_eq!(card_height, layout.items[0].height);
+    assert!(
+        card_height >= 120.0,
+        "four metadata rows need their full detail slot: {card_height}\n{svg}"
+    );
+    let assigned = card
+        .children()
+        .filter(|node| node.attribute("class") == Some("label"))
+        .nth(2)
+        .expect("assigned metadata label");
+    assert_eq!(
+        assigned
+            .descendants()
+            .filter(|node| node.has_tag_name("tspan"))
+            .count(),
+        4,
+        "native metadata rows must be emitted as SVG tspans"
+    );
+}
+
+#[test]
+fn kanban_native_breaks_only_at_xhtml_boundaries_and_wraps_visible_text() {
+    let source = concat!(
+        "kanban\n",
+        "  ready[Ready]\n",
+        "    task[Fix `<br>` and `&lt;br/&gt;` handling]@{ ",
+        "assigned: '<p>Alice</p>Bob<h1>Sprint 1</h1><DIV>Tasks</DIV>' }\n",
+    );
+    let (_, svg) = parse_native_layout_and_render(source);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let card = doc
+        .descendants()
+        .find(|node| node.attribute("id") == Some("kanban-markdown-task"))
+        .unwrap();
+    let mut labels = card
+        .children()
+        .filter(|node| node.attribute("class") == Some("label"));
+    let lines = |label: roxmltree::Node<'_, '_>| {
+        label
+            .descendants()
+            .filter(|node| node.has_tag_name("tspan"))
+            .map(|row| row.text().unwrap_or("").to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        lines(labels.next().unwrap()).join(" "),
+        "Fix `<br>` and `<br/>` handling"
+    );
+    assert_eq!(
+        lines(labels.nth(1).unwrap()),
+        ["Alice", "Bob", "Sprint 1", "Tasks"]
+    );
+
+    let (_, classic) = parse_layout_and_render(source);
+    let classic = roxmltree::Document::parse(&classic).unwrap();
+    assert!(
+        classic
+            .descendants()
+            .any(|node| node.has_tag_name("foreignObject"))
+    );
+    assert!(
+        classic
+            .descendants()
+            .filter_map(|node| node.text())
+            .any(|text| text.contains("`<br>` and `<br/>`"))
+    );
+}
+
+#[test]
+fn kanban_native_multiline_column_heading_clears_accent_and_first_card() {
+    let source = "kanban\n  ready[Ready<br/>to ship]\n    task[Release candidate]\n";
+    let (layout, svg) = parse_native_layout_and_render(source);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let accent = doc
+        .descendants()
+        .find(|node| node.attribute("class") == Some("kanban-column-accent"))
+        .unwrap();
+    let heading = doc
+        .descendants()
+        .find(|node| node.attribute("class") == Some("cluster-label"))
+        .unwrap();
+    let number =
+        |node: roxmltree::Node<'_, '_>, name| node.attribute(name).unwrap().parse::<f64>().unwrap();
+    let accent_bottom = number(accent, "y1") + number(accent, "stroke-width") / 2.0;
+    let heading_top: f64 = heading
+        .attribute("transform")
+        .unwrap()
+        .split_once(',')
+        .unwrap()
+        .1
+        .trim()
+        .trim_end_matches(')')
+        .parse()
+        .unwrap();
+    assert!(heading_top > accent_bottom);
+    let rows: Vec<_> = heading
+        .descendants()
+        .filter(|node| node.has_tag_name("tspan"))
+        .collect();
+    assert_eq!(
+        rows.iter().filter_map(|row| row.text()).collect::<Vec<_>>(),
+        ["Ready", "to ship"]
+    );
+    let first_card = &layout.items[0];
+    let card_top = first_card.center_y - first_card.height / 2.0;
+    let last_baseline = heading_top + number(rows[0], "dy") + number(rows[1], "dy");
+    assert!(card_top > last_baseline + 0.25 * number(rows[1], "dy"));
+    assert!(
+        layout.sections[0].rect_y + layout.sections[0].rect_height > card_top + first_card.height
+    );
+}
+
+#[test]
+fn kanban_mermaid_labels_keep_the_pinned_html_terminal() {
+    let source = concat!(
+        "kanban\n",
+        "  ready[Ready]\n",
+        "    task[Release candidate]@{ ticket: 'REL-123', assigned: 'Alex' }\n",
+    );
+    let (_, svg) = parse_layout_and_render(source);
+    assert!(svg.contains("<foreignObject "), "{svg}");
+    assert!(
+        svg.contains("<p>Release candidate</p>"),
+        "classic Kanban labels keep their HTML source terminal: {svg}"
+    );
+    assert!(!svg.contains("<text class=\"nodeLabel\""), "{svg}");
 }
 
 #[test]

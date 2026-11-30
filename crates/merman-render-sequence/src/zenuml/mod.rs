@@ -1,5 +1,6 @@
 //! Headless ZenUML geometry derived from the selected ZenUML Core SVG pipeline.
 
+mod icon_ids;
 mod native_theme;
 mod svg;
 mod theme;

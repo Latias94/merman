@@ -1,7 +1,7 @@
 use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 
-use kurbo::{BezPath, PathEl, Rect, RoundedRect, RoundedRectRadii, Shape};
+use kurbo::{BezPath, PathEl, Point, Rect, RoundedRect, RoundedRectRadii, Shape};
 use merman_model::families::xy_chart::{
     XyChartAxisModel, XyChartDiagramRenderModel, XyChartPlotType,
 };
@@ -12,6 +12,9 @@ use merman_render_core::{
     root_svg,
     svg_css::SvgId,
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
+    text::{
+        DeterministicTextMeasurer, TextMeasurer, TextStyle, svg_title_bbox_vertical_extents_px,
+    },
     theme_svg::{data_pattern, elevation as elevation_svg},
     xml::{escape_attr_display, escape_xml},
 };
@@ -20,8 +23,11 @@ use rustc_hash::FxHashMap;
 
 use super::{
     XY_CHART_DATA_LABEL_INSET_PX, XyChartDiagramLayout, XyChartDrawableElem, XyChartRectData,
-    XyChartStyle, XyChartTextRole, rect_data_labels,
+    XyChartStyle, XyChartTextRole, labels::native_bar_data_labels, layout::bar_baseline_value,
+    rect_data_labels,
 };
+
+const BAR_LABEL_RASTER_OUTSET_PX: f64 = 1.0;
 
 /// The host state used to emit the complete XYChart document.
 pub struct XyChartSvgContext<'a> {
@@ -79,16 +85,12 @@ fn bar_outline(
     index: usize,
     radius: f64,
 ) -> BezPath {
-    let value = model.plots.get(plot).and_then(|plot| plot.data.get(index));
-    let toward_top_or_right = match (&model.y_axis, value.and_then(|(_, value)| *value)) {
-        (XyChartAxisModel::Linear { min, max, .. }, Some(value)) => {
-            let (start, end) = (min.unwrap_or(0.0), max.unwrap_or(1.0));
-            // Use zero when the value axis contains it, or the nearest domain endpoint.
-            let baseline = 0.0_f64.max(start.min(end)).min(start.max(end));
-            (value >= baseline) != (start > end)
-        }
-        _ => true,
-    };
+    let value = model
+        .plots
+        .get(plot)
+        .and_then(|plot| plot.data.get(index))
+        .and_then(|(_, value)| *value);
+    let toward_top_or_right = bar_toward_top_or_right(&model.y_axis, value);
     let radii = match (model.orientation == "horizontal", toward_top_or_right) {
         (true, true) => RoundedRectRadii::new(0.0, radius, radius, 0.0),
         (true, false) => RoundedRectRadii::new(radius, 0.0, 0.0, radius),
@@ -99,6 +101,100 @@ fn bar_outline(
         .path_elements(0.1)
         .filter(|element| !matches!(element, PathEl::CurveTo(a, b, c) if a == b && b == c))
         .collect()
+}
+
+fn bar_toward_top_or_right(axis: &XyChartAxisModel, value: Option<f64>) -> bool {
+    if let (XyChartAxisModel::Linear { min, max, .. }, Some(value)) = (axis, value) {
+        let (start, end) = (min.unwrap_or(0.0), max.unwrap_or(1.0));
+        (value >= bar_baseline_value((start, end))) != (start > end)
+    } else {
+        true
+    }
+}
+
+struct BarLabelSeat {
+    at: Point,
+    anchor: &'static str,
+    baseline: &'static str,
+}
+
+impl BarLabelSeat {
+    fn new(bar: &XyChartRectData, horizontal: bool, positive_end: bool, outside: bool) -> Self {
+        let inset = if outside {
+            -XY_CHART_DATA_LABEL_INSET_PX
+        } else {
+            XY_CHART_DATA_LABEL_INSET_PX
+        };
+        if horizontal {
+            let x = if positive_end {
+                bar.x + bar.width - inset
+            } else {
+                bar.x + inset
+            };
+            Self {
+                at: Point::new(x, bar.y + bar.height / 2.0),
+                anchor: if outside == positive_end {
+                    "start"
+                } else {
+                    "end"
+                },
+                baseline: "middle",
+            }
+        } else {
+            let y = if positive_end {
+                bar.y + inset
+            } else {
+                bar.y + bar.height - inset
+            };
+            Self {
+                at: Point::new(bar.x + bar.width / 2.0, y),
+                anchor: "middle",
+                baseline: if outside == positive_end {
+                    "auto"
+                } else {
+                    "hanging"
+                },
+            }
+        }
+    }
+
+    fn bounds(&self, text: &str, style: &TextStyle, measurer: &dyn TextMeasurer) -> Option<Rect> {
+        let (left, right) = measurer.measure_svg_text_bbox_x_with_ascii_overhang(text, style);
+        let center = if self.anchor == "middle" {
+            self.at.x
+        } else {
+            let half = measurer.measure_svg_text_computed_length_px(text, style) / 2.0;
+            self.at.x + if self.anchor == "start" { half } else { -half }
+        };
+        let height = measurer.measure_svg_raw_text_bbox_height_px(text, style);
+        let size = style.font_size;
+        let (offset, fallback) = match self.baseline {
+            "middle" => (
+                measurer.measure_svg_raw_text_middle_bbox_y_offset_px(text, style),
+                (-height / 2.0, height / 2.0),
+            ),
+            "hanging" => (
+                measurer.measure_svg_raw_text_hanging_bbox_y_offset_px(text, style),
+                (-size / 4.0, height.max(size)),
+            ),
+            _ => {
+                let (ascent, descent) = svg_title_bbox_vertical_extents_px(style);
+                (
+                    measurer.measure_svg_raw_text_bbox_y_offset_px(text, style),
+                    (-ascent, descent),
+                )
+            }
+        };
+        let (top, bottom) = offset.map_or(fallback, |offset| (offset, offset + height));
+        let bounds = Rect::new(
+            center - left,
+            self.at.y + top,
+            center + right,
+            self.at.y + bottom,
+        )
+        .inflate(BAR_LABEL_RASTER_OUTSET_PX, BAR_LABEL_RASTER_OUTSET_PX);
+        bounds.is_finite().then_some(bounds)
+    }
 }
 
 fn write_native_chart_defs(
@@ -221,6 +317,23 @@ pub fn render_xychart_svg(
     style: &XyChartStyle,
     context: &XyChartSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
+    render_xychart_svg_with_measurer(
+        layout,
+        model,
+        style,
+        context,
+        &DeterministicTextMeasurer::default(),
+    )
+}
+
+#[doc(hidden)]
+pub fn render_xychart_svg_with_measurer(
+    layout: &XyChartDiagramLayout,
+    model: &XyChartDiagramRenderModel,
+    style: &XyChartStyle,
+    context: &XyChartSvgContext<'_>,
+    measurer: &dyn TextMeasurer,
+) -> Result<root_svg::RootedSvg> {
     let typography_theme = &style.typography;
     let native = context.native_theme;
 
@@ -289,6 +402,7 @@ pub fn render_xychart_svg(
     } else {
         None
     };
+    let mut view_box = Rect::new(0.0, 0.0, layout.width, layout.height);
     // Build the `.main` group as an ordered DOM tree, matching Mermaid's D3 `getGroup()` behavior.
     let mut arena: Vec<Node> = Vec::with_capacity(layout.drawables.len().saturating_mul(4) + 2);
     arena.push(node("g"));
@@ -383,17 +497,13 @@ pub fn render_xychart_svg(
                 }
 
                 // Mermaid emits data labels for every rectangle group, including legend markers.
-                if let Some((show_data_label_outside_bar, data_label_color)) = &data_label_config {
+                if let Some((outside_bar, data_label_color)) = data_label_config {
                     let native_fill_ink = native
-                        .filter(|theme| {
-                            !*show_data_label_outside_bar && !theme.form.chart.bar_wireframe
-                        })
+                        .filter(|theme| !outside_bar && !theme.form.chart.bar_wireframe)
                         .zip(bar_plot_index)
                         .map(|(theme, plot)| theme.data.fill_ink(plot).to_string());
-                    let data_label_color = native_fill_ink.as_deref().unwrap_or(data_label_color);
-                    let bar_data_label_inset_px = XY_CHART_DATA_LABEL_INSET_PX;
                     let native_series = native.and(bar_series);
-                    let native_labels = if let Some(series) = native_series {
+                    let labels = if let Some(series) = native_series {
                         context.work_meter.charge_emit_work(series.data.len())?;
                         Some(
                             series
@@ -411,65 +521,58 @@ pub fn render_xychart_svg(
                     } else {
                         None
                     };
-                    let labels = rect_data_labels(
-                        data,
-                        native_labels.as_deref().unwrap_or(&layout.label_data),
-                        &layout.chart_orientation,
-                    );
-                    let valid_items = labels.items;
-                    let uniform = labels.font_size;
-
-                    if !valid_items.is_empty() {
-                        if layout.chart_orientation == "horizontal" {
-                            for item in &valid_items {
-                                let mut t = node("text");
-                                let x = if *show_data_label_outside_bar {
-                                    item.rect.x + item.rect.width + bar_data_label_inset_px
-                                } else {
-                                    item.rect.x + item.rect.width - bar_data_label_inset_px
-                                };
-                                t.attr("x", fmt_xy(x));
-                                t.attr("y", fmt_xy(item.rect.y + item.rect.height / 2.0));
-                                t.attr(
-                                    "text-anchor",
-                                    if *show_data_label_outside_bar {
-                                        "start"
-                                    } else {
-                                        "end"
-                                    },
-                                );
-                                t.attr("dominant-baseline", "middle");
-                                t.attr("fill", data_label_color);
-                                t.attr("font-size", format!("{}px", fmt_xy(uniform)));
-                                t.text = Some(escape_xml(item.label));
-                                push_child(&mut arena, parent, t);
-                            }
+                    let labels = match &labels {
+                        Some(labels) => {
+                            native_bar_data_labels(data, labels, &layout.chart_orientation)
+                        }
+                        None => {
+                            rect_data_labels(data, &layout.label_data, &layout.chart_orientation)
+                        }
+                    };
+                    let mut bounds_style = native_series.map(|_| TextStyle {
+                        font_family: Some(typography_theme.common_css().font_family().to_owned()),
+                        ..Default::default()
+                    });
+                    for item in labels.items {
+                        let zero_span =
+                            native_series.is_some() && item.is_zero_span_bar(horizontal);
+                        let outside = outside_bar || zero_span;
+                        let fill = if outside {
+                            data_label_color
                         } else {
-                            let y_offset = bar_data_label_inset_px;
-                            for item in &valid_items {
-                                let mut t = node("text");
-                                t.attr("x", fmt_xy(item.rect.x + item.rect.width / 2.0));
-                                let y = if *show_data_label_outside_bar {
-                                    item.rect.y - y_offset
-                                } else {
-                                    item.rect.y + y_offset
-                                };
-                                t.attr("y", fmt_xy(y));
-                                t.attr("text-anchor", "middle");
-                                t.attr(
-                                    "dominant-baseline",
-                                    if *show_data_label_outside_bar {
-                                        "auto"
-                                    } else {
-                                        "hanging"
-                                    },
-                                );
-                                t.attr("fill", data_label_color);
-                                t.attr("font-size", format!("{}px", fmt_xy(uniform)));
-                                t.text = Some(escape_xml(item.label));
-                                push_child(&mut arena, parent, t);
+                            native_fill_ink.as_deref().unwrap_or(data_label_color)
+                        };
+                        let font_size = if zero_span && labels.font_size == 0.0 {
+                            native
+                                .expect("native zero-span bar")
+                                .typography
+                                .base_size_px
+                        } else {
+                            labels.font_size
+                        };
+                        let positive_end = native_series.is_none()
+                            || bar_toward_top_or_right(&model.y_axis, item.label.parse().ok());
+                        let seat = BarLabelSeat::new(item.rect, horizontal, positive_end, outside);
+                        if outside
+                            && font_size > 0.0
+                            && !item.label.is_empty()
+                            && let Some(style) = &mut bounds_style
+                        {
+                            style.font_size = font_size;
+                            context.work_meter.charge_emit_work(item.label.len())?;
+                            if let Some(bounds) = seat.bounds(item.label, style, measurer) {
+                                view_box = view_box.union(bounds);
                             }
                         }
+                        let mut t = node("text");
+                        t.attr("x", fmt_xy(seat.at.x));
+                        t.attr("y", fmt_xy(seat.at.y));
+                        t.attr("text-anchor", seat.anchor);
+                        t.attr("dominant-baseline", seat.baseline);
+                        t.attr("fill", fill);
+                        t.attr("font-size", format!("{}px", fmt_xy(font_size)));
+                        t.text = Some(escape_xml(item.label));
+                        push_child(&mut arena, parent, t);
                     }
                 }
             }
@@ -552,24 +655,18 @@ pub fn render_xychart_svg(
     }
 
     let mut out = BoundedSvgOutput::new(context.work_meter);
-    let root_bounds = if let Some(theme) = native.filter(|theme| theme.elevation != Elevation::Flat)
-    {
-        let bounds = bar_surfaces(layout).fold(
-            Rect::new(0.0, 0.0, layout.width, layout.height),
-            |bounds, (_, _, bar)| {
-                let bar = Rect::new(bar.x, bar.y, bar.x + bar.width, bar.y + bar.height);
-                bounds.union(elevation_svg::bounds(&theme.elevation, bar))
-            },
-        );
-        root_svg::DiagramBounds::from_view_box(
-            bounds.x0,
-            bounds.y0,
-            bounds.width(),
-            bounds.height(),
-        )
-    } else {
-        root_svg::DiagramBounds::from_view_box(0.0, 0.0, layout.width, layout.height)
-    };
+    if let Some(theme) = native.filter(|theme| theme.elevation != Elevation::Flat) {
+        view_box = bar_surfaces(layout).fold(view_box, |bounds, (_, _, bar)| {
+            let bar = Rect::new(bar.x, bar.y, bar.x + bar.width, bar.y + bar.height);
+            bounds.union(elevation_svg::bounds(&theme.elevation, bar))
+        });
+    }
+    let root_bounds = root_svg::DiagramBounds::from_view_box(
+        view_box.x0,
+        view_box.y0,
+        view_box.width(),
+        view_box.height(),
+    );
     let root_spec = root_svg::RootViewportSpec::responsive(root_bounds);
     let mut root_chrome = root_svg::RootChrome::new(diagram_id, "xychart");
     root_chrome.aria_labelledby = aria_labelledby.as_deref();

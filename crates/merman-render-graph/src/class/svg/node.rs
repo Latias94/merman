@@ -370,16 +370,14 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
 
     let (fill_d, stroke_d) = if hand_drawn {
         class_rough_hachure_rect_paths(
-            left,
-            top,
-            w,
-            h,
+            [left, top, w, h],
             ctx.node_fill,
             ctx.node_stroke,
             ctx.node_stroke_width.parse::<f32>().unwrap_or(1.3),
             ctx.node_stroke_dasharray,
             ctx.work_meter,
             &rough_seed,
+            backed_hand_drawn,
             ctx.compact_rough,
         )
         .unwrap_or_else(|| {
@@ -565,18 +563,14 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
     let gap = padding;
     let members_rows = node.members.len();
     let methods_rows = node.methods.len();
-    let render_extra_box = members_rows == 0 && methods_rows == 0 && !ctx.hide_empty_members_box;
-    let content_bbox_height = if render_extra_box {
-        (geometry.h - 4.0 * padding).max(0.0)
-    } else if members_rows == 0 && methods_rows == 0 {
-        (geometry.h - padding).max(0.0)
-    } else {
-        (geometry.h - 2.0 * padding).max(0.0)
-    };
+    let empty = members_rows == 0 && methods_rows == 0;
+    let render_extra_box = empty && !ctx.hide_empty_members_box;
+    let content_bbox_height =
+        (geometry.h - vertical_box_padding(padding, empty, render_extra_box)).max(0.0);
     let content_top = -content_bbox_height / 2.0;
     let text_translate_y = if render_extra_box {
         content_top
-    } else if members_rows == 0 && methods_rows == 0 {
+    } else if empty {
         content_top + padding * 1.5
     } else {
         content_top + padding
@@ -897,6 +891,16 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
     }
 }
 
+fn vertical_box_padding(padding: f64, empty: bool, render_extra_box: bool) -> f64 {
+    if render_extra_box {
+        4.0 * padding
+    } else if empty {
+        padding
+    } else {
+        2.0 * padding
+    }
+}
+
 pub(super) fn render_class_svg_node_body<O: SvgOutput>(
     state: ClassNodeRenderState<'_, O>,
     position: ClassNodeRenderPosition,
@@ -1040,18 +1044,23 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
     let mut bbox_h = bbox.height().max(0.0);
     let members_rows = node.members.len();
     let methods_rows = node.methods.len();
-    if members_rows == 0 && methods_rows == 0 {
+    let empty = members_rows == 0 && methods_rows == 0;
+    if empty {
         bbox_h += gap;
     } else if members_rows > 0 && methods_rows == 0 {
         bbox_h += gap * 2.0;
     }
     let x = -bbox_w / 2.0;
+    let render_extra_box = empty && !ctx.hide_empty_members_box;
+    if ctx.uses_canonical_routes {
+        // A taller port face leaves room below the content. The heading keeps its measured
+        // height and stays attached to the top of the class shell.
+        bbox_h = bbox_h.max(geometry.h - vertical_box_padding(padding, empty, render_extra_box));
+    }
     let y = -bbox_h / 2.0;
-
-    let render_extra_box = members_rows == 0 && methods_rows == 0 && !ctx.hide_empty_members_box;
     let adjust_term = if render_extra_box {
         padding
-    } else if members_rows == 0 && methods_rows == 0 {
+    } else if empty {
         -padding / 2.0
     } else {
         0.0

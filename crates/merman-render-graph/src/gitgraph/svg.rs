@@ -1301,6 +1301,7 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                     } else {
                         c.pos - max_w / 2.0 - PX / 2.0
                     };
+                    let right = stack_size.lr_right_edge(c.pos_with_offset);
                     let points = format!(
                         "{} {} {} {} {} {} {} {} {} {} {} {}",
                         fmt(tip_x),
@@ -1309,9 +1310,9 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                         fmt(ly - PY),
                         fmt(c.pos_with_offset - max_w / 2.0 - PX),
                         fmt(ly - h2 - PY),
-                        fmt(c.pos_with_offset + max_w / 2.0 + PX),
+                        fmt(right),
                         fmt(ly - h2 - PY),
-                        fmt(c.pos_with_offset + max_w / 2.0 + PX),
+                        fmt(right),
                         fmt(ly + h2 + PY),
                         fmt(c.pos_with_offset - max_w / 2.0 - PX),
                         fmt(ly + h2 + PY)

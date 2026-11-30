@@ -24,7 +24,7 @@ use merman_layout_shoal::{WidthPolicy, card_grid};
 use merman_model::families::c4::{C4DiagramModel, C4LayoutConfig, C4RowPreferences};
 use merman_render_core::graph_layout::shoal::{Placement, project_input, project_output};
 use merman_render_core::rough_svg::{constrained_rough_edge_with_geometry, operation_randomness};
-use merman_render_graph::c4::{C4RoutedGeometry, C4RoutedRelation};
+use merman_render_graph::c4::{C4RoutedBoundaryTitle, C4RoutedGeometry, C4RoutedRelation};
 use merman_theme_contract::v2::EdgeStyle;
 use rustc_hash::FxHashMap;
 use serde_json::Value;
@@ -298,11 +298,11 @@ pub(crate) fn layout_c4_shoal(
     let mut boundaries = Vec::with_capacity(boundary_count);
     let mut title_centers = Vec::with_capacity(boundary_count);
     for (ordinal, boundary) in model.boundaries.iter().enumerate() {
-        let (layout, _) = prepare_c4_boundary_layout(boundary, title_width, &measure)?;
+        let (mut layout, _) = prepare_c4_boundary_layout(boundary, title_width, &measure)?;
         let title = if boundary.parent_boundary.is_empty() {
             None
         } else {
-            title_ink(&layout, &measure)?
+            title_ink(&mut layout, &measure)?
         };
         if group_indices.contains_key(boundary.alias.as_str()) {
             let height = title.map_or(0.0, |ink| ink.height());
@@ -575,21 +575,24 @@ pub(crate) fn layout_c4_shoal(
     }
     if record_shafts {
         let shafts = labels::ShaftIndex::new(&shafts, stroke_outset, &mut work)?;
-        // TopAuto may choose a side even when its top face is uncrowded. Restore the
-        // center when the *painted* route leaves room for the full title and marker wings.
         work.charge_adapter(solved.groups.len())?;
         for group in &mut solved.groups {
             let Some(title) = &mut group.title else {
                 continue;
             };
             let center = group.rect.center().x;
-            if title.x != center {
-                let ink =
-                    kurbo::Rect::from_center_size((center, title.y), (title.width, title.height));
-                if !shafts.intersects(ink, &mut work)? {
-                    title.x = center;
-                }
-            }
+            let inset = (title.y - title.height / 2.0 - group.rect.y).max(0.0);
+            let left = (group.rect.x + inset + title.width / 2.0).min(center);
+            let right = center + (center - left);
+            // Preserve a clear center or the side preferred by the port planner in a tie.
+            let sides = if title.x > center {
+                [right, left]
+            } else {
+                [left, right]
+            };
+            let candidates = [center, sides[0], sides[1]]
+                .map(|x| kurbo::Rect::from_center_size((x, title.y), (title.width, title.height)));
+            (title.x, group.title_struck) = shafts.title_position(candidates, &mut work)?;
         }
         if check_labels {
             let wall_count = work.checked_mul(solved.groups.len(), 5)?;
@@ -664,7 +667,7 @@ pub(crate) fn layout_c4_shoal(
         shape.x = center.x - shape.width / 2.0 - dx;
         shape.y = center.y - shape.height / 2.0;
     }
-    let mut boundary_title_x = Vec::with_capacity(boundary_count);
+    let mut boundary_titles = Vec::with_capacity(boundary_count);
     for (boundary, title_y) in boundaries.iter_mut().zip(title_centers) {
         let group = group_indices
             .get(boundary.alias.as_str())
@@ -687,9 +690,17 @@ pub(crate) fn layout_c4_shoal(
                 .map_or(root_alias, |id| group_ids[id as usize])
                 .to_owned();
         }
-        let title = group.and_then(|group| group.title.as_ref());
-        boundary_title_x.push(title.map(|title| title.x));
-        if let Some((title, original)) = title.zip(title_y) {
+        let title = group.and_then(|group| {
+            group
+                .title
+                .as_ref()
+                .map(|title| (title, group.title_struck))
+        });
+        boundary_titles.push(title.map(|(title, struck)| C4RoutedBoundaryTitle {
+            bounds: kurbo::Rect::from_center_size((title.x, title.y), (title.width, title.height)),
+            struck,
+        }));
+        if let Some(((title, _), original)) = title.zip(title_y) {
             let dy = title.y - rect.y - original;
             boundary.label.y += dy;
             for section in [&mut boundary.ty, &mut boundary.descr]
@@ -754,7 +765,7 @@ pub(crate) fn layout_c4_shoal(
         C4ShoalGeometry {
             placement,
             routed: C4RoutedGeometry {
-                boundary_title_x,
+                boundary_titles,
                 relations: geometry,
             },
         },

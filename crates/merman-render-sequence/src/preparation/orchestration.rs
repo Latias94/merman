@@ -122,7 +122,10 @@ impl<'a> SequenceLayoutLoopState<'a> {
             model: ctx.model,
             actor_index: ctx.actor_index,
             actor_base_heights: ctx.actor_base_heights,
+            actor_widths: ctx.actor_widths,
+            actor_label_footprints: ctx.actor_label_footprints,
             actor_height: ctx.actor_height,
+            classic_label_box_height: (!ctx.is_neo).then_some(ctx.label_box_height),
             mirror_actors: ctx.mirror_actors,
             checkpoints: ctx.checkpoints,
         });
@@ -529,7 +532,7 @@ fn handle_sequence_message(
     else {
         return Ok(false);
     };
-    let lifecycle_adjustment = state.actor_lifecycle.apply_message_y_adjustment(
+    let message_end = state.actor_lifecycle.place_message_end(
         msg_idx,
         &message,
         state.cursor_y + message.cursor_step,
@@ -541,8 +544,6 @@ fn handle_sequence_message(
         inserted_min_x,
         inserted_max_x,
         inserted_top_y,
-        inserted_bottom_y,
-        cursor_step,
         ..
     } = message;
 
@@ -550,7 +551,7 @@ fn handle_sequence_message(
         &mut state.rect_stack,
         from_x.min(to_x) - SEQUENCE_FRAME_SIDE_PAD_PX,
         from_x.max(to_x) + SEQUENCE_FRAME_SIDE_PAD_PX,
-        inserted_bottom_y,
+        message_end.rect_bottom_y,
     );
     state.include_inserted_horizontal(inserted_min_x, inserted_max_x, ctx.box_margin);
     state.activation_geometry.include_inserted_top(
@@ -558,9 +559,8 @@ fn handle_sequence_message(
         ctx.box_margin,
         ctx.checkpoints.work_meter,
     )?;
-    state.cursor_y += cursor_step;
-    state.cursor_y += lifecycle_adjustment;
-    state.include_inserted_bottom(inserted_bottom_y + lifecycle_adjustment, ctx.box_margin);
+    state.cursor_y = message_end.cursor_y;
+    state.include_inserted_bottom(message_end.frame_bottom_y, ctx.box_margin);
     edges.push(edge);
     Ok(true)
 }

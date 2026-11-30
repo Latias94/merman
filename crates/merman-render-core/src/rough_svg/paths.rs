@@ -11,6 +11,7 @@ use crate::svg_bounds::{
     CubicBezier, SvgPathBounds, svg_path_bounds_from_d, svg_path_bounds_include_cubic,
 };
 use crate::svg_edge_parity::svg_path_length_from_d;
+use kurbo::Rect;
 use merman_model::OperationPhase;
 use roughr::core::RoughRandomness;
 
@@ -99,31 +100,81 @@ impl RoughPathPair {
     }
 
     pub fn into_svg_paths(self, work_meter: &OperationWorkMeter) -> Option<(String, String)> {
-        self.serialize(work_meter, ops_to_svg_path_d)
+        self.serialize(work_meter, ops_to_svg_path_d, false)
     }
 
     pub fn into_compact_svg_paths(
         self,
         work_meter: &OperationWorkMeter,
     ) -> Option<(String, String)> {
-        self.serialize(work_meter, super::ops_to_compact_svg_path_d)
+        self.serialize(work_meter, super::ops_to_compact_svg_path_d, false)
+    }
+
+    /// Bounds the hatch before serialization. An emptied hatch keeps the outline.
+    pub fn into_compact_svg_paths_with_hatch_bounds(
+        mut self,
+        bounds: Rect,
+        work_meter: &OperationWorkMeter,
+    ) -> Option<(String, String)> {
+        if constrain_hachure_fill_to_rect(&mut self.fill, bounds, work_meter).is_err() {
+            if let Some(reservation) = self.reservation {
+                work_meter.release_svg_bytes(reservation.additional_bytes);
+            }
+            return None;
+        }
+        self.serialize(work_meter, super::ops_to_compact_svg_path_d, true)
     }
 
     fn serialize(
         self,
         work_meter: &OperationWorkMeter,
         format_path: impl Fn(&roughr::core::OpSet<f64>) -> String,
+        allow_empty_fill: bool,
     ) -> Option<(String, String)> {
         let mut stroke = format_path(&self.stroke);
         if self.stroke_closed && !stroke.is_empty() {
             stroke.push('Z');
         }
-        let paths = Some((format_path(&self.fill), stroke));
-        match self.reservation {
-            Some(reservation) => reconcile_hand_drawn_path(work_meter, reservation, paths),
-            None => paths,
+        let fill = format_path(&self.fill);
+        if let Some(reservation) = self.reservation {
+            if stroke.is_empty() || (fill.is_empty() && !allow_empty_fill) {
+                work_meter.release_svg_bytes(reservation.additional_bytes);
+                return None;
+            }
+            if work_meter
+                .reconcile_svg_bytes(reservation.additional_bytes, fill.len() + stroke.len())
+                .is_err()
+            {
+                work_meter.release_svg_bytes(reservation.additional_bytes);
+                return None;
+            }
+        }
+        Some((fill, stroke))
+    }
+}
+
+/// Constrains hatch centerlines to an inset rectangle. The caller accounts for the pen and SVG rounding.
+pub fn constrain_hachure_fill_to_rect(
+    fill: &mut roughr::core::OpSet<f64>,
+    bounds: Rect,
+    work_meter: &OperationWorkMeter,
+) -> crate::Result<()> {
+    if !bounds.is_finite() || bounds.x0 >= bounds.x1 || bounds.y0 >= bounds.y1 {
+        fill.ops.clear();
+        return Ok(());
+    }
+    // A line or Bézier stays inside the convex hull of its endpoints and controls.
+    for batch in fill.ops.chunks_mut(64) {
+        work_meter.charge_emit_work(batch.len())?;
+        for op in batch {
+            let (points, _) = op.data.as_chunks_mut::<2>();
+            for [x, y] in points {
+                *x = x.clamp(bounds.x0, bounds.x1);
+                *y = y.clamp(bounds.y0, bounds.y1);
+            }
         }
     }
+    Ok(())
 }
 
 fn reserve_for_target(
@@ -229,7 +280,7 @@ fn reserve_hand_drawn_svg_bytes(
 ) -> Option<crate::resources::SvgByteReservation> {
     let reservation = work_meter.reserve_svg_bytes_up_to(svg_bytes).ok()?;
     if let Some(error) = reservation.limit_error {
-        let _ = work_meter.reconcile_svg_bytes(reservation.additional_bytes, 0);
+        work_meter.release_svg_bytes(reservation.additional_bytes);
         let _ = work_meter.terminate_absolute_resource_error(error, OperationPhase::Emit);
         return None;
     }
@@ -298,25 +349,6 @@ fn admit_hand_drawn_circle(
         None
     })?;
     reserve_for_target(target, budget.svg_bytes, work_meter)
-}
-
-fn reconcile_hand_drawn_path(
-    work_meter: &OperationWorkMeter,
-    reservation: crate::resources::SvgByteReservation,
-    paths: Option<(String, String)>,
-) -> Option<(String, String)> {
-    let Some((fill_d, stroke_d)) = paths else {
-        let _ = work_meter.reconcile_svg_bytes(reservation.additional_bytes, 0);
-        return None;
-    };
-    let actual_bytes = fill_d.len().checked_add(stroke_d.len())?;
-    if work_meter
-        .reconcile_svg_bytes(reservation.additional_bytes, actual_bytes)
-        .is_err()
-    {
-        return None;
-    }
-    (!fill_d.is_empty() && !stroke_d.is_empty()).then_some((fill_d, stroke_d))
 }
 
 pub use super::{RoughRectSpec, roughjs_circle_path_d, roughjs_paths_for_rect};
@@ -838,7 +870,7 @@ pub fn prepare_hachure_svg_path(
         Ok(paths) => paths,
         Err(_) => {
             if let Some(reservation) = reservation {
-                let _ = work_meter.reconcile_svg_bytes(reservation.additional_bytes, 0);
+                work_meter.release_svg_bytes(reservation.additional_bytes);
             }
             return None;
         }
@@ -923,13 +955,6 @@ pub fn roughjs_prepare_paths_for_hand_drawn_solid_svg_path(
     // Generator.path uses paint presence to select operation sets. Actual CSS paint belongs to
     // SVG emission, so neutral colors activate both sets without constraining source colors.
     let geometry_paint = roughr::Srgba::new(0.0, 0.0, 0.0, 1.0);
-    let reservation = admit_hand_drawn_path(
-        target,
-        svg_path_data,
-        HAND_DRAWN_HACHURE_GAP,
-        HAND_DRAWN_ROUGHNESS,
-        work_meter,
-    )?;
     let (dash0, dash1) = parse_stroke_dash_pair(stroke_dasharray);
     let options = roughr::core::OptionsBuilder::default()
         .randomness(randomness.clone())
@@ -946,6 +971,13 @@ pub fn roughjs_prepare_paths_for_hand_drawn_solid_svg_path(
         .disable_multi_stroke_fill(false)
         .build()
         .ok()?;
+    let reservation = admit_hand_drawn_path(
+        target,
+        svg_path_data,
+        HAND_DRAWN_HACHURE_GAP,
+        HAND_DRAWN_ROUGHNESS,
+        work_meter,
+    )?;
 
     let drawable = match controlled::generate(work_meter, target.phase(), |control| {
         roughr::generator::Generator::default().path_with_control::<f64>(
@@ -957,7 +989,7 @@ pub fn roughjs_prepare_paths_for_hand_drawn_solid_svg_path(
         Ok(drawable) => drawable,
         Err(_) => {
             if let Some(reservation) = reservation {
-                let _ = work_meter.reconcile_svg_bytes(reservation.additional_bytes, 0);
+                work_meter.release_svg_bytes(reservation.additional_bytes);
             }
             return None;
         }
@@ -985,7 +1017,7 @@ pub fn roughjs_prepare_paths_for_hand_drawn_solid_svg_path(
         }),
         _ => {
             if let Some(reservation) = reservation {
-                let _ = work_meter.reconcile_svg_bytes(reservation.additional_bytes, 0);
+                work_meter.release_svg_bytes(reservation.additional_bytes);
             }
             None
         }
@@ -1085,7 +1117,7 @@ pub fn prepare_hachure_rect(
         Ok(paths) => paths,
         Err(_) => {
             if let Some(reservation) = reservation {
-                let _ = work_meter.reconcile_svg_bytes(reservation.additional_bytes, 0);
+                work_meter.release_svg_bytes(reservation.additional_bytes);
             }
             return None;
         }
@@ -1396,11 +1428,6 @@ fn prepare_circle(
     randomness: &RoughRandomness,
 ) -> Option<RoughPathPair> {
     let hachure_gap = if backed { 2.8 } else { CIRCLE_HACHURE_GAP };
-    let reservation = if hand_drawn {
-        admit_hand_drawn_circle(target, diameter, hachure_gap, roughness, work_meter)?
-    } else {
-        None
-    };
     let (dash0, dash1) = parse_stroke_dash_pair(stroke_dasharray);
     let mut options = roughr::core::OptionsBuilder::default()
         .randomness(randomness.clone())
@@ -1423,6 +1450,11 @@ fn prepare_circle(
         .disable_multi_stroke_fill(backed)
         .build()
         .ok()?;
+    let reservation = if hand_drawn {
+        admit_hand_drawn_circle(target, diameter, hachure_gap, roughness, work_meter)?
+    } else {
+        None
+    };
 
     let generated = controlled::generate(work_meter, target.phase(), |control| {
         let params = roughr::renderer::generate_ellipse_params_with_control(
@@ -1460,7 +1492,7 @@ fn prepare_circle(
         Ok(paths) => paths,
         Err(_) => {
             if let Some(reservation) = reservation {
-                let _ = work_meter.reconcile_svg_bytes(reservation.additional_bytes, 0);
+                work_meter.release_svg_bytes(reservation.additional_bytes);
             }
             return None;
         }
@@ -1517,6 +1549,124 @@ mod tests {
         };
         assert_eq!(details.limit, limit);
         assert_eq!(details.phase, phase);
+    }
+
+    #[test]
+    fn bounded_hachure_clamps_move_line_and_cubic_coordinates_with_metered_work() {
+        use roughr::core::{Op, OpSet, OpSetType, OpType};
+
+        let fill = OpSet {
+            op_set_type: OpSetType::FillSketch,
+            ops: vec![
+                Op {
+                    op: OpType::Move,
+                    data: vec![-4.0, 9.0],
+                },
+                Op {
+                    op: OpType::LineTo,
+                    data: vec![1.5, -5.0],
+                },
+                Op {
+                    op: OpType::BCurveTo,
+                    data: vec![9.0, 1.0, 2.0, 9.0, -3.0, 2.0],
+                },
+            ],
+            size: None,
+            path: None,
+        };
+        let bounds = Rect::new(1.0, -2.0, 3.0, 5.0);
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let meter = OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 2)
+                .unwrap(),
+        );
+        let mut before = fill.clone();
+        assert!(constrain_hachure_fill_to_rect(&mut before, bounds, &meter).is_err());
+        assert_eq!(before.ops, fill.ops);
+        assert_eq!(meter.used(), 0);
+        assert!(
+            matches!(meter.control().terminal_checkpoint_at(OperationPhase::Layout),
+            Err(merman_model::OperationLedgerError::ResourceLimitExceeded(error))
+                if error.phase == OperationPhase::Emit)
+        );
+
+        let mut fill = fill;
+        let meter = OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 3)
+                .unwrap(),
+        );
+        constrain_hachure_fill_to_rect(&mut fill, bounds, &meter).unwrap();
+        assert_eq!(meter.used(), 3);
+        assert_eq!(ops_to_svg_path_d(&fill), "M1 5 L1.5 -2 C3 1, 2 5, 1 2");
+    }
+
+    #[test]
+    fn narrow_bounded_hachure_keeps_the_compact_outline_and_reconciles_its_bytes() {
+        let rect = [-0.875, -40.0, 1.75, 80.0];
+        let prepare = |meter| {
+            prepare_hachure_rect(
+                RoughGeometryTarget::Svg,
+                rect,
+                1.3,
+                "0 0",
+                RoughHachure::backed(1.5, 2.8, 0.7),
+                meter,
+                &randomness(),
+            )
+            .unwrap()
+        };
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let meter = OperationWorkMeter::new(policy);
+        let (original_fill, original_outline) =
+            prepare(&meter).into_compact_svg_paths(&meter).unwrap();
+        assert!(!original_fill.is_empty());
+
+        let meter = OperationWorkMeter::new(policy);
+        let bounds = Rect::new(-0.875, -40.0, 0.875, 40.0).inset(-1.0);
+        let (fill, outline) = prepare(&meter)
+            .into_compact_svg_paths_with_hatch_bounds(bounds, &meter)
+            .unwrap();
+        assert!(fill.is_empty());
+        assert_eq!(outline, original_outline);
+        assert_eq!(meter.projected_svg_bytes(), outline.len());
+    }
+
+    #[test]
+    fn rejected_hatch_clipping_releases_only_its_own_svg_bytes() {
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let preparation = OperationWorkMeter::new(policy);
+        let mut paths = prepare_hachure_rect(
+            RoughGeometryTarget::Query,
+            [0.0, 0.0, 50.0, 80.0],
+            1.3,
+            "0 0",
+            RoughHachure::backed(1.5, 2.8, 0.7),
+            &preparation,
+            &randomness(),
+        )
+        .unwrap();
+        assert!(paths.fill.ops.len() > 1);
+        let meter = OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 1)
+                .unwrap(),
+        );
+        meter.charge_svg_bytes(19).unwrap();
+        paths.reservation = Some(meter.reserve_svg_bytes_up_to(100).unwrap());
+        assert_eq!(meter.projected_svg_bytes(), 119);
+
+        assert!(
+            paths
+                .into_compact_svg_paths_with_hatch_bounds(Rect::new(1.0, 1.0, 49.0, 79.0), &meter)
+                .is_none()
+        );
+        assert_eq!(meter.projected_svg_bytes(), 19);
+        assert!(matches!(
+            meter.control().terminal_checkpoint_at(OperationPhase::Emit),
+            Err(merman_model::OperationLedgerError::ResourceLimitExceeded(_))
+        ));
     }
 
     #[test]

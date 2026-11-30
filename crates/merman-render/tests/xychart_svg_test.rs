@@ -58,6 +58,120 @@ fn render_native_xychart_svg(source: &str, theme: Arc<ResolvedThemeV2>) -> Strin
         .to_owned()
 }
 
+#[test]
+fn native_xychart_keeps_signed_outside_bar_labels_in_the_viewport() {
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    for orientation in ["horizontal", "vertical"] {
+        let source = format!(
+            "---\nconfig:\n  xyChart:\n    showDataLabel: true\n    showDataLabelOutsideBar: true\n    xAxis: {{showLabel: false, showTitle: false, showTick: false, showAxisLine: false}}\n---\n\
+             xychart {orientation}\nx-axis [A, B]\ny-axis -10 --> 10\nbar [-10, 10]\n"
+        );
+        let svg = render_native_xychart_svg(&source, theme.clone());
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let viewport: Vec<f64> = document
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .split_ascii_whitespace()
+            .map(|part| part.parse().unwrap())
+            .collect();
+        let bars = xychart_plot_group(&document, "bar-plot-0");
+        for (value, lower) in [("-10", true), ("10", false)] {
+            let label = bars
+                .children()
+                .find(|node| node.has_tag_name("text") && node.text() == Some(value))
+                .unwrap();
+            let font: f64 = label
+                .attribute("font-size")
+                .unwrap()
+                .strip_suffix("px")
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(font > 10.0);
+            let (axis, extent, outward) = match (orientation, lower) {
+                ("horizontal", true) => (0, "x", -1.0),
+                ("horizontal", false) => (0, "x", 1.0),
+                (_, true) => (1, "y", 1.0),
+                (_, false) => (1, "y", -1.0),
+            };
+            let anchor: f64 = label.attribute(extent).unwrap().parse().unwrap();
+            let ink = anchor + outward * font / 2.0;
+            assert!(
+                viewport[axis] <= ink && ink <= viewport[axis] + viewport[axis + 2],
+                "{orientation} label {value} at {anchor} with font {font} extends past {viewport:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn native_xychart_labels_explicit_zero_bars_without_labeling_missing_values() {
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    for (orientation, axis, span, outward) in [
+        ("horizontal", "x", "width", 1.0),
+        ("vertical", "y", "height", -1.0),
+    ] {
+        for outside in [false, true] {
+            let source = format!(
+                "---\nconfig: {{xyChart: {{showDataLabel: true, showDataLabelOutsideBar: {outside}}}}}\n---\n\
+                 xychart {orientation}\nx-axis [A, B, C, Missing]\ny-axis -100 --> 100\nbar [-20, 0, 30]\nbar [0, 0, 0]\n"
+            );
+            let svg = render_native_xychart_svg(&source, theme.clone());
+            let doc = roxmltree::Document::parse(&svg).unwrap();
+            let canvas_ink = theme.family("xychart").roles.text_primary.to_string();
+            let number = |node: roxmltree::Node<'_, '_>, name| {
+                node.attribute(name).unwrap().parse::<f64>().unwrap()
+            };
+            for (class, expected) in [
+                ("bar-plot-0", ["-20", "0", "30"]),
+                ("bar-plot-1", ["0", "0", "0"]),
+            ] {
+                let plot = xychart_plot_group(&doc, class);
+                let labels: Vec<_> = plot
+                    .children()
+                    .filter(|node| node.has_tag_name("text"))
+                    .collect();
+                assert_eq!(
+                    labels
+                        .iter()
+                        .map(|node| node.text().unwrap())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                let zero_bars = plot.children().filter(|node| {
+                    node.has_tag_name("rect")
+                        && node.attribute(span) == Some("0")
+                        && node.attribute(axis).is_some()
+                });
+                let zero_labels = labels.iter().filter(|node| node.text() == Some("0"));
+                assert_eq!(zero_bars.clone().count(), zero_labels.clone().count());
+                for (label, bar) in zero_labels.zip(zero_bars) {
+                    assert_eq!(label.attribute("fill"), Some(canvas_ink.as_str()));
+                    assert!((number(*label, axis) - number(bar, axis)) * outward >= 10.0 - 1e-6);
+                }
+                for label in labels {
+                    let font: f64 = label
+                        .attribute("font-size")
+                        .unwrap()
+                        .strip_suffix("px")
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    assert!(
+                        font > 0.0,
+                        "zero-span bars must not collapse the series font size"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn try_render_xychart_svg_from_text(text: &str) -> Result<String, merman_render::Error> {
     try_render_xychart_svg_with_resource_policy(
         text,
@@ -1338,8 +1452,10 @@ fn native_xychart_rounds_only_the_bar_end_away_from_the_baseline() {
         ("vertical", 10, -10, [top, bottom]),
         ("horizontal", 10, -10, [right, left]),
     ] {
-        let source =
-            format!("xychart {orientation}\nx-axis [A, B]\ny-axis {min} --> {max}\nbar [-5, 5]\n");
+        let source = format!(
+            "---\nconfig: {{xyChart: {{showDataLabel: true, showDataLabelOutsideBar: true}}}}\n---\n\
+             xychart {orientation}\nx-axis [A, B]\ny-axis {min} --> {max}\nbar [-5, 5]\n"
+        );
         let svg = render_native_xychart_svg(&source, rounded.clone());
         let control_svg = render_native_xychart_svg(&source, square.clone());
         let document = roxmltree::Document::parse(&svg).unwrap();
@@ -1350,18 +1466,52 @@ fn native_xychart_rounds_only_the_bar_end_away_from_the_baseline() {
         );
         let bars = xychart_plot_group(&document, "bar-plot-0");
         let controls = xychart_plot_group(&control, "bar-plot-0");
-        assert_eq!(bars.children().count(), 2);
-        assert_eq!(controls.children().count(), 2);
+        let shapes = bars.children().filter(|node| node.has_tag_name("path"));
+        let control_shapes = controls.children().filter(|node| node.has_tag_name("rect"));
+        assert_eq!(shapes.clone().count(), 2);
+        assert_eq!(control_shapes.clone().count(), 2);
+        let mut control_bars = control_shapes.clone();
+        let bounds = |bar: roxmltree::Node<'_, '_>| {
+            let [x, y, width, height] = ["x", "y", "width", "height"]
+                .map(|name| bar.attribute(name).unwrap().parse::<f64>().unwrap());
+            if orientation == "horizontal" {
+                (x, x + width)
+            } else {
+                (y, y + height)
+            }
+        };
+        let negative = bounds(control_bars.next().unwrap());
+        let positive = bounds(control_bars.next().unwrap());
+        assert!(
+            (negative.1 - positive.0).abs() < 1e-6 || (positive.1 - negative.0).abs() < 1e-6,
+            "opposite-sign bars meet at the projected zero, {orientation} {min}..{max}: {negative:?} and {positive:?}"
+        );
+        let negative_label = bars
+            .children()
+            .find(|node| node.has_tag_name("text") && node.text() == Some("-5"))
+            .unwrap();
+        let label_axis = if orientation == "horizontal" {
+            "x"
+        } else {
+            "y"
+        };
+        let anchor: f64 = negative_label
+            .attribute(label_axis)
+            .unwrap()
+            .parse()
+            .unwrap();
+        if negative.0 < positive.0 {
+            assert!(anchor < negative.0);
+        } else {
+            assert!(anchor > negative.1);
+        }
         let depth = document
             .descendants()
             .filter(|node| node.attribute("data-merman-theme-depth") == Some("node"));
         assert_eq!(depth.clone().count(), 2);
 
-        for (((bar, control), depth), rounded) in bars
-            .children()
-            .zip(controls.children())
-            .zip(depth)
-            .zip(rounded_corners)
+        for (((bar, control), depth), rounded) in
+            shapes.zip(control_shapes).zip(depth).zip(rounded_corners)
         {
             assert!(bar.has_tag_name("path"));
             assert!(control.has_tag_name("rect"));

@@ -3,8 +3,8 @@ use crate::class::{ClassDiagramModel, ClassRenderConfig, INTERFACE_TEXT_LAYOUT, 
 use crate::graph_layout::canonical::theme_routing_style;
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
-    Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Side, Size,
-    TitlePosition, direction_from_rank,
+    Axis, Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Side,
+    Size, TitlePosition, direction_from_rank,
 };
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::math::MathRenderer;
@@ -38,6 +38,51 @@ impl ShoalMeasurement<'_> {
             Endpoint::Node(index) => self.node_ids[index as usize],
             Endpoint::Group(index) => self.group_ids[index as usize],
         }
+    }
+
+    pub(in crate::class) fn set_size(&mut self, endpoint: Endpoint, size: Size) {
+        match endpoint {
+            Endpoint::Node(index) => {
+                let index = index as usize;
+                let node = &mut self.graph.nodes[index];
+                (*node, self.profiles[index]) = leaf_geometry(
+                    (size.width, size.height),
+                    self.graph.direction,
+                    node.seq,
+                    node.parent,
+                );
+            }
+            Endpoint::Group(index) => self.graph.groups[index as usize].min_size = size,
+        }
+    }
+
+    pub(in crate::class) fn reserve_face(
+        &mut self,
+        endpoint: Endpoint,
+        side: Side,
+        span: f64,
+    ) -> Option<Size> {
+        let original = match endpoint {
+            Endpoint::Node(index) => self.graph.nodes[index as usize].size,
+            Endpoint::Group(index) => self.graph.groups[index as usize].min_size,
+        };
+        let mut size = original;
+        let face = match side.axis() {
+            Axis::Horizontal => &mut size.height,
+            Axis::Vertical => &mut size.width,
+        };
+        let inset = match endpoint {
+            Endpoint::Node(index) => {
+                (*face - self.profiles[index as usize].port_span(side)).max(16.0)
+            }
+            Endpoint::Group(_) => 2.0 * merman_layout_shoal::Spacing::default().corner_clearance,
+        };
+        if *face < span + inset {
+            *face = span + inset;
+            self.set_size(endpoint, size);
+            return Some(original);
+        }
+        None
     }
 }
 
@@ -87,13 +132,26 @@ pub(in crate::class) fn measure_for_shoal<'a>(
         &mut target,
     )?;
     let ShoalInput {
-        graph,
+        mut graph,
         node_ids,
         group_ids,
         profiles,
+        node_slots,
         edges,
         ..
     } = target;
+    // ClassDB emits interface occurrences at the root for its registered renderers.
+    // Shoal places each occurrence with the class it decorates, using the admitted leaf IDs.
+    work.charge_adapter(model.interfaces().len())?;
+    for interface in model.interfaces() {
+        work.charge_adapter(0)?;
+        if let (Some(&interface_slot), Some(&class_slot)) = (
+            node_slots.get(interface.id),
+            node_slots.get(interface.class_id.as_str()),
+        ) {
+            graph.nodes[interface_slot as usize].parent = graph.nodes[class_slot as usize].parent;
+        }
+    }
     let items = work.checked_add(node_ids.len(), group_ids.len())?;
     work.charge_adapter(work.checked_mul(items, 2)?)?;
     work.charge_adapter(work.checked_add(graph.edges.len(), model.relations().len())?)?;

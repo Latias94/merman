@@ -132,22 +132,17 @@ fn occupied(
                 mark(span(axes, Bounds::centered(center, size)), true)?;
             }
         }
-        for ((tip, side, marker), runway) in [
-            (route.points[0], route.ports.0, spec.start_marker),
-            (
-                *route.points.last().expect("layered route"),
-                route.ports.1,
-                spec.end_marker,
-            ),
-        ]
-        .into_iter()
-        .zip(spec.marker_runways())
-        {
+        let markers = [spec.start_marker, spec.end_marker];
+        for (end, runway) in spec.marker_runways().into_iter().enumerate() {
+            let contact = travel(wire, end);
             let lead = crate::MarkerMetrics {
                 length: routing::runway(runway, spacing)?,
-                ..marker
+                ..markers[end]
             };
-            mark(span(axes, Bounds::marker(point(tip), side, lead)), false)?;
+            mark(
+                span(axes, Bounds::marker(contact.at, contact.side, lead)),
+                false,
+            )?;
         }
     }
     Ok(delta)
@@ -155,18 +150,46 @@ fn occupied(
 
 pub(super) fn close(
     drawing: &mut LayoutOutput,
-    (wires, shells): (&mut [Wire], &mut [(Rect, Option<Point>)]),
+    wires: &mut [Wire],
+    lanes: &mut routing::Lanes<'_>,
     ranks: &Expanded,
-    axes: Axes,
-    spacing: &Spacing,
+    ctx: &Pass<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
+    let axes = lanes.axes;
+    let spacing = &ctx.options.spacing;
     if drawing.nodes.len() < 2 || spacing.rank == 0.0 {
         return Ok(());
     }
     let gaps = openings(drawing, ranks, axes, spacing.rank, work)?;
     if gaps.is_empty() {
         return Ok(());
+    }
+    let axis = axes.start.axis();
+    let vertical = axis == Axis::Vertical;
+    let shell = lanes.rects[0].0;
+    let length = if vertical { shell.height } else { shell.width };
+    work.charge(ctx.graph.lane_order.len())?;
+    let min_depth = ctx
+        .graph
+        .lane_order
+        .iter()
+        .map(|id| depth(axes.start, ctx.graph.groups[id.0 as usize].min_size))
+        .fold(1.0_f64, f64::max);
+    let limit = length - min_depth;
+    if limit <= 0.0 {
+        return Ok(());
+    }
+    // Closing even one gap can move a side-wall contact by a different amount than the
+    // shared shell center. Preserve those offsets by keeping the resolved depth.
+    for wire in wires.iter() {
+        work.visit(1)?;
+        if wire.ends.iter().any(|end| {
+            matches!(end, End::Lane { hint: PortSideHint::FixedOffset { .. }, side, .. }
+                if side.axis() != axis)
+        }) {
+            return Ok(());
+        }
     }
     let delta = occupied(wires, axes, &gaps, spacing, work)?;
     let mut changes = Vec::new();
@@ -178,8 +201,11 @@ pub(super) fn close(
         if busy == 0 {
             let [from, to] = gap.middle;
             let previous = removed;
-            let width = to - from;
-            removed = finite(removed + (width - width / CLOSE))?;
+            let width = finite(to - from)?;
+            removed = finite(removed + (width - width / CLOSE).min(limit - removed))?;
+            if removed == previous {
+                continue;
+            }
             push(
                 &mut changes,
                 Close {
@@ -189,6 +215,9 @@ pub(super) fn close(
                     removed,
                 },
             )?;
+            if removed >= limit {
+                break;
+            }
         }
     }
     if changes.is_empty() {
@@ -200,19 +229,19 @@ pub(super) fn close(
         let offset = match changes.get(next) {
             Some(change) if change.from < *at => {
                 let into = *at - change.from;
-                change.previous + (into - into / CLOSE)
+                let fraction = into / (change.to - change.from);
+                change.previous + fraction * (change.removed - change.previous)
             }
             Some(change) => change.previous,
             None => removed,
         };
-        *at -= offset;
+        *at = finite(*at - offset)?;
         Ok(())
     };
-    let vertical = axes.start.axis() == Axis::Vertical;
     for rect in &mut drawing.nodes {
         along(if vertical { &mut rect.y } else { &mut rect.x }, work)?;
     }
-    for (rect, title) in shells {
+    for (rect, title) in &mut lanes.rects {
         let (start, extent) = if vertical {
             (&mut rect.y, &mut rect.height)
         } else {
@@ -221,7 +250,7 @@ pub(super) fn close(
         let mut end = finite(*start + *extent)?;
         along(start, work)?;
         along(&mut end, work)?;
-        *extent = finite(end - *start)?;
+        *extent = finite(end - *start)?.max(min_depth);
         if let Some(center) = title {
             along(
                 if vertical {
@@ -260,7 +289,6 @@ pub(super) fn close(
     } else {
         &mut drawing.bounds.width
     };
-    let total = changes.last().expect("nonempty compression").removed;
-    *extent = finite(*extent - total)?;
+    *extent = finite(*extent - removed)?;
     Ok(())
 }

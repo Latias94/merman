@@ -12,7 +12,7 @@ import binascii
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from itertools import combinations, pairwise
+from itertools import chain, combinations, pairwise
 import json
 import math
 import os
@@ -51,6 +51,8 @@ MAX_DEPTH = 128
 MAX_ISSUES = 5_000
 MAX_DIAGNOSTIC_CHARS = 256
 MAX_DIAGNOSTIC_ELEMENTS = 16
+ROUGH_OUTLINE_DRIFT = 3 + geo.FLATNESS
+ROUGH_OUTLINE_GAP = 2
 SHAPES = {"path", "rect", "circle", "ellipse", "polygon", "polyline"}
 EDGE_CLASSES = {"flowchart-link", "relation", "relationship", "relationshipLine", "transition", "edge", "c4-rel"}
 CASING = {"edge-casing", "c4-relation-outline"}
@@ -448,6 +450,14 @@ def rect_box(element):
     return (x, y, x + width, y + height) if width > 0 and height > 0 else None
 
 
+def rect_radii(element, box=None):
+    rx = length(element.get("rx", element.get("ry", "0")))
+    ry = length(element.get("ry", element.get("rx", "0")))
+    if box is None or rx is None or ry is None:
+        return rx, ry
+    return min(rx, (box[2] - box[0]) / 2), min(ry, (box[3] - box[1]) / 2)
+
+
 def shape_paths(element, matrix, work):
     tag = local_name(element)
     if tag == "path":
@@ -463,11 +473,9 @@ def shape_paths(element, matrix, work):
         if box is None:
             return []
         x, y, right, bottom = box
-        rx, ry = (length(element.get(attr, element.get(other, "0")))
-                  for attr, other in (("rx", "ry"), ("ry", "rx")))
+        rx, ry = rect_radii(element, box)
         if rx is None or ry is None:
             raise geo.GeometryError("Rectangle uses an unresolved corner radius")
-        rx, ry = min(rx, (right - x) / 2), min(ry, (bottom - y) / 2)
         if rx <= 0 or ry <= 0:
             return [tuple(geo.transform_point(matrix, p) for p in geo.rectangle(box))]
         d = (f"M{x + rx} {y} H{right - rx} A{rx} {ry} 0 0 1 {right} {y + ry} "
@@ -511,6 +519,21 @@ def clip_is_rectangular(contour):
     return len(points) == 4 and points == set(geo.rectangle(geo.bounds(points)))
 
 
+def legacy_rough_hachure(item, backing):
+    # Older Flow SVGs used a dedicated hatch clip. Older Class SVGs used an
+    # unstyled 1.5-unit path with a generated opacity presentation attribute.
+    if (not backing or backing[-1].parent is not item.parent or item.paint["fill"] != "none"
+            or item.paint["stroke-dasharray"] not in {"0 0", "0,0"}):
+        return False
+    clip = url_id(item.local.get("clip-path", ""))
+    if clip and re.search(r"-rough-fill-[0-9]+$", clip):
+        return True
+    if "style" in item.element.attrib or item.element.get("stroke-width") != "1.5":
+        return False
+    alpha = opacity(item.element.get("stroke-opacity", "1"))
+    return alpha is not None and 0 < alpha <= .15
+
+
 class Scene:
     def __init__(self, root, report):
         self.root = root
@@ -527,6 +550,7 @@ class Scene:
         self.labels = []
         self.label_plates = []
         self.nodes = []
+        self.compact_node_rects = []
         self.shadows = []
         self.surfaces = []
         self.has_node_depth = False
@@ -683,6 +707,8 @@ class Scene:
             self.nodes.append(item.node)
         if not item.visible:
             return
+        if tag == "rect" and item.node is None and parent and parent.element.get("data-scene-role") == "node":
+            self.compact_node_rects.append(item)
         if tag == "rect" and THEME_PLATE in classes:
             self.label_plates.append(item)
         item.title = parent.title if parent else None
@@ -693,7 +719,10 @@ class Scene:
             if footprint := self.footprint(item):
                 self.titles[item.title].append(footprint)
         owner_id = element.get(MARKER_OWNER)
-        if owner_id is None and tag in {"path", "line", "polyline"} and is_edge(element):
+        if tag == "path" and "c4-relation-markers" in classes:
+            # C4 copies the shaft's stroke width onto its independent marker path.
+            self.check_markers(item, length(item.paint["stroke-width"]), marker_references(item))
+        elif owner_id is None and tag in {"path", "line", "polyline"} and is_edge(element):
             self.read_edge(item)
         elif tag == "path" and (
             owner_id is not None
@@ -849,12 +878,10 @@ class Scene:
         if "merman-rough-backing" in classes:
             node.backing.append(item)
         if item.tag == "path":
-            if ("merman-rough-hachure" in classes or
-                    (item.paint["fill"] == "none" and item.paint["stroke-dasharray"] in {"0 0", "0,0"}
-                     and "stroke-opacity" in self.inline.get(item.element, {}))):
-                node.hatches.append(item)
             if classes & {"er-hand-drawn-outline", "merman-rough-outline"}:
                 node.outlines.append(item)
+            elif "merman-rough-hachure" in classes or legacy_rough_hachure(item, node.backing):
+                node.hatches.append(item)
         node.bodies.append(item)
 
     def shape(self, item):
@@ -1526,34 +1553,89 @@ def check_loops(scene, bodies):
                              edge.item.name, visible_length=round(total, 3))
 
 
+def is_stadium_path(path, box):
+    left, top, right, bottom = box
+    if bottom - top > right - left:
+        left, top, right, bottom = top, left, bottom, right
+        path = [(y, x) for x, y in path]
+    radius = (bottom - top) / 2
+    if radius <= geo.FLATNESS or math.dist(path[0], path[-1]) > geo.EPSILON:
+        return False
+    # A stadium has matching horizontal rails and two semicircular caps.
+    rails = [[x for x, y in path if abs(y - level) <= geo.EPSILON] for level in (top, bottom)]
+    (start, end), (bottom_start, bottom_end) = ((min(xs), max(xs)) for xs in rails)
+    if end - start <= geo.FLATNESS or max(abs(start - bottom_start), abs(end - bottom_end)) > geo.EPSILON:
+        return False
+    # Flowchart and Block sample each semicircle with 50 points and 49 chords.
+    tolerance = geo.FLATNESS + radius * (1 - math.cos(math.pi / (2 * 49)))
+    if max(abs(start - radius - left), abs(end + radius - right)) > tolerance:
+        return False
+    axis = (start, top + radius), (end, top + radius)
+    return all(abs(geo.distance_to_segment(point, *axis) - radius) <= tolerance
+               for a, b in pairwise(path) for point in (a, geo.lerp(a, b, .5)))
+
+
+def is_stadium_rect(element, box):
+    width, height = box[2] - box[0], box[3] - box[1]
+    if abs(width - height) <= geo.FLATNESS:
+        return False
+    radius = min(width, height) / 2
+    rx, ry = rect_radii(element, box)
+    if rx is None or ry is None or min(rx, ry) <= 0:
+        return False
+    if max(abs(rx - radius), abs(ry - radius)) <= geo.EPSILON:
+        return True
+    # The renderer writes both radii from height, even when SVG clamps rx on a tall body.
+    raw_x, raw_y = rect_radii(element)
+    return height > width and max(abs(raw_x - height / 2), abs(raw_y - height / 2)) <= geo.EPSILON
+
+
 def check_sizes(scene, bodies, stadium_ids):
     report = scene.report
-    for node, parts in bodies.items():
-        item = node.item
+    infer_stadium = report.diagram in (None, "flowchart", "flowchart-v2", "flowchart-elk", "agentflow", "swimlane", "block")
+    nodes = ((node.item, parts) for node, parts in bodies.items())
+    compact = ((rect, ((rect, scene.shape(rect)),)) for rect in scene.compact_node_rects)
+    for item, parts in chain(nodes, compact):
         junction = "architecture-junction" in item.classes
-        stadium = "stadium" in item.classes or item.name in stadium_ids
-        if not (junction or stadium):
+        stadium = (item.element.get("data-merman-shape") == "stadium"
+                   or "stadium" in item.classes or item.name in stadium_ids)
+        if not (junction or stadium or infer_stadium):
             continue
-        check = "junction_size" if junction else "stadium_proportion"
         if len(parts) != 1 or not parts[0][1] or not parts[0][1].box or parts[0][0].clips:
-            report.skip(check, "Shape extent is unavailable")
+            if junction:
+                report.skip("junction_size", "Shape extent is unavailable")
             if stadium:
+                report.skip("stadium_proportion", "Shape extent is unavailable")
                 report.skip("stadium_height", "Shape extent is unavailable")
             continue
-        shape_item, _ = parts[0]
-        local = shape_paths(shape_item.element, geo.IDENTITY, scene.work)
-        left, top, right, bottom = geo.bounds(p for contour in local for p in contour)
+        shape_item, shape = parts[0]
+        if shape_item.tag == "rect":
+            box = rect_box(shape_item.element)
+            if not (junction or stadium):
+                stadium = is_stadium_rect(shape_item.element, box)
+        else:
+            if not (junction or stadium) and (shape_item.tag != "path" or len(shape.contours) != 1):
+                continue
+            paths = shape_paths(shape_item.element, geo.IDENTITY, scene.work)
+            box = geo.bounds(p for path in paths for p in path)
+            if not (junction or stadium) and len(paths) == 1:
+                stadium = is_stadium_path(paths[0], box)
+        if not (junction or stadium):
+            continue
+        left, top, right, bottom = box
         width = (right - left) * math.hypot(*shape_item.matrix[:2])
         height = (bottom - top) * math.hypot(*shape_item.matrix[2:4])
-        report.measured(check)
-        if junction and (min(width, height) > 14 + geo.EPSILON or max(width, height) > 56 + geo.EPSILON):
-            report.add("A07", "OVERSIZED_JUNCTION", "Architecture junction exceeds its short or long axis limit",
-                       item.name, width=round(width, 3), height=round(height, 3))
-        if stadium and width + geo.EPSILON < height:
-            report.add("A07", "STADIUM_PROPORTION", "Stadium is taller than it is wide",
-                       item.name, width=round(width, 3), height=round(height, 3))
+        if junction:
+            report.measured("junction_size")
+            if min(width, height) > 14 + geo.EPSILON or max(width, height) > 56 + geo.EPSILON:
+                report.add("A07", "OVERSIZED_JUNCTION", "Architecture junction exceeds its short or long axis limit",
+                           item.name, width=round(width, 3), height=round(height, 3))
         if stadium:
+            report.measured("stadium_proportion")
             report.measured("stadium_height")
+            if width + geo.EPSILON < height:
+                report.add("A07", "STADIUM_PROPORTION", "Stadium is taller than it is wide",
+                           item.name, width=round(width, 3), height=round(height, 3))
             if height > 84 + geo.EPSILON:
                 report.add("A07", "OVERSIZED_STADIUM", "Compact stadium exceeds its 84-unit height budget",
                            item.name, height=round(height, 3))
@@ -1615,12 +1697,149 @@ def check_shadows(scene, bodies):
                              node.item.name)
 
 
+def is_open_interior_stroke(path, outline, work):
+    def on_outline(point):
+        work.charge(len(outline.sides))
+        return any(geo.distance_to_segment(point, a, b) <= geo.FLATNESS for a, b, _ in outline.sides)
+
+    work.charge()
+    if math.dist(path[0], path[-1]) <= geo.FLATNESS or not all(on_outline(p) for p in (path[0], path[-1])):
+        return False
+    inside = False
+    for a, b in pairwise(path):
+        for start, end in geo.line_in_region(a, b, (outline,), work, inside=False):
+            if not all(on_outline(p) for p in (start, geo.lerp(start, end, .5), end)):
+                return False
+        if not inside:
+            midpoint = geo.lerp(a, b, .5)
+            inside = outline.contains(midpoint, work) and not on_outline(midpoint)
+    return inside
+
+
+def rough_outline_drift(box):
+    short_side = min(box[2] - box[0], box[3] - box[1])
+    return min(ROUGH_OUTLINE_DRIFT, max(geo.FLATNESS, short_side / 4))
+
+
+def unbacked_outer_contours(paths, gaps, matrix, stroke_radius, work):
+    """Find passes around the same body using their painted footprints."""
+    a, b = matrix[:2]
+    scale = math.hypot(a, b)
+    axis = (a / scale, b / scale) if b else None
+    candidates = {}
+    for index, (path, gap) in enumerate(zip(paths, gaps)):
+        work.charge(len(path))
+        if axis:
+            # Compare extents along the node's axes while keeping gap lengths in root units.
+            work.charge(len(path))
+            path = tuple((geo.dot(axis, point), geo.cross(axis, point)) for point in path)
+        contour = geo.Fill((path,))
+        box = contour.box
+        if box is None or box_area(box) == 0:
+            continue
+        center = geo.lerp(box[:2], box[2:], .5)
+        drift = rough_outline_drift(box)
+        if any(geo.distance_to_segment(center, a, b) <= drift for a, b in pairwise(path)):
+            continue
+        encloses_center = contour.contains(center, work, boundary=False)
+        # Missing adjacent sides can put the implicit closing chord through the core.
+        if encloses_center or (gap > ROUGH_OUTLINE_GAP and
+                               geo.distance_to_segment(center, path[0], path[-1]) <= drift):
+            candidates[index] = contour, encloses_center
+    if not candidates:
+        return {}
+
+    # A short stray stroke can protrude beyond every pass without changing the body's extent.
+    work.charge(3 * len(candidates))
+    principal, encloses_center = max(candidates.values(), key=lambda entry: (box_area(entry[0].box), entry[1]))
+    extent = principal.box
+    drift = rough_outline_drift(extent)
+    if not encloses_center:
+        width, height = extent[2] - extent[0], extent[3] - extent[1]
+        # Equally sized disconnected corners alone do not establish a common body.
+        for candidate, enclosed in candidates.values():
+            x0, y0, x1, y1 = candidate.box
+            if (not enclosed and max(abs(width - (x1 - x0)), abs(height - (y1 - y0))) <= 2 * drift
+                    and not geo.boxes_touch(candidate.box, extent, drift)):
+                return {}
+
+    contours = {}
+    for index, (contour, _) in candidates.items():
+        x0, y0, x1, y1 = contour.box
+        insets = (x0 - extent[0], y0 - extent[1], extent[2] - x1, extent[3] - y1)
+        # A fully inset pass can still paint the exterior. More deeply inset paths
+        # can be independent decorations such as a second ring.
+        if max(map(abs, insets)) <= drift and min(insets) <= stroke_radius + geo.FLATNESS:
+            if axis:
+                work.charge(len(paths[index]))
+                contour = geo.Fill((paths[index],))
+            contours[index] = contour
+    return contours
+
+
+def unpainted_outline_gap(path, contour, gap, fragments, work):
+    """Check a single exterior continuation or measure the uncovered straight seam."""
+    start, end = path[0], path[-1]
+    direction = geo.difference(end, start)
+    spans = []
+    for fragment in fragments:
+        work.charge(len(fragment))
+        a, b = fragment[0], fragment[-1]
+        if all(geo.distance_to_segment(point, start, end) <= geo.FLATNESS for point in fragment):
+            first, last = sorted(geo.dot(geo.difference(point, start), direction) / gap for point in (a, b))
+            spans.append((max(0.0, first), min(gap, last)))
+            continue
+        direct = max(math.dist(start, a), math.dist(end, b))
+        reverse = max(math.dist(start, b), math.dist(end, a))
+        # A shallow inward bow can join the seam within normal outline drift.
+        if min(direct, reverse) <= geo.FLATNESS and all(
+            geo.distance_to_segment(point, start, end) <= ROUGH_OUTLINE_DRIFT
+            for p, q in pairwise(fragment)
+            for inside in geo.line_in_region(p, q, (contour,), work, boundary=False)
+            for point in inside
+        ):
+            return 0.0
+
+    covered = largest_gap = 0.0
+    work.charge(len(spans) * len(spans).bit_length())
+    for first, last in sorted(spans):
+        if first < last:
+            largest_gap = max(largest_gap, first - covered)
+            covered = max(covered, last)
+    return max(largest_gap, gap - covered)
+
+
+def check_outline_subpaths(scene, node, item, paths):
+    report, work = scene.report, scene.work
+    infer = item not in node.outlines and len(paths) > 1
+    gaps = [math.dist(path[0], path[-1]) for path in paths]
+    if infer:
+        stroke_radius = (length(item.paint["stroke-width"]) or 0) * max_linear_scale(item.matrix) / 2
+        contours = unbacked_outer_contours(paths, gaps, item.matrix, stroke_radius, work)
+        closed_outlines = [contour for index, contour in contours.items() if gaps[index] <= geo.EPSILON]
+        fragments = [path for index, path in enumerate(paths) if index not in contours and gaps[index] > geo.EPSILON]
+    for index, (path, gap) in enumerate(zip(paths, gaps)):
+        if infer:
+            if index not in contours:
+                if gap > geo.FLATNESS and any(is_open_interior_stroke(path, outline, work) for outline in closed_outlines):
+                    report.skip("outline_closure", "Open interior stroke joins the closed outline")
+                else:
+                    report.skip("outline_closure", "SVG does not identify this subpath as an outer contour")
+                continue
+            if gap > ROUGH_OUTLINE_GAP and fragments:
+                gap = unpainted_outline_gap(path, contours[index], gap, fragments, work)
+        report.measured("outline_closure")
+        if gap > ROUGH_OUTLINE_GAP:
+            report.add("A10", "OPEN_ROUGH_OUTLINE", "Closed hand-drawn outline has a gap over 2 units",
+                       node.item.name, item.name, subpath=index + 1, gap=round(gap, 3))
+
+
 def check_hand_drawn(scene, bodies):
     report, work = scene.report, scene.work
     for node, parts in bodies.items():
         if node.hatches:
             check_hatches(scene, node)
-        if node.item.element.get("data-look") != "handDrawn" and "rough-node" not in node.item.classes:
+        if not (node.outlines or node.item.element.get("data-look") == "handDrawn" or "rough-node" in node.item.classes):
             continue
         outlines = list(node.outlines)
         if not outlines and len(parts) == 1 and parts[0][1] and parts[0][1].box:
@@ -1628,7 +1847,11 @@ def check_hand_drawn(scene, bodies):
             # Sketch paths can contain two strokes per side. Only select a path
             # spanning the whole body, excluding inner separators and hatch strokes.
             for item in node.bodies:
-                if item.tag != "path" or item in node.hatches or paint_alpha(item.paint["stroke"]) == 0:
+                if item.tag != "path" or item in node.hatches:
+                    continue
+                stroke = known_product(paint_alpha(item.paint["stroke"]),
+                                       opacity(item.paint["stroke-opacity"]), item.opacity)
+                if stroke == 0:
                     continue
                 shape = scene.shape(item)
                 if shape and shape.box and max(abs(a - b) for a, b in zip(shape.box, principal)) <= 3:
@@ -1641,35 +1864,25 @@ def check_hand_drawn(scene, bodies):
             if not paths:
                 report.skip("outline_closure", "Closed outline has no stroke geometry")
                 continue
-            if item not in node.outlines and len(paths) > 1:
-                # RoughJS emits independent strokes at the corners. Measure coverage
-                # along the backing boundary so either pass can complete the outline.
-                backing = tuple(shape for backing_item, shape in parts if shape and backing_item is not item)
-                if not backing:
-                    if math.dist(paths[0][0], paths[0][-1]) <= 2:
-                        report.measured("outline_closure")
-                    else:
-                        report.skip("outline_closure", "Independent rough strokes lack a separate backing contour")
-                    continue
-                strokes = tuple(segment for path in paths for segment in pairwise(path))
-                worst = 0.0
-                for shape in backing:
-                    for a, b, _ in shape.sides:
-                        count = max(1, math.ceil(math.dist(a, b) / 4))
-                        work.charge((count + 1) * len(strokes))
-                        for i in range(count + 1):
-                            point = geo.lerp(a, b, i / count)
-                            worst = max(worst, min(geo.distance_to_segment(point, p, q) for p, q in strokes))
-                report.measured("outline_closure")
-                if worst > 3 + geo.FLATNESS:
-                    report.add("A10", "OPEN_ROUGH_OUTLINE", "Rough strokes leave part of the backing contour unpainted",
-                               node.item.name, gap=round(worst, 3))
+            backing = [shape for backing_item, shape in parts if shape and backing_item is not item]
+            if item in node.outlines or len(paths) == 1 or not backing:
+                check_outline_subpaths(scene, node, item, paths)
                 continue
+            # RoughJS emits independent strokes at the corners. Measure coverage
+            # along the backing boundary so either pass can complete the outline.
+            strokes = tuple(segment for path in paths for segment in pairwise(path))
+            worst = 0.0
+            for shape in backing:
+                for a, b, _ in shape.sides:
+                    count = max(1, math.ceil(math.dist(a, b) / 4))
+                    work.charge((count + 1) * len(strokes))
+                    for i in range(count + 1):
+                        point = geo.lerp(a, b, i / count)
+                        worst = max(worst, min(geo.distance_to_segment(point, p, q) for p, q in strokes))
             report.measured("outline_closure")
-            gap = min(math.dist(path[0], path[-1]) for path in paths)
-            if gap > 2:
-                report.add("A10", "OPEN_ROUGH_OUTLINE", "Closed hand-drawn outline has a gap over 2 units",
-                           node.item.name, gap=round(gap, 3))
+            if worst > ROUGH_OUTLINE_DRIFT:
+                report.add("A10", "OPEN_ROUGH_OUTLINE", "Rough strokes leave part of the backing contour unpainted",
+                           node.item.name, gap=round(worst, 3))
         if not outlines:
             report.skip("outline_closure", "SVG does not identify the closed outline stroke")
         if not parts:

@@ -3,6 +3,14 @@ use super::super::labels::{SvgLine, SvgWordType, wrap_svg_words_to_lines};
 use super::{SvgOutput, escape_xml_into, fmt};
 
 pub(super) fn write_svg_text_lines(out: &mut impl SvgOutput, lines: &[SvgLine]) {
+    write_svg_text_lines_with_widths(out, lines, &[]);
+}
+
+pub(super) fn write_svg_text_lines_with_widths(
+    out: &mut impl SvgOutput,
+    lines: &[SvgLine],
+    widths: &[f64],
+) {
     out.push_str(r#"<text y="-10.1" style="">"#);
     if lines.is_empty() || (lines.len() == 1 && lines[0].is_empty()) {
         out.push_str(r#"<tspan class="text-outer-tspan row" x="0" y="-0.1em" dy="1.1em"/>"#);
@@ -11,17 +19,25 @@ pub(super) fn write_svg_text_lines(out: &mut impl SvgOutput, lines: &[SvgLine]) 
     }
     for (idx, line) in lines.iter().enumerate() {
         if idx == 0 {
-            out.push_str(r#"<tspan class="text-outer-tspan row" x="0" y="-0.1em" dy="1.1em">"#);
+            out.push_str(r#"<tspan class="text-outer-tspan row" x="0" y="-0.1em" dy="1.1em""#);
         } else if idx == 1 {
-            out.push_str(r#"<tspan class="text-outer-tspan row" x="0" y="1em" dy="1.1em">"#);
+            out.push_str(r#"<tspan class="text-outer-tspan row" x="0" y="1em" dy="1.1em""#);
         } else {
             let y_em = 1.0 + (idx as f64 - 1.0) * 1.1;
             let _ = write!(
                 out,
-                r#"<tspan class="text-outer-tspan row" x="0" y="{:.1}em" dy="1.1em">"#,
+                r#"<tspan class="text-outer-tspan row" x="0" y="{:.1}em" dy="1.1em""#,
                 y_em
             );
         }
+        if let Some(&width) = widths.get(idx).filter(|w| w.is_finite() && **w > 0.0) {
+            let _ = write!(
+                out,
+                r#" textLength="{}" lengthAdjust="spacingAndGlyphs""#,
+                fmt(width)
+            );
+        }
+        out.push('>');
         for (word_idx, word) in line.iter().enumerate() {
             let (font_style, font_weight) = match word.word_type {
                 SvgWordType::Normal => ("normal", "normal"),

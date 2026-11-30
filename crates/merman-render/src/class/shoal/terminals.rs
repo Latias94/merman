@@ -12,6 +12,7 @@ const MAX_TERMINAL_DISTANCE: f64 = 56.0;
 #[derive(Clone, Copy)]
 enum Obstacle {
     Box(Rect),
+    Frame(Rect),
     Terminal((usize, bool), Rect),
     Shaft(usize, Line),
 }
@@ -19,27 +20,37 @@ enum Obstacle {
 impl Obstacle {
     fn bounds(self) -> Rect {
         match self {
-            Self::Box(rect) | Self::Terminal(_, rect) => rect,
+            Self::Box(rect) | Self::Frame(rect) | Self::Terminal(_, rect) => rect,
             Self::Shaft(_, line) => line.bounding_box(),
         }
     }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct TerminalSeat {
+    moved: bool,
+    pub(super) crowded: bool,
 }
 
 pub(super) fn seat(
     graph: &MeasuredGraph,
     solved: &mut SolvedGraph,
     shaft_outset: f64,
+    check_crowding: bool,
     work: &mut OperationLayoutWorkControl,
-) -> Result<()> {
+) -> Result<Vec<[TerminalSeat; 2]>> {
     work.charge_adapter(graph.edges.len())?;
     if !graph
         .edges
         .iter()
         .any(|edge| edge.start_label.is_some() || edge.end_label.is_some())
     {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    work.charge_adapter(work.checked_add(solved.nodes.len(), solved.groups.len())?)?;
+    work.charge_adapter(work.checked_add(
+        solved.nodes.len(),
+        work.checked_mul(solved.groups.len(), 2)?,
+    )?)?;
     let mut obstacles = Vec::new();
     obstacles.extend(solved.nodes.iter().map(|node| {
         Obstacle::Box(Rect::new(
@@ -49,12 +60,19 @@ pub(super) fn seat(
             node.y + node.height,
         ))
     }));
-    obstacles.extend(solved.groups.iter().filter_map(|group| {
-        group
-            .title
-            .as_ref()
-            .map(|label| Obstacle::Box(label_rect(label)))
-    }));
+    for group in &solved.groups {
+        work.charge_adapter(0)?;
+        let rect = group.rect;
+        obstacles.push(Obstacle::Frame(Rect::new(
+            rect.x,
+            rect.y,
+            rect.x + rect.width,
+            rect.y + rect.height,
+        )));
+        if let Some(title) = &group.title {
+            obstacles.push(Obstacle::Box(label_rect(title)));
+        }
+    }
     for (index, (edge, spec)) in solved.edges.iter().zip(&graph.edges).enumerate() {
         work.charge_adapter(work.checked_add(edge.points.len(), 5)?)?;
         if let Some(label) = &edge.label {
@@ -96,9 +114,10 @@ pub(super) fn seat(
     let mut seating = Seating {
         fixed,
         occupied: BoundsIndex::default(),
-        handled: vec![[false; 2]; solved.edges.len()],
+        seats: vec![[TerminalSeat::default(); 2]; solved.edges.len()],
         drawing,
         shaft_outset,
+        check_crowding,
     };
     for (index, (edge, spec)) in solved.edges.iter_mut().zip(&graph.edges).enumerate() {
         work.charge_adapter(0)?;
@@ -153,16 +172,17 @@ pub(super) fn seat(
             }
         }
     }
-    Ok(())
+    Ok(seating.seats)
 }
 
 struct Seating {
     fixed: Bvh<Obstacle>,
     occupied: BoundsIndex,
     // A relocated label's original box is obsolete.
-    handled: Vec<[bool; 2]>,
+    seats: Vec<[TerminalSeat; 2]>,
     drawing: Rect,
     shaft_outset: f64,
+    check_crowding: bool,
 }
 
 struct Terminal {
@@ -189,12 +209,23 @@ impl Seating {
         paired: Option<Rect>,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<LayoutLabel> {
-        let Some(rect) = self.choose(&label, &terminal, paired, work)? else {
-            // Keep the solver's clear seat when the label cannot fit near its terminal.
+        let (edge, start) = terminal.owner;
+        let end = usize::from(start);
+        let Some((rect, crowded)) = self.choose(&label, &terminal, paired, work)? else {
+            // Retain the solver's seat and check whether the measured geometry leaves it clear.
+            if self.check_crowding {
+                let rect = label_rect(&label);
+                self.seats[edge][end].crowded = !self.drawing.contains_rect(rect)
+                    || self
+                        .clearance(rect, terminal.owner, 0.0, work)?
+                        .is_none_or(|clearance| clearance.foreign_shaft_overlap > 0.0);
+            }
             return Ok(label);
         };
-        let (edge, start) = terminal.owner;
-        self.handled[edge][usize::from(start)] = true;
+        self.seats[edge][end] = TerminalSeat {
+            moved: true,
+            crowded,
+        };
         self.occupied
             .insert(bounds(rect), work)
             .map_err(|error| work.map_shoal_error(error))?;
@@ -209,7 +240,7 @@ impl Seating {
         terminal: &Terminal,
         paired: Option<Rect>,
         work: &mut OperationLayoutWorkControl,
-    ) -> Result<Option<Rect>> {
+    ) -> Result<Option<(Rect, bool)>> {
         let Terminal {
             owner,
             port,
@@ -297,7 +328,7 @@ impl Seating {
                         }
                     }
                     if let Some((rect, _)) = best {
-                        return Ok(Some(rect));
+                        return Ok(Some((rect, false)));
                     }
                 }
             }
@@ -356,7 +387,7 @@ impl Seating {
                 }
             }
         }
-        Ok(best.map(|(rect, _)| rect))
+        Ok(best.map(|(rect, rank)| (rect, rank[0] > 0.0 || rank[2] > 0.0)))
     }
 
     fn clearance(
@@ -418,10 +449,13 @@ impl Seating {
                 }
                 Obstacle::Terminal(terminal, ink) => {
                     terminal != owner
-                        && !self.handled[terminal.0][usize::from(terminal.1)]
+                        && !self.seats[terminal.0][usize::from(terminal.1)].moved
                         && terminal_ink.intersect(ink).area() > 0.0
                 }
                 Obstacle::Box(ink) => rect.intersect(ink).area() > 0.0,
+                Obstacle::Frame(frame) => {
+                    terminal_ink.intersect(frame).area() > 0.0 && !frame.contains_rect(terminal_ink)
+                }
             };
             Ok(if blocked { Break(()) } else { Continue(true) })
         })?;
@@ -514,9 +548,10 @@ mod tests {
         let mut seating = Seating {
             fixed,
             occupied: BoundsIndex::default(),
-            handled: vec![[false; 2]; 2],
+            seats: vec![[TerminalSeat::default(); 2]; 2],
             drawing: Rect::new(0.0, 0.0, 400.0, 400.0),
             shaft_outset: 0.5,
+            check_crowding: false,
         };
         let seated = seating
             .place(
@@ -563,9 +598,10 @@ mod tests {
         let mut seating = Seating {
             fixed,
             occupied: BoundsIndex::default(),
-            handled: vec![[false; 2]; 2],
+            seats: vec![[TerminalSeat::default(); 2]; 2],
             drawing: Rect::new(0.0, 0.0, 150.0, 100.0),
             shaft_outset: 0.5,
+            check_crowding: false,
         };
         let moving = seating
             .place(
@@ -622,9 +658,10 @@ mod tests {
         let mut seating = Seating {
             fixed,
             occupied: BoundsIndex::default(),
-            handled: vec![[false; 2]],
+            seats: vec![[TerminalSeat::default(); 2]],
             drawing: Rect::new(0.0, 0.0, 400.0, 100.0),
             shaft_outset: 0.5,
+            check_crowding: false,
         };
         let label = LayoutLabel {
             x: 350.0,

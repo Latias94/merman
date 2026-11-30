@@ -11,7 +11,10 @@ use merman_render_core::{
     xml::{escape_attr_display, escape_xml_display},
 };
 
-use super::{CynefinDiagramLayout, CynefinStyle, CynefinTextRole, CynefinTheme};
+use super::{
+    CONFUSION_OPACITY, CONFUSION_RADIUS_FRACTION, CynefinDiagramLayout, CynefinStyle,
+    CynefinTextRole, CynefinTheme, DOMAIN_OPACITY, ITEM_OPACITY, OVERFLOW_OPACITY,
+};
 
 /// Host-owned SVG ID, viewport, and work meter for a Cynefin render.
 pub struct CynefinSvgContext<'a> {
@@ -93,12 +96,12 @@ pub fn render_cynefin_svg(
     out.checkpoint()?;
     push_backgrounds(&mut out, layout, theme)?;
     push_boundaries(&mut out, layout, seed, diagram_id, theme)?;
-    push_labels(&mut out, layout)?;
+    push_labels(&mut out, layout, style)?;
     if layout.show_domain_descriptions {
-        push_subtitles(&mut out, layout)?;
+        push_subtitles(&mut out, layout, style)?;
     }
-    push_items(&mut out, layout, theme)?;
-    push_transitions(&mut out, layout, diagram_id, context.work_meter)?;
+    push_items(&mut out, layout, style)?;
+    push_transitions(&mut out, layout, style, diagram_id, context.work_meter)?;
     if let Some(title) = title {
         let _ = write!(
             &mut out,
@@ -140,7 +143,7 @@ fn push_backgrounds(
         };
         let _ = write!(
             out,
-            r#"<rect class="cynefinDomain" x="{}" y="{}" width="{}" height="{}" fill="{}" fill-opacity="0.4" stroke="none"></rect>"#,
+            r#"<rect class="cynefinDomain" x="{}" y="{}" width="{}" height="{}" fill="{}" fill-opacity="{DOMAIN_OPACITY}" stroke="none"></rect>"#,
             fmt(domain.x),
             fmt(domain.y),
             fmt(domain.width),
@@ -204,12 +207,12 @@ fn push_boundaries(
 
     let cx = layout.width / 2.0;
     let cy = layout.height / 2.0;
-    let rx = layout.width * 0.15;
-    let ry = layout.height * 0.15;
+    let rx = layout.width * CONFUSION_RADIUS_FRACTION;
+    let ry = layout.height * CONFUSION_RADIUS_FRACTION;
     let confusion_path = super::generate_confusion_path(cx, cy, rx, ry);
     let _ = write!(
         out,
-        r#"<path class="cynefinConfusion" d="{}" fill="{}" fill-opacity="0.5"></path>"#,
+        r#"<path class="cynefinConfusion" d="{}" fill="{}" fill-opacity="{CONFUSION_OPACITY}"></path>"#,
         escape_attr_display(&confusion_path),
         escape_attr_display(&theme.confusion_bg)
     );
@@ -229,7 +232,17 @@ fn push_boundaries(
     out.checkpoint()
 }
 
-fn push_labels(out: &mut impl SvgOutput, layout: &CynefinDiagramLayout) -> Result<()> {
+fn write_text_fill(out: &mut impl SvgOutput, fill: Option<&'static str>) {
+    if let Some(fill) = fill {
+        let _ = write!(out, r#" style="fill:{fill}""#);
+    }
+}
+
+fn push_labels(
+    out: &mut impl SvgOutput,
+    layout: &CynefinDiagramLayout,
+    style: &CynefinStyle,
+) -> Result<()> {
     out.push_str(r#"<g class="cynefin-labels">"#);
     out.checkpoint()?;
     for domain_name in super::quadrant_domains() {
@@ -251,6 +264,10 @@ fn push_labels(out: &mut impl SvgOutput, layout: &CynefinDiagramLayout) -> Resul
             fmt(domain.cx),
             fmt(y)
         );
+        write_text_fill(
+            out,
+            style.text_fill_override(CynefinTextRole::DomainLabel, layout, (domain.cx, y), None),
+        );
         let _ = write!(
             out,
             ">{}</text>",
@@ -269,11 +286,24 @@ fn push_labels(out: &mut impl SvgOutput, layout: &CynefinDiagramLayout) -> Resul
         fmt(layout.width / 2.0),
         fmt(y)
     );
+    write_text_fill(
+        out,
+        style.text_fill_override(
+            CynefinTextRole::DomainLabel,
+            layout,
+            (layout.width / 2.0, y),
+            None,
+        ),
+    );
     out.push_str(">Confusion</text></g>");
     out.checkpoint()
 }
 
-fn push_subtitles(out: &mut impl SvgOutput, layout: &CynefinDiagramLayout) -> Result<()> {
+fn push_subtitles(
+    out: &mut impl SvgOutput,
+    layout: &CynefinDiagramLayout,
+    style: &CynefinStyle,
+) -> Result<()> {
     out.push_str(r#"<g class="cynefin-subtitles">"#);
     out.checkpoint()?;
     for domain_name in super::quadrant_domains() {
@@ -292,6 +322,10 @@ fn push_subtitles(out: &mut impl SvgOutput, layout: &CynefinDiagramLayout) -> Re
                 fmt(domain.cx),
                 fmt(y)
             );
+            write_text_fill(
+                out,
+                style.text_fill_override(CynefinTextRole::Subtitle, layout, (domain.cx, y), None),
+            );
             let _ = write!(out, ">{}</text>", escape_xml_display(text));
             out.checkpoint()?;
         }
@@ -302,6 +336,15 @@ fn push_subtitles(out: &mut impl SvgOutput, layout: &CynefinDiagramLayout) -> Re
         fmt(layout.width / 2.0),
         fmt(layout.height / 2.0 + 8.0)
     );
+    write_text_fill(
+        out,
+        style.text_fill_override(
+            CynefinTextRole::Subtitle,
+            layout,
+            (layout.width / 2.0, layout.height / 2.0 + 8.0),
+            None,
+        ),
+    );
     out.push_str(">Disorder</text></g>");
     out.checkpoint()
 }
@@ -309,8 +352,9 @@ fn push_subtitles(out: &mut impl SvgOutput, layout: &CynefinDiagramLayout) -> Re
 fn push_items(
     out: &mut impl SvgOutput,
     layout: &CynefinDiagramLayout,
-    theme: &CynefinTheme,
+    style: &CynefinStyle,
 ) -> Result<()> {
+    let theme = style.colors();
     out.push_str(r#"<g class="cynefin-items">"#);
     out.checkpoint()?;
     for item in &layout.items {
@@ -318,10 +362,10 @@ fn push_items(
         let fill = theme.native.as_deref().map_or(domain_fill, |native| {
             native.item_fill(&item.domain, domain_fill)
         });
-        let rect_class = if item.overflow {
-            "cynefinItemOverflow"
+        let (rect_class, opacity) = if item.overflow {
+            ("cynefinItemOverflow", OVERFLOW_OPACITY)
         } else {
-            "cynefinItem"
+            ("cynefinItem", ITEM_OPACITY)
         };
         let _ = write!(
             out,
@@ -332,15 +376,24 @@ fn push_items(
             fmt(item.width),
             fmt(item.height),
             escape_attr_display(fill),
-            if item.overflow { "0.6" } else { "0.95" }
+            opacity
         );
         let _ = write!(
             out,
-            r#"<text class="cynefinItemText" x="{}" y="{}" text-anchor="middle" dominant-baseline="central">{}</text></g>"#,
+            r#"<text class="cynefinItemText" x="{}" y="{}" text-anchor="middle" dominant-baseline="central""#,
             fmt(item.text_x),
-            fmt(item.text_y),
-            escape_xml_display(&item.label)
+            fmt(item.text_y)
         );
+        write_text_fill(
+            out,
+            style.text_fill_override(
+                CynefinTextRole::Item,
+                layout,
+                (item.x + item.text_x, item.y + item.text_y),
+                Some((fill, opacity)),
+            ),
+        );
+        let _ = write!(out, ">{}</text></g>", escape_xml_display(&item.label));
         out.checkpoint()?;
     }
     out.push_str("</g>");
@@ -350,6 +403,7 @@ fn push_items(
 fn push_transitions(
     out: &mut impl SvgOutput,
     layout: &CynefinDiagramLayout,
+    style: &CynefinStyle,
     diagram_id: SvgId<'_>,
     work_meter: &OperationWorkMeter,
 ) -> Result<()> {
@@ -386,6 +440,15 @@ fn push_transitions(
                 fmt(transition.cpx),
                 fmt(transition.cpy - 6.0)
             );
+            write_text_fill(
+                out,
+                style.text_fill_override(
+                    CynefinTextRole::TransitionLabel,
+                    layout,
+                    (transition.cpx, transition.cpy - 6.0),
+                    None,
+                ),
+            );
             let _ = write!(out, ">{}</text>", escape_xml_display(label));
             out.checkpoint()?;
         }
@@ -402,7 +465,6 @@ fn write_cynefin_css(
 ) -> Result<()> {
     let id = escape_css_identifier(diagram_id.semantic_str());
     let theme = style.colors();
-    let text_color = &theme.text_color;
     let item_border_color = theme
         .native
         .as_deref()
@@ -417,9 +479,9 @@ fn write_cynefin_css(
         "#{id} .cynefinDomain{{stroke:none;}}\
 #{id} .cynefinDomainLabel{{font-size:{};font-weight:bold;fill:{};}}\
 #{id} .cynefinSubtitle{{font-size:{};fill:{};font-style:italic;}}\
-#{id} .cynefinItem{{fill-opacity:0.95;stroke:{};stroke-width:1;}}\
+#{id} .cynefinItem{{fill-opacity:{ITEM_OPACITY};stroke:{};stroke-width:1;}}\
 #{id} .cynefinItemText{{font-size:{};fill:{};}}\
-#{id} .cynefinItemOverflow{{fill-opacity:0.6;stroke:{};stroke-width:1;stroke-dasharray:3 2;}}\
+#{id} .cynefinItemOverflow{{fill-opacity:{OVERFLOW_OPACITY};stroke:{};stroke-width:1;stroke-dasharray:3 2;}}\
 #{id} .cynefinBoundary{{stroke:{};stroke-width:{};stroke-dasharray:6 3;}}\
 #{id} .cynefinCliff{{stroke:{};stroke-width:{};}}\
 #{id} .cynefinConfusion{{stroke:{};stroke-width:1.5;stroke-dasharray:4 2;}}\
@@ -428,12 +490,12 @@ fn write_cynefin_css(
 #{id} .cynefinArrowLabel{{font-size:{};fill:{};}}\
 #{id} .cynefinTitle{{font-size:{};font-weight:bold;fill:{};}}",
         theme.font_binding.css(CynefinTextRole::DomainLabel),
-        theme.label_color,
+        style.text_fill(CynefinTextRole::DomainLabel),
         theme.font_binding.css(CynefinTextRole::Subtitle),
-        text_color,
+        style.text_fill(CynefinTextRole::Subtitle),
         item_border_color,
         theme.font_binding.css(CynefinTextRole::Item),
-        text_color,
+        style.text_fill(CynefinTextRole::Item),
         item_border_color,
         theme.boundary_color,
         fmt(theme.boundary_width),
@@ -444,9 +506,9 @@ fn write_cynefin_css(
         fmt(theme.arrow_width),
         theme.arrow_color,
         theme.font_binding.css(CynefinTextRole::TransitionLabel),
-        text_color,
+        style.text_fill(CynefinTextRole::TransitionLabel),
         theme.font_binding.css(CynefinTextRole::Title),
-        theme.label_color
+        style.text_fill(CynefinTextRole::Title)
     );
     if let Some(native) = &theme.native {
         let _ = write!(

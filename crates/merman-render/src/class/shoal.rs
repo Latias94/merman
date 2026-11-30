@@ -1,6 +1,6 @@
 use super::{
     ClassDiagramModel, ClassPreparedLabels, ClassRenderConfig, class_namespace_label,
-    measured::measure_for_shoal,
+    measured::{ShoalMeasurement, measure_for_shoal},
 };
 use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance};
 use crate::graph_layout::ir::Endpoint;
@@ -26,7 +26,7 @@ pub(crate) fn layout(
 ) -> Result<(ClassDiagramLayout, ClassPreparedLabels, CanonicalRoutes)> {
     let settings = render.layout_settings();
     let theme = execution.native_family_theme();
-    let (measured, labels) = measure_for_shoal(
+    let (mut measured, labels) = measure_for_shoal(
         model,
         config,
         execution.text_measurer(),
@@ -35,10 +35,11 @@ pub(crate) fn layout(
         theme.map(|theme| theme.form.edge_style),
         work,
     )?;
-    let graph = &measured.graph;
-    let solve = |edge_ports, work: &mut OperationLayoutWorkControl| {
+    let solve = |measured: &ShoalMeasurement<'_>,
+                 edge_ports: &[ports::PortHints],
+                 work: &mut OperationLayoutWorkControl| {
         placement::solve(
-            graph,
+            &measured.graph,
             measured.node_ids.iter().copied(),
             measured.group_ids.iter().copied(),
             Some(execution),
@@ -50,16 +51,67 @@ pub(crate) fn layout(
             work,
         )
     };
-    let (mut solved, mut placement) = solve(&[], work)?;
-    let edge_ports = ports::parallel_ports(graph, &measured.profiles, &solved, work)?;
-    if !edge_ports.is_empty() {
-        (solved, placement) = solve(&edge_ports, work)?;
-    }
     let rough = crate::config::config_diagram_look(config).is_hand_drawn()
         || theme.is_some_and(|theme| theme.form.edge_style == EdgeStyle::Sketch);
     let shaft_outset = theme.map_or(0.5, |theme| theme.form.connector_width / 2.0)
         + if rough { 0.75 } else { 0.0 };
-    terminals::seat(graph, &mut solved, shaft_outset, work)?;
+    let presized = ports::reserve_dense_terminal_faces(&mut measured, shaft_outset, work)?;
+    let has_presized_faces = !presized.is_empty();
+    let mut refine_ports = true;
+    let (mut solved, mut placement) = match solve(&measured, &[], work) {
+        Err(crate::Error::InvalidModel { .. }) if has_presized_faces => {
+            // Presizing may close a compound corridor. Use the second solve for the
+            // original geometry and seat its labels without another port trial.
+            presized.restore(&mut measured, work)?;
+            refine_ports = false;
+            solve(&measured, &[], work)?
+        }
+        result => result?,
+    };
+    let mut seated = false;
+    if refine_ports {
+        let mut edge_ports =
+            ports::parallel_ports(&measured.graph, &measured.profiles, &solved, work)?;
+        let seats = if has_presized_faces && edge_ports.is_empty() {
+            Some(terminals::seat(
+                &measured.graph,
+                &mut solved,
+                shaft_outset,
+                true,
+                work,
+            )?)
+        } else {
+            None
+        };
+        seated = seats.is_some();
+        let mut resized = ports::ResizedFaces::default();
+        ports::reserve_terminal_faces(
+            &mut measured,
+            &solved,
+            shaft_outset,
+            seats.as_deref(),
+            &mut edge_ports,
+            &mut resized,
+            work,
+        )?;
+        if !edge_ports.is_empty() {
+            match solve(&measured, &edge_ports, work) {
+                Ok(result) => {
+                    (solved, placement) = result;
+                    seated = false;
+                }
+                Err(crate::Error::InvalidModel { .. }) => {
+                    // The accepted route still uses the measurements from the first solve.
+                    resized.restore(&mut measured, work)?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    if !seated {
+        terminals::seat(&measured.graph, &mut solved, shaft_outset, false, work)?;
+    }
+    let graph = &measured.graph;
     let mut routes = CanonicalRoutes::from_solved(
         graph,
         &solved,

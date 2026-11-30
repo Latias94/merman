@@ -1,8 +1,7 @@
 use super::{
     BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary, BlockShapeGeometry, EdgePlacement,
-    HashMap, ObstacleOwner, OperationLayoutWorkControl, Point, Rect, Request, Reservations, Result,
-    SIDES, Terminal, Wall, across_coordinate, clear_pair, contact_work, edge_marker_geometry,
-    intersects, knot_point, normal,
+    HashMap, OperationLayoutWorkControl, Point, Rect, Request, Reservations, Result, SIDES,
+    Terminal, Wall, across_coordinate, contact_work, edge_marker_geometry, knot_point, normal,
 };
 
 pub(super) fn ancestry(
@@ -90,11 +89,6 @@ pub(super) fn straight(
     let shapes = placement.bodies.map(|body| &shapes[body as usize]);
     let bounds = placement.bodies.map(|body| bounds[body as usize]);
     let markers = [true, false].map(|start| edge_marker_geometry(edge, start));
-    let occupied = markers
-        .iter()
-        .flatten()
-        .map(|marker| marker.routing.trim + marker.routing.depth)
-        .sum::<f64>();
     let center = Point::new(shapes[inner].allocated.x, shapes[inner].allocated.y);
     let mut nearest: Option<(f64, Request)> = None;
     for side in SIDES {
@@ -112,57 +106,20 @@ pub(super) fn straight(
             )
         });
         let [Some(a), Some(b)] = ends else { continue };
-        let mut ends = [a, b];
+        let ends = [a, b];
         let shaft = Rect::from_points(knot_point(ends[0].contact), knot_point(ends[1].contact));
         let length =
             (knot_point(ends[outer].contact) - knot_point(ends[inner].contact)).dot(normal(side));
-        if length <= 0.0
-            || length < occupied
-            || nearest.as_ref().is_some_and(|(best, _)| length >= *best)
+        if nearest.as_ref().is_some_and(|(best, _)| length >= *best)
             || !encloses(bounds[outer], shaft)
         {
             continue;
         }
-        // A straight shaft needs space for the ink of both markers but no
-        // extra runways for turns. A marker may just touch its peer's outline.
-        for end in &mut ends {
-            end.anchor = end.contact;
-        }
-        let ink = ends.each_ref().map(Terminal::marker_bounds);
-        if !clear_pair(&ends[0], &ends[1], 0.0)
-            || ink
-                .iter()
-                .flatten()
-                .any(|&rect| !encloses(bounds[outer], rect))
-            || ink[outer].is_some_and(|rect| intersects(rect, bounds[inner]))
+        if let Some(request) =
+            Request::short_straight(placement, ends, bounds, walls, reserved, margin, work)?
         {
-            continue;
+            nearest = Some((length, request));
         }
-        work.charge_adapter(walls.len())?;
-        let inner_node = placement.bodies[inner];
-        if walls.iter().any(|wall| {
-            if wall.owner == ObstacleOwner::Node(inner_node)
-                || wall.text_behind(inner_node, &ends[inner])
-            {
-                return false;
-            }
-            let obstacle = wall.rect.inflate(margin, margin);
-            intersects(shaft, obstacle)
-                || ink.iter().flatten().any(|&rect| intersects(rect, obstacle))
-        }) || !reserved.clear_box(shaft.inflate(margin, margin), work)?
-            || !reserved.clear(&ends[0], placement.bodies[0], margin, work)?
-            || !reserved.clear(&ends[1], placement.bodies[1], margin, work)?
-        {
-            continue;
-        }
-        nearest = Some((
-            length,
-            Request {
-                placement,
-                ends,
-                label: None,
-            },
-        ));
     }
     Ok(nearest.map(|(_, request)| request))
 }

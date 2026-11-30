@@ -95,6 +95,11 @@ fn finite_geometry(values: impl IntoIterator<Item = f64>) -> Result<()> {
     }
 }
 
+pub(super) fn bar_baseline_value((start, end): (f64, f64)) -> f64 {
+    // Use zero within the domain and the closest available endpoint otherwise.
+    0.0_f64.max(start.min(end)).min(start.max(end))
+}
+
 fn reserved_plot_span(span: f64, percent: f64) -> Result<f64> {
     finite_geometry([span, percent])?;
     let product = span * percent;
@@ -1628,18 +1633,32 @@ pub fn layout_xychart_diagram_typed(
                 let right = plot_rect.x + plot_rect.width;
                 let bottom = plot_rect.y + plot_rect.height;
                 finite_geometry([plot_rect.x, plot_rect.y, right, bottom])?;
-                let baseline = if horizontal { plot_rect.x } else { bottom };
+                let (low, high, legacy_baseline) = if horizontal {
+                    (plot_rect.x, right, plot_rect.x)
+                } else {
+                    (plot_rect.y, bottom, bottom)
+                };
+                let baseline =
+                    if let (Some(_), AxisKind::Linear { domain }) = (native, &y_axis.kind) {
+                        let baseline = y_axis.get_scale_number(bar_baseline_value(*domain));
+                        finite_geometry([baseline])?;
+                        baseline.max(low).min(high)
+                    } else {
+                        legacy_baseline
+                    };
                 let mut rects: Vec<XyChartRectData> = Vec::with_capacity(plot.data.len());
                 for (cat, value) in &plot.data {
                     let x = x_axis.get_scale_value(cat) + center_offset;
                     let y = value.map_or(baseline, |value| y_axis.get_scale_number(value));
                     finite_geometry([x, y])?;
+                    let end = y.max(low).min(high);
+                    let start = baseline.min(end);
+                    let span = (end - baseline).abs();
                     let rect = if horizontal {
-                        let end = y.max(plot_rect.x).min(right);
                         XyChartRectData {
-                            x: plot_rect.x,
+                            x: start,
                             y: x - bar_width_half,
-                            width: end - plot_rect.x,
+                            width: span,
                             height: bar_width,
                             fill: fill_color.to_string(),
                             stroke_fill: stroke_color.to_string(),
@@ -1648,12 +1667,11 @@ pub fn layout_xychart_diagram_typed(
                                 .expect("resolved series width"),
                         }
                     } else {
-                        let end = y.max(plot_rect.y).min(bottom);
                         XyChartRectData {
                             x: x - bar_width_half,
-                            y: end,
+                            y: start,
                             width: bar_width,
-                            height: bottom - end,
+                            height: span,
                             fill: fill_color.to_string(),
                             stroke_fill: stroke_color.to_string(),
                             stroke_width: series_paint

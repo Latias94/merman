@@ -14,6 +14,7 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::Elevation;
 
+use super::icon_ids::{ParticipantIconIdPlan, ParticipantIconIds};
 use super::native_theme::ZenumlNativeStyle;
 use super::{
     ZenumlArrowStyle, ZenumlCommentLayout, ZenumlCreationLayout, ZenumlDiagramLayout,
@@ -239,12 +240,14 @@ pub fn render_zenuml_diagram_svg_model(
         );
         out.checkpoint()?;
     }
-    for participant in layout
+    let icon_ids = ParticipantIconIds::new(diagram_id, context.work_meter);
+    for (index, participant) in layout
         .participants
         .iter()
-        .filter(|participant| !creation_names.contains(participant.name.as_str()))
+        .enumerate()
+        .filter(|(_, participant)| !creation_names.contains(participant.name.as_str()))
     {
-        render_participant(&mut out, participant, theme)?;
+        render_participant(&mut out, participant, theme, &icon_ids, index)?;
     }
     for occurrence in &layout.occurrences {
         let _ = write!(
@@ -259,8 +262,14 @@ pub fn render_zenuml_diagram_svg_model(
         );
         out.checkpoint()?;
     }
-    for creation in &layout.creations {
-        render_participant(&mut out, &creation.participant, theme)?;
+    for (index, creation) in layout.creations.iter().enumerate() {
+        render_participant(
+            &mut out,
+            &creation.participant,
+            theme,
+            &icon_ids,
+            layout.participants.len() + index,
+        )?;
     }
     for message in &layout.messages {
         render_message(&mut out, message, theme)?;
@@ -335,6 +344,8 @@ fn render_participant(
     out: &mut impl SvgOutput,
     participant: &ZenumlParticipantLayout,
     theme: &ZenumlSourceStyle,
+    icon_ids: &ParticipantIconIds<'_>,
+    index: usize,
 ) -> Result<()> {
     let vertical_scale = theme.typography.vertical_scale();
     let y = participant.y;
@@ -370,6 +381,8 @@ fn render_participant(
             participant.x - 14.0 * vertical_scale,
             y + 8.0 * vertical_scale,
             vertical_scale,
+            icon_ids,
+            index,
         )?;
         out.push_str("</g>");
         return out.checkpoint();
@@ -406,7 +419,7 @@ fn render_participant(
             } else {
                 0.0
             };
-        render_participant_icon(out, icon, icon_x, icon_y, vertical_scale)?;
+        render_participant_icon(out, icon, icon_x, icon_y, vertical_scale, icon_ids, index)?;
         if let Some(emoji) = emoji {
             let emoji_x = icon_x + 28.0 * vertical_scale;
             render_participant_emoji(out, emoji, emoji_x, label_y)?;
@@ -482,6 +495,7 @@ fn render_participant_emoji(out: &mut impl SvgOutput, emoji: &str, x: f64, y: f6
 }
 
 struct ParticipantIcon {
+    id_plan: Option<&'static ParticipantIconIdPlan>,
     svg: &'static str,
     view_box_width: f64,
     view_box_height: f64,
@@ -497,6 +511,8 @@ fn render_participant_icon(
     x: f64,
     y: f64,
     typography_scale: f64,
+    icon_ids: &ParticipantIconIds<'_>,
+    index: usize,
 ) -> Result<()> {
     let Some(icon) = participant_icon(key) else {
         return Ok(());
@@ -510,85 +526,78 @@ fn render_participant_icon(
     };
     let _ = write!(
         out,
-        r#"<g class="participant-icon" data-icon="{}" transform="translate({}, {}) scale({})"{}>{}</g>"#,
+        r#"<g class="participant-icon" data-icon="{}" transform="translate({}, {}) scale({})"{}>"#,
         escape_attr(key),
         fmt(x),
         fmt(y),
         fmt(scale),
         attributes,
-        content,
     );
+    if let Some(plan) = icon.id_plan {
+        icon_ids.write_scoped_body(out, plan, content, index)?;
+    } else {
+        out.push_str(content);
+    }
+    out.push_str("</g>");
     out.checkpoint()
 }
 
 fn participant_icon(key: &str) -> Option<ParticipantIcon> {
+    macro_rules! cloud_icon {
+        ($file:literal, $size:literal) => {{
+            static IDS: ParticipantIconIdPlan = ParticipantIconIdPlan::new();
+            ParticipantIcon {
+                id_plan: Some(&IDS),
+                svg: include_str!($file),
+                view_box_width: $size,
+                view_box_height: $size,
+                attributes: "",
+            }
+        }};
+    }
+
     Some(match key {
         "actor" => ParticipantIcon {
+            id_plan: None,
             svg: include_str!("../../assets/zenuml/actor.svg"),
             view_box_width: 24.0,
             view_box_height: 24.0,
             attributes: r#"fill="none""#,
         },
         "database" => ParticipantIcon {
+            id_plan: None,
             svg: include_str!("../../assets/zenuml/database.svg"),
             view_box_width: 24.0,
             view_box_height: 24.0,
             attributes: r#"fill="none""#,
         },
         "boundary" => ParticipantIcon {
+            id_plan: None,
             svg: include_str!("../../assets/zenuml/boundary.svg"),
             view_box_width: 101.0,
             view_box_height: 78.0,
             attributes: r#"fill="none""#,
         },
         "control" => ParticipantIcon {
+            id_plan: None,
             svg: include_str!("../../assets/zenuml/control.svg"),
             view_box_width: 77.0,
             view_box_height: 86.0,
             attributes: r#"fill="none""#,
         },
         "entity" => ParticipantIcon {
+            id_plan: None,
             svg: include_str!("../../assets/zenuml/entity.svg"),
             view_box_width: 77.0,
             view_box_height: 80.0,
             attributes: r#"fill="none""#,
         },
-        "ec2" => ParticipantIcon {
-            svg: include_str!("../../assets/zenuml/ec2.svg"),
-            view_box_width: 48.0,
-            view_box_height: 48.0,
-            attributes: "",
-        },
-        "lambda" => ParticipantIcon {
-            svg: include_str!("../../assets/zenuml/lambda.svg"),
-            view_box_width: 48.0,
-            view_box_height: 48.0,
-            attributes: "",
-        },
-        "sqs" => ParticipantIcon {
-            svg: include_str!("../../assets/zenuml/sqs.svg"),
-            view_box_width: 48.0,
-            view_box_height: 48.0,
-            attributes: "",
-        },
-        "sns" => ParticipantIcon {
-            svg: include_str!("../../assets/zenuml/sns.svg"),
-            view_box_width: 48.0,
-            view_box_height: 48.0,
-            attributes: "",
-        },
-        "iam" => ParticipantIcon {
-            svg: include_str!("../../assets/zenuml/iam.svg"),
-            view_box_width: 48.0,
-            view_box_height: 48.0,
-            attributes: "",
-        },
-        "azurefunction" => ParticipantIcon {
-            svg: include_str!("../../assets/zenuml/azurefunction.svg"),
-            view_box_width: 18.0,
-            view_box_height: 18.0,
-            attributes: "",
-        },
+        "ec2" => cloud_icon!("../../assets/zenuml/ec2.svg", 48.0),
+        "lambda" => cloud_icon!("../../assets/zenuml/lambda.svg", 48.0),
+        "sqs" => cloud_icon!("../../assets/zenuml/sqs.svg", 48.0),
+        "sns" => cloud_icon!("../../assets/zenuml/sns.svg", 48.0),
+        "iam" => cloud_icon!("../../assets/zenuml/iam.svg", 48.0),
+        "azurefunction" => cloud_icon!("../../assets/zenuml/azurefunction.svg", 18.0),
         _ => return None,
     })
 }

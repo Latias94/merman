@@ -17,9 +17,9 @@ use super::shoal_bridge::{NodeHint, OrderHint};
 use crate::layout_frame::GraphPlacement;
 use crate::layout_frame::{FrameDirection, ShoalFrameNode};
 use crate::layout_work::OperationLayoutWorkControl;
-use crate::{
-    Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result, ShoalLayoutFrame,
-};
+use crate::{Error, LayoutExecution, Result, ShoalLayoutFrame};
+#[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
+use crate::{LayoutAdaptation, LayoutAdaptationObservation};
 use std::collections::{BTreeMap, HashMap};
 #[cfg(any(
     feature = "diagram-architecture",
@@ -55,15 +55,6 @@ pub(crate) fn previous_order_hints<'id>(
     hints(graph, nodes, groups, previous, None, work)
 }
 
-fn adaptation(
-    execution: &LayoutExecution<'_>,
-    solved: &SolvedGraph,
-) -> Option<LayoutAdaptationObservation> {
-    (execution.adaptation == LayoutAdaptation::FitWidth).then(|| {
-        LayoutAdaptationObservation::fit_width(execution.container_width, solved.bounds.width)
-    })
-}
-
 #[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
 pub(crate) fn placement_for_solved<'id>(
     graph: &MeasuredGraph,
@@ -87,7 +78,9 @@ pub(crate) fn placement_for_solved<'id>(
         None
     };
     Ok(GraphPlacement {
-        adaptation: adaptation(execution, solved),
+        adaptation: (execution.adaptation == LayoutAdaptation::FitWidth).then(|| {
+            LayoutAdaptationObservation::fit_width(execution.container_width, solved.bounds.width)
+        }),
         frame,
     })
 }

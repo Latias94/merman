@@ -72,9 +72,10 @@ pub(super) fn render_class_interface_node<O: SvgOutput>(
         w,
         h,
     );
+    let centered = ctx.use_html_labels || ctx.uses_canonical_routes;
     include_xywh(
         content_bounds,
-        position.node_bounds_tx - if ctx.use_html_labels { fo_w / 2.0 } else { 0.0 },
+        position.node_bounds_tx - if centered { fo_w / 2.0 } else { 0.0 },
         position.node_bounds_ty - fo_h / 2.0,
         fo_w,
         fo_h,
@@ -135,7 +136,7 @@ pub(super) fn render_class_interface_node<O: SvgOutput>(
             source.wrapped_lines(ctx.measurer, ctx.text_style, Some(ctx.wrapping_width), true);
         out.push_str(r#"<g><rect class="background" style="stroke: none"/>"#);
         merman_render_core::text::svg_label::write_svg_text_source_word_lines_with_style(
-            out, &lines, "", false, None,
+            out, &lines, "", centered, None,
         );
         out.push_str("</g>");
     }

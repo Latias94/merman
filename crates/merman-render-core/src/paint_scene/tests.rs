@@ -148,6 +148,10 @@ fn compact_scene_serializes_only_typed_paint_and_escaped_text() {
         assert_eq!(root.attribute("viewBox"), Some("-5 -10 100 70"));
         assert_eq!(root.attribute("width"), Some("150"));
         assert_eq!(
+            root.attribute("style"),
+            Some("letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;")
+        );
+        assert_eq!(
             root.attribute("aria-labelledby"),
             Some("seq-main-scene-title")
         );
@@ -192,7 +196,11 @@ fn compact_scene_serializes_only_typed_paint_and_escaped_text() {
         );
         assert!(!svg.contains("<foreignObject"));
         assert!(!svg.contains("data-points"));
-        assert!(!svg.contains(" style="));
+        assert!(
+            root.descendants()
+                .skip(1)
+                .all(|node| node.attribute("style").is_none())
+        );
     });
 }
 

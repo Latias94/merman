@@ -161,19 +161,21 @@ impl<'a> Shaft<'a> {
     }
 }
 
-pub(super) fn write_caption_cutout(
+pub(super) fn write_shaft_cutouts(
     out: &mut impl SvgOutput,
     diagram_id: SvgDiagramId<'_>,
     ordinal: usize,
     shaft: &Bounds,
-    caption: &Bounds,
+    gaps: &[kurbo::Rect],
     work_meter: &OperationWorkMeter,
 ) -> Result<String> {
     let id = format!("{diagram_id}-architecture-edge-caption-{ordinal}");
-    let paint = kurbo::Rect::new(shaft.min_x, shaft.min_y, shaft.max_x, shaft.max_y);
-    let gap = kurbo::Rect::new(caption.min_x, caption.min_y, caption.max_x, caption.max_y);
-    cutout::write_defs(out, &id, paint, 1.0, &[gap], work_meter)?;
+    cutout::write_defs(out, &id, ink_rect(shaft), 1.0, gaps, work_meter)?;
     Ok(id)
+}
+
+pub(super) fn ink_rect(bounds: &Bounds) -> kurbo::Rect {
+    kurbo::Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y)
 }
 
 fn arrow_at<'a>(

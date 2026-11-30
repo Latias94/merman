@@ -36,7 +36,7 @@
       "fragment": "render-module",
       "source": "docs/rustdoc-src/render-module.md",
       "path": "render-module.md",
-      "sha256": "4bd2a9af69cb83b1fae49c9922cb47df7195b9318e175fad25c74a04363a5bab"
+      "sha256": "34fbed7cb4672ebcf64dde540c2f36f78bc9840225848f0b6e6c12594808f37e"
     }
   ],
   "managed_files": [

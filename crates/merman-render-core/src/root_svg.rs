@@ -3,7 +3,7 @@
 use crate::number_format::canonical_number as fmt;
 use crate::resources::OperationWorkMeter;
 use crate::svg_css::SvgId;
-use crate::svg_output::{BoundedSvgOutput, SvgOutput};
+use crate::svg_output::{BoundedSvgOutput, SVG_TYPOGRAPHY_DEFAULTS, SvgOutput};
 use crate::xml::escape_attr_into;
 use crate::{Error, Result};
 use merman_model::family::DiagramFamilyId;
@@ -12,8 +12,6 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 const DEFERRED_ROOT_ATTRIBUTE_VALUE: &str = "";
-const SVG_TYPOGRAPHY_DEFAULTS: &str =
-    "letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DiagramBounds {

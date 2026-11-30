@@ -158,6 +158,7 @@ pub(super) struct NodeWrapperAttrs<'a> {
     pub(super) tooltip: &'a str,
     pub(super) look: &'a str,
     pub(super) color_slot: Option<usize>,
+    pub(super) canonical_stadium: bool,
 }
 
 pub(super) fn open_node_wrapper(out: &mut impl crate::svg::SvgOutput, attrs: NodeWrapperAttrs<'_>) {
@@ -174,6 +175,7 @@ pub(super) fn open_node_wrapper(out: &mut impl crate::svg::SvgOutput, attrs: Nod
         tooltip,
         look,
         color_slot,
+        canonical_stadium,
     } = attrs;
     if wrapped_in_a {
         if let Some(href) = href {
@@ -228,6 +230,9 @@ pub(super) fn open_node_wrapper(out: &mut impl crate::svg::SvgOutput, attrs: Nod
     }
     if let Some(slot) = color_slot {
         let _ = write!(out, r#" data-color-id="color-{slot}""#);
+    }
+    if canonical_stadium {
+        out.push_str(r#" data-merman-shape="stadium""#);
     }
     out.push('>');
 }

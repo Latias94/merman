@@ -17,7 +17,7 @@ use merman_render_flow::measured;
 pub(crate) mod shoal;
 
 #[cfg(any(
-    test,
+    all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")),
     feature = "layout-dagre",
     feature = "layout-grid",
     feature = "layout-layered"
@@ -25,9 +25,13 @@ pub(crate) mod shoal;
 pub(crate) use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
 
 pub(crate) use class_style::FlowchartClassDefinitions;
-pub(crate) use merman_render_flow::projection::{
-    FlowchartEdgeOwners, FlowchartRenderModelRef, project_flowchart_edge,
-};
+#[cfg(any(
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "layout-shoal"
+))]
+pub(crate) use merman_render_flow::projection::project_flowchart_edge;
+pub(crate) use merman_render_flow::projection::{FlowchartEdgeOwners, FlowchartRenderModelRef};
 #[cfg(any(
     feature = "layout-shoal",
     all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane"))
@@ -45,7 +49,7 @@ pub(crate) use merman_render_core::text::{
     flowchart_wrap_svg_source_word_lines,
     literal_label::flowchart_non_markdown_svg_source_word_lines,
 };
-#[cfg(all(test, feature = "layout-elk"))]
+#[cfg(all(test, feature = "diagram-flowchart", feature = "layout-elk"))]
 pub(crate) use merman_render_flow::node_geometry::flowchart_node_label_min_width;
 #[cfg(any(feature = "layout-shoal", all(test, feature = "diagram-flowchart")))]
 pub(crate) use merman_render_flow::node_geometry::flowchart_node_render_dimensions;

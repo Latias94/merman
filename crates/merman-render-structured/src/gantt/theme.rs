@@ -1,11 +1,16 @@
 use merman_model::families::gantt::GanttDiagramRenderModel;
 use merman_model::presentation::PresentationConfig;
-use merman_model::{OperationControl, OperationControlResult};
+use merman_model::{OperationControl, OperationControlResult, OperationPhase};
 
-use merman_render_core::config::ConfigLookup;
+use merman_render_core::{
+    Result,
+    config::ConfigLookup,
+    resources::OperationWorkMeter,
+    text::{TextMeasurer, TextStyle},
+};
 use merman_theme_contract::v2::{Color, FamilyTheme};
 
-use super::GanttNativeStyle;
+use super::{GanttAxisTickLayout, GanttNativeStyle};
 
 mod css_binding;
 mod font_size;
@@ -71,6 +76,7 @@ pub struct GanttStyle {
     css: GanttCssBinding,
     native: Option<GanttNativeStyle>,
     canvas: Option<Color>,
+    axis_label_visibility: Vec<bool>,
 }
 
 impl GanttStyle {
@@ -82,14 +88,61 @@ impl GanttStyle {
                     css,
                     native: Some(native),
                     canvas: None,
+                    axis_label_visibility: Vec::new(),
                 }
             }
             None => Self {
                 css: GanttCssBinding::new(config, &gantt_config_font_family_css(config)),
                 native: None,
                 canvas: None,
+                axis_label_visibility: Vec::new(),
             },
         }
+    }
+
+    pub(super) fn fit_axis_labels(
+        &mut self,
+        ticks: &[GanttAxisTickLayout],
+        measurer: &dyn TextMeasurer,
+        work_meter: &OperationWorkMeter,
+    ) -> Result<()> {
+        let Some(native) = self.native().filter(|_| ticks.len() > 1) else {
+            return Ok(());
+        };
+        let style = TextStyle {
+            font_family: Some(self.font_family_css().to_owned()),
+            font_size: native.tick_size,
+            font_weight: Some(native.label_weight.clone()),
+            font_style: None,
+        };
+        let gap = style.font_size / 4.0;
+        let mut next_left = f64::NEG_INFINITY;
+        work_meter.charge(ticks.len())?;
+        let mut visibility = vec![true; ticks.len()];
+        for (visible, tick) in visibility.iter_mut().zip(ticks) {
+            if tick.label.is_empty() {
+                continue;
+            }
+            if tick.x < next_left {
+                *visible = false;
+                continue;
+            }
+
+            work_meter.charge(tick.label.len())?;
+            let (left, right) =
+                measurer.measure_svg_text_bbox_x_with_ascii_overhang(&tick.label, &style);
+            *visible = tick.x - left.max(0.0) >= next_left;
+            if *visible {
+                next_left = tick.x + right.max(0.0) + gap;
+            }
+        }
+        work_meter.checkpoint(OperationPhase::Layout)?;
+        self.axis_label_visibility = visibility;
+        Ok(())
+    }
+
+    pub(super) fn axis_label_visibility(&self) -> &[bool] {
+        &self.axis_label_visibility
     }
 
     #[doc(hidden)]

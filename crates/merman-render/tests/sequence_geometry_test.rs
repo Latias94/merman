@@ -443,6 +443,60 @@ fn sequence_self_destroy_uses_its_return_and_clears_a_visible_footer() {
 }
 
 #[test]
+fn sequence_mirrored_self_destroy_reserves_its_frame_bottom_once() {
+    for right_angles in [false, true] {
+        let (layout, _) = render(&format!(
+            "---\nconfig:\n  sequence:\n    mirrorActors: true\n    rightAngles: {right_angles}\n    boxMargin: 12\n---\n\
+             sequenceDiagram\nparticipant A\nloop Shutdown\ndestroy A\nA--xA: Close\nend\n"
+        ));
+        let layout: SequenceDiagramLayout = serde_json::from_value(layout).unwrap();
+        let frame = &layout.frames[0];
+        let footer = layout
+            .nodes
+            .iter()
+            .find(|node| node.id == "actor-bottom-A")
+            .unwrap();
+        near(
+            frame.y + frame.height,
+            footer.y + footer.height / 2.0 + 12.0,
+        );
+    }
+}
+
+#[test]
+fn sequence_rect_extends_below_the_mirrored_self_destroy_footer() {
+    for right_angles in [false, true] {
+        let (layout, svg) = render(&format!(
+            "---\nconfig:\n  sequence:\n    mirrorActors: true\n    rightAngles: {right_angles}\n    boxMargin: 12\n---\n\
+             sequenceDiagram\nparticipant A\nrect rgb(225, 235, 245)\ndestroy A\nA--xA: Close\nend\n"
+        ));
+        let layout: SequenceDiagramLayout = serde_json::from_value(layout).unwrap();
+        let footer = layout
+            .nodes
+            .iter()
+            .find(|node| node.id == "actor-bottom-A")
+            .unwrap();
+        assert!(footer.height > 0.0);
+        let footer_bottom = footer.y + footer.height / 2.0;
+        let highlight = layout
+            .nodes
+            .iter()
+            .find(|node| node.id.starts_with("rect-"))
+            .unwrap();
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let rect = doc
+            .descendants()
+            .find(|node| node.has_tag_name("rect") && node.attribute("class") == Some("rect"))
+            .unwrap();
+        near(highlight.y + highlight.height / 2.0, footer_bottom + 10.0);
+        near(
+            number(rect, "y") + number(rect, "height"),
+            footer_bottom + 10.0,
+        );
+    }
+}
+
+#[test]
 fn sequence_empty_geometry_fields_are_absent_and_legacy_layouts_still_deserialize() {
     let (plain, _) = render("sequenceDiagram\nA->>B: hello\n");
     for field in ["frames", "activations", "boxes", "title"] {

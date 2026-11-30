@@ -11,6 +11,17 @@ pub struct XyChartRectDataLabel<'a> {
     pub label: &'a str,
 }
 
+impl XyChartRectDataLabel<'_> {
+    pub(super) fn is_zero_span_bar(&self, horizontal: bool) -> bool {
+        let (span, band) = if horizontal {
+            (self.rect.width, self.rect.height)
+        } else {
+            (self.rect.height, self.rect.width)
+        };
+        self.label == "0" && span == 0.0 && band > 0.0
+    }
+}
+
 pub const XY_CHART_DATA_LABEL_INSET_PX: f64 = 10.0;
 
 pub fn rect_data_labels<'a>(
@@ -18,16 +29,36 @@ pub fn rect_data_labels<'a>(
     labels: &'a [String],
     orientation: &str,
 ) -> XyChartRectDataLabels<'a> {
-    let items = data
-        .iter()
-        .zip(labels)
-        .filter_map(|(rect, label)| {
-            (rect.width > 0.0 && rect.height > 0.0).then_some(XyChartRectDataLabel { rect, label })
-        })
-        .collect::<Vec<_>>();
+    select_rect_data_labels(data, labels, orientation, false)
+}
+
+pub(super) fn native_bar_data_labels<'a>(
+    data: &'a [XyChartRectData],
+    labels: &'a [String],
+    orientation: &str,
+) -> XyChartRectDataLabels<'a> {
+    select_rect_data_labels(data, labels, orientation, true)
+}
+
+fn select_rect_data_labels<'a>(
+    data: &'a [XyChartRectData],
+    labels: &'a [String],
+    orientation: &str,
+    native_bars: bool,
+) -> XyChartRectDataLabels<'a> {
+    let horizontal = orientation == "horizontal";
+    let mut items = Vec::new();
     let mut min_font = f64::INFINITY;
-    for item in &items {
-        let fs = if orientation == "horizontal" {
+    for (rect, label) in data.iter().zip(labels) {
+        let item = XyChartRectDataLabel { rect, label };
+        if !(rect.width > 0.0 && rect.height > 0.0) {
+            // A present zero has a label even when its bar has no room for interior text.
+            if native_bars && item.is_zero_span_bar(horizontal) {
+                items.push(item);
+            }
+            continue;
+        }
+        let fs = if horizontal {
             horizontal_label_font_size(
                 item.rect.width,
                 item.label,
@@ -50,6 +81,7 @@ pub fn rect_data_labels<'a>(
             )
         };
         min_font = min_font.min(fs);
+        items.push(item);
     }
     let font_size = if min_font.is_finite() { min_font } else { 0.0 }
         .floor()

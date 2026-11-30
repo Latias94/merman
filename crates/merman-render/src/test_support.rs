@@ -21,10 +21,13 @@ pub(crate) fn presentation_config_from_config(config: MermaidConfig) -> Presenta
 #[cfg(any(
     feature = "diagram-flowchart",
     feature = "diagram-swimlane",
-    feature = "diagram-agentflow"
+    all(
+        feature = "diagram-agentflow",
+        any(feature = "layout-dagre", feature = "layout-elk")
+    ),
 ))]
 pub(crate) fn prepare_flowchart_edge_style_plan(
-    model: &crate::flowchart::FlowchartModel,
+    model: &merman_model::families::flowchart::FlowchartModel,
     config: &PresentationConfig,
     swimlane: bool,
     meter: &crate::resources::OperationWorkMeter,
