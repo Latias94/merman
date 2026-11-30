@@ -335,10 +335,15 @@ impl Fan {
         // Reserved caption shelves can use true right-angle knots. The painter rounds them
         // with perpendicular endpoint tangents and keeps the shared stem continuous.
         let curved = curved && self.members.iter().all(|seat| seat.leaf.caption.is_none());
+        let shared_trunk = RoutePoint::gap_boundary(
+            bus_x,
+            draw_y(self.members.last().ok_or(PRECISION)?.shelf + self.lane),
+            Axis::Vertical,
+        );
         let capacity = guide
             .points
             .len()
-            .checked_add(7)
+            .checked_add(if curved { 7 } else { 8 })
             .ok_or(WorkError::ArithmeticOverflow)?;
         for seat in &self.members {
             work.charge(capacity)?;
@@ -356,18 +361,18 @@ impl Fan {
             let shoulder_x = (bus_x + self.lane).min(guide_x);
             let shelf_x = if curved { shoulder_x } else { bus_x };
             let release = if curved { self.lane } else { 0.0 };
-            let trunk = if curved {
-                point(bus_x, draw_y(seat.shelf + self.lane), Axis::Vertical)
+            let branch_y = draw_y(seat.shelf + self.lane);
+            let branch_arm = if curved {
+                point(bus_x, branch_y, Axis::Vertical)
             } else {
-                // Keep an identical arm at the shared turn before any branch can peel away.
-                // The first caption shelf starts another lane beyond this boundary.
-                RoutePoint::gap_boundary(bus_x, draw_y(self.exit_y - self.lane), Axis::Vertical)
+                RoutePoint::gap_boundary(bus_x, branch_y, Axis::Vertical)
             };
             let mut branch = [
                 point(tip_x, tip_y, Axis::Vertical),
                 point(tip_x, draw_y(seat.shelf), Axis::Vertical),
                 point(shelf_x, draw_y(seat.shelf), Axis::Horizontal),
-                trunk,
+                branch_arm,
+                shared_trunk,
                 point(bus_x, draw_y(self.exit_y), Axis::Vertical),
                 point(
                     shoulder_x,
@@ -380,9 +385,17 @@ impl Fan {
                 ),
                 point(guide_x, draw_y(self.exit_y + release), Axis::Horizontal),
             ];
+            // Give the common entrance and each departure their own curve limits so the
+            // long shared leg cannot enlarge the turn onto a distant caption shelf.
+            let branch = if curved || branch_arm == shared_trunk {
+                branch.copy_within(5.., 4);
+                &mut branch[..7]
+            } else {
+                &mut branch[..]
+            };
             let mut points = reserved(capacity)?;
             if incoming {
-                points.extend(branch);
+                points.extend_from_slice(branch);
                 points.extend_from_slice(&guide.points);
             } else {
                 branch.reverse();
@@ -391,7 +404,7 @@ impl Fan {
                 }
                 branch[0].axis = Axis::Vertical;
                 points.extend_from_slice(&guide.points);
-                points.extend(branch);
+                points.extend_from_slice(branch);
             }
             drawing.edges.push((
                 seat.leaf.edge,

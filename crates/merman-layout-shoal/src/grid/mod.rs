@@ -204,14 +204,16 @@ pub fn layout_with_group_port_anchors(
     )
 }
 
+type ProjectedPorts = (Projection, [Side; 2]);
+
 fn folded_junction_ports(
     graph: &Graph,
-    edges: &[(Projection, [Side; 2])],
+    edges: &[ProjectedPorts],
     junctions: &[NodeId],
     group_ports: &[[Option<GroupPortAnchor>; 2]],
     folded: &[usize],
     work: &mut Work<'_>,
-) -> LayoutResult<Option<Vec<(Projection, [Side; 2])>>> {
+) -> LayoutResult<Option<Vec<ProjectedPorts>>> {
     if folded.is_empty() {
         return Ok(None);
     }
