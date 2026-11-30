@@ -718,7 +718,7 @@ still normalize to an empty value; `parseFloat` then yields compatibility JSON `
 conversion never widens the CSV grammar. Field normalization occurs once at its lexical owner.
 Owners: [value ingestion tests](../../crates/merman-core/tests/sankey_value_ingestion_parity_test.rs).
 
-Owners: [palette](../../crates/merman-render/src/sankey/theme.rs) and
+Owners: [palette](../../crates/merman-render-charts/src/sankey/theme.rs) and
 [SVG tests](../../crates/merman-render/tests/sankey_svg_test.rs).
 
 ## Timeline

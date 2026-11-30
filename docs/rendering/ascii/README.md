@@ -37,7 +37,6 @@ the crate's public API documentation.
 | Check family admission and width evidence | [Admission report](../ASCII_PHASE_GATE_REPORT.md) |
 | Reproduce the immutable copied-fixture boundary | [V1 coverage contract](V1_MERMAID_ASCII_COVERAGE.md) |
 | Interpret later reference-fixture discoveries | [Moving-reference manifest](ASCII_MOVING_REFERENCE_MANIFEST.md) |
-| Understand the measured terminal-cell representation choice | [Cell representation evidence](TERMINAL_CELL_PROTOTYPE_RESULTS.md) |
 
 Detailed support and evidence documents live here. The crate retains its package README, legal
 notices, and fixture-local documentation and data. Runtime capability evidence points to these

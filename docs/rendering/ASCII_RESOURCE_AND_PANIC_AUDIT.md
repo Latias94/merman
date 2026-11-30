@@ -30,7 +30,7 @@ This audit records the input-amplification and panic-path boundary reviewed for 
 semantic-depth closeout. It is not a claim that every Rust allocation is fallible or that the crate
 contains no invariant assertions. It identifies where authored-size work is admitted, where large
 materialization starts, and how remaining invariants are constrained. The source review in this
-document does not replace the exact package and Clippy gates recorded in `ASCII_U25_CLOSEOUT_RECEIPT.md`.
+document does not replace the package and Clippy verification gates (the historical U25 closeout receipt is retained in Git history at `v0.11.0`).
 
 ## Resource Matrix
 

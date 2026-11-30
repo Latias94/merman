@@ -5,7 +5,3 @@
 /src/merman/*.dll
 /src/merman/*.dylib
 /src/merman/*.so
-/src/merman_uniffi/merman_uniffi.py
-/src/merman_uniffi/*.dll
-/src/merman_uniffi/*.dylib
-/src/merman_uniffi/*.so
