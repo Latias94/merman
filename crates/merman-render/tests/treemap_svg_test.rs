@@ -1915,3 +1915,50 @@ classDef wide font-size:20px;
     assert!(collapsed > 0);
     assert!(visible_values > 0);
 }
+
+#[test]
+fn native_treemap_keeps_a_fitting_value_and_hides_a_wider_value_in_equal_headers() {
+    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let source = r#"---
+config:
+  treemap:
+    nodeWidth: 10
+    nodeHeight: 20
+    showValues: true
+    valueFormat: ",.2f"
+---
+treemap
+"High"
+  "Higher leaf": 1000
+"Low"
+  "Lower leaf": 999
+"#;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let rendered = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let value = |text| {
+        document
+            .descendants()
+            .find(|node| {
+                node.attribute("class") == Some("treemapSectionValue") && node.text() == Some(text)
+            })
+            .unwrap()
+    };
+    let [wide, narrow] = [value("1,000.00"), value("999.00")];
+    assert_eq!(wide.attribute("x"), narrow.attribute("x"));
+    assert!(wide.attribute("style").unwrap().contains("display: none"));
+    assert!(!narrow.attribute("style").unwrap().contains("display: none"));
+}

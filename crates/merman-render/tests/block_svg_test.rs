@@ -713,6 +713,19 @@ fn shoal_block_containment_edges_fit_between_the_child_and_the_frame() {
             "{relation}: {shaft:?} hits {child:?}"
         );
         if markers == 1 {
+            use kurbo::ParamCurve as _;
+
+            let path = kurbo::BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+            let start = path.segments().next().unwrap().start();
+            let end = path.segments().last().unwrap().end();
+            let distance_to_child = |point: kurbo::Point| {
+                let x = point.x.clamp(child.x0, child.x1);
+                let y = point.y.clamp(child.y0, child.y1);
+                (point.x - x).hypot(point.y - y)
+            };
+            assert!(edge.has_attribute("marker-end"));
+            assert!(distance_to_child(end) <= 4.0 + 1e-6);
+            assert!(distance_to_child(start) > distance_to_child(end));
             let caption = document
                 .descendants()
                 .find(|node| node.attribute("class") == Some("edgeLabel"))
