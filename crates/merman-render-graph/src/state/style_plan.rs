@@ -207,6 +207,7 @@ pub struct StateNodeStylePlan {
     div_style_prefix: String,
     fill_override: Option<String>,
     fill_opacity: Option<f64>,
+    composite_opacity_style_attr: String,
     has_label_ink: bool,
     stroke_override: Option<String>,
     stroke_width_override: Option<f64>,
@@ -252,6 +253,10 @@ impl StateNodeStylePlan {
 
     pub(crate) const fn fill_opacity(&self) -> Option<f64> {
         self.fill_opacity
+    }
+
+    pub(crate) fn composite_opacity_style_attr(&self) -> &str {
+        &self.composite_opacity_style_attr
     }
 
     pub(crate) const fn has_label_ink(&self) -> bool {
@@ -499,10 +504,9 @@ fn prepare_node(
     let kind = StateNodeKind::from_node(node);
     let surface = compatibility.node_shape_surface(node, kind);
     let composite = kind == StateNodeKind::Composite;
-    let shoal_composite_fill = backend == GraphLayoutBackend::Shoal
-        && composite
-        && node.shape != "divider"
-        && compatibility.is_hand_drawn();
+    let shoal_composite =
+        backend == GraphLayoutBackend::Shoal && composite && node.shape != "divider";
+    let shoal_composite_fill = shoal_composite && compatibility.is_hand_drawn();
     let classic_body =
         kind == StateNodeKind::Ordinary && node.shape == "rect" && compatibility.is_classic();
     let mut shape = IndexMap::new();
@@ -636,8 +640,23 @@ fn prepare_node(
     let radius_override = radius_override.or_else(|| native.map(|theme| theme.form.radius));
     let label_style_attr = compact_style_attr(&label);
     let div_style_prefix = div_style_prefix(&label);
+    let shape_style_attr = compact_style_attr(&shape);
+    let fill_opacity = node_fill_opacity(&shape);
+    let composite_opacity_style_attr = if shoal_composite {
+        compact_filtered_style_attr(&shape, |property| {
+            ["opacity", "-webkit-opacity", "fill-opacity"]
+                .iter()
+                .any(|&opacity| property.eq_ignore_ascii_case(opacity))
+        })
+    } else {
+        String::new()
+    };
+    if shoal_composite_fill && compatibility.html_labels() {
+        // The group owns opacity for both rough paths in HTML mode.
+        shape.shift_remove("opacity");
+    }
     StateNodeStylePlan {
-        shape_style_attr: compact_style_attr(&shape),
+        shape_style_attr,
         fill_path_style_attr: compact_split_fill_path_style_attr(&shape),
         stroke_path_style_attr: compact_split_stroke_path_style_attr(&shape),
         special_state_inner_fill_path_style_attr: compact_split_fill_path_style_attr(&shape),
@@ -645,7 +664,8 @@ fn prepare_node(
         label_style_attr,
         div_style_prefix,
         fill_override,
-        fill_opacity: node_fill_opacity(&shape),
+        fill_opacity,
+        composite_opacity_style_attr,
         has_label_ink: label.contains_key("color") || label.contains_key("fill"),
         stroke_override,
         stroke_width_override,

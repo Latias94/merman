@@ -248,7 +248,9 @@ stateDiagram-v2
             assert!(!layers[2].children().any(|node| node.is_element()));
             let helper = layers[3]
                 .children()
-                .find(|node| node.attribute("id") == Some("edge-label-Review-Draft-edge2"))
+                .find(|node| {
+                    node.attribute("id") == Some("state-grid-edge-label-Review-Draft-edge2")
+                })
                 .unwrap();
             assert_eq!(helper.attribute("class"), Some("label edgeLabel"));
             assert_eq!(
@@ -267,6 +269,107 @@ stateDiagram-v2
             assert_eq!(edge_paths(&doc).count(), 3);
             assert!(edge_paths(&doc).all(|node| node.attribute("marker-end")
                 == Some("url(#state-grid_stateDiagram-barbEnd)")));
+        }
+    }
+
+    #[test]
+    fn dark_state_grid_transition_ink_survives_resvg_projection() {
+        use merman_render::{
+            svg::SvgPipeline,
+            theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler},
+        };
+
+        let theme = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Cyberpunk, Some(Appearance::Dark))
+            .unwrap();
+        for (html, diagram_id) in [(false, "state-grid-svg"), (true, "state-grid-html")] {
+            let parsed = parse(&format!(
+                "---\nconfig:\n  layout: grid\n  htmlLabels: {html}\n---\n\
+                 stateDiagram-v2\nA --> B: move\n"
+            ));
+            let session = RenderEnvironment::deterministic()
+                .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+                .unwrap();
+            let rendered = family::prepare(&parsed, &LayoutOptions::default(), session)
+                .unwrap()
+                .render_svg(
+                    &SvgRenderOptions {
+                        diagram_id: Some(diagram_id.into()),
+                        ..Default::default()
+                    },
+                    &Default::default(),
+                )
+                .unwrap();
+            let label_id = format!("{diagram_id}-edge-label-A-B-edge0");
+            let find_label = |doc: &Document<'_>| {
+                doc.descendants()
+                    .find(|node| node.attribute("id") == Some(label_id.as_str()))
+                    .map(|node| node.id())
+                    .unwrap()
+            };
+            let document = Document::parse(rendered.svg()).unwrap();
+            let owner = document
+                .get_node(find_label(&document))
+                .unwrap()
+                .parent_element()
+                .unwrap();
+            let ink = owner.attribute("color").unwrap();
+            let plate = owner
+                .children()
+                .find(|node| node.attribute("class") == Some("merman-edge-label-background"))
+                .unwrap();
+            let background = Color::parse(plate.attribute("fill").unwrap()).unwrap();
+            assert!(Color::parse(ink).unwrap().contrast(background) >= 4.5);
+            let ink = ink.to_owned();
+            drop(document);
+
+            let projected = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+            let document = Document::parse(projected.svg().as_str()).unwrap();
+            assert!(
+                !document
+                    .descendants()
+                    .any(|node| node.has_tag_name("foreignObject"))
+            );
+            let label = document.get_node(find_label(&document)).unwrap();
+            assert_eq!(
+                label.parent_element().unwrap().attribute("color"),
+                Some(ink.as_str())
+            );
+            // HTML fallback text can be isolated in a definition referenced by the label.
+            let text_root = if let Some(instance) = label
+                .descendants()
+                .find(|node| node.has_tag_name("use") && node.attribute("href").is_some())
+            {
+                let target = instance
+                    .attribute("href")
+                    .unwrap()
+                    .strip_prefix('#')
+                    .unwrap();
+                document
+                    .descendants()
+                    .find(|node| node.attribute("id") == Some(target))
+                    .expect("State Grid fallback definition")
+            } else {
+                label
+            };
+            let text = text_root
+                .descendants()
+                .find(|node| node.has_tag_name("text"))
+                .unwrap_or_else(|| panic!("missing projected State Grid text, html={html}"));
+            if html {
+                assert_eq!(text.attribute("fill"), Some(ink.as_str()));
+            } else {
+                let css = document
+                    .descendants()
+                    .find(|node| node.has_tag_name("style"))
+                    .and_then(|node| node.text())
+                    .unwrap();
+                assert!(css.contains(&format!(
+                    "#{diagram_id} .merman-state-grid-transition-label .edgeLabel .label text"
+                )));
+                assert!(css.contains("fill:currentColor;"));
+                assert!(!css.contains("var(--merman-state-transition-ink"));
+            }
         }
     }
 
@@ -318,7 +421,7 @@ stateDiagram-v2
                 doc.descendants()
                     .filter(|node| node
                         .attribute("id")
-                        .is_some_and(|id| id.starts_with("edge-label-Left-Left-")))
+                        .is_some_and(|id| id.starts_with("state-grid-edge-label-Left-Left-")))
                     .count(),
                 2
             );

@@ -1403,9 +1403,11 @@ fn render_state_cluster(
     let top = cluster.y - cluster.height / 2.0;
     let x = left - origin_x;
     let y = top - origin_y;
+    let uses_canonical_routes = ctx.uses_canonical_routes();
     let dom_id = state_node_scoped_dom_id(ctx, cluster_id);
     let cluster_node = ctx.nodes_by_id.get(cluster_id).copied();
     let node_style = ctx.style_plan.node(cluster_id);
+    let composite_paint = ctx.composite_paints.get_full(cluster_id);
     let body_style = node_style
         .map(crate::state::StateNodeStylePlan::shape_style_attr)
         .unwrap_or_default();
@@ -1415,21 +1417,23 @@ fn render_state_cluster(
     let body_stroke_path_style = node_style
         .map(crate::state::StateNodeStylePlan::stroke_path_style_attr)
         .unwrap_or_default();
-    let header_fill_path_style = "";
-    let header_stroke_path_style = "";
+    let opacity_style = node_style
+        .map(crate::state::StateNodeStylePlan::composite_opacity_style_attr)
+        .filter(|style| !style.is_empty());
+    let group_opacity_attr = opacity_style
+        .filter(|_| ctx.html_labels)
+        .map(|style| format!(r#" style="{}""#, escape_attr(style)))
+        .unwrap_or_default();
+    let shape_opacity_style = opacity_style
+        .filter(|_| !ctx.html_labels)
+        .unwrap_or_default();
     let label_style = node_style
         .map(crate::state::StateNodeStylePlan::label_style_attr)
         .unwrap_or_default();
     let label_div_prefix = node_style
         .map(crate::state::StateNodeStylePlan::div_style_prefix)
         .unwrap_or_default();
-    let theme = ctx.style_plan.compatibility();
-    let default_title_ink = theme
-        .composite_title_foreground
-        .as_deref()
-        .unwrap_or(&theme.state_label_color);
-    let adaptive_title_ink =
-        composite_paint::authored_label_ink(ctx, node_style, default_title_ink);
+    let adaptive_title_ink = composite_paint.and_then(|(_, _, paint)| paint.adaptive_title_ink);
     let adapted_title_style = merman_render_core::theme_svg::edge_label_background::text_ink_style(
         label_style,
         adaptive_title_ink,
@@ -1457,7 +1461,6 @@ fn render_state_cluster(
 
     let _ = write!(out, r#"<g class="{}""#, escape_attr(class));
     let is_cluster_depth = pass == StateRenderPass::Depth && shape != "divider";
-    let uses_canonical_routes = ctx.uses_canonical_routes();
     if is_cluster_depth {
         out.push_str(r#" data-state-depth="cluster""#);
     } else {
@@ -1578,11 +1581,9 @@ fn render_state_cluster(
     let header_fill = if pass == StateRenderPass::Foreground {
         None
     } else {
-        ctx.composite_paints
-            .get_full(cluster_id)
-            .and_then(|(ordinal, _, paint)| {
-                paint.write_header_fill(out, ctx.diagram_id, ordinal, y, inner_y)
-            })
+        composite_paint.and_then(|(ordinal, _, paint)| {
+            paint.write_header_fill(out, ctx.diagram_id, ordinal, y, inner_y)
+        })
     };
     let authored_header = composite_paint::uses_authored_header_fill(ctx);
     let fill_override = node_style.and_then(crate::state::StateNodeStylePlan::fill_override);
@@ -1608,6 +1609,7 @@ fn render_state_cluster(
             ctx.diagram_id,
         );
         let body_stroke_width = compatibility.terminal_stroke_width_value(body_surface);
+        let clipped_header = uses_canonical_routes && header_fill.is_some();
         let header_fill = header_fill.map_or_else(
             || {
                 if authored_header && let Some(fill) = fill_override {
@@ -1648,14 +1650,22 @@ fn render_state_cluster(
             body_stroke_width,
             "0 0",
         );
-        let header_fill_style =
-            state_hand_drawn_terminal_style("fill", &header_fill, header_fill_path_style);
-        let header_stroke_style =
-            state_hand_drawn_terminal_style("stroke", &header_stroke, header_stroke_path_style);
-        let body_fill_style =
+        let mut header_fill_style = state_hand_drawn_terminal_style("fill", &header_fill, "");
+        let mut header_stroke_style = state_hand_drawn_terminal_style("stroke", &header_stroke, "");
+        let mut body_fill_style =
             state_hand_drawn_terminal_style("fill", body_fill, body_fill_path_style);
-        let body_stroke_style =
+        let mut body_stroke_style =
             state_hand_drawn_terminal_style("stroke", &body_stroke, body_stroke_path_style);
+        if clipped_header {
+            // Class rules also target the rough paths in SVG text mode. Keep each paint on
+            // its own path so a class fill cannot cover the clipped gradient or double the body.
+            header_fill_style = format!("fill:{header_fill} !important;stroke:none !important;");
+            header_stroke_style.push_str("fill:none !important;");
+            body_fill_style.insert_str(0, "stroke:none !important;");
+            body_stroke_style.insert_str(0, "fill:none !important;");
+        }
+        header_fill_style.push_str(shape_opacity_style);
+        header_stroke_style.push_str(shape_opacity_style);
         (
             format!(
                 r#"<g class="outer"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g>"#,
@@ -1668,7 +1678,7 @@ fn render_state_cluster(
                 escape_attr(&header_stroke_style),
             ),
             format!(
-                r#"<g class="inner"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g>"#,
+                r#"<g class="inner"{group_opacity_attr}><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g>"#,
                 escape_attr(&inner_fill_d),
                 escape_attr(body_fill),
                 escape_attr(&body_fill_style),
@@ -1682,7 +1692,7 @@ fn render_state_cluster(
         // SVG-mode classDef emits fill with importance on all cluster rects; native themes
         // also promote authored composite fill overrides onto `.outer` (both translucent gradient
         // headers and opaque fills) so dark/light headers match their authored title color.
-        let header_style = if let Some(paint) = header_fill {
+        let mut header_style = if let Some(paint) = header_fill {
             let important = if (!ctx.html_labels || authored_header) && fill_override.is_some() {
                 " !important"
             } else {
@@ -1694,6 +1704,7 @@ fn render_state_cluster(
         } else {
             String::new()
         };
+        header_style.push_str(shape_opacity_style);
         let header_rect_style = state_rect_style(&header_style, outer_radius_override);
         (
             format!(
@@ -1719,7 +1730,7 @@ fn render_state_cluster(
     };
 
     if pass != StateRenderPass::Foreground {
-        let _ = write!(out, "<g>{outer_shape}</g>");
+        let _ = write!(out, "<g{group_opacity_attr}>{outer_shape}</g>");
     }
     if pass == StateRenderPass::Depth {
         out.push_str(&inner_shape);

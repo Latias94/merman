@@ -498,3 +498,166 @@ class Paused customInk\n";
         }
     }
 }
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_state_titled_leaf_applies_authored_ink_to_both_html_labels() {
+    let source = "stateDiagram-v2\n\
+state \"Titled\" as T\n\
+T : Description\n\
+style T fill:#161d2e,color:#f8fafc\n\
+T --> End\n";
+    let svg = render(
+        source,
+        json!({"layout":"shoal", "look":"classic", "htmlLabels":true}),
+        None,
+    );
+    let doc = Document::parse(&svg).unwrap();
+    for text in ["Titled", "Description"] {
+        let label = doc
+            .descendants()
+            .find(|node| node.has_tag_name("p") && node.text() == Some(text))
+            .unwrap()
+            .parent_element()
+            .unwrap();
+        assert_eq!(label.attribute("class"), Some("nodeLabel"));
+        assert!(
+            label
+                .attribute("style")
+                .unwrap_or_default()
+                .contains("color:#f8fafc !important"),
+            "{}",
+            &svg[label.range()]
+        );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_state_composite_title_uses_the_svg_default_ink_for_contrast() {
+    let source = "stateDiagram-v2\n\
+state Active {\n\
+  Running --> Paused: pause\n\
+}\n\
+classDef authored fill:#161d2e\n\
+class Active authored\n";
+    for html in [false, true] {
+        let svg = render(
+            source,
+            json!({
+                "layout": "shoal", "look": "classic", "htmlLabels": html,
+                "themeVariables": {"stateLabelColor": "#ffffff", "textColor": "#131300"}
+            }),
+            None,
+        );
+        let doc = Document::parse(&svg).unwrap();
+        let title = doc
+            .descendants()
+            .find(|node| node.attribute("class") == Some("cluster-label"))
+            .unwrap()
+            .descendants()
+            .find(|node| node.has_tag_name(if html { "span" } else { "text" }))
+            .unwrap();
+        if html {
+            assert!(title.attribute("style").is_none(), "{svg}");
+        } else {
+            assert_eq!(title.attribute("style"), Some("fill:#FFFFFF !important"));
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_state_composite_header_clips_without_reapplying_authored_opacity() {
+    let canvas = Color::parse(CANVAS).unwrap();
+    let composed = Color::parse("#161d2e").unwrap().composite(canvas, 0.1);
+    for html in [false, true] {
+        for look in ["classic", "handDrawn"] {
+            for (fill_opacity, sampled_color) in
+                [("0.5", Some(composed.to_string())), ("var(--op)", None)]
+            {
+                let opacity = if sampled_color.is_some() {
+                    "opacity:0.2,"
+                } else {
+                    ""
+                };
+                let source = format!(
+                    "stateDiagram-v2\nstate Active {{\n  Running --> Paused: pause\n}}\n\
+                     classDef authored fill:#161d2e,{opacity}fill-opacity:{fill_opacity}\n\
+                     classDef other fill-opacity:0.8\n\
+                     class Active other\nclass Active authored\n"
+                );
+                let svg = render(
+                    &source,
+                    json!({"layout":"shoal", "look":look, "htmlLabels":html}),
+                    Some("auto"),
+                );
+                let doc = Document::parse(&svg).unwrap();
+                let find_class = |class| {
+                    doc.descendants()
+                        .find(|node| node.attribute("class") == Some(class))
+                        .unwrap()
+                };
+                let header = find_class("outer");
+                let body = find_class("inner");
+                let header_fill = if look == "handDrawn" {
+                    header.first_element_child().unwrap()
+                } else {
+                    header
+                };
+                let header_opacity_owner = if html {
+                    header.parent_element().unwrap()
+                } else {
+                    header_fill
+                };
+                let header_opacity_style = header_opacity_owner.attribute("style").unwrap();
+                assert!(
+                    header_opacity_style
+                        .contains(&format!("fill-opacity:{fill_opacity} !important")),
+                    "{header_opacity_style}"
+                );
+                if sampled_color.is_some() {
+                    assert!(header_opacity_style.contains("opacity:0.2 !important"));
+                }
+                let gradient_id = header_fill
+                    .attribute("style")
+                    .unwrap()
+                    .split_once("fill:url(#")
+                    .unwrap()
+                    .1
+                    .split_once(')')
+                    .unwrap()
+                    .0;
+                let gradient = doc
+                    .descendants()
+                    .find(|node| node.attribute("id") == Some(gradient_id))
+                    .unwrap();
+                assert!(gradient.has_tag_name("linearGradient"));
+                assert_eq!(
+                    gradient
+                        .children()
+                        .filter(Node::is_element)
+                        .map(|stop| stop.attribute("stop-opacity").unwrap_or("1"))
+                        .collect::<Vec<_>>(),
+                    ["1", "1", "0"],
+                    "{look}, html={html}, {fill_opacity}"
+                );
+                if look == "classic" {
+                    assert_eq!(gradient.attribute("y2"), body.attribute("y"));
+                } else if html {
+                    assert_eq!(body.attribute("style"), Some(header_opacity_style));
+                    assert!(body.children().filter(Node::is_element).all(|path| {
+                        path.attribute("style").is_some_and(|style| {
+                            !style.split(';').any(|entry| entry.starts_with("opacity:"))
+                        })
+                    }));
+                }
+                assert_eq!(
+                    backplate(label(&doc, "pause")).and_then(|plate| plate.attribute("fill")),
+                    sampled_color.as_deref(),
+                    "{look}, html={html}, {fill_opacity}"
+                );
+            }
+        }
+    }
+}

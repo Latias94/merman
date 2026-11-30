@@ -15,12 +15,21 @@ pub(super) type StateCompositePaints<'a> = IndexMap<&'a str, StateCompositePaint
 #[derive(Clone, Copy)]
 struct Fill {
     color: Color,
-    opacity: f64,
+    opacity: Option<f64>,
 }
 
 impl Fill {
-    fn is_translucent(self) -> bool {
-        self.color.channels()[3] < 255 || self.opacity < 1.0
+    fn is_opaque(self) -> bool {
+        self.color.channels()[3] == 255 && self.opacity == Some(1.0)
+    }
+
+    fn composite(self, backdrop: Color) -> Color {
+        match self.opacity {
+            Some(opacity) => self.color.composite(backdrop, opacity),
+            None if self.color.channels()[3] == 0 => backdrop,
+            // An unresolved CSS opacity cannot supply a solid automatic label backplate.
+            None => Color::TRANSPARENT,
+        }
     }
 }
 
@@ -29,6 +38,8 @@ pub(super) struct StateCompositePaint {
     inner: RoundedRect,
     header: Option<Fill>,
     body: Option<Fill>,
+    canonical: bool,
+    pub(super) adaptive_title_ink: Option<&'static str>,
 }
 
 pub(super) fn authored_label_ink(
@@ -82,6 +93,21 @@ pub(super) fn prepare_composite_paints<'a>(
     }
     ctx.work_meter.charge_emit_work(ctx.node_order.len())?;
     let compatibility = ctx.style_plan.compatibility();
+    let canonical = ctx.uses_canonical_routes();
+    let default_title_ink = if canonical {
+        literal_fill(
+            compatibility
+                .composite_title_foreground
+                .as_deref()
+                .unwrap_or(if ctx.html_labels {
+                    &compatibility.state_label_color
+                } else {
+                    &compatibility.text_color
+                }),
+        )
+    } else {
+        None
+    };
     let mut paints = Vec::with_capacity(ctx.layout_clusters_by_id.len());
     for &id in &ctx.node_order {
         let (Some(&node), Some(&cluster)) =
@@ -119,7 +145,7 @@ pub(super) fn prepare_composite_paints<'a>(
         let style = ctx.style_plan.node(id);
         let fill_override = style.and_then(StateNodeStylePlan::fill_override);
         let opacity = style.map_or(Some(1.0), StateNodeStylePlan::fill_opacity);
-        let fill = |color| opacity.map(|opacity| Fill { color, opacity });
+        let fill = |color| (canonical || opacity.is_some()).then_some(Fill { color, opacity });
         let body = literal_fill(fill_override.unwrap_or(&body_css)).and_then(fill);
         // In SVG text mode Mermaid's assigned class also targets the outer rect. In HTML mode
         // under native themes, apply an authored fill override to the header band too so dark
@@ -132,12 +158,20 @@ pub(super) fn prepare_composite_paints<'a>(
             &header_css
         };
         let header = literal_fill(header_css).and_then(fill);
+        let adaptive_title_ink =
+            if fill_override.is_some() && !style.is_some_and(StateNodeStylePlan::has_label_ink) {
+                header
+                    .filter(|header| header.is_opaque())
+                    .zip(default_title_ink)
+                    .and_then(|(header, foreground)| adaptive_text_ink(header.color, foreground))
+            } else {
+                None
+            };
 
         let x = cluster.x - cluster.width / 2.0;
         let y = cluster.y - cluster.height / 2.0;
         let width = cluster.width.max(1.0);
-        let (inner_y, inner_height) =
-            composite_body_geometry(cluster, y, 0.0, ctx.uses_canonical_routes());
+        let (inner_y, inner_height) = composite_body_geometry(cluster, y, 0.0, canonical);
         let body_radius = style
             .and_then(StateNodeStylePlan::radius_override)
             .unwrap_or(0.0);
@@ -161,6 +195,8 @@ pub(super) fn prepare_composite_paints<'a>(
                     .to_rounded_rect(radius(body_radius)),
                 header,
                 body,
+                canonical,
+                adaptive_title_ink,
             },
         ));
     }
@@ -174,7 +210,7 @@ pub(super) fn prepare_composite_paints<'a>(
 
 impl StateCompositePaint {
     fn header_stops_at_body(&self) -> bool {
-        self.body.is_some_and(Fill::is_translucent) && self.header.is_some()
+        self.body.is_some_and(|body| !body.is_opaque()) && self.header.is_some()
     }
 
     pub(super) fn composite_at(&self, point: Point, backdrop: Color) -> Color {
@@ -183,12 +219,12 @@ impl StateCompositePaint {
             && (!self.header_stops_at_body() || point.y < self.inner.rect().y0)
             && let Some(header) = self.header
         {
-            backdrop = header.color.composite(backdrop, header.opacity);
+            backdrop = header.composite(backdrop);
         }
         if self.inner.contains(point)
             && let Some(body) = self.body
         {
-            backdrop = body.color.composite(backdrop, body.opacity);
+            backdrop = body.composite(backdrop);
         }
         backdrop
     }
@@ -205,6 +241,8 @@ impl StateCompositePaint {
         let id = format!("{diagram_id}-merman-state-composite-header-{ordinal}");
         // Draw the original rounded outline, with the header fill stopping where the body
         // begins. Otherwise translucent bodies would pick up their own header fill.
+        // The canonical writer applies authored opacity to the shape or its enclosing group.
+        let stop_alpha = if self.canonical { 1.0 } else { header.opacity? };
         let _ = write!(
             out,
             r#"<defs><linearGradient id="{id}" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="{}" y2="{}">"#,
@@ -213,7 +251,7 @@ impl StateCompositePaint {
         );
         for (offset, opacity) in [(0, 1.0), (1, 1.0), (1, 0.0)] {
             let _ = write!(out, r#"<stop offset="{offset}" "#);
-            let _ = write_color(out, "stop-color", header.color, opacity * header.opacity);
+            let _ = write_color(out, "stop-color", header.color, opacity * stop_alpha);
             out.push_str("/>");
         }
         out.push_str("</linearGradient></defs>");
