@@ -473,7 +473,7 @@ fn plan_exterior_loop(
             label: None,
         };
         let marker_walls = request.marker_walls().into_iter().flatten().collect();
-        let solved = request.solve(inner.into_iter());
+        let solved = request.solve([&inner, &[]], work)?;
         work.charge_adapter(solved.points.len())?;
         let Some(route) = solved.paint(style, None, scratch)? else {
             continue;

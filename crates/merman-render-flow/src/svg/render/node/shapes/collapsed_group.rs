@@ -2,6 +2,7 @@
 
 use crate::svg::escape_attr;
 use crate::svg::{fmt, fmt_display};
+use merman_render_core::theme_svg::edge_label_background::{adaptive_text_ink, literal_fill};
 
 use super::super::helpers;
 use super::super::roughjs::{
@@ -87,7 +88,22 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
         left,
         width,
         separator_y,
-        border: border.to_owned(),
+        border: common
+            .collapsed_palette_fill
+            .and_then(|fill| {
+                if [
+                    "themeVariables.flowContainerStroke",
+                    "themeVariables.secondaryBorderColor",
+                ]
+                .into_iter()
+                .any(|path| ctx.config.explicit_config_owns_path(path))
+                {
+                    return None;
+                }
+                adaptive_text_ink(fill, literal_fill(border)?)
+            })
+            .unwrap_or(border)
+            .to_owned(),
     };
 
     #[cfg(feature = "canonical-edge-paint")]
@@ -104,15 +120,23 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
         .unwrap_or(path);
         let body = super::body_svg(common, details);
         let styles = body.path_layer_styles();
+        // Redux and authored styles target the fill layer. Keep the outline's interior empty.
+        let outline = escape_attr(&outline);
         let _ = write!(
             out,
-            r#"<g class="basic label-container {class}"{}><path class="merman-rough-outline" d="{}" fill="none" stroke="{}" stroke-width="{}" stroke-dasharray="{}" style="{}"/></g>"#,
+            concat!(
+                r#"<g class="basic label-container {}"{}>"#,
+                r#"<path class="merman-rough-backing" d="{outline}" fill="none" stroke="none" style="{}"/>"#,
+                r#"<path class="merman-rough-outline" d="{outline}" fill="none" stroke="{}" stroke-width="{}" stroke-dasharray="{}" style="{}"/></g>"#,
+            ),
+            class,
             styles.group_attr(),
-            escape_attr(&outline),
+            escape_attr(styles.fill_style()),
             escape_attr(common.stroke_color),
             fmt_display(f64::from(common.stroke_width)),
             escape_attr(common.stroke_dasharray),
             escape_attr(styles.outline_style()),
+            outline = outline,
         );
         return geometry;
     }

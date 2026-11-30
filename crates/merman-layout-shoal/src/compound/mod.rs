@@ -2,6 +2,8 @@
 
 mod assemble;
 mod hierarchy;
+#[path = "solve/lanes/compact/width.rs"]
+mod lane_width;
 mod pre_order;
 mod refine;
 mod seam_relax;
@@ -855,6 +857,11 @@ impl Prepared {
                 Ok(_) | Err(LayoutError::AllocationLimit | LayoutError::InvalidInput(_)) => {}
                 Err(error) => return Err(error),
             }
+        }
+        if let Some(lanes) = &topology.hierarchy.lanes
+            && lane_width::compact(graph, lanes, &mut drawing.output, options, work)?
+        {
+            drawing.exact_crossings = false;
         }
         work.editor_choice |= drawing.editor_choice;
         let mut solved = Solved {

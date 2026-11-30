@@ -895,6 +895,7 @@ pub fn render_usecase_diagram_svg_model(
             viewport_bounds.max_y = viewport_bounds.max_y.max(bounds.y1);
         }
     }
+    let mut title_y = 0.0;
     if let Some(title) = title {
         let style = css_binding
             .native_title_font
@@ -907,10 +908,14 @@ pub fn render_usecase_diagram_svg_model(
             style,
             text::svg_title_bbox_vertical_extents_px(style),
         );
+        if uses_canonical {
+            const TITLE_GAP: f64 = 12.0;
+            title_y = viewport_bounds.min_y - TITLE_GAP - descent;
+        }
         viewport_bounds.min_x = viewport_bounds.min_x.min(title_x - left);
         viewport_bounds.max_x = viewport_bounds.max_x.max(title_x + right);
-        viewport_bounds.min_y = viewport_bounds.min_y.min(-ascent);
-        viewport_bounds.max_y = viewport_bounds.max_y.max(descent);
+        viewport_bounds.min_y = viewport_bounds.min_y.min(title_y - ascent);
+        viewport_bounds.max_y = viewport_bounds.max_y.max(title_y + descent);
     }
     let viewport = root_svg::DiagramBounds::from_extents(
         viewport_bounds.min_x,
@@ -1945,7 +1950,7 @@ pub fn render_usecase_diagram_svg_model(
             out,
             r#"<text class="usecaseDiagramTitleText" x="{}" y="{}" text-anchor="middle">{}</text>"#,
             fmt(title_x),
-            fmt(0.0),
+            fmt(title_y),
             escape_xml(title)
         );
     }

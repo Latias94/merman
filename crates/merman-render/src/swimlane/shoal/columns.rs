@@ -162,7 +162,7 @@ impl Columns {
         }
         work.charge_adapter(graph.nodes.len())?;
         work.charge_adapter(graph.groups.len())?;
-        let mut has_content = vec![false; graph.groups.len()];
+        let mut has_content = work.try_filled(graph.groups.len(), false)?;
         for parent in graph
             .nodes
             .iter()
@@ -186,7 +186,7 @@ impl Columns {
                 }
             }
         };
-        let mut minima = vec![ColumnMinimum::default(); graph.groups.len()];
+        let mut minima = work.try_filled(graph.groups.len(), ColumnMinimum::default())?;
         for &id in self.order.iter().rev() {
             work.charge_adapter(1)?;
             let id = id as usize;
@@ -276,11 +276,14 @@ impl Columns {
             _ => PortSideHint::Auto,
         };
         work.charge_adapter(graph.edges.len())?;
-        Ok(graph
-            .edges
-            .iter()
-            .map(|edge| (port(edge.source), port(edge.target)))
-            .collect())
+        let mut ports = work.try_vec_with_capacity(graph.edges.len())?;
+        ports.extend(
+            graph
+                .edges
+                .iter()
+                .map(|edge| (port(edge.source), port(edge.target))),
+        );
+        Ok(ports)
     }
 
     pub(super) fn restore_shells(
@@ -292,7 +295,7 @@ impl Columns {
             return Ok(());
         }
         work.charge_adapter(solved.groups.len())?;
-        let mut children: Vec<Option<Rect>> = vec![None; solved.groups.len()];
+        let mut children: Vec<Option<Rect>> = work.try_filled(solved.groups.len(), None)?;
         for &id in self.order.iter().rev() {
             work.charge_adapter(1)?;
             let id = id as usize;

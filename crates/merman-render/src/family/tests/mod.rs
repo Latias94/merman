@@ -2843,51 +2843,6 @@ fn compiled_sequence_multiline_participant_math_expands_each_terminal_actor_box(
     );
 }
 
-#[cfg(feature = "math")]
-#[test]
-fn compiled_class_and_mindmap_math_fail_closed_until_their_native_projection_is_wired() {
-    for (diagram_type, source) in [
-        ("class", "classDiagram\nclass Formula[\"$$x^2$$\"]\n"),
-        (
-            "mindmap",
-            "---\nconfig:\n  layout: tidy-tree\n---\nmindmap\n  root[Root]\n    formula[\"$$x^2$$\"]\n",
-        ),
-    ] {
-        let parsed = MermaidEngine::new()
-            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
-            .unwrap()
-            .unwrap_or_else(|| panic!("{diagram_type} source should produce a render model"))
-            .into_presentation();
-        let session = crate::environment::RenderEnvironment::deterministic()
-            .with_compiled_math_renderer()
-            .begin_session()
-            .unwrap();
-        let rendered = prepare(&parsed, &LayoutOptions::default(), session)
-            .unwrap_or_else(|error| panic!("prepare {diagram_type} math: {error}"))
-            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
-            .unwrap_or_else(|error| panic!("render {diagram_type} math: {error}"));
-
-        assert!(rendered.svg().contains("<path"), "{}", rendered.svg());
-        assert!(
-            rendered
-                .svg()
-                .contains(crate::math::BROWSER_ONLY_MATH_NATIVE_UNAVAILABLE_ATTRIBUTE),
-            "{}",
-            rendered.svg()
-        );
-        let error = match rendered.finalize_resvg(&SvgPipeline::resvg_safe()) {
-            Err(error) => error,
-            Ok(_) => panic!("{diagram_type} browser-only math unexpectedly finalized for resvg"),
-        };
-        assert!(
-            error
-                .to_string()
-                .contains("browser-only math has no renderer-owned native projection"),
-            "{diagram_type}: {error}"
-        );
-    }
-}
-
 #[test]
 fn mindmap_math_label_requires_the_math_capability() {
     let source = r#"---

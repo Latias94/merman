@@ -92,6 +92,7 @@ pub(crate) struct UsecaseCssBinding {
     pub(crate) connector_width: f64,
     pub(crate) mermaid_look: Option<UsecaseMermaidLook>,
     pub(crate) native_title_font: Option<TextStyle>,
+    pub(super) source_css_cascade: bool,
     pub(crate) canvas_background: Option<Color>,
 }
 
@@ -227,6 +228,7 @@ impl UsecaseCssBinding {
                 defs: PreparedLookDefs::new(config),
             }),
             native_title_font: None,
+            source_css_cascade: false,
             canvas_background: None,
         }
     }
@@ -307,6 +309,7 @@ impl UsecaseCssBinding {
         let title = merman_render_core::mermaid_style::font_family_css(
             typography.stack(typography.title_family),
         );
+        self.source_css_cascade = true;
         self.native_title_font = Some(TextStyle {
             font_family: Some(title),
             font_size: typography.base_size_px,

@@ -370,3 +370,18 @@ and Binaryen 133, the macOS build passed the size gate. Typst 0.15.1 compiled
 | Stripped | 11,895,677 | 11,956,000 |
 | Gzip | 4,639,428 | 4,645,000 |
 | Brotli | 3,373,155 | 3,384,000 |
+
+### Flowchart paint feature boundary
+
+The publish profile disables `canonical-edge-paint`. Gate Flowchart's canonical
+node paint collection at that feature boundary so the publish artifact omits its
+geometry scanner and stroke expansion. Limit Binaryen's combined inlining size
+to 4,096 to meet the compressed budgets. A macOS publish build with Rust 1.100.0,
+Binaryen 133, and wasm-tools 1.263.0 measured the following.
+
+| Metric | macOS PR baseline | macOS candidate | Ceiling |
+| --- | ---: | ---: | ---: |
+| Raw | 24,198,475 | 24,150,401 | 24,250,000 |
+| Stripped | 11,960,256 | 11,938,370 | 11,956,000 |
+| Gzip | 4,665,254 | 4,614,625 | 4,645,000 |
+| Brotli | 3,392,454 | 3,338,266 | 3,384,000 |

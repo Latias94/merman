@@ -2,7 +2,7 @@
 
 use super::{
     ErConfigView, ErEntityMeasurementSettings, ErEntitySourceStyle, ErLayoutSettings,
-    compile_er_entity_source_style,
+    source_style::compile_er_entity_source_style_with_cascade,
 };
 use crate::label_rect::LabelRect;
 use merman_model::MermaidConfig;
@@ -707,6 +707,7 @@ impl ErPreparedRelationshipLabel {
 #[derive(Debug, Default)]
 pub struct ErPreparedLabels {
     entity_measures: BTreeMap<String, ErEntityMeasure>,
+    pub(super) source_css_cascade: bool,
     relationship_labels: Vec<ErPreparedRelationshipLabel>,
     // The theme plan prepares cluster labels after layout and uses this same retained ledger.
     pub(super) retained_work_meter: Option<Arc<OperationWorkMeter>>,
@@ -722,10 +723,28 @@ impl ErPreparedLabels {
         swimlane: bool,
         work_meter: &Arc<OperationWorkMeter>,
     ) -> Result<Self> {
+        Self::prepare_for_layout_with_cascade(
+            model,
+            measurer,
+            (settings, false),
+            config,
+            swimlane,
+            work_meter,
+        )
+    }
+
+    pub(super) fn prepare_for_layout_with_cascade(
+        model: &merman_model::families::er::ErDiagramModel,
+        measurer: &dyn TextMeasurer,
+        settings: (&ErLayoutSettings, bool),
+        config: &MermaidConfig,
+        swimlane: bool,
+        work_meter: &Arc<OperationWorkMeter>,
+    ) -> Result<Self> {
         let label_rect = swimlane.then(|| ErLabelRectPreparation {
             config,
             wrapping_width: ErConfigView::new(config).swimlane_relationship_wrapping_width(),
-            html_labels: settings.relationship_html_labels,
+            html_labels: settings.0.relationship_html_labels,
             grid: false,
         });
         Self::prepare_with_provider(
@@ -744,6 +763,17 @@ impl ErPreparedLabels {
         model: &merman_model::families::er::ErDiagramModel,
         measurer: &dyn TextMeasurer,
         settings: &ErLayoutSettings,
+        config: &MermaidConfig,
+        work_meter: &Arc<OperationWorkMeter>,
+    ) -> Result<Self> {
+        Self::prepare_for_grid_with_cascade(model, measurer, (settings, false), config, work_meter)
+    }
+
+    #[cfg(feature = "layout-grid")]
+    pub(super) fn prepare_for_grid_with_cascade(
+        model: &merman_model::families::er::ErDiagramModel,
+        measurer: &dyn TextMeasurer,
+        settings: (&ErLayoutSettings, bool),
         config: &MermaidConfig,
         work_meter: &Arc<OperationWorkMeter>,
     ) -> Result<Self> {
@@ -771,7 +801,7 @@ impl ErPreparedLabels {
         model: &merman_model::families::er::ErDiagramModel,
         config: &(impl ConfigLookup + ?Sized),
         measurer: &dyn TextMeasurer,
-        settings: &ErLayoutSettings,
+        settings: (&ErLayoutSettings, bool),
         entities: impl Iterator<Item = &'a ErEntity>,
         work_meter: &Arc<OperationWorkMeter>,
     ) -> Result<Self> {
@@ -797,7 +827,7 @@ impl ErPreparedLabels {
             model,
             model.entities.values(),
             measurer,
-            settings,
+            (settings, false),
             true,
             None,
             work_meter,
@@ -808,11 +838,12 @@ impl ErPreparedLabels {
         model: &merman_model::families::er::ErDiagramModel,
         entities: impl Iterator<Item = &'a ErEntity>,
         measurer: &dyn TextMeasurer,
-        settings: &ErLayoutSettings,
+        settings: (&ErLayoutSettings, bool),
         markdown_auto_wrap: bool,
         label_rect: Option<ErLabelRectPreparation<'_>>,
         work_meter: &Arc<OperationWorkMeter>,
     ) -> Result<Self> {
+        let (settings, source_css_cascade) = settings;
         let owner_bytes = (std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>())
             .saturating_add(
                 model
@@ -838,7 +869,11 @@ impl ErPreparedLabels {
                     }
                 }
             }
-            let source_style = compile_er_entity_source_style(entity, &model.classes);
+            let source_style = compile_er_entity_source_style_with_cascade(
+                entity,
+                &model.classes,
+                source_css_cascade,
+            );
             work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
             let mut measure = measure_entity_box_with_source(
                 entity,
@@ -885,6 +920,7 @@ impl ErPreparedLabels {
         }
         Ok(Self {
             entity_measures,
+            source_css_cascade,
             relationship_labels,
             retained_work_meter: Some(Arc::clone(work_meter)),
             _retained: Some(retained),
@@ -1127,7 +1163,7 @@ pub(super) fn measure_entity_box(
         label_style,
         None,
         settings,
-        compile_er_entity_source_style(entity, &indexmap::IndexMap::new()),
+        super::compile_er_entity_source_style(entity, &indexmap::IndexMap::new()),
         &work_meter,
     )
     .expect("measure ER entity")

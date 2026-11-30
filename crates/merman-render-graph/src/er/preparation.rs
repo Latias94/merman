@@ -105,11 +105,12 @@ impl ErPreparation<'_> {
         let _work = self.admit()?;
         let config = self.config.as_config();
         let attempt = (|| {
-            let labels = ErLayeredLabels::prepare(
+            let labels = ErLayeredLabels::prepare_with_cascade(
                 self.model,
                 config,
                 self.measurer,
                 &settings,
+                self.native_theme.is_some(),
                 self.work_meter,
             )?;
             let layout = layered::layout(self.model, config, &settings, &labels, self.work_meter)?;
@@ -248,21 +249,22 @@ impl ErPreparation<'_> {
     ) -> Result<Arc<ErPreparedLabels>> {
         validate_er_relationship_endpoints(self.model)?;
         let config = self.config.as_config();
+        let css_cascade = backend == GraphLayoutBackend::Shoal || self.native_theme.is_some();
         #[cfg(feature = "layout-grid")]
         if backend == GraphLayoutBackend::Grid {
-            return ErPreparedLabels::prepare_for_grid(
+            return ErPreparedLabels::prepare_for_grid_with_cascade(
                 self.model,
                 self.measurer,
-                settings,
+                (settings, css_cascade),
                 config,
                 self.work_meter,
             )
             .map(Arc::new);
         }
-        let labels = Arc::new(ErPreparedLabels::prepare_for_layout(
+        let labels = Arc::new(ErPreparedLabels::prepare_for_layout_with_cascade(
             self.model,
             self.measurer,
-            settings,
+            (settings, css_cascade),
             config,
             backend == GraphLayoutBackend::Swimlane,
             self.work_meter,

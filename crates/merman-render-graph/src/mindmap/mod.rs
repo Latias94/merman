@@ -1,13 +1,16 @@
 //! Mindmap labels, layout projections, theme binding, and balanced SVG emission.
 
-use merman_model::presentation::PresentationConfig;
 use merman_model::{OperationControl, OperationControlResult};
+use merman_model::{family::DiagramFamilyId, presentation::PresentationConfig};
 use merman_render_core::config::config_f64_css_px;
 use merman_render_core::{
     Bounds, Error, LayoutCluster, LayoutEdge, LayoutNode, RenderCapability, Result, config, html,
     icon_registry::IconRegistry,
     layout_work::OperationLayoutWorkControl,
-    math::{self, MathRenderer},
+    math::{
+        self, MathRenderer, PrepareMathLabelRequest, PreparedMathEvidenceLease, PreparedMathLabel,
+        PreparedMathOccurrenceId,
+    },
     mermaid_style::native_typography::unsupported_retained_html_style,
     resources::{self, OperationWorkMeter, RenderResourcePolicy},
     swimlane::OutlineSizeResolver,
@@ -77,6 +80,12 @@ pub(crate) fn mindmap_node_look<'a>(
 type MindmapModel = merman_model::families::mindmap::MindmapDiagramRenderModel;
 type MindmapNodeModel = merman_model::families::mindmap::MindmapDiagramRenderNode;
 type MindmapEdgeModel = merman_model::families::mindmap::MindmapDiagramRenderEdge;
+
+fn mindmap_node_is_root(node: &MindmapNodeModel) -> bool {
+    node.css_classes
+        .split_whitespace()
+        .any(|class| class == "section-root")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MindmapDiagramLayout {
@@ -162,12 +171,18 @@ pub struct MindmapPreparedArtifact {
     layout: MindmapDiagramLayout,
     appearance: MindmapAppearance,
     prepared_labels: MindmapPreparedLabels,
+    math_evidence: PreparedMathEvidenceLease,
     routing: MindmapEdgeRouting,
 }
 
 impl MindmapPreparedArtifact {
     pub const fn layout(&self) -> &MindmapDiagramLayout {
         &self.layout
+    }
+
+    #[doc(hidden)]
+    pub fn math_evidence(&self) -> PreparedMathEvidenceLease {
+        self.math_evidence.clone()
     }
 }
 
@@ -179,6 +194,7 @@ impl MindmapPreparedArtifact {
 #[derive(Debug, Default)]
 pub(crate) struct MindmapPreparedLabels {
     labels: BTreeMap<String, MindmapPreparedLabel>,
+    math: BTreeMap<String, MindmapPreparedMath>,
     icons: BTreeMap<String, MindmapIconLabel>,
     icon_registry: Option<IconRegistry>,
 }
@@ -196,6 +212,12 @@ struct MindmapIconLabel {
 struct MindmapPreparedLabel {
     xhtml: String,
     _retained_reservation: resources::PreparedTextRetainedReservation,
+}
+
+#[derive(Debug)]
+struct MindmapPreparedMath {
+    label: Arc<PreparedMathLabel>,
+    _retained: resources::PreparedTextRetainedReservation,
 }
 
 impl MindmapPreparedLabels {
@@ -220,7 +242,10 @@ impl MindmapPreparedLabels {
     }
 
     pub(crate) fn xhtml_for(&self, node_id: &str) -> Option<&str> {
-        self.labels.get(node_id).map(|label| label.xhtml.as_str())
+        self.math
+            .get(node_id)
+            .map(|math| math.label.browser_xhtml())
+            .or_else(|| self.labels.get(node_id).map(|label| label.xhtml.as_str()))
     }
 }
 
@@ -756,21 +781,64 @@ fn prepare_mindmap_attempt(
 
     let mut nodes: Vec<LayoutNode> = Vec::with_capacity(model.nodes.len());
     let mut prepared_labels = MindmapPreparedLabels::prepare(model, config, &work_meter)?;
+    let html_labels = config::config_effective_html_labels(effective_config);
+    let math_renderer_for_html = math_renderer.filter(|_| html_labels);
     // Mermaid's Mindmap DB emits nodes in parser preorder, and Cytoscape consumes that order
     // directly. The typed model already preserves it; re-sorting numeric-looking ids here added
     // O(N log N) work and changed the geometry of manually constructed source-order models.
-    for n in &model.nodes {
+    for (index, n) in model.nodes.iter().enumerate() {
         work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
-        let (mut label_width, mut label_height) = mindmap_label_bbox_px_with_math(
-            &n.label,
-            text_measurer,
-            text_style,
-            mindmap_label_wrapping_width_px(n, effective_config),
-            config,
-            math_renderer,
-            prepared_labels.xhtml_for(&n.id),
-            context.create_text_layout,
-        )?;
+        let wrap_width = mindmap_label_wrapping_width_px(n, effective_config);
+        let formula = if let Some(renderer) = math_renderer_for_html
+            && math::contains_delimited_math(&n.label)
+        {
+            let occurrence =
+                PreparedMathOccurrenceId::indexed(DiagramFamilyId::MINDMAP, "node-label", index);
+            let owner_bytes = std::mem::size_of::<(String, MindmapPreparedMath)>()
+                .saturating_add(std::mem::size_of::<usize>())
+                .saturating_add(n.id.len());
+            let ink = appearance.html_label_ink(n);
+            let request = PrepareMathLabelRequest::flowchart(
+                mindmap_label_text_for_layout(&n.label),
+                config,
+                text_style,
+                &ink,
+                Some(wrap_width),
+                WrapMode::HtmlLike,
+            )
+            .with_text_measurer(text_measurer)
+            .with_occurrence_id(&occurrence)
+            .with_owner_retained_bytes(owner_bytes);
+            work.prepare_renderer_owned_math_label(renderer, request)?
+                .map(|label| {
+                    let retained = work.reserve_prepared_text_retained_bytes(
+                        label.retained_bytes().saturating_add(owner_bytes),
+                    )?;
+                    Ok::<_, Error>(MindmapPreparedMath {
+                        label,
+                        _retained: retained,
+                    })
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let (mut label_width, mut label_height) = if let Some(formula) = formula {
+            let metrics = formula.label.metrics();
+            prepared_labels.math.insert(n.id.clone(), formula);
+            (metrics.width.max(0.0), metrics.height.max(0.0))
+        } else {
+            mindmap_label_bbox_px_with_math(
+                &n.label,
+                text_measurer,
+                text_style,
+                wrap_width,
+                config,
+                math_renderer,
+                prepared_labels.xhtml_for(&n.id),
+                context.create_text_layout,
+            )?
+        };
         if let Some((registry, icon)) = icon_registry.zip(n.icon.as_deref()) {
             work.charge_adapter(icon.len())?;
             if registry.resolve_icon(icon, None).is_some() {
@@ -894,10 +962,18 @@ fn prepare_mindmap_attempt(
         }
         MindmapLayoutBackend::Unavailable(error) => return Err(error().into()),
     };
+    let math_evidence = PreparedMathEvidenceLease::for_labels(
+        prepared_labels
+            .math
+            .values()
+            .map(|math| (math.label.as_ref(), 1)),
+        context.work_meter,
+    )?;
     Ok(MindmapPreparedArtifact {
         layout,
         appearance,
         prepared_labels,
+        math_evidence,
         routing,
     })
 }

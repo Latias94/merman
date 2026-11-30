@@ -2303,6 +2303,45 @@ style Login fill:#abcdef
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn usecase_shoal_diagram_title_clears_the_body_with_zero_padding() {
+    let config = json!({
+        "theme": "dark",
+        "layout": "shoal",
+        "htmlLabels": false,
+        "usecase": {"diagramPadding": 0},
+        "themeVariables": {"titleColor": "#fef3c7"},
+    });
+    let body =
+        "usecase-beta\nsystemBoundary Panel(Operations)\nA[Start]\nB[Finish]\nend\nA --> B\n";
+    let viewport_top = |root: roxmltree::Node<'_, '_>| {
+        root.attribute("viewBox")
+            .unwrap()
+            .split_ascii_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    let (_, svg) = render_config(body, config.clone());
+    let unadorned = roxmltree::Document::parse(&svg).unwrap();
+    let (_, titled_svg) = render_config(&format!("---\ntitle: Release scope\n---\n{body}"), config);
+    let document = roxmltree::Document::parse(&titled_svg).unwrap();
+    let title = document
+        .descendants()
+        .find(|node| node.attribute("class") == Some("usecaseDiagramTitleText"))
+        .unwrap();
+    let baseline = title.attribute("y").unwrap().parse::<f64>().unwrap();
+    assert!(baseline < viewport_top(unadorned.root_element()) - 4.0);
+    assert!(viewport_top(document.root_element()) < baseline);
+    assert_eq!(
+        theme::stylesheet_property(&document, "#usecase-test .usecaseDiagramTitleText", "fill")
+            .as_deref(),
+        Some("#fef3c7")
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn usecase_shoal_centers_non_html_ellipse_note_and_json_titles() {
     let source = r#"usecase-beta
 A(Run Real-Time AML Screening)
@@ -2338,6 +2377,82 @@ json Config@{"rotationDays":30,"algorithm":"AES-256-GCM"}
             .find(|node| node.has_tag_name("text"))
             .unwrap();
         assert_eq!(text.attribute("text-anchor"), Some("middle"));
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn usecase_shoal_json_insets_follow_the_painted_stroke_width() {
+    let source = r#"usecase-beta
+json Data@{"key":"value"}
+classDef earlier stroke-width:16px !important
+classDef heavy stroke-width:8px !important
+class Data earlier,heavy
+"#;
+    let cases: [(&str, &[&str], f64); 8] = [
+        ("stroke-width:2px", &["8px"], 8.0),
+        ("all:initial,stroke-width:2px", &["8px"], 8.0),
+        ("all:initial !important,stroke-width:2px", &["1"], 1.0),
+        ("all:unset !important", &["inherit"], 1.0),
+        (
+            "all:initial !important,STROKE-WIDTH:9pt !important",
+            &["9pt"],
+            12.0,
+        ),
+        ("stroke-width:0 !important", &["0"], 0.0),
+        ("stroke-width:bogus !important", &["8px", "bogus"], 8.0),
+        (
+            "stroke-width:var(--width) !important",
+            &["8px", "var(--width)"],
+            1.0,
+        ),
+    ];
+    for (inline, painted, inset) in cases {
+        let (_, svg) = render_config(
+            &format!("{source}style Data {inline}\n"),
+            json!({"layout": "shoal", "look": "classic", "htmlLabels": false}),
+        );
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let rect = |class| {
+            doc.descendants()
+                .find(|node| {
+                    node.has_tag_name("rect")
+                        && node.attribute("class").is_some_and(|classes| {
+                            classes.split_ascii_whitespace().any(|name| name == class)
+                        })
+                })
+                .unwrap()
+        };
+        let border = rect("usecase-json-border");
+        let title = rect("usecase-json-title-cell");
+        let number = |node: roxmltree::Node<'_, '_>, attr| {
+            node.attribute(attr).unwrap().parse::<f64>().unwrap()
+        };
+        assert_eq!(number(title, "x") - number(border, "x"), inset, "{inline}");
+        assert_eq!(number(title, "y") - number(border, "y"), inset, "{inline}");
+        assert_eq!(
+            number(border, "width") - number(title, "width"),
+            2.0 * inset,
+            "{inline}"
+        );
+        for rect in [
+            border,
+            title,
+            rect("usecase-json-key-cell"),
+            rect("usecase-json-value-cell"),
+        ] {
+            let widths: Vec<_> = rect
+                .attribute("style")
+                .unwrap()
+                .split(';')
+                .filter_map(|declaration| {
+                    let (name, value) = declaration.split_once(':')?;
+                    name.eq_ignore_ascii_case("stroke-width")
+                        .then(|| value.strip_suffix(" !important").unwrap())
+                })
+                .collect();
+            assert_eq!(widths, painted, "{inline}");
+        }
     }
 }
 

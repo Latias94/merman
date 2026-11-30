@@ -402,6 +402,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     let nodes_ctx = ClassNodesRenderContext {
         layout,
         namespace_ids: &namespace_ids,
+        prepared_labels,
         prepared_svg_titles: &prepared_labels.titles_by_id,
         class_nodes_by_id: &class_nodes_by_id,
         class_color_indices: &class_color_indices,

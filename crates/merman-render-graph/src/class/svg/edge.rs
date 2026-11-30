@@ -1223,6 +1223,12 @@ fn render_class_edge_terminals(
             [&edge.end_label_left, &edge.end_label_right],
         )
     };
+    let math = ctx
+        .prepared_labels
+        .terminal_math
+        .get(&edge.id)
+        .and_then(|labels| labels[usize::from(!is_start)].as_ref())
+        .map(|math| math.label.browser_xhtml());
     let text = if ctx.edge_use_html_labels {
         std::borrow::Cow::Borrowed(text)
     } else {
@@ -1234,9 +1240,11 @@ fn render_class_edge_terminals(
             .as_ref()
             .filter(|label| !text.is_empty() && label.width > 0.0 && label.height > 0.0)
         {
-            // setTerminalWidth retains the legacy CSS width floor, but never clips the
-            // measured text width or replaces its measured height with a fixed 12px box.
-            let visible_width = if ctx.edge_use_html_labels && !ctx.uses_canonical_routes() {
+            // Mermaid's setTerminalWidth applies the CSS floor to every HTML terminal.
+            let legacy_width = ctx.edge_use_html_labels
+                && !ctx.uses_canonical_routes()
+                && (math.is_none() || ctx.native_style.is_none());
+            let visible_width = if legacy_width {
                 label.width.max(text.encode_utf16().count() as f64 * 9.0)
             } else {
                 label.width
@@ -1260,6 +1268,7 @@ fn render_class_edge_terminals(
                 out,
                 label,
                 text,
+                math,
                 visible_width,
                 ctx,
                 #[cfg(feature = "layout-shoal")]
@@ -1275,6 +1284,7 @@ fn render_class_edge_terminal_group<O: SvgOutput>(
     out: &mut O,
     label: &LayoutLabel,
     text: &str,
+    math: Option<&str>,
     style_width: f64,
     ctx: &ClassEdgeGroupsRenderContext<'_>,
     #[cfg(feature = "layout-shoal")] plate: Option<TransparentCanvasCaption>,
@@ -1294,7 +1304,7 @@ fn render_class_edge_terminal_group<O: SvgOutput>(
             kurbo::Rect::from_center_size((0.0, 0.0), (label.width, label.height)),
         );
     }
-    if ctx.edge_use_html_labels {
+    if ctx.edge_use_html_labels || math.is_some() {
         let overflow = if ctx.uses_canonical_routes() {
             " overflow: visible;"
         } else {
@@ -1311,7 +1321,11 @@ fn render_class_edge_terminal_group<O: SvgOutput>(
             fmt(label.height)
         );
         out.push_str(r#"<span class="edgeLabel">"#);
-        render_class_terminal_label(out, text, ctx.mermaid_config, ctx.math_renderer);
+        if let Some(math) = math {
+            out.push_str(math);
+        } else {
+            render_class_terminal_label(out, text, ctx.mermaid_config, ctx.math_renderer);
+        }
         out.push_str("</span></div></foreignObject></g></g>");
     } else {
         let bbox_y = ctx

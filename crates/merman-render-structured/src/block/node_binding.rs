@@ -11,7 +11,7 @@ pub(super) fn is_font_key(key: &str) -> bool {
         "font-family" | "font-size" | "font-weight" | "font-style"
     )
 }
-fn is_box_style_key(key: &str) -> bool {
+pub(super) fn is_box_style_key(key: &str) -> bool {
     matches!(
         key,
         "fill"

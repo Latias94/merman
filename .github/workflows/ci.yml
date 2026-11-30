@@ -1767,7 +1767,9 @@ jobs:
   native-runtime-owner:
     name: native-runtime-owner
     needs: ci-plan
-    if: ${{ needs.ci-plan.outputs.cli == 'true' || needs.ci-plan.outputs.vscode == 'true' }}
+    if: >-
+      ${{ needs.ci-plan.outputs.vscode == 'true' ||
+          (needs.ci-plan.outputs.cli == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group') }}
     uses: ./.github/workflows/vscode-extension.yml
     with:
       source_sha: ${{ github.sha }}
@@ -1840,7 +1842,7 @@ jobs:
             "hygiene":{"owner":"hygiene","required":true,"result":"${{ needs.hygiene.result }}"},
             "cli-contracts":{"owner":"cli","required":true,"result":"${{ needs.cli-contracts.result }}"},
             "nix-cli-package":{"owner":"cli","required":true,"result":"${{ needs.nix-cli-package.result }}"},
-            "native-runtime-cli":{"owner":"cli","required":true,"result":"${{ needs.native-runtime-owner.result }}"},
+            "native-runtime-cli":{"owner":"cli","required":${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }},"result":"${{ needs.native-runtime-owner.result }}"},
             "cli-distribution":{"owner":"cli","required":true,"result":"${{ needs.cli-distribution.result }}"},
             "arch-package":{"owner":"arch","required":true,"result":"${{ needs.arch-package.result }}"},
             "build-test":{"owner":"core","required":true,"result":"${{ needs.build-test.result }}"},

@@ -270,19 +270,21 @@ fn measure(
         });
     }
 
-    let source_nodes: HashMap<_, _> = view
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(ordinal, node)| (node.id.as_str(), (node, ordinal)))
-        .collect();
-    let group_ordinals: HashMap<_, _> = view
-        .subgraphs
-        .iter()
-        .enumerate()
-        .rev()
-        .map(|(ordinal, group)| (group.id.as_str(), ordinal))
-        .collect();
+    let mut source_nodes: HashMap<_, _> = work.try_hash_map(view.nodes.len())?;
+    source_nodes.extend(
+        view.nodes
+            .iter()
+            .enumerate()
+            .map(|(ordinal, node)| (node.id.as_str(), (node, ordinal))),
+    );
+    let mut group_ordinals: HashMap<_, _> = work.try_hash_map(view.subgraphs.len())?;
+    group_ordinals.extend(
+        view.subgraphs
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(ordinal, group)| (group.id.as_str(), ordinal)),
+    );
     let neo = crate::config::mermaid_config_diagram_look(effective_config).is_neo();
     let configured_radius =
         crate::config::config_f64(effective_config, &["themeVariables", "radius"])

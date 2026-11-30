@@ -146,7 +146,7 @@ impl<'a> Geometry<'a> {
         let n = x.len();
         let m = g.from.len();
         work.charge(n.checked_mul(12).ok_or(WorkError::ArithmeticOverflow)?)?;
-        work.charge(m.checked_mul(10).ok_or(WorkError::ArithmeticOverflow)?)?;
+        work.charge(m.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
         copy_into(&mut geometry.x, x)?;
         copy_into(&mut geometry.dx[TOP], &g.target_offset)?;
         copy_into(&mut geometry.dx[BOTTOM], &g.source_offset)?;
@@ -156,13 +156,11 @@ impl<'a> Geometry<'a> {
         clear_reserve(&mut geometry.labels_only, g.layers.len())?;
         fill(&mut geometry.span, n, 0.)?;
         fill(&mut geometry.free, n, [0; 2])?;
-        fill(&mut geometry.role[TOP], m, Role::Arrives)?;
-        fill(&mut geometry.role[BOTTOM], m, Role::Leaves)?;
-        fill(&mut geometry.marker_width[TOP], m, 0.0)?;
-        fill(&mut geometry.marker_width[BOTTOM], m, 0.0)?;
         for side in [TOP, BOTTOM] {
-            fill(&mut geometry.terminal[side], m, 0)?;
-            fill(&mut geometry.follow[side], m, 0)?;
+            clear_reserve(&mut geometry.role[side], m)?;
+            clear_reserve(&mut geometry.marker_width[side], m)?;
+            clear_reserve(&mut geometry.terminal[side], m)?;
+            clear_reserve(&mut geometry.follow[side], m)?;
         }
         fill(&mut geometry.direct_end, n, [false; 2])?;
         fill(&mut geometry.twin, n, END)?;
@@ -242,29 +240,28 @@ impl<'a> Geometry<'a> {
                     spec.end_marker.width,
                 )
             };
-            s.data.marker_width[BOTTOM][start] = start_marker_w;
-            s.data.marker_width[TOP][last] = end_marker_w;
+            let [top_role, bottom_role] = if reversed {
+                [Role::Leaves, Role::Arrives]
+            } else {
+                [Role::Arrives, Role::Leaves]
+            };
             for e in start..=last {
-                s.data.terminal[TOP][e] = start;
-                s.data.terminal[BOTTOM][e] = last;
-                s.data.follow[TOP][e] =
-                    if e > start && s.data.bare[g.rank[g.from[e] as usize] as usize] {
-                        s.data.follow[TOP][e - 1]
-                    } else {
-                        e
-                    };
-                if reversed {
-                    s.data.role[TOP][e] = Role::Leaves;
-                    s.data.role[BOTTOM][e] = Role::Arrives;
+                s.data.role[TOP].push(top_role);
+                s.data.role[BOTTOM].push(bottom_role);
+                s.data.marker_width[TOP].push(if e == last { end_marker_w } else { 0.0 });
+                s.data.marker_width[BOTTOM].push(if e == start { start_marker_w } else { 0.0 });
+                s.data.terminal[TOP].push(start);
+                s.data.terminal[BOTTOM].push(last);
+                let previous = if e > start && s.data.bare[g.rank[g.from[e] as usize] as usize] {
+                    s.data.follow[TOP][e - 1]
+                } else {
+                    e
+                };
+                s.data.follow[TOP].push(previous);
+                if e == last || !s.data.bare[g.rank[g.to[e] as usize] as usize] {
+                    // Every segment since the last non-bare rank follows this segment.
+                    s.data.follow[BOTTOM].resize(e + 1, e);
                 }
-            }
-            for e in (start..=last).rev() {
-                s.data.follow[BOTTOM][e] =
-                    if e < last && s.data.bare[g.rank[g.to[e] as usize] as usize] {
-                        s.data.follow[BOTTOM][e + 1]
-                    } else {
-                        e
-                    };
             }
             for (side, e, hint) in [(BOTTOM, start, src), (TOP, last, dst)] {
                 let v = vertex(g, e, side);
@@ -298,6 +295,7 @@ impl<'a> Geometry<'a> {
             }
             start = last + 1;
         }
+        debug_assert_eq!(start, m);
         let ends = |i: usize| {
             let chain = &g.chains[i];
             (chain[0], chain[chain.len() - 1])

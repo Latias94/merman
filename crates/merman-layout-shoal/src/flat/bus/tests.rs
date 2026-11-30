@@ -546,7 +546,7 @@ fn a_foreign_loop_label_can_seal_the_bus() {
     c.loops.push(super::super::Loop {
         edge: loop_id,
         node: 1,
-        right: true,
+        side: Side::Right,
         reach: 22.0,
     });
     drawing.edges.push((

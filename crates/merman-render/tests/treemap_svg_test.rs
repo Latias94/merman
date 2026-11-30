@@ -93,6 +93,19 @@ fn treemap_direct_input_rejects_nonfinite_derived_values() {
 }
 
 #[test]
+fn treemap_direct_input_rejects_negative_leaf_weights() {
+    let parsed = independent_treemap_presentation(&[3.0, -2.0, 1.0], serde_json::json!({}));
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let error = family::prepare(&parsed, &LayoutOptions::default(), session)
+        .err()
+        .unwrap();
+    assert!(
+        matches!(error, merman_render::Error::InvalidModel { ref message } if message.contains("nonnegative")),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn treemap_direct_input_preserves_finite_geometry_and_weight_proportions() {
     for values in [[3.0, 2.0], [1e150, 1e150]] {
         let parsed = independent_treemap_presentation(&values, serde_json::json!({}));
@@ -1819,4 +1832,133 @@ classDef chosen fill:#123456,color:#abcdef;
     assert!(label.contains("fill:#abcdef !important"), "{label}");
     assert!(svg.contains("font-family:\"Treemap Native\", sans-serif;"));
     assert!(svg.contains("font-size:27px;"));
+}
+
+#[test]
+fn native_treemap_headers_fit_their_cells_and_measure_their_value_room() {
+    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let source = r##"---
+config:
+  treemap:
+    nodeWidth: 22
+    nodeHeight: 17
+    showValues: true
+---
+treemap
+classDef wide font-size:20px;
+"Primary section"
+  "Long nested section name that needs space":::wide
+    "Large leaf": 123456789012
+    "Small nested section"
+      "Small nested leaf": 1
+      "Collapsed nested section"
+        "Collapsed leaf": 2
+"Secondary section"
+  "Small positive leaf": 3
+"##;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let rendered = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let mut collapsed = 0;
+    let mut visible_values = 0;
+    for section in doc
+        .descendants()
+        .filter(|node| node.has_tag_name("g") && node.attribute("class") == Some("treemapSection"))
+    {
+        let child = |class| {
+            section
+                .children()
+                .find(|node| node.attribute("class") == Some(class))
+                .unwrap()
+        };
+        let header = child("treemapSectionHeader");
+        let label = child("treemapSectionLabel");
+        let value = child("treemapSectionValue");
+        let body = section
+            .children()
+            .find(|node| {
+                node.has_tag_name("rect")
+                    && node
+                        .attribute("class")
+                        .is_some_and(|class| class.starts_with("treemapSection "))
+            })
+            .unwrap();
+        let dimension = |node: roxmltree::Node<'_, '_>, axis| {
+            node.attribute(axis).unwrap().parse::<f64>().unwrap()
+        };
+        let hidden = |node: roxmltree::Node<'_, '_>| {
+            node.attribute("style")
+                .is_some_and(|style| style.contains("display: none"))
+        };
+        assert!(dimension(header, "height") <= dimension(body, "height"));
+        if dimension(body, "height") == 0.0 || dimension(body, "width") == 0.0 {
+            collapsed += 1;
+            assert!(hidden(header) && hidden(label) && hidden(value));
+        }
+        if !hidden(value) && value.text().is_some() {
+            visible_values += 1;
+        }
+    }
+    assert!(collapsed > 0);
+    assert!(visible_values > 0);
+}
+
+#[test]
+fn native_treemap_keeps_a_fitting_value_and_hides_a_wider_value_in_equal_headers() {
+    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let source = r#"---
+config:
+  treemap:
+    nodeWidth: 10
+    nodeHeight: 20
+    showValues: true
+    valueFormat: ",.2f"
+---
+treemap
+"High"
+  "Higher leaf": 1000
+"Low"
+  "Lower leaf": 999
+"#;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let rendered = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let value = |text| {
+        document
+            .descendants()
+            .find(|node| {
+                node.attribute("class") == Some("treemapSectionValue") && node.text() == Some(text)
+            })
+            .unwrap()
+    };
+    let [wide, narrow] = [value("1,000.00"), value("999.00")];
+    assert_eq!(wide.attribute("x"), narrow.attribute("x"));
+    assert!(wide.attribute("style").unwrap().contains("display: none"));
+    assert!(!narrow.attribute("style").unwrap().contains("display: none"));
 }

@@ -230,6 +230,11 @@ struct Grid {
     scopes: Vec<Scope>,
 }
 
+enum ScopeMeeting {
+    Siblings([usize; 2]),
+    Containment { frame: usize, child: usize },
+}
+
 impl Grid {
     fn new(root: usize, records: &[SizedBlock], work: &OperationWorkMeter) -> Result<Self> {
         work.charge(records.len())?;
@@ -251,6 +256,12 @@ impl Grid {
                 let (column, row) = calculate_block_position(block.columns, position)?;
                 let span = filled_columns(child_block.width_in_columns, block.columns, position);
                 position += span;
+                if position > super::MAX_SHOAL_COLUMN {
+                    return Err(merman_render_core::Error::InvalidModel {
+                        message: "Block column position exceeds the exact integer range for Shoal"
+                            .to_string(),
+                    });
+                }
                 if previous_row != Some(row) {
                     scope.rows.push(Row::default());
                     previous_row = Some(row);
@@ -277,26 +288,28 @@ impl Grid {
     }
 
     // Lift endpoints to the direct children meeting in their nearest common container.
-    fn siblings(
-        &self,
-        [mut a, mut b]: [usize; 2],
-        work: &OperationWorkMeter,
-    ) -> Result<Option<[usize; 2]>> {
+    fn meeting(&self, ends: [usize; 2], work: &OperationWorkMeter) -> Result<ScopeMeeting> {
+        let [mut a, mut b] = ends;
+        let mut children = ends;
         while a != b {
             work.charge(1)?;
             let [left, right] = [self.cells[a], self.cells[b]];
             if left.depth == right.depth && left.parent == right.parent {
-                return Ok(Some([a, b]));
+                return Ok(ScopeMeeting::Siblings([a, b]));
             }
             if left.depth >= right.depth {
+                children[0] = a;
                 a = left.parent;
             }
             if right.depth >= left.depth {
+                children[1] = b;
                 b = right.parent;
             }
         }
-        // An edge to one's own container does not cross between its sibling slots.
-        Ok(None)
+        Ok(ScopeMeeting::Containment {
+            frame: a,
+            child: children[usize::from(a == ends[0])],
+        })
     }
 
     fn occupied_columns(
@@ -360,7 +373,7 @@ impl Grid {
                     gap: Gap::column(parent, last.columns[0]),
                     across: first.span(Axis::Row),
                     room: axis_room(&records[a], &records[b], Axis::Column),
-                    bypass: false,
+                    kind: ChannelKind::Direct,
                     caption_run: None,
                 }));
             }
@@ -369,7 +382,7 @@ impl Grid {
                     gap: Gap::row(parent, cut),
                     across: columns.map(f64::to_bits),
                     room: scope.row_room[cut],
-                    bypass: true,
+                    kind: ChannelKind::Bypass,
                     caption_run: None,
                 })
             } else {
@@ -410,7 +423,11 @@ impl Grid {
                 gap: Gap::row(parent, last.row),
                 across: columns.map(f64::to_bits),
                 room: scope.row_room[last.row],
-                bypass: blocked,
+                kind: if blocked {
+                    ChannelKind::Bypass
+                } else {
+                    ChannelKind::Direct
+                },
                 caption_run: Some(horizontal_run),
             }));
         }
@@ -436,7 +453,7 @@ impl Grid {
             gap: Gap::row(parent, last.row),
             across: overlap.map(f64::to_bits),
             room: axis_room(&records[a], &records[b], Axis::Row),
-            bypass: false,
+            kind: ChannelKind::Direct,
             caption_run: None,
         }))
     }
@@ -480,7 +497,7 @@ impl Grid {
                     gap: Gap::column(parent, cut),
                     across: [first as u64, last as u64 + 1],
                     room,
-                    bypass: true,
+                    kind: ChannelKind::Bypass,
                     caption_run: None,
                 }));
             }
@@ -544,7 +561,7 @@ impl Grid {
                     gap,
                     across: cell.span(gap.axis.cross()),
                     room: room + (outward_edge(&records[current], side) - start),
-                    bypass: true,
+                    kind: ChannelKind::Bypass,
                     caption_run: None,
                 }));
             }
@@ -559,8 +576,21 @@ impl Grid {
         records: &[SizedBlock],
         work: &OperationWorkMeter,
     ) -> Result<Vec<Channel>> {
-        let Some(siblings) = self.siblings(ends, work)? else {
-            return Ok(Vec::new());
+        let siblings = match self.meeting(ends, work)? {
+            ScopeMeeting::Siblings(siblings) => siblings,
+            ScopeMeeting::Containment { frame, child } => {
+                // The inner route needs a visible run between the ancestor wall and
+                // its content. Grow the leading gap of that scope, below its title.
+                let room = outward_edge(&records[frame], Side::Left)
+                    - outward_edge(&records[child], Side::Left);
+                return Ok(vec![Channel {
+                    gap: Gap::column(frame, 0.0),
+                    across: self.cells[child].span(Axis::Row),
+                    room,
+                    kind: ChannelKind::Containment(ends[usize::from(frame == ends[0])]),
+                    caption_run: None,
+                }]);
+            }
         };
         let mut bands: Vec<_> = self
             .channel(ends, siblings, records, work)?
@@ -614,7 +644,7 @@ impl Grid {
                         existing.across[0] = existing.across[0].min(band.across[0]);
                         existing.across[1] = existing.across[1].max(band.across[1]);
                         existing.room = existing.room.min(band.room);
-                        existing.bypass = true;
+                        existing.kind = ChannelKind::Bypass;
                     } else {
                         bands.push(band);
                     }
@@ -710,8 +740,15 @@ struct Channel {
     gap: Gap,
     across: [u64; 2],
     room: f64,
-    bypass: bool,
+    kind: ChannelKind,
     caption_run: Option<(Gap, f64)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChannelKind {
+    Direct,
+    Bypass,
+    Containment(usize),
 }
 
 struct GapUse {
@@ -878,6 +915,15 @@ pub(super) fn place(
         };
         work.charge(bands.len())?;
         for channel in bands.iter().filter(|channel| channel.room.is_finite()) {
+            if let (ChannelKind::Containment(inner), Some([_, height])) =
+                (channel.kind, edge.caption)
+            {
+                let cross = Axis::Row as usize;
+                let growth = (height + 4.0 * spacing.margin - records[inner].height).max(0.0);
+                let current = &mut grid.cells[inner].port_growth[cross];
+                *current = current.max(growth);
+                grows_ports |= growth > 0.0;
+            }
             // The bypass band supplies crosswise clearance. Grow the run itself only when its
             // existing span is too short for the measured caption.
             if let (Some((gap, length)), Some(caption)) = (channel.caption_run, edge.caption) {
@@ -889,7 +935,10 @@ pub(super) fn place(
             }
             let collapsed = channel.room <= 0.0
                 || (spacing.padding == 0.0 && channel.room < 2.0 * spacing.margin);
-            if !channel.bypass && channel.caption_run.is_none() && edge.caption.is_none() {
+            if channel.kind != ChannelKind::Bypass
+                && channel.caption_run.is_none()
+                && edge.caption.is_none()
+            {
                 // A collapsed straight seam needs room for the markers and a visible shaft.
                 // For an existing composite seam, preserve its width if the marker ink fits.
                 let minimum_gap = if collapsed {
@@ -914,7 +963,7 @@ pub(super) fn place(
             uses.entry(channel.gap).or_default().push(GapUse {
                 across: channel.across,
                 room: channel.room,
-                needs_room: channel.bypass
+                needs_room: channel.kind == ChannelKind::Bypass
                     || edge.caption.is_some()
                     || (collapsed && channel.caption_run.is_some()),
                 caption: edge

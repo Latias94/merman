@@ -424,17 +424,30 @@ impl OrthoRouter {
                     .then(|| self.channels[0].corridors.as_deref().unwrap_or_default());
                 (&mut self.visibility, channels)
             };
-            let compare_all_faces = grid_channels.is_some() && all_faces && cutoff.is_finite();
+            let guided_refinement = grid_channels.is_some() && all_faces && cutoff.is_finite();
+            let blocker_first = guided_refinement
+                && self.obstacles.has_blocker_near(
+                    start,
+                    end,
+                    (cutoff - lower_bound) / 2.0,
+                    work,
+                )?;
             let stages: &[usize] = if centerlines || !all_faces {
                 &[0]
-            } else if compare_all_faces {
-                &[1]
+            } else if blocker_first {
+                &[1, 0]
+            } else if guided_refinement {
+                &[0]
             } else {
                 &[0, 1]
             };
+            let mut blocker_grid_capped = false;
             for &index in stages {
+                if blocker_first && index == 0 && !blocker_grid_capped {
+                    break;
+                }
                 if index != 0
-                    && !compare_all_faces
+                    && !blocker_first
                     && cutoff.is_finite()
                     && (!compare_blockers
                         || !self.obstacles.has_blocker_near(
@@ -475,6 +488,14 @@ impl OrthoRouter {
                 )? {
                     GridBuild::Ready(terminals) => terminals,
                     GridBuild::MissingTerminal => continue,
+                    GridBuild::ExceedsCap if centerlines => {
+                        // Subsequent guide faces only add vertices to these channels.
+                        return quick.map(|path| path.emit(request)).transpose();
+                    }
+                    GridBuild::ExceedsCap if blocker_first && index == 1 => {
+                        blocker_grid_capped = true;
+                        continue;
+                    }
                     // Adding blocker faces cannot remove vertices from this grid.
                     GridBuild::ExceedsCap => break,
                 };

@@ -98,13 +98,23 @@ fn state_digit_prefixed_classes_are_css_identifiers() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn shoal_composite_state_html_title_keeps_its_inline_color() {
+fn shoal_composite_state_html_title_keeps_its_inline_paint() {
     let svg = render_state_svg_from_text(concat!(
         "---\nconfig:\n  layout: shoal\n  htmlLabels: true\n---\n",
         "stateDiagram-v2\nstate Active {\n  [*] --> Ready\n}\n",
         "style Active fill:#161d2e,color:#f8fafc\n",
     ));
     let document = roxmltree::Document::parse(&svg).unwrap();
+    let header = document
+        .descendants()
+        .find(|node| node.has_tag_name("rect") && node.attribute("class") == Some("outer"))
+        .expect("composite header");
+    assert!(
+        header
+            .attribute("style")
+            .unwrap()
+            .contains("fill:#161d2e !important")
+    );
     let title = document
         .descendants()
         .find(|node| node.attribute("class") == Some("cluster-label"))

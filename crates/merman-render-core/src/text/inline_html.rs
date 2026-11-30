@@ -554,8 +554,10 @@ fn measure_html_with_inline_styles_and_terminal_fonts<M: TextMeasurer + ?Sized>(
                     }
                     inline_replaced_boundary = false;
                 }
-                "p" | "div" | "li" | "tr" | "ul" | "ol" if is_closing => {
-                    // A block end starts the next line only when the current line has content.
+                "p" | "div" | "li" | "tr" | "ul" | "ol"
+                    if is_closing || matches!(name, "li" | "ul" | "ol") =>
+                {
+                    // A block boundary starts the next line only when the current line has content.
                     // Reusing the `<br>` branch here would append a phantom row after
                     // `<p><br></p>` and make blank-only labels impossible to count exactly.
                     if !plain.ends_with('\n') && !plain.is_empty() {

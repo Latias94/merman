@@ -315,7 +315,7 @@ swimlane-beta {direction}
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn shoal_swimlane_fit_width_reports_irreducible_claims_layout_under_constrained_budget() {
+fn shoal_swimlane_fit_width_compacts_claims_layout_under_constrained_budget() {
     let source = r#"---
 config:
   layout: shoal
@@ -356,16 +356,72 @@ swimlane-beta LR
     let fit = options
         .with_adaptation(merman_render::LayoutAdaptation::FitWidth)
         .with_container_size(500.0, 600.0);
-    let (_svg, fitted, observation) = render_constrained_shoal_swimlane(source, &fit);
+    let (svg, fitted, observation) = render_constrained_shoal_swimlane(source, &fit);
     let observation = observation.unwrap();
     assert_eq!(observation.requested_width(), 500.0);
     assert!(observation.overflowed());
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let svg_width: f64 = doc
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .split_ascii_whitespace()
+        .nth(2)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(svg_width < 1220.0, "claims SVG width was {svg_width}");
     let natural = natural.bounds.unwrap();
     assert!(observation.actual_width() < natural.max_x - natural.min_x);
     let fitted_bounds = fitted.bounds.unwrap();
     assert!(observation.actual_width() >= fitted_bounds.max_x - fitted_bounds.min_x - 1e-7);
     assert_eq!(fitted.lanes.len(), 4);
     assert_eq!(fitted.edges.len(), 11);
+    let lane_of = |id: &str| {
+        fitted
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .and_then(|node| node.parent_id.as_deref())
+            .expect("a claims endpoint belongs to a lane")
+    };
+    for edge in &fitted.edges {
+        let (source, target) = (lane_of(&edge.from), lane_of(&edge.to));
+        assert!(edge.points.len() >= 2);
+        for lane in &fitted.lanes {
+            if lane.id == source || lane.id == target {
+                continue;
+            }
+            // Inset by a numerical tolerance so shared wall contacts stay outside the interior.
+            let half_width = lane.width * 0.5 - 1e-7;
+            let half_height = lane.height * 0.5 - 1e-7;
+            let interior = [
+                [lane.x - half_width, lane.x + half_width],
+                [lane.y - half_height, lane.y + half_height],
+            ];
+            for leg in edge.points.windows(2) {
+                let mut enter = 0.0_f64;
+                let mut leave = 1.0_f64;
+                for ((a, b), [low, high]) in [(leg[0].x, leg[1].x), (leg[0].y, leg[1].y)]
+                    .into_iter()
+                    .zip(interior)
+                {
+                    if a == b {
+                        if a <= low || a >= high {
+                            leave = 0.0;
+                            break;
+                        }
+                    } else {
+                        let t = (low - a) / (b - a);
+                        let u = (high - a) / (b - a);
+                        enter = enter.max(t.min(u));
+                        leave = leave.min(t.max(u));
+                    }
+                }
+                assert!(enter >= leave, "{} enters lane {}", edge.id, lane.id);
+            }
+        }
+    }
 }
 
 #[cfg(feature = "layout-shoal")]

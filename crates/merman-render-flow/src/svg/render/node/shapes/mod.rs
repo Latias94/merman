@@ -30,7 +30,7 @@ pub(super) use collapsed_group::{render_collapsed_group_body, render_collapsed_g
 pub(in crate::svg) use curly_braces::curly_brace_comment_geometry;
 pub(super) use curly_braces::render_curly_brace_comment;
 pub(super) use cylinders::{render_cylinder, render_horizontal_cylinder, render_lined_cylinder};
-pub(super) use dispatch::render_flowchart_shape;
+pub(super) use dispatch::{ShapeEmission, render_flowchart_shape};
 pub(super) use document_shapes::{
     render_lined_wave_document, render_stacked_document, render_tagged_wave_document,
     render_wave_document,

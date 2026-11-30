@@ -111,7 +111,7 @@ use merman_render_core::number_format::canonical_number as fmt;
 use merman_render_core::number_format::canonical_number as fmt_display;
 use path_bounds::{svg_path_bounds_from_d, svg_path_length_from_d};
 pub(crate) use render::FlowchartRootPaint;
-use render::{render_flowchart_edge_label, render_flowchart_edge_path, render_flowchart_node};
+use render::{render_flowchart_edge_label, render_flowchart_edge_path};
 pub(crate) use types::FlowchartEdgeDataPointsScratch;
 use types::*;
 

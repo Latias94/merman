@@ -1302,6 +1302,68 @@ fn layout_c4_with_options(source: &str, options: &LayoutOptions) -> C4DiagramLay
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn c4_shoal_singleton_border_entry_follows_the_exterior_contact() {
+    use kurbo::{BezPath, PathEl, Point};
+    use merman_render::theme::{Appearance, BuiltinPreset};
+
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/G10_c4_dynamic_birel_legend.mmd"
+    );
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let artifact = family::prepare(
+        parsed.presentation(),
+        &LayoutOptions::headless_svg_defaults(),
+        session,
+    )
+    .unwrap();
+    let svg = artifact
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(svg.svg()).unwrap();
+    let edge = document
+        .descendants()
+        .find(|node| {
+            node.attribute("data-et") == Some("edge")
+                && node.attribute("data-id") == Some("c4-rel-0")
+        })
+        .unwrap();
+    let path = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+    let [PathEl::MoveTo(start), remaining @ ..] = path.elements() else {
+        panic!("missing relationship shaft");
+    };
+    let mut last = *start;
+    for element in remaining {
+        let PathEl::LineTo(Point { x, y }) = *element else {
+            panic!("the singleton border entry must have a straight shaft");
+        };
+        assert!(x > last.x && (y - start.y).abs() < 1e-8);
+        last = Point::new(x, y);
+    }
+    let wall_x: f64 = document
+        .descendants()
+        .find(|node| node.attribute("data-id") == Some("b1"))
+        .unwrap()
+        .children()
+        .find(|node| node.has_tag_name("rect"))
+        .unwrap()
+        .attribute("x")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(start.x < wall_x && wall_x < last.x);
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn c4_shoal_uses_authored_columns_independently_of_mermaid_defaults() {
     use std::fmt::Write as _;
 

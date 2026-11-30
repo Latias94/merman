@@ -254,6 +254,11 @@ runs emit the required `pr-gate` status name;
 push, schedule, and manual lifecycles use event-specific gate names so their results cannot satisfy
 the pull-request check by identity collision.
 
+`cli-contracts` checks the exact CLI feature process matrix on pull requests and merge groups when
+the CLI owner is selected. The reusable native runtime workflow adds the non-Linux CLI profiles on
+push, schedule and manual runs. A selected VS Code owner still requires the native runtime result
+on every event.
+
 For an explicit full-branch verification, dispatch `CI` with `all_owners=true`:
 
 ```text

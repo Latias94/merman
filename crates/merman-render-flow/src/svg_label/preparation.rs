@@ -215,6 +215,13 @@ impl FlowchartSvgLabelSidecarBuilder {
         })
     }
 
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) fn prepared_math_title_ink(&self) -> Option<&str> {
+        self.math_backend
+            .as_ref()
+            .map(|_| self.math_terminal_style.title.value())
+    }
+
     fn record_prepared_resource_error(&self, error: ResourceLimitExceeded) {
         let mut prepared_resource_error = self.prepared_resource_error.borrow_mut();
         if prepared_resource_error.is_none() {

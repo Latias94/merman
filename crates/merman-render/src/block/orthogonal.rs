@@ -627,18 +627,24 @@ impl Request {
         .chain(second)
     }
 
-    fn solve(self, inner: impl Iterator<Item = RoutePoint>) -> SolvedRequest {
+    fn solve(
+        self,
+        inner: [&[RoutePoint]; 2],
+        work: &OperationLayoutWorkControl,
+    ) -> Result<SolvedRequest> {
         let [a, b] = self.ends.each_ref().map(|end| end.contact);
-        let mut points: Vec<_> = std::iter::once(a)
-            .chain(inner)
-            .chain(std::iter::once(b))
-            .collect();
+        let len = work.checked_add(inner[0].len(), inner[1].len())?;
+        let mut points = work.try_vec_with_capacity(work.checked_add(len, 2)?)?;
+        points.push(a);
+        points.extend_from_slice(inner[0]);
+        points.extend_from_slice(inner[1]);
+        points.push(b);
         points.dedup_by(|a, b| a.x == b.x && a.y == b.y);
-        SolvedRequest {
+        Ok(SolvedRequest {
             request: self,
             points,
             reserved_shaft: false,
-        }
+        })
     }
 }
 
@@ -853,14 +859,11 @@ fn simple_path(points: &[RoutePoint], work: &mut OperationLayoutWorkControl) -> 
     }
     // An approach and departure are solved separately around a caption. Check the
     // joined path, including its terminal leads, before publishing either span.
-    let legs = points
-        .windows(2)
-        .enumerate()
-        .map(|(i, pair)| {
-            let line = Line::new(knot_point(pair[0]), knot_point(pair[1]));
-            (i, line, Rect::from_points(line.p0, line.p1))
-        })
-        .collect();
+    let mut legs = work.try_vec_with_capacity(points.len() - 1)?;
+    legs.extend(points.windows(2).enumerate().map(|(index, pair)| {
+        let line = Line::new(knot_point(pair[0]), knot_point(pair[1]));
+        (index, line, Rect::from_points(line.p0, line.p1))
+    }));
     let legs = Bvh::build_controlled(legs, |&(_, _, bounds)| rect_bounds(bounds), work)
         .map_err(|error| work.map_shoal_error(error))?;
     let touches = |a: Rect, b: Rect| a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
@@ -1392,12 +1395,10 @@ fn solve_batch(
 ) -> Result<()> {
     // Every request owns the same terminals throughout the two clearance passes.
     // Keep the solved terminals' marker ink in the obstacle set for the retries.
-    work.charge_adapter(work.checked_mul(requests.len(), 2)?)?;
-    let markers: Vec<Wall> = requests
-        .iter()
-        .flat_map(Request::marker_walls)
-        .flatten()
-        .collect();
+    let marker_capacity = work.checked_mul(requests.len(), 2)?;
+    work.charge_adapter(marker_capacity)?;
+    let mut markers = work.try_vec_with_capacity(marker_capacity)?;
+    markers.extend(requests.iter().flat_map(Request::marker_walls).flatten());
     let pitch = parallel_spacing(edge_sep / 2.0);
     let extra = (pitch - edge_sep) / 2.0;
     // A detour should use the available channel instead of tracing the ink halo.
@@ -1411,7 +1412,12 @@ fn solve_batch(
             break;
         }
         let [guides, blockers] = span_obstacles(walls, &markers, node_outset, work)?;
-        let spans: Vec<_> = requests.iter().flat_map(Request::spans).collect();
+        let span_capacity = requests.iter().try_fold(requests.len(), |count, request| {
+            count.checked_add(usize::from(request.label.is_some()))
+        });
+        let span_capacity = span_capacity.ok_or_else(|| work.record_arithmetic_overflow())?;
+        let mut spans = work.try_vec_with_capacity(span_capacity)?;
+        spans.extend(requests.iter().flat_map(Request::spans));
         work.charge_adapter(solved.len())?;
         let tracks: Vec<_> = solved
             .iter()
@@ -1432,7 +1438,12 @@ fn solve_batch(
         )
         .map_err(|error| work.map_shoal_error(error))?
         .into_iter();
-        for request in std::mem::take(&mut requests) {
+        let mut pending = if node_outset > 0.0 {
+            work.try_vec_with_capacity(requests.len())?
+        } else {
+            Vec::new()
+        };
+        for request in requests {
             let first = paths.next().flatten();
             let second = if request.label.is_some() {
                 paths.next().flatten()
@@ -1444,18 +1455,19 @@ fn solve_batch(
                     work.checked_add(work.checked_add(first.len(), second.len())?, 2)?,
                 )?;
                 let occurrence = request.placement.occurrence;
-                let route = request.solve(first.into_iter().chain(second));
+                let route = request.solve([&first, &second], work)?;
                 if simple_path(&route.points, work)? {
                     solved[occurrence] = Some(route);
                     continue;
                 }
                 if node_outset > 0.0 {
-                    requests.push(route.request);
+                    pending.push(route.request);
                 }
             } else if node_outset > 0.0 {
-                requests.push(request);
+                pending.push(request);
             }
         }
+        requests = pending;
     }
     Ok(())
 }
@@ -1586,46 +1598,46 @@ pub(super) fn prepare(
     }
     let mut work = OperationLayoutWorkControl::new(Arc::clone(meter));
     work.charge_adapter(work.checked_add(layout.nodes.len(), layout.edges.len())?)?;
-    let bodies: HashMap<_, _> = layout
-        .shape_geometries
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let index = u32::try_from(i).map_err(|_| work.record_arithmetic_overflow())?;
-            Ok((r.id.as_str(), index))
-        })
-        .collect::<Result<_>>()?;
-    let edge_indices: HashMap<_, _> = layout
-        .edges
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (e.id.as_str(), i))
-        .collect();
+    let mut bodies: HashMap<_, _> = work.try_hash_map(layout.shape_geometries.len())?;
+    for (ordinal, shape) in layout.shape_geometries.iter().enumerate() {
+        let index = u32::try_from(ordinal).map_err(|_| work.record_arithmetic_overflow())?;
+        bodies.insert(shape.id.as_str(), index);
+    }
+    let mut edge_indices: HashMap<_, _> = work.try_hash_map(layout.edges.len())?;
+    edge_indices.extend(
+        layout
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(index, edge)| (edge.id.as_str(), index)),
+    );
     // Duplicate ids retain the renderer's historical first match.
     if bodies.len() != layout.nodes.len() || edge_indices.len() != layout.edges.len() {
         return Ok(Vec::new());
     }
     work.charge_adapter(model.edges.len())?;
     let marker_style = typography.shoal_marker_style();
-    let mut placements: Vec<_> = model
-        .edges
-        .iter()
-        .enumerate()
-        .filter_map(|(occurrence, edge)| {
-            let nodes = [
-                *bodies.get(edge.start.as_str())?,
-                *bodies.get(edge.end.as_str())?,
-            ];
-            Some(EdgePlacement {
-                occurrence,
-                index: *edge_indices.get(edge.id.as_str())?,
-                bodies: nodes,
-                enclosing_slot: None,
-                exterior_composites: [None; 2],
-                marker_style,
-            })
-        })
-        .collect();
+    let mut placements = work.try_vec_with_capacity(model.edges.len())?;
+    placements.extend(
+        model
+            .edges
+            .iter()
+            .enumerate()
+            .filter_map(|(occurrence, edge)| {
+                let nodes = [
+                    *bodies.get(edge.start.as_str())?,
+                    *bodies.get(edge.end.as_str())?,
+                ];
+                Some(EdgePlacement {
+                    occurrence,
+                    index: *edge_indices.get(edge.id.as_str())?,
+                    bodies: nodes,
+                    enclosing_slot: None,
+                    exterior_composites: [None; 2],
+                    marker_style,
+                })
+            }),
+    );
     let is_composite_body = |body: u32| is_composite(&layout.shape_geometries[body as usize]);
     if placements
         .iter()
@@ -1649,14 +1661,11 @@ pub(super) fn prepare(
         None | Some(EdgeStyle::Curved) => RouteStyle::Rounded(CORNER_RADIUS),
         Some(style) => RouteStyle::from_theme(style),
     };
-    let bounds = layout
-        .shape_geometries
-        .iter()
-        .map(|shape| {
-            work.charge_adapter(contact_work(shape))?;
-            Ok(shape_box(shape))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut bounds = work.try_vec_with_capacity(layout.shape_geometries.len())?;
+    for shape in &layout.shape_geometries {
+        work.charge_adapter(contact_work(shape))?;
+        bounds.push(shape_box(shape));
+    }
     let Some(mut walls) = fixed_walls(model, layout, &bounds, typography.padding(), &mut work)?
     else {
         return Ok(Vec::new());
@@ -1671,20 +1680,21 @@ pub(super) fn prepare(
         return Ok(Vec::new());
     }
     let margin = edge_sep / 2.0;
-    let frames: Vec<_> = if placements
+    let mut frames = Vec::new();
+    if placements
         .iter()
         .any(|placement| placement.enclosure().is_some())
     {
         work.charge_adapter(bounds.len())?;
-        layout
-            .shape_geometries
-            .iter()
-            .zip(&bounds)
-            .map(|(shape, &rect)| containment::frame(shape, rect, margin))
-            .collect()
-    } else {
-        Vec::new()
-    };
+        frames = work.try_vec_with_capacity(bounds.len())?;
+        frames.extend(
+            layout
+                .shape_geometries
+                .iter()
+                .zip(&bounds)
+                .map(|(shape, &rect)| containment::frame(shape, rect, margin)),
+        );
+    }
     let node_wall_count = walls.len();
     work.charge_adapter(work.checked_mul(model.edges.len(), 2)?)?;
     let mut captions = work.try_filled(model.edges.len(), None)?;

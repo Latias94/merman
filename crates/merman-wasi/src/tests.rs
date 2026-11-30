@@ -461,7 +461,7 @@ fn all_advertised_metadata_remains_callable_through_the_shared_engine() {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "native-fonts")]
 #[test]
 fn resolves_and_exports_native_themes() {
     let mut runtime = Runtime::default();

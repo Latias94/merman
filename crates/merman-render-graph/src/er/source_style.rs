@@ -1,11 +1,13 @@
+use cssparser::{Parser, Token};
 use indexmap::IndexMap;
 use merman_model::families::er::{ErClassDef, ErDiagramModel, ErEntity, ErSubgraph};
 use merman_render_core::LayoutCluster;
 use merman_render_core::mermaid_style::{
-    CssFontSizeContext, TextStyleCascade, is_label_style_key, parse_style_declaration,
+    CssCascadedValue, CssDeclarationWinner, CssFontSizeContext, ParsedStyleDeclaration,
+    TextStyleCascade, is_label_style_key, parse_style_declaration,
 };
 use merman_render_core::resources::{OperationWorkError, OperationWorkMeter};
-use merman_render_core::text::TextStyle;
+use merman_render_core::text::{TextStyle, is_css_wide_keyword};
 use merman_render_core::theme_svg::edge_label_background::{
     adaptive_text_ink, literal_fill, literal_opacity,
 };
@@ -25,14 +27,13 @@ struct ErStyleDeclaration {
 }
 
 impl ErStyleDeclaration {
-    fn parse(raw: &str) -> Option<Self> {
-        let parsed = parse_style_declaration(raw)?;
-        Some(Self {
+    fn from_parsed(parsed: &ParsedStyleDeclaration<'_>) -> Self {
+        Self {
             property: Arc::from(parsed.property()),
             property_css: Arc::from(parsed.property_css()),
             value: Arc::from(parsed.value()),
             important: parsed.important(),
-        })
+        }
     }
 
     fn property(&self) -> &str {
@@ -160,21 +161,32 @@ pub fn compile_er_entity_source_style(
     entity: &ErEntity,
     classes: &IndexMap<String, ErClassDef>,
 ) -> ErEntitySourceStyle {
+    compile_er_entity_source_style_with_cascade(entity, classes, false)
+}
+
+pub(super) fn compile_er_entity_source_style_with_cascade(
+    entity: &ErEntity,
+    classes: &IndexMap<String, ErClassDef>,
+    css_cascade: bool,
+) -> ErEntitySourceStyle {
     compile_er_source_style(
         entity.css_classes.split_whitespace(),
         &entity.css_styles,
         classes,
+        css_cascade,
     )
 }
 
 fn compile_er_subgraph_source_style(
     subgraph: &ErSubgraph,
     classes: &IndexMap<String, ErClassDef>,
+    css_cascade: bool,
 ) -> ErEntitySourceStyle {
     compile_er_source_style(
         subgraph.classes.iter().map(String::as_str),
         &subgraph.css_styles,
         classes,
+        css_cascade,
     )
 }
 
@@ -182,6 +194,7 @@ fn compile_er_source_style<'a>(
     class_names: impl DoubleEndedIterator<Item = &'a str>,
     source_styles: &[String],
     classes: &IndexMap<String, ErClassDef>,
+    css_cascade: bool,
 ) -> ErEntitySourceStyle {
     let mut seen_classes = BTreeSet::<&str>::new();
     let mut class_defs = class_names
@@ -190,59 +203,182 @@ fn compile_er_source_style<'a>(
         .filter_map(|class_name| classes.get(class_name))
         .collect::<Vec<_>>();
     class_defs.reverse();
+    if css_cascade {
+        return compile_er_css_cascade(&class_defs, source_styles);
+    }
     let mut rect_map = BTreeMap::<String, ErStyleDeclaration>::new();
     let mut text_map = BTreeMap::<String, ErStyleDeclaration>::new();
 
     for raw in class_defs.iter().flat_map(|class_def| &class_def.styles) {
-        let Some(declaration) = ErStyleDeclaration::parse(raw) else {
+        let Some(parsed) = parse_style_declaration(raw) else {
             continue;
         };
+        let declaration = ErStyleDeclaration::from_parsed(&parsed);
         insert_er_box_declaration(&mut rect_map, &mut text_map, declaration);
     }
     for raw in class_defs
         .iter()
         .flat_map(|class_def| &class_def.text_styles)
     {
-        let Some(declaration) = ErStyleDeclaration::parse(raw) else {
+        let Some(parsed) = parse_style_declaration(raw) else {
             continue;
         };
+        let declaration = ErStyleDeclaration::from_parsed(&parsed);
         insert_er_text_declaration(&mut text_map, declaration);
     }
     for raw in source_styles {
-        let Some(declaration) = ErStyleDeclaration::parse(raw) else {
+        let Some(parsed) = parse_style_declaration(raw) else {
             continue;
         };
+        let declaration = ErStyleDeclaration::from_parsed(&parsed);
         insert_er_box_declaration(&mut rect_map, &mut text_map, declaration.clone());
         insert_er_text_declaration(&mut text_map, declaration);
     }
 
     ErEntitySourceStyle {
         visual: ErSourceVisual::default(),
-        rect_declarations: ordered_declarations(
-            &rect_map,
-            &[
-                "fill",
-                "stroke",
-                "stroke-width",
-                "stroke-dasharray",
-                "opacity",
-                "fill-opacity",
-                "stroke-opacity",
-            ],
-        )
-        .into(),
-        text_declarations: ordered_declarations(
-            &text_map,
-            &[
-                "color",
-                "font-family",
-                "font-size",
-                "font-weight",
-                "font-style",
-                "opacity",
-            ],
-        )
-        .into(),
+        rect_declarations: ordered_declarations(&rect_map, &RECT_PROPERTIES).into(),
+        text_declarations: ordered_declarations(&text_map, &TEXT_PROPERTIES).into(),
+    }
+}
+
+const RECT_PROPERTIES: [&str; 7] = [
+    "fill",
+    "stroke",
+    "stroke-width",
+    "stroke-dasharray",
+    "opacity",
+    "fill-opacity",
+    "stroke-opacity",
+];
+const TEXT_PROPERTIES: [&str; 6] = [
+    "color",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "opacity",
+];
+
+fn compile_er_css_cascade<'a>(
+    class_defs: &[&'a ErClassDef],
+    source_styles: &'a [String],
+) -> ErEntitySourceStyle {
+    let mut rect = [None; RECT_PROPERTIES.len()];
+    let mut text = [None; TEXT_PROPERTIES.len()];
+    {
+        let mut observe = |raw: &'a str, applies_to_rect: bool| {
+            let Some(declaration) = parse_style_declaration(raw) else {
+                return;
+            };
+            if applies_to_rect
+                && (declaration.property() != "stroke-width"
+                    || er_stroke_width_is_eligible(&declaration))
+            {
+                for (property, winner) in RECT_PROPERTIES.into_iter().zip(&mut rect) {
+                    CssDeclarationWinner::observe(winner, property, &declaration);
+                }
+            }
+            for (property, winner) in TEXT_PROPERTIES.into_iter().zip(&mut text) {
+                // Opacity belongs to the painted box. This projection only resets text paint.
+                if property != "opacity" && (declaration.property() != "all" || property == "color")
+                {
+                    CssDeclarationWinner::observe(winner, property, &declaration);
+                }
+            }
+        };
+        for class in class_defs {
+            // The parser mirrors class color declarations in text_styles. Keep the original
+            // positions from styles, while also accepting text-only declarations in typed models.
+            let mut mirrored = BTreeSet::new();
+            for raw in &class.styles {
+                if !class.text_styles.is_empty() {
+                    mirrored.insert(raw.as_str());
+                }
+                observe(raw, true);
+            }
+            for raw in &class.text_styles {
+                if !mirrored.contains(raw.as_str()) {
+                    observe(raw, false);
+                }
+            }
+        }
+        for raw in source_styles {
+            observe(raw, true);
+        }
+    }
+    ErEntitySourceStyle {
+        visual: ErSourceVisual::default(),
+        rect_declarations: RECT_PROPERTIES
+            .into_iter()
+            .zip(rect)
+            .zip(["black", "none", "1", "none", "1", "1", "1"])
+            .filter_map(|((name, winner), initial)| {
+                Some(er_cascaded_declaration(
+                    name,
+                    winner?,
+                    initial,
+                    name != "opacity",
+                ))
+            })
+            .collect(),
+        text_declarations: TEXT_PROPERTIES
+            .into_iter()
+            .zip(text)
+            .filter_map(|(name, winner)| {
+                Some(er_cascaded_declaration(name, winner?, "initial", true))
+            })
+            .collect(),
+    }
+}
+
+fn er_stroke_width_is_eligible(declaration: &ParsedStyleDeclaration<'_>) -> bool {
+    let analysis = declaration.analysis();
+    // Substitution can change how many components the stroke width has.
+    if analysis.has_dynamic_reference_function()
+        || analysis.absolute_length_or_number_px().is_some()
+    {
+        return true;
+    }
+    if let Some(keyword) = analysis.single_ident() {
+        return is_css_wide_keyword(keyword);
+    }
+    if !analysis.is_single_component() {
+        return false;
+    }
+    match Parser::new(declaration.value()).next() {
+        Ok(Token::Dimension { .. } | Token::Percentage { .. }) => {
+            declaration.html_box_length_px().is_ok()
+        }
+        // Keep numeric CSS expressions for the SVG consumer to evaluate.
+        Ok(Token::Function(name)) => cssparser::match_ignore_ascii_case! { name.as_ref(),
+            "attr" | "calc" | "min" | "max" | "clamp" | "round" | "mod" | "rem"
+            | "sin" | "cos" | "tan" | "pow" | "sqrt" | "hypot" | "log" | "exp"
+            | "abs" | "sign" | "progress" | "media-progress" | "container-progress"
+            | "random" | "sibling-count" | "sibling-index" => true,
+            _ => name.starts_with("--"),
+        },
+        _ => false,
+    }
+}
+
+fn er_cascaded_declaration(
+    property: &'static str,
+    winner: CssDeclarationWinner<'_>,
+    initial: &'static str,
+    inherits: bool,
+) -> ErStyleDeclaration {
+    let value = match winner.value(inherits) {
+        CssCascadedValue::Initial => initial,
+        CssCascadedValue::Inherited => "inherit",
+        CssCascadedValue::Specified(value) => value,
+        CssCascadedValue::Unresolved => winner.raw_value(),
+    };
+    ErStyleDeclaration {
+        property: Arc::from(property),
+        property_css: Arc::from(winner.property_css().unwrap_or(property)),
+        value: Arc::from(value),
+        important: winner.important(),
     }
 }
 
@@ -255,6 +391,15 @@ pub fn prepare_er_subgraph_source_styles<'model>(
     model: &'model ErDiagramModel,
     clusters: &[LayoutCluster],
     work_meter: &OperationWorkMeter,
+) -> Result<ErSubgraphSourceStyles<'model>, OperationWorkError> {
+    prepare_er_subgraph_source_styles_with_cascade(model, clusters, work_meter, false)
+}
+
+pub(super) fn prepare_er_subgraph_source_styles_with_cascade<'model>(
+    model: &'model ErDiagramModel,
+    clusters: &[LayoutCluster],
+    work_meter: &OperationWorkMeter,
+    css_cascade: bool,
 ) -> Result<ErSubgraphSourceStyles<'model>, OperationWorkError> {
     work_meter.charge(model.subgraphs.len())?;
     let mut subgraphs = BTreeMap::new();
@@ -276,7 +421,7 @@ pub fn prepare_er_subgraph_source_styles<'model>(
         charge_er_subgraph_class_style_work(&subgraph.classes, &model.classes, work_meter)?;
         styles.insert(
             subgraph.id.clone(),
-            compile_er_subgraph_source_style(subgraph, &model.classes),
+            compile_er_subgraph_source_style(subgraph, &model.classes, css_cascade),
         );
     }
     Ok(ErSubgraphSourceStyles { subgraphs, styles })
@@ -308,16 +453,7 @@ fn insert_er_box_declaration(
     declaration: ErStyleDeclaration,
 ) {
     let property = declaration.property();
-    if matches!(
-        property,
-        "fill"
-            | "stroke"
-            | "stroke-width"
-            | "stroke-dasharray"
-            | "opacity"
-            | "fill-opacity"
-            | "stroke-opacity"
-    ) {
+    if RECT_PROPERTIES.contains(&property) {
         rect_map.insert(property.to_owned(), declaration.clone());
     }
     if is_label_style_key(property) {
@@ -360,6 +496,121 @@ fn last_source_style_value<'a>(
 mod tests {
     use super::*;
     use merman_render_core::resources::RenderResourcePolicy;
+
+    fn css(strings: &[&str]) -> Vec<String> {
+        strings.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn native_er_resolves_reset_paint_and_preserves_classic_source_style() {
+        let source = css(&[
+            "fill:white !important",
+            "stroke:red",
+            "opacity:.2",
+            "fill-opacity:.5",
+            "all:initial !important",
+            "fill:blue",
+            "stroke:green !important",
+        ]);
+        let styles =
+            |native| compile_er_source_style(std::iter::empty(), &source, &IndexMap::new(), native);
+        let native = styles(true);
+        assert_eq!(native.fill(), Some("black"));
+        assert_eq!(native.stroke(), Some("green"));
+        assert_eq!(native.rect_value("opacity"), Some("1"));
+        assert_eq!(native.rect_value("fill-opacity"), Some("1"));
+        assert_eq!(native.rect_value("stroke-opacity"), Some("1"));
+        assert_eq!(native.text_value("color"), Some("initial"));
+        let classic = styles(false);
+        assert_eq!(classic.fill(), Some("blue"));
+        assert_eq!(classic.stroke(), Some("green"));
+        assert_eq!(classic.rect_value("opacity"), Some(".2"));
+        assert_eq!(classic.rect_value("fill-opacity"), Some(".5"));
+        assert_eq!(classic.text_value("color"), None);
+    }
+
+    #[test]
+    fn native_er_unset_inherits_paint_and_keeps_class_color_source_order() {
+        let classes = IndexMap::from([(
+            "accent".to_owned(),
+            ErClassDef {
+                id: "accent".to_owned(),
+                styles: css(&["color:red", "fill:white", "opacity:.2", "all:unset"]),
+                text_styles: css(&["color:red"]),
+            },
+        )]);
+        let styles = |raw| compile_er_source_style(["accent"].into_iter(), raw, &classes, true);
+        let inherited = styles(&[]);
+        assert_eq!(inherited.fill(), Some("inherit"));
+        assert_eq!(inherited.stroke(), Some("inherit"));
+        assert_eq!(inherited.rect_value("fill-opacity"), Some("inherit"));
+        assert_eq!(inherited.rect_value("opacity"), Some("1"));
+        assert_eq!(inherited.text_value("color"), Some("inherit"));
+        assert_eq!(inherited.adaptive_title_ink("white"), None);
+
+        let overridden = styles(&css(&[
+            "fill:var(--paint) !important",
+            "fill:black",
+            "opacity:.4 !important",
+            "opacity:1",
+        ]));
+        assert_eq!(overridden.fill(), Some("var(--paint)"));
+        assert_eq!(overridden.rect_value("opacity"), Some(".4"));
+        assert_eq!(overridden.adaptive_title_ink("white"), None);
+    }
+
+    #[test]
+    fn native_er_ignores_invalid_stroke_widths_before_selecting_paint() {
+        let classes = IndexMap::new();
+        for invalid in ["auto", "-2", "-2px", "-5%", "3deg", "3px 4px", "rgb(0 0 0)"] {
+            let mut entity = ErEntity {
+                css_styles: vec![
+                    format!("stroke-width:{invalid} !important"),
+                    "stroke-width:8px".to_owned(),
+                ],
+                ..Default::default()
+            };
+            let style = compile_er_entity_source_style_with_cascade(&entity, &classes, true);
+            assert_eq!(style.rect_value("stroke-width"), Some("8px"), "{invalid}");
+            entity.css_styles.reverse();
+            let style = compile_er_entity_source_style_with_cascade(&entity, &classes, true);
+            assert_eq!(style.rect_value("stroke-width"), Some("8px"), "{invalid}");
+            let classic = compile_er_entity_source_style(&entity, &classes);
+            assert_eq!(classic.rect_value("stroke-width"), Some(invalid));
+        }
+    }
+
+    #[test]
+    fn native_er_keeps_valid_and_deferred_stroke_width_winners() {
+        let classes = IndexMap::new();
+        for (value, expected) in [
+            ("0", "0"),
+            ("5", "5"),
+            ("12PX", "12PX"),
+            ("9pt", "9pt"),
+            ("15%", "15%"),
+            ("2rem", "2rem"),
+            ("3dvw", "3dvw"),
+            ("calc(1em + 2px)", "calc(1em + 2px)"),
+            ("attr(data-width px)", "attr(data-width px)"),
+            ("var(--width, 3px)", "var(--width, 3px)"),
+            ("env(width, 3px)", "env(width, 3px)"),
+            ("initial", "1"),
+            ("INHERIT", "inherit"),
+            ("unset", "inherit"),
+            ("revert-layer", "revert-layer"),
+        ] {
+            let entity = ErEntity {
+                css_styles: vec![
+                    format!("stroke-width:{value} !important"),
+                    "stroke-width:8px".to_owned(),
+                ],
+                ..Default::default()
+            };
+            let style = compile_er_entity_source_style_with_cascade(&entity, &classes, true);
+            assert_eq!(style.rect_value("stroke-width"), Some(expected), "{value}");
+        }
+    }
 
     #[test]
     fn duplicate_subgraph_classes_charge_only_their_reference_work() {

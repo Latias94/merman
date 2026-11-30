@@ -10,7 +10,8 @@ use merman_theme_contract::v2::FamilyTheme;
 
 use super::{
     ErCssBinding, ErEntitySourceStyle, ErNativeStyle, ErPreparedLabels, ErPreparedSvgLayout,
-    ErSubgraphSourceStyles, prepare_er_source_visuals, prepare_er_subgraph_source_styles,
+    ErSubgraphSourceStyles, prepare_er_source_visuals,
+    source_style::prepare_er_subgraph_source_styles_with_cascade,
 };
 
 /// Prepared HTML title and its retained text reservation.
@@ -98,7 +99,12 @@ impl ErEntityThemePlan {
         let ErSubgraphSourceStyles {
             subgraphs,
             styles: subgraph_source_styles,
-        } = prepare_er_subgraph_source_styles(model, layout.geometry.clusters, work_meter)?;
+        } = prepare_er_subgraph_source_styles_with_cascade(
+            model,
+            layout.geometry.clusters,
+            work_meter,
+            layout.prepared_labels.source_css_cascade,
+        )?;
         let config = super::ErConfigView::new(config);
         // Only top-level lanes use flowchart.htmlLabels and unconditional Markdown titles.
         // Nested groups retain the ordinary cluster writer's root mode and label type.

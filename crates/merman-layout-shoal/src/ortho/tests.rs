@@ -758,6 +758,60 @@ fn grid_spans_try_guide_faces_when_the_centerline_overlaps_a_track() {
 }
 
 #[test]
+fn grid_refinement_ignores_blocker_faces_outside_the_cost_bound() {
+    let guides = [rect(40.0, 6.0, 20.0, 6.0)];
+    let blockers = [rect(40.0, 200.0, 20.0, 6.0)];
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut router = OrthoRouter::with_blockers(&guides, &blockers, 2.0, 4_096, &mut work).unwrap();
+    let request = OrthoRequest {
+        bounds: Some(rect(-10.0, -500.0, 120.0, 1000.0)),
+        ..request((0.0, 0.0), (100.0, 0.0))
+    };
+    router
+        .record_route(&[request.start, request.end], &mut work)
+        .unwrap();
+    let path = router
+        .route_with_preference(request, true, &mut work)
+        .unwrap()
+        .unwrap();
+    assert_clear(&path, request, &[guides[0], blockers[0]], 1.0);
+    assert!(!router.trails.overlaps_route(&path, &mut work).unwrap());
+    assert!(router.visibility[1].corridors.is_none());
+}
+
+#[test]
+fn capped_blocker_refinement_retries_guide_faces() {
+    let guides = [rect(40.0, 6.0, 20.0, 6.0)];
+    let blockers = [rect(20.0, -10.0, 5.0, 6.0), rect(70.0, 10.0, 5.0, 6.0)];
+    let request = OrthoRequest {
+        bounds: Some(rect(-10.0, -500.0, 120.0, 1000.0)),
+        ..request((0.0, 0.0), (100.0, 0.0))
+    };
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut route = |cap| {
+        let mut router =
+            OrthoRouter::with_blockers(&guides, &blockers, 2.0, cap, &mut work).unwrap();
+        router
+            .record_route(&[request.start, request.end], &mut work)
+            .unwrap();
+        let path = router
+            .route_with_preference(request, true, &mut work)
+            .unwrap()
+            .unwrap();
+        (router, path)
+    };
+    let (full, _) = route(4_096);
+    let cap = full.visibility[1].grid.nodes.len() - 1;
+    let (bounded, path) = route(cap);
+    assert!(bounded.visibility[0].grid.nodes.len() < cap);
+    assert!(!bounded.visibility[0].grid.nodes.is_empty());
+    assert_eq!(bounded.visibility[1].grid.nodes.len(), cap);
+    assert_clear(&path, request, &[guides[0], blockers[0], blockers[1]], 1.0);
+}
+
+#[test]
 fn blocker_faces_can_improve_a_clear_shortcut_over_another_track() {
     let blockers = [rect(40.0, 4.0, 20.0, 6.0)];
     let mut control = NoopWorkControl;

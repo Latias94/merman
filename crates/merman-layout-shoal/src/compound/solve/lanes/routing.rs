@@ -1,12 +1,14 @@
 //! Route simple handoffs and same-lane returns against the occupied drawing.
 
 use super::*;
+use crate::compound::lane_width::apron_padding;
 use crate::flat::lanes::LanePlacement;
 use crate::geom::{Bounds, Bvh, BvhEntry};
-use crate::{MIN_MARKER_LEAD, MarkerMetrics, Spacing};
+use crate::{MarkerMetrics, Spacing};
 use std::ops::ControlFlow;
 
 mod align;
+pub(super) use crate::compound::lane_width::runway;
 pub(super) use align::align;
 
 pub(super) struct Lanes<'a> {
@@ -58,10 +60,6 @@ pub(super) fn items(wire: &Wire, graph: &Graph) -> Option<[usize; 2]> {
         && wire.spec.start_label.is_none()
         && wire.spec.end_label.is_none())
     .then_some([a, b])
-}
-
-pub(super) fn runway(distance: f64, spacing: &Spacing) -> LayoutResult<f64> {
-    finite(distance.max(MIN_MARKER_LEAD) + spacing.edge * 0.5)
 }
 
 fn fits_runway(contact: Contact, next: Point, length: f64) -> bool {
@@ -117,8 +115,7 @@ pub(super) fn reserve_feedback(
                 .zip(wire.spec.marker_runways())
                 .enumerate()
             {
-                let required =
-                    finite(runway(lead, &options.spacing)? + options.spacing.edge.max(1.0))?;
+                let required = apron_padding(lead, &options.spacing)?;
                 for side in axes.cross {
                     if named(wire.ends[end].port()).is_none_or(|hint| hint == side) {
                         widened |= shells[owner].padding[side as usize] < required;

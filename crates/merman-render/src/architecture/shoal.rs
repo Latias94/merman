@@ -412,6 +412,9 @@ pub(crate) fn layout_architecture_shoal(
             work.charge_adapter(work.checked_add(member.len(), 1)?)?;
             let next = NodeId(node_index(&node_indices, member)?);
             if let Some(first) = previous {
+                alignments.try_reserve(1).map_err(|_| {
+                    work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+                })?;
                 alignments.push(grid::Alignment { first, next, axis });
             }
             previous = Some(next);
@@ -526,6 +529,9 @@ pub(crate) fn layout_architecture_shoal(
         let junction = node.node_type == ArchitectureNodeKind::Junction;
         let seq = sequence(index, &work)?;
         if junction {
+            junctions.try_reserve(1).map_err(|_| {
+                work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+            })?;
             junctions.push(NodeId(seq));
         }
         let radius = native.map_or_else(

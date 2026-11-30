@@ -35,6 +35,24 @@ pub(crate) struct MindmapCssBinding {
 }
 
 impl MindmapCssBinding {
+    pub(crate) fn branch_label_ink(&self, slot: usize, neo: bool) -> &str {
+        match (neo, self.theme.as_ref()) {
+            (true, "redux" | "redux-dark") => &self.node_border,
+            (true, "neutral") => &self.neutral_label,
+            _ => &self.sections[slot].label,
+        }
+    }
+
+    pub(crate) fn root_html_label_ink(&self, neo: bool) -> &str {
+        if self.theme.contains("redux") {
+            &self.node_border
+        } else if neo {
+            self.branch_label_ink(0, true)
+        } else {
+            &self.root_label
+        }
+    }
+
     pub(crate) fn new(config: &PresentationConfig) -> Self {
         let raw = config.as_value();
         let token = |key: &str, fallback: &str| {

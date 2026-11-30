@@ -85,6 +85,11 @@ impl<'a> PathLayerStyles<'a> {
         &self.outline
     }
 
+    #[cfg(feature = "canonical-edge-paint")]
+    pub(crate) fn fill_style(&self) -> &str {
+        &self.fill
+    }
+
     pub(crate) fn write(
         &self,
         out: &mut impl SvgOutput,

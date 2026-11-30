@@ -234,9 +234,8 @@ pub fn render_treemap_diagram_svg(
     );
     out.checkpoint()?;
 
-    let section_header_height = TREEMAP_SECTION_HEADER_HEIGHT_PX;
-    let section_header_center_y = section_header_height / 2.0;
     let section_label_inset_x: f64 = 6.0;
+    let native_headers = style.native_base_size.is_some();
     let section_label_font_size = style.native_base_size.unwrap_or(12.0);
     let section_value_font_size = style.native_base_size.map_or(10.0, |size| size * 0.8);
     let section_inner_padding = TREEMAP_SECTION_INNER_PADDING_PX;
@@ -249,6 +248,14 @@ pub fn render_treemap_diagram_svg(
         work_meter.charge(1)?;
         let w = section.x1 - section.x0;
         let h = section.y1 - section.y0;
+        let section_header_height = if native_headers {
+            TREEMAP_SECTION_HEADER_HEIGHT_PX.min(h)
+        } else {
+            TREEMAP_SECTION_HEADER_HEIGHT_PX
+        };
+        let section_header_center_y = section_header_height / 2.0;
+        let collapsed_header =
+            native_headers && (w <= 2.0 * section_label_inset_x || section_header_height <= 0.0);
         let _ = write!(
             &mut out,
             r#"<g class="treemapSection" transform="translate({x},{y})">"#,
@@ -257,7 +264,7 @@ pub fn render_treemap_diagram_svg(
         );
         out.checkpoint()?;
 
-        let header_style = if section.depth == 0 {
+        let header_style = if section.depth == 0 || collapsed_header {
             "display: none;"
         } else {
             ""
@@ -271,10 +278,13 @@ pub fn render_treemap_diagram_svg(
         );
         out.checkpoint()?;
 
+        let _ = write!(&mut out, r#"<clipPath id="{section_clip_id}"><rect"#);
+        if native_headers {
+            let _ = write!(&mut out, r#" x="{}""#, fmt(section_label_inset_x));
+        }
         let _ = write!(
             &mut out,
-            r#"<clipPath id="{id}"><rect width="{w}" height="{h}"/></clipPath>"#,
-            id = section_clip_id.as_str(),
+            r#" width="{w}" height="{h}"/></clipPath>"#,
             w = fmt((w - 2.0 * section_label_inset_x).max(0.0)),
             h = fmt(section_header_height)
         );
@@ -310,6 +320,46 @@ pub fn render_treemap_diagram_svg(
         let label_fill = visual.label_fill.as_str();
         let value_fill = visual.value_fill.as_str();
         let label_styles_suffix = visual.label_styles_suffix.as_str();
+        let value_text = if layout.show_values && section.value != 0.0 {
+            format_treemap_value(section.value, &layout.value_format)?
+        } else {
+            String::new()
+        };
+        let (native_label_room, hide_native_value) = if native_headers {
+            let width = (w - 2.0 * section_label_inset_x).max(0.0);
+            let value_style =
+                style.section_text_style(i, section_value_font_size, None, Some("italic"));
+            let value_width = if section.depth != 0 && !collapsed_header && !value_text.is_empty() {
+                measure_treemap_computed_length(
+                    computed_length_measurer,
+                    &value_text,
+                    value_style.style(),
+                    work_meter,
+                )?
+            } else {
+                0.0
+            };
+            let room = w - section_label_inset_x - 2.0 * section_inner_padding - value_width;
+            let hide_value = collapsed_header
+                || room < section_label_min_visible_width
+                || section_header_height < value_style.style().font_size;
+            (
+                if hide_value || value_text.is_empty() {
+                    width
+                } else {
+                    room
+                },
+                hide_value,
+            )
+        } else {
+            (0.0, false)
+        };
+        if collapsed_header
+            || (native_headers
+                && section_label_text_style.style().font_size > section_header_height)
+        {
+            label_text.clear();
+        }
 
         if label_text.is_empty() {
             let _ = write!(
@@ -335,8 +385,11 @@ pub fn render_treemap_diagram_svg(
                     - gap_between_label_and_value;
                 space_for_text_content = label_must_end_before_x - label_x_position;
             }
-            let actual_available_width =
-                section_label_min_visible_width.max(space_for_text_content);
+            let actual_available_width = if native_headers {
+                native_label_room
+            } else {
+                section_label_min_visible_width.max(space_for_text_content)
+            };
 
             let style = section_label_text_style.style();
             if measure_treemap_computed_length(
@@ -404,12 +457,7 @@ pub fn render_treemap_diagram_svg(
         }
 
         if layout.show_values {
-            let value_text = if section.value != 0.0 {
-                format_treemap_value(section.value, &layout.value_format)?
-            } else {
-                String::new()
-            };
-            let section_value_style = if section.depth == 0 {
+            let section_value_style = if section.depth == 0 || hide_native_value {
                 "display: none;".to_string()
             } else {
                 format!(

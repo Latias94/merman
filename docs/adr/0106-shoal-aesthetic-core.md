@@ -81,7 +81,10 @@ Keep one public Shoal IR, `WorkControl`, geometry verifier, and `route_paint` co
   eligible. Label boxes and foreign marker footprints remain hard obstacles. A bounded redraw can
   release virtual waypoints from accepted handoffs. It commits only if every deferred handoff is
   routed again and the frame fits the baseline extent. Empty flow-depth bands close against the
-  final routes, captions, and terminal runways.
+  final routes, captions, and terminal runways. An overflowing vertical FitWidth result with
+  top-level lanes can also reclaim unused handoff padding. A cut can shorten a level shaft while
+  keeping each bend, caption, node and terminal runway intact. The solver checks the moved title
+  and retains the original frame when the cut or its work budget is unavailable.
 - **Card-Grid Core**: C4 (compact in-boundary card grid with straight-first and elbow-detour routing).
 
 ### 5. Complexity Control, Budget Consistency, Performance, and Geometry Validation

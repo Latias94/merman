@@ -2,7 +2,7 @@ use super::super::{UsecaseEdgePlan, theme::UsecaseCssPaint};
 use super::{Color, FamilyTheme, Paint, Rect, Result, UsecasePaintedEdge};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    mermaid_style::visit_parsed_style_declarations,
+    mermaid_style::{CssCascadedValue, CssDeclarationWinner, visit_parsed_style_declarations},
     resources::OperationWorkMeter,
     theme_svg::{
         contrast::{self, Backdrop as ContrastBackdrop, GRAPHIC_CONTRAST},
@@ -24,51 +24,75 @@ impl ShapeFill {
         palette_fill: Option<&str>,
         config: &PresentationConfig,
     ) -> Option<Self> {
-        let mut fill = palette_fill.unwrap_or_else(|| base.css());
-        let mut authored = if palette_fill.is_some() {
-            config.explicit_config_owns_path("themeVariables.bkgColorArray")
-        } else {
-            base.is_authored(config)
-        };
-        let mut opacity = Some(1.0);
-        let mut fill_opacity = Some(1.0);
-        let mut visible = true;
-        let mut displayed = true;
-        let mut uncertain = false;
+        const PROPERTIES: [&str; 10] = [
+            "fill",
+            "opacity",
+            "fill-opacity",
+            "display",
+            "visibility",
+            "filter",
+            "mask",
+            "clip-path",
+            "transform",
+            "mix-blend-mode",
+        ];
+        let mut winners = [None; PROPERTIES.len()];
+        let mut has_geometry = false;
         visit_parsed_style_declarations(style, |declaration| {
-            let value = declaration.value();
-            match declaration.property() {
-                "fill" => {
-                    fill = value;
-                    authored = true;
-                }
-                "opacity" => opacity = literal_opacity(value),
-                "fill-opacity" => fill_opacity = literal_opacity(value),
-                "display" => displayed = !value.eq_ignore_ascii_case("none"),
-                "visibility" => {
-                    visible = !(value.eq_ignore_ascii_case("hidden")
-                        || value.eq_ignore_ascii_case("collapse"));
-                }
-                "filter" | "mask" | "clip-path" | "transform" => {
-                    uncertain |= !value.eq_ignore_ascii_case("none");
-                }
-                "mix-blend-mode" => uncertain |= !value.eq_ignore_ascii_case("normal"),
-                "x" | "y" | "width" | "height" | "rx" | "ry" | "cx" | "cy" | "d" => {
-                    uncertain = true;
-                }
-                _ => {}
+            for (property, winner) in PROPERTIES.into_iter().zip(&mut winners) {
+                CssDeclarationWinner::observe(winner, property, &declaration);
             }
+            has_geometry |= matches!(
+                declaration.property(),
+                "x" | "y" | "width" | "height" | "rx" | "ry" | "cx" | "cy" | "d"
+            );
         });
-        if !visible || !displayed {
+        let [
+            fill,
+            opacity,
+            fill_opacity,
+            display,
+            visibility,
+            filter,
+            mask,
+            clip,
+            transform,
+            blend,
+        ] = winners;
+        let display = paint_value(display, "inline", false)?;
+        let visibility = paint_value(visibility, "visible", true)?;
+        if display.eq_ignore_ascii_case("none")
+            || visibility.eq_ignore_ascii_case("hidden")
+            || visibility.eq_ignore_ascii_case("collapse")
+        {
             return Some(Self {
                 color: Color::TRANSPARENT,
                 opacity: 0.0,
                 authored: false,
             });
         }
-        (!uncertain).then_some(Self {
+        for winner in [filter, mask, clip, transform] {
+            if !paint_value(winner, "none", false)?.eq_ignore_ascii_case("none") {
+                return None;
+            }
+        }
+        if has_geometry || !paint_value(blend, "normal", false)?.eq_ignore_ascii_case("normal") {
+            return None;
+        }
+        let (fill, authored) = if fill.is_some() {
+            (paint_value(fill, "black", true)?, true)
+        } else if let Some(fill) = palette_fill {
+            (
+                fill,
+                config.explicit_config_owns_path("themeVariables.bkgColorArray"),
+            )
+        } else {
+            (base.css(), base.is_authored(config))
+        };
+        Some(Self {
             color: literal_fill(fill)?,
-            opacity: opacity? * fill_opacity?,
+            opacity: literal_opacity(paint_value(opacity, "1", false)?)?
+                * literal_opacity(paint_value(fill_opacity, "1", true)?)?,
             authored,
         })
     }
@@ -83,6 +107,19 @@ impl ShapeFill {
 
     pub(super) fn over(self, backdrop: Color) -> Color {
         self.color.composite(backdrop, self.opacity)
+    }
+}
+
+/// Paint inherited from an SVG ancestor and context-dependent values have no local sample.
+fn paint_value<'a>(
+    winner: Option<CssDeclarationWinner<'a>>,
+    initial: &'a str,
+    inherits: bool,
+) -> Option<&'a str> {
+    match winner.map(|winner| winner.value(inherits)) {
+        Some(CssCascadedValue::Specified(value)) => Some(value),
+        Some(CssCascadedValue::Inherited | CssCascadedValue::Unresolved) => None,
+        None | Some(CssCascadedValue::Initial) => Some(initial),
     }
 }
 
@@ -195,24 +232,31 @@ impl<'a> PanelSurfaces<'a> {
         common_stroke: &UsecaseCssPaint,
         config: &PresentationConfig,
     ) -> Result<EdgePaint<'paint>> {
-        let mut stroke = None;
-        let mut authored_dash = false;
-        let mut authored_opacity = false;
+        let mut winners = [None; 4];
         self.work
             .charge_emit_work(plan.source_style.len().div_ceil(16))?;
         visit_parsed_style_declarations(&plan.source_style, |declaration| {
-            match declaration.property() {
-                "stroke" => stroke = Some(declaration.value()),
-                "stroke-dasharray" => authored_dash = true,
-                "stroke-opacity" | "opacity" => authored_opacity = true,
-                _ => {}
+            for (property, winner) in ["stroke", "stroke-dasharray", "stroke-opacity", "opacity"]
+                .into_iter()
+                .zip(&mut winners)
+            {
+                CssDeclarationWinner::observe(winner, property, &declaration);
             }
         });
-        let preferred = (stroke.is_none() && !authored_opacity && !role.is_authored(config))
-            .then(|| role.css());
-        let marker_stroke = stroke
-            .filter(|stroke| literal_fill(stroke).is_some())
-            .or_else(|| (role.css() != common_stroke.css()).then(|| role.css()));
+        let [stroke, dash, stroke_opacity, opacity] = winners;
+        let full_opacity =
+            [(stroke_opacity, true), (opacity, false)]
+                .into_iter()
+                .all(|(winner, inherits)| {
+                    paint_value(winner, "1", inherits).and_then(literal_opacity) == Some(1.0)
+                });
+        let preferred =
+            (stroke.is_none() && full_opacity && !role.is_authored(config)).then(|| role.css());
+        let marker_stroke = if stroke.is_some() {
+            paint_value(stroke, "none", true).filter(|value| literal_fill(value).is_some())
+        } else {
+            (role.css() != common_stroke.css()).then(|| role.css())
+        };
         let mut paint = EdgePaint {
             stroke: None,
             markers: [MarkerPaint {
@@ -220,7 +264,7 @@ impl<'a> PanelSurfaces<'a> {
                 extension_fill: None,
                 solid_stem_width: (plan.dotted
                     && !plan.animated
-                    && !authored_dash
+                    && dash.is_none()
                     && edge.stroke_radius > 0.0)
                     .then_some(2.0 * edge.stroke_radius),
             }; 2],
@@ -292,4 +336,82 @@ pub(super) struct MarkerPaint<'a> {
     pub(super) stroke: Option<&'a str>,
     pub(super) extension_fill: Option<Color>,
     pub(super) solid_stem_width: Option<f64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::usecase::{measure, theme::UsecaseCssBinding};
+    use merman_model::families::usecase::UsecaseDiagramModel;
+    use merman_render_core::{
+        layout_work::OperationLayoutWorkControl, resources::RenderResourcePolicy,
+        text::DeterministicTextMeasurer,
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn usecase_samples_the_same_ordered_shape_style_that_svg_emits() {
+        let config = PresentationConfig::default();
+        let mut paints = UsecaseCssBinding::new(config.as_value());
+        paints.source_css_cascade = true;
+        let mut model: UsecaseDiagramModel = serde_json::from_value(serde_json::json!({
+            "direction": "LR", "nodes": [], "boundaries": [], "relationships": [],
+            "notes": [], "json_nodes": [], "class_defs": []
+        }))
+        .unwrap();
+        let cases = [
+            (
+                ["fill:white", "opacity:.2", "all:initial"],
+                Some((Color::rgb(0, 0, 0), 1.0)),
+            ),
+            (
+                ["fill:white", "all:initial", "fill:blue"],
+                Some((Color::rgb(0, 0, 255), 1.0)),
+            ),
+            (
+                ["fill:blue !important", "all:initial", "fill:red"],
+                Some((Color::rgb(0, 0, 255), 1.0)),
+            ),
+            (
+                ["fill:blue !important", "all:initial !important", "fill:red"],
+                Some((Color::rgb(0, 0, 0), 1.0)),
+            ),
+            (["fill:white", "opacity:.2", "all:unset"], None),
+            (["fill:white", "all:initial", "fill:var(--paint)"], None),
+        ];
+        for (i, (styles, _)) in cases.iter().enumerate() {
+            model.nodes.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("A{i}"), "label": "A", "labelType": "text",
+                    "kind": "useCaseEllipse", "actorType": "normal", "business": false,
+                    "classes": [], "styles": styles,
+                }))
+                .unwrap(),
+            );
+        }
+        let mut work = OperationLayoutWorkControl::new(Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        )));
+        let (nodes, _) = measure::measure(
+            &model,
+            &config,
+            &paints,
+            &DeterministicTextMeasurer::default(),
+            None,
+            &mut work,
+            #[cfg(feature = "layout-grid")]
+            None,
+        )
+        .unwrap();
+        for (node, (_, expected)) in nodes.iter().zip(cases) {
+            let style = &node.source_style;
+            let fill = ShapeFill::resolve(style, &paints.body, None, &config);
+            assert_eq!(
+                fill.map(|fill| (fill.color, fill.opacity)),
+                expected,
+                "{style}"
+            );
+            assert!(!style.contains("all:"), "{style}");
+        }
+    }
 }

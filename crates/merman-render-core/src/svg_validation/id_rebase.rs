@@ -43,13 +43,17 @@ impl SvgIdRebase {
             &mut |elements, _| execution.preflight_svg_element_count(elements),
         )?;
         let mut cadence = RebaseCadence::new(execution);
-        let (ids, structural_href) = collect_ids(&svg, &mut cadence)?;
-        if ids.is_empty() && !structural_href {
+        let (ids, has_reference_candidates) = collect_ids(&svg, &mut cadence)?;
+        if ids.is_empty() && !has_reference_candidates {
             return Ok(svg);
         }
 
         let projected_bytes = projected_rebased_xml_bytes(&svg, &ids, &self.prefix, &mut cadence)?;
         execution.checkpoint()?;
+        if !cadence.substituted {
+            // XML and CSS normalization can change the projected size without rebasing an ID.
+            return Ok(svg);
+        }
         let Some(projected_bytes) = projected_bytes else {
             return Err(execution
                 .meter
@@ -73,6 +77,7 @@ const CSS_NESTING_HARD_LIMIT: u8 = 64;
 struct RebaseCadence<'a> {
     execution: SvgValidation<'a>,
     iterations: usize,
+    substituted: bool,
 }
 
 impl<'a> RebaseCadence<'a> {
@@ -80,6 +85,7 @@ impl<'a> RebaseCadence<'a> {
         Self {
             execution,
             iterations: 0,
+            substituted: false,
         }
     }
 
@@ -144,7 +150,7 @@ fn collect_ids(svg: &str, cadence: &mut RebaseCadence<'_>) -> Result<(CollectedI
     let mut reader = Reader::from_str(svg);
     reader.config_mut().check_end_names = true;
     let mut ids = BTreeSet::new();
-    let mut structural_href = false;
+    let mut has_reference_candidates = false;
 
     loop {
         cadence.tick()?;
@@ -153,7 +159,9 @@ fn collect_ids(svg: &str, cadence: &mut RebaseCadence<'_>) -> Result<(CollectedI
         let event = event.map_err(|error| rebase_error(format!("invalid SVG XML: {error}")))?;
         match event {
             Event::Start(start) | Event::Empty(start) => {
-                collect_start_id(&start, &mut ids, &mut structural_href, cadence)?;
+                has_reference_candidates |=
+                    start.local_name().as_ref().eq_ignore_ascii_case("style");
+                collect_start_id(&start, &mut ids, &mut has_reference_candidates, cadence)?;
             }
             Event::Eof => break,
             _ => {}
@@ -161,26 +169,36 @@ fn collect_ids(svg: &str, cadence: &mut RebaseCadence<'_>) -> Result<(CollectedI
     }
 
     cadence.checkpoint()?;
-    Ok((CollectedIds { ids }, structural_href))
+    Ok((CollectedIds { ids }, has_reference_candidates))
 }
 
 fn collect_start_id(
     start: &BytesStart<'_>,
     ids: &mut BTreeSet<String>,
-    structural_href: &mut bool,
+    has_reference_candidates: &mut bool,
     cadence: &mut RebaseCadence<'_>,
 ) -> Result<()> {
-    let check_fragments = !*structural_href && !preserves_host_anchor(start);
     for attribute in start.attributes().with_checks(true) {
         cadence.tick()?;
         let attribute =
             attribute.map_err(|error| rebase_error(format!("invalid SVG attribute: {error}")))?;
         if attribute.key.as_ref() != "id" {
-            if check_fragments && is_href(attribute.key.as_ref()) {
-                let value = attribute
-                    .normalized_value(XmlVersion::Implicit1_0)
-                    .map_err(|error| rebase_error(format!("invalid href value: {error}")))?;
-                *structural_href |= href_fragment(&value).is_some();
+            if ids.is_empty() && !*has_reference_candidates {
+                let key = attribute.key.as_ref();
+                let name = key.rsplit(':').next().unwrap_or(key);
+                *has_reference_candidates = if is_href(key) && !preserves_host_anchor(start) {
+                    let value = attribute
+                        .normalized_value(XmlVersion::Implicit1_0)
+                        .map_err(|error| rebase_error(format!("invalid href value: {error}")))?;
+                    href_fragment(&value).is_some()
+                } else {
+                    is_svg_idref_attribute(name)
+                        || is_css_value_attribute(name)
+                            && attribute
+                                .value
+                                .bytes()
+                                .any(|byte| matches!(byte, b'(' | b'&'))
+                };
             }
             continue;
         }
@@ -684,6 +702,7 @@ fn write_sanitized_prefix<W: fmt::Write>(
     output: &mut W,
     cadence: &mut RebaseCadence<'_>,
 ) -> Result<()> {
+    cadence.substituted = true;
     for chunk in prefix.as_bytes().chunks(REBASE_PREFIX_CHECKPOINT_BYTES) {
         cadence.checkpoint()?;
         let chunk = std::str::from_utf8(chunk)
@@ -699,6 +718,7 @@ fn serialize_sanitized_prefix<W: fmt::Write>(
     cadence: &mut RebaseCadence<'_>,
     context: &'static str,
 ) -> Result<()> {
+    cadence.substituted = true;
     for chunk in prefix.as_bytes().chunks(REBASE_PREFIX_CHECKPOINT_BYTES) {
         cadence.checkpoint()?;
         let chunk = std::str::from_utf8(chunk)
@@ -1418,6 +1438,75 @@ mod tests {
                 .apply(Cow::Borrowed(svg), SvgValidation::new(&meter))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn idless_diagram_isolates_each_kind_of_paint_and_id_reference() {
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let scope = SvgIdRebase::new("diagram");
+        for (svg, expected) in [
+            (
+                r##"<svg><path fill="url&#40;#host)"/></svg>"##,
+                "url(#diagram-host)",
+            ),
+            (
+                r##"<svg><path filter="url(#host)"/></svg>"##,
+                "url(#diagram-host)",
+            ),
+            (
+                r##"<svg><path clip-path="url(#host)"/></svg>"##,
+                "url(#diagram-host)",
+            ),
+            (
+                r#"<svg aria-labelledby="host title"/>"#,
+                "diagram-host diagram-title",
+            ),
+            (
+                r##"<svg><style>.edge{fill:url(#host)}</style></svg>"##,
+                "url(#diagram-host)",
+            ),
+            (
+                r#"<svg><style>[id=host]{fill:red}</style></svg>"#,
+                "[id=diagram-host]",
+            ),
+        ] {
+            let output = scope
+                .apply(Cow::Borrowed(svg), SvgValidation::new(&meter))
+                .unwrap();
+            assert!(output.contains(expected), "{output}");
+        }
+        let anchor = r##"<svg><a href="#host" fill="#123456"/></svg>"##;
+        let output = scope
+            .apply(Cow::Borrowed(anchor), SvgValidation::new(&meter))
+            .unwrap();
+        assert!(matches!(output, Cow::Borrowed(value) if value == anchor));
+    }
+
+    #[test]
+    fn no_op_id_rebase_keeps_admitted_svg_with_a_stylesheet() {
+        let svg = r##"<svg><style>g > path{fill:#fff} a[href="#host"]{opacity:.5}</style><a href="#host"/></svg>"##;
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxSvgBytes, svg.len())
+            .unwrap();
+        let scope = SvgIdRebase::new("diagram");
+        for input in [Cow::Borrowed(svg), Cow::Owned(svg.to_owned())] {
+            let input_ptr = input.as_ptr();
+            let meter = OperationWorkMeter::new(policy);
+            let rebased = scope.apply(input, SvgValidation::new(&meter)).unwrap();
+            assert_eq!(rebased, svg);
+            assert_eq!(rebased.as_ptr(), input_ptr);
+        }
+    }
+
+    #[test]
+    fn id_rebase_checks_stylesheet_errors_without_substitutions() {
+        let svg = "<svg><style>g {fill: 'red\n}</style></svg>";
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        assert!(matches!(
+            SvgIdRebase::new("diagram").apply(Cow::Borrowed(svg), SvgValidation::new(&meter)),
+            Err(Error::SvgPostprocess { pass, message })
+                if pass == "rebase-svg-ids" && message.contains("invalid CSS token")
+        ));
     }
 
     #[test]

@@ -143,10 +143,22 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
             return self.write_background(out, shape, solid_backing);
         }
         let styles = &shape.terminal.compiled;
-        let default_ink =
-            (self.canonical_axis && styles.fill.is_some() && !styles.has_source_label_foreground())
-                .then(|| literal_fill(&self.compatibility.title_color))
-                .flatten();
+        let palette_fill = self.canonical_axis
+            && self.is_agentflow()
+            && self.native.is_none()
+            && self
+                .color_slot(self.semantic_id)
+                .and_then(|slot| self.palette.background_color(slot))
+                .is_some()
+            && title.config.get_str("themeCSS").is_none_or(str::is_empty)
+            && !["themeVariables.titleColor", "themeVariables.textColor"]
+                .into_iter()
+                .any(|path| title.config.explicit_config_owns_path(path));
+        let default_ink = (self.canonical_axis
+            && (styles.fill.is_some() || palette_fill && !styles.resets_paint)
+            && !styles.has_source_label_foreground())
+        .then(|| literal_fill(&self.compatibility.title_color))
+        .flatten();
         let surface = if self.struck || default_ink.is_some() {
             self.title_surface(canvas, shape.work_meter)?
         } else {

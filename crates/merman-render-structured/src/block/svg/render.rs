@@ -58,14 +58,18 @@ struct BlockLayoutEdgeIndex<'a> {
 }
 
 impl<'a> BlockLayoutEdgeIndex<'a> {
-    fn new(edges: &'a [LayoutEdge]) -> Self {
-        let mut by_id = std::collections::HashMap::with_capacity(edges.len());
+    fn new(edges: &'a [LayoutEdge], work: &OperationWorkMeter) -> Result<Self> {
+        work.charge_emit_work(edges.len())?;
+        let mut by_id = std::collections::HashMap::new();
+        by_id
+            .try_reserve(edges.len())
+            .map_err(|_| Error::LayoutAllocationFailed { backend: "block" })?;
         for edge in edges {
             // Preserve the renderer's historical `iter().find()` first-match behavior for
             // malformed layouts with duplicate edge ids.
             let _ = by_id.entry(edge.id.as_str()).or_insert(edge);
         }
-        Self { by_id }
+        Ok(Self { by_id })
     }
 
     fn get(&self, id: &str) -> Option<&'a LayoutEdge> {
@@ -382,7 +386,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         .iter()
         .map(|geometry| (geometry.id.as_str(), geometry))
         .collect();
-    let layout_edges_by_id = BlockLayoutEdgeIndex::new(&layout.edges);
+    let layout_edges_by_id = BlockLayoutEdgeIndex::new(&layout.edges, options.work_meter)?;
     fn dom_id(diagram_id: SvgDiagramId<'_>, raw_id: &str) -> String {
         if diagram_id.semantic_str().is_empty() {
             raw_id.to_string()
@@ -422,17 +426,16 @@ pub fn render_block_diagram_svg_model_with_theme(
                 out.checkpoint()?;
             }
             if options.shoal {
-                // Nested shape primitives have their own default fill. Apply the authored
-                // paint on the primitive while keeping group opacity on its original owner.
-                let mut fill = declarations(&class_def.shape)
-                    .filter(|(key, _)| matches!(*key, "fill" | "fill-opacity"));
-                if let Some((key, value)) = fill.next() {
-                    let _ = write!(
-                        out,
-                        r#"#{diagram_id} .{class}>g.label-container>circle,#{diagram_id} .{class}>g.outer-path>path[stroke="none"]{{"#,
-                    );
+                // Both rings set explicit paint on the primitive. Opacity belongs
+                // to their group so it is applied once to the combined silhouette.
+                let mut paint = declarations(&class_def.shape).filter(|(key, _)| {
+                    super::super::node_binding::is_box_style_key(&key.to_ascii_lowercase())
+                        && !key.eq_ignore_ascii_case("opacity")
+                });
+                if let Some((key, value)) = paint.next() {
+                    let _ = write!(out, "#{diagram_id} .{class}>g.label-container>circle{{");
                     write_important_declaration(out, key, value)?;
-                    write_important_declarations(out, fill)?;
+                    write_important_declarations(out, paint)?;
                     out.push('}');
                     out.checkpoint()?;
                 }
@@ -951,27 +954,40 @@ pub fn render_block_diagram_svg_model_with_theme(
                     fmt(*inner_radius),
                 );
             }
+            (None, BlockShapeBoundary::Stadium { width, height })
+                if options.shoal && width < height =>
+            {
+                let _ = write!(
+                    out,
+                    r#"<ellipse class="basic label-container" style="{}" cx="0" cy="0" rx="{}" ry="{}"/>"#,
+                    escape_attr(node_box_style),
+                    fmt(width / 2.0),
+                    fmt(height / 2.0),
+                );
+            }
             (None, BlockShapeBoundary::Stadium { width, height }) => {
-                let points = block_stadium_points(*width, *height);
-                let path_data = closed_path_d_from_points(
-                    &points
-                        .iter()
-                        .map(|point| (point.x, point.y))
-                        .collect::<Vec<_>>(),
-                );
-                let rough_emitted = emit_rough_paths(
-                    &mut out,
-                    &path_data,
-                    RoughPathRenderOptions {
-                        style: node_box_style,
-                        fill: node_fill_color,
-                        stroke: node_stroke_color,
-                        stroke_width: node_stroke_width,
-                        randomness: &hand_drawn_seed,
-                        transform: None,
-                    },
-                    options.work_meter,
-                );
+                let rough_emitted = !options.shoal && {
+                    let points = block_stadium_points(*width, *height);
+                    let path_data = closed_path_d_from_points(
+                        &points
+                            .iter()
+                            .map(|point| (point.x, point.y))
+                            .collect::<Vec<_>>(),
+                    );
+                    emit_rough_paths(
+                        &mut out,
+                        &path_data,
+                        RoughPathRenderOptions {
+                            style: node_box_style,
+                            fill: node_fill_color,
+                            stroke: node_stroke_color,
+                            stroke_width: node_stroke_width,
+                            randomness: &hand_drawn_seed,
+                            transform: None,
+                        },
+                        options.work_meter,
+                    )
+                };
                 if rough_emitted {
                     has_rough_path = true;
                 } else {
@@ -1014,12 +1030,13 @@ pub fn render_block_diagram_svg_model_with_theme(
                     translation,
                 },
             ) => {
-                let odd_shape = matches!(node.block_type, "odd" | "rect_left_inv_arrow");
-                let points_as_tuples: Vec<(f64, f64)> =
-                    points.iter().map(|point| (point.x, point.y)).collect();
-                let path_data = closed_path_d_from_points(&points_as_tuples);
-                let rough_emitted = odd_shape
-                    && emit_rough_paths(
+                let odd_shape =
+                    !options.shoal && matches!(node.block_type, "odd" | "rect_left_inv_arrow");
+                let rough_emitted = if odd_shape {
+                    let points_as_tuples: Vec<(f64, f64)> =
+                        points.iter().map(|point| (point.x, point.y)).collect();
+                    let path_data = closed_path_d_from_points(&points_as_tuples);
+                    emit_rough_paths(
                         &mut out,
                         &path_data,
                         RoughPathRenderOptions {
@@ -1031,7 +1048,10 @@ pub fn render_block_diagram_svg_model_with_theme(
                             transform: Some((translation.x, translation.y)),
                         },
                         options.work_meter,
-                    );
+                    )
+                } else {
+                    false
+                };
                 if rough_emitted {
                     has_rough_path = true;
                     // The odd shape is always emitted through RoughJS in Mermaid 11.17.2,

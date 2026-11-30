@@ -207,8 +207,11 @@ fn resolve(
     if side == old.side && offset.is_none() {
         return Ok(old);
     }
+    on_face(rect, side, offset.unwrap_or_default())
+}
+
+fn on_face(rect: Rect, side: Side, off: f64) -> LayoutResult<Port> {
     let center = rect.center();
-    let off = offset.unwrap_or(0.0);
     let at = match side {
         Side::Left => Point {
             x: rect.x,
@@ -239,30 +242,30 @@ fn loop_geometry(
     dir: Direction,
     options: &Options,
 ) -> LayoutResult<EdgeGeometry> {
-    let side = if l.right { Side::Right } else { Side::Left };
-    let face = if l.right {
-        finite(rect.x + rect.width)?
-    } else {
-        rect.x
+    let side = l.side;
+    let (lo, hi, tangent) = match side.axis() {
+        Axis::Horizontal => (rect.y, finite(rect.y + rect.height)?, Axis::Vertical),
+        Axis::Vertical => (rect.x, finite(rect.x + rect.width)?, Axis::Horizontal),
     };
-    let mut center = rect.center();
-    let span = if node.anchor_y.is_some() {
-        let old = Port {
-            at: Point {
-                x: face,
-                y: center.y,
-            },
-            side,
-        };
-        center.y = resolve(old, PortSideHint::Auto, node, rect, dir)?.at.y;
-        let extent = (center.y - rect.y).min(rect.y + rect.height - center.y);
-        node.perpendicular_port_span
-            .or(node.port_span)
-            .unwrap_or(rect.height)
-            .min(2.0 * extent.max(0.0))
-    } else {
-        rect.height
+    let center = resolve(
+        on_face(rect, side, 0.0)?,
+        PortSideHint::Auto,
+        node,
+        rect,
+        dir,
+    )?
+    .at;
+    let ordinate = match tangent {
+        Axis::Vertical => center.y,
+        Axis::Horizontal => center.x,
     };
+    let extent = (ordinate - lo).min(hi - ordinate).max(0.0);
+    let measured_span = if side.axis() == Axis::Horizontal {
+        node.perpendicular_port_span.or(node.port_span)
+    } else {
+        node.port_span
+    };
+    let span = measured_span.unwrap_or(hi - lo).min(2.0 * extent);
     let (outer, fraction) = if side_total <= 1 {
         (span * 0.25, 1.0)
     } else {
@@ -274,44 +277,39 @@ fn loop_geometry(
     };
     // The contour span limits where contacts can land. Marker clearance comes from the
     // distance of the anchor to the actual face corners, including off-center anchors.
-    let extent = (center.y - rect.y).min(rect.y + rect.height - center.y);
-    let inset = options.spacing.corner_clearance.min(rect.height * 0.25);
+    let inset = options.spacing.corner_clearance.min((hi - lo) * 0.25);
     let safe = (extent - marker_half_width - inset).max(0.0);
     let offset = outer.min(safe) * fraction;
-    let a = Point {
-        x: face,
-        y: finite(center.y - offset)?,
-    };
-    let b = Point {
-        x: face,
-        y: finite(center.y + offset)?,
-    };
-    let label = spec.label.map(|s| canonical_size(dir, s));
-    let width = label.unwrap_or_default().width;
-    // validate::components reserves depth, measured width and loop_gap cumulatively per side.
-    let lane = advance(
-        a,
-        side,
-        (l.reach - width - options.spacing.loop_gap).max(0.0),
-    )?;
-    let label_center = if label.is_some() {
-        Some(advance(
-            Point {
-                x: face,
-                y: center.y,
+    let shift = |distance| -> LayoutResult<Point> {
+        let at = match tangent {
+            Axis::Vertical => Point {
+                y: finite(center.y + distance)?,
+                ..center
             },
-            side,
-            l.reach - width / 2.0,
-        )?)
-    } else {
-        None
+            Axis::Horizontal => Point {
+                x: finite(center.x + distance)?,
+                ..center
+            },
+        };
+        Ok(at)
     };
+    let [a, b] = [shift(-offset)?, shift(offset)?];
+    let label = spec.label.map(|s| canonical_size(dir, s));
+    let label_span = label.map_or(0.0, |label| match side.axis() {
+        Axis::Horizontal => label.width,
+        Axis::Vertical => label.height,
+    });
+    let depth = (l.reach - label_span - options.spacing.loop_gap).max(0.0);
+    let label_center = label
+        .map(|_| advance(center, side, l.reach - label_span / 2.0))
+        .transpose()?;
+    let axis = side.axis();
     let mut points = reserved(4)?;
     points.extend([
-        route_point(a, Axis::Horizontal),
-        route_point(lane, Axis::Horizontal),
-        route_point(Point { x: lane.x, y: b.y }, Axis::Vertical),
-        route_point(b, Axis::Horizontal),
+        route_point(a, axis),
+        route_point(advance(a, side, depth)?, axis),
+        route_point(advance(b, side, depth)?, tangent),
+        route_point(b, axis),
     ]);
     Ok(EdgeGeometry {
         points,
@@ -323,6 +321,15 @@ fn loop_geometry(
         corridor_clearance: 0.0,
         reversed_for_ranking: false,
     })
+}
+
+fn loop_depth(edge: &EdgeGeometry) -> f64 {
+    let a = edge.points[0];
+    let b = edge.points[1];
+    match edge.ports.0.axis() {
+        Axis::Horizontal => (b.x - a.x).abs(),
+        Axis::Vertical => (b.y - a.y).abs(),
+    }
 }
 
 fn shortest_slide(
@@ -575,9 +582,12 @@ fn ports_for(
 ) -> LayoutResult<[Port; 2]> {
     let old = old_ports(edge)?;
     let [a, b] = endpoints(index, c);
-    let port = |old, hint, node| {
-        // Automatic loop ports are already placed around the anchor and must stay distinct.
-        if index >= c.links.len() && hint == PortSideHint::Auto {
+    let port = |old: Port, hint, node| {
+        // A side-only loop contact already seated on its requested face keeps its slot.
+        let canonical = to_canonical_port(dir, hint);
+        if index >= c.links.len()
+            && (canonical == PortSideHint::Auto || canonical == PortSideHint::Side(old.side))
+        {
             Ok(old)
         } else {
             resolve(old, hint, &c.nodes[node], nodes[node], dir)
@@ -641,21 +651,21 @@ pub(super) fn finish(
             .edges
             .try_reserve(c.loops.len())
             .map_err(|_| LayoutError::AllocationLimit)?;
-        let mut totals = filled(c.nodes.len(), [(0usize, 0.0_f64); 2])?;
+        let mut totals = filled(c.nodes.len(), [(0usize, 0.0_f64); 4])?;
         for l in &c.loops {
             work.visit(1)?;
-            let (count, width) = &mut totals[l.node as usize][usize::from(l.right)];
+            let (count, width) = &mut totals[l.node as usize][l.side as usize];
             let edge = &graph.edges[l.edge as usize];
             *count += 1;
             *width = width
                 .max(edge.start_marker.width)
                 .max(edge.end_marker.width);
         }
-        let mut counts = filled(c.nodes.len(), [0usize; 2])?;
+        let mut counts = filled(c.nodes.len(), [0usize; 4])?;
         for l in &c.loops {
             work.visit(1)?;
             let n = l.node as usize;
-            let side_idx = usize::from(l.right);
+            let side_idx = l.side as usize;
             let count = &mut counts[n][side_idx];
             let spec = &graph.edges[l.edge as usize];
             let (total, width) = totals[n][side_idx];
@@ -723,7 +733,7 @@ pub(super) fn finish(
                     x: pair[0].at.x.midpoint(pair[1].at.x),
                     y: pair[0].at.y.midpoint(pair[1].at.y),
                 };
-                let depth = (edge.points[1].x - edge.points[0].x).abs();
+                let depth = loop_depth(edge);
                 let half = if side.axis() == Axis::Horizontal {
                     size.width / 2.0
                 } else {
@@ -771,7 +781,7 @@ pub(super) fn finish(
             }
         }
         let result = if is_loop && pair[0].side == pair[1].side {
-            let depth = (edge.points[1].x - edge.points[0].x).abs();
+            let depth = loop_depth(edge);
             loops::draw(edge, pair, spec, depth, &options.spacing, &blockers, work)
         } else {
             redraw(edge, pair, spec, label.as_slice(), gap, &blockers, work)

@@ -885,9 +885,20 @@ impl Routing<'_> {
                     }
                 }
             }
-            let start = anchored_start.unwrap_or_else(|| {
-                (center - span * pitch / 2.0).clamp(lo, (hi - span * pitch).max(lo))
-            });
+            let start = if nest_horizontal
+                && next == cursor + 1
+                && first.offset.is_none()
+                && first.aligned_dist.is_some()
+                && (lo..=hi).contains(&first.preferred)
+            {
+                // A lone entry in this row can take the peer's contact height. The wall
+                // follows the seated card contact, so a center-to-center jog is unnecessary.
+                first.preferred
+            } else {
+                anchored_start.unwrap_or_else(|| {
+                    (center - span * pitch / 2.0).clamp(lo, (hi - span * pitch).max(lo))
+                })
+            };
             let mut group_slots = GroupSlots {
                 range: [lo, hi],
                 count,
