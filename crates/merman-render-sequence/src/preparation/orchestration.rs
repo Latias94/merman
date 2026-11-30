@@ -544,7 +544,6 @@ fn handle_sequence_message(
         inserted_min_x,
         inserted_max_x,
         inserted_top_y,
-        inserted_bottom_y,
         ..
     } = message;
 
@@ -552,7 +551,7 @@ fn handle_sequence_message(
         &mut state.rect_stack,
         from_x.min(to_x) - SEQUENCE_FRAME_SIDE_PAD_PX,
         from_x.max(to_x) + SEQUENCE_FRAME_SIDE_PAD_PX,
-        inserted_bottom_y,
+        message_end.rect_bottom_y,
     );
     state.include_inserted_horizontal(inserted_min_x, inserted_max_x, ctx.box_margin);
     state.activation_geometry.include_inserted_top(

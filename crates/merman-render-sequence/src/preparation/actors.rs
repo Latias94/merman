@@ -852,6 +852,7 @@ pub(super) struct SequenceActorLifecycle<'a> {
 pub(super) struct SequenceMessageEnd {
     pub(super) cursor_y: f64,
     pub(super) frame_bottom_y: f64,
+    pub(super) rect_bottom_y: f64,
 }
 
 pub(super) struct SequenceFooterActorContext<'a, 'b> {
@@ -924,6 +925,7 @@ impl<'a> SequenceActorLifecycle<'a> {
         let advanced = |advance| SequenceMessageEnd {
             cursor_y: cursor_y + advance,
             frame_bottom_y: message.inserted_bottom_y + advance,
+            rect_bottom_y: message.inserted_bottom_y,
         };
         // Creation and ordinary mirrored destruction use the actor's pre-render height,
         // as in Mermaid. A hidden footer has no height to reserve.
@@ -948,11 +950,13 @@ impl<'a> SequenceActorLifecycle<'a> {
                 // A visible footer starts after it and participates in cursor advancement.
                 let top = message.inserted_bottom_y;
                 let height = self.visible_footer_height(actor, height);
+                let bottom = top + height;
                 (
                     top,
                     SequenceMessageEnd {
                         cursor_y: cursor_y.max(top) + height,
-                        frame_bottom_y: top + height,
+                        frame_bottom_y: bottom,
+                        rect_bottom_y: bottom,
                     },
                 )
             }
