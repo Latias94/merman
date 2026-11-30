@@ -395,7 +395,8 @@ unsafe fn engine_new_with_fonts_impl(
                     "config.fonts[]",
                 ) {
                     defer_first_status_only_failure(&mut deferred_failure, failure);
-                    continue;
+                    // Stop the fixed-stride scan at the first rejected size prefix.
+                    break;
                 }
                 let font = unsafe { ptr::read(font_ptr) };
                 let storage_validation: Result<(), NativeFailure> = (|| {
@@ -760,6 +761,8 @@ unsafe fn engine_new_with_services_impl(
                     Err(failure) => {
                         defer_first_status_only_failure(&mut deferred_failure, failure);
                         native_packs.push(None);
+                        // Only the copied prefix can proceed to payload storage preflight.
+                        break;
                     }
                 }
             }

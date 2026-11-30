@@ -284,10 +284,10 @@ pub(super) struct NativeOperationRequest<'a> {
     pub(super) options_json: &'a [u8],
 }
 
-/// Reads the request and borrows all three byte ranges for the duration of the operation.
-pub(super) unsafe fn read_operation_request<'a>(
+/// Copies the fixed request record after checking its size prefix.
+pub(super) unsafe fn read_operation_request_record(
     request: *const MermanNativeOperationRequest,
-) -> Result<NativeOperationRequest<'a>, NativeFailure> {
+) -> Result<MermanNativeOperationRequest, NativeFailure> {
     if request.is_null() {
         return Err(NativeFailure::new(
             MERMAN_NATIVE_STATUS_INVALID_ARGUMENT,
@@ -299,7 +299,13 @@ pub(super) unsafe fn read_operation_request<'a>(
         unsafe { read_record_struct_size(request) },
         "request",
     )?;
-    let request = unsafe { ptr::read(request) };
+    Ok(unsafe { ptr::read(request) })
+}
+
+/// Borrows the request byte ranges after the caller has admitted their storage.
+pub(super) unsafe fn borrow_operation_request<'a>(
+    request: MermanNativeOperationRequest,
+) -> Result<NativeOperationRequest<'a>, NativeFailure> {
     let source = unsafe { native_slice_bytes(request.source, "request.source") }?;
     let uri = unsafe { native_slice_bytes(request.uri, "request.uri") }?;
     let options_json = unsafe { native_slice_bytes(request.options_json, "request.options_json") }?;
