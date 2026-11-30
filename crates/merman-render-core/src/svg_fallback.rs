@@ -359,7 +359,8 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                                     .measure_svg_raw_text_bbox_width_px(run.text, &style);
                                 height = height.max(
                                     text_measurer
-                                        .measure_svg_raw_text_bbox_height_px(run.text, &style),
+                                        .measure_svg_raw_text_bbox_height_px(run.text, &style)
+                                        + 2.0 * run.typography.baseline_shift_px.abs(),
                                 );
                             }
                             (width, height)
@@ -613,6 +614,20 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                                     run.typography.font_style.as_deref().unwrap_or("normal"),
                                     run.typography.fill,
                                 );
+                                if run.typography.baseline_shift_px != 0.0 {
+                                    write!(
+                                        style,
+                                        " baseline-shift: {}px !important;",
+                                        crate::number_format::canonical_number(
+                                            run.typography.baseline_shift_px
+                                        ),
+                                    )
+                                    .expect("writing into a string");
+                                }
+                                if let Some(decoration) = run.typography.text_decoration() {
+                                    write!(style, " text-decoration: {decoration} !important;")
+                                        .expect("writing into a string");
+                                }
                                 let run_spacing = run.typography.text_geometry.spacing;
                                 if run_spacing != spacing {
                                     write!(

@@ -88,6 +88,8 @@ struct ResolvedStyle {
     white_space: HtmlWhiteSpace,
     text_geometry: HtmlTextGeometry,
     line_box_floor: f64,
+    baseline_shift_px: f64,
+    decoration: TextDecorationLines,
     fill: Arc<str>,
     color: Option<Arc<str>>,
     background_color: Option<Arc<str>>,
@@ -104,6 +106,8 @@ pub struct ResolvedFallbackTypography {
     pub line_height: f64,
     pub(super) line_box_floor: f64,
     pub text_geometry: HtmlTextGeometry,
+    pub(crate) baseline_shift_px: f64,
+    decoration: TextDecorationLines,
     pub fill: Arc<str>,
     pub label_background: Option<Arc<str>>,
 }
@@ -117,6 +121,10 @@ pub struct ResolvedForeignObject {
 }
 
 impl ResolvedFallbackTypography {
+    pub(crate) fn text_decoration(&self) -> Option<&'static str> {
+        self.decoration.svg_value()
+    }
+
     pub fn text_style(&self) -> TextStyle {
         TextStyle {
             font_family: Some(self.font_family.to_string()),
@@ -124,6 +132,47 @@ impl ResolvedFallbackTypography {
             font_weight: self.font_weight.as_deref().map(str::to_owned),
             font_style: self.font_style.as_deref().map(str::to_owned),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TextDecorationLines(u8);
+
+impl TextDecorationLines {
+    const UNDERLINE: Self = Self(1);
+    const OVERLINE: Self = Self(2);
+    const LINE_THROUGH: Self = Self(4);
+
+    fn parse(value: &str) -> Option<Self> {
+        let value = value.to_ascii_lowercase();
+        if matches!(value.as_str(), "none" | "inherit" | "initial" | "unset") {
+            return Some(Self::default());
+        }
+        let mut lines = Self::default();
+        for keyword in value.split_ascii_whitespace() {
+            let line = match keyword {
+                "underline" => Self::UNDERLINE,
+                "overline" => Self::OVERLINE,
+                "line-through" => Self::LINE_THROUGH,
+                _ => return None,
+            };
+            lines.0 |= line.0;
+        }
+        (lines.0 != 0).then_some(lines)
+    }
+
+    fn svg_value(self) -> Option<&'static str> {
+        const VALUES: [Option<&str>; 8] = [
+            None,
+            Some("underline"),
+            Some("overline"),
+            Some("underline overline"),
+            Some("line-through"),
+            Some("underline line-through"),
+            Some("overline line-through"),
+            Some("underline overline line-through"),
+        ];
+        VALUES[usize::from(self.0)]
     }
 }
 
@@ -1125,6 +1174,26 @@ impl CascadeIndex {
             }
         }
         let text_geometry = text_geometry.resolve(parent.text_geometry, font_size, root_font_size);
+        let (baseline_shift_px, decoration) = if element.namespace == Namespace::Xhtml {
+            let shift = xhtml_baseline_shift(
+                &element.local_name,
+                specified
+                    .get("vertical-align")
+                    .map(|value| value.value.as_ref()),
+                parent.font_size,
+            );
+            let local_decoration = specified
+                .get("text-decoration")
+                .and_then(|value| TextDecorationLines::parse(&value.value))
+                .unwrap_or_else(|| xhtml_text_decoration(element));
+            // An inline ancestor's decoration also paints its descendant text.
+            (
+                parent.baseline_shift_px + shift,
+                TextDecorationLines(parent.decoration.0 | local_decoration.0),
+            )
+        } else {
+            (parent.baseline_shift_px, parent.decoration)
+        };
         let white_space = resolve_white_space(
             specified
                 .get("white-space")
@@ -1166,6 +1235,8 @@ impl CascadeIndex {
             } else {
                 parent.line_box_floor
             },
+            baseline_shift_px,
+            decoration,
             fill,
             color,
             background_color,
@@ -1295,6 +1366,8 @@ impl CascadeIndex {
         let mut has_text_geometry = base_style.text_geometry != HtmlTextGeometry::default();
         let mut observed = TextTypographyObserver::default();
         let mut fragments = Vec::new();
+        let mut lists: Vec<HtmlList> = Vec::new();
+        let mut pending_list_marker = None;
         let mut cursor = 0usize;
         let mut iteration = 0usize;
         while let Some(relative) = find_with_checkpoints(&html[cursor..], "<", checkpoint)? {
@@ -1303,6 +1376,10 @@ impl CascadeIndex {
             let start = cursor + relative;
             let text = &html[cursor..start];
             if !text.is_empty() {
+                let visible = html_text_is_visible(text);
+                if visible && let Some(marker) = pending_list_marker.take() {
+                    fragments.push(marker);
+                }
                 fragments.push(HtmlTextFragment::Text {
                     text: text.to_string(),
                     typography: fallback_typography(
@@ -1330,7 +1407,7 @@ impl CascadeIndex {
                             .unwrap_or_default()
                     },
                 });
-                if html_text_is_visible(text) && !self.budget.matching_exhausted {
+                if visible && !self.budget.matching_exhausted {
                     observed.observe(&path, &computed_styles);
                 }
             }
@@ -1348,7 +1425,7 @@ impl CascadeIndex {
                 if name.eq_ignore_ascii_case("br") {
                     fragments.push(terminal_line_break(computed_styles.last()));
                     previous_text_node_path = None;
-                } else if name.eq_ignore_ascii_case("p") {
+                } else if name.eq_ignore_ascii_case("p") || name.eq_ignore_ascii_case("li") {
                     fragments.push(HtmlTextFragment::BlockBoundary);
                     previous_text_node_path = None;
                 }
@@ -1358,6 +1435,12 @@ impl CascadeIndex {
                         .last()
                         .is_some_and(|element| element.local_name.eq_ignore_ascii_case(name))
                 {
+                    if name.eq_ignore_ascii_case("li") {
+                        pending_list_marker = None;
+                    }
+                    if lists.last().is_some_and(|list| list.depth == path.len()) {
+                        lists.pop();
+                    }
                     path.pop();
                     computed_styles.pop();
                     node_path.pop();
@@ -1369,7 +1452,7 @@ impl CascadeIndex {
                 if name.eq_ignore_ascii_case("br") {
                     fragments.push(terminal_line_break(computed_styles.last()));
                     previous_text_node_path = None;
-                } else if name.eq_ignore_ascii_case("p") {
+                } else if name.eq_ignore_ascii_case("p") || name.eq_ignore_ascii_case("li") {
                     fragments.push(HtmlTextFragment::BlockBoundary);
                     previous_text_node_path = None;
                 }
@@ -1394,6 +1477,20 @@ impl CascadeIndex {
                                 selector_limit,
                             )?;
                             has_text_geometry |= style.text_geometry != HtmlTextGeometry::default();
+                            let element = path.last().expect("XHTML element was pushed");
+                            if let Some(list) = HtmlList::new(element, next_depth) {
+                                lists.push(list);
+                            } else if element.local_name == "li"
+                                && let Some(list) =
+                                    lists.last_mut().filter(|list| list.depth + 1 == next_depth)
+                            {
+                                pending_list_marker = Some(HtmlTextFragment::Text {
+                                    text: list.marker(element),
+                                    typography: fallback_typography(style.clone(), None),
+                                    white_space: style.white_space,
+                                    boundary_white_space: None,
+                                });
+                            }
                             computed_styles.push(style);
                         }
                     }
@@ -1403,6 +1500,10 @@ impl CascadeIndex {
         }
         let text = &html[cursor..];
         if !text.is_empty() {
+            let visible = html_text_is_visible(text);
+            if visible && let Some(marker) = pending_list_marker.take() {
+                fragments.push(marker);
+            }
             fragments.push(HtmlTextFragment::Text {
                 text: text.to_string(),
                 typography: fallback_typography(
@@ -1430,7 +1531,7 @@ impl CascadeIndex {
                         .unwrap_or_default()
                 },
             });
-            if html_text_is_visible(text) && !self.budget.matching_exhausted {
+            if visible && !self.budget.matching_exhausted {
                 observed.observe(&path, &computed_styles);
             }
         }
@@ -1512,8 +1613,99 @@ impl CascadeIndex {
     }
 }
 
+struct HtmlList {
+    depth: usize,
+    next_number: Option<i64>,
+    step: i64,
+}
+
+impl HtmlList {
+    fn new(element: &SourceElement, depth: usize) -> Option<Self> {
+        let reversed = element.attributes.contains_key("reversed");
+        let next_number = match element.local_name.as_str() {
+            "ul" => None,
+            "ol" => Self::number_attribute(element, "start").or((!reversed).then_some(1)),
+            _ => return None,
+        };
+        Some(Self {
+            depth,
+            next_number,
+            step: if reversed { -1 } else { 1 },
+        })
+    }
+
+    fn marker(&mut self, element: &SourceElement) -> String {
+        let Some(next) = self.next_number else {
+            return "•\u{a0}".to_owned();
+        };
+        let number = Self::number_attribute(element, "value").unwrap_or(next);
+        self.next_number = Some(number.saturating_add(self.step));
+        format!("{number}.\u{a0}")
+    }
+
+    fn number_attribute(element: &SourceElement, name: &str) -> Option<i64> {
+        element
+            .attributes
+            .get(name)?
+            .as_deref()?
+            .trim()
+            .parse()
+            .ok()
+    }
+}
+
 fn is_label_line_container(name: &str) -> bool {
     name.eq_ignore_ascii_case("p") || name.eq_ignore_ascii_case("div")
+}
+
+fn xhtml_baseline_shift(name: &str, authored: Option<&str>, parent_font_size: f64) -> f64 {
+    let alignment = authored.unwrap_or(match name {
+        "sub" => "sub",
+        "sup" => "super",
+        _ => "baseline",
+    });
+    // Use the surrounding text size so nested inline boxes keep additive baseline shifts.
+    if alignment.eq_ignore_ascii_case("sub") {
+        -parent_font_size / 5.0
+    } else if alignment.eq_ignore_ascii_case("super") {
+        parent_font_size / 3.0
+    } else {
+        0.0
+    }
+}
+
+fn xhtml_text_decoration(element: &SourceElement) -> TextDecorationLines {
+    match element.local_name.as_str() {
+        "s" | "del" | "strike" => TextDecorationLines::LINE_THROUGH,
+        "u" => TextDecorationLines::UNDERLINE,
+        "a" if element
+            .attributes
+            .get("href")
+            .and_then(Option::as_deref)
+            .is_some_and(is_xhtml_link_target) =>
+        {
+            TextDecorationLines::UNDERLINE
+        }
+        _ => TextDecorationLines::default(),
+    }
+}
+
+fn is_xhtml_link_target(href: &str) -> bool {
+    // This only selects a text decoration. The fallback never serializes the target.
+    let first_segment = href
+        .trim()
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    !href.chars().any(char::is_control)
+        && first_segment.split_once(':').is_none_or(|(scheme, _)| {
+            [
+                "http", "https", "ftp", "ftps", "mailto", "tel", "callto", "sms", "cid", "xmpp",
+                "matrix",
+            ]
+            .iter()
+            .any(|&allowed| scheme.eq_ignore_ascii_case(allowed))
+        })
 }
 
 fn terminal_line_break(style: Option<&ResolvedStyle>) -> HtmlTextFragment {
@@ -1770,6 +1962,8 @@ fn same_effective_typography(left: &ResolvedStyle, right: &ResolvedStyle) -> boo
         && left.font_weight == right.font_weight
         && left.font_style == right.font_style
         && left.text_geometry == right.text_geometry
+        && left.baseline_shift_px == right.baseline_shift_px
+        && left.decoration == right.decoration
         && effective_html_text_paint(left) == effective_html_text_paint(right)
 }
 
@@ -1794,10 +1988,10 @@ fn select_specified(
     priority: Priority,
     presentation: bool,
 ) {
-    let property = if declaration.property == "background" {
-        "background-color"
-    } else {
-        declaration.property.as_str()
+    let property = match declaration.property.as_str() {
+        "background" => "background-color",
+        "text-decoration-line" => "text-decoration",
+        property => property,
     };
     if !is_supported_property(property)
         || !is_admitted_value(property, &declaration.value, presentation)
@@ -1828,6 +2022,8 @@ fn default_style() -> ResolvedStyle {
         white_space: HtmlWhiteSpace::default(),
         text_geometry: HtmlTextGeometry::default(),
         line_box_floor: 0.0,
+        baseline_shift_px: 0.0,
+        decoration: TextDecorationLines::default(),
         fill: DEFAULT_FILL.into(),
         color: None,
         background_color: None,
@@ -1854,6 +2050,8 @@ fn fallback_typography(
         line_height,
         line_box_floor: style.line_box_floor,
         text_geometry: style.text_geometry,
+        baseline_shift_px: style.baseline_shift_px,
+        decoration: style.decoration,
         fill,
         label_background,
     }
@@ -1883,6 +2081,8 @@ fn is_supported_property(property: &str) -> bool {
             | "letter-spacing"
             | "word-spacing"
             | "text-transform"
+            | "vertical-align"
+            | "text-decoration"
             | "fill"
             | "color"
             | "background-color"
@@ -1949,6 +2149,8 @@ fn is_admitted_value(property: &str, value: &str, presentation: bool) -> bool {
         "color" | "background-color" => lower != "none" && is_admitted_paint(&lower),
         "font-family" => is_admitted_font_family(value),
         "white-space" => HtmlWhiteSpace::from_css_value(&lower).is_some(),
+        "vertical-align" => matches!(lower.as_str(), "baseline" | "sub" | "super"),
+        "text-decoration" => TextDecorationLines::parse(value).is_some(),
         _ => false,
     }
 }
