@@ -33,7 +33,18 @@ impl Leg {
         if self.axis != other.axis || (self.fixed - other.fixed).abs() >= gap {
             return 0.0;
         }
-        self.span[1].min(other.span[1]) - self.span[0].max(other.span[0]) - 2.0 * radius
+        self.overlap(other) - 2.0 * radius
+    }
+
+    fn overlap(self, other: Self) -> f64 {
+        self.span[1].min(other.span[1]) - self.span[0].max(other.span[0])
+    }
+
+    fn coincident_overlap(self, other: Self) -> f64 {
+        if self.axis == other.axis && self.fixed == other.fixed {
+            return self.overlap(other).max(0.0);
+        }
+        0.0
     }
 
     fn meets(self, other: Self) -> bool {
@@ -253,6 +264,8 @@ pub(super) fn separate(
                                 }
                                 let overlap = trial.visible_overlap(leg, radius, gap);
                                 (trial.axis != leg.axis && trial.meets(leg) && !original.meets(leg))
+                                    || trial.coincident_overlap(leg)
+                                        > original.coincident_overlap(leg)
                                     || (overlap >= minimum_overlap
                                         && (i == 1
                                             || overlap
