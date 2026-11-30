@@ -87,10 +87,10 @@
     "R5": {"input": "repros/R5_block_p0_selfloop_crowded.mmd", "args": ["--theme", "studio", "--appearance", "light"]},
     "P01": {"input": "mmd/P01_flow_flat_20n.mmd", "args": ["--theme", "studio", "--appearance", "light"]},
     "P09": {"input": "mmd/P09_swimlane_6l_36n_8fb.mmd", "args": ["--theme", "studio", "--appearance", "light"]},
-    "P10": {"input": "mmd/P10_block_6x6_24e.mmd", "args": ["--theme", "studio", "--appearance", "light"], "max_layout_work_units": 315000},
+    "P10": {"input": "mmd/P10_block_6x6_24e.mmd", "args": ["--theme", "studio", "--appearance", "light"]},
     "c4_8b_64c": {"input": "mmd/c4_8b_64c.mmd", "args": []}
   },
   "size_continuity": [{"before": "S80a", "after": "S80b", "count_before": 48, "count_after": 49, "max_change": 0.25}],
-  "constrained": ["S43", "S64", "S65b", "S68", "S71", "S88", "S90", "S96", "S105", "P01", "P09", "c4_8b_64c"],
+  "constrained": ["S43", "S64", "S65b", "S68", "S71", "S88", "S90", "S96", "S105", "P01", "P09", "P10", "c4_8b_64c"],
   "png_2x": ["S42", "S48", "S61", "S68", "S81", "S87", "S88", "S90", "S91", "S92", "S95", "S97", "S98", "S101", "S102", "S104", "S106", "S107", "S108", "S109", "S111", "S112", "S114", "S115", "S116", "S117", "S118", "R1d", "P10"]
 }

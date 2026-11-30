@@ -10,6 +10,13 @@ use std::hash::Hash;
 
 const MAX_DIRECT_TRACE_RECTS: usize = 16;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::ortho) enum CorridorSeeds {
+    All,
+    Centerlines,
+    Faces,
+}
+
 #[derive(Clone, Copy)]
 struct Seed {
     along: f64,
@@ -21,15 +28,17 @@ struct Seed {
 pub(super) fn corridors(
     guides: &[Bounds],
     rects: &[Bounds],
-    include_midlines: bool,
+    mode: CorridorSeeds,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<OrthoSegment>> {
     let mut lines = Vec::new();
     let mut known = HashSet::new();
     let mut midlines = [Vec::new(), Vec::new()];
+    let include_midlines = mode != CorridorSeeds::Faces;
+    let include_faces = mode != CorridorSeeds::Centerlines;
     let count = guides
         .len()
-        .checked_mul(if include_midlines { 6 } else { 4 })
+        .checked_mul(4 * usize::from(include_faces) + 2 * usize::from(include_midlines))
         .ok_or(WorkError::ArithmeticOverflow)?;
     let mut seeds = reserved(count)?;
     for axis in [Axis::Horizontal, Axis::Vertical] {
@@ -38,13 +47,15 @@ pub(super) fn corridors(
             work.visit(1)?;
             let (along, fixed) = r.project(axis);
             for (outward, along) in along.into_iter().enumerate() {
-                for fixed in fixed {
-                    seeds.push(Seed {
-                        along,
-                        fixed,
-                        corner: true,
-                        outward: if include_midlines { outward } else { 0 },
-                    });
+                if include_faces {
+                    for fixed in fixed {
+                        seeds.push(Seed {
+                            along,
+                            fixed,
+                            corner: true,
+                            outward: if include_midlines { outward } else { 0 },
+                        });
+                    }
                 }
                 if include_midlines {
                     seeds.push(Seed {

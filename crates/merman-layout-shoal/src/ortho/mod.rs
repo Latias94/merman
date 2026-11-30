@@ -9,7 +9,7 @@ use crate::model::{Axis, Point, Rect, RoutePoint, Side};
 use crate::work::{LayoutError, LayoutResult, Work, WorkControl, reserved};
 use search::{Search, Trails};
 use std::cmp::Ordering;
-use visibility::{Bounds, Grid, GridBuild, GridQuery, Obstacles};
+use visibility::{Bounds, CorridorSeeds, Grid, GridBuild, GridQuery, Obstacles};
 
 pub(crate) const DEFAULT_MAX_ORTHO_GRID_NODES: usize = 4_096;
 
@@ -101,12 +101,55 @@ pub fn route_separated_spans(
 /// when the bounded guide grid leaves room to improve the route.
 #[doc(hidden)]
 pub fn route_separated_spans_with_blockers(
+    obstacles: (&[Rect], &[Rect]),
+    bounds: Option<Rect>,
+    edge_sep: f64,
+    tracks: (f64, &[&[RoutePoint]]),
+    spans: &[OrthogonalSpan],
+    routing: RoutingStyle,
+    control: &mut impl WorkControl,
+) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
+    route_span_batch(
+        obstacles,
+        bounds,
+        edge_sep,
+        tracks,
+        spans,
+        (routing, false),
+        control,
+    )
+}
+
+/// Routes around placed grid cells via the centers of unobstructed gaps. A disconnected
+/// centerline graph falls back to the complete obstacle-face search for that span.
+#[doc(hidden)]
+pub fn route_grid_spans_with_blockers(
+    obstacles: (&[Rect], &[Rect]),
+    bounds: Option<Rect>,
+    edge_sep: f64,
+    tracks: (f64, &[&[RoutePoint]]),
+    spans: &[OrthogonalSpan],
+    routing: RoutingStyle,
+    control: &mut impl WorkControl,
+) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
+    route_span_batch(
+        obstacles,
+        bounds,
+        edge_sep,
+        tracks,
+        spans,
+        (routing, true),
+        control,
+    )
+}
+
+fn route_span_batch(
     (guides, blockers): (&[Rect], &[Rect]),
     bounds: Option<Rect>,
     edge_sep: f64,
     (parallel_spacing, tracks): (f64, &[&[RoutePoint]]),
     spans: &[OrthogonalSpan],
-    routing: RoutingStyle,
+    (routing, prefer_channels): (RoutingStyle, bool),
     control: &mut impl WorkControl,
 ) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
     let mut work = Work::new(control);
@@ -137,16 +180,14 @@ pub fn route_separated_spans_with_blockers(
         {
             Some(path)
         } else {
-            router.route(
-                OrthoRequest {
-                    start: span.start.0,
-                    end: span.end.0,
-                    start_side: Some(span.start.1),
-                    end_side: Some(span.end.1),
-                    bounds,
-                },
-                &mut work,
-            )?
+            let request = OrthoRequest {
+                start: span.start.0,
+                end: span.end.0,
+                start_side: Some(span.start.1),
+                end_side: Some(span.end.1),
+                bounds,
+            };
+            router.route_with_preference(request, prefer_channels, &mut work)?
         };
         if let Some(points) = &path {
             router.record_route(points, &mut work)?;
@@ -208,6 +249,7 @@ pub(crate) struct OrthoRouter {
     exterior_pad: f64,
     max_ortho_grid_nodes: usize,
     visibility: [Visibility; 2],
+    channels: [Visibility; 2],
     search: Search,
     trails: Trails,
 }
@@ -251,6 +293,7 @@ impl OrthoRouter {
             exterior_pad: margin.max(1.0),
             max_ortho_grid_nodes,
             visibility: Default::default(),
+            channels: Default::default(),
             search: Search::default(),
             trails: Trails::default(),
         })
@@ -298,8 +341,24 @@ impl OrthoRouter {
         request: OrthoRequest,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
+        self.route_with_preference(request, false, work)
+    }
+
+    fn route_with_preference(
+        &mut self,
+        request: OrthoRequest,
+        prefer_channels: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         work.check()?;
-        let result = self.route_inner(request, work)?;
+        if prefer_channels {
+            let path = self.route_inner(request, CorridorSeeds::Centerlines, work)?;
+            work.finish()?;
+            if path.is_some() {
+                return Ok(path);
+            }
+        }
+        let result = self.route_inner(request, CorridorSeeds::All, work)?;
         work.finish()?;
         Ok(result)
     }
@@ -307,6 +366,7 @@ impl OrthoRouter {
     fn route_inner(
         &mut self,
         request: OrthoRequest,
+        seeds: CorridorSeeds,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         let cap = self.max_ortho_grid_nodes;
@@ -355,6 +415,11 @@ impl OrthoRouter {
         let mut best = None;
         let quick_contested = quick.as_ref().is_some_and(|path| path.contested);
         let mut contested = quick_contested;
+        let views = if seeds == CorridorSeeds::Centerlines {
+            &mut self.channels
+        } else {
+            &mut self.visibility
+        };
         for index in 0..1 + usize::from(all_faces) {
             if index != 0
                 && cutoff.is_finite()
@@ -368,18 +433,18 @@ impl OrthoRouter {
             {
                 break;
             }
-            if self.visibility[index].corridors.is_none() {
+            if views[index].corridors.is_none() {
                 let corridors = if index == 0 {
-                    self.obstacles.corridors(work)?
+                    self.obstacles.corridors(seeds, work)?
                 } else {
                     self.obstacles.with_blocker_faces(
-                        self.visibility[0].corridors.as_deref().unwrap_or_default(),
+                        views[0].corridors.as_deref().unwrap_or_default(),
                         work,
                     )?
                 };
-                self.visibility[index].corridors = Some(corridors);
+                views[index].corridors = Some(corridors);
             }
-            let view = &mut self.visibility[index];
+            let view = &mut views[index];
             let query = GridQuery {
                 bounds,
                 guarded: explicit.is_some(),

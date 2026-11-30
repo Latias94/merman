@@ -638,7 +638,7 @@ fn clearance_only_obstacle_clips_rays_without_seeding_its_faces() {
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
     let obstacles = Obstacles::new(&guides, &blockers, 0.0, &mut work).unwrap();
-    let corridors = obstacles.corridors(&mut work).unwrap();
+    let corridors = obstacles.corridors(CorridorSeeds::All, &mut work).unwrap();
     assert!(
         corridors
             .iter()
@@ -658,6 +658,46 @@ fn clearance_only_obstacle_clips_rays_without_seeding_its_faces() {
             )
             .unwrap()
     );
+}
+
+#[test]
+fn grid_channels_fall_back_to_a_face_when_the_gap_has_no_centerline_seed() {
+    let walls = [
+        rect(78.0, 28.0, 8.0, 24.0),
+        rect(50.0, 72.0, 7.0, 30.0),
+        rect(67.0, 0.0, 8.0, 27.0),
+    ];
+    let bounds = Some(rect(0.0, 0.0, 100.0, 100.0));
+    let start = point(3.0, 41.0);
+    let end = point(97.0, 75.0);
+    let span = OrthogonalSpan {
+        start: (start, Side::Right),
+        end: (end, Side::Left),
+    };
+    let paths = route_grid_spans_with_blockers(
+        (&walls, &[]),
+        bounds,
+        4.0,
+        (0.0, &[]),
+        &[span],
+        RoutingStyle::Orthogonal,
+        &mut NoopWorkControl,
+    )
+    .unwrap();
+    let path = paths[0].as_deref().expect("the right-hand gap is open");
+    assert_clear(
+        path,
+        OrthoRequest {
+            start,
+            end,
+            start_side: Some(span.start.1),
+            end_side: Some(span.end.1),
+            bounds,
+        },
+        &walls,
+        2.0,
+    );
+    assert!(path.len() >= 4);
 }
 
 #[test]

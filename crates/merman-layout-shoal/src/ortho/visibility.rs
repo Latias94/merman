@@ -1,5 +1,6 @@
 mod grid;
 mod sweep;
+pub(super) use sweep::CorridorSeeds;
 
 pub(super) use crate::geom::Bounds;
 pub(super) use grid::{Grid, GridBuild, GridQuery, Node};
@@ -276,13 +277,17 @@ impl Obstacles {
             .map_or(&[], |seeds| &seeds.by_role[seeds.guide_count..])
     }
 
-    pub(super) fn corridors(&self, work: &mut Work<'_>) -> LayoutResult<Vec<OrthoSegment>> {
+    pub(super) fn corridors(
+        &self,
+        mode: CorridorSeeds,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<OrthoSegment>> {
         let walls = self.rects.items();
         let guides = self
             .seeds
             .as_ref()
             .map_or(walls, |seeds| &seeds.by_role[..seeds.guide_count]);
-        sweep::corridors(guides, walls, true, work)
+        sweep::corridors(guides, walls, mode, work)
     }
 
     pub(super) fn with_blocker_faces(
@@ -292,7 +297,12 @@ impl Obstacles {
     ) -> LayoutResult<Vec<OrthoSegment>> {
         // A blocker contributes its real faces. Midlines are a structural guide policy.
         // All original corridors were already clipped against both roles.
-        let mut combined = sweep::corridors(self.blockers(), self.rects.items(), false, work)?;
+        let mut combined = sweep::corridors(
+            self.blockers(),
+            self.rects.items(),
+            CorridorSeeds::Faces,
+            work,
+        )?;
         work.charge(corridors.len())?;
         combined
             .try_reserve(corridors.len())

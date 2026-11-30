@@ -15,7 +15,7 @@ use kurbo::{Line, Point, Rect, Vec2};
 use merman_layout_shoal::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use merman_layout_shoal::{
     Axis, OrthogonalSpan, Rect as Obstacle, RoutePoint, Side, Spacing,
-    route_separated_spans_with_blockers,
+    route_grid_spans_with_blockers,
 };
 use merman_model::families::block::{BlockDiagramRenderModel, BlockEdge};
 use merman_render_core::graph_layout::{Endpoint, Marker};
@@ -1417,7 +1417,7 @@ fn solve_batch(
             .filter(|route| !prefer_node_clearance || !route.reserved_shaft)
             .map(|route| route.points.as_slice())
             .collect();
-        let mut paths = route_separated_spans_with_blockers(
+        let mut paths = route_grid_spans_with_blockers(
             (&guides, &blockers),
             frame,
             edge_sep,
