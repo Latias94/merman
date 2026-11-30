@@ -142,7 +142,8 @@ fn parse_node_style_overrides(css_styles: &[String], html_labels: bool) -> NodeS
         opacity,
         #[cfg(feature = "layout-shoal")]
         fill_opacity_is_full: styles.get("fill-opacity").is_none_or(|value| {
-            merman_render_core::theme_svg::edge_label_background::literal_opacity(value) == Some(1.0)
+            merman_render_core::theme_svg::edge_label_background::literal_opacity(value)
+                == Some(1.0)
         }),
     }
 }

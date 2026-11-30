@@ -1352,11 +1352,10 @@ pub fn render_requirement_diagram_svg_model(
         let source_text_color = &visual.source_text_color;
         let fill_color = visual.fill.as_str();
         #[cfg(feature = "layout-shoal")]
-        let authored_surface = (uses_canonical_routes
-            && source_text_color.is_none()
-            && visual.source_fill_is_opaque)
-            .then(|| literal_fill(fill_color))
-            .flatten();
+        let authored_surface =
+            (uses_canonical_routes && source_text_color.is_none() && visual.source_fill_is_opaque)
+                .then(|| literal_fill(fill_color))
+                .flatten();
         let stroke_color = visual.stroke.as_str();
         let stroke_width = visual.stroke_width;
         let fill_style_attr = &visual.fill_style_attr;
@@ -1544,12 +1543,19 @@ pub fn render_requirement_diagram_svg_model(
                 });
             #[cfg(feature = "layout-shoal")]
             let adapted_ink = authored_surface.and_then(|surface| {
-                adaptive_text_ink(surface, literal_fill(row_ink.unwrap_or(&binding.node_text_color))?)
+                adaptive_text_ink(
+                    surface,
+                    literal_fill(row_ink.unwrap_or(&binding.node_text_color))?,
+                )
             });
             #[cfg(not(feature = "layout-shoal"))]
             let adapted_ink: Option<&str> = None;
             let row_ink = adapted_ink.or(row_ink);
-            let important = if adapted_ink.is_some() { " !important" } else { "" };
+            let important = if adapted_ink.is_some() {
+                " !important"
+            } else {
+                ""
+            };
             let mut style = if line.bold {
                 format!("{label_styles}; font-weight: bold;")
             } else {
