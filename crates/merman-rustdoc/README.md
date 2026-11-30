@@ -189,10 +189,11 @@ Reference the file from an annotated item's docs:
 pub fn architecture() {}
 ```
 
-Paths are resolved relative to the consuming crate's `CARGO_MANIFEST_DIR`. Write `include_mmd!` on
-its own Markdown line, using a JSON-compatible quoted path such as the example above; Rust
-raw-string paths are not supported. Directives in comments, inline code, or other code blocks are
-preserved.
+Paths resolve from the consuming crate's `CARGO_MANIFEST_DIR`. The resolved file must be a regular
+UTF-8 file inside that directory and fit the render session's source-byte policy. Write
+`include_mmd!` on its own Markdown line with a JSON-compatible quoted path. Directives in comments,
+inline code, or other code blocks stay as authored. Path checks assume the build controls the
+crate directory and its entries remain stable while the macro reads them.
 
 ### Rebuild When Diagram Files Change
 
@@ -216,12 +217,10 @@ If the crate already has a `build.rs`, add the `println!` to its existing `main`
 script's other file inputs if it previously relied on that default.
 
 Both the watched path and `include_mmd!` resolve from the consuming crate's manifest directory.
-For a local input such as `../shared/docs/diagrams/architecture.mmd`, watch
-`../shared/docs/diagrams` in that consumer's build script. Include the diagram directory in the
-crate package, especially when using a `[package] include` allowlist; verify it with
-`cargo package --list`. Files outside the package are local workspace inputs, not portable
-published resources. Copy required diagrams into the published crate or use the CLI generation
-path for committed documentation fragments.
+Include the diagram directory in the crate package, especially when using a `[package] include`
+allowlist. Verify it with `cargo package --list`. For sources shared across packages, copy the
+required files into the consuming crate or use the CLI generation path for committed
+documentation fragments.
 
 ## Configure Rendering
 
