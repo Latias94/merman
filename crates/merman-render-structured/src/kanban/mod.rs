@@ -80,7 +80,7 @@ impl<'a> KanbanMarkdown<'a> {
 pub struct KanbanPreparedArtifact {
     layout: KanbanDiagramLayout,
     adaptation: Option<(f64, f64)>,
-    sections: Vec<KanbanPreparedMarkdownLabel>,
+    sections: Vec<KanbanPreparedLabel>,
     items: Vec<KanbanPreparedItem>,
     appearance: KanbanAppearance,
     _retained_text: Option<PreparedTextRetainedReservation>,
@@ -104,12 +104,12 @@ impl KanbanPreparedArtifact {
         let payloads = self
             .sections
             .iter()
-            .map(|label| label.html.capacity())
+            .map(KanbanPreparedLabel::retained_bytes)
             .chain(self.items.iter().flat_map(|item| {
                 [
-                    item.title.html.capacity(),
-                    item.ticket.html.capacity(),
-                    item.assigned.html.capacity(),
+                    item.title.retained_bytes(),
+                    item.ticket.retained_bytes(),
+                    item.assigned.retained_bytes(),
                     item.ticket_link
                         .as_ref()
                         .and_then(|link| link.href.as_ref())
@@ -123,7 +123,7 @@ impl KanbanPreparedArtifact {
             .saturating_add(
                 self.sections
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<KanbanPreparedMarkdownLabel>()),
+                    .saturating_mul(std::mem::size_of::<KanbanPreparedLabel>()),
             )
             .saturating_add(
                 self.items
@@ -153,7 +153,7 @@ impl KanbanPreparedArtifact {
         &self,
     ) -> (
         &KanbanDiagramLayout,
-        &[KanbanPreparedMarkdownLabel],
+        &[KanbanPreparedLabel],
         &[KanbanPreparedItem],
     ) {
         (&self.layout, &self.sections, &self.items)
@@ -161,10 +161,43 @@ impl KanbanPreparedArtifact {
 }
 
 #[derive(Debug)]
-pub(crate) struct KanbanPreparedMarkdownLabel {
-    pub(crate) html: String,
+pub(crate) struct KanbanPreparedLabel {
     pub(crate) geometry: KanbanPreparedLabelGeometry,
-    pub(crate) svg_lines: Vec<String>,
+    content: KanbanLabelContent,
+}
+
+#[derive(Debug)]
+enum KanbanLabelContent {
+    Html(String),
+    Svg(Vec<String>),
+}
+
+impl KanbanPreparedLabel {
+    fn retained_bytes(&self) -> usize {
+        match &self.content {
+            KanbanLabelContent::Html(html) => html.capacity(),
+            KanbanLabelContent::Svg(lines) => lines.iter().map(String::capacity).fold(
+                lines
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<String>()),
+                usize::saturating_add,
+            ),
+        }
+    }
+
+    pub(crate) fn html(&self) -> &str {
+        match &self.content {
+            KanbanLabelContent::Html(html) => html,
+            KanbanLabelContent::Svg(_) => "",
+        }
+    }
+
+    pub(crate) fn svg_lines(&self) -> &[String] {
+        match &self.content {
+            KanbanLabelContent::Html(_) => &[],
+            KanbanLabelContent::Svg(lines) => lines,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -186,9 +219,9 @@ impl KanbanPreparedLabelGeometry {
 
 #[derive(Debug)]
 pub(crate) struct KanbanPreparedItem {
-    pub(crate) title: KanbanPreparedMarkdownLabel,
-    pub(crate) ticket: KanbanPreparedMetadataLabel,
-    pub(crate) assigned: KanbanPreparedMetadataLabel,
+    pub(crate) title: KanbanPreparedLabel,
+    pub(crate) ticket: KanbanPreparedLabel,
+    pub(crate) assigned: KanbanPreparedLabel,
     pub(crate) ticket_link: Option<KanbanPreparedTicketLink>,
     pub(crate) native_svg: bool,
 }
@@ -234,13 +267,6 @@ impl KanbanPreparedItem {
             details_y,
         }
     }
-}
-
-#[derive(Debug)]
-pub(crate) struct KanbanPreparedMetadataLabel {
-    pub(crate) html: String,
-    pub(crate) geometry: KanbanPreparedLabelGeometry,
-    pub(crate) svg_lines: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -300,40 +326,56 @@ fn prepare_kanban_ticket_link(
 enum KanbanSvgFragmentPart {
     Text(Range<usize>),
     Break,
+    BlockBoundary,
 }
 
 fn kanban_xhtml_text_lines(xhtml: &str) -> Result<Vec<String>> {
+    let xhtml = format!("<merman-fragment>{xhtml}</merman-fragment>");
     let mut parts = Vec::new();
-    visit_prepared_fragment(xhtml, None, &mut |_, event| {
-        match event {
+    visit_prepared_fragment(&xhtml, None, &mut |depth, event| {
+        let part = match event {
             FragmentEvent::Start(tag) if tag.local_name.eq_ignore_ascii_case("br") => {
-                parts.push(KanbanSvgFragmentPart::Break);
+                Some(KanbanSvgFragmentPart::Break)
             }
-            FragmentEvent::Text(range) => parts.push(KanbanSvgFragmentPart::Text(range)),
-            _ => {}
+            FragmentEvent::Start(tag)
+                if depth != 0
+                    && matches!(tag.local_name, "p" | "div" | "li" | "blockquote" | "pre") =>
+            {
+                Some(KanbanSvgFragmentPart::BlockBoundary)
+            }
+            FragmentEvent::Text(range) => Some(KanbanSvgFragmentPart::Text(range)),
+            _ => None,
+        };
+        if let Some(part) = part {
+            parts.try_reserve(1)?;
+            parts.push(part);
         }
         Ok(())
     })?;
 
-    let mut lines = vec![String::new()];
+    let mut line = String::new();
+    let mut lines = Vec::new();
     for part in parts {
         match part {
-            KanbanSvgFragmentPart::Break => lines.push(String::new()),
+            KanbanSvgFragmentPart::Break => lines.push(std::mem::take(&mut line)),
+            KanbanSvgFragmentPart::BlockBoundary => {
+                if line.trim().is_empty() {
+                    line.clear();
+                } else {
+                    lines.push(std::mem::take(&mut line));
+                }
+            }
             KanbanSvgFragmentPart::Text(range) => {
-                let raw = &xhtml[range];
-                let fragment = format!("<p>{raw}</p>");
-                let text = mermaid_xhtml_label_text_content(&fragment).ok_or_else(|| {
+                let text = mermaid_xhtml_label_text_content(&xhtml[range]).ok_or_else(|| {
                     Error::InvalidModel {
                         message: "Kanban native label XHTML is not text-projectable".to_owned(),
                     }
                 })?;
-                lines
-                    .last_mut()
-                    .expect("Kanban native label line")
-                    .push_str(&text);
+                line.push_str(&text);
             }
         }
     }
+    lines.push(line);
     Ok(lines)
 }
 
@@ -409,15 +451,41 @@ fn prepare_kanban_markdown_label(
     style: &TextStyle,
     max_width: f64,
     native_svg: bool,
-) -> Result<KanbanPreparedMarkdownLabel> {
-    let html = markdown.render(raw);
+) -> Result<KanbanPreparedLabel> {
+    prepare_kanban_label(
+        markdown,
+        measurer,
+        markdown.render(raw),
+        style,
+        max_width,
+        native_svg,
+    )
+}
+
+fn prepare_kanban_label(
+    markdown: &KanbanMarkdown<'_>,
+    measurer: &dyn TextMeasurer,
+    html: String,
+    style: &TextStyle,
+    max_width: f64,
+    native_svg: bool,
+) -> Result<KanbanPreparedLabel> {
+    if html.is_empty() {
+        return Ok(KanbanPreparedLabel {
+            geometry: KanbanPreparedLabelGeometry::empty(),
+            content: if native_svg {
+                KanbanLabelContent::Svg(Vec::new())
+            } else {
+                KanbanLabelContent::Html(html)
+            },
+        });
+    }
     if native_svg {
         let (geometry, svg_lines) =
             prepare_kanban_native_svg_label(&html, measurer, style, max_width)?;
-        return Ok(KanbanPreparedMarkdownLabel {
-            html,
+        return Ok(KanbanPreparedLabel {
             geometry,
-            svg_lines,
+            content: KanbanLabelContent::Svg(svg_lines),
         });
     }
     let raw_metrics = markdown.measure_html(measurer, &html, style, None);
@@ -428,8 +496,7 @@ fn prepare_kanban_markdown_label(
         raw_metrics
     };
 
-    Ok(KanbanPreparedMarkdownLabel {
-        html,
+    Ok(KanbanPreparedLabel {
         geometry: KanbanPreparedLabelGeometry {
             content_height: metrics.height,
             foreign_object_width: if wrapped {
@@ -440,7 +507,7 @@ fn prepare_kanban_markdown_label(
             },
             wrapped,
         },
-        svg_lines: Vec::new(),
+        content: KanbanLabelContent::Html(html),
     })
 }
 
@@ -451,12 +518,14 @@ fn prepare_kanban_title_label(
     style: &TextStyle,
     max_width: f64,
     native_svg: bool,
-) -> Result<KanbanPreparedMarkdownLabel> {
+) -> Result<KanbanPreparedLabel> {
     let mut prepared =
         prepare_kanban_markdown_label(markdown, measurer, raw, style, max_width, native_svg)?;
     if raw.is_empty() {
         prepared.geometry.foreign_object_width = 0.0;
-        prepared.svg_lines.clear();
+        if let KanbanLabelContent::Svg(lines) = &mut prepared.content {
+            *lines = Vec::new();
+        }
     }
     Ok(prepared)
 }
@@ -468,7 +537,7 @@ fn prepare_kanban_metadata_label(
     style: &TextStyle,
     max_width: f64,
     native_svg: bool,
-) -> Result<KanbanPreparedMetadataLabel> {
+) -> Result<KanbanPreparedLabel> {
     // Metadata takes the non-Markdown HTML path. Keep its original source on the public model;
     // only this private terminal owns HTML parsing, sanitization, and XHTML serialization.
     let html = text
@@ -482,39 +551,7 @@ fn prepare_kanban_metadata_label(
                 markdown.sanitize_config.as_config(),
             )
         });
-    let geometry = if html.is_empty() {
-        KanbanPreparedLabelGeometry::empty()
-    } else if native_svg {
-        let (geometry, svg_lines) =
-            prepare_kanban_native_svg_label(&html, measurer, style, max_width)?;
-        return Ok(KanbanPreparedMetadataLabel {
-            html,
-            geometry,
-            svg_lines,
-        });
-    } else {
-        let raw_metrics = markdown.measure_html(measurer, &html, style, None);
-        let wrapped = max_width > 0.0 && raw_metrics.width > max_width;
-        let metrics = if wrapped {
-            markdown.measure_html(measurer, &html, style, Some(max_width))
-        } else {
-            raw_metrics
-        };
-        KanbanPreparedLabelGeometry {
-            content_height: metrics.height,
-            foreign_object_width: if wrapped {
-                metrics.width.max(max_width).max(0.0)
-            } else {
-                metrics.width.max(0.0)
-            },
-            wrapped,
-        }
-    };
-    Ok(KanbanPreparedMetadataLabel {
-        geometry,
-        html,
-        svg_lines: Vec::new(),
-    })
+    prepare_kanban_label(markdown, measurer, html, style, max_width, native_svg)
 }
 
 fn kanban_layout_work_units(model: &KanbanDiagramRenderModel) -> usize {
@@ -979,7 +1016,7 @@ pub(crate) fn prepare_kanban_artifact_from_layout_for_test(
     let settings = config_view.layout_settings_with_text_style(config::common_label_style(&common));
     let ticket_base_url = config_view.ticket_base_url();
     let markdown = KanbanMarkdown::new(effective_config);
-    let sections: Vec<KanbanPreparedMarkdownLabel> = layout
+    let sections: Vec<KanbanPreparedLabel> = layout
         .sections
         .iter()
         .map(|section| {
@@ -1121,6 +1158,84 @@ mod tests {
         assert_eq!(super::KANBAN_SECTION_PADDING_PX, 10.0);
         assert_eq!(super::KANBAN_LABEL_FOREIGN_OBJECT_HEIGHT_PX, 24.0);
         assert_eq!(super::KANBAN_ITEM_LABEL_PADDING_Y_PX, 10.0);
+    }
+
+    #[test]
+    fn kanban_native_labels_keep_multiple_xhtml_roots_and_explicit_breaks() {
+        let lines = super::kanban_xhtml_text_lines(concat!(
+            "<p>One <strong>&amp; two</strong><br/>three</p>",
+            "<p>Four</p><p>Five <em>&lt; six</em></p>"
+        ))
+        .unwrap();
+        assert_eq!(lines, ["One & two", "three", "Four", "Five < six"]);
+        assert_eq!(
+            super::kanban_xhtml_text_lines("<b>Bold</b> <i>italic</i>").unwrap(),
+            ["Bold italic"]
+        );
+    }
+
+    #[test]
+    fn kanban_native_lines_count_against_the_retained_text_limit() {
+        use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+        use std::sync::Arc;
+
+        let theme = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, None)
+            .unwrap();
+        let details = (0..64).map(|_| "task").collect::<Vec<_>>().join("\\n");
+        let model = KanbanDiagramRenderModel {
+            nodes: vec![
+                section("todo", "**Todo**"),
+                item_with_details("task", "Some work", "todo", Some(&details), Some(&details)),
+            ],
+        };
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let prepare = |policy| {
+            let meter = Arc::new(OperationWorkMeter::new(policy));
+            let artifact = prepare_kanban_diagram(
+                &model,
+                &PresentationConfig::default(),
+                Some(theme.family("kanban")),
+                &DeterministicTextMeasurer::default(),
+                &meter,
+                None,
+            );
+            (artifact, meter)
+        };
+        let (artifact, meter) = prepare(policy);
+        let artifact = artifact.unwrap();
+        let item = &artifact.items[0];
+        assert_eq!(item.ticket.svg_lines().len(), 64);
+        assert_eq!(item.assigned.svg_lines().len(), 64);
+        assert!(item.ticket.html().is_empty());
+        let independent_minimum = [
+            &artifact.sections[0],
+            &item.title,
+            &item.ticket,
+            &item.assigned,
+        ]
+        .into_iter()
+        .flat_map(|label| label.svg_lines())
+        .map(|line| std::mem::size_of::<String>() + line.len())
+        .sum::<usize>();
+        let retained = meter.prepared_text_retained_bytes();
+        assert!(retained > independent_minimum);
+        drop(artifact);
+        assert_eq!(meter.prepared_text_retained_bytes(), 0);
+
+        let exact_policy = policy
+            .with_limit(ResourceLimitId::MaxPreparedTextRetainedBytes, retained)
+            .unwrap();
+        assert!(prepare(exact_policy).0.is_ok());
+        let tight_policy = policy
+            .with_limit(ResourceLimitId::MaxPreparedTextRetainedBytes, retained - 1)
+            .unwrap();
+        let (artifact, meter) = prepare(tight_policy);
+        let Error::ResourceLimitExceeded(limit) = artifact.unwrap_err() else {
+            panic!("one byte below the retained line budget must reject the board");
+        };
+        assert_eq!(limit.actual, retained);
+        assert_eq!(meter.prepared_text_retained_bytes(), 0);
     }
 
     #[test]

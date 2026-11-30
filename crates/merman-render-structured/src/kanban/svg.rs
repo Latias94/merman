@@ -406,7 +406,7 @@ pub fn render_kanban_diagram_svg(
             );
             write_kanban_native_text(
                 &mut out,
-                &prepared_label.svg_lines,
+                prepared_label.svg_lines(),
                 &theme.heading,
                 "middle",
             )?;
@@ -431,7 +431,7 @@ pub fn render_kanban_diagram_svg(
                 lw = fmt(label_width),
                 fo_h = fmt(s.label_height),
                 div_style = escape_attr(&section_div_style),
-                label = prepared_label.html.as_str(),
+                label = prepared_label.html(),
             );
         }
         out.checkpoint()?;
@@ -502,9 +502,9 @@ pub fn render_kanban_diagram_svg(
             KanbanLabelGroup {
                 position: (left_x, title_y),
                 text: Some(n.label.as_str()),
-                html: Some(prepared_item.title.html.as_str()),
+                html: Some(prepared_item.title.html()),
                 geometry: title_geometry,
-                svg_lines: &prepared_item.title.svg_lines,
+                svg_lines: prepared_item.title.svg_lines(),
                 div_class: n.icon.as_deref().map(|_| "labelBkg"),
                 markdown: true,
             },
@@ -530,9 +530,9 @@ pub fn render_kanban_diagram_svg(
             KanbanLabelGroup {
                 position: (left_x, details_y),
                 text: ticket_text,
-                html: Some(prepared_item.ticket.html.as_str()),
+                html: Some(prepared_item.ticket.html()),
                 geometry: ticket_geometry,
-                svg_lines: &prepared_item.ticket.svg_lines,
+                svg_lines: prepared_item.ticket.svg_lines(),
                 div_class: None,
                 markdown: false,
             },
@@ -549,9 +549,9 @@ pub fn render_kanban_diagram_svg(
             KanbanLabelGroup {
                 position: (right_x, details_y),
                 text: n.assigned.as_deref(),
-                html: Some(prepared_item.assigned.html.as_str()),
+                html: Some(prepared_item.assigned.html()),
                 geometry: assigned_geometry,
-                svg_lines: &prepared_item.assigned.svg_lines,
+                svg_lines: prepared_item.assigned.svg_lines(),
                 div_class: None,
                 markdown: false,
             },
