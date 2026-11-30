@@ -387,7 +387,7 @@ impl Seating {
                 }
             }
         }
-        Ok(best.map(|(rect, rank)| (rect, rank[0] > 0.0)))
+        Ok(best.map(|(rect, rank)| (rect, rank[0] > 0.0 || rank[2] > 0.0)))
     }
 
     fn clearance(

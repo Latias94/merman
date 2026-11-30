@@ -349,7 +349,7 @@ compiled by a sibling package and verify that the macro requires its own layout 
 ### Shoal stress corpus
 
 The required Linux `feature-contracts` job builds `merman-cli` from the checked-out revision and
-renders the 71 manifest cases with deterministic font measurement. It also renders nine cases
+renders the 72 manifest cases with deterministic font measurement. It also renders nine cases
 under the constrained resource profile (`S43`, `S64`, `S65b`, `S68`, `S71`, `S88`, `S90`, `S96`, and
 `c4_8b_64c`). Each constrained SVG must match the trusted-native SVG for the same case and font
 byte for byte. Changes to the corpus, the audit tools, and their Rust inputs select `core` through
