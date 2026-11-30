@@ -641,6 +641,16 @@ fn interlocking_corridor_is_admitted_before_grid_allocation_and_clears_every_wal
         draw(&repeated, repeated_units - 1),
         Err(LayoutError::Work(WorkError::Interrupted))
     );
+
+    let mut distant = boxes.to_vec();
+    distant.extend((0..40).map(|index| {
+        let index = f64::from(index);
+        rect(100.0 + 5.0 * index, 100.0 + 9.0 * index, 2.0, 2.0)
+    }));
+    let (windowed, windowed_work) = draw(&distant, 10_000).unwrap();
+    assert_eq!(windowed, path);
+    // The far walls enter the cheap tests but supply no grid ordinates.
+    assert!(windowed_work < units + 2_000, "{windowed_work} vs {units}");
 }
 
 #[test]

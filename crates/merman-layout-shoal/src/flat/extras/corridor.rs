@@ -121,7 +121,75 @@ pub(super) fn connect(
     if let Some((_, path)) = best {
         return emit(out, &path);
     }
+    if let Some(local) = local_grid(a, b, walls, gap, work)? {
+        return emit(out, &local);
+    }
     grid(out, a, b, walls, work)
+}
+
+fn local_grid(
+    a: Point,
+    b: Point,
+    walls: &RouteWalls,
+    gap: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Vec<Point>>> {
+    if gap <= 0.0 {
+        return Ok(None);
+    }
+    let extent = Bounds::between(a, b);
+    let mut window = extent;
+    for bounds in [&mut window.x, &mut window.y] {
+        *bounds = [bounds[0] - gap, bounds[1] + gap];
+    }
+    if !window.finite() {
+        return Ok(None);
+    }
+    let mut local = Vec::new();
+    for &wall in &walls.0 {
+        work.visit(1)?;
+        if wall.overlaps(window) {
+            // Only build a second coordinate grid when the smaller search can
+            // discard at least as many rectangles as it keeps.
+            if local.len() == walls.0.len() / 2 {
+                return Ok(None);
+            }
+            push(&mut local, wall)?;
+        }
+    }
+    let mut candidate = Vec::new();
+    match grid(&mut candidate, a, b, &RouteWalls(local), work) {
+        Ok(()) => {}
+        Err(NO_CORRIDOR) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+
+    // Every wall that could touch a path entirely in this window was included.
+    // Leaving it adds twice the detour to the nearest exterior face. Use the
+    // represented distances so rounding the window inward cannot overstate this bound.
+    let margin = [
+        extent.x[0] - window.x[0],
+        window.x[1] - extent.x[1],
+        extent.y[0] - window.y[0],
+        window.y[1] - extent.y[1],
+    ]
+    .into_iter()
+    .map(f64::next_down)
+    .fold(gap, f64::min);
+    let direct = ((extent.x[1] - extent.x[0]).next_down()
+        + (extent.y[1] - extent.y[0]).next_down())
+    .next_down();
+    let exit_length = (direct + 2.0 * margin).next_down();
+    let mut length = 0.0;
+    for [from, to] in candidate.array_windows() {
+        work.visit(1)?;
+        if to.x < window.x[0] || to.x > window.x[1] || to.y < window.y[0] || to.y > window.y[1] {
+            return Ok(None);
+        }
+        let leg = (to.x - from.x).abs().max((to.y - from.y).abs());
+        length = (length + leg.next_up()).next_up();
+    }
+    Ok((length < exit_length).then_some(candidate))
 }
 
 fn index(lines: &[f64], value: f64) -> usize {
