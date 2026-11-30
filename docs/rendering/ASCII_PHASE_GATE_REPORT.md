@@ -18,11 +18,11 @@ comparisons to the [comparison note](ascii/ASCII_REFERENCE_COMPARISON.md#scene-p
 These current owners supersede older strict-only planning descriptions without changing the
 source identity of historical receipts.
 
-## Current U25 receipt
+## Historical U25 closeout receipt
 
-The source-bound U25 closeout evidence is maintained in
-[ASCII_U25_CLOSEOUT_RECEIPT.md](ASCII_U25_CLOSEOUT_RECEIPT.md). This phase report remains the
-historical Phase 0-3 admission artifact; it is not a second performance scorecard.
+The source-bound U25 closeout receipt (`ASCII_U25_CLOSEOUT_RECEIPT.md`) is retained in Git
+history at tag `v0.11.0`. This phase report remains the historical Phase 0-3 admission artifact;
+it is not a second performance scorecard.
 
 Historical status: Phase 0-3 evidence complete; the four R34 Phase 4 candidates not admitted
 Baseline: pinned Mermaid `11.16.1`

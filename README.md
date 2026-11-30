@@ -88,7 +88,7 @@ available operations; the [host guide] records release availability across chann
 | Use Merman in | Start here |
 | --- | --- |
 | Rust applications | [`merman` API][Rust API] · [Embedding guide][Rust embedding guide] |
-| Shell scripts and CI | [CLI][CLI guide] · [GitHub Actions setup](https://github.com/Latias94/merman/blob/main/distribution/github-action/README.md) |
+| Shell scripts and CI | [CLI][CLI guide], [Container](https://github.com/Latias94/merman/blob/main/distribution/container/README.md), [GitHub Actions setup](https://github.com/Latias94/merman/blob/main/distribution/github-action/README.md), [Nix flake](https://github.com/Latias94/merman/blob/main/flake.nix) |
 | JavaScript applications | [Native Node.js](https://github.com/Latias94/merman/blob/main/platforms/node/README.md) (experimental) · [Node-WASM](https://github.com/Latias94/merman/blob/main/platforms/node/packages/node-wasm/README.md) · [Browsers and Workers](https://github.com/Latias94/merman/blob/main/platforms/web/README.md) |
 | Native and mobile applications | [C/C++ and WASI SDK](https://github.com/Latias94/merman/blob/main/distribution/sdk/README.md) · [Python](https://github.com/Latias94/merman/blob/main/platforms/python/merman/README.md) · [Swift](https://github.com/Latias94/merman/blob/main/platforms/apple/README.md) · [Android](https://github.com/Latias94/merman/blob/main/platforms/android/README.md) · [Flutter/Dart](https://github.com/Latias94/merman/blob/main/platforms/flutter/README.md) |
 | Editors and language tools | [LSP](https://github.com/Latias94/merman/blob/main/crates/merman-lsp/README.md) · [VS Code](https://github.com/Latias94/merman/blob/main/tools/vscode-extension/README.md) · [Tree-sitter grammar](https://github.com/Latias94/merman/blob/main/distribution/tree-sitter-mermaid/README.md) |
@@ -100,15 +100,16 @@ and terminal output. Start with the [capability guide] for feature selection or 
 
 ## Optional themes
 
-Theme v2 in the current source offers 13 native presets, including Studio, Paper Cut, and Pop Art.
-Use `merman-cli theme list` to find presets and appearances. Export a preset as editable JSON with
-`merman-cli theme export studio -o studio.theme.json`. [Theme guide][theme guide]
+Theme v2 (on `main`; published `0.11.0` uses Theme v1) offers 13 native presets and 19 appearances
+across all 34 SVG diagram families, including Studio, Paper Cut, and Pop Art. Use
+`merman-cli theme list` to inspect presets and appearances, or export an editable JSON document
+with `merman-cli theme export studio -o studio.theme.json`. [Theme guide][theme guide]
 
 ```sh
 merman-cli render diagram.mmd --theme studio --appearance dark -o diagram.svg
 ```
 
-Open **Appearance** in the [Playground] to preview a preset and customize its colors, typography,
+Open **Theme library** in the [Playground] to preview presets and customize colors, typography,
 and form. The [0.10.0 theme gallery] preserves the earlier renders and [design credits][theme credits].
 
 ## Rendering quality and performance
@@ -153,9 +154,9 @@ project or its maintainers.
 [alignment dashboard]: https://github.com/Latias94/merman/blob/main/docs/alignment/STATUS.md
 [SVG output guide]: https://github.com/Latias94/merman/blob/main/docs/rendering/SVG_OUTPUT_PIPELINE.md
 [benchmark guide]: https://github.com/Latias94/merman/blob/main/docs/performance/BENCHMARKING.md
-[renderer benchmark results]: ./docs/performance/reports/README.md
+[renderer benchmark results]: https://github.com/Latias94/merman/blob/main/docs/performance/reports/README.md
 [documentation index]: https://github.com/Latias94/merman/blob/main/docs/README.md
-[resource policy]: https://github.com/Latias94/merman/blob/main/docs/integration/RESOURCE_POLICY.md
+[resource policy]: https://github.com/Latias94/merman/blob/main/docs/integrations/RESOURCE_POLICY.md
 [rendering security]: https://github.com/Latias94/merman/blob/main/docs/security/RENDERING_SECURITY.md
 [contributor and CI guide]: https://github.com/Latias94/merman/blob/main/docs/development/CI.md
 [changelog]: https://github.com/Latias94/merman/blob/main/CHANGELOG.md

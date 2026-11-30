@@ -1,0 +1,4 @@
+interface:
+  display_name: "Author Merman Changelog"
+  short_description: "Write and project dual-audience Merman changelogs"
+  default_prompt: "Use $author-merman-changelog to update [Unreleased] notes or freeze release changelogs across the root CHANGELOG.md and five governed SDK changelogs."

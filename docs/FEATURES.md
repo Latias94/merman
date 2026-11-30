@@ -614,7 +614,7 @@ EPL-2.0 ELK implementation and its notices. Alpha.6 source defaults excluded ELK
 Compiled native adapters never change the default runtime policy:
 
 ```sh
-cargo install merman-cli --version 0.10.0 --locked
+cargo install merman-cli --version 0.11.0 --locked
 printf 'flowchart TD\n  A --> B\n' | merman-cli render - --output diagram.svg
 
 merman-cli render --runtime deterministic diagram.mmd
@@ -698,7 +698,7 @@ Browser packages require a browser realm or worker. They are not Node or SSR tra
 Install the complete browser package and render after initializing its single WASM artifact:
 
 ```sh
-npm install @mermanjs/web@alpha
+npm install @mermanjs/web@0.11.0
 ```
 
 ```ts
@@ -711,7 +711,7 @@ const svg = renderSvg("flowchart TD\n  A --> B");
 For a native registry install, Python provides the shortest default SDK path:
 
 ```sh
-python -m pip install --pre merman
+python -m pip install merman==0.11.0
 ```
 
 ```python
@@ -733,16 +733,16 @@ the artifact contract. Generated APIs keep optional operation names for custom c
 libraries; inspect the runtime catalog and handle typed missing-capability errors before exposing
 optional output choices.
 
-These expanded recipes target the `0.10.0` candidate. Published Android, Python, Flutter, and
+These recipes ship in `0.10.0` and `0.11.0`. Published Android, Python, Flutter, and
 legacy Apple `0.9.3` artifacts remain math-free; published Web full/render `0.9.3` includes math.
 Current Rust source defaults and convenience aggregates still require explicit `math`. See
 [prebuilt products](release/PREBUILT_PRODUCTS.md) for the per-channel installation boundaries.
 
-Flutter uses `flutter pub add 'merman:0.10.0'` and `Merman.open()`; see the [Flutter guide](../platforms/flutter/README.md). Android resolves the matching Maven repository handoff or uses its AAR directly; its Kotlin surface is direct JNI
+Flutter uses `flutter pub add 'merman:0.11.0'` and `Merman.open()`; see the [Flutter guide](../platforms/flutter/README.md). Android resolves the matching Maven repository handoff or uses its AAR directly; its Kotlin surface is direct JNI
 transport API 2 rather than C ABI 3. The Maven publication bundle does not
 establish public Central availability. Apple delivery includes a complete local SwiftPM
 package with matching sources, resources, and XCFramework; public remote SwiftPM installation
-awaits a hosted package repository. C and C++ can use the published `0.9.3` native SDK, with
+awaits a hosted package repository. C and C++ can use the published `0.11.0` native SDK, with
 `sdk-native-full` recommended for SVG, PNG, JPEG, PDF, ASCII, math, Dagre, Cytoscape, ELK, and
 caller-owned fonts on supported desktop targets. `c-abi-native` remains the complete source
 reference build, not the downloadable SDK. The [SDK](../distribution/sdk/README.md),
@@ -762,8 +762,8 @@ flowchart TD
 ```)
 ````
 
-The source build of wrapper `0.7.0` bundles Merman `0.11.0` with Mermaid `12.3.0` compatibility,
-SVG, analysis, Cytoscape, Dagre, ELK, and Theme v2 preset selection and authoring. It uses deterministic
+The source build of wrapper `0.7.0` tracks current source (`Mermaid 12.4.0` compatibility,
+SVG, analysis, Cytoscape, Dagre, ELK, and Theme v2 preset selection and authoring). It uses deterministic
 text measurement; Typst's actual glyph metrics are not measured automatically, and math
 rendering is unavailable. The package ships ELK's EPL-2.0 notices and defaults to
 14,100,000 layout work units while retaining the other constrained ceilings. Explicit finite

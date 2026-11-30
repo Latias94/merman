@@ -73,7 +73,7 @@ Xcode. Link the `Merman` product. A Swift package can use:
 
 The archive includes matching Swift sources, resources, manifest, XCFramework and legal material.
 No source checkout or Rust compiler is needed. Do not substitute the separately named
-`Merman.xcframework-v0.10.0.zip`: that smaller archive supplies only the binary target.
+`Merman.xcframework-v0.11.0.zip`: that smaller archive supplies only the binary target.
 
 ```swift
 import Merman

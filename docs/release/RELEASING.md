@@ -197,7 +197,7 @@ then receives one publish attempt. The workflow does not enter the next
 batch until every checksum in the current batch matches; delayed visibility or a lost response
 produces a durable pending-recovery receipt instead of a blind retry.
 
-For WinGet and Scoop, run the independent [CLI registry candidate workflow](../releasing/CLI.md#scoop-and-winget-draft-candidate-contract) after the stable GitHub Release exists. Its read-only preparation and validation do not block binary publication or submit to external registries.
+For WinGet and Scoop, run the independent [CLI registry candidate workflow](CLI.md#scoop-and-winget-draft-candidate-contract) after the stable GitHub Release exists. Its read-only preparation and validation do not block binary publication or submit to external registries.
 
 ## Required Credentials
 
@@ -451,7 +451,7 @@ upstream review history. Verify current CLA/review status rather than treating h
 comments as active blockers. Keep source archive checksums, Nix NAR hashes and installed-artifact
 checks distinct. Follow each upstream repository's current contribution and AI-assistance rules.
 
-Use the [CLI registry candidate contract](../releasing/CLI.md#scoop-and-winget-draft-candidate-contract)
+Use the [CLI registry candidate contract](CLI.md#scoop-and-winget-draft-candidate-contract)
 for WinGet/Scoop validation and the tag-owned CLI verifier for installed capabilities, completions,
 manual pages and legal material. Candidate generation, upstream merge and registry propagation are
 separate results. Record each result and its remaining acceptance condition in Publish Order.

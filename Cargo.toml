@@ -51,10 +51,7 @@ members = [
     "vendor/resvg",
     "vendor/usvg",
 ]
-exclude = [
-    "repo-ref/dear-imgui-rs",
-    "repo-ref/mermaid-rs-renderer",
-]
+exclude = ["repo-ref"]
 
 [workspace.package]
 version = "0.11.0"
