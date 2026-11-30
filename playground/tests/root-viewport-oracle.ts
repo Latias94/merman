@@ -898,7 +898,6 @@ export function decodePngAlphaChannel(
   let offset = 8;
   let width = 0;
   let height = 0;
-  let bitDepth = 0;
   let colorType = -1;
   let trns: Uint8Array | null = null;
   const idatChunks: Uint8Array[] = [];
@@ -922,7 +921,7 @@ export function decodePngAlphaChannel(
       if (length !== 13 || sawIhdr) return null;
       width = view.getUint32(dataStart);
       height = view.getUint32(dataStart + 4);
-      bitDepth = png[dataStart + 8];
+      const bitDepth = png[dataStart + 8];
       colorType = png[dataStart + 9];
       const compressionMethod = png[dataStart + 10];
       const filterMethod = png[dataStart + 11];
