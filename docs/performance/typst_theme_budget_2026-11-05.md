@@ -354,3 +354,19 @@ raw ceiling leaves 247,068 bytes above this build for the hardening follow-up.
 
 The three published-artifact ceilings and optimizer recipe remain in effect.
 The recorded build stopped before package validation and runtime smoke.
+
+## Typst optimizer inlining bound, 2026-12-01
+
+The [Linux publish job](https://github.com/Latias94/merman/actions/runs/46467293796/job/142022745781)
+measured 4,653,359 gzip bytes and 3,389,560 Brotli bytes. Typst packaging now caps
+Binaryen's combined inlined function size at 16,384, down from 32,768. The publish
+recipe retains the same feature profile and four size ceilings. With Rust 1.100.0
+and Binaryen 133, the macOS build passed the size gate. Typst 0.15.1 compiled
+25 fixtures and returned the eleven expected diagnostics.
+
+| Metric | macOS measurement | Ceiling |
+| --- | ---: | ---: |
+| Raw | 24,068,954 | 24,250,000 |
+| Stripped | 11,895,677 | 11,956,000 |
+| Gzip | 4,639,428 | 4,645,000 |
+| Brotli | 3,373,155 | 3,384,000 |
