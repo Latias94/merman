@@ -207,7 +207,26 @@ fn include_render_diagnostic(error: &RenderError) -> String {
         RenderError::Parse(error) if error.is_resource_limit() => {
             "resource limit exceeded while parsing the Mermaid include".to_owned()
         }
-        RenderError::Parse(_) => "failed to parse the included Mermaid source".to_owned(),
+        RenderError::Parse(error) => {
+            let details = error.terminal_diagnostic_details();
+            if details.code == "merman.parse.unsupported_diagram"
+                && let Some(diagram_type) = details.diagram_type.as_deref()
+                && let Some(family) = merman::diagram_family_capabilities().iter().find(|family| {
+                    family.diagram_type == diagram_type
+                        && !family.has_semantic_parser
+                        && !family.has_render_parser
+                })
+                && let Some(selector) = merman::diagram_family_selectors()
+                    .iter()
+                    .find(|selector| selector.logical_family_kind == family.logical_family_kind)
+            {
+                return format!(
+                    "Unsupported diagram type: {}. Enable the `{}` or `all-diagrams` Cargo feature on the `merman-rustdoc` dependency.",
+                    family.diagram_type, selector.feature
+                );
+            }
+            "failed to parse the included Mermaid source".to_owned()
+        }
         _ => "the included Mermaid source could not be rendered".to_owned(),
     }
 }
