@@ -255,6 +255,7 @@ pub(crate) fn can_probe_end_anchor(text: &Text) -> bool {
         && text.length_adjustments.is_empty()
         && matches!(text.chunks.as_slice(), [chunk]
             if chunk.anchor == TextAnchor::Start
+                && !chunk.right_to_left
                 && matches!(chunk.text_flow, TextFlow::Linear))
 }
 
@@ -838,6 +839,15 @@ fn resolve_clusters_positions(
     fonts_cache: &FontsCache,
     clusters: &mut [GlyphCluster],
 ) -> (f32, f32) {
+    let anchor = if chunk.right_to_left && text.writing_mode == WritingMode::LeftToRight {
+        match anchor {
+            TextAnchor::Start => TextAnchor::End,
+            TextAnchor::Middle => TextAnchor::Middle,
+            TextAnchor::End => TextAnchor::Start,
+        }
+    } else {
+        anchor
+    };
     let (anchor_offset, advance) = inline_anchor_and_advance(anchor, clusters, shifts);
     match chunk.text_flow {
         TextFlow::Linear => {
@@ -1198,7 +1208,12 @@ fn process_chunk(
     fonts: &mut FontCache,
 ) -> Vec<GlyphCluster> {
     // Reorder the full chunk once, then shape each script in its own context.
-    let bidi = unicode_bidi::BidiInfo::new(&chunk.text, Some(unicode_bidi::Level::ltr()));
+    let level = if chunk.right_to_left {
+        unicode_bidi::Level::rtl()
+    } else {
+        unicode_bidi::Level::ltr()
+    };
+    let bidi = unicode_bidi::BidiInfo::new(&chunk.text, Some(level));
     let Some(paragraph) = bidi.paragraphs.first() else {
         return Vec::new();
     };

@@ -66,6 +66,88 @@ pub fn measure_xhtml_label_fragment_with_terminal_fonts(
     measure_html_with_document_root(measurer, fragment, style, max_width, root_font_size)
 }
 
+/// Lets a deliberately width-constrained card break an overwide plain XHTML word.
+/// Ordinary spaces and Unicode line-break opportunities still take precedence.
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub fn add_plain_xhtml_emergency_breaks(
+    fragment: &str,
+    measurer: &dyn TextMeasurer,
+    style: &TextStyle,
+    width: f64,
+    work: &crate::resources::OperationWorkMeter,
+) -> crate::Result<Option<String>> {
+    use merman_model::OperationPhase;
+
+    work.charge(fragment.len())?;
+    let Some(text) = mermaid_xhtml_label_plain_text(fragment) else {
+        return Ok(None);
+    };
+    let segments = super::line_break::html_break_spaces_segments_with_metadata_and_checkpoints(
+        &text,
+        &mut || work.checkpoint(OperationPhase::Layout),
+    )?;
+    let mut cuts = Vec::new();
+    let mut offset = 0;
+    for segment in segments {
+        let run = segment.text;
+        work.checkpoint(OperationPhase::Layout)?;
+        if measurer.measure_html_line_width_px(run, style) > width {
+            let mut consumed = 0;
+            let checkpoint = |candidate: &str, _: &str, _: bool| {
+                work.charge(candidate.len())?;
+                Ok::<_, crate::Error>(measurer.measure_html_line_width_px(candidate, style))
+            };
+            let mut allocation_failed = false;
+            super::wrap::visit_grapheme_lines_to_width(run, width, checkpoint, |row| {
+                consumed += row.len();
+                if cuts.try_reserve(1).is_err() {
+                    allocation_failed = true;
+                    return false;
+                }
+                cuts.push(offset + consumed);
+                true
+            })?;
+            if allocation_failed {
+                return Err(crate::Error::LayoutAllocationFailed { backend: "shoal" });
+            }
+        }
+        offset += run.len();
+    }
+    work.checkpoint(OperationPhase::Layout)?;
+    if cuts.is_empty() {
+        return Ok(None);
+    }
+    let escaped = text.chars().try_fold(0usize, |len, ch| {
+        len.checked_add(match ch {
+            '&' | '\'' => 5,
+            '<' | '>' => 4,
+            '"' => 6,
+            _ => ch.len_utf8(),
+        })
+    });
+    let extra_bytes = cuts
+        .len()
+        .checked_mul('\u{200b}'.len_utf8())
+        .and_then(|extra| escaped?.checked_add(extra)?.checked_add(7))
+        .ok_or_else(|| work.arithmetic_overflow())?;
+    work.preflight_prepared_text_retained_bytes(extra_bytes)?;
+    let mut xhtml = String::new();
+    xhtml
+        .try_reserve_exact(extra_bytes)
+        .map_err(|_| crate::Error::LayoutAllocationFailed { backend: "shoal" })?;
+    xhtml.push_str("<p>");
+    let mut start = 0;
+    for cut in cuts {
+        crate::xml::escape_xml_serialized_text_into(&mut xhtml, &text[start..cut]);
+        xhtml.push('\u{200b}');
+        start = cut;
+    }
+    crate::xml::escape_xml_serialized_text_into(&mut xhtml, &text[start..]);
+    xhtml.push_str("</p>");
+    Ok(Some(xhtml))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

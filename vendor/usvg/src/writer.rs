@@ -1451,6 +1451,9 @@ fn write_span(
         if let Some(y) = chunk.y {
             xml.write_svg_attribute(AId::Y, &y);
         }
+        if chunk.right_to_left {
+            xml.write_svg_attribute(AId::Direction, "rtl");
+        }
         match chunk.anchor {
             TextAnchor::Start => {}
             TextAnchor::Middle => xml.write_svg_attribute(AId::TextAnchor, "middle"),
