@@ -219,6 +219,9 @@ _SCRIPT_EXACT_OWNER_RULES = {
     "scripts/check_path_lengths.py": frozenset({"hygiene"}),
     "scripts/test_check_path_lengths.py": frozenset({"hygiene"}),
     "scripts/verify_release_changelog.py": frozenset({"hygiene"}),
+    # Hygiene discovers these tests for release-only helpers.
+    "scripts/test_renderer_fork_consumer.py": frozenset({"hygiene"}),
+    "scripts/test_verify_release_recovery.py": frozenset({"hygiene"}),
 
     "scripts/ascii_capability_contract.py": frozenset({"cli", "hygiene"}),
     "scripts/test_verify_lsp_release_archive.py": frozenset({"cli", "hygiene"}),
