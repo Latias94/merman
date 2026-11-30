@@ -1383,8 +1383,10 @@ fn resolved_native_output(
     match format {
         #[cfg(feature = "ascii")]
         RenderFormat::Ascii | RenderFormat::Unicode => {
+            let defaults = TextOutputCliArgs::default();
+            let text = options.text.as_ref().unwrap_or(&defaults);
             let mut resources = merman::ascii::AsciiResourcePolicy::default();
-            if let Some(max_grid_cells) = options.text.ascii_max_grid_cells {
+            if let Some(max_grid_cells) = text.ascii_max_grid_cells {
                 resources
                     .apply_limit(
                         merman::ascii::AsciiResourceLimitId::MaxGridCells,
@@ -1394,15 +1396,14 @@ fn resolved_native_output(
                         CliError::InvalidInput(format!("invalid ASCII resource limit: {error}"))
                     })?;
             }
-            let viewport = resolve_text_viewport_options(&options.text)?;
-            let render_options =
-                resolve_text_output_options(format, &options.text, &destination, facts)?;
+            let viewport = resolve_text_viewport_options(text)?;
+            let render_options = resolve_text_output_options(format, text, &destination, facts)?;
             Ok(ResolvedOutput::Text {
                 destination,
                 options: Box::new(render_options),
                 resources,
                 viewport,
-                report: options.text.ascii_report,
+                report: text.ascii_report,
             })
         }
         #[cfg(feature = "svg")]
@@ -2018,7 +2019,7 @@ fn validate_native_output_options(
     validate_graphical_output_options(format, &options.graphical)?;
 
     #[cfg(feature = "ascii")]
-    if options.text != TextOutputCliArgs::default() && !format.is_text() {
+    if options.text.is_some() && !format.is_text() {
         return Err(CliError::InvalidInput(
             "text output options require --format ascii or --format unicode".to_string(),
         ));
@@ -3060,18 +3061,28 @@ mod tests {
 
     #[cfg(all(feature = "ascii", feature = "svg"))]
     #[test]
-    fn compact_layout_profile_requires_text_output() {
-        let mut options = NativeRenderOptions::default();
-        options.text.ascii_layout_profile = crate::cli::TextLayoutProfile::Compact;
+    fn explicit_text_modes_require_text_output_even_at_defaults() {
+        let args = ["merman-cli", "render", "-", "-f", "svg"];
+        let cli = Cli::try_parse_from(args).expect("parse without text options");
+        assert!(resolve(cli, &facts(false)).is_ok());
 
-        let error = validate_native_output_options(RenderFormat::Svg, &options)
-            .expect_err("compact text profile must not be ignored for SVG output");
-
-        assert!(
-            error
-                .to_string()
-                .contains("text output options require --format ascii or --format unicode")
-        );
+        for (flag, mode) in [
+            ("--ascii-overflow", "allow"),
+            ("--ascii-layout-profile", "canonical"),
+            ("--ascii-layout-profile", "compact"),
+            ("--ascii-graph-presentation", "strict"),
+            ("--ascii-graph-routing-space", "expand"),
+        ] {
+            let cli = Cli::try_parse_from(args.into_iter().chain([flag, mode]))
+                .expect("parse with an explicit text mode");
+            let error = resolve(cli, &facts(false)).expect_err("SVG cannot ignore a text mode");
+            assert!(
+                error
+                    .to_string()
+                    .contains("text output options require --format ascii or --format unicode"),
+                "{flag}={mode}: {error}"
+            );
+        }
     }
 
     #[test]

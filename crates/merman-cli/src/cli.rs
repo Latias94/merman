@@ -1350,7 +1350,7 @@ pub(crate) struct NativeRenderOptions {
 
     #[cfg(feature = "ascii")]
     #[command(flatten)]
-    pub(crate) text: TextOutputCliArgs,
+    pub(crate) text: Option<TextOutputCliArgs>,
 }
 
 #[cfg(feature = "markdown")]
@@ -1674,7 +1674,7 @@ pub(crate) struct NativeIconCliArgs {
 }
 
 #[cfg(feature = "ascii")]
-#[derive(Debug, Clone, ClapArgs, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, ClapArgs, Default)]
 pub(crate) struct TextOutputCliArgs {
     /// Mirror sequence participants below lifelines for ASCII/Unicode output.
     #[arg(

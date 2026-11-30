@@ -754,6 +754,34 @@ fn invalid_render_configuration_does_not_wait_for_stdin() {
             "at least 2",
         ),
         (
+            "explicit strict text graph mode on SVG",
+            &[
+                "render",
+                "-",
+                "--format",
+                "svg",
+                "--ascii-graph-presentation",
+                "strict",
+            ],
+            "text output options require --format ascii or --format unicode",
+        ),
+        (
+            "batch font sources conflict with deterministic measurement",
+            &[
+                "batch",
+                "-",
+                "--stdin-file-name",
+                "source.md",
+                "--output-dir",
+                "artifacts",
+                "--font-file",
+                "missing.ttf",
+                "--font-measurement",
+                "deterministic",
+            ],
+            "explicit fonts cannot be combined with --font-measurement deterministic",
+        ),
+        (
             "Puppeteer configuration JSON",
             &["mmdc", "-i", "-", "-o", "-", "-p", "puppeteer.json"],
             "JSON error",
@@ -959,6 +987,27 @@ fn native_render_rejects_each_irrelevant_output_option_before_input_acquisition(
             !stderr.contains("missing.mmd") && !stderr.contains("missing.css"),
             "{label} must fail before input acquisition:\n{stderr}"
         );
+    }
+}
+
+#[test]
+fn explicit_strict_graph_presentation_preserves_text_output() {
+    let source = "flowchart LR\nA-->B\n";
+    for format in ["ascii", "unicode"] {
+        let args = ["render", "-", "--format", format, "--output", "-"];
+        let implicit = run_with_stdin(&args, source);
+        let mut explicit_args = args.to_vec();
+        explicit_args.extend(["--ascii-graph-presentation", "strict"]);
+        let explicit = run_with_stdin(&explicit_args, source);
+        for output in [&implicit, &explicit] {
+            assert!(
+                output.status.success(),
+                "{format}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(!output.stdout.is_empty(), "{format}");
+        }
+        assert_eq!(implicit.stdout, explicit.stdout, "{format}");
     }
 }
 
