@@ -97,7 +97,7 @@ pub fn render_parity(
             let FlowchartViewboxBounds {
                 diagram_title,
                 title_anchor_x,
-                source_paint_bounds,
+                mut source_paint_bounds,
                 mut bbox_min_x,
                 mut bbox_min_y,
                 mut bbox_max_x,
@@ -119,16 +119,20 @@ pub fn render_parity(
             )?;
 
             let cutout_labels = super::edge_label_cutout::applies(ctx, services);
-            if super::paint::paints_rough_edges_first(ctx, adaptive_edges, cutout_labels) {
-                super::paint::prepare_rough_edge_paths(
+            if super::paint::paints_rough_edges_first(ctx, adaptive_edges, cutout_labels)
+                && let Some(rough) = super::paint::prepare_rough_edge_paths(
                     ctx,
                     hierarchy_plan.ordered_edges(),
                     &mut edge_path_cache,
-                )?;
+                )?
+            {
+                source_paint_bounds = Bounds::from_points(
+                    source_paint_bounds
+                        .iter()
+                        .flat_map(Bounds::corner_points)
+                        .chain(rough.corner_points()),
+                );
             }
-            #[cfg(feature = "layout-shoal")]
-            let source_paint_bounds =
-                super::viewbox::include_sketch_shafts(ctx, source_paint_bounds, &edge_path_cache)?;
 
             let marker_plan = match marker_plan {
                 Some(plan) => plan,

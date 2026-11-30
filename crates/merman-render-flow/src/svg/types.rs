@@ -293,7 +293,7 @@ impl<'a> FlowchartRenderCtx<'a> {
             })
     }
 
-    #[cfg(any(feature = "canonical-edge-paint", test))]
+    #[cfg(feature = "canonical-edge-paint")]
     pub(super) fn marker_metrics(
         &self,
         key: crate::projection::FlowchartEdgeKey,

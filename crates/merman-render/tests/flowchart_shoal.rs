@@ -2503,3 +2503,46 @@ classDiagram\n\
         );
     }
 }
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_hand_drawn_loop_shafts_fit_the_zero_padding_viewport() {
+    let parsed = parse(
+        "---\nconfig: {layout: shoal, look: handDrawn, handDrawnSeed: 11, htmlLabels: false, flowchart: {diagramPadding: 0}}\n---\nflowchart LR\nA --- A\nA --- A\nlinkStyle default stroke-width:8px\n",
+    );
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let output = family::prepare(&parsed, &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(output.svg()).unwrap();
+    let [x, y, width, height]: [f64; 4] = document
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .split_ascii_whitespace()
+        .map(|number| number.parse().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let mut loops = 0;
+    for edge in document.descendants().filter(|node| {
+        node.has_tag_name("path") && node.attribute("data-merman-centerline").is_some()
+    }) {
+        assert!(
+            edge.attribute("style")
+                .unwrap()
+                .contains("stroke-width:8px")
+        );
+        let shaft =
+            merman_render_core::svg_bounds::svg_path_bounds_from_d(edge.attribute("d").unwrap())
+                .unwrap();
+        let half_stroke = 4.0;
+        assert!(shaft.min_x - half_stroke >= x - 1e-8);
+        assert!(shaft.min_y - half_stroke >= y - 1e-8);
+        assert!(shaft.max_x + half_stroke <= x + width + 1e-8);
+        assert!(shaft.max_y + half_stroke <= y + height + 1e-8);
+        loops += 1;
+    }
+    assert_eq!(loops, 2);
+}

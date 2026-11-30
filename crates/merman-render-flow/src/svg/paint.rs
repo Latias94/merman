@@ -6,8 +6,7 @@ use super::svg_emit::FlowchartSvgModelRequest;
 use super::*;
 use merman_model::OperationPhase;
 
-#[cfg(all(feature = "canonical-edge-paint", not(feature = "layout-shoal")))]
-use merman_render_core::rough_svg::constrained_rough_edge_path;
+use merman_render_core::theme_svg::viewport::ViewportSolver;
 
 #[cfg(feature = "layout-shoal")]
 use super::swimlane::label_seating as swimlane_label_seating;
@@ -569,12 +568,15 @@ pub(super) fn prepare_rough_edge_paths(
     ctx: &FlowchartRenderCtx<'_>,
     edges: &[super::render_input::FlowchartRenderEdgeRef<'_>],
     cache: &mut FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
-) -> Result<()> {
+) -> Result<Option<Bounds>> {
     let hand_drawn = ctx.compatibility.look.is_hand_drawn();
     let theme_sketch = uses_theme_sketch(ctx);
     if !hand_drawn && !theme_sketch {
-        return Ok(());
+        return Ok(None);
     }
+    let viewport = ViewportSolver::new(ctx.work_meter);
+    #[cfg(feature = "canonical-edge-paint")]
+    let mut viewport = viewport;
     for edge in edges {
         if !hand_drawn && has_authored_curve(ctx, edge.key) {
             continue;
@@ -602,33 +604,34 @@ pub(super) fn prepare_rough_edge_paths(
                 "flow.edge",
                 identity.to_le_bytes(),
             );
-            #[cfg(feature = "layout-shoal")]
-            {
-                let (path, shaft) =
-                    merman_render_core::rough_svg::constrained_rough_edge_with_geometry(
-                        &entry.geom.d,
-                        markers,
-                        ctx.work_meter,
-                        &randomness,
-                    )?;
-                let bounds = kurbo::Shape::bounding_box(&shaft);
-                entry.geom.pb = Some(path_bounds::SvgPathBounds {
-                    min_x: bounds.x0,
-                    min_y: bounds.y0,
-                    max_x: bounds.x1,
-                    max_y: bounds.y1,
-                });
-                entry.geom.emitted_d_for_label = Some(path);
-            }
-            #[cfg(not(feature = "layout-shoal"))]
-            {
-                entry.geom.emitted_d_for_label = Some(constrained_rough_edge_path(
+            let (path, shaft) =
+                merman_render_core::rough_svg::constrained_rough_edge_with_geometry(
                     &entry.geom.d,
                     markers,
                     ctx.work_meter,
                     &randomness,
-                )?);
-            }
+                )?;
+            let bounds = kurbo::Shape::bounding_box(&shaft);
+            entry.geom.pb = Some(path_bounds::SvgPathBounds {
+                min_x: bounds.x0,
+                min_y: bounds.y0,
+                max_x: bounds.x1,
+                max_y: bounds.y1,
+            });
+            entry.geom.emitted_d_for_label = Some(path);
+            let outset = ctx
+                .edge_style_plan
+                .stroke_outset_for(edge.key)?
+                .unwrap_or_default();
+            viewport.include(
+                Bounds {
+                    min_x: bounds.x0 + entry.origin_x,
+                    min_y: bounds.y0 + entry.abs_top_transform,
+                    max_x: bounds.x1 + entry.origin_x,
+                    max_y: bounds.y1 + entry.abs_top_transform,
+                },
+                outset,
+            )?;
             continue;
         }
         entry.geom.emitted_d_for_label =
@@ -639,7 +642,7 @@ pub(super) fn prepare_rough_edge_paths(
                 &ctx.hand_drawn_seed,
             );
     }
-    Ok(())
+    Ok(viewport.into_bounds())
 }
 
 pub(super) fn uses_theme_sketch(ctx: &FlowchartRenderCtx<'_>) -> bool {

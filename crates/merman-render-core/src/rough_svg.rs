@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 mod canonical_edge;
 pub use canonical_edge::constrained_rough_edge_path;
-#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
 pub use canonical_edge::constrained_rough_edge_with_geometry;
 pub mod controlled;
 #[cfg(feature = "svg-edge-parity")]
