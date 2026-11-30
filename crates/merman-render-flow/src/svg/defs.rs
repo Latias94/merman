@@ -20,10 +20,41 @@ use crate::projection::FlowchartEdgeKey;
         feature = "layout-shoal"
     )
 ))]
+pub(super) fn compact_point_viewport(
+    start: bool,
+    (style, canonical): (MarkerStyle, bool),
+    width: crate::markers::FlowchartPointMarkerWidth,
+) -> crate::markers::FlowchartMarkerViewport {
+    use crate::markers::{FlowchartMarkerBase, flowchart_marker_shape_spec};
+
+    let base = if start {
+        FlowchartMarkerBase::PointStart
+    } else {
+        FlowchartMarkerBase::PointEnd
+    };
+    let spec = flowchart_marker_shape_spec(base, false);
+    #[cfg(any(feature = "canonical-edge-paint", test))]
+    if canonical {
+        return spec.canonical_viewport(width, style);
+    }
+    let _ = (style, canonical, width);
+    spec.viewport
+}
+
+#[cfg(all(
+    feature = "native-compact",
+    feature = "diagram-flowchart",
+    any(
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-shoal"
+    )
+))]
 pub(super) fn compact_point_marker(
     color: merman_render_core::paint_scene::SceneColor,
     start: bool,
-    style: MarkerStyle,
+    mode: (MarkerStyle, bool),
+    width: crate::markers::FlowchartPointMarkerWidth,
     native_commands: Option<&[merman_render_core::paint_scene::ScenePathCommand]>,
 ) -> merman_render_core::paint_scene::SceneMarker<'_> {
     use merman_render_core::paint_scene::{
@@ -31,9 +62,7 @@ pub(super) fn compact_point_marker(
         SceneStroke,
     };
 
-    use crate::markers::{
-        CLASSIC_POINT_END_VIEW_BOX, FlowchartMarkerBase, flowchart_marker_shape_spec,
-    };
+    use crate::markers::CLASSIC_POINT_END_VIEW_BOX;
 
     const WIDTH: f64 = CLASSIC_POINT_END_VIEW_BOX[0];
     const HEIGHT: f64 = CLASSIC_POINT_END_VIEW_BOX[1];
@@ -49,23 +78,19 @@ pub(super) fn compact_point_marker(
         ScenePathCommand::LineTo([WIDTH, 0.0]),
         ScenePathCommand::Close,
     ];
-    let (base, classic_commands) = if start {
-        (FlowchartMarkerBase::PointStart, &START)
-    } else {
-        (FlowchartMarkerBase::PointEnd, &END)
-    };
-    let spec = flowchart_marker_shape_spec(base, false);
-    let open = style == MarkerStyle::Open;
+    let classic_commands = if start { &START } else { &END };
+    let viewport = compact_point_viewport(start, mode, width);
+    let open = mode.0 == MarkerStyle::Open;
     SceneMarker {
         view_box: Some(SceneBox {
             x: 0.0,
             y: 0.0,
-            width: spec.viewport.view_box[0],
-            height: spec.viewport.view_box[1],
+            width: viewport.view_box[0],
+            height: viewport.view_box[1],
         }),
-        reference: spec.viewport.reference,
-        width: spec.viewport.size[0],
-        height: spec.viewport.size[1],
+        reference: viewport.reference,
+        width: viewport.size[0],
+        height: viewport.size[1],
         units: SceneMarkerUnits::UserSpaceOnUse,
         orient: SceneMarkerOrient::Auto,
         round_stroke: open,
@@ -143,7 +168,9 @@ pub(super) fn prepare_flowchart_markers<'a>(
             } else {
                 None
             };
-            let point_width = ctx.edge_style_plan.point_marker_width_for(edge.key)?;
+            let point_width = ctx
+                .edge_style_plan
+                .point_marker_width_for(edge.key, edge.edge)?;
             (source, authored_ink, point_width)
         } else {
             (

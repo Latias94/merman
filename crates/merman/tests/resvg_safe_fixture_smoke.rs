@@ -1285,11 +1285,31 @@ fn block_edge_label_fallback_keeps_the_real_mermaid_background_owner() {
 #[cfg(all(feature = "diagram-block", feature = "layout-shoal", feature = "png"))]
 #[test]
 fn block_html_paragraph_rasterizes_with_adaptive_ink() {
-    let source = concat!(
-        "---\nconfig:\n  layout: shoal\n  htmlLabels: true\n---\n",
-        "block\nA[\"WHITE TEXT\"]\nstyle A fill:#101827\n",
+    for (shape, styling) in [
+        (r#"A["WHITE TEXT"]"#, "style A fill:#101827"),
+        (
+            r#"A((("WHITE TEXT")))"#,
+            "classDef navy fill:#101827\nclass A navy",
+        ),
+        (
+            r#"A(["WHITE TEXT"])"#,
+            "classDef navy fill:#101827\nclass A navy",
+        ),
+        (
+            r#"A>"WHITE TEXT"]"#,
+            "classDef navy fill:#101827\nclass A navy",
+        ),
+    ] {
+        assert_block_card_raster_ink(shape, styling);
+    }
+}
+
+#[cfg(all(feature = "diagram-block", feature = "layout-shoal", feature = "png"))]
+fn assert_block_card_raster_ink(shape: &str, styling: &str) {
+    let source = format!(
+        "---\nconfig:\n  layout: shoal\n  htmlLabels: true\n---\nblock\n{shape}\n{styling}\n"
     );
-    let svg = render_resvg_safe_with_options("block-dark-label", source, false, None);
+    let svg = render_resvg_safe_with_options("block-dark-label", &source, false, None);
     let session = merman_render::environment::RenderEnvironment::deterministic()
         .begin_session()
         .unwrap();
@@ -1319,7 +1339,7 @@ fn block_html_paragraph_rasterizes_with_adaptive_ink() {
     }
     assert!(
         bright_inside_card > 20,
-        "missing light label ink inside the dark Block card"
+        "missing light label ink inside the dark Block card {shape}"
     );
 }
 

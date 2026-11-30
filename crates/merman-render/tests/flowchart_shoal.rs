@@ -482,6 +482,89 @@ fn shoal_compact_uses_only_physical_routes() {
     feature = "native-compact"
 ))]
 #[test]
+fn shoal_compact_open_markers_anchor_at_the_tip_and_scale_thick_edges() {
+    use kurbo::{BezPath, ParamCurve};
+    use merman_render::svg::{SvgGeneration, SvgOutputProfile};
+    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_theme_contract::v2::Color;
+
+    let parsed = parse(concat!(
+        "---\nconfig: {layout: shoal, look: classic, htmlLabels: false, flowchart: {curve: linear}}\n---\n",
+        "flowchart LR\nA <--> B\nB ==> C\n",
+    ));
+    let theme = ThemeCompiler::new().compile_json(
+        br#"{"schema_version":2,"extends":"paper","form":{"marker_style":"open","edge_style":"straight","connector_width":4}}"#,
+        None,
+    ).unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap()
+        .with_canvas_background(Color::TRANSPARENT);
+    let svg = family::prepare(&parsed, &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg_for_target(
+            &Default::default(),
+            &Default::default(),
+            None,
+            SvgGeneration::Full,
+            SvgOutputProfile::NativeCompact,
+        )
+        .unwrap();
+    let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+    let numeric =
+        |node: roxmltree::Node<'_, '_>, key| node.attribute(key).unwrap().parse::<f64>().unwrap();
+    let mut marker_widths = Vec::new();
+    for edge in doc
+        .descendants()
+        .filter(|node| node.has_tag_name("path") && node.attribute("marker-end").is_some())
+    {
+        let find_marker = |attr| {
+            let id = edge
+                .attribute(attr)?
+                .strip_prefix("url(#")?
+                .strip_suffix(')')?;
+            doc.descendants()
+                .find(|node| node.attribute("id") == Some(id))
+        };
+        let marker = find_marker("marker-end").unwrap();
+        assert_eq!(marker.attribute("refX"), Some("10"));
+        assert_eq!(marker.attribute("overflow"), Some("visible"));
+        if let Some(start) = find_marker("marker-start") {
+            assert_eq!(start.attribute("refX"), Some("0"));
+            assert_eq!(start.attribute("overflow"), Some("visible"));
+        }
+        let path = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+        let tip = path.segments().last().unwrap().end();
+        let left = doc
+            .descendants()
+            .filter(|node| {
+                node.has_tag_name("rect")
+                    && node
+                        .ancestors()
+                        .any(|owner| owner.attribute("data-scene-role") == Some("node"))
+            })
+            .map(|rect| numeric(rect, "x"))
+            .filter(|&x| x >= tip.x)
+            .min_by(f64::total_cmp)
+            .unwrap();
+        let width = numeric(marker, "markerWidth");
+        let radius = width.min(numeric(marker, "markerHeight")) / 20.0;
+        assert!(
+            (left - tip.x - radius).abs() < 1e-6,
+            "{left} {tip:?} {radius}"
+        );
+        marker_widths.push(width);
+    }
+    assert_eq!(marker_widths.len(), 2);
+    assert!(marker_widths[1] > marker_widths[0], "{marker_widths:?}");
+}
+
+#[cfg(all(
+    feature = "diagram-flowchart",
+    feature = "layout-shoal",
+    feature = "native-compact"
+))]
+#[test]
 fn shoal_compact_checks_uax14_rows_against_borrowed_text() {
     use merman_render::svg::{SvgGeneration, SvgOutputProfile};
 

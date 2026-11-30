@@ -421,6 +421,22 @@ pub fn render_block_diagram_svg_model_with_theme(
                 out.push('}');
                 out.checkpoint()?;
             }
+            if options.shoal {
+                // Nested shape primitives have their own default fill. Apply the authored
+                // paint on the primitive while keeping group opacity on its original owner.
+                let mut fill = declarations(&class_def.shape)
+                    .filter(|(key, _)| matches!(*key, "fill" | "fill-opacity"));
+                if let Some((key, value)) = fill.next() {
+                    let _ = write!(
+                        out,
+                        r#"#{diagram_id} .{class}>g.label-container>circle,#{diagram_id} .{class}>g.outer-path>path[stroke="none"]{{"#,
+                    );
+                    write_important_declaration(out, key, value)?;
+                    write_important_declarations(out, fill)?;
+                    out.push('}');
+                    out.checkpoint()?;
+                }
+            }
 
             let mut text_declarations = declarations(&class_def.text);
             if let Some((key, value)) = text_declarations.next() {

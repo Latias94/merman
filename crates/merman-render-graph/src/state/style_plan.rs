@@ -540,15 +540,16 @@ fn prepare_node(
     }
 
     let mut apply = |declaration: ParsedStyleDeclaration<'_>, origin: SourceStyle| {
+        let property = declaration.property();
         if composite
             && !matches!(
                 origin,
                 SourceStyle::AssignedClass | SourceStyle::AssignedText
             )
+            && !(shoal_composite && origin == SourceStyle::Inline && is_label_style_key(property))
         {
             return;
         }
-        let property = declaration.property();
         if origin.is_label(property, compatibility) {
             if let Some(group) = &mut group_typography
                 && matches!(

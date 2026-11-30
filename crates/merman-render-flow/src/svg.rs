@@ -207,7 +207,7 @@ impl FlowchartEdgeStylePlan {
         Ok(flowchart_marker_variant_metrics(
             edge,
             self.marker_uses_margin_for(key, neo)?,
-            self.point_marker_width_for(key)?,
+            self.point_marker_width_for(key, edge)?,
             marker_style,
         ))
     }

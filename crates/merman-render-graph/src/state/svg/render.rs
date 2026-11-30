@@ -1758,7 +1758,7 @@ fn render_state_cluster(
             escape_attr(&label_div_style),
             crate::state::label_svg::state_node_label_plain_html_with_style(
                 &title,
-                adaptive_title_ink.map(|_| title_style),
+                (!title_style.is_empty() && uses_canonical_routes).then_some(title_style),
             ),
         );
     } else {

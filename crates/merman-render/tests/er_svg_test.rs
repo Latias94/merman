@@ -1375,7 +1375,7 @@ erDiagram
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn er_shoal_entity_titles_contrast_with_the_authored_fill() {
+fn er_shoal_entity_titles_and_rows_contrast_with_the_authored_fill() {
     for (theme, fill, ink) in [
         ("redux-color", "#1a1a2e", "#FFFFFF"),
         ("redux-dark-color", "#ffffff", "#0F172A"),
@@ -1393,6 +1393,7 @@ erDiagram
   PLAIN ||--|| TABLE : owns
   TABLE {{
     int id
+    string address
   }}
   EXPLICIT
   FADED
@@ -1443,15 +1444,23 @@ erDiagram
                     );
                 }
                 if entity == "TABLE" {
-                    let attribute = node
+                    let attributes = node
                         .children()
-                        .find(|node| node.attribute("class") == Some("label attribute-name"))
-                        .unwrap();
-                    assert!(
-                        attribute
+                        .filter(|node| node.attribute("class") == Some("label attribute-name"))
+                        .collect::<Vec<_>>();
+                    assert_eq!(attributes.len(), 2);
+                    for attribute in attributes {
+                        let terminal = attribute
                             .descendants()
-                            .all(|part| label_ink(part).is_none())
-                    );
+                            .find(|node| node.has_tag_name(if html { "span" } else { "text" }))
+                            .unwrap();
+                        assert_eq!(
+                            label_ink(terminal)
+                                .or_else(|| label_ink(attribute))
+                                .as_deref(),
+                            Some(ink)
+                        );
+                    }
                 }
             }
         }

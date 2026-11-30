@@ -1919,6 +1919,20 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
 
         let label_div_color_prefix = label_div_style_prefix.as_str();
         let span_style_attr = visual.span_style_attr.as_str();
+        if visual.rows.len() != measure.rows.len() {
+            return Err(Error::InvalidModel {
+                message: format!(
+                    "ER prepared visual has a different row count for {}",
+                    entity.id
+                ),
+            });
+        }
+        let adapted_span =
+            (entity_html_labels && title_ink.is_some()).then(|| format!(" {title_style_attr}"));
+        let title_span = adapted_span.as_deref().unwrap_or(span_style_attr);
+        let source_fill_owns_row = |row: usize| {
+            native.is_some() || !row.is_multiple_of(2) || binding.source_fill_owns_odd_rows()
+        };
 
         // Mermaid erBox.ts uses the configured label mode and paths for the table rows.
         let row_extra_height = height_delta.max(0.0) / (measure.rows.len() as f64 + 1.0);
@@ -2037,10 +2051,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 };
                 #[cfg(feature = "layout-shoal")]
                 let row_fill = palette_fill.unwrap_or(row_fill);
-                let fill = if native.is_some()
-                    || !idx.is_multiple_of(2)
-                    || binding.source_fill_owns_odd_rows()
-                {
+                let fill = if source_fill_owns_row(idx) {
                     source_style.fill().unwrap_or(row_fill)
                 } else {
                     row_fill
@@ -2178,7 +2189,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             // Row rectangles
             let escaped_node_border = escape_attr(node_border);
             let mut y = sep_y;
-            for (idx, row) in measure.rows.iter().enumerate() {
+            for (idx, (row, row_visual)) in measure.rows.iter().zip(&visual.rows).enumerate() {
                 let row_h = row.height.max(1.0) + row_extra_height;
                 let y0 = y;
                 let y1 = y + row_h;
@@ -2189,9 +2200,6 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 } else {
                     "row-rect-even"
                 };
-                let row_visual = visual.rows.get(idx).ok_or_else(|| Error::InvalidModel {
-                    message: format!("ER prepared visual is missing row {idx} for {}", entity.id),
-                })?;
                 let _ = write!(
                     &mut out,
                     r#"<g {} class="{}">"#,
@@ -2250,7 +2258,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             );
             measure
                 .label
-                .emit_html_div(&mut out, title_div_style, span_style_attr, false, "start");
+                .emit_html_div(&mut out, title_div_style, title_span, false, "start");
             out.push_str("</foreignObject></g>");
         } else {
             let _ = write!(
@@ -2271,13 +2279,21 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         let key_left = left_text_x + type_col_w + name_col_w;
         let comment_left = left_text_x + type_col_w + name_col_w + key_col_w;
 
-        let attribute_style_attr = if title_ink.is_some() {
-            er_text_style_attr(&source_label_style)
-        } else {
-            title_style_attr
-        };
+        let source_style_attr = title_ink
+            .is_some()
+            .then(|| er_text_style_attr(&source_label_style));
         let mut row_top = sep_y;
-        for row in &measure.rows {
+        for (index, (row, row_visual)) in measure.rows.iter().zip(&visual.rows).enumerate() {
+            let (attribute_style_attr, label_div_color_prefix, span_style_attr) =
+                if source_fill_owns_row(index) || !row_visual.has_fill {
+                    (title_style_attr.as_str(), title_div_style, title_span)
+                } else {
+                    (
+                        source_style_attr.as_deref().unwrap_or(&title_style_attr),
+                        label_div_color_prefix,
+                        span_style_attr,
+                    )
+                };
             let row_h = row.height.max(1.0) + row_extra_height;
             // erBox top-aligns independently measured cells within the shared row.
             let cell_y = row_top + (measure.text_padding + row_extra_height) / 2.0;

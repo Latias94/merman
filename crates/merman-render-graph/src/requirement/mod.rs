@@ -244,6 +244,8 @@ pub struct RequirementNodeLabelPlan {
 pub(crate) struct RequirementNodeLabelLine {
     pub(crate) display_text: String,
     pub(crate) html: Option<Arc<RequirementHtmlLabel>>,
+    #[cfg(feature = "layout-shoal")]
+    unbroken_html: Option<Arc<RequirementHtmlLabel>>,
     pub(crate) metrics: RequirementLabelMetrics,
     fit_wrap_width_px: Option<i64>,
     pub(crate) y_offset: f64,
@@ -421,6 +423,8 @@ impl RequirementRenderLabelMeasurements<'_> {
 struct RequirementLabelSpec {
     display_text: String,
     html: Option<Arc<RequirementHtmlLabel>>,
+    #[cfg(feature = "layout-shoal")]
+    unbroken_html: Option<Arc<RequirementHtmlLabel>>,
     fit_wrap_width_px: Option<i64>,
     measurement_bold: bool,
     render_bold: bool,
@@ -432,6 +436,8 @@ impl RequirementNodeLabelLine {
         RequirementLabelSpec {
             display_text: self.display_text.clone(),
             html: self.html.clone(),
+            #[cfg(feature = "layout-shoal")]
+            unbroken_html: self.unbroken_html.clone(),
             fit_wrap_width_px: self.fit_wrap_width_px,
             measurement_bold: self.measurement_bold,
             render_bold: self.bold,
@@ -620,6 +626,10 @@ fn measure_node_row(
     spec: &mut RequirementLabelSpec,
     work: Option<&Arc<OperationWorkMeter>>,
 ) -> Result<Option<RequirementLabelMetrics>> {
+    #[cfg(feature = "layout-shoal")]
+    if let Some(source) = spec.unbroken_html.take() {
+        spec.html = Some(source);
+    }
     let measure = |spec: &RequirementLabelSpec| {
         measure_requirement_label_metrics(
             measurer,
@@ -653,7 +663,10 @@ fn measure_node_row(
                 .html
                 .replace(RequirementHtmlLabel::retain(xhtml, work)?);
             match measure(spec) {
-                Some(fitted) if fitted.width < metrics.width => Some(fitted),
+                Some(fitted) if fitted.width < metrics.width => {
+                    spec.unbroken_html = original;
+                    Some(fitted)
+                }
                 _ => {
                     spec.html = original;
                     Some(metrics)
@@ -865,6 +878,8 @@ fn requirement_row(
     RequirementNodeLabelLine {
         display_text: line.display_text,
         html: line.html,
+        #[cfg(feature = "layout-shoal")]
+        unbroken_html: line.unbroken_html,
         metrics,
         fit_wrap_width_px: line.fit_wrap_width_px,
         y_offset,
@@ -897,6 +912,8 @@ fn node_label_spec(
     RequirementLabelSpec {
         display_text,
         html: None,
+        #[cfg(feature = "layout-shoal")]
+        unbroken_html: None,
         fit_wrap_width_px: None,
         measurement_bold,
         render_bold,
@@ -1463,6 +1480,55 @@ mod tests {
             &meter,
         )
         .expect("prepare Requirement test HTML")
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    #[test]
+    fn narrower_html_rows_rewrap_from_the_authored_breaks() {
+        let config = serde_json::json!({"htmlLabels": true});
+        let styles =
+            requirement_measurement_styles(&RequirementConfigView::new(&config).layout_settings());
+        let measurer = DeterministicTextMeasurer::default();
+        let typography = RequirementNodeTypography::default();
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        let row = || {
+            prepared_html_specs(vec![node_label_spec(
+                "g\u{200b}abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".to_owned(),
+                false,
+                false,
+                false,
+            )])
+            .pop()
+            .unwrap()
+        };
+        let measure = |row: &mut RequirementLabelSpec, cap| {
+            row.fit_wrap_width_px = Some(cap);
+            measure_node_row(&measurer, &typography, &styles, row, Some(&meter))
+                .unwrap()
+                .unwrap()
+        };
+        let mut staged = row();
+        let authored = staged.html.clone().unwrap();
+        measure(&mut staged, 116);
+        assert!(staged.unbroken_html.is_some());
+        let wide = staged.html.clone().unwrap();
+        let staged_metrics = measure(&mut staged, 77);
+        let mut direct = row();
+        let direct_metrics = measure(&mut direct, 77);
+        let staged_html = staged.html.as_deref().unwrap().as_str();
+        assert_ne!(staged_html, wide.as_str());
+        assert_eq!(staged_html, direct.html.as_deref().unwrap().as_str());
+        assert_eq!(
+            staged.unbroken_html.as_deref().unwrap().as_str(),
+            authored.as_str()
+        );
+        assert!(staged_html.contains("g\u{200b}"));
+        assert_eq!(
+            (staged_metrics.width, staged_metrics.height),
+            (direct_metrics.width, direct_metrics.height)
+        );
     }
 
     struct FamilySelectionMeasurer;
