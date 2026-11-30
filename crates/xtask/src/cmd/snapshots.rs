@@ -226,7 +226,7 @@ pub(crate) fn update_layout_snapshots(args: Vec<String>) -> Result<(), XtaskErro
         ));
     let environment = layout_snapshot_environment().with_runtime_policy(runtime_policy.clone());
     let engine = merman::MermaidEngine::new()
-        .with_site_config(layout_snapshot_site_config())
+        .with_upstream_compat_site_config(layout_snapshot_site_config())
         .with_runtime_policy(runtime_policy);
     let layout_opts = merman_render::LayoutOptions::default();
     let mut failures = Vec::new();

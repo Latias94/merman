@@ -193,26 +193,10 @@ pub(crate) fn site_config_for_resolved(
             }
         }
         if precedence == ThemePrecedence::Host {
-            lock_site_theme(&mut site_config);
+            merman::lock_site_theme(&mut site_config);
         }
     }
     Ok(site_config)
-}
-
-#[cfg(any(feature = "svg", feature = "ascii"))]
-fn lock_site_theme(site_config: &mut MermaidConfig) {
-    let defaults = merman::default_site_config();
-    let mut secure = site_config
-        .as_value()
-        .get("secure")
-        .and_then(Value::as_array)
-        .or_else(|| defaults.as_value().get("secure").and_then(Value::as_array))
-        .cloned()
-        .unwrap_or_default();
-    if !secure.iter().any(|value| value.as_str() == Some("theme")) {
-        secure.push(Value::String("theme".to_owned()));
-        site_config.set_value("secure", Value::Array(secure));
-    }
 }
 
 fn site_config_from_parts(
@@ -282,7 +266,7 @@ pub(crate) fn rustdoc_renderer_for_resolved(
     control: &merman::OperationControl,
 ) -> Result<ConfiguredRenderer, CliError> {
     let mut site_config = site_config_for_resolved(parse, resources, control)?;
-    lock_site_theme(&mut site_config);
+    merman::lock_site_theme(&mut site_config);
     Ok(renderer_from_config(parse, site_config, render, resources))
 }
 

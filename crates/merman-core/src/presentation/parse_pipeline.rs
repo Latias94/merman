@@ -1038,11 +1038,10 @@ impl<'a> ParsePipeline<'a> {
         // Public parse metadata follows upstream source authority. Rendering separately retains
         // Merman's hardened secure keys and presentation-value admission.
         let upstream_defaults = crate::generated::upstream_default_config();
-        let authored_authority = if self.engine.site_config_overrides.get("secure").is_some() {
-            self.engine.site_config_overrides.as_config()
-        } else {
-            &upstream_defaults
-        };
+        let authored_authority = crate::config::authored_site_authority(
+            self.engine.site_config_overrides.as_config(),
+            &upstream_defaults,
+        );
         let source_config =
             crate::config::authored_source_overrides(authored_authority, pre.config, control)?;
         let effective_config = match config.finalize(self.engine, &diagram_type, control)? {

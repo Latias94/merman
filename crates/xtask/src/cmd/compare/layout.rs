@@ -22,13 +22,14 @@ pub(crate) fn svg_compare_site_config_with(
 }
 
 pub(crate) fn svg_compare_engine() -> merman::MermaidEngine {
-    merman::MermaidEngine::new().with_site_config(svg_compare_site_config())
+    merman::MermaidEngine::new().with_upstream_compat_site_config(svg_compare_site_config())
 }
 
 pub(crate) fn svg_compare_engine_with_site_config(
     overrides: serde_json::Value,
 ) -> merman::MermaidEngine {
-    merman::MermaidEngine::new().with_site_config(svg_compare_site_config_with(overrides))
+    merman::MermaidEngine::new()
+        .with_upstream_compat_site_config(svg_compare_site_config_with(overrides))
 }
 
 pub(crate) fn svg_compare_layout_opts() -> merman_render::LayoutOptions {

@@ -103,8 +103,6 @@ pub use merman_model as model;
 pub use merman_core::generated::default_site_config;
 #[cfg(feature = "presentation")]
 pub use merman_core::presentation::SourcePresentationConfig;
-#[doc(hidden)]
-pub use merman_core::validate_untrusted_site_config_ordered;
 #[cfg(feature = "presentation")]
 pub use merman_core::{
     ConfigDetectorFn, CustomJsonRenderParser, Detector, DetectorConfig, DetectorRegistry,
@@ -124,6 +122,8 @@ pub use merman_core::{DiagramRegistry, DiagramSemanticParser, ParsedDiagram};
 pub use merman_core::{
     ParsedEditorFacts, SemanticDiagramSnapshot, SemanticParseOutcome, SemanticSnapshotCapture,
 };
+#[doc(hidden)]
+pub use merman_core::{lock_site_theme, validate_untrusted_site_config_ordered};
 pub use merman_model::baseline;
 pub use merman_model::config::{MermaidThemeId, MermaidThemeIdParseError};
 pub use merman_model::family::diagram_family_selectors;

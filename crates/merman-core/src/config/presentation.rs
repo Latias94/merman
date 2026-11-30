@@ -244,7 +244,9 @@ impl SourcePresentationConfig {
     }
 
     pub(crate) fn mirror_legacy_font_family(&mut self) {
-        mirror_legacy_font_family_into_theme_variables_value(self.inputs.as_value_mut());
+        if super::legacy_font_family_for_mirroring(self.inputs.as_value()).is_some() {
+            mirror_legacy_font_family_into_theme_variables_value(self.inputs.as_value_mut());
+        }
     }
 
     fn claim_path(&mut self, dotted_path: &str) {
@@ -454,15 +456,7 @@ impl SourcePresentationConfig {
 }
 
 pub(crate) fn apply_hardened_site_policy(config: &mut SourcePresentationConfig) {
-    config.set_computed_value(
-        "secure",
-        Value::Array(
-            super::HARDENED_SECURE_KEYS
-                .iter()
-                .map(|key| Value::String((*key).to_string()))
-                .collect(),
-        ),
-    );
+    config.set_computed_value("secure", super::site_security::hardened_secure_value());
 }
 
 /// Source parse entrypoints impose no separate effective configuration ceiling.

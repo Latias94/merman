@@ -12,11 +12,16 @@ use serde_json::{Map, Value};
 #[cfg(feature = "presentation")]
 mod appearance;
 mod appearance_selection;
+mod site_security;
 mod source_presentation;
 #[cfg(feature = "presentation")]
 pub(crate) use appearance::{AppearanceDecision, MaterializationPlan};
 pub(crate) use appearance_selection::resolve_semantic_appearance;
 pub use appearance_selection::source_declares_theme;
+#[cfg(test)]
+use site_security::HARDENED_SECURE_KEYS;
+pub use site_security::lock_site_theme;
+pub(crate) use site_security::{SiteSecurityPolicy, authored_site_authority};
 pub(crate) use source_presentation::is_presentation_field;
 pub use source_presentation::{
     UntrustedSiteConfigError, validate_untrusted_site_config,
@@ -68,27 +73,8 @@ pub(crate) fn measure_config_work<T>(operation: impl FnOnce() -> T) -> (T, Confi
     (result, work)
 }
 
-pub(crate) const HARDENED_SECURE_KEYS: &[&str] = &[
-    "secure",
-    "securityLevel",
-    "startOnLoad",
-    "maxTextSize",
-    "suppressErrorRendering",
-    "maxEdges",
-    "themeCSS",
-    "dompurifyConfig",
-];
-
 pub(crate) fn apply_hardened_site_policy(config: &mut MermaidConfig) {
-    config.set_value(
-        "secure",
-        Value::Array(
-            HARDENED_SECURE_KEYS
-                .iter()
-                .map(|key| Value::String((*key).to_string()))
-                .collect(),
-        ),
-    );
+    config.set_value("secure", site_security::hardened_secure_value());
 }
 
 pub(crate) fn authored_source_overrides(
@@ -100,7 +86,7 @@ pub(crate) fn authored_source_overrides(
     if overrides.is_empty_object() {
         return Ok(overrides);
     }
-    remove_secure_keys_recursive(authority.as_value(), overrides.as_value_mut());
+    remove_secure_keys_recursive(authority.get("secure"), overrides.as_value_mut());
     control.checkpoint()?;
     Ok(overrides)
 }
@@ -114,12 +100,12 @@ pub(crate) fn source_filtered_overrides(
     // Normalize legacy typography before authority checks so a locked themeVariables or
     // fontFamily key cannot be reintroduced through the other spelling after filtering.
     mirror_legacy_font_family_into_theme_variables(&mut filtered);
-    remove_secure_keys_recursive(authority.as_value(), filtered.as_value_mut());
+    remove_secure_keys_recursive(authority.get("secure"), filtered.as_value_mut());
     source_presentation::filter(filtered.as_value_mut(), control)?;
     Ok(filtered)
 }
 
-fn remove_secure_keys_recursive(site_config: &Value, overrides: &mut Value) {
+fn remove_secure_keys_recursive(secure: Option<&Value>, overrides: &mut Value) {
     // These keys are reserved even when a host supplies a different secure list.
     const RESERVED_SOURCE_KEYS: &[&str] = &[
         "secure",
@@ -134,8 +120,7 @@ fn remove_secure_keys_recursive(site_config: &Value, overrides: &mut Value) {
         GridPlacements,
         Other,
     }
-    let secure_keys = site_config
-        .get("secure")
+    let secure_keys = secure
         .and_then(Value::as_array)
         .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>())
         .unwrap_or_default();

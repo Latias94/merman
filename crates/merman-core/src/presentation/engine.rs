@@ -1,3 +1,4 @@
+use crate::config::SiteSecurityPolicy;
 use crate::config::presentation::{SiteAppearance, SourcePresentationConfig};
 use crate::{
     DetectorRegistry, Error, MermaidConfig, MermaidThemeId, OperationControl,
@@ -34,7 +35,15 @@ struct SiteConfigInitialization {
 impl SiteConfigInitialization {
     fn new(overrides: &SourcePresentationConfig) -> Self {
         let mut site_config = generated::default_presentation_config();
-        merge_site_config_override(&mut site_config, overrides.clone());
+        let mut overrides = overrides.clone();
+        overrides.mirror_legacy_font_family();
+        site_config.deep_merge(overrides.as_value());
+        if let Some(secure) = overrides.get("secure") {
+            site_config.set_value(
+                "secure",
+                crate::json_value::clone_value_nonrecursive(secure),
+            );
+        }
         let default_effective_config = build_default_effective_config(&site_config);
         Self {
             site_config,
@@ -117,30 +126,11 @@ fn build_default_effective_config(
 fn merge_site_config_override(
     target: &mut SourcePresentationConfig,
     mut site_config: SourcePresentationConfig,
+    policy: SiteSecurityPolicy,
 ) {
-    site_config.mirror_legacy_font_family();
-    // initialize() normalizes an unknown global theme before it becomes a user layer.
-    // Scoped themes instead fall through during diagram appearance resolution.
-    if site_config.as_value().get("theme").is_some_and(|value| {
-        !value.is_null()
-            && !value
-                .as_str()
-                .is_some_and(|name| name == "null" || MermaidThemeId::NAMES.contains(&name))
-    }) && let Some(theme) = generated::upstream_default_config().as_value().get("theme")
-    {
-        site_config.set_value("theme", theme.clone());
-    }
-    let explicit_secure_policy = site_config
-        .as_value()
-        .get("secure")
-        .filter(|value| value.is_array())
-        .map(crate::json_value::clone_value_nonrecursive);
+    let secure = policy.normalize_overrides(site_config.as_value_mut(), target.get("secure"));
     target.deep_merge(site_config.as_value());
-
-    // Merman adds host-level hardening beyond Mermaid's upstream defaults. An explicit site
-    // policy is host authority, so it replaces that added list after the source-compatible array
-    // merge instead of making the hardening impossible to opt out of.
-    if let Some(secure) = explicit_secure_policy {
+    if let Some(secure) = secure {
         target.set_value("secure", secure);
     }
 }
@@ -209,6 +199,7 @@ pub struct MermaidEngine {
     render_diagram_registry: RenderDiagramRegistry,
     initialization: SiteConfigInitialization,
     site_config_overrides: SourcePresentationConfig,
+    site_security_policy: SiteSecurityPolicy,
     runtime_policy: merman_model::runtime::RuntimePolicy,
 }
 
@@ -221,6 +212,7 @@ impl Default for MermaidEngine {
             render_diagram_registry: RenderDiagramRegistry::pinned_mermaid_baseline(),
             initialization: SiteConfigInitialization::pinned_defaults(),
             site_config_overrides: SourcePresentationConfig::empty_object(),
+            site_security_policy: SiteSecurityPolicy::Hardened,
             runtime_policy: merman_model::runtime::RuntimePolicy::deterministic(),
         }
     }
@@ -307,11 +299,16 @@ impl MermaidEngine {
     }
 
     /// Applies site-level Mermaid config defaults.
+    /// Explicit `secure` arrays add locks to the hardened defaults and earlier host layers.
     pub fn with_site_config(mut self, site_config: SourcePresentationConfig) -> Self {
         if site_config.is_empty_object() {
             return self;
         }
-        merge_site_config_override(&mut self.site_config_overrides, site_config);
+        merge_site_config_override(
+            &mut self.site_config_overrides,
+            site_config,
+            self.site_security_policy,
+        );
         self.rebuild_site_config();
         self
     }
@@ -321,10 +318,39 @@ impl MermaidEngine {
     /// `None` restores the pinned Mermaid defaults. An explicit config is merged onto those
     /// defaults without inheriting values from the engine's previous site config.
     pub fn with_exact_site_config(mut self, site_config: Option<SourcePresentationConfig>) -> Self {
+        self.site_security_policy = SiteSecurityPolicy::Hardened;
         self.site_config_overrides = SourcePresentationConfig::empty_object();
         if let Some(site_config) = site_config {
-            merge_site_config_override(&mut self.site_config_overrides, site_config);
+            merge_site_config_override(
+                &mut self.site_config_overrides,
+                site_config,
+                self.site_security_policy,
+            );
         }
+        self.rebuild_site_config();
+        self
+    }
+
+    /// Selects the pinned Mermaid security policy for trusted fixture replay only.
+    #[cfg(feature = "compat-json")]
+    #[doc(hidden)]
+    pub fn with_upstream_compat_site_config(
+        mut self,
+        site_config: SourcePresentationConfig,
+    ) -> Self {
+        self.site_security_policy = SiteSecurityPolicy::UpstreamCompat;
+        self.site_config_overrides = SourcePresentationConfig::empty_object();
+        if let Some(secure) = generated::upstream_default_config().get("secure") {
+            self.site_config_overrides.set_value(
+                "secure",
+                crate::json_value::clone_value_nonrecursive(secure),
+            );
+        }
+        merge_site_config_override(
+            &mut self.site_config_overrides,
+            site_config,
+            self.site_security_policy,
+        );
         self.rebuild_site_config();
         self
     }

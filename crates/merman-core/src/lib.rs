@@ -49,6 +49,8 @@ use merman_model::time;
 use merman_model::{baseline, json as json_value, operation, text as entities};
 mod common_db;
 mod config;
+#[doc(hidden)]
+pub use config::lock_site_theme;
 pub use config::source_declares_theme;
 pub use config::{
     UntrustedSiteConfigError, validate_untrusted_site_config,

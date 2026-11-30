@@ -933,7 +933,7 @@ fn registered_source_theme_uses_raw_truthy_initial_theme_variables() {
 }
 
 #[test]
-fn empty_explicit_site_secure_policy_owns_the_replacement_path() {
+fn empty_explicit_site_secure_policy_owns_the_path_and_keeps_defaults() {
     let metadata = MermaidEngine::new()
         .with_exact_site_config(Some(SourcePresentationConfig::from_value(
             json!({"secure": []}),
@@ -941,11 +941,34 @@ fn empty_explicit_site_secure_policy_owns_the_replacement_path() {
         .parse_metadata_sync("flowchart TD\nA-->B")
         .expect("parse with an explicit empty secure policy");
 
-    assert_eq!(metadata.effective_config.as_value()["secure"], json!([]));
+    assert_eq!(
+        metadata.effective_config.get("secure"),
+        crate::generated::default_site_config().get("secure")
+    );
     assert!(
         metadata
             .effective_config
             .explicit_config_owns_path("secure")
+    );
+}
+
+#[cfg(feature = "compat-json")]
+#[test]
+fn upstream_replay_explicitly_uses_upstream_secure_keys() {
+    let engine = MermaidEngine::new()
+        .with_upstream_compat_site_config(SourcePresentationConfig::empty_object());
+    let replayed = engine.parse_metadata_sync("flowchart TD\nA-->B").unwrap();
+    assert_eq!(
+        replayed.effective_config.get("secure"),
+        crate::generated::upstream_default_config().get("secure")
+    );
+    let ordinary = engine
+        .with_exact_site_config(None)
+        .parse_metadata_sync("flowchart TD\nA-->B")
+        .unwrap();
+    assert_eq!(
+        ordinary.effective_config.get("secure"),
+        crate::generated::default_site_config().get("secure")
     );
 }
 
