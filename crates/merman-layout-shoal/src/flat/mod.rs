@@ -868,7 +868,7 @@ fn solve_component(
             (retained.crossings, retained.order_editor_choice)
         } else {
             work.capture_editor_choice(|work| {
-                let seeded = match prior_order.take() {
+                let seeded = match prior_order.take().filter(|_| !g.inline_labels.is_empty()) {
                     Some(prior) => prior.restore(g, c.nodes.len(), work)?,
                     None => None,
                 };
@@ -954,22 +954,28 @@ fn solve_component(
             match placement {
                 label_place::Placement::Placed => {}
                 retry => {
-                    work.visit(c.nodes.len())?;
-                    if c.constraints.is_empty()
-                        && c.nodes
-                            .iter()
-                            .all(|node| node.effective_order_hint().is_none())
-                    {
-                        prior_order =
-                            order::CaptionOrder::capture(g, c.nodes.len(), crossings, work)?;
-                    }
                     if let label_place::Placement::Restore(gaps) = retry
                         && restored_labels.is_empty()
                     {
+                        // Only a partial tier restore can reuse the original strand order.
+                        // Exterior lane ordering has already moved its strands to the frame.
+                        if g.exterior_lanes.is_empty() && c.constraints.is_empty() {
+                            work.visit(c.nodes.len())?;
+                            if c.nodes
+                                .iter()
+                                .all(|node| node.effective_order_hint().is_none())
+                            {
+                                prior_order = order::CaptionOrder::capture(
+                                    g,
+                                    c.nodes.len(),
+                                    crossings,
+                                    work,
+                                )?;
+                            }
+                        }
                         restored_labels = gaps;
                     } else {
-                        // If the partial restore still fails, reserve every caption tier.
-                        // The retained strand order can seed either rebuild.
+                        // A full fallback must order the same graph as inline_labels: false.
                         local.inline_labels = false;
                     }
                     work.editor_choice = editor_choice;

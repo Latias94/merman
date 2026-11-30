@@ -408,3 +408,62 @@ fn scratch_reuses_vertex_and_adjacency_buffers_across_identical_public_solves() 
     assert_eq!(output, next);
     assert_eq!(pointers(&mut scratch), first);
 }
+
+#[test]
+fn inline_caption_fallback_matches_a_fresh_reserved_tier_order() {
+    let mut graph = graph(15);
+    graph.edges = [
+        (0, 3),
+        (1, 4),
+        (2, 5),
+        (1, 5),
+        (0, 5),
+        (6, 9),
+        (8, 10),
+        (6, 10),
+        (10, 13),
+        (11, 14),
+        (9, 14),
+        (9, 12),
+        (7, 1),
+        (10, 2),
+    ]
+    .map(|(from, to)| edge(from, to))
+    .into();
+    for occurrence in [3, 10] {
+        graph.edges[occurrence].label = Some(Size {
+            width: 117.0,
+            height: 28.0,
+        });
+    }
+    let inline = Options {
+        inline_labels: true,
+        routing: crate::RoutingStyle::Curved,
+        ..Options::default()
+    };
+    let reserved = Options {
+        inline_labels: false,
+        ..inline
+    };
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut expanded = Expanded::default();
+    let (components, _) = validate::partition(&graph, &inline, false, &mut work).unwrap();
+    assert_eq!(components.len(), 1);
+    expand_component(&components[0], &graph, &inline, &mut work, &mut expanded).unwrap();
+    assert!(
+        !expanded.inline_labels.is_empty(),
+        "the first trial must try inline captions"
+    );
+
+    let actual = run(&graph, &inline, &mut expanded, &mut work).unwrap();
+    assert!(
+        expanded.inline_labels.is_empty(),
+        "the solve must fall back to reserved tiers"
+    );
+    let expected = run(&graph, &reserved, &mut Expanded::default(), &mut work).unwrap();
+    assert!(
+        actual == expected,
+        "a full fallback must use the same order as reserved tiers"
+    );
+}
