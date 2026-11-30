@@ -70,13 +70,12 @@ pub(super) fn place(
             )?;
             group.next += 1;
             result
-        } else if let Some(outer) = placement.enclosing_slot
-            && label.is_none()
-        {
+        } else if let Some(outer) = placement.enclosing_slot {
             containment::straight(
                 placement,
                 outer,
                 edge,
+                label,
                 shapes,
                 bounds,
                 walls,
@@ -84,7 +83,7 @@ pub(super) fn place(
                 margin,
                 work,
             )?
-            .map(|request| (request.solve(std::iter::empty()), None))
+            .map(|(request, caption)| (request.solve(std::iter::empty()), caption))
         } else {
             None
         };

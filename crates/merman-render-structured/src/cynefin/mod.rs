@@ -15,7 +15,7 @@ pub use theme::CynefinStyle;
 
 use merman_model::{families::cynefin::CynefinDiagramModel, presentation::PresentationConfig};
 use merman_render_core::{
-    Bounds, Result,
+    Bounds, Error, Result,
     config::{config_bool, config_f64, config_string},
     text::{TextMeasurer, TextStyle},
 };
@@ -189,9 +189,9 @@ fn layout_cynefin_diagram_with_font_family(
     theme: &CynefinTheme,
     measurer: &dyn TextMeasurer,
 ) -> Result<CynefinDiagramLayout> {
-    let settings = cynefin_layout_settings(effective_config);
-    let domain_layouts = build_domain_layouts(settings.width, settings.height);
-    let items = layout_items(
+    let mut settings = cynefin_layout_settings(effective_config);
+    let mut domain_layouts = build_domain_layouts(settings.width, settings.height);
+    let mut items = layout_items(
         model,
         &domain_layouts,
         &settings,
@@ -199,6 +199,9 @@ fn layout_cynefin_diagram_with_font_family(
         font_family_css,
         measurer,
     );
+    if theme.native.is_some() {
+        fit_native_items(&mut settings, &mut domain_layouts, &mut items)?;
+    }
     let transitions = layout_transitions(model, &domain_layouts);
     let total_width = settings.width + settings.padding * 2.0;
     let total_height = settings.height + settings.padding * 2.0;
@@ -519,6 +522,74 @@ fn layout_items(
         }
     }
     out
+}
+
+fn fit_native_items(
+    settings: &mut CynefinLayoutSettings,
+    domains: &mut Vec<CynefinDomainLayout>,
+    items: &mut [CynefinItemLayout],
+) -> Result<()> {
+    let clearance = 2.0 * ITEM_GAP;
+    let requested_radii =
+        [settings.width, settings.height].map(|span| span * CONFUSION_RADIUS_FRACTION);
+    let corner = |item: &CynefinItemLayout| {
+        let center_y = settings.height * 0.5;
+        [
+            item.width * 0.5 + clearance,
+            (item.y + item.height - center_y).max(center_y - item.y) + clearance,
+        ]
+    };
+    let confusion = || items.iter().filter(|item| item.domain == DOMAIN_CONFUSION);
+    let radii = confusion()
+        .map(corner)
+        .fold(requested_radii, |[rx, ry], [x, y]| [rx.max(x), ry.max(y)]);
+    // Use the farthest card corner. Separate width and height checks would admit a
+    // corner outside the ellipse when both axes are close to their painted boundary.
+    let scale = confusion()
+        .map(|item| {
+            let [x, y] = corner(item);
+            (x / radii[0]).hypot(y / radii[1])
+        })
+        .fold(1.0, f64::max);
+    let [rx, ry] = radii.map(|r| r * scale);
+    let mut width = settings.width.max(2.0 * (rx + clearance));
+    let mut height = settings.height.max(2.0 * (ry + clearance));
+    for item in items.iter().filter(|item| item.domain != DOMAIN_CONFUSION) {
+        let domain = domains
+            .iter()
+            .find(|domain| domain.name == item.domain)
+            .unwrap();
+        width = width.max(2.0 * (item.width + 2.0 * clearance));
+        height = height.max(4.0 * (item.y + item.height - domain.cy + clearance));
+    }
+    if !(width + settings.padding * 2.0).is_finite()
+        || !(height + settings.padding * 2.0).is_finite()
+    {
+        return Err(Error::InvalidModel {
+            message: "Cynefin item bounds exceed finite geometry".to_owned(),
+        });
+    }
+    if width != settings.width || height != settings.height {
+        let recentered = build_domain_layouts(width, height);
+        for item in items {
+            let (old, new) = domains
+                .iter()
+                .zip(&recentered)
+                .find(|(old, _)| old.name == item.domain)
+                .unwrap();
+            item.x = new.cx - item.width * 0.5;
+            item.y = new.cy + (item.y - old.cy);
+        }
+        *domains = recentered;
+    }
+    let center = domains.last_mut().unwrap();
+    center.x = center.cx - rx;
+    center.y = center.cy - ry;
+    center.width = 2.0 * rx;
+    center.height = 2.0 * ry;
+    settings.width = width;
+    settings.height = height;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -174,6 +174,10 @@ uses a readable foreground when one color can cover them. Explicit text and labe
 author-controlled. The generated Mermaid theme table remains the reference for resolved source
 values. [SVG tests](../../crates/merman-render/tests/cynefin_svg_test.rs)
 
+Theme v2 Cynefin uses the configured plot size as a minimum. Measured cards can enlarge the
+plot and the Confusion ellipse. Transition captions are anchored at the midpoint of the drawn
+quadratic. The Mermaid compatibility layout retains its fixed plot and caption coordinates.
+
 ## ER
 
 Empty or whitespace-only accessibility description blocks emit no assignment and preserve an
@@ -690,8 +694,10 @@ machine integer range. Zero spans remain explicit. The lexer owns complete `colu
 tokens, so `columns Infinity` declares nodes while `A:1e3` assigns span 1 and then declares `e3`.
 Space tokens are independent statements on both shared and separate lines. Placeholder expansion
 has one cumulative 200,000-item bound checked before materialization; large column counts and
-spans do not allocate extra placeholders. Layout retains the source's zero/nonfinite column and
-position errors instead of clamping spans or overflowing integer arithmetic.
+spans do not allocate extra placeholders. The compatibility layout retains the source's zero and
+nonfinite column and position errors. Shoal requires positive spans and keeps cumulative cell
+positions within the exact integer range of its layout coordinates. Shoal treats negative padding
+as zero.
 Nonfinite Block layout bounds remain a typed SVG root-admission error; the shared finite-root
 contract is stricter than browser SVG recovery and does not replace invalid dimensions with zero.
 

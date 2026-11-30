@@ -19,7 +19,7 @@ pub struct BlockTypographyThemePlan {
     native: Option<BlockNativeStyle>,
     #[cfg(feature = "layout-shoal")]
     uses_default_compatibility_edge_background: bool,
-    padding: f64,
+    pub(super) padding: f64,
     text_style: TextStyle,
 }
 

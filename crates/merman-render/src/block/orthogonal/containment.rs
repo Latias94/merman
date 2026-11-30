@@ -1,7 +1,8 @@
 use super::{
     BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary, BlockShapeGeometry, EdgePlacement,
-    HashMap, OperationLayoutWorkControl, Point, Rect, Request, Reservations, Result, SIDES,
-    Terminal, Wall, across_coordinate, contact_work, knot_point, normal,
+    HashMap, LayoutLabel, OperationLayoutWorkControl, Point, Rect, Request, Reservations, Result,
+    SIDES, Terminal, Wall, WallSearch, across_coordinate, contact_work, intersects, knot_point,
+    label_box, label_clears_markers, normal,
 };
 
 pub(super) fn ancestry(
@@ -79,19 +80,20 @@ pub(super) fn straight(
     placement: EdgePlacement,
     outer: usize,
     edge: &BlockEdge,
+    label: Option<&LayoutLabel>,
     shapes: &[BlockShapeGeometry],
     bounds: &[Rect],
     walls: &[Wall],
     reserved: &Reservations,
     margin: f64,
     work: &mut OperationLayoutWorkControl,
-) -> Result<Option<Request>> {
+) -> Result<Option<(Request, Option<LayoutLabel>)>> {
     let inner = 1 - outer;
     let shapes = placement.bodies.map(|body| &shapes[body as usize]);
     let bounds = placement.bodies.map(|body| bounds[body as usize]);
     let markers = placement.markers(edge);
     let center = Point::new(shapes[inner].allocated.x, shapes[inner].allocated.y);
-    let mut nearest: Option<(f64, Request)> = None;
+    let mut nearest: Option<(f64, Request, Option<LayoutLabel>)> = None;
     for side in SIDES {
         let across = across_coordinate(center, side);
         work.charge_adapter(work.checked_add(contact_work(shapes[0]), contact_work(shapes[1]))?)?;
@@ -111,7 +113,7 @@ pub(super) fn straight(
         let shaft = Rect::from_points(knot_point(ends[0].contact), knot_point(ends[1].contact));
         let length =
             (knot_point(ends[outer].contact) - knot_point(ends[inner].contact)).dot(normal(side));
-        if nearest.as_ref().is_some_and(|(best, _)| length >= *best)
+        if nearest.as_ref().is_some_and(|(best, ..)| length >= *best)
             || !encloses(bounds[outer], shaft)
         {
             continue;
@@ -119,8 +121,32 @@ pub(super) fn straight(
         if let Some(request) =
             Request::short_straight(placement, ends, bounds, walls, reserved, margin, work)?
         {
-            nearest = Some((length, request));
+            let caption = if let Some(label) = label {
+                let [a, b] = request.ends.each_ref().map(|end| knot_point(end.contact));
+                let proposed = LayoutLabel {
+                    x: a.x.midpoint(b.x),
+                    y: a.y.midpoint(b.y),
+                    ..*label
+                };
+                let area = label_box(&proposed).inflate(margin, margin);
+                if !encloses(frame(shapes[outer], bounds[outer], margin), area)
+                    || !label_clears_markers(area, &request.ends[0], &request.ends[1])
+                    || !reserved.clear_box(area, work)?
+                    || !WallSearch::scan(walls).clear(
+                        area,
+                        0.0,
+                        |wall| intersects(area, wall.rect),
+                        work,
+                    )?
+                {
+                    continue;
+                }
+                Some(proposed)
+            } else {
+                None
+            };
+            nearest = Some((length, request, caption));
         }
     }
-    Ok(nearest.map(|(_, request)| request))
+    Ok(nearest.map(|(_, request, caption)| (request, caption)))
 }

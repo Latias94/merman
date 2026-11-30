@@ -213,6 +213,70 @@ block
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_block_applies_class_paint_to_the_actual_shape_primitives() {
+    let svg = render_block_svg_from_text(
+        r#"---
+config: {layout: shoal, htmlLabels: false, look: classic}
+---
+block-beta
+  A((("Ring"))) B(["Stadium"]) C>"Odd"]
+  classDef accent fill:#ffeedd,stroke:#432187,stroke-width:4px,stroke-dasharray:3 2,opacity:0.5
+  class A accent
+  class B accent
+  class C accent
+"#,
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let node = |id| {
+        let node = document
+            .descendants()
+            .find(|node| node.attribute("data-id") == Some(id))
+            .unwrap();
+        assert!(
+            node.attribute("class")
+                .unwrap()
+                .split_whitespace()
+                .any(|part| part == "accent")
+        );
+        node
+    };
+    let (rings, stadium, odd) = (node("A"), node("B"), node("C"));
+    assert_eq!(
+        rings
+            .descendants()
+            .filter(|node| node.has_tag_name("circle"))
+            .count(),
+        2
+    );
+    assert!(
+        stadium
+            .children()
+            .any(|node| node.has_tag_name("rect") || node.has_tag_name("ellipse"))
+    );
+    assert!(odd.children().any(|node| node.has_tag_name("polygon")));
+    let css = block_stylesheet_text(&svg);
+    for selector in [".accent>*", ".accent>g.label-container>circle"] {
+        let paint = css
+            .split_once(&format!("{selector}{{"))
+            .unwrap()
+            .1
+            .split('}')
+            .next()
+            .unwrap();
+        for property in [
+            "fill:#ffeedd",
+            "stroke:#432187",
+            "stroke-width:4px",
+            "stroke-dasharray:3 2",
+        ] {
+            assert!(paint.contains(property), "{selector}: {paint}");
+        }
+        assert_eq!(paint.contains("opacity:0.5"), selector == ".accent>*");
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_block_honors_native_styles_on_routed_edges() {
     let source = "---\nconfig:\n  layout: shoal\n---\nblock\ncolumns 3\nA[\"Alpha\"] X[\"Obstacle\"] B[\"Beta\"]\nA --> B\n";
     let parsed = MermaidEngine::new()
@@ -547,6 +611,126 @@ fn block_zero_and_overflowing_counts_keep_the_upstream_render_stage() {
             if message.starts_with("root SVG viewBox ") && message.contains("must be finite")),
             "{source}"
         );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_block_rejects_invalid_spans_before_elastic_placement() {
+    let engine = MermaidEngine::new();
+    for (span, expected) in [
+        ("0".to_string(), "Block column span"),
+        ("9".repeat(309), "Block column span"),
+        ("9007199254740992".to_string(), "Block column span"),
+        ("9007199254740991".to_string(), "Block column position"),
+    ] {
+        let source = format!(
+            "---\nconfig: {{layout: shoal, block: {{padding: 0}}}}\n---\nblock\ncolumns auto\nA:{span}\nB\n"
+        );
+        let error = try_render_block_svg_from_text_with_engine(&engine, &source).unwrap_err();
+        assert!(
+            matches!(error, merman_render::Error::InvalidModel { ref message } if message.starts_with(expected)),
+            "{span}: {error}"
+        );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_block_treats_negative_padding_as_zero() {
+    let render = |padding| {
+        render_block_svg_from_text(&format!(
+            "---\nconfig: {{layout: shoal, block: {{padding: {padding}}}}}\n---\nblock\nA[(\"A\")] B\n"
+        ))
+    };
+    assert_eq!(render(-60), render(0));
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_block_containment_edges_fit_between_the_child_and_the_frame() {
+    use kurbo::Rect;
+
+    for (relation, markers) in [("A <--> G", 2), ("G -- \"Nested handoff\" --> A", 1)] {
+        let source =
+            format!("block-beta\n  block:G[\"Parent\"]\n    A[\"Child\"]\n  end\n  {relation}\n");
+        let (svg, _) = render_block_geometry(
+            serde_json::json!({"layout": "shoal", "htmlLabels": false, "block": {"padding": 0}}),
+            &source,
+        );
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let rect_bounds = |rect: roxmltree::Node<'_, '_>| {
+            let (x, y) = rect
+                .ancestors()
+                .filter_map(|node| node.attribute("transform"))
+                .map(parse_translate)
+                .fold((0.0, 0.0), |(x, y), (dx, dy)| (x + dx, y + dy));
+            let x = x + numeric_attribute(rect, "x");
+            let y = y + numeric_attribute(rect, "y");
+            Rect::new(
+                x,
+                y,
+                x + numeric_attribute(rect, "width"),
+                y + numeric_attribute(rect, "height"),
+            )
+        };
+        let body = |id| {
+            let node = document
+                .descendants()
+                .find(|node| node.attribute("data-id") == Some(id))
+                .unwrap();
+            let rect = node
+                .children()
+                .find(|node| node.has_tag_name("rect"))
+                .unwrap();
+            rect_bounds(rect)
+        };
+        let frame = body("G").inflate(1e-6, 1e-6);
+        let child = body("A");
+        let edge = document
+            .descendants()
+            .find(|node| node.attribute("data-et") == Some("edge"))
+            .unwrap();
+        assert_eq!(
+            ["marker-start", "marker-end"]
+                .into_iter()
+                .filter(|name| edge.has_attribute(*name))
+                .count(),
+            markers,
+            "{relation}"
+        );
+        let (x0, y0, x1, y1) = global_path_geometry_bounds(edge);
+        let shaft = Rect::new(x0, y0, x1, y1);
+        assert!(
+            frame.union(shaft) == frame && shaft.width() + shaft.height() > 1.0,
+            "{relation}: {shaft:?} outside {frame:?}"
+        );
+        assert!(
+            shaft.x1 <= child.x0
+                || shaft.x0 >= child.x1
+                || shaft.y1 <= child.y0
+                || shaft.y0 >= child.y1,
+            "{relation}: {shaft:?} hits {child:?}"
+        );
+        if markers == 1 {
+            let caption = document
+                .descendants()
+                .find(|node| node.attribute("class") == Some("edgeLabel"))
+                .unwrap();
+            let text: String = caption
+                .descendants()
+                .filter(roxmltree::Node::is_text)
+                .filter_map(|node| node.text())
+                .collect();
+            assert_eq!(text, "Nested handoff");
+            let background = caption
+                .descendants()
+                .find(|node| node.attribute("class") == Some("background"))
+                .unwrap();
+            let label = rect_bounds(background);
+            assert_eq!(frame.union(label), frame);
+            assert_eq!(label.intersect(child).area(), 0.0);
+        }
     }
 }
 
