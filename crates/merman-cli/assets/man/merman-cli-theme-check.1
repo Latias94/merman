@@ -4,7 +4,7 @@
 .SH NAME
 merman\-cli\-theme\-check \- Validate a v2 document and show its contrast results
 .SH SYNOPSIS
-\fBmerman\-cli theme check\fR [\fB\-\-appearance\fR] [\fB\-\-strict\-contrast\fR] [\fB\-\-json\fR] [\fB\-\-operation\-timeout\-ms\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIFILE\fR>
+\fBmerman\-cli theme check\fR [\fB\-\-appearance\fR] [\fB\-\-strict\-contrast\fR] [\fB\-\-json\fR] [\fB\-\-operation\-timeout\-ms\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIFILE\fR]
 .SH DESCRIPTION
 Validate a v2 document and show its contrast results
 .SH OPTIONS
@@ -32,8 +32,8 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 \fB\-V\fR, \fB\-\-version\fR
 Print version
 .TP
-<\fIFILE\fR>
-Theme document JSON file. Use `\-` for stdin
+[\fIFILE\fR]
+Theme document JSON file. Omit it when piping stdin, or use `\-` to read stdin explicitly
 .SH "OPERATION CONTROL"
 .TP
 \fB\-\-operation\-timeout\-ms\fR \fI<MILLISECONDS>\fR
