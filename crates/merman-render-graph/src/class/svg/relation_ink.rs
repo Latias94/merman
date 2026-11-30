@@ -123,7 +123,7 @@ impl<'a> ClassRelationInk<'a> {
                 bounds.inflate(outset, outset) + origin,
                 self.preferred,
                 GRAPHIC_CONTRAST,
-                |rect| shaft.touches(rect - origin, outset, self.work),
+                &mut |rect| shaft.touches(rect - origin, outset, self.work),
             )?;
         }
         if markers.iter().any(Option::is_some) {
@@ -151,7 +151,7 @@ impl<'a> ClassRelationInk<'a> {
                             rect,
                             self.preferred,
                             GRAPHIC_CONTRAST,
-                            |_| Ok(true),
+                            &mut |_| Ok(true),
                         )?
                         .map(|paint| (paint, rect));
                 }

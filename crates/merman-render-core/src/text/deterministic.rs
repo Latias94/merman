@@ -235,16 +235,15 @@ struct FallibleLineWidth<'a, F> {
     style: &'a TextStyle,
 }
 
-struct MeasuredLineWidth<'a, F, M> {
-    measure: F,
+type MeasureLine<'a, E, M> = dyn FnMut(&str, &TextStyle) -> Result<(f64, M), E> + 'a;
+
+struct MeasuredLineWidth<'a, E, M> {
+    measure: &'a mut MeasureLine<'a, E, M>,
     style: &'a TextStyle,
     final_metrics: Vec<M>,
 }
 
-impl<E, F, M> LineWidthProvider for MeasuredLineWidth<'_, F, M>
-where
-    F: FnMut(&str, &TextStyle) -> Result<(f64, M), E>,
-{
+impl<E, M> LineWidthProvider for MeasuredLineWidth<'_, E, M> {
     type Error = E;
 
     fn width_px(&mut self, text: &str) -> Result<f64, E> {
@@ -327,7 +326,17 @@ pub fn try_measure_wrapped_text_with_line_metrics<E, M>(
     style: &TextStyle,
     max_width: Option<f64>,
     wrap_mode: WrapMode,
-    measure: impl FnMut(&str, &TextStyle) -> Result<(f64, M), E>,
+    mut measure: impl FnMut(&str, &TextStyle) -> Result<(f64, M), E>,
+) -> Result<(WrappedTextLayout, Vec<M>), E> {
+    measure_wrapped_lines(text, style, max_width, wrap_mode, &mut measure)
+}
+
+fn measure_wrapped_lines<E, M>(
+    text: &str,
+    style: &TextStyle,
+    max_width: Option<f64>,
+    wrap_mode: WrapMode,
+    measure: &mut MeasureLine<'_, E, M>,
 ) -> Result<(WrappedTextLayout, Vec<M>), E> {
     let mut width_model = MeasuredLineWidth {
         measure,

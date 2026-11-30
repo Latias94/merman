@@ -133,7 +133,7 @@ impl<'a> RelationshipInk<'a> {
             bounds.inflate(outset, outset),
             self.preferred,
             GRAPHIC_CONTRAST,
-            |rect| shaft.touches(rect, outset, self.work),
+            &mut |rect| shaft.touches(rect, outset, self.work),
         )
     }
 
@@ -150,7 +150,7 @@ impl<'a> RelationshipInk<'a> {
             bounds,
             self.preferred,
             GRAPHIC_CONTRAST,
-            |_| Ok(true),
+            &mut |_| Ok(true),
         )?
         else {
             return Ok(None);

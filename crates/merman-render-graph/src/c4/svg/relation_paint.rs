@@ -112,7 +112,7 @@ impl<'a> BoundarySurfaces<'a> {
             path.bounds().inflate(outset, outset),
             ink.color,
             GRAPHIC_CONTRAST,
-            |rect| {
+            &mut |rect| {
                 self.work.charge_emit_work(path.traversal_units())?;
                 Ok(segments_intersect_rect(path.segments(), rect, outset))
             },
@@ -126,7 +126,7 @@ impl<'a> BoundarySurfaces<'a> {
                     marker_bounds(segment, index == 0, casing),
                     ink.color,
                     GRAPHIC_CONTRAST,
-                    |_| Ok(true),
+                    &mut |_| Ok(true),
                 )?);
             }
         }
@@ -146,7 +146,7 @@ impl<'a> BoundarySurfaces<'a> {
         self.surfaces.sample(
             bounds.inflate(-SHAFT_CLEARANCE, -SHAFT_CLEARANCE),
             &mut samples,
-            |_| Ok(true),
+            &mut |_| Ok(true),
         )?;
         let ink = adapt_ink(ink, &samples, TEXT_CONTRAST);
         let backing = match samples.as_slice() {

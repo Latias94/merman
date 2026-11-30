@@ -132,9 +132,14 @@ impl<'a> CompositeSurfaces<'a> {
         &mut self,
         default_ink: &'ink str,
         bounds: Rect,
-        touches: impl FnMut(Rect) -> Result<bool>,
+        mut touches: impl FnMut(Rect) -> Result<bool>,
     ) -> Result<Option<(&'ink str, Option<Color>)>> {
-        self.ink
-            .paint(&self.stack, bounds, default_ink, GRAPHIC_CONTRAST, touches)
+        self.ink.paint(
+            &self.stack,
+            bounds,
+            default_ink,
+            GRAPHIC_CONTRAST,
+            &mut touches,
+        )
     }
 }

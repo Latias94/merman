@@ -171,7 +171,7 @@ impl<'a> SurfaceStack<'a> {
         let backdrop = if alpha == u8::MAX && opacity == 1.0 {
             Backdrop::new(fill, authored)
         } else {
-            self.sample(contour.rect(), scratch, |_| Ok(true))?;
+            self.sample(contour.rect(), scratch, &mut |_| Ok(true))?;
             let [under] = scratch.as_slice() else {
                 return Ok(false);
             };
@@ -195,7 +195,7 @@ impl<'a> SurfaceStack<'a> {
         &self,
         bounds: Rect,
         samples: &mut Vec<Backdrop>,
-        mut touches: impl FnMut(Rect) -> Result<bool>,
+        touches: &mut dyn FnMut(Rect) -> Result<bool>,
     ) -> Result<()> {
         samples.clear();
         let mut add = |backdrop| {
@@ -249,7 +249,7 @@ impl InkResolver {
         bounds: Rect,
         preferred: &'ink str,
         minimum: f64,
-        touches: impl FnMut(Rect) -> Result<bool>,
+        touches: &mut dyn FnMut(Rect) -> Result<bool>,
     ) -> Result<Option<(&'ink str, Option<Color>)>> {
         surfaces.work.charge_emit_work(1)?;
         if !surfaces.has_authored_surface(bounds) {
@@ -363,7 +363,9 @@ mod tests {
 
         let mut samples = Vec::new();
         stack
-            .sample(Rect::new(5.0, 5.0, 95.0, 95.0), &mut samples, |_| Ok(true))
+            .sample(Rect::new(5.0, 5.0, 95.0, 95.0), &mut samples, &mut |_| {
+                Ok(true)
+            })
             .unwrap();
         assert_eq!(samples.len(), 1);
         assert_eq!(
@@ -372,7 +374,9 @@ mod tests {
         );
 
         let crossing = Rect::new(-5.0, 10.0, 105.0, 90.0);
-        stack.sample(crossing, &mut samples, |_| Ok(true)).unwrap();
+        stack
+            .sample(crossing, &mut samples, &mut |_| Ok(true))
+            .unwrap();
         assert_eq!(samples.len(), 2);
         assert!(
             resolve("#191919", &samples, GRAPHIC_CONTRAST)
@@ -381,7 +385,9 @@ mod tests {
                 .is_some()
         );
 
-        stack.sample(crossing, &mut samples, |_| Ok(false)).unwrap();
+        stack
+            .sample(crossing, &mut samples, &mut |_| Ok(false))
+            .unwrap();
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].opaque_color(), Some(WHITE));
     }

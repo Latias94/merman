@@ -718,7 +718,7 @@ impl<'a> StateTransitionInk<'a> {
             shaft_bounds.inflate(outset, outset) + origin,
             default_ink,
             GRAPHIC_CONTRAST,
-            |rect| shaft.touches(rect - origin, outset, ctx.work_meter),
+            &mut |rect| shaft.touches(rect - origin, outset, ctx.work_meter),
         )?;
         let end = marker
             .map(|rect| {
@@ -727,7 +727,7 @@ impl<'a> StateTransitionInk<'a> {
                     rect + origin,
                     default_ink,
                     GRAPHIC_CONTRAST,
-                    |_| Ok(true),
+                    &mut |_| Ok(true),
                 )
             })
             .transpose()?
