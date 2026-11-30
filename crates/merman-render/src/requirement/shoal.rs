@@ -134,9 +134,9 @@ pub(super) fn layout(
     )?;
     if let Some(execution) = fit_execution {
         let width = (execution.container_width - 2.0 * viewport_x_outset).max(1.0);
-        // Reflow can change the routes and expose a caption outside the card span. Allow
-        // a second pass to account for that measured overhang, keeping only narrower results.
-        for _ in 0..2 {
+        // Reflow can move a caption farther outside the card span as its edge follows
+        // the narrower rank. Recheck the measured overhang within a bounded trial count.
+        for _ in 0..5 {
             let caps = crowded_rank_widths(&solved, width, &mut work)?;
             let mut trial = work.try_vec_with_capacity(caps.len())?;
             for (index, cap) in caps {
@@ -277,10 +277,8 @@ fn crowded_rank_widths(
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(left, right), node| {
             (left.min(node.x), right.max(node.x + node.width))
         });
-    // Card widths shrink around centered contacts. Reserve the larger exterior inset on
-    // both sides so reflow has room to draw captions beyond either end of the card span.
-    let overhang = left.max(solved.bounds.width - right).max(0.0);
-    let width = (width - 2.0 * overhang).max(1.0);
+    let overhang = left.max(0.0) + (solved.bounds.width - right).max(0.0);
+    let width = (width - overhang).max(1.0);
     let comparisons = count
         .checked_ilog2()
         .map_or(0, |levels| levels as usize + 1);
@@ -329,4 +327,41 @@ fn crowded_rank_widths(
         }
     }
     Ok(caps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_layout_shoal::Rect;
+
+    #[test]
+    fn a_one_sided_caption_consumes_its_actual_overhang_once() {
+        for x in [0.0, 200.0] {
+            let solved = SolvedGraph {
+                nodes: vec![Rect {
+                    x,
+                    y: 0.0,
+                    width: 300.0,
+                    height: 60.0,
+                }],
+                node_ranks: vec![0],
+                groups: Vec::new(),
+                edges: Vec::new(),
+                border_stitches: Vec::new(),
+                direction: Direction::Down,
+                bounds: Size {
+                    width: 500.0,
+                    height: 60.0,
+                },
+            };
+            let meter = Arc::new(OperationWorkMeter::new(
+                crate::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
+            ));
+            let mut work = OperationLayoutWorkControl::new(meter);
+            assert_eq!(
+                crowded_rank_widths(&solved, 404.0, &mut work).unwrap(),
+                [(0, 204.0)]
+            );
+        }
+    }
 }

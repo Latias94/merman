@@ -493,17 +493,14 @@ pub fn render_block_diagram_svg_model_with_theme(
         }
         let _ = write!(
             out,
-            r#"#{} .label{{font-family:{};color:{};}}#{} p{{margin:0;}}#{} .label text,#{} span,#{} p{{fill:{};color:{};}}"#,
-            diagram_id,
-            font_family,
-            node_text_color,
-            diagram_id,
-            diagram_id,
-            diagram_id,
-            diagram_id,
-            node_text_color,
-            node_text_color
+            r#"#{} .label{{font-family:{};color:{};}}#{} p{{margin:0;}}#{} .label text,#{} span"#,
+            diagram_id, font_family, node_text_color, diagram_id, diagram_id, diagram_id
         );
+        // A paragraph in a Shoal node label inherits the resolved span's ink.
+        if !options.shoal {
+            let _ = write!(out, ",#{diagram_id} p");
+        }
+        let _ = write!(out, "{{fill:{node_text_color};color:{node_text_color};}}");
         out.checkpoint()?;
         let _ = write!(
             out,

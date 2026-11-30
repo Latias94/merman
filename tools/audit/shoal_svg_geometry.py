@@ -556,33 +556,55 @@ def interior_crossing(first, second, work, *, angular_tolerance=EPSILON):
 class Fill:
     """One SVG fill with one winding rule, including implicitly closed subpaths."""
 
-    def __init__(self, contours, rule="nonzero"):
+    def __init__(self, contours, rule="nonzero", *, interior_boxes=()):
         self.contours = tuple(tuple(points) for points in contours if len(points) >= 3)
         self.evenodd = rule == "evenodd"
         self.approximation = 0.0
         self.box = bounds(p for contour in self.contours for p in contour) if self.contours else None
+        self.interior_boxes = interior_boxes
         self.sides = tuple((a, b, bounds((a, b))) for contour in self.contours
                            for a, b in pairwise((*contour, contour[0])) if a != b)
 
     def contains(self, point, work, boundary=True):
+        side = self.classify(point, work)
+        return side > 0 or (side == 0 and boundary)
+
+    def covers_box(self, box):
+        return any(x0 + EPSILON < box[0] and y0 + EPSILON < box[1]
+                   and x1 - EPSILON > box[2] and y1 - EPSILON > box[3]
+                   for x0, y0, x1, y1 in self.interior_boxes)
+
+    def classify(self, point, work):
+        """Classify a point as interior (1), boundary (0), or exterior (-1)."""
         x, y = point
-        if self.box is None or not boxes_touch((x, y, x, y), self.box, EPSILON):
-            return False
+        box = x, y, x, y
+        if self.box is None or not boxes_touch(box, self.box, EPSILON):
+            return -1
+        if self.covers_box(box):
+            return 1
         work.charge(len(self.sides))
-        if any(boxes_touch((x, y, x, y), box, EPSILON) and distance_to_segment(point, a, b) <= EPSILON
-               for a, b, box in self.sides):
-            # Tiled cutouts may share an internal seam where both sides are outside.
-            step = 4 * EPSILON
-            tests = (self.winding_at(x + dx, y + dy, work) for dx in (-step, step) for dy in (-step, step))
-            return any(tests) if boundary else all(tests)
-        return self.winding_at(x, y, work)
+        winding = 0
+        for a, b, side in self.sides:
+            if boxes_touch(box, side, EPSILON) and distance_to_segment(point, a, b) <= EPSILON:
+                # Adjacent fill tiles can share a seam wholly inside or outside the fill.
+                step = 4 * EPSILON
+                taps = sum(self.winding_at(x + dx, y + dy, work)
+                           for dx in (-step, step) for dy in (-step, step))
+                return 1 if taps == 4 else 0 if taps else -1
+            winding += self.side_winding(x, y, a, b)
+        return 1 if self.filled(winding) else -1
 
     def winding_at(self, x, y, work):
         work.charge(len(self.sides))
-        winding = 0
-        for a, b, _ in self.sides:
-            if (a[1] > y) != (b[1] > y) and x < lerp(a, b, (y - a[1]) / (b[1] - a[1]))[0]:
-                winding += 1 if b[1] > a[1] else -1
+        return self.filled(sum(self.side_winding(x, y, a, b) for a, b, _ in self.sides))
+
+    @staticmethod
+    def side_winding(x, y, a, b):
+        if (a[1] > y) != (b[1] > y) and x < lerp(a, b, (y - a[1]) / (b[1] - a[1]))[0]:
+            return 1 if b[1] > a[1] else -1
+        return 0
+
+    def filled(self, winding):
         return winding % 2 != 0 if self.evenodd else winding != 0
 
 
@@ -596,6 +618,8 @@ def line_sections(a, b, fills, work):
         return
     cuts = {0.0, 1.0}
     for fill in shapes:
+        if fill.covers_box(box):
+            continue
         work.charge(len(fill.sides))
         for p, q, side_box in fill.sides:
             if not boxes_touch(box, side_box, EPSILON):
@@ -627,10 +651,7 @@ def contour_runs(path, fill, work):
         if math.dist(a, b) <= EPSILON:
             continue
         for p, q, shapes in line_sections(a, b, (fill,), work):
-            middle = lerp(p, q, .5)
-            side = -1
-            if shapes and fill.contains(middle, work):
-                side = 1 if fill.contains(middle, work, boundary=False) else 0
+            side = fill.classify(lerp(p, q, .5), work) if shapes else -1
             if not runs or runs[-1][0] != side:
                 runs.append((side, [p]))
             runs[-1][1].append(q)

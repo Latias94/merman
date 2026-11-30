@@ -43,8 +43,8 @@ impl SvgIdRebase {
             &mut |elements, _| execution.preflight_svg_element_count(elements),
         )?;
         let mut cadence = RebaseCadence::new(execution);
-        let ids = collect_ids(&svg, &mut cadence)?;
-        if ids.is_empty() {
+        let (ids, structural_href) = collect_ids(&svg, &mut cadence)?;
+        if ids.is_empty() && !structural_href {
             return Ok(svg);
         }
 
@@ -110,21 +110,41 @@ impl CollectedIds {
         self.ids.contains(id)
     }
 
-    fn href_target<'a>(&self, value: &'a str) -> Option<(&'a str, &'a str, &'a str)> {
-        // Fragment-only navigation can point to an anchor in the embedding page.
-        let fragment = value.trim_ascii_start().strip_prefix('#')?;
-        let id = fragment.trim_ascii_end();
-        self.contains_id(id).then(|| {
-            let before_id = &value[..value.len() - fragment.len()];
-            (before_id, id, &fragment[id.len()..])
-        })
+    fn href_target<'a>(
+        &self,
+        value: &'a str,
+        preserve_host_anchor: bool,
+    ) -> Option<(&'a str, &'a str, &'a str)> {
+        let (before, id, after) = href_fragment(value)?;
+        (!preserve_host_anchor || self.contains_id(id)).then_some((before, id, after))
     }
 }
 
-fn collect_ids(svg: &str, cadence: &mut RebaseCadence<'_>) -> Result<CollectedIds> {
+fn href_fragment(value: &str) -> Option<(&str, &str, &str)> {
+    let fragment = value.trim_ascii_start().strip_prefix('#')?;
+    let id = fragment.trim_ascii_end();
+    (!id.is_empty()).then(|| {
+        let before = &value[..value.len() - fragment.len()];
+        (before, id, &fragment[id.len()..])
+    })
+}
+
+fn preserves_host_anchor(start: &BytesStart<'_>) -> bool {
+    // Navigation can point at an anchor in the embedding document. Structural hrefs are local.
+    start.local_name().as_ref().eq_ignore_ascii_case("a")
+}
+
+fn is_href(name: &str) -> bool {
+    name.rsplit(':')
+        .next()
+        .is_some_and(|local| local.eq_ignore_ascii_case("href"))
+}
+
+fn collect_ids(svg: &str, cadence: &mut RebaseCadence<'_>) -> Result<(CollectedIds, bool)> {
     let mut reader = Reader::from_str(svg);
     reader.config_mut().check_end_names = true;
     let mut ids = BTreeSet::new();
+    let mut structural_href = false;
 
     loop {
         cadence.tick()?;
@@ -133,7 +153,7 @@ fn collect_ids(svg: &str, cadence: &mut RebaseCadence<'_>) -> Result<CollectedId
         let event = event.map_err(|error| rebase_error(format!("invalid SVG XML: {error}")))?;
         match event {
             Event::Start(start) | Event::Empty(start) => {
-                collect_start_id(&start, &mut ids, cadence)?;
+                collect_start_id(&start, &mut ids, &mut structural_href, cadence)?;
             }
             Event::Eof => break,
             _ => {}
@@ -141,19 +161,27 @@ fn collect_ids(svg: &str, cadence: &mut RebaseCadence<'_>) -> Result<CollectedId
     }
 
     cadence.checkpoint()?;
-    Ok(CollectedIds { ids })
+    Ok((CollectedIds { ids }, structural_href))
 }
 
 fn collect_start_id(
     start: &BytesStart<'_>,
     ids: &mut BTreeSet<String>,
+    structural_href: &mut bool,
     cadence: &mut RebaseCadence<'_>,
 ) -> Result<()> {
+    let check_fragments = !*structural_href && !preserves_host_anchor(start);
     for attribute in start.attributes().with_checks(true) {
         cadence.tick()?;
         let attribute =
             attribute.map_err(|error| rebase_error(format!("invalid SVG attribute: {error}")))?;
         if attribute.key.as_ref() != "id" {
+            if check_fragments && is_href(attribute.key.as_ref()) {
+                let value = attribute
+                    .normalized_value(XmlVersion::Implicit1_0)
+                    .map_err(|error| rebase_error(format!("invalid href value: {error}")))?;
+                *structural_href |= href_fragment(&value).is_some();
+            }
             continue;
         }
         let id = attribute
@@ -403,6 +431,7 @@ fn project_start(
 ) -> Result<()> {
     let start_name = start.name();
     let name = start_name.as_ref();
+    let preserve_host_anchor = preserves_host_anchor(start);
     output.add(1);
     output.add(name.len());
     for attribute in start.attributes().with_checks(true) {
@@ -415,7 +444,15 @@ fn project_start(
             .map_err(|error| rebase_error(format!("invalid attribute value: {error}")))?;
         output.add(1 + key.len() + 2);
         let mut escaped = ProjectedTextCounter::xml_attribute(output);
-        rewrite_attribute_to(key, &value, ids, prefix, &mut escaped, cadence)?;
+        rewrite_attribute_to(
+            key,
+            &value,
+            ids,
+            prefix,
+            preserve_host_anchor,
+            &mut escaped,
+            cadence,
+        )?;
         output.add(1);
     }
     output.add(if empty { 2 } else { 1 });
@@ -537,6 +574,7 @@ fn rewrite_start(
 ) -> Result<BytesStart<'static>> {
     let name = start.name().as_ref().to_owned();
     let mut rewritten = BytesStart::new(name);
+    let preserve_host_anchor = preserves_host_anchor(&start);
     for attribute in start.attributes().with_checks(true) {
         cadence.tick()?;
         let attribute =
@@ -545,7 +583,7 @@ fn rewrite_start(
         let value = attribute
             .normalized_value(XmlVersion::Implicit1_0)
             .map_err(|error| rebase_error(format!("invalid attribute value: {error}")))?;
-        let value = rewrite_attribute(key, &value, ids, prefix, cadence)?;
+        let value = rewrite_attribute(key, &value, ids, prefix, preserve_host_anchor, cadence)?;
         rewritten.push_attribute((key, value.as_str()));
     }
     Ok(rewritten)
@@ -556,10 +594,19 @@ fn rewrite_attribute(
     value: &str,
     ids: &CollectedIds,
     prefix: &str,
+    preserve_host_anchor: bool,
     cadence: &mut RebaseCadence<'_>,
 ) -> Result<String> {
     let mut output = String::new();
-    rewrite_attribute_to(qualified_name, value, ids, prefix, &mut output, cadence)?;
+    rewrite_attribute_to(
+        qualified_name,
+        value,
+        ids,
+        prefix,
+        preserve_host_anchor,
+        &mut output,
+        cadence,
+    )?;
     Ok(output)
 }
 
@@ -568,6 +615,7 @@ fn rewrite_attribute_to<W: fmt::Write>(
     value: &str,
     ids: &CollectedIds,
     prefix: &str,
+    preserve_host_anchor: bool,
     output: &mut W,
     cadence: &mut RebaseCadence<'_>,
 ) -> Result<()> {
@@ -584,7 +632,7 @@ fn rewrite_attribute_to<W: fmt::Write>(
                 write_rebased(output, value)?;
             }
         }
-        "href" => write_rebased_href(value, ids, prefix, output, cadence)?,
+        "href" => write_rebased_href(value, ids, prefix, preserve_host_anchor, output, cadence)?,
         name if is_svg_idref_attribute(name) => {
             for (index, id) in value.split_ascii_whitespace().enumerate() {
                 cadence.tick()?;
@@ -604,10 +652,11 @@ fn write_rebased_href<W: fmt::Write>(
     value: &str,
     ids: &CollectedIds,
     prefix: &str,
+    preserve_host_anchor: bool,
     output: &mut W,
     cadence: &mut RebaseCadence<'_>,
 ) -> Result<()> {
-    if let Some((before_id, id, after_id)) = ids.href_target(value) {
+    if let Some((before_id, id, after_id)) = ids.href_target(value, preserve_host_anchor) {
         write_rebased(output, before_id)?;
         write_rebased_reference(prefix, id, output, cadence)?;
         write_rebased(output, after_id)
@@ -1077,7 +1126,7 @@ fn serialize_selector_attribute_ident_to<W: fmt::Write>(
         }
         Some("id") => serialize_rebased_identifier(prefix, value, output, context, cadence),
         Some("href" | "xlink:href") => {
-            if let Some((before_id, id, after_id)) = ids.href_target(value) {
+            if let Some((before_id, id, after_id)) = ids.href_target(value, true) {
                 serialize_name_with_checkpoints(before_id, output, cadence, context)?;
                 serialize_rebased_identifier(prefix, id, output, context, cadence)?;
                 serialize_name_with_checkpoints(after_id, output, cadence, context)
@@ -1142,7 +1191,9 @@ fn rewrite_selector_attribute_value_to<W: fmt::Write>(
     match attribute_name {
         Some("id") if operator.preserves_id_value() => write_rebased(output, value)?,
         Some("id") => write_rebased_reference(prefix, value, output, cadence)?,
-        Some("href" | "xlink:href") => write_rebased_href(value, ids, prefix, output, cadence)?,
+        Some("href" | "xlink:href") => {
+            write_rebased_href(value, ids, prefix, true, output, cadence)?
+        }
         Some(name) if is_svg_idref_attribute(name) => {
             for (index, id) in value.split_ascii_whitespace().enumerate() {
                 cadence.tick()?;
@@ -1327,6 +1378,46 @@ mod tests {
                     .any(|node| node.attribute("id") == Some(id))
             );
         }
+    }
+
+    #[test]
+    fn idless_diagram_rebases_structural_fragments_and_preserves_navigation() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><defs><linearGradient href="#missing"/><pattern href="base.svg#pattern"/></defs><use href="#host" xlink:href=" #missing "/><feImage href="&#35;missing"/><text><textPath href="#missing"/></text><a href="#host"/></svg>"##;
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let rendered = SvgIdRebase::new("diagram")
+            .apply(Cow::Borrowed(svg), SvgValidation::new(&meter))
+            .unwrap();
+        let document = roxmltree::Document::parse(&rendered).unwrap();
+        for (tag, href) in [
+            ("linearGradient", "#diagram-missing"),
+            ("pattern", "base.svg#pattern"),
+            ("use", "#diagram-host"),
+            ("feImage", "#diagram-missing"),
+            ("textPath", "#diagram-missing"),
+            ("a", "#host"),
+        ] {
+            let element = document
+                .descendants()
+                .find(|node| node.has_tag_name(tag))
+                .unwrap();
+            assert_eq!(element.attribute("href"), Some(href), "{tag}");
+            if tag == "use" {
+                assert_eq!(
+                    element.attribute(("http://www.w3.org/1999/xlink", "href")),
+                    Some(" #diagram-missing ")
+                );
+            }
+        }
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxSvgBytes, rendered.len() - 1)
+            .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        assert!(rendered.len() - 1 >= svg.len());
+        assert!(
+            SvgIdRebase::new("diagram")
+                .apply(Cow::Borrowed(svg), SvgValidation::new(&meter))
+                .is_err()
+        );
     }
 
     #[test]

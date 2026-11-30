@@ -13,7 +13,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from functools import lru_cache
-from itertools import accumulate, chain, combinations, pairwise, product
+from itertools import accumulate, chain, combinations, islice, pairwise, product
 import json
 import math
 import os
@@ -557,6 +557,26 @@ def shape_paths(element, matrix, work, *, style=None):
     return geo.polylines(geo.parse_path(d, matrix, work))
 
 
+def painted_fill(item, work, *, style=None):
+    paths = shape_paths(item.element, item.matrix, work, style=style)
+    interior = []
+    if paths and item.tag == "rect":
+        # In a rounded rectangle the segments joining adjacent arc endpoints lie inside
+        # the fill. Each central strip stays inside even after flattening the corner arcs.
+        a, b, c, d, _, _ = item.matrix
+        if (a and d and b == c == 0) or (b and c and a == d == 0):
+            box = rect_box(item.element)
+            x0, y0, x1, y1 = box
+            rx, ry = rect_radii(item.element, box, style=style)
+            if not rx or not ry:
+                rx = ry = 0
+            for inner in ((x0 + rx, y0, x1 - rx, y1), (x0, y0 + ry, x1, y1 - ry)):
+                if inner[0] < inner[2] and inner[1] < inner[3]:
+                    interior.append(geo.bounds(geo.transform_point(item.matrix, point)
+                                               for point in geo.rectangle(inner)))
+    return geo.Fill(paths, item.paint["fill-rule"], interior_boxes=tuple(dict.fromkeys(interior)))
+
+
 def edge_subpaths(item, work):
     element = item.element
     if item.tag == "path":
@@ -1015,8 +1035,7 @@ class Scene:
             if item.geometry_gap:
                 return None
             try:
-                paths = shape_paths(item.element, item.matrix, self.work)
-                self.shapes[item] = geo.Fill(paths, item.paint["fill-rule"])
+                self.shapes[item] = painted_fill(item, self.work)
             except geo.GeometryError:
                 self.shapes[item] = None
         return self.shapes[item]
@@ -2071,7 +2090,7 @@ def audit_outline(scene, parts):
         return None
     if item.tag == "rect" and any(item.local.get(axis) != item.element.get(axis) for axis in ("rx", "ry")):
         try:
-            shape = geo.Fill(shape_paths(item.element, item.matrix, scene.work, style=item.local))
+            shape = painted_fill(item, scene.work, style=item.local)
         except geo.GeometryError:
             return None
     fill = known_product(paint_alpha(item.paint["fill"]), opacity(item.paint["fill-opacity"]), item.opacity)
@@ -3154,6 +3173,8 @@ def painted_chains(scene, edge):
         return None
     period = tuple(accumulate(pattern))
     phase = offset % period[-1]
+    if phase >= period[-1]:
+        phase = 0.0
     ink = []
     for path in geo.polylines(edge.subpaths):
         index = bisect_right(period, phase)
@@ -3980,6 +4001,32 @@ def contrast_backdrop(scene, surfaces, point, before):
     return color
 
 
+def contrast_backdrops_for_path(scene, surfaces, path, before):
+    def midpoints():
+        for a, b in pairwise(path):
+            scene.work.charge()
+            if math.dist(a, b) > geo.EPSILON:
+                yield geo.lerp(a, b, .5)
+
+    points = midpoints()
+    while samples := tuple(islice(points, 32)):
+        box = geo.bounds(samples)
+        color = composite_rgb(scene.canvas, None)
+        for item, shape, fill in surfaces:
+            if item.order >= before:
+                yield color
+                break
+            scene.work.charge()
+            if not geo.boxes_touch(box, shape.box, geo.EPSILON):
+                continue
+            if item.clips or not shape.covers_box(box):
+                yield from (contrast_backdrop(scene, surfaces, point, before) for point in samples)
+                break
+            color = composite_rgb(fill, color)
+        else:
+            yield color
+
+
 def check_contrast(scene, bodies):
     report, work = scene.report, scene.work
     surfaces = contrast_surfaces(scene, bodies)
@@ -4035,11 +4082,7 @@ def check_contrast(scene, bodies):
             continue
         ratios = []
         for path in edge.chains:
-            for a, b in pairwise(path):
-                work.charge()
-                if math.dist(a, b) <= geo.EPSILON:
-                    continue
-                surface = contrast_backdrop(scene, surfaces, geo.lerp(a, b, .5), item.order)
+            for surface in contrast_backdrops_for_path(scene, surfaces, path, item.order):
                 if surface is not None:
                     ratios.append(contrast(composite_rgb(stroke, surface), surface))
         if ratios:

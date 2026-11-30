@@ -110,6 +110,28 @@ class AuditTest(unittest.TestCase):
         self.assertAlmostEqual(aesthetic.contrast((0, 0, 1), (0, 0, 0)), 2.444)
         self.assertAlmostEqual(aesthetic.contrast((1, 1, 1), (0, 0, 0)), 21)
 
+    def test_nested_rounded_containers_and_curved_edges_fit_the_audit_budget(self):
+        groups = []
+        for i in range(6):
+            margin = i * 12
+            groups.append(f'<g data-et="cluster" data-id="cluster-{i}"><rect x="{margin}" y="{margin}" '
+                          f'width="{980 - 2 * margin}" height="{850 - 2 * margin}" rx="12" fill="#eee"/>')
+        nodes, edges = [], []
+        for i in range(40):
+            y = 180 + i * 9
+            source, target = f"a{i}", f"b{i}"
+            nodes.extend((node_rect(source, 104, y - 4, 16, 8), node_rect(target, 860, y + 16, 16, 8)))
+            edges.append(edge(f"edge-{i}", f"M120 {y} C200 {y - 110} 290 {y + 130} 860 {y + 20}",
+                              f'data-source="{source}" data-target="{target}"'))
+        meter = aesthetic.geo.Work(remaining=500_000)
+        with patch.object(aesthetic.geo, "Work", return_value=meter):
+            report = self.audit("".join((*groups, *nodes, "</g>" * 6, *edges)),
+                                'style="background:#fff" viewBox="0 0 980 850"')
+        self.assertIsNone(report["failure"])
+        self.assertEqual(report["coverage"]["A14"]["checks"]["container_crossings"]["evaluated"], 240)
+        self.assertEqual(report["coverage"]["A17"]["checks"]["edge_contrast"]["evaluated"], 40)
+        self.assertFalse([issue for issue in report["issues"] if issue["rule"] in ("A14", "A17")])
+
     def test_a17_uses_shoal_sketch_surface_and_html_title_selectors(self):
         styles = ('<style>#diagram .nodeLabel{color:#e5ecf6;}'
                   '#diagram .usecase-element .usecase-sketch-shape{fill:#18202c;}'
@@ -353,6 +375,23 @@ class AuditTest(unittest.TestCase):
             second = edge("beta", "M100 10 L0 40", f'data-source="b" data-target="a" stroke-dasharray="10 90" '
                           f'stroke-dashoffset="{offset}"')
             self.assertEqual("REDUNDANT_SIBLING_CROSSING" in self.codes(nodes + first + second), expected)
+
+    def test_dash_offset_rounding_to_the_period_keeps_node_and_sibling_audits(self):
+        nodes = node_rect("a", -10, 0, 10, 30) + node_rect("b", 100, 0, 10, 30)
+        nodes += node_rect("obstacle", 20, 5, 15, 10)
+        host = edge("plain", "M0 10 H100", 'data-source="a" data-target="b"')
+
+        def run(offset):
+            dashed = edge("dashed", "M0 0 L100 20", 'data-source="a" data-target="b" '
+                          f'stroke-dasharray="5 5" stroke-dashoffset="{offset}"')
+            return self.audit(nodes + host + dashed)
+
+        regular, tiny = run("0"), run("-1e-20")
+        for rule, check in (("A05", "edge_through_node"), ("A18", "sibling_crossing")):
+            record = tiny["coverage"][rule]["checks"][check]
+            self.assertGreater(record["evaluated"], 0)
+            self.assertEqual(record, regular["coverage"][rule]["checks"][check])
+        self.assertEqual(tiny["issues"], regular["issues"])
 
     def test_full_node_clearance_cannot_satisfy_a_missing_declared_witness(self):
         diagram = node_rect("other", 40, 20, 20, 20) + edge("route", "M0 0 H100")

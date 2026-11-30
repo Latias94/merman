@@ -96,6 +96,17 @@ fn shoal_block_adapts_leaf_and_composite_text_to_authored_opaque_fills() {
         );
         let svg = render_block_svg_from_text(&source);
         let document = roxmltree::Document::parse(&svg).unwrap();
+        if html {
+            let id = document.root_element().attribute("id").unwrap();
+            let css = block_stylesheet_text(&svg);
+            assert!(css.contains(&format!("#{id} p{{margin:0;}}")));
+            assert!(!css.contains(&format!("#{id} p{{fill:")));
+            assert!(
+                document
+                    .descendants()
+                    .any(|node| node.has_tag_name("p") && node.text() == Some("Direct"))
+            );
+        }
         let style_of = |id| {
             let node = document
                 .descendants()

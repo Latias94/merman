@@ -1282,6 +1282,47 @@ fn block_edge_label_fallback_keeps_the_real_mermaid_background_owner() {
     );
 }
 
+#[cfg(all(feature = "diagram-block", feature = "layout-shoal", feature = "png"))]
+#[test]
+fn block_html_paragraph_rasterizes_with_adaptive_ink() {
+    let source = concat!(
+        "---\nconfig:\n  layout: shoal\n  htmlLabels: true\n---\n",
+        "block\nA[\"WHITE TEXT\"]\nstyle A fill:#101827\n",
+    );
+    let svg = render_resvg_safe_with_options("block-dark-label", source, false, None);
+    let session = merman_render::environment::RenderEnvironment::deterministic()
+        .begin_session()
+        .unwrap();
+    let svg = merman_render::svg::finalize_resvg_svg(&svg, &session).unwrap();
+    let png = merman::svg::export::svg_to_png(
+        &svg,
+        &merman::svg::export::RasterOptions::default().with_scale(2.0),
+    )
+    .unwrap();
+    let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
+    let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buffer).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    let mut bright_inside_card = 0;
+    for row in buffer[..info.buffer_size()].chunks_exact(info.width as usize * 4) {
+        let (pixels, _) = row.as_chunks::<4>();
+        let is_card = |pixel: &[u8; 4]| *pixel == [16, 24, 39, 255];
+        if let (Some(left), Some(right)) = (
+            pixels.iter().position(is_card),
+            pixels.iter().rposition(is_card),
+        ) {
+            bright_inside_card += pixels[left..right]
+                .iter()
+                .filter(|&&[r, g, b, a]| r >= 220 && g >= 220 && b >= 220 && a == 255)
+                .count();
+        }
+    }
+    assert!(
+        bright_inside_card > 20,
+        "missing light label ink inside the dark Block card"
+    );
+}
+
 #[test]
 fn boundary_fixtures_render_typed_resvg_safe() {
     let fixtures = boundary_fixture_paths();

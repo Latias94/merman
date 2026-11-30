@@ -1064,8 +1064,12 @@ pub struct MeasuredRequirementNode {
 }
 
 #[cfg(feature = "layout-shoal")]
-fn card_text_width(card_width: f64) -> i64 {
-    (card_width - REQUIREMENT_BOX_PADDING).floor().max(1.0) as i64
+fn card_text_width(card_width: f64, font_size: f64) -> i64 {
+    // Keep room for multiple full-em glyphs before inserting emergency wrap points.
+    (card_width - REQUIREMENT_BOX_PADDING)
+        .floor()
+        .max((font_size * 3.0).ceil())
+        .max(1.0) as i64
 }
 
 impl MeasuredRequirementNode {
@@ -1081,9 +1085,9 @@ impl MeasuredRequirementNode {
         if self.width <= card_width {
             return Ok(None);
         }
-        let limit = card_text_width(card_width);
         let typography = &self.label.typography;
         let styles = typography.apply_to(styles);
+        let limit = card_text_width(card_width, styles.html_regular.font_size);
         let mut rows = Vec::new();
         rows.try_reserve_exact(self.label.lines.len())
             .map_err(|_| Error::LayoutAllocationFailed { backend: "shoal" })?;
