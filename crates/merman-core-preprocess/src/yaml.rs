@@ -474,8 +474,8 @@ fn project_yaml_capture(
     control: &OperationControl,
 ) -> OperationControlResult<YamlValueCapture> {
     #[cfg(feature = "yaml-editor")]
-    let (keys, rewrite_safe) = builder.take_capture();
-    let value = builder.finish_controlled(control)?;
+    let (keys, mut rewrite_safe) = builder.take_capture();
+    let mut value = builder.finish_controlled(control)?;
     #[cfg(feature = "yaml-editor")]
     let insert_order = capture
         .insert_order
@@ -490,18 +490,27 @@ fn project_yaml_capture(
             {
                 *insert_order.output = Some(YamlInsertOrder::NoRoutes);
             }
-            return Ok((YamlCollectionText::new(), None));
+            return Ok(Some((YamlCollectionText::new(), None)));
         }
+        let mut remaining_json_bytes = builder.materialization_budget;
         #[cfg(feature = "yaml-editor")]
         if let Some(document) = capture.ordered_document
             && let Some(root) = builder.root
         {
-            *document = write_ordered_yaml_json(&builder.arena, root, control)?;
+            let Some(json) =
+                builder.project_ordered_json(root, &mut remaining_json_bytes, control)?
+            else {
+                return Ok(None);
+            };
+            *document = json;
         }
-        let collection_text = if capture.collection_text_keys.is_empty() {
-            YamlCollectionText::new()
-        } else {
-            builder.capture_collection_text(capture.collection_text_keys, control)?
+        let Some(collection_text) = builder.capture_collection_text(
+            capture.collection_text_keys,
+            &mut remaining_json_bytes,
+            control,
+        )?
+        else {
+            return Ok(None);
         };
         #[cfg(feature = "yaml-editor")]
         if let Some(insert_order) = insert_order
@@ -538,10 +547,21 @@ fn project_yaml_capture(
             capture.inline_grid_nonfinite,
             control,
         )?;
-        Ok((collection_text, grid_placements))
+        Ok(Some((collection_text, grid_placements)))
     })();
     let (collection_text, grid_placements) = match captured {
-        Ok(text) => text,
+        Ok(Some(captured)) => captured,
+        Ok(None) => {
+            let error = Err("YAML ordered JSON exceeds the safe projection budget".to_owned());
+            if let Ok(discarded) = std::mem::replace(&mut value, error) {
+                drop_value_nonrecursive(discarded);
+            }
+            #[cfg(feature = "yaml-editor")]
+            {
+                rewrite_safe = false;
+            }
+            (YamlCollectionText::new(), None)
+        }
         Err(cancelled) => {
             if let Ok(value) = value {
                 drop_value_nonrecursive(value);
@@ -1167,11 +1187,15 @@ impl YamlValueBuilder {
     fn capture_collection_text(
         &self,
         allowed_keys: &[&'static str],
+        remaining_bytes: &mut usize,
         control: &OperationControl,
-    ) -> OperationControlResult<YamlCollectionText> {
+    ) -> OperationControlResult<Option<YamlCollectionText>> {
         let mut text = YamlCollectionText::new();
+        if allowed_keys.is_empty() {
+            return Ok(Some(text));
+        }
         let Some(YamlNode::Mapping(entries)) = self.root.map(|root| &self.arena[root.0]) else {
-            return Ok(text);
+            return Ok(Some(text));
         };
         for (index, (key, node)) in entries.iter().enumerate() {
             if index.is_multiple_of(64) {
@@ -1187,16 +1211,39 @@ impl YamlValueBuilder {
                     }
                     if allowed == key.as_str() {
                         // Preserve authored order through aliases and nested objects.
-                        text.insert(
-                            allowed,
-                            write_ordered_yaml_json(&self.arena, *node, control)?,
-                        );
+                        let Some(json) =
+                            self.project_ordered_json(*node, remaining_bytes, control)?
+                        else {
+                            return Ok(None);
+                        };
+                        text.insert(allowed, json);
                         break;
                     }
                 }
             }
         }
-        Ok(text)
+        Ok(Some(text))
+    }
+
+    fn project_ordered_json(
+        &self,
+        root: NodeId,
+        remaining_bytes: &mut usize,
+        control: &OperationControl,
+    ) -> OperationControlResult<Option<String>> {
+        let mut output = String::new();
+        if !append_ordered_yaml_json(
+            &self.arena,
+            JsonTask::Visit(root),
+            &mut output,
+            *remaining_bytes,
+            self.max_nesting_depth,
+            control,
+        )? {
+            return Ok(None);
+        }
+        *remaining_bytes -= output.len();
+        Ok(Some(output))
     }
 
     #[cfg(feature = "yaml-editor")]
@@ -1240,7 +1287,7 @@ impl YamlValueBuilder {
             }
         }
         let mut json = String::from("{");
-        let written = append_ordered_yaml_json::<true>(
+        let written = append_ordered_yaml_json(
             &self.arena,
             JsonTask::Mapping(JsonMappingEntries::Projected(projected.iter()), false),
             &mut json,
@@ -1325,24 +1372,7 @@ impl<'a> Iterator for JsonMappingEntries<'a> {
     }
 }
 
-fn write_ordered_yaml_json(
-    arena: &[YamlNode],
-    root: NodeId,
-    control: &OperationControl,
-) -> OperationControlResult<String> {
-    let mut output = String::new();
-    append_ordered_yaml_json::<false>(
-        arena,
-        JsonTask::Visit(root),
-        &mut output,
-        usize::MAX,
-        usize::MAX,
-        control,
-    )?;
-    Ok(output)
-}
-
-fn append_ordered_yaml_json<'a, const BOUNDED: bool>(
+fn append_ordered_yaml_json<'a>(
     arena: &'a [YamlNode],
     first: JsonTask<'a>,
     output: &mut String,
@@ -1353,8 +1383,7 @@ fn append_ordered_yaml_json<'a, const BOUNDED: bool>(
     let mut tasks = vec![first];
     let mut steps = 0usize;
     while let Some(task) = tasks.pop() {
-        if BOUNDED
-            && tasks.len() >= max_depth
+        if tasks.len() >= max_depth
             && matches!(&task, JsonTask::Mapping(..) | JsonTask::Sequence(..))
         {
             return Ok(false);
@@ -1369,7 +1398,7 @@ fn append_ordered_yaml_json<'a, const BOUNDED: bool>(
                     value: Value::String(value),
                     ..
                 } => {
-                    if !append_json_string::<BOUNDED>(output, value, max_bytes, control)? {
+                    if !append_json_string(output, value, max_bytes, control)? {
                         return Ok(false);
                     }
                 }
@@ -1404,7 +1433,7 @@ fn append_ordered_yaml_json<'a, const BOUNDED: bool>(
                     if comma {
                         output.push(',');
                     }
-                    if !append_json_string::<BOUNDED>(output, key, max_bytes, control)? {
+                    if !append_json_string(output, key, max_bytes, control)? {
                         return Ok(false);
                     }
                     output.push(':');
@@ -1415,7 +1444,7 @@ fn append_ordered_yaml_json<'a, const BOUNDED: bool>(
                 }
             }
         }
-        if BOUNDED && output.len() > max_bytes {
+        if output.len() > max_bytes {
             return Ok(false);
         }
     }
@@ -1423,20 +1452,23 @@ fn append_ordered_yaml_json<'a, const BOUNDED: bool>(
     Ok(true)
 }
 
-fn append_json_string<const BOUNDED: bool>(
+fn append_json_string(
     output: &mut String,
     mut text: &str,
     max_bytes: usize,
     control: &OperationControl,
 ) -> OperationControlResult<bool> {
     const CHUNK_BYTES: usize = 4 * 1024;
+    if max_bytes.saturating_sub(output.len()) < 2 {
+        return Ok(false);
+    }
     output.push('"');
     while !text.is_empty() {
         let end = text.floor_char_boundary(CHUNK_BYTES);
         let (chunk, remaining) = text.split_at(end);
         let quoted = serde_json::to_string(chunk).expect("strings are serializable to JSON");
         let escaped = &quoted[1..quoted.len() - 1];
-        if BOUNDED && escaped.len() > max_bytes.saturating_sub(output.len()) {
+        if escaped.len() >= max_bytes - output.len() {
             return Ok(false);
         }
         output.push_str(escaped);
@@ -2009,6 +2041,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn collection_text_shares_one_projection_budget() {
+        let input = format!(
+            "title: &lines [\"{}\"]\ndisplayMode: *lines\n",
+            "\\n".repeat(1024)
+        );
+        let control = OperationControl::new();
+        let parse = |keys| {
+            parse_yaml_controlled(
+                &input,
+                YAML_PARSER_MAX_INPUT_BYTES,
+                16,
+                3072,
+                Capture {
+                    collection_text_keys: keys,
+                    ..Capture::default()
+                },
+                &control,
+            )
+            .unwrap()
+        };
+        let single = parse(&["title"]);
+        assert!(single.value.is_ok());
+        assert_eq!(single.collection_text["title"].len(), 2052);
+
+        let both = parse(&["title", "displayMode"]);
+        assert!(matches!(both.value, Err(message) if message.contains("safe projection budget")));
+        assert!(both.collection_text.is_empty());
+    }
+
+    #[cfg(feature = "yaml-editor")]
+    #[test]
+    fn ordered_document_honors_the_callers_output_budget() {
+        let input = format!("data: &text \"{}\"\ncopy: *text\n", "\t".repeat(2048));
+        let control = OperationControl::new();
+        let parse =
+            |budget| parse_yaml_ordered_document_controlled(&input, budget, 16, &control).unwrap();
+        let expected = format!(
+            r#"{{"data":"{value}","copy":"{value}"}}"#,
+            value = "\\t".repeat(2048)
+        );
+        assert!(parse(5120).is_none());
+        assert_eq!(parse(expected.len()), Some(expected));
+    }
+
     #[cfg(feature = "yaml-editor")]
     fn capture_yaml(input: &str) -> YamlValueCapture {
         parse_yaml_controlled(
@@ -2154,7 +2231,7 @@ mod tests {
         control.cancel_after_checkpoints(1);
         assert!(
             builder
-                .capture_collection_text(&["absent"; 129], &control)
+                .capture_collection_text(&["absent"; 129], &mut 4096, &control)
                 .is_err()
         );
 
@@ -2180,14 +2257,22 @@ mod tests {
     fn ordered_json_string_chunks_preserve_utf8_and_observe_cancellation() {
         let value = "界\n\"\\".repeat(3000);
         let mut output = String::new();
-        append_json_string::<false>(&mut output, &value, usize::MAX, &OperationControl::new())
-            .unwrap();
+        let expected = serde_json::to_string(&value).unwrap();
+        assert!(
+            append_json_string(
+                &mut output,
+                &value,
+                expected.len(),
+                &OperationControl::new()
+            )
+            .unwrap()
+        );
         assert_eq!(output, serde_json::to_string(&value).unwrap());
 
         let control = OperationControl::new();
         control.cancel_after_checkpoints(1);
         output.clear();
-        assert!(append_json_string::<false>(&mut output, &value, usize::MAX, &control).is_err());
+        assert!(append_json_string(&mut output, &value, expected.len(), &control).is_err());
     }
 
     #[test]
