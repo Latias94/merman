@@ -43,7 +43,7 @@ use crate::cli::{
     TextLayoutProfile, TextOutputCliArgs, TextWidthProfile,
 };
 use crate::error::CliError;
-#[cfg(feature = "markdown")]
+#[cfg(any(feature = "svg", feature = "ascii"))]
 use crate::io::is_native_markdown_path;
 use crate::resources::ResolvedResourcePolicy;
 use merman::model::runtime::RuntimePolicy;

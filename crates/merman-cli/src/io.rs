@@ -38,7 +38,7 @@ pub(crate) fn lexical_absolute(path: &Path, cwd: &Path) -> PathBuf {
     normalized
 }
 
-#[cfg(feature = "markdown")]
+#[cfg(any(feature = "svg", feature = "ascii"))]
 pub(crate) fn is_native_markdown_path(path: &Path) -> bool {
     path.extension()
         .and_then(std::ffi::OsStr::to_str)
