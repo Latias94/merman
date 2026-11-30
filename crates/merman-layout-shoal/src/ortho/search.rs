@@ -223,7 +223,7 @@ impl Search {
         request: OrthoRequest,
         goal: &Goal,
         trails: &Trails,
-        (cutoff, mut remaining_expansions): (f64, usize),
+        (cutoff, mut remaining_expansions, separate): (f64, usize, bool),
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<(Vec<RoutePoint>, f64)>> {
         let states = grid
@@ -321,13 +321,17 @@ impl Search {
                 // Sweep order numbers the left and top vertices first. Each
                 // vertex owns one undirected leg in each positive direction.
                 let leg_key = grid.node_index(node.min(next)) * 2 + axis_id(axis);
-                price += self.trail_lookup.cost(
+                let Some(trail_cost) = self.trail_lookup.cost(
                     trails,
                     leg,
                     (leg_key, [&current, &destination]),
-                    include,
+                    (include, separate),
                     work,
-                )?;
+                )?
+                else {
+                    continue;
+                };
+                price += trail_cost;
                 if price >= previous.cost {
                     continue;
                 }

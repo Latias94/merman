@@ -5,7 +5,7 @@ pub(super) use sweep::CorridorSeeds;
 pub(super) use crate::geom::Bounds;
 pub(super) use grid::{Grid, GridBuild, GridQuery, Node};
 
-use super::{OrthoSegment, project, zero};
+use super::{OrthoSegment, project, sort, zero};
 use crate::geom::{Bvh, BvhEntry};
 use crate::model::{Axis, Point, Rect};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError, reserved};
@@ -283,11 +283,64 @@ impl Obstacles {
         work: &mut Work<'_>,
     ) -> LayoutResult<Vec<OrthoSegment>> {
         let walls = self.rects.items();
-        let guides = self
-            .seeds
-            .as_ref()
-            .map_or(walls, |seeds| &seeds.by_role[..seeds.guide_count]);
-        sweep::corridors(guides, walls, mode, work)
+        sweep::corridors(self.guides(), walls, mode, work)
+    }
+
+    fn guides(&self) -> &[Bounds] {
+        self.seeds.as_ref().map_or(self.rects.items(), |seeds| {
+            &seeds.by_role[..seeds.guide_count]
+        })
+    }
+
+    pub(super) fn with_grid_faces(
+        &self,
+        channels: &[OrthoSegment],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<OrthoSegment>> {
+        // Coalesce grid halos with a common cross section. Their overlap is already
+        // blocked, so only the outside corners supply new turns. Keep the original
+        // obstacle index for all visibility and preserve the measured channels.
+        let guides = self.guides();
+        work.charge(guides.len())?;
+        let mut bands = reserved(guides.len())?;
+        bands.extend_from_slice(guides);
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            sort(
+                &mut bands,
+                |a, b| {
+                    let (u, v) = a.project(axis);
+                    let (x, y) = b.project(axis);
+                    v[0].total_cmp(&y[0])
+                        .then_with(|| v[1].total_cmp(&y[1]))
+                        .then_with(|| u[0].total_cmp(&x[0]))
+                },
+                work,
+            )?;
+            let mut kept = 0;
+            for index in 0..bands.len() {
+                work.visit(1)?;
+                let next = bands[index];
+                if kept > 0 {
+                    let previous: &mut Bounds = &mut bands[kept - 1];
+                    let (previous_run, previous_cross) = previous.project(axis);
+                    let (next_run, next_cross) = next.project(axis);
+                    if previous_cross == next_cross && next_run[0] < previous_run[1] {
+                        *previous = previous.union(next);
+                        continue;
+                    }
+                }
+                bands[kept] = next;
+                kept += 1;
+            }
+            bands.truncate(kept);
+        }
+        let mut faces = sweep::corridors(&bands, self.rects.items(), CorridorSeeds::Faces, work)?;
+        work.charge(channels.len())?;
+        faces
+            .try_reserve(channels.len())
+            .map_err(|_| LayoutError::AllocationLimit)?;
+        faces.extend_from_slice(channels);
+        Ok(faces)
     }
 
     pub(super) fn with_blocker_faces(

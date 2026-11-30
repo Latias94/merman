@@ -66,6 +66,7 @@ pub(super) struct TrailLookup {
 struct LegPrice {
     generation: usize,
     cost: f64,
+    overlaps: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -165,11 +166,11 @@ impl TrailLookup {
         trails: &Trails,
         leg: OrthoSegment,
         (key, [from, to]): (usize, [&Node; 2]),
-        include_start: bool,
+        (include_start, separate): (bool, bool),
         work: &mut Work<'_>,
-    ) -> LayoutResult<f64> {
+    ) -> LayoutResult<Option<f64>> {
         if trails.is_empty() {
-            return Ok(0.0);
+            return Ok(Some(0.0));
         }
         let axis = axis_id(leg.axis);
         let [first, end] = self.positions[from.runs[axis]].nearby;
@@ -184,18 +185,27 @@ impl TrailLookup {
         if !parallel.is_empty() || !interior.is_empty() {
             work.visit(1)?;
             let price = &mut self.prices[key];
-            if price.generation == self.generation {
-                cost = price.cost;
-            } else {
+            if price.generation != self.generation {
                 for line in parallel {
                     cost = line.add_overlap(leg, cost, work)?;
+                    if separate && cost > 0.0 {
+                        break;
+                    }
                 }
-                cost = add_crossings(leg, cost, interior, work)?;
+                let overlaps = cost > 0.0;
+                if !separate || !overlaps {
+                    cost = add_crossings(leg, cost, interior, work)?;
+                }
                 *price = LegPrice {
                     generation: self.generation,
                     cost,
+                    overlaps,
                 };
             }
+            if separate && price.overlaps {
+                return Ok(None);
+            }
+            cost = price.cost;
         }
         if include_start {
             // All crossing increments are identical. Count the continuing leg's
@@ -203,7 +213,7 @@ impl TrailLookup {
             let start = if forward { low } else { high };
             cost = add_crossings(leg, cost, &crossing[start.before..start.after], work)?;
         }
-        Ok(cost)
+        Ok(Some(cost))
     }
 }
 

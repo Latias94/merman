@@ -120,8 +120,8 @@ pub fn route_separated_spans_with_blockers(
     )
 }
 
-/// Routes around placed grid cells via the centers of unobstructed gaps. A disconnected
-/// centerline graph falls back to the complete obstacle-face search for that span.
+/// Routes around placed grid cells via the centers of unobstructed gaps. When no
+/// uncontested centerline route exists, the obstacle-face search can improve it.
 #[doc(hidden)]
 pub fn route_grid_spans_with_blockers(
     obstacles: (&[Rect], &[Rect]),
@@ -351,14 +351,7 @@ impl OrthoRouter {
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         work.check()?;
-        if prefer_channels {
-            let path = self.route_inner(request, CorridorSeeds::Centerlines, work)?;
-            work.finish()?;
-            if path.is_some() {
-                return Ok(path);
-            }
-        }
-        let result = self.route_inner(request, CorridorSeeds::All, work)?;
+        let result = self.route_inner(request, prefer_channels, work)?;
         work.finish()?;
         Ok(result)
     }
@@ -366,7 +359,7 @@ impl OrthoRouter {
     fn route_inner(
         &mut self,
         request: OrthoRequest,
-        seeds: CorridorSeeds,
+        prefer_channels: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         let cap = self.max_ortho_grid_nodes;
@@ -414,92 +407,126 @@ impl OrthoRouter {
         let all_faces = self.obstacles.has_blockers();
         let mut best = None;
         let quick_contested = quick.as_ref().is_some_and(|path| path.contested);
-        let mut contested = quick_contested;
-        let views = if seeds == CorridorSeeds::Centerlines {
-            &mut self.channels
+        let mut compare_blockers = quick_contested;
+        let may_use_frame = quick.is_none() || quick_contested;
+        let modes: &[_] = if prefer_channels {
+            &[CorridorSeeds::Centerlines, CorridorSeeds::All]
         } else {
-            &mut self.visibility
+            &[CorridorSeeds::All]
         };
-        for index in 0..1 + usize::from(all_faces) {
-            if index != 0
-                && cutoff.is_finite()
-                && (!contested
-                    || !self.obstacles.has_blocker_near(
-                        start,
-                        end,
-                        (cutoff - lower_bound) / 2.0,
-                        work,
-                    )?)
-            {
-                break;
-            }
-            if views[index].corridors.is_none() {
-                let corridors = if index == 0 {
-                    self.obstacles.corridors(seeds, work)?
-                } else {
-                    self.obstacles.with_blocker_faces(
+        let mut centerline_uncontested = quick.is_some() && !quick_contested;
+        for &seeds in modes {
+            let centerlines = seeds == CorridorSeeds::Centerlines;
+            let (views, grid_channels) = if centerlines {
+                (&mut self.channels, None)
+            } else {
+                let channels = prefer_channels
+                    .then(|| self.channels[0].corridors.as_deref().unwrap_or_default());
+                (&mut self.visibility, channels)
+            };
+            let compare_all_faces = grid_channels.is_some() && all_faces && cutoff.is_finite();
+            let stages: &[usize] = if centerlines || !all_faces {
+                &[0]
+            } else if compare_all_faces {
+                &[1]
+            } else {
+                &[0, 1]
+            };
+            for &index in stages {
+                if index != 0
+                    && !compare_all_faces
+                    && cutoff.is_finite()
+                    && (!compare_blockers
+                        || !self.obstacles.has_blocker_near(
+                            start,
+                            end,
+                            (cutoff - lower_bound) / 2.0,
+                            work,
+                        )?)
+                {
+                    break;
+                }
+                if views[0].corridors.is_none() {
+                    views[0].corridors = Some(if let Some(channels) = grid_channels {
+                        self.obstacles.with_grid_faces(channels, work)?
+                    } else {
+                        self.obstacles.corridors(seeds, work)?
+                    });
+                }
+                if index != 0 && views[index].corridors.is_none() {
+                    views[index].corridors = Some(self.obstacles.with_blocker_faces(
                         views[0].corridors.as_deref().unwrap_or_default(),
                         work,
-                    )?
+                    )?);
+                }
+                let view = &mut views[index];
+                let query = GridQuery {
+                    bounds,
+                    guarded: explicit.is_some(),
+                    anchors: [start, end],
+                    rays: &mut rays[..ray_count],
+                    cap,
                 };
-                views[index].corridors = Some(corridors);
-            }
-            let view = &mut views[index];
-            let query = GridQuery {
-                bounds,
-                guarded: explicit.is_some(),
-                anchors: [start, end],
-                rays: &mut rays[..ray_count],
-                cap,
-            };
-            let terminals = match view.grid.build(
-                view.corridors.as_deref().unwrap_or_default(),
-                &self.obstacles,
-                query,
-                work,
-            )? {
-                GridBuild::Ready(terminals) => terminals,
-                GridBuild::MissingTerminal => continue,
-                // Adding blocker faces cannot remove vertices from this grid.
-                GridBuild::ExceedsCap => break,
-            };
-            let expansion_limit = if index != 0 && cutoff.is_finite() {
-                // Try one local detour per terminal ray and departure direction when
-                // a clear route already exists. A disconnected guide grid without a
-                // shortcut still gets the full bounded search over blocker faces.
-                4 * ray_count
-            } else {
-                usize::MAX
-            };
-            if let Some((path, cost)) = self.search.route(
-                (&view.grid, terminals),
-                request,
-                &goal,
-                &self.trails,
-                (cutoff, expansion_limit),
-                work,
-            )? {
+                let terminals = match view.grid.build(
+                    view.corridors.as_deref().unwrap_or_default(),
+                    &self.obstacles,
+                    query,
+                    work,
+                )? {
+                    GridBuild::Ready(terminals) => terminals,
+                    GridBuild::MissingTerminal => continue,
+                    // Adding blocker faces cannot remove vertices from this grid.
+                    GridBuild::ExceedsCap => break,
+                };
+                let refining_grid = grid_channels.is_some() && (best.is_some() || quick_contested);
+                let expansion_limit = if cutoff.is_finite() && (refining_grid || index != 0) {
+                    // Try one local detour per terminal ray and departure direction when
+                    // refining a valid route. A disconnected guide grid without a shortcut
+                    // still gets the full bounded search over blocker faces.
+                    4 * ray_count
+                } else {
+                    usize::MAX
+                };
+                let Some((path, cost)) = self.search.route(
+                    (&view.grid, terminals),
+                    request,
+                    &goal,
+                    &self.trails,
+                    (cutoff, expansion_limit, refining_grid),
+                    work,
+                )?
+                else {
+                    continue;
+                };
                 if cost <= lower_bound {
                     return Ok(Some(path));
                 }
-                if index == 0 && all_faces {
-                    // Look for a local track alternative. A shortcut forced to go all the
-                    // way to the frame can still benefit from an interior blocker face.
+                let check_blockers = index == 0 && all_faces;
+                let overlaps =
+                    (centerlines || check_blockers) && self.trails.overlaps_route(&path, work)?;
+                if check_blockers {
+                    // A span forced to the frame can still benefit from an interior blocker face.
                     let turns = path
                         .get(1..path.len().saturating_sub(1))
                         .unwrap_or_default();
-                    let uses_frame = if quick_contested {
-                        work.visit(turns.len())?;
-                        turns
-                            .iter()
-                            .any(|point| bounds.x.contains(&point.x) || bounds.y.contains(&point.y))
-                    } else {
-                        false
-                    };
-                    contested = uses_frame || self.trails.overlaps_route(&path, work)?;
+                    compare_blockers = overlaps
+                        || if may_use_frame {
+                            work.visit(turns.len())?;
+                            turns.iter().any(|point| {
+                                bounds.x.contains(&point.x) || bounds.y.contains(&point.y)
+                            })
+                        } else {
+                            false
+                        };
+                }
+                if centerlines {
+                    centerline_uncontested = !overlaps && !compare_blockers;
                 }
                 best = Some(path);
                 cutoff = cost;
+            }
+            if centerlines && centerline_uncontested {
+                break;
             }
         }
         match best {

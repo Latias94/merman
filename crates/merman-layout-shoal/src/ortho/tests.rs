@@ -716,6 +716,48 @@ fn a_blocker_only_maze_can_add_its_corners_when_no_guided_route_exists() {
 }
 
 #[test]
+fn a_blocker_only_detour_off_the_frame_needs_no_quick_shortcut() {
+    let walls = [rect(8.0, 2.0, 2.0, 5.0)];
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut router = OrthoRouter::with_blockers(&[], &walls, 1.0, 4_096, &mut work).unwrap();
+    let request = OrthoRequest {
+        bounds: Some(rect(0.0, 0.0, 20.0, 10.0)),
+        ..request((1.0, 5.0), (19.0, 5.0))
+    };
+    let path = router.route(request, &mut work).unwrap().unwrap();
+    assert_clear(&path, request, &walls, 0.5);
+    assert!(router.visibility[1].corridors.is_some());
+    assert_eq!(path.len(), 4);
+    assert!(path[1].y > 0.0 && path[1].y < 10.0, "{path:?}");
+}
+
+#[test]
+fn grid_spans_try_guide_faces_when_the_centerline_overlaps_a_track() {
+    let guides = [rect(40.0, 6.0, 20.0, 6.0)];
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut router = OrthoRouter::with_blockers(&guides, &[], 2.0, 4_096, &mut work).unwrap();
+    let request = OrthoRequest {
+        bounds: Some(rect(-10.0, -500.0, 120.0, 1000.0)),
+        ..request((0.0, 0.0), (100.0, 0.0))
+    };
+    router
+        .record_route(&[request.start, request.end], &mut work)
+        .unwrap();
+
+    let path = router
+        .route_with_preference(request, true, &mut work)
+        .unwrap()
+        .unwrap();
+    assert_clear(&path, request, &guides, 1.0);
+    assert!(router.visibility[0].corridors.is_some());
+    assert!(!router.trails.overlaps_route(&path, &mut work).unwrap());
+    assert_eq!(path.len(), 4);
+    assert_eq!(path[1].y, 5.0);
+}
+
+#[test]
 fn blocker_faces_can_improve_a_clear_shortcut_over_another_track() {
     let blockers = [rect(40.0, 4.0, 20.0, 6.0)];
     let mut control = NoopWorkControl;
