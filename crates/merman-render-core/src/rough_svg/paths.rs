@@ -157,6 +157,33 @@ impl RoughPathPair {
         self.serialize(work_meter, super::ops_to_compact_svg_path_d, false)
     }
 
+    /// Emit just the stroke of a solid-backed contour and retain its painted extents.
+    pub fn into_compact_outline(
+        self,
+        work_meter: &OperationWorkMeter,
+    ) -> crate::Result<Option<CompactRoughOutline>> {
+        let outline = (|| {
+            work_meter.charge_emit_work(self.stroke.ops.len())?;
+            let Some(bounds) = compact_rough_path_bounds(&self.stroke) else {
+                return Ok(None);
+            };
+            let mut d = super::ops_to_compact_svg_path_d(&self.stroke);
+            if self.stroke_closed {
+                d.push('Z');
+            }
+            if let Some(reservation) = self.reservation.as_ref() {
+                work_meter.reconcile_svg_bytes(reservation.additional_bytes, d.len())?;
+            }
+            Ok(Some(CompactRoughOutline { d, bounds }))
+        })();
+        if !matches!(outline, Ok(Some(_)))
+            && let Some(reservation) = self.reservation.as_ref()
+        {
+            work_meter.release_svg_bytes(reservation.additional_bytes);
+        }
+        outline
+    }
+
     /// Bounds the hatch before serialization. An emptied hatch keeps the outline.
     pub fn into_compact_svg_paths_with_hatch_bounds(
         mut self,

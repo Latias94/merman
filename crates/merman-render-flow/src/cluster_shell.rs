@@ -4,14 +4,19 @@ use std::fmt::{self, Write as _};
 
 use kurbo::{Point, Rect, Size, Vec2};
 use merman_render_core::{
+    Result,
     mermaid_style::{ParsedStyleDeclaration, visit_parsed_style_declarations},
     number_format::canonical_number as number,
     resources::OperationWorkMeter,
-    rough_svg::paths::{
-        RoughGeometryTarget, roughjs_hachure_paths_for_rect, roughjs_hachure_paths_for_svg_path,
-        roughjs_hand_drawn_stroke_path_for_svg_path, roughjs_prepare_hachure_paths_for_svg_path,
-        roughjs_prepare_hand_drawn_stroke_path_for_svg_path,
+    rough_svg::{
+        ops_to_compact_svg_path_d, ops_to_svg_path_d,
+        paths::{
+            RoughGeometryTarget, RoughPathPair, compact_rough_path_bounds,
+            roughjs_prepare_hachure_paths_for_rect, roughjs_prepare_hachure_paths_for_svg_path,
+            roughjs_prepare_hand_drawn_stroke_path_for_svg_path,
+        },
     },
+    svg_bounds::SvgPathBounds,
     svg_output::SvgOutput,
     xml::escape_attr_display,
 };
@@ -87,24 +92,51 @@ impl ClusterHandDrawn<'_> {
         }
     }
 
-    fn outline_path(&self, path: &str) -> Option<String> {
-        #[cfg(feature = "layout-shoal")]
-        if self.solid_backing {
-            return roughjs_prepare_hand_drawn_stroke_path_for_svg_path(
-                RoughGeometryTarget::Svg,
-                path,
-                ROUGHNESS,
-                self.work_meter,
-                self.randomness,
-            )
-            .map(|ops| merman_render_core::rough_svg::ops_to_compact_svg_path_d(&ops));
-        }
-        roughjs_hand_drawn_stroke_path_for_svg_path(
+    fn outline_path(&self, path: &str) -> Result<Option<SketchedShell>> {
+        let Some(ops) = roughjs_prepare_hand_drawn_stroke_path_for_svg_path(
+            RoughGeometryTarget::Svg,
             path,
             ROUGHNESS,
             self.work_meter,
             self.randomness,
-        )
+        ) else {
+            return Ok(None);
+        };
+        let (d, bounds) = if self.solid_backing {
+            self.work_meter.charge_emit_work(ops.ops.len())?;
+            let Some(bounds) = compact_rough_path_bounds(&ops) else {
+                return Ok(None);
+            };
+            (ops_to_compact_svg_path_d(&ops), Some(bounds))
+        } else {
+            (ops_to_svg_path_d(&ops), None)
+        };
+        Ok(Some(SketchedShell {
+            hatch: String::new(),
+            d,
+            bounds,
+        }))
+    }
+
+    fn shell_paths(&self, paths: Option<RoughPathPair>) -> Result<Option<SketchedShell>> {
+        let Some(paths) = paths else { return Ok(None) };
+        if self.solid_backing {
+            Ok(paths
+                .into_compact_outline(self.work_meter)?
+                .map(|outline| SketchedShell {
+                    hatch: String::new(),
+                    d: outline.d,
+                    bounds: Some(outline.bounds),
+                }))
+        } else {
+            Ok(paths
+                .into_svg_paths(self.work_meter)
+                .map(|(hatch, d)| SketchedShell {
+                    hatch,
+                    d,
+                    bounds: None,
+                }))
+        }
     }
 
     /// Advance the ordinary container's Rough state for a geometry-only query.
@@ -137,6 +169,17 @@ impl ClusterHandDrawn<'_> {
     }
 }
 
+struct SketchedShell {
+    hatch: String,
+    d: String,
+    bounds: Option<SvgPathBounds>,
+}
+
+fn stroked_bounds(bounds: SvgPathBounds, stroke_width: f64) -> Rect {
+    let outset = stroke_width / 2.0;
+    Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y).inflate(outset, outset)
+}
+
 /// Write the complete painted child of a Flowchart or Agentflow cluster.
 /// The caller owns the outer group, title, and end-of-layer checkpoint.
 fn write_cluster_shell(
@@ -145,7 +188,7 @@ fn write_cluster_shell(
     paint: ClusterShellPaint<'_>,
     form: ClusterShellForm<'_>,
     rough: Option<ClusterHandDrawn<'_>>,
-) {
+) -> Result<Option<Rect>> {
     let PaintedClusterFrame { origin, size } = frame;
     match form {
         ClusterShellForm::Native {
@@ -153,7 +196,9 @@ fn write_cluster_shell(
             stroke_width,
         } => {
             let outline = rough
-                .and_then(|rough| rough.outline_path(&rounded_rect_path_d(origin, size, radius)));
+                .map(|rough| rough.outline_path(&rounded_rect_path_d(origin, size, radius)))
+                .transpose()?
+                .flatten();
             let _ = write!(
                 out,
                 r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" style="fill:{};stroke:{};stroke-width:{}px"#,
@@ -174,7 +219,7 @@ fn write_cluster_shell(
                 out.push_str(";stroke:none !important");
             }
             out.push_str(r#""/>"#);
-            if let Some(path) = outline {
+            if let Some(SketchedShell { d, bounds, .. }) = outline {
                 let border_style = rough_style_from_node_style(paint.style, |declaration| {
                     let property = declaration.property();
                     (property.starts_with("stroke") || property == "opacity")
@@ -183,19 +228,31 @@ fn write_cluster_shell(
                 let _ = write!(
                     out,
                     r#"<path class="{ROUGH_CONTAINER_OUTLINE_CLASS}" d="{}" fill="none" stroke="{}" stroke-width="{}"{}/>"#,
-                    escape_attr_display(&path),
+                    escape_attr_display(&d),
                     escape_attr_display(paint.stroke),
                     number(stroke_width),
                     rough_style_attr(&border_style),
                 );
+                let width =
+                    rough
+                        .and_then(|rough| rough.stroke_width)
+                        .map_or(stroke_width, |width| {
+                            width
+                                .trim_end_matches("px")
+                                .trim()
+                                .parse()
+                                .unwrap_or(stroke_width)
+                        });
+                return Ok(bounds.map(|bounds| stroked_bounds(bounds, width)));
             }
+            Ok(None)
         }
         ClusterShellForm::Agentflow {
             stroke,
             canonical_fill,
         } => write_agentflow_shell(out, origin, size, paint, stroke, canonical_fill, rough),
         ClusterShellForm::Flowchart { inline_fill } => {
-            write_flowchart_shell(out, origin, size, paint, inline_fill, rough);
+            write_flowchart_shell(out, origin, size, paint, inline_fill, rough)
         }
     }
 }
@@ -208,10 +265,10 @@ fn write_agentflow_shell(
     stroke: &str,
     canonical_fill: Option<(&str, f64)>,
     rough: Option<ClusterHandDrawn<'_>>,
-) {
+) -> Result<Option<Rect>> {
     if let Some(rough) = rough {
         let path = rounded_rect_path_d(origin, size, 10.0);
-        if let Some(stroke_d) = rough.outline_path(&path) {
+        if let Some(SketchedShell { d, bounds, .. }) = rough.outline_path(&path)? {
             out.push_str("<g>");
             if rough.solid_backing {
                 let _ = write!(
@@ -237,11 +294,11 @@ fn write_agentflow_shell(
             let _ = write!(
                 out,
                 r#"<path d="{}" stroke="{}" stroke-width="0.75" fill="none" stroke-dasharray="{}"/></g>"#,
-                escape_attr_display(&stroke_d),
+                escape_attr_display(&d),
                 escape_attr_display(stroke),
                 escape_attr_display(rough.dash()),
             );
-            return;
+            return Ok(bounds.map(|bounds| stroked_bounds(bounds, 0.75)));
         }
     }
     let _ = write!(
@@ -262,6 +319,7 @@ fn write_agentflow_shell(
         );
     }
     out.push_str("/>");
+    Ok(None)
 }
 
 fn write_flowchart_shell(
@@ -271,12 +329,13 @@ fn write_flowchart_shell(
     paint: ClusterShellPaint<'_>,
     inline_fill: bool,
     rough: Option<ClusterHandDrawn<'_>>,
-) {
+) -> Result<Option<Rect>> {
     if let Some(rough) = rough {
         let stroke_width = rough.stroke_width();
         let stroke_dasharray = rough.dash().trim();
         let path = rounded_rect_path_d(origin, size, 0.0);
-        if let Some((fill_d, stroke_d)) = roughjs_hachure_paths_for_svg_path(
+        let paths = roughjs_prepare_hachure_paths_for_svg_path(
+            RoughGeometryTarget::Svg,
             &path,
             stroke_width,
             stroke_dasharray,
@@ -285,7 +344,8 @@ fn write_flowchart_shell(
             ROUGHNESS,
             rough.work_meter,
             rough.randomness,
-        ) {
+        );
+        if let Some(SketchedShell { hatch, d, bounds }) = rough.shell_paths(paths)? {
             out.push_str("<g");
             rough.write_palette_class(out, ROUGH_CLUSTER_CLASS);
             out.push('>');
@@ -306,7 +366,7 @@ fn write_flowchart_shell(
                 let _ = write!(
                     out,
                     r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0"{} />"#,
-                    escape_attr_display(&fill_d),
+                    escape_attr_display(&hatch),
                     escape_attr_display(paint.fill),
                     number(FILL_WEIGHT as f64),
                     rough_style_attr(&background_style),
@@ -316,13 +376,13 @@ fn write_flowchart_shell(
             let _ = write!(
                 out,
                 r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}"{} /></g>"#,
-                escape_attr_display(&stroke_d),
+                escape_attr_display(&d),
                 escape_attr_display(paint.stroke),
                 number(stroke_width as f64),
                 escape_attr_display(stroke_dasharray),
                 rough_style_attr(&border_style),
             );
-            return;
+            return Ok(bounds.map(|bounds| stroked_bounds(bounds, f64::from(stroke_width))));
         }
     }
 
@@ -340,6 +400,7 @@ fn write_flowchart_shell(
         number(size.width),
         number(size.height),
     );
+    Ok(None)
 }
 
 /// Paint the body and title strip in that order inside the caller's Swimlane group.
@@ -351,20 +412,25 @@ fn write_swimlane_shell(
     is_pool: bool,
     paint: ClusterShellPaint<'_>,
     rough: Option<ClusterHandDrawn<'_>>,
-) {
+) -> Result<Option<Rect>> {
     let (body_class, title_class) = if is_pool {
         ("pool-body swimlane-body", "pool-title swimlane-title")
     } else {
         ("swimlane-body", "swimlane-title")
     };
+    let mut bounds = None;
     for (rect, class_name, filled) in [(body, body_class, false), (title, title_class, true)] {
         let origin = Point::new(
             rect.x0 + translation.x - group_origin.x,
             rect.y0 + translation.y - group_origin.y,
         );
         let size = Size::new(rect.width().max(0.0), rect.height().max(0.0));
-        write_swimlane_rect(out, origin, size, class_name, paint, filled, rough);
+        if let Some(ink) = write_swimlane_rect(out, origin, size, class_name, paint, filled, rough)?
+        {
+            bounds = Some(bounds.map_or(ink, |prior: Rect| prior.union(ink)));
+        }
     }
+    Ok(bounds)
 }
 
 fn write_swimlane_rect(
@@ -375,14 +441,15 @@ fn write_swimlane_rect(
     paint: ClusterShellPaint<'_>,
     filled: bool,
     rough: Option<ClusterHandDrawn<'_>>,
-) {
+) -> Result<Option<Rect>> {
     let fill = filled.then_some(paint.fill);
     if let Some(rough) = rough {
         let stroke_width = rough.stroke_width();
         let stroke_dasharray = rough.dash().trim();
         // RoughJS creates the outline before the fill. The unfilled body still generates both
         // paths to preserve the seeded outline and the next shape's Rough state.
-        if let Some((fill_d, stroke_d)) = roughjs_hachure_paths_for_rect(
+        let paths = roughjs_prepare_hachure_paths_for_rect(
+            RoughGeometryTarget::Svg,
             origin.x,
             origin.y,
             size.width,
@@ -394,7 +461,8 @@ fn write_swimlane_rect(
             ROUGHNESS,
             rough.work_meter,
             rough.randomness,
-        ) {
+        );
+        if let Some(SketchedShell { hatch, d, bounds }) = rough.shell_paths(paths)? {
             let _ = write!(out, r#"<g class="{}">"#, escape_attr_display(class_name));
             if rough.solid_backing {
                 let _ = write!(
@@ -415,7 +483,7 @@ fn write_swimlane_rect(
                 let _ = write!(
                     out,
                     r#" d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0"{} />"#,
-                    escape_attr_display(&fill_d),
+                    escape_attr_display(&hatch),
                     escape_attr_display(fill),
                     number(FILL_WEIGHT as f64),
                     rough_style_attr(&background_style),
@@ -427,13 +495,13 @@ fn write_swimlane_rect(
             let _ = write!(
                 out,
                 r#" d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}"{} /></g>"#,
-                escape_attr_display(&stroke_d),
+                escape_attr_display(&d),
                 escape_attr_display(paint.stroke),
                 number(stroke_width as f64),
                 escape_attr_display(stroke_dasharray),
                 rough_style_attr(&border_style),
             );
-            return;
+            return Ok(bounds.map(|bounds| stroked_bounds(bounds, f64::from(stroke_width))));
         }
     }
 
@@ -449,6 +517,7 @@ fn write_swimlane_rect(
         escape_attr_display(fill.unwrap_or("none")),
         escape_attr_display(paint.stroke),
     );
+    Ok(None)
 }
 
 fn write_backing_style(out: &mut impl SvgOutput, style: &str) {

@@ -5,6 +5,8 @@ use crate::document::{FlowchartSvgDocumentRequest, prepare_flowchart_svg_documen
 use crate::graph::FlowchartGraphTimings;
 use crate::stylesheet::FlowchartStylesheetRequest;
 use merman_render_core::theme_svg::viewport::MeasuredTitle;
+#[cfg(feature = "canonical-edge-paint")]
+use merman_render_core::theme_svg::viewport::ViewportSolver;
 
 use super::defs::{bind_marker_path_sources_for, prepare_flowchart_markers};
 use super::edge_fill::FlowchartEdgeFillPlan;
@@ -201,6 +203,9 @@ pub fn render_parity(
                     && (ctx.layout.route_contract.is_layered()
                         || ctx.layout.route_contract.layout_fallback().is_some());
             let collect_node_paint = collects_node_paint(ctx);
+            let collect_rough_clusters = cfg!(feature = "canonical-edge-paint")
+                && ctx.layout.route_contract.is_canonical_axis()
+                && ctx.compatibility.look.is_hand_drawn();
             let document = document.write_with_node_paint(
                 services.work_meter,
                 FlowchartStylesheetRequest {
@@ -217,7 +222,7 @@ pub fn render_parity(
                     swimlane: swimlane_styles,
                     allow_deferred_palette: services.defer_palette_stylesheet,
                 },
-                collect_node_paint,
+                collect_node_paint || collect_rough_clusters,
                 title.as_ref(),
                 |out| {
                     edge_fills.write_clips(out, ctx)?;
@@ -250,13 +255,11 @@ pub fn render_parity(
                         depth_filters: Default::default(),
                         #[cfg(feature = "canonical-edge-paint")]
                         node_paint: collect_node_paint.then(|| NodePaintBounds::new(ctx)),
+                        #[cfg(feature = "canonical-edge-paint")]
+                        cluster_paint: ViewportSolver::new(ctx.work_meter),
                     };
                     paint.write_graph(out, &mut graph_timings)?;
-                    #[cfg(feature = "canonical-edge-paint")]
-                    let node_paint = paint.node_paint.and_then(NodePaintBounds::finish);
-                    #[cfg(not(feature = "canonical-edge-paint"))]
-                    let node_paint = None;
-                    Ok((ctx.steps.emitted(), node_paint))
+                    Ok((ctx.steps.emitted(), paint.into_paint_bounds()))
                 },
             )?;
 
