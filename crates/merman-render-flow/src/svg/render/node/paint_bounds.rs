@@ -217,7 +217,7 @@ fn shape_effects(
             "filter" => shadow = filter_offset(value),
             "stroke" => stroke = !value.eq_ignore_ascii_case("none"),
             "stroke-width" => {
-                if let Some(width) = number(value) {
+                if let Some(width) = declaration.analysis().absolute_length_or_number_px() {
                     pen.width = width;
                 }
             }

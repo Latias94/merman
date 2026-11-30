@@ -2287,8 +2287,12 @@ fn assert_flowchart_viewbox_contains_paint(svg: &str, bounds: kurbo::Rect) {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_zero_padding_rectangle_accounts_for_authored_stroke_and_shadow() {
-    for (filter, offset) in [("", 4.0), (",filter:none", 0.0)] {
-        let source = format!("A[Process]\nstyle A stroke:#111,stroke-width:7px{filter}");
+    for (stroke_width, half_stroke, filter, offset) in [
+        ("7px", 3.5, "", 4.0),
+        ("7px", 3.5, ",filter:none", 0.0),
+        ("12PX", 6.0, "", 4.0),
+    ] {
+        let source = format!("A[Process]\nstyle A stroke:#111,stroke-width:{stroke_width}{filter}");
         let svg = render_flowchart_svg_from_text(&shoal_zero_padding_node("neo", &source));
         let document = roxmltree::Document::parse(&svg).unwrap();
         let rect = document
@@ -2303,7 +2307,7 @@ fn shoal_zero_padding_rectangle_accounts_for_authored_stroke_and_shadow() {
             (coord("x"), coord("y")),
             (coord("width"), coord("height")),
         )
-        .inflate(3.5, 3.5)
+        .inflate(half_stroke, half_stroke)
             + flowchart_svg_node_translation(rect);
         let paint = outline.union(outline + kurbo::Vec2::new(offset, offset));
         assert_flowchart_viewbox_contains_paint(&svg, paint);
@@ -2311,6 +2315,30 @@ fn shoal_zero_padding_rectangle_accounts_for_authored_stroke_and_shadow() {
         assert!((x + width - paint.x1).abs() < 1e-7);
         assert!((y + height - paint.y1).abs() < 1e-7);
     }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_zero_padding_circle_accounts_for_absolute_stroke_width() {
+    let source = "A((Circle))\nstyle A stroke:#111,stroke-width:9pt";
+    let svg = render_flowchart_svg_from_text(&shoal_zero_padding_node("neo", source));
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let circle = document
+        .descendants()
+        .find(|node| {
+            node.has_tag_name("circle") && node.attribute("class") == Some("basic label-container")
+        })
+        .unwrap();
+    let coord = |name| circle.attribute(name).unwrap().parse::<f64>().unwrap();
+    let (cx, cy) = (coord("cx"), coord("cy"));
+    // At 96 CSS px per inch, a 9pt stroke extends 6 px on each side.
+    let radius = coord("r") + 6.0;
+    let outline = kurbo::Rect::new(cx - radius, cy - radius, cx + radius, cy + radius)
+        + flowchart_svg_node_translation(circle);
+    assert_flowchart_viewbox_contains_paint(
+        &svg,
+        outline.union(outline + kurbo::Vec2::new(4.0, 4.0)),
+    );
 }
 
 #[cfg(feature = "layout-shoal")]
