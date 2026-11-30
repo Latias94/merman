@@ -332,6 +332,7 @@ pub(super) fn layout(
         boundary_plans.iter().map(|&index| plans[index].id.as_str()),
         execution,
         placement::Constraints {
+            allow_turn: true,
             flush_top_left_titles: true,
             ..Default::default()
         },
