@@ -3,7 +3,7 @@
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::model::RequirementDiagramLayout;
-use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
+use merman_render::svg::{SvgDebugOptions, SvgPipeline, SvgRenderOptions};
 use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
 use merman_render::{LayoutAdaptation, LayoutOptions, family};
 use roxmltree::{Document, Node};
@@ -48,6 +48,15 @@ fn render(
     html: bool,
     adaptation: LayoutAdaptation,
 ) -> (RequirementDiagramLayout, String) {
+    let (layout, svg) = render_family(source, html, adaptation);
+    (layout, svg.svg().to_owned())
+}
+
+fn render_family(
+    source: &str,
+    html: bool,
+    adaptation: LayoutAdaptation,
+) -> (RequirementDiagramLayout, family::RenderedFamilySvg) {
     let diagram = MermaidEngine::new()
         .with_site_config(
             merman_core::presentation::SourcePresentationConfig::from_value(json!({
@@ -74,9 +83,7 @@ fn render(
     .unwrap();
     let svg = artifact
         .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
-        .unwrap()
-        .svg()
-        .to_owned();
+        .unwrap();
     (layout, svg)
 }
 
@@ -259,4 +266,23 @@ requirementDiagram
     assert!(
         html_label_y_bounds(body).1 <= html_label_y_bounds(label(card, "foreignObject", "Risk:")).0
     );
+}
+
+#[test]
+fn requirement_shoal_wrapped_html_rows_keep_their_start_anchor_in_resvg() {
+    let (_, rendered) = render_family(SOURCE, true, LayoutAdaptation::FitWidth);
+    let portable = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+    let doc = Document::parse(portable.svg().as_str()).unwrap();
+    let first = label(doc.root_element(), "text", "Text: Must enforce");
+    let body_rows: Vec<_> = first
+        .parent()
+        .unwrap()
+        .children()
+        .filter(|row| row.has_tag_name("text"))
+        .collect();
+    assert!(body_rows.len() > 1, "the text field must wrap");
+    for row in body_rows {
+        assert_eq!(row.attribute("text-anchor"), Some("start"));
+        assert_eq!(row.attribute("x"), first.attribute("x"));
+    }
 }

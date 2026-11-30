@@ -257,6 +257,13 @@ pub fn render_requirement_diagram_svg_model(
     }
 
     #[derive(Debug, Clone, Copy)]
+    enum LabelAlignment {
+        Center,
+        MermaidElkBody,
+        Start,
+    }
+
+    #[derive(Debug, Clone, Copy)]
     struct LabelForeignObject<'a> {
         html: &'a str,
         width: f64,
@@ -266,7 +273,7 @@ pub fn render_requirement_diagram_svg_model(
         div_class: Option<&'a str>,
         div_style_prefix: Option<&'a str>,
         max_width_px: i64,
-        text_align: &'static str,
+        alignment: LabelAlignment,
     }
 
     fn mk_label_foreign_object(out: &mut impl SvgOutput, spec: LabelForeignObject<'_>) {
@@ -279,8 +286,13 @@ pub fn render_requirement_diagram_svg_model(
             div_class,
             div_style_prefix,
             max_width_px,
-            text_align,
+            alignment,
         } = spec;
+        let (text_align, fallback_anchor) = match alignment {
+            LabelAlignment::Center => ("center", ""),
+            LabelAlignment::MermaidElkBody => ("left", ""),
+            LabelAlignment::Start => ("left", r#" text-anchor="start""#),
+        };
         let div_class_attr = div_class
             .map(|c| format!(r#" class="{c}""#))
             .unwrap_or_default();
@@ -302,7 +314,7 @@ pub fn render_requirement_diagram_svg_model(
         };
         let _ = write!(
             out,
-            r#"<foreignObject height="{h}" width="{w}"><div xmlns="http://www.w3.org/1999/xhtml"{div_class_attr} style="{div_style_prefix}display: {display}; white-space: {white_space}; line-height: 1.5; max-width: {max_width}px; text-align: {text_align};{width_style}"><span class="{span_class}"{span_style_attr}>"#,
+            r#"<foreignObject height="{h}" width="{w}"{fallback_anchor}><div xmlns="http://www.w3.org/1999/xhtml"{div_class_attr} style="{div_style_prefix}display: {display}; white-space: {white_space}; line-height: 1.5; max-width: {max_width}px; text-align: {text_align};{width_style}"><span class="{span_class}"{span_style_attr}>"#,
             w = fmt(width),
             h = fmt(height),
             div_class_attr = div_class_attr,
@@ -1170,7 +1182,7 @@ pub fn render_requirement_diagram_svg_model(
                     div_class: Some("labelBkg"),
                     div_style_prefix: None,
                     max_width_px: 200,
-                    text_align: "center",
+                    alignment: LabelAlignment::Center,
                 },
             );
         } else {
@@ -1246,7 +1258,7 @@ pub fn render_requirement_diagram_svg_model(
                             div_class: None,
                             div_style_prefix: None,
                             max_width_px: 10,
-                            text_align: "center",
+                            alignment: LabelAlignment::Center,
                         },
                     );
                 } else {
@@ -1574,12 +1586,12 @@ pub fn render_requirement_diagram_svg_model(
                         div_class: None,
                         div_style_prefix,
                         max_width_px: metrics.max_width_px,
-                        text_align: if !line.keep_centered
-                            && (render_settings.body_text_start || line.fit_wrap_width_px.is_some())
-                        {
-                            "left"
-                        } else {
-                            "center"
+                        alignment: match (line.keep_centered, line.fit_wrap_width_px) {
+                            (false, Some(_)) => LabelAlignment::Start,
+                            (false, None) if render_settings.body_text_start => {
+                                LabelAlignment::MermaidElkBody
+                            }
+                            _ => LabelAlignment::Center,
                         },
                     },
                 );

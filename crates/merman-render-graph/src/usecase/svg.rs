@@ -862,7 +862,7 @@ pub fn render_usecase_diagram_svg_model(
             };
             let placement = super::actor::ActorPlacement::canonical(plan, actor.actor_type);
             let Some(caption) =
-                actor_caption_bounds(plan, placement.placement.caption_top, &css_binding)
+                actor_caption_bounds(plan, placement.placement.caption_top, css_binding)
             else {
                 continue;
             };
