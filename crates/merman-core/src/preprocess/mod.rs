@@ -48,7 +48,7 @@ use config_policy::process_frontmatter_controlled;
 pub(crate) use config_policy::validate_configured_grid;
 pub(crate) use config_policy::validate_grid_for_parser;
 use config_policy::{
-    DiagramTypeDetector, GridInitDetection, GridSource, merge_source_grid,
+    DiagramTypeDetector, FrontmatterCapture, GridInitDetection, GridSource, merge_source_grid,
     process_directives_controlled, sanitize_grid_config_controlled, sanitize_grid_section,
 };
 #[cfg(feature = "editor-facts")]
@@ -275,11 +275,39 @@ fn preprocess_source_capture_controlled(
     // The cleanup passes add only newlines and single quotes. Later config and comment
     // removal passes delete text, so the original marker set covers all of their inputs.
     let markers = PreprocessMarkers::scan(input, control)?;
-    #[cfg(feature = "editor-facts")]
-    let capture_editor_evidence = capture_mode.collects_editor();
     if cleanup_text_controlled(source.mapped_mut(), markers, control)? {
         source.set_first_line_column_offset(1);
     }
+    let frontmatter = process_frontmatter_controlled(
+        source.text(),
+        &|key| diagram_type == Some(key) || admits_extension(key),
+        #[cfg(feature = "editor-facts")]
+        capture_mode,
+        control,
+    )?;
+    finish_source_capture_controlled(
+        (source, markers),
+        frontmatter,
+        detector,
+        diagram_type,
+        directive_recovery,
+        #[cfg(feature = "editor-facts")]
+        capture_mode,
+        control,
+    )
+}
+
+fn finish_source_capture_controlled(
+    (mut source, markers): (PreprocessedSource, PreprocessMarkers),
+    frontmatter: FrontmatterCapture,
+    detector: &DiagramTypeDetector<'_>,
+    diagram_type: Option<&str>,
+    directive_recovery: DirectiveRecoveryMode,
+    #[cfg(feature = "editor-facts")] capture_mode: SourceConfigCaptureMode,
+    control: &OperationControl,
+) -> OperationControlResult<PreprocessCaptureOutcome> {
+    #[cfg(feature = "editor-facts")]
+    let capture_editor_evidence = capture_mode.collects_editor();
     #[cfg(feature = "editor-facts")]
     let mut source_config = SourceConfigEvidence::empty();
     #[cfg(feature = "editor-facts")]
@@ -294,13 +322,6 @@ fn preprocess_source_capture_controlled(
             source_config.mark_rewrite_unsafe();
         }
     }
-    let frontmatter = process_frontmatter_controlled(
-        source.text(),
-        &|key| diagram_type == Some(key) || admits_extension(key),
-        #[cfg(feature = "editor-facts")]
-        capture_mode,
-        control,
-    )?;
     #[cfg(feature = "editor-facts")]
     if capture_mode.collects() {
         append_frontmatter_evidence(&source, &frontmatter, &mut source_config, control)?;

@@ -352,89 +352,129 @@ fn parse_yaml_controlled(
             rewrite_safe: false,
         });
     }
-    let grid_root_scope = if capture.grid_placements {
-        GridYamlScope::Root
-    } else if capture.inline_grid_nonfinite.is_some() {
-        GridYamlScope::InlineRoot
-    } else {
-        GridYamlScope::Ignore
-    };
-    let mut builder = YamlValueBuilder::new(
-        max_nesting_depth,
-        materialization_budget,
-        grid_root_scope,
-        #[cfg(feature = "yaml-editor")]
-        capture.keys,
-    );
     #[cfg(feature = "yaml-editor")]
+    let mut capture = capture;
+    let mut builder = capture.value_builder(max_nesting_depth, materialization_budget);
+    let scan = scan_yaml_events_controlled(input, &mut builder, control)?;
+    #[cfg(feature = "yaml-editor")]
+    let mut scan = scan;
+    #[cfg(feature = "yaml-editor")]
+    if capture.keys
+        && matches!(
+            &scan,
+            Err(YamlEventScanError::Parser(error))
+                if error.kind() == &granit_parser::ErrorKind::TooManyComments
+        )
     {
-        builder.frontmatter_appendable = capture.insert_order.is_some();
+        drop(builder);
+        control.checkpoint()?;
+        capture.keys = false;
+        builder = capture.value_builder(max_nesting_depth, materialization_budget);
+        scan = scan_yaml_events_controlled(input, &mut builder, control)?;
+        builder.rewrite_safe = false;
     }
-
-    // Feature unification may enable comment support for semantic-only callers.
-    // Emit comments only when collecting editor evidence.
-    let options = granit_parser::options! {
+    if let Err(error) = scan {
         #[cfg(feature = "yaml-editor")]
-        emit_comments: capture.keys,
-        #[cfg(not(feature = "yaml-editor"))]
-        emit_comments: false,
-    };
-    for (index, event) in Parser::new_from_str_with_options(input, options).enumerate() {
-        if index % 64 == 0 {
-            control.checkpoint()?;
-        }
-        let (event, span) = match event {
-            Ok(event) => event,
-            Err(error) => {
-                #[cfg(feature = "yaml-editor")]
-                if capture.keys && error.kind() == &granit_parser::ErrorKind::TooManyComments {
-                    // Optional editor evidence must not narrow semantic source acceptance.
-                    // Discard partial evidence and retry once without comment buffering,
-                    // preserving the caller's control and all semantic resource limits.
-                    drop(builder);
-                    let mut semantic = parse_yaml_controlled(
-                        input,
-                        max_input_bytes,
-                        max_nesting_depth,
-                        materialization_budget,
-                        Capture {
-                            keys: false,
-                            ..capture
-                        },
-                        control,
-                    )?;
-                    semantic.rewrite_safe = false;
-                    return Ok(semantic);
-                }
-                #[cfg(feature = "yaml-editor")]
-                let (keys, _) = builder.take_capture();
-                return Ok(YamlValueCapture {
-                    value: Err(error.to_string()),
-                    collection_text: YamlCollectionText::new(),
-                    grid_placements: None,
-                    #[cfg(feature = "yaml-editor")]
-                    keys,
-                    #[cfg(feature = "yaml-editor")]
-                    rewrite_safe: false,
-                });
-            }
+        let (keys, _) = builder.take_capture();
+        let message = match error {
+            YamlEventScanError::Parser(error) => error.to_string(),
+            YamlEventScanError::Value(message) => message,
         };
-        if let Err(error) = builder.on_event(input, event, span) {
+        return Ok(YamlValueCapture {
+            value: Err(message),
+            collection_text: YamlCollectionText::new(),
+            grid_placements: None,
             #[cfg(feature = "yaml-editor")]
-            let (keys, _) = builder.take_capture();
-            return Ok(YamlValueCapture {
-                value: Err(error),
-                collection_text: YamlCollectionText::new(),
-                grid_placements: None,
-                #[cfg(feature = "yaml-editor")]
-                keys,
-                #[cfg(feature = "yaml-editor")]
-                rewrite_safe: false,
-            });
-        }
+            keys,
+            #[cfg(feature = "yaml-editor")]
+            rewrite_safe: false,
+        });
     }
 
     control.checkpoint()?;
+    project_yaml_capture(
+        #[cfg(feature = "yaml-editor")]
+        input,
+        builder,
+        capture,
+        control,
+    )
+}
+
+impl Capture<'_> {
+    fn value_builder(
+        &self,
+        max_nesting_depth: usize,
+        materialization_budget: usize,
+    ) -> YamlValueBuilder {
+        let grid_root_scope = if self.grid_placements {
+            GridYamlScope::Root
+        } else if self.inline_grid_nonfinite.is_some() {
+            GridYamlScope::InlineRoot
+        } else {
+            GridYamlScope::Ignore
+        };
+        let builder = YamlValueBuilder::new(
+            max_nesting_depth,
+            materialization_budget,
+            grid_root_scope,
+            #[cfg(feature = "yaml-editor")]
+            self.keys,
+        );
+        #[cfg(feature = "yaml-editor")]
+        let builder = {
+            let mut builder = builder;
+            builder.frontmatter_appendable = self.insert_order.is_some();
+            builder
+        };
+        builder
+    }
+}
+
+enum YamlEventScanError {
+    Parser(granit_parser::ScanError),
+    Value(String),
+}
+
+#[inline(never)]
+fn scan_yaml_events_controlled(
+    input: &str,
+    builder: &mut YamlValueBuilder,
+    control: &OperationControl,
+) -> OperationControlResult<Result<(), YamlEventScanError>> {
+    let options = granit_parser::options! {
+        #[cfg(feature = "yaml-editor")]
+        emit_comments: builder.capture_keys,
+        #[cfg(not(feature = "yaml-editor"))]
+        emit_comments: false,
+    };
+    let mut parser = Parser::new_from_str_with_options(input, options);
+    let mut index = 0usize;
+    while let Some(event) = parser.next_event() {
+        if index % 64 == 0 {
+            control.checkpoint()?;
+        }
+        index += 1;
+        let (event, span) = match event {
+            Ok(event) => event,
+            Err(error) => return Ok(Err(YamlEventScanError::Parser(error))),
+        };
+        if let Err(error) = builder.on_event(input, event, span) {
+            return Ok(Err(YamlEventScanError::Value(error)));
+        }
+    }
+    Ok(Ok(()))
+}
+
+#[inline(never)]
+fn project_yaml_capture(
+    #[cfg(feature = "yaml-editor")] input: &str,
+    builder: YamlValueBuilder,
+    capture: Capture<'_>,
+    control: &OperationControl,
+) -> OperationControlResult<YamlValueCapture> {
+    #[cfg(feature = "yaml-editor")]
+    let mut builder = builder;
     #[cfg(feature = "yaml-editor")]
     let (keys, rewrite_safe) = builder.take_capture();
     let value = builder.finish_controlled(control)?;
