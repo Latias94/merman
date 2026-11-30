@@ -249,10 +249,34 @@ pub fn visit_blocks<E>(
             }
             Event::Start(tag) => {
                 let end = tag.to_end();
-                let marker_end = container_marker_end(source, span.start, end);
+                let mut start = if end == TagEnd::Item {
+                    // The parser subtracts indentation columns from the marker's byte offset.
+                    // Virtual spaces left by a tab can place that offset inside a parent marker.
+                    let line_start = lines.start(span.start);
+                    let parent_end = parents.iter().rev().find_map(|parent| {
+                        parent
+                            .marker_end
+                            .filter(|&end| lines.start(end) == line_start)
+                    });
+                    span.start.max(parent_end.unwrap_or(line_start))
+                } else {
+                    span.start
+                };
+                let mut marker_end = container_marker_end(source, start, end);
+                if end == TagEnd::Item
+                    && marker_end.is_none()
+                    && let Some(&next_line) = lines.0.get(lines.index(span.start) + 1)
+                    && next_line - span.start < 3
+                    && let Some(next_end) = container_marker_end(source, next_line, end)
+                {
+                    // The same column adjustment can put a tab-indented item on the
+                    // previous line. Recover only within the parser's three-column allowance.
+                    start = next_line;
+                    marker_end = Some(next_end);
+                }
                 parents.push(Parent {
                     end,
-                    start: span.start,
+                    start,
                     marker_end,
                     task_marker: None,
                 });
@@ -324,9 +348,17 @@ fn is_diagram_container(tag: TagEnd) -> bool {
 fn container_marker_end(source: &str, start: usize, tag: TagEnd) -> Option<usize> {
     let remaining = source.get(start..)?;
     let marker_len = match tag {
-        TagEnd::Item => remaining
-            .bytes()
-            .position(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))?,
+        TagEnd::Item => {
+            let item = remaining.trim_start_matches([' ', '\t']);
+            let marker = item.split([' ', '\t', '\r', '\n']).next()?;
+            let ordered = marker.strip_suffix(['.', ')']).is_some_and(|digits| {
+                (1..=9).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit())
+            });
+            if !ordered && !matches!(marker, "-" | "+" | "*") {
+                return None;
+            }
+            remaining.len() - item.len() + marker.len()
+        }
         TagEnd::BlockQuote(_) if remaining.starts_with('>') => 1,
         TagEnd::FootnoteDefinition if remaining.starts_with("[^") => {
             remaining.split(['\r', '\n']).next()?.find("]:")? + 2
@@ -594,6 +626,7 @@ mod tests {
             "include_mmd! is documented here\n",
             "include_mmd!(\"one.mmd\") trailing prose\n",
             "- **Example** include_mmd!(\"ignored.mmd\")\n",
+            "-\t- **Example** include_mmd!(\"ignored.mmd\")\n",
             "> `Example` include_mmd!(\"ignored.mmd\")\n",
             "- [ ] **Example** include_mmd!(\"ignored.mmd\")\n",
             ":::mermaid\nA-->B\n:::\n",
@@ -640,6 +673,8 @@ mod tests {
             "> ```mermaid\n> A-->B\n> ```\n> **after**\n",
             "> include_mmd!(\"one.mmd\")\n> **after**\n",
             "- include_mmd!(\"one.mmd\")\n  **after**\n",
+            "  - include_mmd!(\"one.mmd\")\n    **after**\n",
+            ">\t- include_mmd!(\"one.mmd\")\n>     **after**\n",
             "- item\n\n  ```mermaid\n  A-->B\n  ```\n  **after**\n",
             "1.  > ```mermaid\n    > A-->B\n    > ```\n    > **after**\n",
             "> - include_mmd!(\"one.mmd\")\n>   **after**\n",
@@ -747,6 +782,29 @@ mod tests {
                 "{source:?}\n{rewritten}"
             );
         }
+    }
+
+    #[test]
+    fn tab_indented_nested_fence_stays_in_its_list_item() {
+        let source = "- Outer\n      \n\t- ```mermaid\n\t  A-->B\n\t  ```\n";
+        let blocks = scan(source);
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        let block = &blocks[0];
+        assert!(matches!(block.kind, BlockKind::Mermaid(_)), "{block:?}");
+        let mut rewritten = source[..block.span.start].to_owned();
+        block
+            .embedding
+            .write_html(&mut rewritten, "\n\n<div><svg></svg></div>\n\n")
+            .unwrap();
+        rewritten.push_str(&source[block.span.end..]);
+        let mut html = String::new();
+        pulldown_cmark::html::push_html(&mut html, Parser::new(&rewritten));
+        assert!(
+            html.contains(
+                "<li>\n<p>Outer</p>\n<ul>\n<li><div><svg></svg></div>\n</li>\n</ul>\n</li>"
+            ),
+            "{html}"
+        );
     }
 
     #[test]
