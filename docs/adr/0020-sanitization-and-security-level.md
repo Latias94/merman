@@ -46,8 +46,10 @@ model so downstream renderers (SVG/Canvas/UI wrappers) can match Mermaid behavio
     site's secure list.
 - Mermaid's value artifact contains six secure keys. Merman's default site policy also protects
   `themeCSS` and `dompurifyConfig`. The diagram's YAML `config` map admits top-level keys from the
-  generated config shape, the family catalog, and current layout configuration. Family dictionaries
-  retain their authored keys.
+  generated config shape, built-in and registered diagram namespaces, and current layout
+  configuration. Reserved prototype and host policy keys are removed before publishing source
+  metadata or merging into effective config. Grid validates literal placement IDs under its
+  own dictionary policy.
 
 ## Source presentation admission (2026-09-16)
 

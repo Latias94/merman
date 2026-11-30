@@ -33,6 +33,7 @@ pub(in crate::preprocess) fn sanitize_directive_controlled(
 
 pub(super) fn sanitize_frontmatter_config_keys(
     config: &mut Value,
+    admits_extension: &dyn Fn(&str) -> bool,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     let Some(config) = config.as_object_mut() else {
@@ -44,9 +45,15 @@ pub(super) fn sanitize_frontmatter_config_keys(
             control.checkpoint()?;
         }
         let admitted = is_source_config_key(&[], key)
-            || FAMILY_CATALOG
-                .iter()
-                .any(|family| family.config.is_some_and(|config| config.namespace == key));
+            || FAMILY_CATALOG.iter().any(|family| match family.config {
+                Some(config) => config.namespace == key,
+                // Appearance selection uses the diagram type for families without a namespace.
+                None => family
+                    .variants
+                    .iter()
+                    .any(|variant| variant.metadata.is_some() && variant.id == key),
+            })
+            || admits_extension(key);
         if is_suspicious_directive_key(key) || !admitted {
             rejected.push(key.clone());
         }
