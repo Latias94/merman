@@ -1338,8 +1338,10 @@ fn native_xychart_rounds_only_the_bar_end_away_from_the_baseline() {
         ("vertical", 10, -10, [top, bottom]),
         ("horizontal", 10, -10, [right, left]),
     ] {
-        let source =
-            format!("xychart {orientation}\nx-axis [A, B]\ny-axis {min} --> {max}\nbar [-5, 5]\n");
+        let source = format!(
+            "---\nconfig: {{xyChart: {{showDataLabel: true, showDataLabelOutsideBar: true}}}}\n---\n\
+             xychart {orientation}\nx-axis [A, B]\ny-axis {min} --> {max}\nbar [-5, 5]\n"
+        );
         let svg = render_native_xychart_svg(&source, rounded.clone());
         let control_svg = render_native_xychart_svg(&source, square.clone());
         let document = roxmltree::Document::parse(&svg).unwrap();
@@ -1350,18 +1352,52 @@ fn native_xychart_rounds_only_the_bar_end_away_from_the_baseline() {
         );
         let bars = xychart_plot_group(&document, "bar-plot-0");
         let controls = xychart_plot_group(&control, "bar-plot-0");
-        assert_eq!(bars.children().count(), 2);
-        assert_eq!(controls.children().count(), 2);
+        let shapes = bars.children().filter(|node| node.has_tag_name("path"));
+        let control_shapes = controls.children().filter(|node| node.has_tag_name("rect"));
+        assert_eq!(shapes.clone().count(), 2);
+        assert_eq!(control_shapes.clone().count(), 2);
+        let mut control_bars = control_shapes.clone();
+        let bounds = |bar: roxmltree::Node<'_, '_>| {
+            let [x, y, width, height] = ["x", "y", "width", "height"]
+                .map(|name| bar.attribute(name).unwrap().parse::<f64>().unwrap());
+            if orientation == "horizontal" {
+                (x, x + width)
+            } else {
+                (y, y + height)
+            }
+        };
+        let negative = bounds(control_bars.next().unwrap());
+        let positive = bounds(control_bars.next().unwrap());
+        assert!(
+            (negative.1 - positive.0).abs() < 1e-6 || (positive.1 - negative.0).abs() < 1e-6,
+            "opposite-sign bars meet at the projected zero, {orientation} {min}..{max}: {negative:?} and {positive:?}"
+        );
+        let negative_label = bars
+            .children()
+            .find(|node| node.has_tag_name("text") && node.text() == Some("-5"))
+            .unwrap();
+        let label_axis = if orientation == "horizontal" {
+            "x"
+        } else {
+            "y"
+        };
+        let anchor: f64 = negative_label
+            .attribute(label_axis)
+            .unwrap()
+            .parse()
+            .unwrap();
+        if negative.0 < positive.0 {
+            assert!(anchor < negative.0);
+        } else {
+            assert!(anchor > negative.1);
+        }
         let depth = document
             .descendants()
             .filter(|node| node.attribute("data-merman-theme-depth") == Some("node"));
         assert_eq!(depth.clone().count(), 2);
 
-        for (((bar, control), depth), rounded) in bars
-            .children()
-            .zip(controls.children())
-            .zip(depth)
-            .zip(rounded_corners)
+        for (((bar, control), depth), rounded) in
+            shapes.zip(control_shapes).zip(depth).zip(rounded_corners)
         {
             assert!(bar.has_tag_name("path"));
             assert!(control.has_tag_name("rect"));

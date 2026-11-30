@@ -301,6 +301,7 @@ pub fn layout_quadrantchart_diagram_typed(
             rotation: 0.0,
         });
     }
+    let x_axis_label_count = axis_labels.len();
     if !model.axes.y_axis_bottom_text.trim().is_empty() && show_y_axis {
         axis_labels.push(QuadrantChartAxisLabelData {
             text: model.axes.y_axis_bottom_text.clone(),
@@ -440,12 +441,13 @@ pub fn layout_quadrantchart_diagram_typed(
                     + cfg.point_text_padding.max(0.0);
                 let below = y + offset;
                 let above = y - offset;
-                if below + cfg.point_label_font_size > chart_height
-                    && above >= cfg.point_label_font_size
+                if below + cfg.point_label_font_size > chart_height - x_axis_space_bottom
+                    && above >= quadrant_top + cfg.point_label_font_size
                 {
                     (above, "bottom")
                 } else {
-                    painted_height = painted_height.max(below + cfg.point_label_font_size);
+                    painted_height =
+                        painted_height.max(below + cfg.point_label_font_size + x_axis_space_bottom);
                     (below, "top")
                 }
             } else {
@@ -469,6 +471,11 @@ pub fn layout_quadrantchart_diagram_typed(
                 rotation: 0.0,
             },
         });
+    }
+    if x_axis_space_bottom > 0.0 && painted_height > chart_height {
+        for label in &mut axis_labels[..x_axis_label_count] {
+            label.y += painted_height - chart_height;
+        }
     }
 
     let title = if show_title {

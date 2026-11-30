@@ -20,7 +20,7 @@ use rustc_hash::FxHashMap;
 
 use super::{
     XY_CHART_DATA_LABEL_INSET_PX, XyChartDiagramLayout, XyChartDrawableElem, XyChartRectData,
-    XyChartStyle, XyChartTextRole, rect_data_labels,
+    XyChartStyle, XyChartTextRole, layout::bar_baseline_value, rect_data_labels,
 };
 
 /// The host state used to emit the complete XYChart document.
@@ -79,16 +79,12 @@ fn bar_outline(
     index: usize,
     radius: f64,
 ) -> BezPath {
-    let value = model.plots.get(plot).and_then(|plot| plot.data.get(index));
-    let toward_top_or_right = match (&model.y_axis, value.and_then(|(_, value)| *value)) {
-        (XyChartAxisModel::Linear { min, max, .. }, Some(value)) => {
-            let (start, end) = (min.unwrap_or(0.0), max.unwrap_or(1.0));
-            // Use zero when the value axis contains it, or the nearest domain endpoint.
-            let baseline = 0.0_f64.max(start.min(end)).min(start.max(end));
-            (value >= baseline) != (start > end)
-        }
-        _ => true,
-    };
+    let value = model
+        .plots
+        .get(plot)
+        .and_then(|plot| plot.data.get(index))
+        .and_then(|(_, value)| *value);
+    let toward_top_or_right = bar_toward_top_or_right(&model.y_axis, value);
     let radii = match (model.orientation == "horizontal", toward_top_or_right) {
         (true, true) => RoundedRectRadii::new(0.0, radius, radius, 0.0),
         (true, false) => RoundedRectRadii::new(radius, 0.0, 0.0, radius),
@@ -99,6 +95,15 @@ fn bar_outline(
         .path_elements(0.1)
         .filter(|element| !matches!(element, PathEl::CurveTo(a, b, c) if a == b && b == c))
         .collect()
+}
+
+fn bar_toward_top_or_right(axis: &XyChartAxisModel, value: Option<f64>) -> bool {
+    if let (XyChartAxisModel::Linear { min, max, .. }, Some(value)) = (axis, value) {
+        let (start, end) = (min.unwrap_or(0.0), max.unwrap_or(1.0));
+        (value >= bar_baseline_value((start, end))) != (start > end)
+    } else {
+        true
+    }
 }
 
 fn write_native_chart_defs(
@@ -418,21 +423,31 @@ pub fn render_xychart_svg(
                     );
                     let valid_items = labels.items;
                     let uniform = labels.font_size;
+                    let at_top_or_right = |label: &str| {
+                        native_series.is_none()
+                            || bar_toward_top_or_right(&model.y_axis, label.parse::<f64>().ok())
+                    };
+                    let inset = if *show_data_label_outside_bar {
+                        -bar_data_label_inset_px
+                    } else {
+                        bar_data_label_inset_px
+                    };
 
                     if !valid_items.is_empty() {
                         if layout.chart_orientation == "horizontal" {
                             for item in &valid_items {
                                 let mut t = node("text");
-                                let x = if *show_data_label_outside_bar {
-                                    item.rect.x + item.rect.width + bar_data_label_inset_px
+                                let right = at_top_or_right(item.label);
+                                let x = if right {
+                                    item.rect.x + item.rect.width - inset
                                 } else {
-                                    item.rect.x + item.rect.width - bar_data_label_inset_px
+                                    item.rect.x + inset
                                 };
                                 t.attr("x", fmt_xy(x));
                                 t.attr("y", fmt_xy(item.rect.y + item.rect.height / 2.0));
                                 t.attr(
                                     "text-anchor",
-                                    if *show_data_label_outside_bar {
+                                    if *show_data_label_outside_bar == right {
                                         "start"
                                     } else {
                                         "end"
@@ -445,20 +460,20 @@ pub fn render_xychart_svg(
                                 push_child(&mut arena, parent, t);
                             }
                         } else {
-                            let y_offset = bar_data_label_inset_px;
                             for item in &valid_items {
                                 let mut t = node("text");
                                 t.attr("x", fmt_xy(item.rect.x + item.rect.width / 2.0));
-                                let y = if *show_data_label_outside_bar {
-                                    item.rect.y - y_offset
+                                let top = at_top_or_right(item.label);
+                                let y = if top {
+                                    item.rect.y + inset
                                 } else {
-                                    item.rect.y + y_offset
+                                    item.rect.y + item.rect.height - inset
                                 };
                                 t.attr("y", fmt_xy(y));
                                 t.attr("text-anchor", "middle");
                                 t.attr(
                                     "dominant-baseline",
-                                    if *show_data_label_outside_bar {
+                                    if *show_data_label_outside_bar == top {
                                         "auto"
                                     } else {
                                         "hanging"
