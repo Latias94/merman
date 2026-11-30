@@ -17,8 +17,8 @@ use std::process::Command;
 pub(super) const THEME_RUNTIME_OUTPUT: &str =
     "crates/merman-core/src/generated/theme_variables.json";
 pub(super) const THEME_AUDIT_OUTPUT: &str = "fixtures/_verification/theme_variables_oracle.json";
-const THEME_RUNTIME_SCHEMA_VERSION: u32 = 4;
-const THEME_AUDIT_SCHEMA_VERSION: u32 = 2;
+const THEME_RUNTIME_SCHEMA_VERSION: u32 = 5;
+const THEME_AUDIT_SCHEMA_VERSION: u32 = 3;
 const GENERATOR_COMMAND: &str = "cargo run -p xtask -- gen-theme-snapshot";
 const THEME_NAMES: &[&str] = &[
     "default",
@@ -33,6 +33,7 @@ const THEME_NAMES: &[&str] = &[
     "redux-color",
     "redux-dark-color",
 ];
+const GOLDEN_ONLY_RESOLVED_THEMES: &[&str] = &["base", "dark", "forest", "neutral"];
 const COMMON_ORACLE_CASE_IDS: &[&str] = &[
     "primary-null",
     "primary-empty",
@@ -368,6 +369,8 @@ fn build_theme_artifacts(
         "mermaidSourceCommit": runtime.source_commit,
     });
     let dark_mode_true_overrides = theme_overrides(&projection.themes, &projection.dark_mode_true)?;
+    let (runtime_themes, oracle_themes) = partition_resolved_themes(projection.themes);
+    let (runtime_dark, oracle_dark) = partition_resolved_themes(dark_mode_true_overrides);
     // Keep the upstream projection complete for validation and retain only the constructor
     // values the evaluator reads in the runtime artifact.
     let constructors = &projection.prepared_constructors;
@@ -381,19 +384,31 @@ fn build_theme_artifacts(
             "forest": constructors["forest"],
             "neutral": constructors["neutral"],
         },
-        "themes": projection.themes,
-        "darkModeTrueOverrides": dark_mode_true_overrides,
+        "themes": runtime_themes,
+        "darkModeTrueOverrides": runtime_dark,
         "oracleCaseCount": oracle_case_count,
     });
     let mut audit_artifact = json!({
         "schemaVersion": THEME_AUDIT_SCHEMA_VERSION,
         "provenance": provenance,
+        "themes": oracle_themes,
+        "darkModeTrueOverrides": oracle_dark,
         "oracleCases": projection.oracle_cases,
         "stageOracleCases": projection.stage_oracle_cases,
     });
     sort_json_value_keys(&mut runtime_artifact);
     sort_json_value_keys(&mut audit_artifact);
     Ok((runtime_artifact, audit_artifact))
+}
+
+fn partition_resolved_themes(themes: JsonValue) -> (JsonValue, JsonValue) {
+    let JsonValue::Object(themes) = themes else {
+        unreachable!("validated theme snapshots are objects");
+    };
+    let (oracles, runtime): (JsonMap<_, _>, JsonMap<_, _>) = themes
+        .into_iter()
+        .partition(|(theme, _)| GOLDEN_ONLY_RESOLVED_THEMES.contains(&theme.as_str()));
+    (JsonValue::Object(runtime), JsonValue::Object(oracles))
 }
 
 /// Exact top-level set/remove deltas against each default theme.
@@ -1240,8 +1255,12 @@ mod tests {
 
     #[test]
     fn generated_artifacts_separate_runtime_data_from_test_oracles() {
-        let projection = complete_projection();
+        let mut projection = complete_projection();
+        for &theme in THEME_NAMES {
+            projection.dark_mode_true[theme] = json!({"darkMode": true});
+        }
         let full_constructors = projection.prepared_constructors.clone();
+        let full_themes = projection.themes.clone();
         let (runtime, oracles) =
             build_theme_artifacts(projection, &MermaidProjectionRuntime::selected()).unwrap();
 
@@ -1271,15 +1290,17 @@ mod tests {
                 .map(String::as_str)
                 .collect::<BTreeSet<_>>(),
             [
+                "darkModeTrueOverrides",
                 "oracleCases",
                 "provenance",
                 "schemaVersion",
-                "stageOracleCases"
+                "stageOracleCases",
+                "themes",
             ]
             .into_iter()
             .collect()
         );
-        assert_eq!(runtime["schemaVersion"], 4);
+        assert_eq!(runtime["schemaVersion"], 5);
         let constructors = runtime["preparedConstructors"].as_object().unwrap();
         assert_eq!(constructors.len(), 5);
         for theme in ["base", "dark", "forest", "neutral"] {
@@ -1289,13 +1310,21 @@ mod tests {
             constructors["default"],
             json!({"xyChart": full_constructors["default"]["xyChart"]})
         );
-        assert_eq!(oracles["schemaVersion"], 2);
+        assert_eq!(oracles["schemaVersion"], 3);
         assert_eq!(runtime["provenance"], oracles["provenance"]);
-        for theme in THEME_NAMES {
+        for &theme in THEME_NAMES {
+            let (owner, other) = if matches!(theme, "base" | "dark" | "forest" | "neutral") {
+                (&oracles, &runtime)
+            } else {
+                (&runtime, &oracles)
+            };
+            assert_eq!(owner["themes"][theme], full_themes[theme]);
             assert_eq!(
-                runtime["darkModeTrueOverrides"][theme],
-                json!({"set": {}, "remove": []})
+                owner["darkModeTrueOverrides"][theme],
+                json!({"set": {"darkMode": true}, "remove": ["primaryColor"]})
             );
+            assert!(other["themes"].get(theme).is_none());
+            assert!(other["darkModeTrueOverrides"].get(theme).is_none());
         }
     }
 

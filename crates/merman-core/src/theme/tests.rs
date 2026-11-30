@@ -6,6 +6,24 @@ fn value_at_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
         .try_fold(root, |value, key| value.as_object()?.get(key))
 }
 
+fn expected_theme_snapshot(theme: &str, dark_mode: bool) -> &'static Map<String, Value> {
+    let runtime = generated_theme_runtime();
+    let (snapshot, dark_override) = if let Some(snapshot) = runtime.themes.get(theme) {
+        (snapshot, &runtime.dark_mode_true_overrides[theme])
+    } else {
+        let oracles = generated_theme_oracles();
+        (
+            &oracles.themes[theme],
+            &oracles.dark_mode_true_overrides[theme],
+        )
+    };
+    if dark_mode {
+        dark_override.resolved_with_base(|| snapshot.resolved())
+    } else {
+        snapshot.resolved()
+    }
+}
+
 #[test]
 fn owned_theme_materialization_needs_no_json_cow_copy() {
     for &theme in MermaidThemeId::ALL {
@@ -192,8 +210,7 @@ fn supported_theme_defaults_match_upstream_snapshot() {
             .get("themeVariables")
             .and_then(|v| v.as_object())
             .unwrap();
-        let expected =
-            ThemeProgram::resolve(MermaidThemeId::parse(theme).unwrap()).generated_snapshot();
+        let expected = expected_theme_snapshot(theme, false);
 
         assert_eq!(actual, expected, "theme {theme}");
     }
@@ -270,8 +287,7 @@ fn architecture_color_dependencies_preserve_explicit_replay() {
 #[test]
 fn architecture_group_border_remains_independent_of_late_primary_border_overrides() {
     for &theme in MermaidThemeId::NAMES {
-        let expected = ThemeProgram::resolve(MermaidThemeId::parse(theme).unwrap())
-            .generated_snapshot()
+        let expected = expected_theme_snapshot(theme, false)
             .get("archGroupBorderColor")
             .and_then(Value::as_str)
             .unwrap();
@@ -1476,8 +1492,7 @@ fn dark_mode_branch_matches_generated_mermaid_oracle_for_every_theme() {
             .get("themeVariables")
             .and_then(Value::as_object)
             .unwrap();
-        let expected = ThemeProgram::resolve(MermaidThemeId::parse(theme).unwrap())
-            .generated_dark_mode_snapshot();
+        let expected = expected_theme_snapshot(theme, true);
         assert_eq!(actual, expected, "theme {theme}");
     }
 }
@@ -1555,8 +1570,7 @@ fn font_only_override_preserves_upstream_derived_palette_for_public_themes() {
             .get("themeVariables")
             .and_then(Value::as_object)
             .unwrap();
-        let expected =
-            ThemeProgram::resolve(MermaidThemeId::parse(theme).unwrap()).generated_snapshot();
+        let expected = expected_theme_snapshot(theme, false);
 
         for key in [
             "cScale0",
