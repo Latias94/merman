@@ -626,6 +626,22 @@ class WorkflowSecurityBoundaries(unittest.TestCase):
                     "github.event.pull_request.head.sha", workflow_job(workflow, job)
                 )
 
+    def test_weekly_allocation_receipt_observes_drawing_facts_on_both_revisions(self) -> None:
+        workflow = read(WORKFLOW_ROOT / "performance.yml")
+        measurement = workflow_job(workflow, "measurement")
+        recipe = measurement.split("run: &workload_recipe |", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("WEEKLY_DRAWINGS: ${{ github.event_name == 'schedule' }}", measurement)
+        self.assertIn('drawing_checks=(--check-drawings --chrome "$chrome")', recipe)
+        loop = recipe.split("for side in head base; do", 1)[1]
+        self.assertIn('npm ci --prefix "$side/tools/mermaid-cli" --ignore-scripts', loop)
+        memory, work, retention = (line for line in loop.splitlines() if '"$driver" rust' in line)
+        self.assertIn('"${drawing_checks[@]}"', memory)
+        self.assertNotIn('drawing_checks', work)
+        self.assertNotIn('drawing_checks', retention)
+        baseline = workflow_job(workflow, "weekly-baseline")
+        self.assertIn("'tools/bench/workload_drawing_browser.mjs'", baseline)
+        self.assertIn("'tools/mermaid-cli/package-lock.json'", baseline)
+
     def test_main_security_calls_the_full_dependency_closure(self) -> None:
         ci = read(CI_WORKFLOW)
         self.assertIn(
