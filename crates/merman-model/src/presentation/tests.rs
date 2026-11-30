@@ -146,6 +146,33 @@ fn exact_dotted_path_ownership_keeps_empty_segments_and_unicode_boundaries() {
 }
 
 #[test]
+fn descendant_ownership_skips_lexically_adjacent_siblings() {
+    let long_path = format!("a..{}", "葉\u{10ffff}".repeat(512));
+    for (path, sibling_count) in [("path", 256), ("é.葉", 8), (long_path.as_str(), 8)] {
+        let mut siblings = (0..sibling_count)
+            .map(|index| Arc::from(format!("{path}-{index:03}")))
+            .collect::<BTreeSet<Arc<str>>>();
+        siblings.insert(Arc::from(format!("{path}\0")));
+        siblings.insert(Arc::from(format!("{path}/after")));
+        let owns = |paths| {
+            frozen(
+                FrozenPresentationConfigParts::new(MermaidConfig::empty_object())
+                    .with_explicit_config_paths(Arc::new(paths)),
+            )
+            .unwrap()
+            .explicit_config_owns_path(path)
+        };
+
+        assert!(!owns(siblings.clone()));
+        for suffix in [".", ".bar"] {
+            let mut paths = siblings.clone();
+            paths.insert(Arc::from(format!("{path}{suffix}")));
+            assert!(owns(paths));
+        }
+    }
+}
+
+#[test]
 fn bounded_construction_rejects_wide_values_before_traversing_their_children() {
     let policy = InputResourcePolicy::default()
         .with_limit(InputResourceLimitId::MaxModelItems, 4)

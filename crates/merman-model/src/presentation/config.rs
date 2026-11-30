@@ -1,4 +1,7 @@
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::ops::Bound;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -271,12 +274,65 @@ fn authored_path_overlaps(paths: &BTreeSet<Arc<str>>, dotted_path: &str) -> bool
             return true;
         }
     }
-    let prefix = format!("{dotted_path}.");
+    let prefix: &dyn AuthoredPathKey = &DescendantPrefix(dotted_path);
     paths
-        .range::<str, _>((
-            std::ops::Bound::Included(prefix.as_str()),
-            std::ops::Bound::Unbounded,
-        ))
+        .range::<dyn AuthoredPathKey + '_, _>((Bound::Included(prefix), Bound::Unbounded))
         .next()
-        .is_some_and(|candidate| candidate.starts_with(&prefix))
+        .and_then(|candidate| candidate.strip_prefix(dotted_path))
+        .is_some_and(|suffix| suffix.starts_with('.'))
 }
+
+/// A stored key or a virtual bound in the set's UTF-8 byte order.
+trait AuthoredPathKey {
+    fn parts(&self) -> (&[u8], &[u8]);
+}
+
+impl AuthoredPathKey for Arc<str> {
+    fn parts(&self) -> (&[u8], &[u8]) {
+        (self.as_bytes(), b"")
+    }
+}
+
+struct DescendantPrefix<'a>(&'a str);
+
+impl AuthoredPathKey for DescendantPrefix<'_> {
+    fn parts(&self) -> (&[u8], &[u8]) {
+        (self.0.as_bytes(), b".")
+    }
+}
+
+impl<'a> Borrow<dyn AuthoredPathKey + 'a> for Arc<str> {
+    fn borrow(&self) -> &(dyn AuthoredPathKey + 'a) {
+        self
+    }
+}
+
+impl Ord for dyn AuthoredPathKey + '_ {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let (left, left_suffix) = self.parts();
+        let (right, right_suffix) = other.parts();
+        let shared_len = left.len().min(right.len());
+        let (left_head, left_tail) = left.split_at(shared_len);
+        let (right_head, right_tail) = right.split_at(shared_len);
+        left_head.cmp(right_head).then_with(|| {
+            left_tail
+                .iter()
+                .chain(left_suffix)
+                .cmp(right_tail.iter().chain(right_suffix))
+        })
+    }
+}
+
+impl PartialOrd for dyn AuthoredPathKey + '_ {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for dyn AuthoredPathKey + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for dyn AuthoredPathKey + '_ {}
