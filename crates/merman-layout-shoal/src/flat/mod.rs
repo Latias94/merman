@@ -197,7 +197,7 @@ pub(crate) struct Expanded {
 struct Loop {
     edge: u32,
     node: u32,
-    right: bool,
+    side: Side,
     /// Outer edge of this loop's reserved band, measured from the true node face.
     reach: f64,
 }
