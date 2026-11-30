@@ -521,22 +521,26 @@ fn assert_compiled_surface(case: &str) {
     let help = run_without_stdin(&["--help"], None);
     assert_success(&help, "root help");
     let help = String::from_utf8(help.stdout).expect("root help UTF-8");
-    let expected_capabilities = expected_capabilities(case);
-    let commands = expected_commands(&expected_capabilities)
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-    for command in ALL_OPTIONAL_COMMANDS {
-        let line = format!("\n  {command:<14} ");
-        assert_eq!(
-            help.contains(&line),
-            commands.contains(*command),
-            "root help command surface drifted for {command:?} in case {case}:\n{help}"
-        );
-    }
+    let mut help_commands = help
+        .lines()
+        .take_while(|line| *line != "Options:")
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter_map(|line| line.split_whitespace().next())
+        .collect::<Vec<_>>();
+    help_commands.sort_unstable();
+    assert_eq!(
+        json!(help_commands),
+        payload["commands"],
+        "root help command surface differs from capabilities --json in case {case}:\n{help}"
+    );
 
     let parse_help = run_without_stdin(&["parse", "--help"], None);
     assert_success(&parse_help, "parse help");
     let parse_help = String::from_utf8(parse_help.stdout).expect("parse help UTF-8");
+    let expected_capabilities = expected_capabilities(case);
+    let commands = expected_commands(&expected_capabilities)
+        .into_iter()
+        .collect();
     let capabilities = expected_capabilities
         .iter()
         .copied()

@@ -597,6 +597,7 @@ fn root_help(command: &clap::Command) -> String {
                 "detect",
                 "parse",
                 "layout",
+                "theme",
                 "capabilities",
                 "lint-rules",
                 "completion",
