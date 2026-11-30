@@ -83,6 +83,62 @@ fn extends_merges_fields_and_applies_shared_seed_to_each_appearance() {
 }
 
 #[test]
+fn appearance_seed_and_roles_override_the_same_documents_shared_values() {
+    let document = br##"{
+        "schema_version": 2,
+        "extends": "studio",
+        "seed": { "canvas": "#FFFFFF", "accent": "#334466" },
+        "roles": { "stroke.guide": "#445566" },
+        "appearances": { "dark": {
+            "seed": { "canvas": "#101820" },
+            "roles": { "stroke.guide": "#CCDDEE" }
+        } }
+    }"##;
+    let compiler = ThemeCompiler::new();
+    let light = compiler
+        .compile_json(document, Some(Appearance::Light))
+        .unwrap();
+    let dark = compiler
+        .compile_json(document, Some(Appearance::Dark))
+        .unwrap();
+    assert_eq!(json!(light.roles().canvas), "#FFFFFF");
+    assert_eq!(json!(dark.roles().canvas), "#101820");
+    assert_eq!(json!(light.roles().stroke_guide), "#445566");
+    assert_eq!(json!(dark.roles().stroke_guide), "#CCDDEE");
+    assert_eq!(json!(dark.roles().status_info), "#334466");
+}
+
+#[test]
+fn unassigned_surface_ink_uses_the_final_paints_and_is_opaque() {
+    let document = br##"{
+        "schema_version": 2,
+        "appearances": { "dark": { "seed": {
+            "canvas": "#00000000", "ink": "#FFFFFF", "accent": "#FFFFFF",
+            "callout": "#FFFFFF"
+        } } },
+        "roles": { "surface.emphasis": "#FFFFFF" },
+        "overrides": [
+            { "families": ["sequence"], "roles": {
+                "surface.callout": "#00000080", "surface.emphasis": "#00000080"
+            } },
+            { "families": ["flowchart"], "roles": { "text.callout": "#123456" } }
+        ]
+    }"##;
+    let theme = ThemeCompiler::new().compile_json(document, None).unwrap();
+    let roles = theme.roles();
+    assert_eq!(json!(roles.canvas), "#00000000");
+    assert_eq!(roles.text_callout, Color::rgb(0, 0, 0));
+    assert_eq!(roles.text_on_emphasis, Color::rgb(0, 0, 0));
+    let sequence = &theme.family("sequence").roles;
+    assert_eq!(sequence.text_callout, Color::rgb(255, 255, 255));
+    assert_eq!(sequence.text_on_emphasis, Color::rgb(255, 255, 255));
+    assert_eq!(
+        theme.family("flowchart").roles.text_callout,
+        Color::rgb(18, 52, 86)
+    );
+}
+
+#[test]
 fn json_errors_keep_paths_and_source_locations() {
     let compiler = ThemeCompiler::new();
     let duplicate =

@@ -57,13 +57,7 @@ pub fn write_canvas(
             )?;
         }
     }
-    let guide = match guide {
-        Paint::Solid(color) => *color,
-        Paint::LinearGradient(gradient) => gradient
-            .stops
-            .first()
-            .map_or(Color::TRANSPARENT, |stop| stop.color),
-    };
+    let guide = guide.first_color();
     for (index, texture) in textures.iter().enumerate() {
         let id = format!("{scope}-merman-canvas-texture-{index}");
         if write_texture(out, &id, texture, guide)? {

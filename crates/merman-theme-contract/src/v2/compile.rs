@@ -1,14 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[cfg(feature = "presets")]
 use super::BuiltinPreset;
 use super::contrast::{
-    BLACK, DARK_INK, TEXT_CONTRAST, automatic_fill_ink_over, backdrop, best_ink, is_opaque,
+    BLACK, DARK_INK, TEXT_CONTRAST, automatic_fill_ink_over, backdrop, is_opaque, surface_ink,
 };
 use super::document::{
     CanvasPatch, DataPatch, ElevationEffect, ElevationPreset, ElevationSpec, FamilyOverride,
-    FillInk, SeedPatch, ThemeDocumentFields,
+    FillInk, RoleOverrides, SeedPatch, ThemeDocumentFields,
 };
 use super::{
     Appearance, Canvas, Color, DataPalette, Elevation, FamilyTheme, Form, Paint, ResolvedThemeV2,
@@ -191,6 +191,9 @@ impl ThemeCompiler {
             if let Some(patch) = &document.typography {
                 typography.apply(patch);
             }
+            if let Some(patch) = &document.seed {
+                seed.merge(patch);
+            }
             if let Some(layer) = document.layer(appearance) {
                 if let Some(patch) = &layer.seed {
                     seed.merge(patch);
@@ -214,9 +217,6 @@ impl ThemeCompiler {
                     elevation = resolve_elevation(spec, appearance);
                 }
             }
-            if let Some(patch) = &document.seed {
-                seed.merge(patch);
-            }
         }
 
         let path = format!("appearances.{appearance}.seed");
@@ -228,14 +228,14 @@ impl ThemeCompiler {
             ));
         };
         let mut roles = derive_roles(&seed, canvas_color, ink, accent, appearance);
-        let mut authored_title = false;
+        let mut authored_text = AuthoredTextRoles::default();
         for document in &documents {
             let layer_roles = document
                 .layer(appearance)
                 .and_then(|layer| layer.roles.as_ref());
-            for roles_patch in layer_roles.into_iter().chain(document.roles.as_ref()) {
+            for roles_patch in document.roles.iter().chain(layer_roles) {
                 roles.apply(roles_patch);
-                authored_title |= roles_patch.text_title.is_some();
+                authored_text.record(roles_patch);
             }
         }
 
@@ -249,16 +249,15 @@ impl ThemeCompiler {
             node_ordinal_palette: false,
         };
         let mut family_overrides = BTreeMap::<String, FamilyTheme>::new();
-        let mut family_authored_titles = BTreeSet::new();
+        let mut family_authored_text = BTreeMap::new();
         for patch in documents.iter().flat_map(|document| &document.overrides) {
             if patch.appearance.is_none_or(|mode| mode == appearance) {
                 for family in &patch.families {
-                    if patch
-                        .roles
-                        .as_ref()
-                        .is_some_and(|roles| roles.text_title.is_some())
-                    {
-                        family_authored_titles.insert(family.as_str());
+                    if let Some(roles) = &patch.roles {
+                        family_authored_text
+                            .entry(family.as_str())
+                            .or_insert(authored_text)
+                            .record(roles);
                     }
                     let family = family_overrides
                         .entry(family.clone())
@@ -271,14 +270,13 @@ impl ThemeCompiler {
         let mut notices = Vec::new();
         let mut shared_inputs = Vec::new();
         let base_fill_ink = Arc::clone(&base.data.fill_ink);
-        let title_accent = (!authored_title).then_some(accent);
         ContrastChecks {
             appearance,
             auto_fix,
             notices: &mut notices,
             scope: NoticeScope::Shared(&mut shared_inputs),
         }
-        .check_family(&mut base, 1.0, "data.fill", title_accent);
+        .check_family(&mut base, 1.0, "data.fill", accent, authored_text);
         for (id, family) in &mut family_overrides {
             let mut contrast = ContrastChecks {
                 appearance,
@@ -286,17 +284,19 @@ impl ThemeCompiler {
                 notices: &mut notices,
                 scope: NoticeScope::Family(id, &shared_inputs),
             };
-            let title_accent =
-                title_accent.filter(|_| !family_authored_titles.contains(id.as_str()));
+            let authored_text = family_authored_text
+                .get(id.as_str())
+                .copied()
+                .unwrap_or(authored_text);
             if family.roles.canvas != base.roles.canvas {
                 family.data = derive_palette(&data, accent, &family.roles.canvas, appearance);
             }
             if id == "pie" {
                 let opacity = family.form.chart.pie_opacity;
                 set_automatic_fill_ink(&mut family.data, &family.roles.canvas, opacity, appearance);
-                contrast.check_family(family, opacity, "pie.data.fill", title_accent);
+                contrast.check_family(family, opacity, "pie.data.fill", accent, authored_text);
             } else {
-                contrast.check_family(family, 1.0, "data.fill", title_accent);
+                contrast.check_family(family, 1.0, "data.fill", accent, authored_text);
             }
         }
         if base.form.chart.pie_opacity != 1.0 && !family_overrides.contains_key("pie") {
@@ -429,8 +429,6 @@ fn derive_roles(
         .callout
         .unwrap_or_else(|| Color::from_oklch(if dark { 0.30 } else { 0.94 }, 0.045, 82.0));
     let emphasis = surface.mix_oklab(accent, if dark { 0.22 } else { 0.12 });
-    let (dark_ink, light_ink) = if dark { (canvas, ink) } else { (ink, surface) };
-
     Roles {
         canvas: canvas.into(),
         surface_node: surface.into(),
@@ -445,8 +443,8 @@ fn derive_roles(
         text_primary: ink,
         text_muted: canvas.mix_oklab(ink, if dark { 0.72 } else { 0.68 }),
         text_title: ink,
-        text_callout: best_ink(callout, dark_ink, light_ink),
-        text_on_emphasis: best_ink(emphasis, dark_ink, light_ink),
+        text_callout: ink,
+        text_on_emphasis: ink,
         status_info: seed.info.unwrap_or(accent),
         status_success: seed.success.unwrap_or(if dark {
             Color::rgb(74, 222, 128)
@@ -463,6 +461,55 @@ fn derive_roles(
         } else {
             Color::rgb(185, 28, 28)
         }),
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct AuthoredTextRoles {
+    title: bool,
+    callout: bool,
+    on_emphasis: bool,
+}
+
+impl AuthoredTextRoles {
+    fn record(&mut self, patch: &RoleOverrides) {
+        self.title |= patch.text_title.is_some();
+        self.callout |= patch.text_callout.is_some();
+        self.on_emphasis |= patch.text_on_emphasis.is_some();
+    }
+
+    fn resolve_surface_ink(self, roles: &mut Roles, appearance: Appearance) {
+        if self.callout && self.on_emphasis {
+            return;
+        }
+        let canvas = roles
+            .canvas
+            .first_color()
+            .composite(backdrop(appearance), 1.0);
+        let primary = roles.text_primary.composite(canvas, 1.0);
+        let candidates = match appearance {
+            Appearance::Dark => [canvas, primary],
+            Appearance::Light => [
+                primary,
+                roles.surface_node.first_color().composite(canvas, 1.0),
+            ],
+        };
+        if !self.callout {
+            roles.text_callout = surface_ink(
+                &roles.surface_callout,
+                &roles.canvas,
+                candidates,
+                appearance,
+            );
+        }
+        if !self.on_emphasis {
+            roles.text_on_emphasis = surface_ink(
+                &roles.surface_emphasis,
+                &roles.canvas,
+                candidates,
+                appearance,
+            );
+        }
     }
 }
 
@@ -690,9 +737,11 @@ impl ContrastChecks<'_> {
         family: &mut FamilyTheme,
         fill_opacity: f64,
         fill_background: &'static str,
-        title_accent: Option<Color>,
+        accent: Color,
+        authored_text: AuthoredTextRoles,
     ) {
         let roles = &mut family.roles;
+        authored_text.resolve_surface_ink(roles, self.appearance);
         let canvas = ("canvas", &roles.canvas, None);
         let node = ("surface.node", &roles.surface_node, Some(&roles.canvas));
         let container = (
@@ -726,7 +775,7 @@ impl ContrastChecks<'_> {
             TEXT_CONTRAST,
         );
         let title_backgrounds = [canvas, container];
-        if let Some(accent) = title_accent {
+        if !authored_text.title {
             let readable = |color, (_, paint, canvas): ContrastBackground<'_>| {
                 Paint::Solid(color).minimum_contrast_over(paint, 1.0, canvas, self.appearance)
                     >= TEXT_CONTRAST

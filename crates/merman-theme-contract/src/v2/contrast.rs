@@ -121,11 +121,29 @@ fn select_fill_ink(contrast: impl Fn(Color) -> f64) -> Color {
 }
 
 #[cfg(feature = "compile")]
-pub(super) fn best_ink(background: Color, first: Color, second: Color) -> Color {
-    if first.contrast(background) >= second.contrast(background) {
-        first
+pub(super) fn surface_ink(
+    surface: &Paint,
+    canvas: &Paint,
+    [first, second]: [Color; 2],
+    appearance: Appearance,
+) -> Color {
+    let contrast =
+        |ink| Paint::Solid(ink).minimum_contrast_over(surface, 1.0, Some(canvas), appearance);
+    let first_ratio = contrast(first);
+    let second_ratio = contrast(second);
+    let (preferred, ratio) = if first_ratio >= second_ratio {
+        (first, first_ratio)
     } else {
-        second
+        (second, second_ratio)
+    };
+    if ratio >= TEXT_CONTRAST {
+        return preferred;
+    }
+    let fallback = select_fill_ink(contrast);
+    if contrast(fallback) > ratio {
+        fallback
+    } else {
+        preferred
     }
 }
 
