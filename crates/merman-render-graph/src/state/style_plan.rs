@@ -546,7 +546,7 @@ fn prepare_node(
                 origin,
                 SourceStyle::AssignedClass | SourceStyle::AssignedText
             )
-            && !(shoal_composite && origin == SourceStyle::Inline && is_label_style_key(property))
+            && !(shoal_composite && origin == SourceStyle::Inline)
         {
             return;
         }

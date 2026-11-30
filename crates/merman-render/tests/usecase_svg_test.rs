@@ -2303,6 +2303,45 @@ style Login fill:#abcdef
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn usecase_shoal_diagram_title_clears_the_body_with_zero_padding() {
+    let config = json!({
+        "theme": "dark",
+        "layout": "shoal",
+        "htmlLabels": false,
+        "usecase": {"diagramPadding": 0},
+        "themeVariables": {"titleColor": "#fef3c7"},
+    });
+    let body =
+        "usecase-beta\nsystemBoundary Panel(Operations)\nA[Start]\nB[Finish]\nend\nA --> B\n";
+    let viewport_top = |root: roxmltree::Node<'_, '_>| {
+        root.attribute("viewBox")
+            .unwrap()
+            .split_ascii_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    let (_, svg) = render_config(body, config.clone());
+    let unadorned = roxmltree::Document::parse(&svg).unwrap();
+    let (_, titled_svg) = render_config(&format!("---\ntitle: Release scope\n---\n{body}"), config);
+    let document = roxmltree::Document::parse(&titled_svg).unwrap();
+    let title = document
+        .descendants()
+        .find(|node| node.attribute("class") == Some("usecaseDiagramTitleText"))
+        .unwrap();
+    let baseline = title.attribute("y").unwrap().parse::<f64>().unwrap();
+    assert!(baseline < viewport_top(unadorned.root_element()) - 4.0);
+    assert!(viewport_top(document.root_element()) < baseline);
+    assert_eq!(
+        theme::stylesheet_property(&document, "#usecase-test .usecaseDiagramTitleText", "fill")
+            .as_deref(),
+        Some("#fef3c7")
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn usecase_shoal_centers_non_html_ellipse_note_and_json_titles() {
     let source = r#"usecase-beta
 A(Run Real-Time AML Screening)

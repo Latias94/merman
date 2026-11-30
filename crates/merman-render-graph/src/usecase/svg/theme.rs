@@ -189,6 +189,8 @@ pub(super) fn write_css(
             fmt(font.font_size),
             font.font_weight.as_deref().unwrap_or("normal"),
         );
+    } else if canonical {
+        let _ = write!(css, "#{id} .usecaseDiagramTitleText{{fill:{title}}}");
     }
     css.checkpoint()?;
     out.push_str("</style>");
