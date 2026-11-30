@@ -1,4 +1,4 @@
-//! Fold a contiguous set of real leaves into a box the ordinary router can avoid.
+//! Fold contiguous leaf runs into boxes the ordinary router can avoid.
 
 use super::{
     Component, Drawing, Expanded, draw_component, physical_side, prepare_component,
@@ -6,8 +6,9 @@ use super::{
 };
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
-    Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MarkerMetrics, NodeId, NodeSpec,
-    Options, PortSideHint, Rect, RoutePoint, RoutingStyle, Side, Size, WorkError,
+    Axis, Direction, EdgeGeometry, EdgeSpec, Endpoint, Graph, LayoutError, MIN_MARKER_LEAD,
+    MarkerMetrics, NodeId, NodeSpec, Options, Point, PortSideHint, Rect, RoutePoint, RoutingStyle,
+    Side, Size, WorkError,
 };
 
 const PRECISION: LayoutError = LayoutError::InvalidInput("folded fan exceeds coordinate precision");
@@ -26,16 +27,27 @@ struct Leaf {
     offset: f64,
     marker: MarkerMetrics,
     hub_marker: MarkerMetrics,
+    caption: Option<Size>,
     span: u32,
 }
 
 impl Leaf {
     fn overhang(self, size: Size) -> (f64, f64) {
-        let extra = (self.marker.width - size.width) * 0.5;
+        let width = self
+            .marker
+            .width
+            .max(self.caption.map_or(0.0, |label| label.width));
+        let extra = (width - size.width) * 0.5;
         (
             (extra - self.offset).max(0.0),
             (extra + self.offset).max(0.0),
         )
+    }
+
+    fn caption_clearance(self, lane: f64) -> f64 {
+        let lead = self.marker.length.max(MIN_MARKER_LEAD);
+        self.caption
+            .map_or(self.marker.length, |label| lead + label.height + 2.0 * lane)
     }
 }
 
@@ -65,6 +77,39 @@ fn facing_offset(direction: Direction, hint: PortSideHint, face: Side) -> Option
     }
 }
 
+pub(super) fn may_fold(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<bool> {
+    work.charge(graph.nodes.len())?;
+    let mut degree = filled(graph.nodes.len(), 0u8)?;
+    for edge in &graph.edges {
+        work.visit(1)?;
+        let (Endpoint::Node(a), Endpoint::Node(b)) = (edge.source, edge.target) else {
+            return Ok(false);
+        };
+        for id in [a, b] {
+            let count = &mut degree[id.0 as usize];
+            *count = (*count + 1).min(2);
+        }
+    }
+    work.charge(graph.nodes.len())?;
+    let mut fans = filled(graph.nodes.len(), [false; 2])?;
+    for edge in &graph.edges {
+        work.visit(1)?;
+        if edge.start_label.is_some() || edge.end_label.is_some() {
+            continue;
+        }
+        let (Endpoint::Node(a), Endpoint::Node(b)) = (edge.source, edge.target) else {
+            return Ok(false);
+        };
+        let (a, b) = (a.0 as usize, b.0 as usize);
+        for (hub, leaf, incoming) in [(a, b, 0), (b, a, 1)] {
+            if degree[leaf] == 1 && std::mem::replace(&mut fans[hub][incoming], true) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn leaves(
     g: &Expanded,
     c: &Component,
@@ -91,7 +136,7 @@ fn leaves(
             };
             let link = c.links[index];
             let spec = &graph.edges[link.edge as usize];
-            if spec.label.is_some() || spec.start_label.is_some() || spec.end_label.is_some() {
+            if spec.start_label.is_some() || spec.end_label.is_some() {
                 return None;
             }
             let incoming = vertex == link.from as usize;
@@ -124,6 +169,7 @@ fn leaves(
                 offset: facing_offset(graph.direction, leaf_hint, leaf_face)?.unwrap_or(0.0),
                 marker,
                 hub_marker,
+                caption: spec.label,
                 span: link.span,
             })
         })();
@@ -212,7 +258,7 @@ impl Fan {
             width = width.max(x + lane);
             x += options.spacing.node.max(lane);
             row_end = row_end.max(size.height);
-            lead = lead.max(leaf.marker.length);
+            lead = lead.max(leaf.caption_clearance(lane));
         }
         if first == 0 || width >= run.open {
             return Ok(None);
@@ -259,6 +305,7 @@ impl Fan {
             spec.end_marker = MarkerMetrics::default();
             spec.start_marker = marker;
         }
+        spec.label = None;
         spec.set_marker_runways([0.0; 2]);
         Ok(())
     }
@@ -284,10 +331,19 @@ impl Fan {
         .x;
         let draw_y = |y: f64| proxy.y + if incoming { y } else { proxy.height - y };
         let bus_x = proxy.x + self.lane;
+        work.visit(self.members.len())?;
+        // Reserved caption shelves can use true right-angle knots. The painter rounds them
+        // with perpendicular endpoint tangents and keeps the shared stem continuous.
+        let curved = curved && self.members.iter().all(|seat| seat.leaf.caption.is_none());
+        let shared_trunk = RoutePoint::gap_boundary(
+            bus_x,
+            draw_y(self.members.last().ok_or(PRECISION)?.shelf + self.lane),
+            Axis::Vertical,
+        );
         let capacity = guide
             .points
             .len()
-            .checked_add(7)
+            .checked_add(if curved { 7 } else { 8 })
             .ok_or(WorkError::ArithmeticOverflow)?;
         for seat in &self.members {
             work.charge(capacity)?;
@@ -305,11 +361,18 @@ impl Fan {
             let shoulder_x = (bus_x + self.lane).min(guide_x);
             let shelf_x = if curved { shoulder_x } else { bus_x };
             let release = if curved { self.lane } else { 0.0 };
+            let branch_y = draw_y(seat.shelf + self.lane);
+            let branch_arm = if curved {
+                point(bus_x, branch_y, Axis::Vertical)
+            } else {
+                RoutePoint::gap_boundary(bus_x, branch_y, Axis::Vertical)
+            };
             let mut branch = [
                 point(tip_x, tip_y, Axis::Vertical),
                 point(tip_x, draw_y(seat.shelf), Axis::Vertical),
                 point(shelf_x, draw_y(seat.shelf), Axis::Horizontal),
-                point(bus_x, draw_y(seat.shelf + self.lane), Axis::Vertical),
+                branch_arm,
+                shared_trunk,
                 point(bus_x, draw_y(self.exit_y), Axis::Vertical),
                 point(
                     shoulder_x,
@@ -322,9 +385,17 @@ impl Fan {
                 ),
                 point(guide_x, draw_y(self.exit_y + release), Axis::Horizontal),
             ];
+            // Give the common entrance and each departure their own curve limits so the
+            // long shared leg cannot enlarge the turn onto a distant caption shelf.
+            let branch = if curved || branch_arm == shared_trunk {
+                branch.copy_within(5.., 4);
+                &mut branch[..7]
+            } else {
+                &mut branch[..]
+            };
             let mut points = reserved(capacity)?;
             if incoming {
-                points.extend(branch);
+                points.extend_from_slice(branch);
                 points.extend_from_slice(&guide.points);
             } else {
                 branch.reverse();
@@ -333,17 +404,26 @@ impl Fan {
                 }
                 branch[0].axis = Axis::Vertical;
                 points.extend_from_slice(&guide.points);
-                points.extend(branch);
+                points.extend_from_slice(branch);
             }
             drawing.edges.push((
                 seat.leaf.edge,
                 EdgeGeometry {
                     points,
                     ports: guide.ports,
-                    label_center: None,
+                    label_center: seat.leaf.caption.map(|label| Point {
+                        x: tip_x,
+                        y: draw_y(
+                            seat.rect.y
+                                + seat.rect.height
+                                + seat.leaf.marker.length.max(MIN_MARKER_LEAD)
+                                + self.lane
+                                + label.height * 0.5,
+                        ),
+                    }),
                     start_label_center: None,
                     end_label_center: None,
-                    shared_bus: false,
+                    shared_bus: true,
                     corridor_clearance: 0.0,
                     reversed_for_ranking: false,
                 },

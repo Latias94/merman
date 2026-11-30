@@ -36,20 +36,27 @@ pub(in crate::svg) fn resolve_canvas_color(
 }
 
 pub(in crate::svg) fn lane_color_slot(ctx: &FlowchartRenderCtx<'_>, id: &str) -> Option<usize> {
-    crate::cluster_shell::swimlane::swimlane_color_slot(
-        ctx.model,
-        &ctx.palette,
-        ctx.diagram_type,
-        id,
-        !ctx.subgraphs_by_id.contains_key(id),
-    )
+    ctx.model
+        .subgraph_color_ordinal(id)
+        .and_then(|ordinal| ctx.palette.slot_for_ordinal(ctx.diagram_type, ordinal))
+        .or_else(|| {
+            ctx.synthetic_lane_color_slot
+                .filter(|_| !ctx.subgraphs_by_id.contains_key(id))
+        })
+}
+
+fn swimlane_fill_layer(fill: Color, style: &FlowchartCompiledStyles) -> Option<Color> {
+    if fill.channels()[3] == 0 || style.known_fill_opacity == Some(1.0) {
+        return Some(fill);
+    }
+    Some(fill.composite(Color::TRANSPARENT, style.known_fill_opacity?))
 }
 
 pub(in crate::svg) fn swimlane_label_ink(
     ctx: &FlowchartRenderCtx<'_>,
     id: &str,
     style: &FlowchartCompiledStyles,
-    default_fill: Option<Color>,
+    fill: Option<Color>,
     default_ink: &str,
     text_style: &TextStyle,
 ) -> Result<Option<Cow<'static, str>>> {
@@ -62,14 +69,12 @@ pub(in crate::svg) fn swimlane_label_ink(
             .terminal_foreground;
         return Ok(ink.map(|ink| Cow::Owned(ink.value().to_owned())));
     }
-    let fill = match style.fill.as_deref() {
-        Some(fill) => literal_fill(fill),
-        None => default_fill,
-    };
-    let Some((fill, default_ink)) = fill.zip(literal_fill(default_ink)) else {
+    let Some((mut backdrop, default_ink)) = fill
+        .and_then(|fill| swimlane_fill_layer(fill, style))
+        .zip(literal_fill(default_ink))
+    else {
         return Ok(None);
     };
-    let mut backdrop = fill.composite(Color::TRANSPARENT, style.fill_opacity);
     let mut parent = ctx.parent.get(id).copied();
     while backdrop.channels()[3] != u8::MAX {
         let Some(id) = parent else { break };
@@ -83,8 +88,10 @@ pub(in crate::svg) fn swimlane_label_ink(
                 .or_else(|| ctx.native.map(|native| native.container))
                 .or_else(|| literal_fill(&terminal.fill)),
         };
-        let Some(fill) = fill else { return Ok(None) };
-        let layer = fill.composite(Color::TRANSPARENT, terminal.compiled.fill_opacity);
+        let Some(layer) = fill.and_then(|fill| swimlane_fill_layer(fill, &terminal.compiled))
+        else {
+            return Ok(None);
+        };
         backdrop = backdrop.composite(layer, 1.0);
         parent = ctx.parent.get(id).copied();
     }

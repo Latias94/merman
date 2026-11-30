@@ -1,0 +1,23 @@
+---
+config:
+  layout: shoal
+---
+architecture-beta
+  service ext(internet)[External Client]
+  group vpc(cloud)[Production VPC]
+    service s1(server)[Ingress 1] in vpc
+    service s2(server)[Ingress 2] in vpc
+    service s3(server)[Ingress 3] in vpc
+    service gw(server)[API Gateway] in vpc
+    junction bus in vpc
+    service db(database)[Ledger DB] in vpc
+  service sink(disk)[Cold Archive]
+  s1:B -- T:s2
+  s2:B -- T:s3
+  s1:R -[OAuth2 JWT Verification]-> L:gw
+  s2:R -[TLS]-> L:gw
+  s3:R -[mTLS]-> L:gw
+  gw:R -[dispatch]-> L:bus
+  bus:B -[persist]-> T:db
+  bus{group}:R -[replicate]-> L:sink
+  ext:B -[https]-> T:s1

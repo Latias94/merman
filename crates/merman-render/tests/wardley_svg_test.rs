@@ -372,6 +372,16 @@ note "Right note extends beyond the authored canvas" [0.40, 1.0]
         .first_element_child()
         .unwrap();
     assert!(min_x + width > svg_number(note, "x") + note.text().unwrap().len() as f64 * 8.0);
+    let caption = native_doc
+        .descendants()
+        .find(|node| node.has_tag_name("text") && node.text() == Some("Explicit left label"))
+        .unwrap();
+    assert_eq!(caption.attribute("lengthAdjust"), Some("spacingAndGlyphs"));
+    assert_eq!(
+        svg_number(caption, "textLength"),
+        "Explicit left label".len() as f64 * 8.0
+    );
+    assert!(!classic_svg.contains("textLength="));
 }
 
 #[test]

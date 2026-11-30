@@ -1,0 +1,6 @@
+flowchart LR
+    Client([Web Client]) --> Check{In Stock?}
+    subgraph Order["Order Service"]
+        Check -->|Yes| Charge[Charge Card]
+        Check -->|No| Waitlist[Join Waitlist]
+    end

@@ -17,6 +17,7 @@ use crate::{
 use crate::{
     node_geometry::{
         DoubleCircleGeometry, HexagonGeometry, LeanGeometry, LeanKind, StadiumGeometry,
+        fork_join_bar,
     },
     theme::FlowchartCompatibilityBinding,
 };
@@ -140,6 +141,7 @@ impl CanonicalSilhouette<'_> {
                 let (w, h) = (width.max(1.0), height.max(1.0));
                 Some(polygon(&basic::diamond_points(w, h), (-w / 2.0, h / 2.0)))
             }
+            S::ForkJoin => Some(fork_join_bar(width, height).to_path(0.05)),
             S::Cylinder => CylinderBody::vertical(width, height).silhouette(),
             S::LinedCylinder => CylinderBody::lined(width, height).0.silhouette(),
             S::HorizontalCylinder => CylinderBody::horizontal(

@@ -1,7 +1,9 @@
 mod fit;
 mod lanes;
 mod ports;
+mod reuse;
 mod routes;
+pub(super) use reuse::LeafOrder;
 #[cfg(test)]
 mod tests;
 
@@ -436,6 +438,23 @@ fn measure(
     Ok((graph, wires))
 }
 
+pub(super) fn body_width(
+    id: usize,
+    ctx: &Pass<'_>,
+    expanded: &mut Expanded,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<f64>> {
+    let Some(cache) = ctx.leaf_order else {
+        return Ok(None);
+    };
+    let (graph, _) = measure(id, ctx, &[], work)?;
+    let body = cache
+        .borrow_mut()
+        .body_width(id, &graph, ctx.options, expanded, work)?;
+    let padding = ctx.graph.groups[id].padding;
+    Ok(body.map(|width| padding.left + width + padding.right))
+}
+
 pub(super) fn level(
     id: usize,
     ctx: &Pass<'_>,
@@ -452,13 +471,25 @@ pub(super) fn level(
     // Compound assembly discards per-level `routed_crossings` and scores the stitched drawing
     // once at the compound level, so sublevels only need geometry (while still honoring any
     // editor hints inside `flat::run_packed`).
-    let drawing = flat::run_with_detail(
-        &graph,
-        ctx.options,
-        expanded,
-        crate::LayoutDetail::Geometry,
-        work,
-    )?;
+    let drawing = if let Some(orders) = ctx.leaf_order
+        && id < ctx.graph.groups.len()
+        && ctx.hierarchy.levels[id]
+            .items
+            .iter()
+            .all(|item| matches!(item, Endpoint::Node(_)))
+    {
+        orders
+            .borrow_mut()
+            .draw(id, &graph, ctx.options, expanded, work)?
+    } else {
+        flat::run_with_detail(
+            &graph,
+            ctx.options,
+            expanded,
+            crate::LayoutDetail::Geometry,
+            work,
+        )?
+    };
     let mut edges = drawing.edges.into_iter();
     for wire in &mut wires {
         work.visit(1)?;
@@ -509,10 +540,24 @@ pub(super) fn level(
     } else {
         0.0
     };
+    let mut content = drawing.bounds;
+    if id == ctx.graph.groups.len()
+        && matches!(
+            ctx.options.width_policy,
+            crate::WidthPolicy::FitWidth { .. }
+        )
+    {
+        // Packing forms a union from translated corners. Keep a child's actual width
+        // when a far corner rounds inwards in the parent coordinate space.
+        work.visit(graph.nodes.len())?;
+        for node in graph.nodes.iter().filter(|node| node.group_proxy) {
+            content.width = content.width.max(node.size.width);
+        }
+    }
     let measure_fit = |group: Option<&crate::GroupSpec>, work: &mut Work<'_>| {
         fit::Fit::new(
             group,
-            drawing.bounds,
+            content,
             &nodes,
             &wires,
             protected_title_margin,

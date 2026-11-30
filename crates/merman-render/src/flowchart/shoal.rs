@@ -87,7 +87,8 @@ pub(crate) fn layout(
         execution.math_renderer(),
         labels,
         edge_styles,
-    );
+    )
+    .with_shoal_svg_node_wrapping();
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
     let (mut graph, bindings) = measure(
         view,

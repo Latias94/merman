@@ -109,6 +109,8 @@ pub(super) struct UsecaseNodeRenderContext<'a> {
     pub(super) options: &'a UsecaseSvgContext<'a>,
     pub(super) canonical: bool,
     #[cfg(feature = "layout-shoal")]
+    pub(super) actor_caption: Option<TransparentCanvasCaption>,
+    #[cfg(feature = "layout-shoal")]
     pub(super) sketch: Option<&'a UsecaseSketch<'a>>,
 }
 
@@ -219,24 +221,34 @@ pub(super) fn write_node<O: SvgOutput>(
             placement
         };
         let glyph_y = placement.glyph_y;
-        let mut y = placement.caption_top;
+        #[cfg(feature = "layout-shoal")]
+        if let Some(plate) = context.actor_caption
+            && let Some(caption) =
+                actor_caption_bounds(plan, placement.caption_top, context.css_binding)
+        {
+            let _ = plate.write_footprint(
+                out,
+                plate.footprint(caption),
+                "usecase-actor-caption-background",
+            );
+        }
         if let Some(stereotype) = &plan.stereotype {
             write_label(
                 out,
                 stereotype,
                 caption_kind("label usecase-stereotype"),
                 0.0,
-                y + stereotype.metrics.height / 2.0,
+                placement.caption_top + stereotype.metrics.height / 2.0,
                 context.labels,
             );
-            y += stereotype.metrics.height + 2.0;
         }
+        let name = actor::name_bounds(plan, placement.caption_top);
         write_label(
             out,
             &plan.label,
             caption_kind("label actor-label usecase-actor-label"),
             0.0,
-            y + plan.label.metrics.height / 2.0,
+            name.y0 + plan.label.metrics.height / 2.0,
             context.labels,
         );
         let variant = match actor.actor_type {

@@ -3,7 +3,7 @@ use super::super::{
     routed_text::relation_label_plate,
     theme::{literal_color, readable_opaque_background},
 };
-use super::{captions::CaptionIndex, write_relation_markers};
+use super::{RelationInk, captions::CaptionIndex, write_relation_markers};
 use base64::{display::Base64Display, engine::general_purpose::STANDARD};
 use kurbo::{Rect, Vec2};
 use merman_render_core::{
@@ -93,6 +93,7 @@ pub(super) fn write_shaft(
     let separate = markers(true);
     if separate.iter().any(Option::is_some) {
         // The same path preserves the SVG marker orientation at both endpoints.
+        // The SVG audit reads the copied shaft width from this marker carrier.
         let _ = write!(
             out,
             r#"<path class="c4-relation-markers" aria-hidden="true" pointer-events="none" fill="none" stroke="{}" stroke-opacity="0" stroke-width="{}" d="{}""#,
@@ -161,7 +162,7 @@ pub(super) fn open_label(
     route: &C4RoutedRelation,
     origin: &LayoutPoint,
     background: Option<Color>,
-    ink: &str,
+    ink: RelationInk<'_>,
 ) -> Result<()> {
     let _ = write!(
         out,
@@ -170,26 +171,23 @@ pub(super) fn open_label(
         fmt(origin.x),
         fmt(origin.y),
     );
-    if let Some(LabelBacking {
-        bounds,
-        fill,
-        plate,
-        outline_text,
-    }) = label_backing(relation, route, background, ink)
-    {
-        // A browser's substitute font can extend beyond the measured backplate.
-        // Its glyphs keep the same backdrop color at their outline.
-        if outline_text {
-            let _ = write!(
-                out,
-                r#" stroke="{fill}" stroke-width="1.5" stroke-linejoin="round" paint-order="stroke""#,
-            );
-        }
-        out.push('>');
-        let _ = plate.write_footprint(out, bounds, "c4-relation-label-background");
-        return out.checkpoint();
+    let backing = label_backing(relation, route, background, ink.color);
+    // The outline also keeps substituted glyphs readable outside the measured backplate.
+    let outline = backing.as_ref().map_or(ink.outline, |backing| {
+        backing.outline_text.then_some(backing.fill)
+    });
+    if let Some(outline) = outline {
+        let _ = write!(
+            out,
+            r#" stroke="{outline}" stroke-width="1.5" stroke-linejoin="round" paint-order="stroke""#,
+        );
     }
     out.push('>');
+    if let Some(backing) = backing {
+        let _ = backing
+            .plate
+            .write_footprint(out, backing.bounds, "c4-relation-label-background");
+    }
     out.checkpoint()
 }
 
@@ -278,6 +276,11 @@ mod tests {
         assert!(shaft.attribute("marker-end").is_none());
         assert_eq!(markers.attribute("d"), shaft.attribute("d"));
         assert_eq!(markers.attribute("marker-end"), Some("url(#c4-tip)"));
+        assert_eq!(markers.attribute("class"), Some("c4-relation-markers"));
+        assert_eq!(
+            markers.attribute("stroke-width"),
+            shaft.attribute("stroke-width")
+        );
         assert_eq!(markers.attribute("aria-hidden"), Some("true"));
         assert_eq!(markers.attribute("stroke-opacity"), Some("0"));
         assert!(markers.attribute("clip-path").is_none());

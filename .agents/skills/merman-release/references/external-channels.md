@@ -4,7 +4,7 @@ Read this branch before changing an external package repository, submitting the 
 deploying Pages. Registry credentials belong to
 [Required Credentials](../../../../docs/release/RELEASING.md#required-credentials); the public
 update procedure belongs to [External Package-Manager Updates](../../../../docs/release/RELEASING.md#external-package-manager-updates).
-CLI artifact and installation checks belong to [Releasing CLI](../../../../docs/releasing/CLI.md).
+CLI artifact and installation checks belong to [Releasing CLI](../../../../docs/release/CLI.md).
 
 ## Observe the existing owner
 

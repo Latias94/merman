@@ -12,7 +12,8 @@ import binascii
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from itertools import chain, combinations, pairwise
+from functools import lru_cache
+from itertools import accumulate, chain, combinations, pairwise
 import json
 import math
 import os
@@ -71,12 +72,14 @@ COLOR_FUNCTION = re.compile(r"(?:rgb|hsl)a?\((.*)\)$", re.I | re.S)
 INHERITED_PAINT = {
     "fill": "black", "fill-opacity": "1", "fill-rule": "nonzero", "stroke": "none",
     "stroke-width": "1", "stroke-opacity": "1", "visibility": "visible",
-    "stroke-dasharray": "none", "marker-start": "none", "marker-mid": "none", "marker-end": "none",
+    "stroke-dasharray": "none", "stroke-dashoffset": "0", "stroke-linecap": "butt",
+    "stroke-linejoin": "miter", "stroke-miterlimit": "4",
+    "marker-start": "none", "marker-mid": "none", "marker-end": "none",
     "color": "black",
 }
 STYLE_PROPERTIES = frozenset(INHERITED_PAINT) | {
     "opacity", "display", "clip-path", "clip-rule", "mask", "vector-effect", "filter",
-    "background", "background-color", "transform",
+    "background", "background-color", "transform", "mix-blend-mode",
 }
 
 # Only read the paint declarations on selectors used by the SVG emitters. Text
@@ -907,15 +910,20 @@ def max_linear_scale(matrix):
     return math.sqrt((x + y + math.hypot(x - y, 2 * geo.dot(u, v))) / 2)
 
 
-def dash_gap(value, scale):
-    """Upper bound on the visible-space length of a single off interval."""
+def dash_pattern(value):
     if value.strip() == "none":
-        return 0.0
+        return []
     parts = [length(part) for part in re.split(r"[\s,]+", value.strip()) if part]
     if any(part is None or part < 0 for part in parts):
         return None
-    if len(parts) % 2:
-        parts *= 2
+    return parts * 2 if len(parts) % 2 else parts
+
+
+def dash_gap(value, scale):
+    """Upper bound on the visible-space length of a single off interval."""
+    parts = dash_pattern(value)
+    if parts is None:
+        return None
     if not any(parts):
         return 0.0
     longest = gap = 0.0
@@ -932,6 +940,9 @@ class Track:
     positions: tuple
     offsets: tuple
     width: float
+    chain_index: int
+    chain_distances: tuple[float, float, float]
+    increasing: bool
     min_offset: float = field(init=False)
     max_offset: float = field(init=False)
 
@@ -944,38 +955,200 @@ class Track:
         t = (coordinate - self.positions[i]) / (self.positions[i + 1] - self.positions[i])
         return self.offsets[i] + (self.offsets[i + 1] - self.offsets[i]) * t
 
+    def distances_from_anchor(self, end):
+        start, finish, total = self.chain_distances
+        return (total - finish, total - start) if end else (start, finish)
+
 
 def axis_tracks(edge, axis):
     matrix = edge.item.matrix
     width = edge.width * math.hypot(matrix[axis ^ 1], matrix[(axis ^ 1) + 2])
-    for chain in edge.chains:
+    for chain_index, chain in enumerate(edge.chains):
+        distances = tuple(accumulate((math.dist(a, b) for a, b in pairwise(chain)), initial=0.0))
         run = []
-        direction = 0
-        for a, b in pairwise(chain):
+        direction = first_segment = 0
+        for index, (a, b) in enumerate(pairwise(chain)):
             dx, dy = b[axis] - a[axis], b[axis ^ 1] - a[axis ^ 1]
             heading = (1 if dx > 0 else -1) if abs(dx) > geo.EPSILON and abs(dy) <= 0.053 * abs(dx) else 0
             if heading != direction and run:
-                yield run, width
+                yield run, width, chain_index, (distances[first_segment], distances[index], distances[-1])
                 run = []
             if heading:
                 if not run:
                     run = [a]
+                    first_segment = index
                 run.append(b)
             direction = heading
         if run:
-            yield run, width
+            yield run, width, chain_index, (distances[first_segment], distances[-1], distances[-1])
 
 
-def track_exclusions(a, b):
+@dataclass(frozen=True)
+class TrackStroke:
+    signature: tuple
+    continuous_prefix: float
+
+
+def track_stroke(scene, edge):
+    """Resolve the opaque brush and the length it paints from the start."""
+    item, paint = edge.item, edge.item.paint
+    stroke = paint["stroke"].strip().lower()
+    if (len(edge.subpaths) != 1 or edge.width <= 0 or item.opacity != 1 or paint_alpha(stroke) != 1
+            or opacity(paint["stroke-opacity"]) != 1 or paint["marker-mid"] != "none"):
+        return None
+    cap, join = paint["stroke-linecap"].strip().lower(), paint["stroke-linejoin"].strip().lower()
+    try:
+        fill = known_product(paint_alpha(paint["fill"]), opacity(paint["fill-opacity"]))
+        miter = length(paint["stroke-miterlimit"])
+        dash_offset = length(paint["stroke-dashoffset"]) if edge.dash_gap else 0
+    except geo.GeometryError:
+        return None
+    if (fill != 0 or cap not in {"butt", "round", "square"}
+            or join not in {"arcs", "bevel", "miter", "miter-clip", "round"}
+            or miter is None or miter < 1):
+        return None
+    ancestor = item
+    while ancestor is not None:
+        scene.work.charge()
+        if (ancestor.local.get("filter", "none") != "none"
+                or ancestor.local.get("mix-blend-mode", "normal") != "normal"):
+            return None
+        ancestor = ancestor.parent
+
+    prefix = math.inf
+    if edge.dash_gap:
+        if dash_offset != 0:
+            return None
+        parts = dash_pattern(paint["stroke-dasharray"])
+        scene.work.charge(len(parts))
+        prefix = 0.0
+        for on, off in zip(parts[::2], parts[1::2]):
+            prefix += on
+            if off > 0:
+                break
+        # Use the minimum affine scale to bound the uninterrupted ink in root units.
+        x, y, z, w = item.matrix[:4]
+        prefix *= abs(x * w - y * z) / max_linear_scale(item.matrix)
+    signature = stroke, edge.width, cap, join, miter, item.matrix[:4], item.clips
+    return TrackStroke(signature, prefix)
+
+
+def same_track_curve(first, second, work):
+    if first.curved != second.curved or len(first.points) != len(second.points):
+        return False
+    work.charge(len(first.points) + 2)
+    # Use roundoff tolerance for the same sampled curve and tangents.
+    return (math.dist(first.start_direction, second.start_direction) <= geo.EPSILON
+            and math.dist(first.end_direction, second.end_direction) <= geo.EPSILON
+            and all(math.dist(a, b) <= geo.EPSILON for a, b in zip(first.points, second.points)))
+
+
+def common_track_run(first, second, end, ink, work):
+    """Walk the painted paths from an endpoint to their first divergence."""
+    tip = -1 if end else 0
+    first_tip, second_tip = draw_endpoints(first)[end], draw_endpoints(second)[end]
+    if (math.dist(first_tip, second_tip) > geo.EPSILON
+            or math.dist(first.chains[tip][tip], first_tip) > geo.EPSILON
+            or math.dist(second.chains[tip][tip], second_tip) > geo.EPSILON):
+        return None
+    first_path, second_path = first.subpaths[0], second.subpaths[0]
+    left = reversed(first_path) if end else iter(first_path)
+    right = reversed(second_path) if end else iter(second_path)
+    first_curve, second_curve = next(left, None), next(right, None)
+    head, tail = (0, -1) if end else (-1, 0)
+    point = first_tip
+    walked = length_slack = 0.0
+    while first_curve is not None and second_curve is not None:
+        work.charge()
+        p, q = first_curve.points[head], second_curve.points[head]
+        dp, dq = math.dist(point, p), math.dist(point, q)
+        if not first_curve.curved and dp <= geo.EPSILON:
+            first_curve = next(left, None)
+            continue
+        if not second_curve.curved and dq <= geo.EPSILON:
+            second_curve = next(right, None)
+            continue
+        if first_curve.curved or second_curve.curved:
+            if (math.dist(point, first_curve.points[tail]) > geo.EPSILON
+                    or not same_track_curve(first_curve, second_curve, work)):
+                break
+            walked += sum(math.dist(u, v) for u, v in pairwise(first_curve.points))
+            # Bound the extra curve length over the flattened chords before a dash gap.
+            length_slack += 4 * geo.FLATNESS * (len(first_curve.points) - 1)
+            advance_first = advance_second = True
+        else:
+            if geo.dot(geo.difference(p, point), geo.difference(q, point)) <= 0:
+                break
+            # Use the original commands so consumed vertices cannot bend the other path.
+            advance_first = (dp <= dq + geo.EPSILON
+                             and geo.distance_to_segment(p, second_curve.points[tail], q) <= geo.EPSILON)
+            advance_second = (dq <= dp + geo.EPSILON
+                              and geo.distance_to_segment(q, first_curve.points[tail], p) <= geo.EPSILON)
+            if not (advance_first or advance_second):
+                break
+            walked += min(dp, dq)
+            length_slack += geo.EPSILON
+        if walked + length_slack + geo.EPSILON >= ink:
+            return None
+        point = p if advance_first else q
+        if advance_first:
+            first_curve = next(left, None)
+        if advance_second:
+            second_curve = next(right, None)
+    # Both branches must continue past the common stroke.
+    if walked > geo.EPSILON and first_curve is not None and second_curve is not None:
+        return walked, point
+    return None
+
+
+def track_exclusions(a, b, strokes, common_run):
     first, second = a.edge, b.edge
     shared = (set(first.endpoints) & set(second.endpoints)) - {None}
-    for point in (point for edge in (first, second)
-                  for owner, point in zip(edge.endpoints, draw_endpoints(edge)) if owner in shared):
+    first_tips, second_tips = draw_endpoints(first), draw_endpoints(second)
+    for point in (point for owners, tips in ((first.endpoints, first_tips), (second.endpoints, second_tips))
+                  for owner, point in zip(owners, tips) if owner in shared):
         coordinate, offset = point[a.axis], point[a.axis ^ 1]
         distance = min(max(track.min_offset - offset, offset - track.max_offset, 0) for track in (a, b))
         if distance < 18:
             radius = math.sqrt(18 ** 2 - distance ** 2)
             yield coordinate - radius, coordinate + radius
+
+    if not shared or a.increasing != b.increasing:
+        return
+    first_stroke, second_stroke = strokes[first], strokes[second]
+    if not first_stroke or not second_stroke or first_stroke.signature != second_stroke.signature:
+        return
+    ink = min(first_stroke.continuous_prefix, second_stroke.continuous_prefix)
+    if ink <= 0:
+        return
+    for end, marker in enumerate(("marker-start", "marker-end")):
+        first_far, second_far = first.endpoints[1 - end], second.endpoints[1 - end]
+        if (not first.endpoints[end] or first.endpoints[end] != second.endpoints[end]
+                or not first_far or not second_far or first_far == second_far
+                or first.item.paint[marker] != second.item.paint[marker]
+                or math.dist(first_tips[1 - end], second_tips[1 - end]) <= geo.EPSILON
+                or a.chain_index != (len(first.chains) - 1 if end else 0)
+                or b.chain_index != (len(second.chains) - 1 if end else 0)
+                or (end and ink != math.inf)):
+            continue
+        left, right = (first, second) if first.item.order < second.item.order else (second, first)
+        run = common_run(left, right, end, ink)
+        if run is None:
+            continue
+        distance, split = run
+        start_a, end_a = a.distances_from_anchor(end)
+        start_b, end_b = b.distances_from_anchor(end)
+        if max(start_a, start_b) + geo.EPSILON >= min(end_a, end_b, distance):
+            continue
+        # A later pass can have the same coordinates and a different route interval.
+        start, finish = max(a.positions[0], b.positions[0]), min(a.positions[-1], b.positions[-1])
+        if distance < min(end_a, end_b):
+            if a.increasing != bool(end):
+                finish = min(finish, split[a.axis])
+            else:
+                start = max(start, split[a.axis])
+        if start < finish:
+            yield start, finish
 
 
 def draw_endpoints(edge):
@@ -1022,6 +1195,11 @@ def check_tracks(scene):
             eligible.append(edge)
 
     names = Counter(edge.item.name for edge in eligible)
+    strokes = {edge: track_stroke(scene, edge) for edge in eligible if edge.endpoints != (None, None)}
+
+    @lru_cache(maxsize=1024)
+    def common_run(first, second, end, ink):
+        return common_track_run(first, second, end, ink, work)
 
     def track_name(item):
         name = item.name
@@ -1035,12 +1213,14 @@ def check_tracks(scene):
     for axis in (0, 1):
         tracks = []
         for edge in eligible:
-            for run, width in axis_tracks(edge, axis):
-                if abs(run[-1][axis] - run[0][axis]) < 12:
+            for run, width, chain_index, distances in axis_tracks(edge, axis):
+                delta = run[-1][axis] - run[0][axis]
+                if abs(delta) < 12:
                     continue
-                if run[-1][axis] < run[0][axis]:
+                if delta < 0:
                     run.reverse()
-                tracks.append(Track(edge, axis, tuple(p[axis] for p in run), tuple(p[axis ^ 1] for p in run), width))
+                tracks.append(Track(edge, axis, tuple(p[axis] for p in run), tuple(p[axis ^ 1] for p in run),
+                                    width, chain_index, distances, delta > 0))
         if not tracks:
             continue
         tested.update(track.edge for track in tracks)
@@ -1063,9 +1243,13 @@ def check_tracks(scene):
                 if end - start < 12 or perpendicular >= required or pair in found:
                     continue
                 spans = narrow_spans(a, b, start, end, required, work)
-                for left, right in track_exclusions(a, b):
+                if not spans:
+                    continue
+                for left, right in track_exclusions(a, b, strokes, common_run):
                     spans = [piece for lo, hi in spans for piece in ((lo, min(left, hi)), (max(lo, right), hi))
                              if piece[1] - piece[0] >= 12]
+                    if not spans:
+                        break
                 witness = max(spans, key=lambda span: span[1] - span[0], default=(0, 0))
                 overlap = witness[1] - witness[0]
                 if overlap >= 12:
@@ -1399,6 +1583,15 @@ def check_labels(scene):
                            edge.item.name, label.item.name, exposed_length=round(exposure, 3))
 
 
+def has_zero_size_junction_body(item, parts):
+    """Recognize the explicit point junction emitted by Architecture."""
+    if "architecture-junction" not in item.classes or len(parts) != 1:
+        return False
+    body, shape = parts[0]
+    return (body.tag == "rect" and shape is not None and shape.box is None
+            and all(length(body.element.get(axis, "")) == 0 for axis in ("width", "height")))
+
+
 def body_shapes(scene, node):
     """Select the backing or principal body, omitting badges and internal decorations."""
     if node.backing:
@@ -1406,6 +1599,8 @@ def body_shapes(scene, node):
     candidates = [(item, scene.shape(item)) for item in node.bodies
                   if (item is node.item or item.parent is node.item or item.classes & {"label-container", "outer-path"}
                       or item.parent.parent is node.item)]
+    if has_zero_size_junction_body(node.item, candidates):
+        return candidates
     candidates = [(item, shape) for item, shape in candidates if shape and shape.box]
     if not candidates:
         return []
@@ -1453,8 +1648,8 @@ def contact_points(edge, work):
 
 
 def measure_contacts(scene, bodies):
-    # Infer only unambiguous contacts on an emitted outline. Unresolved endpoints
-    # never exempt a track pair or a node penetration.
+    # Infer only unambiguous contacts on an emitted outline. Unresolved owners
+    # cannot establish a shared track run or excuse a node penetration.
     outlines = [(node.item.name, shape, item.clips) for node, parts in bodies.items()
                 for item, shape in parts if shape and shape.box]
     for edge in scene.edges:
@@ -1499,7 +1694,7 @@ def check_node_crossings(scene, bodies):
                 if exposure > geo.FLATNESS:
                     report.add("A05", "EDGE_THROUGH_NODE", "Shaft enters the contour of a non-endpoint node",
                                edge.item.name, node.item.name, exposed_length=round(exposure, 3))
-        if not checked:
+        if not checked and not has_zero_size_junction_body(node.item, parts):
             report.skip("edge_through_node", "Node lacks a verifiable painted body contour")
     for item, boxes in scene.titles.items():
         fills = tuple(fill for box in boxes if (fill := geo.Fill((box.polygon(inset=2),))).box)
@@ -1601,6 +1796,9 @@ def check_sizes(scene, bodies, stadium_ids):
                    or "stadium" in item.classes or item.name in stadium_ids)
         if not (junction or stadium or infer_stadium):
             continue
+        if has_zero_size_junction_body(item, parts):
+            report.measured("junction_size")
+            continue
         if len(parts) != 1 or not parts[0][1] or not parts[0][1].box or parts[0][0].clips:
             if junction:
                 report.skip("junction_size", "Shape extent is unavailable")
@@ -1697,23 +1895,57 @@ def check_shadows(scene, bodies):
                              node.item.name)
 
 
-def is_open_interior_stroke(path, outline, work):
-    def on_outline(point):
-        work.charge(len(outline.sides))
-        return any(geo.distance_to_segment(point, a, b) <= geo.FLATNESS for a, b, _ in outline.sides)
+def near_outline(point, outline, distance, work):
+    work.charge(len(outline.sides))
+    return any(geo.distance_to_segment(point, a, b) <= distance for a, b, _ in outline.sides)
 
-    work.charge()
-    if math.dist(path[0], path[-1]) <= geo.FLATNESS or not all(on_outline(p) for p in (path[0], path[-1])):
-        return False
-    inside = False
+
+def follows_painted_outline(path, outline, distance, work, *, marked=False):
+    """Prove proximity to painted segments, using only the SVG's drawn polyline."""
+    work.charge(len(outline))
+    sides = tuple(pairwise(outline))
+
+    def follows_segment(a, b):
+        near_start = near_end = False
+        work.charge(2 * len(sides))
+        for start, end in sides:
+            start_close = geo.distance_to_segment(a, start, end) <= distance
+            end_close = geo.distance_to_segment(b, start, end) <= distance
+            if start_close and end_close:
+                # The tolerance region around one finite segment is convex.
+                return True
+            near_start |= start_close
+            near_end |= end_close
+        if not (near_start and near_end) or math.dist(a, b) <= geo.FLATNESS:
+            return False
+        middle = geo.lerp(a, b, .5)
+        return follows_segment(a, middle) and follows_segment(middle, b)
+
+    if not marked:
+        return all(follows_segment(a, b) for a, b in pairwise(path))
+    # A marked pass can contain a local indentation. Most of its drawn length
+    # must still follow the perimeter so an interior divider cannot qualify.
+    perimeter_length = interior_length = 0.0
+    for a, b in pairwise(path):
+        length = math.dist(a, b)
+        if follows_segment(a, b):
+            perimeter_length += length
+        else:
+            interior_length += length
+    return perimeter_length > interior_length
+
+
+def is_open_interior_stroke(path, outline, work):
+    drift = rough_outline_drift(outline.box)
+    reaches_interior = False
     for a, b in pairwise(path):
         for start, end in geo.line_in_region(a, b, (outline,), work, inside=False):
-            if not all(on_outline(p) for p in (start, geo.lerp(start, end, .5), end)):
+            if not all(near_outline(p, outline, geo.FLATNESS, work) for p in (start, geo.lerp(start, end, .5), end)):
                 return False
-        if not inside:
+        if not reaches_interior:
             midpoint = geo.lerp(a, b, .5)
-            inside = outline.contains(midpoint, work) and not on_outline(midpoint)
-    return inside
+            reaches_interior = outline.contains(midpoint, work) and not near_outline(midpoint, outline, drift, work)
+    return reaches_interior
 
 
 def rough_outline_drift(box):
@@ -1721,18 +1953,11 @@ def rough_outline_drift(box):
     return min(ROUGH_OUTLINE_DRIFT, max(geo.FLATNESS, short_side / 4))
 
 
-def unbacked_outer_contours(paths, gaps, matrix, stroke_radius, work):
+def unbacked_outer_contours(paths, gaps, stroke_radius, work, *, explicit):
     """Find passes around the same body using their painted footprints."""
-    a, b = matrix[:2]
-    scale = math.hypot(a, b)
-    axis = (a / scale, b / scale) if b else None
     candidates = {}
     for index, (path, gap) in enumerate(zip(paths, gaps)):
         work.charge(len(path))
-        if axis:
-            # Compare extents along the node's axes while keeping gap lengths in root units.
-            work.charge(len(path))
-            path = tuple((geo.dot(axis, point), geo.cross(axis, point)) for point in path)
         contour = geo.Fill((path,))
         box = contour.box
         if box is None or box_area(box) == 0:
@@ -1751,8 +1976,8 @@ def unbacked_outer_contours(paths, gaps, matrix, stroke_radius, work):
 
     # A short stray stroke can protrude beyond every pass without changing the body's extent.
     work.charge(3 * len(candidates))
-    principal, encloses_center = max(candidates.values(), key=lambda entry: (box_area(entry[0].box), entry[1]))
-    extent = principal.box
+    widest, encloses_center = max(candidates.values(), key=lambda entry: (box_area(entry[0].box), entry[1]))
+    extent = widest.box
     drift = rough_outline_drift(extent)
     if not encloses_center:
         width, height = extent[2] - extent[0], extent[3] - extent[1]
@@ -1763,21 +1988,25 @@ def unbacked_outer_contours(paths, gaps, matrix, stroke_radius, work):
                     and not geo.boxes_touch(candidate.box, extent, drift)):
                 return {}
 
-    contours = {}
+    passes = {}
     for index, (contour, _) in candidates.items():
         x0, y0, x1, y1 = contour.box
         insets = (x0 - extent[0], y0 - extent[1], extent[2] - x1, extent[3] - y1)
-        # A fully inset pass can still paint the exterior. More deeply inset paths
-        # can be independent decorations such as a second ring.
-        if max(map(abs, insets)) <= drift and min(insets) <= stroke_radius + geo.FLATNESS:
-            if axis:
-                work.charge(len(paths[index]))
-                contour = geo.Fill((paths[index],))
-            contours[index] = contour
-    return contours
+        if max(map(abs, insets)) <= drift:
+            passes[index] = contour, min(insets)
+
+    # Prefer an intact pass of comparable extent as perimeter evidence.
+    work.charge(2 * len(passes))
+    principal = max(passes, key=lambda index: (
+        gaps[index] <= ROUGH_OUTLINE_GAP, box_area(passes[index][0].box), candidates[index][1],
+    ))
+    perimeter = passes[principal][0].contours[0]
+    return {index: contour for index, (contour, inset) in passes.items()
+            if index == principal or inset <= stroke_radius + geo.FLATNESS
+            or follows_painted_outline(contour.contours[0], perimeter, drift, work, marked=explicit)}
 
 
-def unpainted_outline_gap(path, contour, gap, fragments, work):
+def unpainted_outline_gap(path, gap, fragments, drift, work):
     """Check a single exterior continuation or measure the uncovered straight seam."""
     start, end = path[0], path[-1]
     direction = geo.difference(end, start)
@@ -1785,19 +2014,15 @@ def unpainted_outline_gap(path, contour, gap, fragments, work):
     for fragment in fragments:
         work.charge(len(fragment))
         a, b = fragment[0], fragment[-1]
-        if all(geo.distance_to_segment(point, start, end) <= geo.FLATNESS for point in fragment):
+        deviation = max(geo.distance_to_segment(point, start, end) for point in fragment)
+        if deviation <= geo.FLATNESS:
             first, last = sorted(geo.dot(geo.difference(point, start), direction) / gap for point in (a, b))
             spans.append((max(0.0, first), min(gap, last)))
             continue
         direct = max(math.dist(start, a), math.dist(end, b))
         reverse = max(math.dist(start, b), math.dist(end, a))
-        # A shallow inward bow can join the seam within normal outline drift.
-        if min(direct, reverse) <= geo.FLATNESS and all(
-            geo.distance_to_segment(point, start, end) <= ROUGH_OUTLINE_DRIFT
-            for p, q in pairwise(fragment)
-            for inside in geo.line_in_region(p, q, (contour,), work, boundary=False)
-            for point in inside
-        ):
+        # A shallow bow can join the seam within normal outline drift.
+        if min(direct, reverse) <= geo.FLATNESS and deviation <= drift:
             return 0.0
 
     covered = largest_gap = 0.0
@@ -1811,23 +2036,48 @@ def unpainted_outline_gap(path, contour, gap, fragments, work):
 
 def check_outline_subpaths(scene, node, item, paths):
     report, work = scene.report, scene.work
-    infer = item not in node.outlines and len(paths) > 1
+    explicit = item in node.outlines
+    infer = not explicit and len(paths) > 1
     gaps = [math.dist(path[0], path[-1]) for path in paths]
-    if infer:
+    contours, interiors, reference_contours, fragments = {}, set(), [], []
+    if len(paths) > 1 and (infer or any(gap > geo.FLATNESS for gap in gaps)):
+        a, b = item.matrix[:2]
+        if b:
+            # Align extents to the body while preserving distances in root units.
+            scale = math.hypot(a, b)
+            axis = a / scale, b / scale
+            work.charge(sum(map(len, paths)))
+            paths = [tuple((geo.dot(axis, p), geo.cross(axis, p)) for p in path) for path in paths]
         stroke_radius = (length(item.paint["stroke-width"]) or 0) * max_linear_scale(item.matrix) / 2
-        contours = unbacked_outer_contours(paths, gaps, item.matrix, stroke_radius, work)
-        closed_outlines = [contour for index, contour in contours.items() if gaps[index] <= geo.EPSILON]
-        fragments = [path for index, path in enumerate(paths) if index not in contours and gaps[index] > geo.EPSILON]
-    for index, (path, gap) in enumerate(zip(paths, gaps)):
-        if infer:
-            if index not in contours:
-                if gap > geo.FLATNESS and any(is_open_interior_stroke(path, outline, work) for outline in closed_outlines):
-                    report.skip("outline_closure", "Open interior stroke joins the closed outline")
-                else:
-                    report.skip("outline_closure", "SVG does not identify this subpath as an outer contour")
+        contours = unbacked_outer_contours(paths, gaps, stroke_radius, work, explicit=explicit)
+        reference_contours = [contour for index, contour in contours.items() if gaps[index] <= ROUGH_OUTLINE_GAP]
+        measure_fragments = infer and any(gaps[index] > ROUGH_OUTLINE_GAP for index in contours)
+        for index, (path, gap) in enumerate(zip(paths, gaps)):
+            if index in contours or gap <= geo.EPSILON:
                 continue
-            if gap > ROUGH_OUTLINE_GAP and fragments:
-                gap = unpainted_outline_gap(path, contours[index], gap, fragments, work)
+            if gap > geo.FLATNESS and any(is_open_interior_stroke(path, outline, work) for outline in reference_contours):
+                interiors.add(index)
+            elif measure_fragments and (not reference_contours or any(
+                follows_painted_outline(path, outline.contours[0], rough_outline_drift(outline.box), work)
+                for outline in reference_contours
+            )):
+                fragments.append(path)
+    for index, (path, gap) in enumerate(zip(paths, gaps)):
+        if index not in contours:
+            if index in interiors:
+                report.skip("outline_closure", "Open stroke lies inside the outer contour")
+                continue
+            if infer:
+                report.skip("outline_closure", "SVG does not identify this subpath as an outer contour")
+                continue
+        elif gap > ROUGH_OUTLINE_GAP and fragments:
+            work.charge()
+            box = contours[index].box
+            drift = rough_outline_drift(box)
+            center = geo.lerp(box[:2], box[2:], .5)
+            # A seam needs a painted reference or a closing chord away from the body's core.
+            if reference_contours or geo.distance_to_segment(center, path[0], path[-1]) > drift:
+                gap = unpainted_outline_gap(path, gap, fragments, drift, work)
         report.measured("outline_closure")
         if gap > ROUGH_OUTLINE_GAP:
             report.add("A10", "OPEN_ROUGH_OUTLINE", "Closed hand-drawn outline has a gap over 2 units",

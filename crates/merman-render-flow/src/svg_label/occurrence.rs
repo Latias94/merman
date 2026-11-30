@@ -36,7 +36,8 @@ use rustc_hash::FxHashMap;
 use super::{
     FLOWCHART_PREPARED_OWNER_SLOT_BYTES, FlowchartNodeSourceTypography,
     FlowchartSvgLabelMeasurementRequest, FlowchartSvgLabelSourceEntry,
-    FlowchartSvgLabelWrapBindingRequest, PreparedFlowchartSvgLabel, normalized_label_width_bits,
+    FlowchartSvgLabelWrapBindingRequest, FlowchartSvgWrapping, PreparedFlowchartSvgLabel,
+    normalized_label_width_bits,
 };
 use crate::{
     layout_config::FlowchartBaseTypographyPlan, node_geometry::PreparedFlowchartNodeGeometry,
@@ -841,15 +842,14 @@ impl FlowchartSvgLabelSidecar {
         raw_source: &str,
         binding: &FlowchartSvgLabelWrapBindingRequest<'_>,
     ) -> Option<(&FlowchartSvgLabelSource, &PreparedFlowchartSvgLabel)> {
-        let source = self
-            .sources
-            .get(owner)
-            .filter(|source| source.matches(raw_source));
-        let prepared = source.map(FlowchartSvgLabelSourceEntry::source).zip(
-            self.prepared
-                .get(owner)
-                .filter(|prepared| prepared.matches_wrapping(binding)),
-        );
+        let prepared = self
+            .source_entry(owner, raw_source)
+            .map(FlowchartSvgLabelSourceEntry::source)
+            .zip(
+                self.prepared
+                    .get(owner)
+                    .filter(|prepared| prepared.matches_wrapping(binding)),
+            );
         #[cfg(any(test, feature = "test-support"))]
         if prepared.is_some() {
             let mut hits = self
@@ -862,15 +862,14 @@ impl FlowchartSvgLabelSidecar {
         prepared
     }
 
-    fn source(
+    fn source_entry(
         &self,
         owner: FlowchartSvgLabelOwner,
         raw_source: &str,
-    ) -> Option<&FlowchartSvgLabelSource> {
+    ) -> Option<&FlowchartSvgLabelSourceEntry> {
         self.sources
             .get(owner)
             .filter(|source| source.matches(raw_source))
-            .map(FlowchartSvgLabelSourceEntry::source)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -918,18 +917,18 @@ impl FlowchartSvgLabelSidecar {
         break_long_words: bool,
         width_mode: FlowchartSvgWidthMode,
     ) -> Option<TextMetrics> {
-        let svg_measurement = FlowchartSvgLabelMeasurementRequest::new(
+        let source = self.source_entry(owner, raw_source)?;
+        let svg_measurement = FlowchartSvgLabelMeasurementRequest::with_wrapping(
             measurer,
             style,
             style,
             max_width_px,
-            break_long_words,
+            source.wrapping_for_request(break_long_words),
             width_mode,
         );
         if !svg_measurement.has_reusable_binding() {
             return None;
         }
-        self.source(owner, raw_source)?;
         let metrics = svg_measurement.matching_metrics(self.prepared.get(owner)?)?;
         #[cfg(any(test, feature = "test-support"))]
         {
@@ -975,7 +974,7 @@ pub enum FlowchartSvgLabelRenderPlan<'a> {
         measurer: &'a dyn TextMeasurer,
         style: &'a TextStyle,
         max_width_px: Option<f64>,
-        break_long_words: bool,
+        wrapping: FlowchartSvgWrapping,
     },
 }
 
@@ -1016,14 +1015,44 @@ impl<'a> FlowchartSvgLabelRenderPlan<'a> {
         break_long_words: bool,
         _width_mode: FlowchartSvgWidthMode,
     ) -> Self {
-        // SVG emission consumes only the prepared source projection and wrapped rows. Final bbox
-        // style and width-mode differences therefore must not trigger a second tokenize/wrap pass.
-        // Exact metric reuse remains separately guarded by `prepared_metrics`.
-        let binding = FlowchartSvgLabelWrapBindingRequest::for_measurer(
+        // SVG consumers with a measured owner (including compact nodes) inherit its adopted
+        // wrapping even when the text measurer could not give layout a reusable key.
+        let wrapping = sidecar
+            .zip(owner)
+            .filter(|(_, owner)| matches!(owner, FlowchartSvgLabelOwner::Node(_)))
+            .and_then(|(sidecar, owner)| sidecar.source_entry(owner, raw_source))
+            .map_or(
+                FlowchartSvgWrapping::Mermaid { break_long_words },
+                |source| source.wrapping_for_request(break_long_words),
+            );
+        Self::new_with_wrapping(
+            sidecar,
+            owner,
+            raw_source,
             measurer,
             wrap_style,
             max_width_px,
-            break_long_words,
+            wrapping,
+        )
+    }
+
+    pub(crate) fn new_with_wrapping(
+        sidecar: Option<&'a FlowchartSvgLabelSidecar>,
+        owner: Option<FlowchartSvgLabelOwner>,
+        raw_source: &str,
+        measurer: &'a dyn TextMeasurer,
+        wrap_style: &'a TextStyle,
+        max_width_px: Option<f64>,
+        wrapping: FlowchartSvgWrapping,
+    ) -> Self {
+        // SVG emission consumes only the prepared source projection and wrapped rows. Final bbox
+        // style and width-mode differences therefore must not trigger a second tokenize/wrap pass.
+        // Exact metric reuse remains separately guarded by `prepared_metrics`.
+        let binding = FlowchartSvgLabelWrapBindingRequest::with_wrapping(
+            measurer,
+            wrap_style,
+            max_width_px,
+            wrapping,
         );
         if let Some((source, measured)) =
             sidecar
@@ -1037,7 +1066,8 @@ impl<'a> FlowchartSvgLabelRenderPlan<'a> {
         } else {
             let source = sidecar
                 .zip(owner)
-                .and_then(|(sidecar, owner)| sidecar.source(owner, raw_source))
+                .and_then(|(sidecar, owner)| sidecar.source_entry(owner, raw_source))
+                .map(FlowchartSvgLabelSourceEntry::source)
                 .map_or_else(
                     || Cow::Owned(FlowchartSvgLabelSource::new(raw_source)),
                     Cow::Borrowed,
@@ -1047,7 +1077,7 @@ impl<'a> FlowchartSvgLabelRenderPlan<'a> {
                 measurer,
                 style: wrap_style,
                 max_width_px,
-                break_long_words,
+                wrapping,
             }
         }
     }
@@ -1071,11 +1101,8 @@ impl<'a> FlowchartSvgLabelRenderPlan<'a> {
                 measurer,
                 style,
                 max_width_px,
-                break_long_words,
-                ..
-            } => {
-                Cow::Owned(source.wrapped_lines(*measurer, style, *max_width_px, *break_long_words))
-            }
+                wrapping,
+            } => Cow::Owned(wrapping.wrapped_lines(source, *measurer, style, *max_width_px)),
         }
     }
 }

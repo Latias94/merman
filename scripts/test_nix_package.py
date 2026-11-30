@@ -138,7 +138,7 @@ class NixPackageContractTests(unittest.TestCase):
         excluded = (
             ".git/config",
             "CHANGELOG.md",
-            "docs/releasing/CLI.md",
+            "docs/release/CLI.md",
             "fixtures/example.mmd",
             "platforms/web/package.json",
             "platforms/node/src/engine.mjs",

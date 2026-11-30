@@ -526,7 +526,9 @@ pub use preparation::{C4Preparation, C4PreparedArtifact};
 #[cfg(feature = "layout-shoal")]
 pub use routed::{C4RoutedBoundaryTitle, C4RoutedGeometry, C4RoutedRelation};
 #[cfg(feature = "layout-shoal")]
-pub use routed_text::{SHAFT_CLEARANCE, measure_c4_relation_label, title_ink};
+pub use routed_text::{
+    CLASSIC_SHAFT_OUTLINE_WIDTH, SHAFT_CLEARANCE, measure_c4_relation_label, title_ink,
+};
 pub use svg::{C4SvgContext, render_c4_diagram_svg_typed};
 pub use typography::C4TypographyThemePlan;
 

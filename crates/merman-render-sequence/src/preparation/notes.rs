@@ -193,61 +193,50 @@ pub(super) fn sequence_note_horizontal_model(
     }))
 }
 
-fn wrapped_side_note_compatibility_width(
+pub(super) fn single_actor_note_width(
     placement: i32,
+    actor_width: f64,
     default_width: f64,
     note_margin: f64,
+    should_wrap: bool,
     text_width: f64,
 ) -> f64 {
-    let padding = if placement == 0 {
-        2.0 * note_margin
-    } else {
-        0.0
-    };
-    default_width.max(text_width + padding)
+    match (placement, should_wrap) {
+        (0, true) => default_width.max(text_width + 2.0 * note_margin),
+        (1, true) => default_width.max(text_width),
+        (0 | 1, false) => actor_width.max(text_width + 2.0 * note_margin),
+        (_, true) => actor_width.max(default_width),
+        (_, false) => actor_width
+            .max(default_width)
+            .max(text_width + 2.0 * note_margin),
+    }
 }
 
 fn note_horizontal_model_from_request(req: NoteHorizontalRequest) -> NoteHorizontalGeometry {
+    let width = |actor_width| {
+        single_actor_note_width(
+            req.placement,
+            actor_width,
+            req.default_width,
+            req.note_margin,
+            req.should_wrap,
+            req.text_width,
+        )
+    };
     match req.placement {
         1 => NoteHorizontalGeometry {
-            width: if req.should_wrap {
-                wrapped_side_note_compatibility_width(
-                    req.placement,
-                    req.default_width,
-                    req.note_margin,
-                    req.text_width,
-                )
-            } else {
-                (req.from_width / 2.0 + req.to_width / 2.0)
-                    .max(req.text_width + 2.0 * req.note_margin)
-            },
+            width: width(req.from_width / 2.0 + req.to_width / 2.0),
             start_x: req.from_center_x + req.actor_margin / 2.0,
         },
         0 => {
-            let width = if req.should_wrap {
-                wrapped_side_note_compatibility_width(
-                    req.placement,
-                    req.default_width,
-                    req.note_margin,
-                    req.text_width,
-                )
-            } else {
-                (req.from_width / 2.0 + req.to_width / 2.0)
-                    .max(req.text_width + 2.0 * req.note_margin)
-            };
+            let width = width(req.from_width / 2.0 + req.to_width / 2.0);
             NoteHorizontalGeometry {
                 start_x: req.from_center_x - width - req.actor_margin / 2.0,
                 width,
             }
         }
         _ if req.is_self => {
-            let width = if req.should_wrap {
-                req.default_width.max(req.from_width)
-            } else {
-                req.from_width
-                    .max(req.default_width)
-                    .max(req.text_width + 2.0 * req.note_margin)
-            };
+            let width = width(req.from_width);
             NoteHorizontalGeometry {
                 start_x: req.from_center_x - width / 2.0,
                 width,

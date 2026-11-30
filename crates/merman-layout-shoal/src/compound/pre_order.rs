@@ -1,4 +1,4 @@
-use super::hierarchy::Hierarchy;
+use super::hierarchy::{Hierarchy, Terminal};
 use super::sides::flow_sides;
 use crate::flat::{self, Expanded};
 use crate::work::{LayoutResult, Work, filled, reserved};
@@ -11,6 +11,60 @@ pub(super) struct Hints {
     pub(super) items: Vec<Option<f64>>,
     pub(super) ports: Vec<Option<f64>>,
     pub(super) flat_crossings: u64,
+}
+
+/// Each tier of a serial hierarchy can already order its members along an authored path.
+pub(super) fn has_member_paths(
+    graph: &Graph,
+    hierarchy: &Hierarchy,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    for level in &hierarchy.levels[..graph.groups.len()] {
+        work.visit(level.items.len() + level.legs.len() + 1)?;
+        if level.direction != graph.direction || level.items.len() < 2 {
+            return Ok(false);
+        }
+        for &item in &level.items {
+            let Endpoint::Node(id) = item else {
+                return Ok(false);
+            };
+            let node = &graph.nodes[id.0 as usize];
+            if node.effective_order_hint().is_some() || node.position_hint.is_some() {
+                return Ok(false);
+            }
+        }
+        work.charge(level.items.len())?;
+        let mut path = filled(level.items.len(), (None, false))?;
+        let mut links = 0;
+        for leg in &level.legs {
+            let (Terminal::Item(from, None), Terminal::Item(to, None)) = (leg.source, leg.target)
+            else {
+                continue;
+            };
+            let (from, to) = (hierarchy.item_slot(from), hierarchy.item_slot(to));
+            if from == to || path[from].0.is_some() || path[to].1 {
+                return Ok(false);
+            }
+            path[from].0 = Some(to);
+            path[to].1 = true;
+            links += 1;
+        }
+        if links + 1 != path.len() {
+            return Ok(false);
+        }
+        work.visit(path.len())?;
+        let mut next = path.iter().position(|&(_, incoming)| !incoming);
+        let mut visited = 0;
+        while let Some(item) = next {
+            work.visit(1)?;
+            visited += 1;
+            next = path[item].0;
+        }
+        if visited != path.len() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[derive(Clone, Copy, Default)]

@@ -135,6 +135,152 @@ fn native_theme_v2_flowchart_elevation_keeps_foreground_styles_and_expands_the_v
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_flowchart_adapts_label_ink_only_for_opaque_authored_fills() {
+    let source = r#"flowchart LR
+A[Dark] --> B[Translucent] --> C[Default] --> D[Custom Ink] --> E[Variable Opacity]
+style A fill:#0f172a
+style B fill:#0f172a,fill-opacity:0.2
+style D fill:#0f172a,color:#475569
+style E fill:#0f172a,fill-opacity:var(--node-opacity),--node-opacity:0.2
+"#;
+    for html in [true, false] {
+        let svg = render(
+            source,
+            json!({"layout": "shoal", "look": "neo", "htmlLabels": html}),
+            Some(json!("flat")),
+        );
+        let document = Document::parse(&svg).unwrap();
+        let label_style = |id| {
+            node(&document, id)
+                .descendants()
+                .find(|element| element.has_tag_name(if html { "span" } else { "text" }))
+                .unwrap()
+                .attribute("style")
+                .unwrap_or_default()
+        };
+        let property = if html { "color" } else { "fill" };
+        assert!(label_style("A").contains(&format!("{property}:#FFFFFF !important")));
+        assert_eq!(label_style("B"), label_style("C"));
+        assert_eq!(label_style("E"), label_style("C"));
+        assert!(label_style("D").contains(&format!("{property}:#475569 !important")));
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_flowchart_does_not_treat_shape_fill_as_the_external_label_surface() {
+    let source = r#"flowchart LR
+I@{ shape: icon, label: "Icon caption" }
+G@{ img: "https://mermaid.js.org/favicon.svg", label: "Image caption", h: 60 }
+B@{ shape: brace, label: "Brace caption" }
+E@{ shape: bpmn-start, label: "Event caption" }
+A@{ shape: bpmn-activity, label: "Activity caption" }
+I --> G --> B --> E --> A
+"#;
+    let styled = format!("{source}classDef dark fill:#0f172a\nclass I,G,B,E,A dark\n");
+    for html in [true, false] {
+        let config = json!({"layout": "shoal", "look": "neo", "htmlLabels": html});
+        let render = |input| render(input, config.clone(), Some(json!("flat")));
+        let control = render(source);
+        let sample = render(styled.as_str());
+        let control = Document::parse(&control).unwrap();
+        let sample = Document::parse(&sample).unwrap();
+        let label_style = |doc: &Document<'_>, id: &str| {
+            let tag = if html || matches!(id, "I" | "G") {
+                "span"
+            } else {
+                "text"
+            };
+            node(doc, id)
+                .descendants()
+                .find(|element| element.has_tag_name(tag))
+                .unwrap_or_else(|| panic!("missing {tag} caption for {id}, html={html}"))
+                .attribute("style")
+                .unwrap_or_default()
+                .to_owned()
+        };
+        for id in ["I", "G", "B", "E"] {
+            assert_eq!(
+                label_style(&control, id),
+                label_style(&sample, id),
+                "{id}, html={html}"
+            );
+        }
+        let property = if html { "color" } else { "fill" };
+        assert!(label_style(&sample, "A").contains(&format!("{property}:#FFFFFF !important")));
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_fork_join_elevation_matches_painted_bars_and_expands_the_viewbox() {
+    use kurbo::{BezPath, Rect, Shape, Vec2};
+
+    let translation = |element: Node<'_, '_>| {
+        let (x, y) = element
+            .attribute("transform")
+            .unwrap()
+            .strip_prefix("translate(")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap()
+            .split_once(',')
+            .unwrap();
+        Vec2::new(x.trim().parse().unwrap(), y.trim().parse().unwrap())
+    };
+    let path_bounds = |path: Node<'_, '_>| {
+        BezPath::from_svg(path.attribute("d").unwrap())
+            .unwrap()
+            .bounding_box()
+    };
+    for (direction, shape, bar_size) in [("BT", "fork", (70.0, 10.0)), ("RL", "join", (10.0, 70.0))]
+    {
+        let source = format!("flowchart {direction}\nF@{{ shape: {shape} }}\n");
+        let svg = render(
+            &source,
+            json!({
+                "layout": "shoal", "look": "neo", "htmlLabels": false,
+                "state": {"padding": 16}, "flowchart": {"diagramPadding": 0},
+            }),
+            Some(json!({
+                "kind": "layered_stack",
+                "layers": [{"dx": 12, "dy": 14, "color": "#445566"}],
+            })),
+        );
+        let document = Document::parse(&svg).unwrap();
+        let bar = node(&document, "F");
+        let body = bar
+            .descendants()
+            .find(|element| {
+                element.has_tag_name("path") && element.attribute("stroke") == Some("none")
+            })
+            .unwrap();
+        let shadow = document
+            .descendants()
+            .find(|element| element.attribute("data-merman-theme-depth") == Some("node"))
+            .expect("ForkJoin has a native depth layer");
+        let silhouette = path_bounds(shadow.first_element_child().unwrap());
+        assert_eq!(silhouette, Rect::from_center_size((0.0, 0.0), bar_size));
+        assert_eq!(silhouette, path_bounds(body));
+        assert_eq!(
+            translation(shadow) - translation(bar),
+            Vec2::new(12.0, 14.0)
+        );
+        let shadow_bounds = silhouette + translation(shadow);
+        let viewbox: Vec<f64> = document
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .split_ascii_whitespace()
+            .map(|value| value.parse().unwrap())
+            .collect();
+        assert!((viewbox[0] + viewbox[2] - shadow_bounds.x1).abs() < 1e-6);
+        assert!((viewbox[1] + viewbox[3] - shadow_bounds.y1).abs() < 1e-6);
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_paper_cut_elevation_follows_the_painted_shape_silhouettes() {
     use kurbo::{Affine, BezPath, PathEl, Point, Shape, Vec2};
     use merman_render::theme::Color;

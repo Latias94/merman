@@ -16,6 +16,8 @@ pub(super) struct C4TextPaintPlan {
     relationship_line: String,
     #[cfg(feature = "layout-shoal")]
     relationship_line_is_authored: bool,
+    #[cfg(feature = "layout-shoal")]
+    relationship_text_is_authored: bool,
     boundary_text: Vec<Option<String>>,
 }
 
@@ -55,6 +57,9 @@ impl C4TextPaintPlan {
                     && is_safe_css_interpolation_value(value)
             })
         };
+        #[cfg(feature = "layout-shoal")]
+        let owns_color =
+            |path| config.explicit_config_owns_path(path) && config_color(path).is_some();
         let dark_shoal = uses_shoal
             && !native
             && config
@@ -180,9 +185,9 @@ impl C4TextPaintPlan {
             relationship_text,
             relationship_line,
             #[cfg(feature = "layout-shoal")]
-            relationship_line_is_authored: config
-                .explicit_config_owns_path("c4.relationship_line_color")
-                && config_color("c4.relationship_line_color").is_some(),
+            relationship_line_is_authored: owns_color("c4.relationship_line_color"),
+            #[cfg(feature = "layout-shoal")]
+            relationship_text_is_authored: owns_color("c4.relationship_text_color"),
             boundary_text,
         })
     }
@@ -214,6 +219,15 @@ impl C4TextPaintPlan {
                 .relations
                 .get(index)
                 .is_some_and(|paint| paint.line.is_none())
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub(super) fn uses_default_text(&self, index: usize) -> bool {
+        !self.relationship_text_is_authored
+            && self
+                .relations
+                .get(index)
+                .is_some_and(|paint| paint.text.is_none())
     }
 }
 

@@ -237,6 +237,8 @@ fn shoal_architecture_joins_group_ports_to_their_junctions_without_moving_arrows
             .descendants()
             .find(|node| node.attribute("data-et") == Some("edge"))
             .unwrap();
+        assert_eq!(path.attribute("data-source"), Some("bus"));
+        assert_eq!(path.attribute("data-target"), Some("target"));
         let shaft = BezPath::from_svg(path.attribute("d").unwrap()).unwrap();
         let segments = shaft.segments().collect::<Vec<_>>();
         let start = segments

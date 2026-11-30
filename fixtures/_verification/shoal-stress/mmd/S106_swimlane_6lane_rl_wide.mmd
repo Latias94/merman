@@ -1,0 +1,32 @@
+---
+config:
+  layout: shoal
+---
+flowchart RL
+  subgraph Lane1[Frontend Web Portal]
+    A1[Initiate Checkout Session] --> A2[Confirm Payment Result]
+  end
+  subgraph Lane2[Edge API Gateway]
+    B1[Verify OAuth2 Token] --> B2[Throttle Rate Limit]
+  end
+  subgraph Lane3[Order Orchestrator]
+    C1[Create Pending Order] --> C2[Finalize Order State]
+  end
+  subgraph Lane4[Inventory Allocator]
+    D1[Reserve Warehouse SKU]
+  end
+  subgraph Lane5[Payment Processor]
+    E1[Authorize Card Hold] --> E2[Capture Settlement]
+  end
+  subgraph Lane6[Audit & Ledger]
+    F1[Append Immutable Journal]
+  end
+  A1 -->|https| B1
+  B2 -->|grpc| C1
+  C1 -->|lock| D1
+  D1 -->|pay| E1
+  E1 -->|retry| B1
+  E2 -->|commit| C2
+  C2 -->|notify| A2
+  E2 -->|record| F1
+  F1 -->|reconcile| C1

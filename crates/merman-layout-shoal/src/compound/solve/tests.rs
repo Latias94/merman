@@ -119,6 +119,7 @@ fn measured_parallel_ports_enter_flat_as_boundary_ranks_and_perpendicular_ports_
         ports: &hints,
         ordered_by_editor: false,
         lane_order_cache: None,
+        leaf_order: None,
     };
     let (local, wires) = measure(0, &pass, &[], &mut work).unwrap();
     assert_eq!(local.direction, Direction::Right);
@@ -189,6 +190,7 @@ fn parent_and_child_legs_use_the_same_resolved_contacts_in_all_directions() {
             ports: &ports,
             ordered_by_editor: false,
             lane_order_cache: None,
+            leaf_order: None,
         };
         let mut frames: Vec<Option<Frame>> = (0..3).map(|_| None).collect();
         let mut expanded = Expanded::default();
@@ -382,6 +384,7 @@ fn a_caption_on_an_ancestor_boundary_does_not_replace_the_nested_member_route() 
         ports: &[None; 4],
         ordered_by_editor: false,
         lane_order_cache: None,
+        leaf_order: None,
     };
     let (inner, wires) = measure(1, &pass, &[], &mut work).unwrap();
     assert_eq!(inner.edges.len(), 2);

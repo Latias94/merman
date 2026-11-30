@@ -68,7 +68,7 @@ family artifact owning that layout, under the active operation control.
 
 Edge geometry is a separate output. Flowchart-family route and label decisions are shared with
 SVG, but geometry queries do not serialize a document or run SVG postprocessing/admission.
-Use the [geometry resource contract](../integration/RESOURCE_POLICY.md#edge-geometry-budgets) for
+Use the [geometry resource contract](../integrations/RESOURCE_POLICY.md#edge-geometry-budgets) for
 encoded-byte limits; SVG portability evidence is unavailable for a geometry-only target.
 
 `max_svg_elements` bounds admitted XML cardinality and reference-expanded work at SVG input,

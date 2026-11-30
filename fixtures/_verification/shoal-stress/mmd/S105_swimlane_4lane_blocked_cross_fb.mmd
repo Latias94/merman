@@ -1,0 +1,32 @@
+---
+config:
+  layout: shoal
+---
+flowchart TB
+  subgraph L1[Customer Intake]
+    C1[Submit Order] --> C2[Upload KYC]
+    C2 --> C3[Sign Contract]
+    C3 --> C4[Receive Receipt]
+  end
+  subgraph L2[Risk & Compliance]
+    R1[Auto Screen] --> R2{Risk Check?}
+    R2 -->|ok| R3[Approve KYC]
+    R2 -->|manual| R4[Analyst Review]
+    R4 -->|recheck| R1
+  end
+  subgraph L3[Fulfillment Ops]
+    F1[Reserve Stock] --> F2[Pack Order]
+    F2 --> F3[Ship Parcel]
+  end
+  subgraph L4[Treasury Billing]
+    T1[Capture Card] --> T2[Settle Payout]
+  end
+  C1 -->|payload| R1
+  C2 -->|docs| R2
+  R3 -->|cleared| F1
+  R4 -->|need docs| C2
+  F1 -->|charge| T1
+  F2 -->|missing info| C1
+  T1 -->|declined| R1
+  T2 -->|done| C4
+  F3 -->|invoice| T2

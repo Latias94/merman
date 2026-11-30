@@ -1,5 +1,5 @@
 use merman_layout_shoal::{
-    Axis, Direction, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets, LayoutError,
+    Axis, Direction, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets, KnotKind, LayoutError,
     LayoutGeometry, LayoutOutput, LayoutScratch, MarkerMetrics, NodeId, NodeSpec, Options,
     OrderHint, PackingPolicy, PortSideHint, Rect, RoutePoint, RoutingStyle, Side, Size,
     WidthPolicy, WorkControl, WorkError, layout, layout_geometry_with_control, layout_with_control,
@@ -577,12 +577,13 @@ fn fan_out_reflects_and_keeps_each_fixed_leaf_port() {
 }
 
 #[test]
-fn an_unfoldable_captioned_fan_reports_the_actual_overflow() {
+fn a_fan_with_terminal_captions_reports_the_actual_overflow() {
     let mut graph = graph(14, size(94.0, 34.0));
     graph.edges = (1..14)
         .map(|leaf| {
             let mut spec = edge(leaf, 0);
             spec.label = Some(size(51.0, 13.0));
+            spec.start_label = Some(size(37.0, 13.0));
             spec
         })
         .collect();
@@ -597,8 +598,102 @@ fn an_unfoldable_captioned_fan_reports_the_actual_overflow() {
         folded
             .edges
             .iter()
-            .all(|route| route.label_center.is_some())
+            .all(|route| route.label_center.is_some() && route.start_label_center.is_some())
     );
+}
+
+#[test]
+fn folded_fan_captions_clear_the_other_leaves_and_shafts() {
+    for (direction, incoming) in [
+        (Direction::Down, false),
+        (Direction::Down, true),
+        (Direction::Up, false),
+        (Direction::Up, true),
+    ] {
+        let mut graph = graph(14, size(94.0, 34.0));
+        graph.direction = direction;
+        graph.edges = (1..14)
+            .map(|leaf| {
+                let mut spec = if incoming {
+                    edge(leaf, 0)
+                } else {
+                    edge(0, leaf)
+                };
+                spec.label = Some(size(if leaf % 2 == 0 { 120.0 } else { 51.0 }, 13.0));
+                spec.start_marker = MarkerMetrics {
+                    length: 14.0,
+                    width: 12.0,
+                };
+                spec.end_marker = spec.start_marker;
+                spec
+            })
+            .collect();
+        let mut options = Options::default();
+        options.width_policy = fit(425.0, false, true);
+        let drawing = layout(&graph, &options).unwrap();
+        assert!(
+            drawing.bounds.width <= 425.0,
+            "{direction:?}/{incoming}: {:?}",
+            drawing.bounds
+        );
+        assert!(
+            drawing.nodes[1..]
+                .windows(2)
+                .any(|pair| pair[0].y != pair[1].y)
+        );
+        let is_shared = |point: &&RoutePoint| {
+            drawing
+                .edges
+                .iter()
+                .all(|route| route.points.contains(point))
+        };
+        let route = &drawing.edges[0].points;
+        let last_trunk_point = if incoming {
+            route.iter().find(is_shared)
+        } else {
+            route.iter().rev().find(is_shared)
+        };
+        assert_eq!(last_trunk_point.unwrap().kind, KnotKind::GapBoundary);
+        for (index, route) in drawing.edges.iter().enumerate() {
+            let at = route.label_center.unwrap();
+            let label = graph.edges[index].label.unwrap();
+            let bounds = Rect {
+                x: at.x - label.width * 0.5,
+                y: at.y - label.height * 0.5,
+                width: label.width,
+                height: label.height,
+            };
+            assert!(drawing.nodes.iter().all(|&node| !overlaps(bounds, node)));
+            let tip = if incoming {
+                route.points[0]
+            } else {
+                *route.points.last().unwrap()
+            };
+            let side = if incoming {
+                route.ports.0
+            } else {
+                route.ports.1
+            };
+            assert!(!overlaps(
+                bounds,
+                marker_rect(tip, side, graph.edges[index].start_marker)
+            ));
+            for (peer, edge) in drawing
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(peer, _)| *peer != index)
+            {
+                assert!(
+                    edge.points
+                        .windows(2)
+                        .all(|pair| !enters(bounds, pair[0], pair[1])),
+                    "{direction:?}/{incoming}: caption {index} hits edge {peer}"
+                );
+            }
+        }
+        check_boxes_and_markers(&graph, &drawing);
+    }
 }
 
 #[derive(Default)]

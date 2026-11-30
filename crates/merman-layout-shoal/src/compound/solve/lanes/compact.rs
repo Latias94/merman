@@ -180,29 +180,65 @@ pub(super) fn close(
     if limit <= 0.0 {
         return Ok(());
     }
-    // Closing even one gap can move a side-wall contact by a different amount than the
-    // shared shell center. Preserve those offsets by keeping the resolved depth.
+    // A side-wall pin must translate by the same amount as the common shell center.
+    // Removing equal depth before and after the pin envelope gives every pin that translation.
+    let mut pins = None::<[f64; 2]>;
     for wire in wires.iter() {
         work.visit(1)?;
-        if wire.ends.iter().any(|end| {
-            matches!(end, End::Lane { hint: PortSideHint::FixedOffset { .. }, side, .. }
+        for (end, endpoint) in wire.ends.iter().enumerate() {
+            if matches!(endpoint, End::Lane { hint: PortSideHint::FixedOffset { .. }, side, .. }
                 if side.axis() != axis)
-        }) {
-            return Ok(());
+            {
+                let at = axes.along(travel(wire, end).at);
+                let [low, high] = pins.unwrap_or([at; 2]);
+                pins = Some([low.min(at), high.max(at)]);
+            }
         }
     }
     let delta = occupied(wires, axes, &gaps, spacing, work)?;
+    let side = |gap: &Gap| match pins {
+        Some([first, _]) if gap.middle[1] <= first => Some(0),
+        Some([_, last]) if gap.middle[0] >= last => Some(1),
+        Some(_) => None,
+        None => Some(0),
+    };
+    let shrink = |gap: &Gap| -> LayoutResult<f64> {
+        let width = finite(gap.middle[1] - gap.middle[0])?;
+        Ok(width - width / CLOSE)
+    };
+    let caps = if pins.is_some() {
+        let mut room = [0.0_f64; 2];
+        let mut busy = 0;
+        for (gap, &change) in gaps.iter().zip(&delta) {
+            work.visit(1)?;
+            busy += change;
+            if busy == 0
+                && let Some(side) = side(gap)
+            {
+                room[side] = finite(room[side] + shrink(gap)?)?;
+            }
+        }
+        [room[0].min(room[1]).min(limit * 0.5); 2]
+    } else {
+        [limit, 0.0]
+    };
+    if caps[0] <= 0.0 {
+        return Ok(());
+    }
     let mut changes = Vec::new();
     let mut busy = 0;
+    let mut used = [0.0; 2];
     let mut removed = 0.0;
     for (gap, change) in gaps.into_iter().zip(delta) {
         work.visit(1)?;
         busy += change;
-        if busy == 0 {
+        if busy == 0
+            && let Some(side) = side(&gap)
+        {
             let [from, to] = gap.middle;
             let previous = removed;
-            let width = finite(to - from)?;
-            removed = finite(removed + (width - width / CLOSE).min(limit - removed))?;
+            used[side] = finite(used[side] + shrink(&gap)?.min(caps[side] - used[side]))?;
+            removed = finite(used[0] + used[1])?;
             if removed == previous {
                 continue;
             }
@@ -215,7 +251,7 @@ pub(super) fn close(
                     removed,
                 },
             )?;
-            if removed >= limit {
+            if used[0] >= caps[0] && used[1] >= caps[1] {
                 break;
             }
         }

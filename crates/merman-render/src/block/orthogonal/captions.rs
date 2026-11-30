@@ -11,8 +11,8 @@ pub(super) fn seat_on_route(
     points: &[RoutePoint],
     label: &LayoutLabel,
     occurrence: usize,
-    walls: &[Wall],
-    shafts: &[(usize, Rect)],
+    walls: WallSearch<'_>,
+    shafts: WallSearch<'_>,
     (margin, frame): (f64, Option<Rect>),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<LayoutLabel>> {
@@ -84,17 +84,14 @@ pub(super) fn seat_on_route(
                 if frame.is_some_and(|frame| !containment::encloses(frame, area)) {
                     continue;
                 }
-                work.charge_adapter(walls.len())?;
-                if !walls.iter().any(|wall| {
+                let foreign = |wall: &Wall| {
                     wall.owner != ObstacleOwner::EdgeLabel(occurrence)
                         && intersects(area, wall.rect)
-                }) {
-                    work.charge_adapter(shafts.len())?;
+                };
+                if walls.clear(area, 0.0, foreign, work)? {
                     // A narrow channel may have no seat that clears every shaft. Only
                     // use such a seat after checking the full inventory of clear choices.
-                    let covers_foreign = shafts
-                        .iter()
-                        .any(|(owner, shaft)| *owner != occurrence && intersects(area, *shaft));
+                    let covers_foreign = !shafts.clear(area, 0.0, foreign, work)?;
                     let score = (covers_foreign, side_distance, displacement);
                     if best.as_ref().is_none_or(|(old, _)| score < *old) {
                         best = Some((score, proposed));

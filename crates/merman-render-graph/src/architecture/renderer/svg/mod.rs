@@ -48,6 +48,10 @@ pub struct ArchitectureSvgContext<'a> {
     timing: RenderTiming,
     #[cfg(feature = "layout-shoal")]
     shoal: Option<ArchitectureShoalSvgContext<'a>>,
+    #[cfg(feature = "layout-shoal")]
+    frontmatter_title: Option<&'a str>,
+    #[cfg(feature = "layout-shoal")]
+    title_viewport_width: Option<f64>,
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -75,6 +79,10 @@ impl<'a> ArchitectureSvgContext<'a> {
             timing,
             #[cfg(feature = "layout-shoal")]
             shoal: None,
+            #[cfg(feature = "layout-shoal")]
+            frontmatter_title: None,
+            #[cfg(feature = "layout-shoal")]
+            title_viewport_width: None,
         }
     }
 
@@ -90,6 +98,18 @@ impl<'a> ArchitectureSvgContext<'a> {
             operation,
             canvas_background,
         });
+        self
+    }
+
+    /// Supplies the frontmatter fallback and the FitWidth viewport inside the theme canvas.
+    #[cfg(feature = "layout-shoal")]
+    pub fn with_shoal_title(
+        mut self,
+        frontmatter_title: Option<&'a str>,
+        viewport_width_inside_canvas: Option<f64>,
+    ) -> Self {
+        self.frontmatter_title = frontmatter_title;
+        self.title_viewport_width = viewport_width_inside_canvas;
         self
     }
 }

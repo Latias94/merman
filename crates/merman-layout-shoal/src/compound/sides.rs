@@ -124,7 +124,7 @@ pub(super) fn assign(
             let mut returns = filled(graph.edges.len(), false)?;
             for (leg, &span) in legs.clone().zip(&spans) {
                 work.visit(1)?;
-                returns[leg.edge] = span < -1;
+                returns[leg.edge] = span < 0;
             }
             root_returns = Some(returns);
         }
@@ -158,7 +158,7 @@ fn serial_groups<'a>(
         else {
             return Ok(false);
         };
-        if span < -1 {
+        if span < 0 {
             continue;
         }
         if span != 1 {
@@ -213,5 +213,29 @@ mod tests {
         graph.groups.push(nested);
         graph.nodes[1].parent = Some(GroupId(3));
         assert_eq!(returns(&graph), None);
+    }
+
+    #[test]
+    fn a_short_return_does_not_invalidate_an_ordered_forward_chain() {
+        let graph = Graph {
+            groups: (0..3).map(GroupSpec::new).collect(),
+            nodes: (0..6)
+                .map(|index| {
+                    let mut node = NodeSpec::new(Size::default(), index);
+                    node.parent = Some(GroupId(index / 2));
+                    node
+                })
+                .collect(),
+            edges: [(0, 2), (1, 3), (2, 4), (3, 5), (3, 1)]
+                .map(|(from, to)| EdgeSpec::new(NodeId(from).into(), NodeId(to).into()))
+                .to_vec(),
+            ..Default::default()
+        };
+        let options = Options::default();
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let hierarchy = super::super::hierarchy::build(&graph, &options, &mut work).unwrap();
+        let (_, returns) = assign(&graph, &hierarchy, &options, &mut work).unwrap();
+        assert_eq!(returns.unwrap(), [false, false, false, false, true]);
     }
 }

@@ -359,10 +359,19 @@ pub fn render_architecture_diagram_svg_typed_with_config(
 
     let is_empty = model.nodes.is_empty() && model.groups.is_empty() && model.edges.is_empty();
     #[cfg(feature = "layout-shoal")]
-    let diagram_title = shoal_geometry
-        .and(model.title.as_deref())
-        .map(str::trim)
-        .filter(|title| !title.is_empty());
+    let diagram_title = shoal.and_then(|_| {
+        model
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .or_else(|| {
+                options
+                    .frontmatter_title
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+            })
+    });
     #[cfg(feature = "layout-shoal")]
     let is_empty = is_empty && diagram_title.is_none();
 
@@ -535,8 +544,8 @@ pub fn render_architecture_diagram_svg_typed_with_config(
         push_architecture_diagram_title(
             &mut out,
             title,
-            text_measurer,
-            &settings.text_style,
+            options,
+            &settings,
             native,
             &mut content_bounds,
         )?;
@@ -584,37 +593,70 @@ pub fn render_architecture_diagram_svg_typed_with_config(
 fn push_architecture_diagram_title(
     out: &mut impl SvgOutput,
     title: &str,
-    measurer: &dyn super::TextMeasurer,
-    body_style: &merman_render_core::text::TextStyle,
+    options: &ArchitectureSvgContext<'_>,
+    settings: &ArchitectureRenderSettings,
     native: Option<&super::super::ArchitectureNativeStyle>,
     bounds: &mut Option<Bounds>,
 ) -> Result<()> {
-    use super::{escape_attr_into, escape_xml_into, fmt};
-    use merman_render_core::text::{
-        svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px,
+    use super::{escape_attr_into, fmt};
+    use merman_render_core::{
+        entities::{decode_mermaid_entities_for_render_text, decode_svg_text_content_entities},
+        text::{
+            TextStyle, WrapMode, svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px,
+            try_measure_wrapped_text_with_line_metrics,
+        },
+        xml::escape_xml_raw_into,
     };
 
     const TITLE_GAP: f64 = 12.0;
-    let mut style = body_style.clone();
+    let mut style = settings.text_style.clone();
     let weight = native.map_or(700, |theme| theme.title_weight);
     style.font_weight = Some(weight.to_string());
     if let Some(theme) = native {
         style.font_family = Some(theme.title_family.clone());
     }
-    let (left, right) = measurer.measure_svg_title_bbox_x(title, &style);
-    let (ascent, descent) = svg_text_vertical_extents_px(
-        measurer,
-        title,
-        &style,
-        svg_title_bbox_vertical_extents_px(&style),
-    );
-    let half_width = left.max(right);
-    let ascent = ascent.ceil();
-    let descent = descent.ceil();
+    let measurer = options.text_measurer;
+    let work = options.work_meter;
+    work.charge_emit_work(title.len())?;
+    let visible_title = decode_svg_text_content_entities(title);
+    let title = decode_mermaid_entities_for_render_text(&visible_title);
+    let measure_row = |row: &str, style: &TextStyle| -> Result<_> {
+        work.charge_emit_work(row.len().saturating_add(1))?;
+        let (left, right) = measurer.measure_svg_title_bbox_x(row, style);
+        // Reserve both sides of the shared center even when a glyph overhang is asymmetric.
+        Ok((2.0 * left.max(right), left + right))
+    };
+    let max_width = options
+        .title_viewport_width
+        .map(|width| (width - 2.0 * settings.padding_px).max(1.0));
+    let (lines, widths, width) = if let Some(max_width) = max_width {
+        let (wrapped, widths) = try_measure_wrapped_text_with_line_metrics(
+            &title,
+            &style,
+            Some(max_width),
+            WrapMode::SvgLikeSingleRun,
+            measure_row,
+        )?;
+        (wrapped.lines, widths, wrapped.metrics.width)
+    } else {
+        let (width, text_length) = measure_row(&title, &style)?;
+        (vec![title.into_owned()], vec![text_length], width)
+    };
+    let half_width = width / 2.0;
+    let fallback = svg_title_bbox_vertical_extents_px(&style);
+    let (mut ascent, mut descent) = (0.0_f64, 0.0_f64);
+    for line in &lines {
+        work.charge_emit_work(line.len().saturating_add(1))?;
+        let (above, below) = svg_text_vertical_extents_px(measurer, line, &style, fallback);
+        ascent = ascent.max(above.ceil());
+        descent = descent.max(below.ceil());
+    }
+    let row_step = ascent + descent;
+    let last_row_offset = lines.len().saturating_sub(1) as f64 * row_step;
     let (x, y) = bounds.as_ref().map_or((0.0, ascent), |body| {
         (
             body.min_x.midpoint(body.max_x),
-            body.min_y - TITLE_GAP - descent,
+            body.min_y - TITLE_GAP - descent - last_row_offset,
         )
     });
     extend_bounds(
@@ -623,7 +665,7 @@ fn push_architecture_diagram_title(
             min_x: x - half_width,
             min_y: y - ascent,
             max_x: x + half_width,
-            max_y: y + descent,
+            max_y: y + last_row_offset + descent,
         },
     );
     let _ = write!(
@@ -633,14 +675,8 @@ fn push_architecture_diagram_title(
         fmt(y),
         fmt(style.font_size),
     );
-    let width = left + right;
-    if width.is_finite() && width > 0.0 {
-        // Font substitution can otherwise make the browser's title wider than the viewport.
-        let _ = write!(
-            out,
-            r#" textLength="{}" lengthAdjust="spacingAndGlyphs""#,
-            fmt(width),
-        );
+    if let [width] = widths.as_slice() {
+        push_title_text_length(out, *width);
     }
     if let Some(family) = &style.font_family {
         out.push_str(r#" font-family=""#);
@@ -653,9 +689,37 @@ fn push_architecture_diagram_title(
         out.push('"');
     }
     out.push('>');
-    escape_xml_into(out, title);
+    if let [line] = lines.as_slice() {
+        escape_xml_raw_into(out, line);
+    } else {
+        for (index, (line, width)) in lines.iter().zip(widths).enumerate() {
+            let _ = write!(
+                out,
+                r#"<tspan x="{}" y="{}""#,
+                fmt(x),
+                fmt(y + index as f64 * row_step),
+            );
+            push_title_text_length(out, width);
+            out.push('>');
+            escape_xml_raw_into(out, line);
+            out.push_str("</tspan>");
+            out.checkpoint()?;
+        }
+    }
     out.push_str("</text>");
     out.checkpoint()
+}
+
+#[cfg(feature = "layout-shoal")]
+fn push_title_text_length(out: &mut impl SvgOutput, width: f64) {
+    if width.is_finite() && width > 0.0 {
+        // Font substitution can otherwise make the browser's title wider than the viewport.
+        let _ = write!(
+            out,
+            r#" textLength="{}" lengthAdjust="spacingAndGlyphs""#,
+            super::fmt(width),
+        );
+    }
 }
 
 #[cfg(feature = "layout-shoal")]

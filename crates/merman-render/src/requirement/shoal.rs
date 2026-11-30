@@ -1,5 +1,4 @@
 use super::RequirementPreparedArtifact;
-use crate::Result;
 use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance, theme_routing_style};
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
@@ -10,13 +9,14 @@ use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, LayoutPoint, RequirementDiagramLayout};
 use crate::resources::OperationWorkMeter;
 use crate::text::TextMeasurer;
+use crate::{LayoutAdaptation, Result};
 use merman_model::MermaidConfig;
 use merman_model::families::requirement::RequirementDiagramModel;
 use merman_render_graph::requirement::{
-    RequirementConfigView, RequirementCssBinding, RequirementEdgeLabels, RequirementMeasurements,
-    RequirementPreparedArtifact as GraphPrepared, measure_requirement,
-    measure_requirement_relationship, missing_relationship_node, relationship_node_index,
-    requirement_layout_node,
+    REQUIREMENT_VIEWPORT_PADDING, RequirementConfigView, RequirementCssBinding,
+    RequirementEdgeLabels, RequirementMeasurements, RequirementPreparedArtifact as GraphPrepared,
+    measure_requirement, measure_requirement_relationship, missing_relationship_node,
+    relationship_node_index, requirement_layout_node,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -31,7 +31,19 @@ pub(super) fn layout(
     let mut work = OperationLayoutWorkControl::new(Arc::clone(work_meter));
     let node_count = work.checked_add(model.requirements.len(), model.elements.len())?;
     work.charge_adapter(work.checked_add(node_count, model.relationships.len())?)?;
-    let settings = &css_binding.layout;
+    let fit_execution =
+        execution.filter(|execution| execution.adaptation == LayoutAdaptation::FitWidth);
+    let canvas_padding = fit_execution
+        .and_then(|execution| execution.family.session().native_theme())
+        .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
+    let viewport_x_outset = REQUIREMENT_VIEWPORT_PADDING + canvas_padding;
+    let fit_settings = fit_execution.map(|execution| {
+        css_binding
+            .layout
+            .clone()
+            .with_shoal_text_fit_width(execution.container_width - 2.0 * viewport_x_outset)
+    });
+    let settings = fit_settings.as_ref().unwrap_or(&css_binding.layout);
     let RequirementMeasurements {
         direction,
         nodes,
@@ -117,6 +129,7 @@ pub(super) fn layout(
         execution,
         placement::Constraints {
             allow_turn: true,
+            viewport_x_outset,
             ..Default::default()
         },
         &mut work,

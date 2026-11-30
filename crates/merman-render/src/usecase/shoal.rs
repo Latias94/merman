@@ -26,7 +26,7 @@ const BOUNDARY_PADDING: f64 = 20.0;
 
 #[derive(Debug)]
 pub(super) struct UsecaseCanonicalLayout {
-    pub(super) titles: HashMap<String, LayoutLabel>,
+    pub(super) titles: HashMap<String, (LayoutLabel, bool)>,
     pub(super) boundary_order: Vec<(usize, usize)>,
     pub(super) panel_captions: Vec<bool>,
 }
@@ -221,7 +221,7 @@ pub(super) fn layout(
                 title_position: if plan.package {
                     TitlePosition::TopLeft
                 } else {
-                    TitlePosition::TopCenter
+                    TitlePosition::TopAuto
                 },
             });
             group
@@ -350,7 +350,7 @@ pub(super) fn layout(
             Endpoint::Group(group) => {
                 let group = &mut solved.groups[group as usize];
                 if let Some(title) = &mut group.title {
-                    titles.insert(plan.id.clone(), title.clone());
+                    titles.insert(plan.id.clone(), (title.clone(), group.title_struck));
                     if plan.package {
                         // The drawn tab reaches the outer border above the placed title.
                         let (left, width, height) = package_tab_geometry(

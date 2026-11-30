@@ -525,6 +525,37 @@ fn rank_compaction_preserves_fixed_offsets_on_lane_side_walls() {
 }
 
 #[test]
+fn rank_compaction_closes_free_depth_on_both_sides_of_a_pinned_contact() {
+    let mut graph = swimlane(&[0, 0, 0], &[(0, 1), (1, 2)]);
+    for edge in &mut graph.edges {
+        edge.min_rank_span = 4;
+    }
+    for direction in DIRECTIONS {
+        graph.direction = direction;
+        let axes = Axes::new(direction);
+        let side = axes.cross[0];
+        let full = layout(&graph, &orthogonal()).unwrap();
+        let offset = axes.along(full.nodes[1].center()) - axes.along(full.groups[0].rect.center());
+        let mut pin = EdgeSpec::new(GroupId(0).into(), NodeId(1).into());
+        pin.source_port = PortSideHint::FixedOffset { side, offset };
+        pin.target_port = PortSideHint::Side(side);
+        graph.edges.push(pin);
+        let mut options = orthogonal();
+        let full = layout(&graph, &options).unwrap();
+        options.compact_ranks = true;
+        let compact = layout(&graph, &options).unwrap();
+        let shell = compact.groups[0].rect;
+        let at = point(compact.edges[2].points[0]);
+        assert!((axes.along(at) - axes.along(shell.center()) - offset).abs() < 1e-9);
+        assert!(
+            depth(axes.start, compact.bounds) + options.spacing.rank
+                < depth(axes.start, full.bounds)
+        );
+        graph.edges.pop();
+    }
+}
+
+#[test]
 fn rank_compaction_keeps_inward_lane_marker_runways() {
     let mut graph = swimlane(&[1, 0], &[]);
     graph.rank_constraints.push(crate::RankConstraint::new(

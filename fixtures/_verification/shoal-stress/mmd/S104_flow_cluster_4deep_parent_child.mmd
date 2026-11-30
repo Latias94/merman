@@ -1,0 +1,22 @@
+---
+config:
+  layout: shoal
+---
+flowchart TB
+  Ext1[Client A] --> L4N1
+  Ext2[Client B] --> L3N1
+  Ext3[Client C] --> L2
+  subgraph L1[Enterprise Cloud VPC Region]
+    subgraph L2[Production Mesh Cluster]
+      subgraph L3[Order Execution Domain]
+        L3N1[Router] --> L4N1
+        subgraph L4[Atomic Settlement Core]
+          L4N1[Engine] --> L4N2[(Ledger)]
+        end
+      end
+      L4N2 -->|escalate| L2
+    end
+    L1 -->|policy| L4N1
+  end
+  L3 -->|events| Sink[Analytics]
+  L4 -->|alerts| Sink
