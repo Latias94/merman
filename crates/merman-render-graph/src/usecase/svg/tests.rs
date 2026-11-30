@@ -88,16 +88,19 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
     let caption_bottom = 22.0;
     // Both centerlines clear the middle caption. Only the wider stroke reaches it.
     let grazing_y = caption_bottom + 2.0;
-    for (fill, panels, cutout, title_struck) in [
-        (Some("transparent"), [false; 5], true, false),
-        (None, [false, true, true, false, false], true, false),
+    for (fill, panels, cutout, title_struck, title_gap) in [
+        (Some("transparent"), [false; 5], true, false, None),
+        (None, [false, true, true, false, false], true, false, None),
         (
             Some("#ffffff"),
             [false, true, true, false, false],
             false,
             false,
+            None,
         ),
-        (Some("#ffffff"), [false; 5], false, true),
+        (Some("#ffffff"), [false; 5], false, true, Some(0.0)),
+        (Some("#ffffff"), [false; 5], false, false, Some(0.25)),
+        (Some("#ffffff"), [false; 5], false, false, Some(0.75)),
     ] {
         let mut config = json!({"layout":"shoal", "look":"classic", "htmlLabels":false});
         if let Some(fill) = fill {
@@ -200,12 +203,17 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
             .unwrap();
         let boundary_order = [(0, boundary_index)];
         let title = &prepared.measured().nodes[boundary_index].label;
+        let title_y = match title_gap {
+            Some(_) if title_struck => 20.0,
+            Some(gap) => 20.0 - title.metrics.height / 2.0 - gap,
+            None => 50.0,
+        };
         let titles = HashMap::from([(
             "Panel".to_owned(),
             (
                 LayoutLabel {
                     x: 95.0,
-                    y: if title_struck { 20.0 } else { 50.0 },
+                    y: title_y,
                     width: title.metrics.width,
                     height: title.metrics.height,
                 },
@@ -249,7 +257,8 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
             );
         }
         let shaft = shaft("crossing");
-        if cutout || title_struck {
+        let title_clips = title_gap.is_some_and(|gap| gap < stroke_width("crossing") / 2.0);
+        if cutout || title_clips {
             let id = shaft
                 .attribute("clip-path")
                 .unwrap()
@@ -264,9 +273,15 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
                 .first_element_child()
                 .unwrap();
             let region = BezPath::from_svg(shape.attribute("d").unwrap()).unwrap();
-            assert_eq!(region.winding((97.0, 20.0).into()) % 2, 0);
+            let clipped_y = if title_clips && !title_struck {
+                // The shaft centerline clears the title, but its top quarter pixel grazes it.
+                20.0 - stroke_width("crossing") / 2.0 + 0.1
+            } else {
+                20.0
+            };
+            assert_eq!(region.winding((97.0, clipped_y).into()) % 2, 0);
             assert_eq!(region.winding((30.0, 20.0).into()) % 2 == 0, cutout);
-            let outside = if title_struck { 55.0 } else { 100.0 };
+            let outside = if title_clips { 55.0 } else { 100.0 };
             assert_ne!(region.winding((outside, 20.0).into()) % 2, 0);
             assert!(shaft.attribute("marker-end").is_none());
             let carrier = shaft.next_sibling_element().unwrap();

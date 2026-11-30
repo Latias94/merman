@@ -49,6 +49,20 @@ impl UsecaseMarker {
             _ => return None,
         };
         let stroke_radius = stroke_width / 2.0;
+        let ref_x = match kind {
+            Kind::Point if style == MarkerStyle::Open => {
+                // The shared arrow path's tip scales to the forward or mirrored viewport edge.
+                if start { 0.0 } else { width }
+            }
+            Kind::Extension => {
+                if start {
+                    width
+                } else {
+                    0.0
+                }
+            }
+            _ => width / 2.0,
+        };
         Some(Self {
             kind,
             style,
@@ -56,11 +70,7 @@ impl UsecaseMarker {
             width,
             height,
             stroke_width,
-            ref_x: if kind == Kind::Extension {
-                if start { width } else { 0.0 }
-            } else {
-                width / 2.0
-            },
+            ref_x,
             footprint: Rect::new(0.0, 0.0, width, height).inflate(stroke_radius, stroke_radius),
         })
     }
@@ -119,8 +129,15 @@ impl UsecaseMarker {
     }
 
     pub(super) fn is_hollow(&self) -> bool {
+        self.is_extension() || self.is_open()
+    }
+
+    pub(super) fn is_extension(&self) -> bool {
         self.kind == Kind::Extension
-            || (self.kind == Kind::Point && self.style == MarkerStyle::Open)
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.kind == Kind::Point && self.style == MarkerStyle::Open
     }
 
     pub fn metrics(&self) -> Marker {
@@ -136,6 +153,11 @@ impl UsecaseMarker {
             depth,
             width: self.footprint.height(),
         }
+    }
+
+    pub(super) fn contact_radius(&self) -> f64 {
+        let metrics = self.metrics();
+        (metrics.trim + metrics.depth).hypot(metrics.width / 2.0)
     }
 
     pub fn paint_bounds(&self, reference: &LayoutPoint, shoulder: &LayoutPoint) -> Rect {

@@ -1,5 +1,5 @@
 use super::super::UsecaseMarker;
-use super::{SvgId, SvgOutput, fmt};
+use super::{RELATIONSHIP_DASH, SvgId, SvgOutput, fmt, paint::MarkerPaint, write_marker_paint};
 use kurbo::Rect;
 use merman_render_core::LayoutPoint;
 
@@ -18,6 +18,7 @@ pub(super) fn write_marker(
     marker: &UsecaseMarker,
     start: bool,
     index: usize,
+    paint: MarkerPaint<'_>,
 ) -> String {
     let name = marker.name();
     let side = if start { "Start" } else { "End" };
@@ -44,9 +45,36 @@ pub(super) fn write_marker(
     }
     let _ = write!(
         out,
-        r#" style="stroke-width:{};stroke-dasharray:0;stroke-linecap:round;stroke-linejoin:round;{}"/></marker></defs>"#,
+        r#" style="stroke-width:{};stroke-dasharray:0;stroke-linecap:round;stroke-linejoin:round;"#,
         fmt(marker.stroke_width),
-        if marker.is_hollow() { "fill:none;" } else { "" },
     );
+    if marker.is_hollow() {
+        if let Some(fill) = paint.extension_fill {
+            let _ = write!(out, "fill:{fill};");
+        } else {
+            out.push_str("fill:none;");
+        }
+    }
+    out.push('"');
+    write_marker_paint(out, paint.stroke, !marker.is_hollow());
+    out.push_str("/>");
+    if marker.is_open()
+        && let Some(width) = paint.solid_stem_width
+    {
+        // The final dash can end up to one dash length from the open tip.
+        let gap = f64::from(RELATIONSHIP_DASH);
+        let end = marker.ref_x + if start { gap } else { -gap };
+        let _ = write!(
+            out,
+            r#"<path d="M{} {}H{}" style="fill:none;stroke-width:{};stroke-dasharray:none""#,
+            fmt(marker.ref_x),
+            fmt(marker.ref_y()),
+            fmt(end),
+            fmt(width),
+        );
+        write_marker_paint(out, paint.stroke, false);
+        out.push_str("/>");
+    }
+    out.push_str("</marker></defs>");
     format!("url(#{id})")
 }
