@@ -194,17 +194,15 @@ impl Walls {
 
     fn into_route_walls(self) -> RouteWalls {
         RouteWalls {
-            fixed_count: self.boxes.len(),
             walls: self,
-            straight_seams: None,
+            index: None,
         }
     }
 }
 
 struct RouteWalls {
     walls: Walls,
-    fixed_count: usize,
-    straight_seams: Option<Bvh<SeamWall>>,
+    index: Option<Bvh<SeamWall>>,
 }
 
 struct SeamWall {
@@ -238,9 +236,39 @@ fn foreign_marker(
 }
 
 impl RouteWalls {
+    fn index(&mut self, work: &mut Work<'_>) -> LayoutResult<&Bvh<SeamWall>> {
+        Ok(match &mut self.index {
+            Some(index) => index,
+            slot @ None => {
+                let Walls { boxes, markers, .. } = &self.walls;
+                let count = boxes
+                    .len()
+                    .checked_add(markers.len())
+                    .ok_or(WorkError::ArithmeticOverflow)?;
+                work.charge(count)?;
+                let mut items = reserved(count)?;
+                items.extend(
+                    boxes
+                        .iter()
+                        .copied()
+                        .map(|rect| SeamWall { rect, marker: None }),
+                );
+                items.extend(markers.iter().map(|&(index, port, rect)| SeamWall {
+                    rect,
+                    marker: Some((index, port)),
+                }));
+                slot.insert(Bvh::build_with_work(
+                    items,
+                    |item| Bounds::of(item.rect),
+                    work,
+                )?)
+            }
+        })
+    }
+
     fn clear_straight_seam(
         &mut self,
-        index: usize,
+        edge: usize,
         pair: [Contact; 2],
         title: Option<Rect>,
         title_margin: f64,
@@ -257,103 +285,130 @@ impl RouteWalls {
         }) {
             return Ok(false);
         }
-        if self.straight_seams.is_none() {
-            let Walls { boxes, markers, .. } = &self.walls;
-            let count = self
-                .fixed_count
-                .checked_add(markers.len())
-                .ok_or(WorkError::ArithmeticOverflow)?;
-            work.charge(count)?;
-            let mut items = reserved(count)?;
-            items.extend(
-                boxes[..self.fixed_count]
-                    .iter()
-                    .copied()
-                    .map(|rect| SeamWall { rect, marker: None }),
-            );
-            items.extend(markers.iter().map(|&(index, port, rect)| SeamWall {
-                rect,
-                marker: Some((index, port)),
-            }));
-            self.straight_seams = Some(Bvh::build_with_work(
-                items,
-                |item| Bounds::of(item.rect),
-                work,
-            )?);
+        LegWalls {
+            index: self.index(work)?,
+            edge,
+            pair,
+            titles: [None; 2],
         }
-        let query = Bounds::between(start, end);
-        let clear = self
-            .straight_seams
-            .as_ref()
-            .unwrap()
-            .visit(|entry| -> LayoutResult<_> {
-                work.visit(1)?;
-                Ok(match entry {
-                    BvhEntry::Node(bounds) => {
-                        ControlFlow::Continue(bounds.overlaps_strictly(query))
-                    }
-                    BvhEntry::Item(wall)
-                        if blocks(wall.rect, start, end)
-                            && wall.marker.is_none_or(|(owner, marker)| {
-                                foreign_marker(index, pair, owner, marker, wall.rect)
-                            }) =>
-                    {
-                        ControlFlow::Break(())
-                    }
-                    BvhEntry::Item(_) => ControlFlow::Continue(true),
-                })
-            })?;
-        Ok(clear.is_continue())
+        .clear(&[start, end], work)
     }
 
     fn for_leg(
         &mut self,
-        index: usize,
+        edge: usize,
         pair: [Contact; 2],
         title: Option<Rect>,
         title_margin: f64,
         work: &mut Work<'_>,
-    ) -> LayoutResult<(&[Rect], Option<Rect>)> {
-        let Walls { boxes, markers, .. } = &mut self.walls;
-        boxes.truncate(self.fixed_count);
-        let extra = markers
-            .len()
-            .checked_add(1)
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        work.charge(
-            self.fixed_count
-                .checked_add(extra)
-                .ok_or(WorkError::ArithmeticOverflow)?,
-        )?;
-        boxes
-            .try_reserve_exact(extra)
-            .map_err(|_| LayoutError::AllocationLimit)?;
-        for &(owner, marker, rect) in markers.iter() {
-            work.visit(1)?;
-            if foreign_marker(index, pair, owner, marker, rect) {
-                boxes.push(rect);
-            }
-        }
-        let mut padded = None;
-        if let Some(title) = title.filter(|title| title.width > 0.0 && title.height > 0.0) {
-            let on_title = |port: &Contact| {
-                let point = port.at;
-                point.x >= title.x
-                    && point.x <= title.x + title.width
-                    && point.y >= title.y
-                    && point.y <= title.y + title.height
-            };
-            if !pair.iter().any(on_title) {
-                boxes.push(title);
-                padded = Some(Rect {
+    ) -> LayoutResult<(LegWalls<'_>, Option<Rect>)> {
+        let title = title.filter(|title| {
+            title.width > 0.0
+                && title.height > 0.0
+                && !pair.iter().any(|port| {
+                    port.at.x >= title.x
+                        && port.at.x <= title.x + title.width
+                        && port.at.y >= title.y
+                        && port.at.y <= title.y + title.height
+                })
+        });
+        let padded = title
+            .map(|title| -> LayoutResult<_> {
+                Ok(Rect {
                     x: finite(title.x - title_margin)?,
                     y: finite(title.y - title_margin)?,
                     width: finite(title.width + 2.0 * title_margin)?,
                     height: finite(title.height + 2.0 * title_margin)?,
-                });
+                })
+            })
+            .transpose()?;
+        Ok((
+            LegWalls {
+                index: self.index(work)?,
+                edge,
+                pair,
+                titles: [title, None],
+            },
+            padded,
+        ))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LegWalls<'a> {
+    index: &'a Bvh<SeamWall>,
+    edge: usize,
+    pair: [Contact; 2],
+    titles: [Option<Rect>; 2],
+}
+
+impl LegWalls<'_> {
+    fn includes(&self, wall: &SeamWall) -> bool {
+        wall.marker.is_none_or(|(owner, marker)| {
+            foreign_marker(self.edge, self.pair, owner, marker, wall.rect)
+        })
+    }
+
+    fn hits(
+        &self,
+        query: Bounds,
+        mut hits: impl FnMut(Rect) -> bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        for title in self.titles.into_iter().flatten() {
+            work.visit(1)?;
+            if hits(title) {
+                return Ok(true);
             }
         }
-        Ok((boxes, padded))
+        let result = self.index.visit(|entry| -> LayoutResult<_> {
+            work.visit(1)?;
+            Ok(match entry {
+                BvhEntry::Node(bounds) => ControlFlow::Continue(bounds.overlaps_strictly(query)),
+                BvhEntry::Item(wall)
+                    if Bounds::of(wall.rect).overlaps_strictly(query)
+                        && self.includes(wall)
+                        && hits(wall.rect) =>
+                {
+                    ControlFlow::Break(())
+                }
+                BvhEntry::Item(_) => ControlFlow::Continue(true),
+            })
+        })?;
+        Ok(result.is_break())
+    }
+
+    fn clear(&self, path: &[Point], work: &mut Work<'_>) -> LayoutResult<bool> {
+        for leg in path.windows(2) {
+            let [from, to] = [leg[0], leg[1]];
+            if self.hits(
+                Bounds::between(from, to),
+                |wall| blocks(wall, from, to),
+                work,
+            )? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn collect(&self, work: &mut Work<'_>) -> LayoutResult<Vec<Rect>> {
+        let count = self
+            .index
+            .items()
+            .len()
+            .checked_add(2)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(count)?;
+        let mut walls = reserved(count)?;
+        for wall in self.index {
+            work.visit(1)?;
+            if self.includes(wall) {
+                walls.push(wall.rect);
+            }
+        }
+        walls.extend(self.titles.into_iter().flatten());
+        Ok(walls)
     }
 }
 
@@ -554,24 +609,28 @@ fn stub(
     port: Contact,
     marker: f64,
     gap: f64,
-    walls: &[Rect],
+    walls: LegWalls<'_>,
     bounds: Size,
     work: &mut Work<'_>,
 ) -> LayoutResult<Point> {
     let mut tip = towards(port.at, port.side, finite(marker + gap)?);
     tip.x = tip.x.clamp(0.0, bounds.width);
     tip.y = tip.y.clamp(0.0, bounds.height);
-    for &wall in walls {
-        work.visit(1)?;
-        if blocks(wall, port.at, tip) {
-            match port.side {
-                Side::Top => tip.y = (wall.y + wall.height).min(port.at.y),
-                Side::Right => tip.x = wall.x.max(port.at.x),
-                Side::Bottom => tip.y = wall.y.max(port.at.y),
-                Side::Left => tip.x = (wall.x + wall.width).min(port.at.x),
+    walls.hits(
+        Bounds::between(port.at, tip),
+        |wall| {
+            if blocks(wall, port.at, tip) {
+                match port.side {
+                    Side::Top => tip.y = (wall.y + wall.height).min(port.at.y),
+                    Side::Right => tip.x = wall.x.max(port.at.x),
+                    Side::Bottom => tip.y = wall.y.max(port.at.y),
+                    Side::Left => tip.x = (wall.x + wall.width).min(port.at.x),
+                }
             }
-        }
-    }
+            tip == port.at
+        },
+        work,
+    )?;
     let room = distance(port.at, tip);
     if room < marker
         && marker - room > f64::EPSILON * (1.0 + port.at.x.abs() + port.at.y.abs()) * 4.0
@@ -605,7 +664,7 @@ fn knot(points: &mut Vec<Point>, point: Point) -> LayoutResult<()> {
 
 struct Connection<'a> {
     fit: &'a fit::Fit,
-    walls: &'a [Rect],
+    walls: LegWalls<'a>,
     gap: f64,
     protected_title: Option<Rect>,
 }
@@ -630,23 +689,14 @@ impl Connection<'_> {
             return Ok(base);
         }
 
-        let count = self
-            .walls
-            .len()
-            .checked_add(1)
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        work.charge(count)?;
-        let mut walls = reserved(count)?;
-        walls.extend_from_slice(self.walls);
-        walls.push(title);
-        let candidate = Connection {
-            walls: &walls,
-            ..*self
-        }
-        .connect(inner, outer, markers, item, work);
+        let walls = LegWalls {
+            titles: [self.walls.titles[0], Some(title)],
+            ..self.walls
+        };
+        let candidate = Connection { walls, ..*self }.connect(inner, outer, markers, item, work);
         // Clamping an exterior detour to the group may reintroduce a collision.
         match candidate {
-            Ok(path) if clear(&path, &walls, work)? => Ok(path),
+            Ok(path) if walls.clear(&path, work)? => Ok(path),
             Ok(_) | Err(LayoutError::InvalidInput(_)) => Ok(base),
             Err(error) => Err(error),
         }
@@ -667,7 +717,7 @@ impl Connection<'_> {
             && cross(inner.side, inner.at) == cross(inner.side, outer.at)
             && towards(inner.at, inner.side, length) == outer.at
             && length >= markers[0] + markers[1]
-            && clear(&[inner.at, outer.at], self.walls, work)?
+            && self.walls.clear(&[inner.at, outer.at], work)?
         {
             points.push(outer.at);
             return Ok(points);
@@ -704,7 +754,7 @@ impl Connection<'_> {
                         }
                     };
                     let via = [inner.at, on_plane(start), on_plane(end), outer.at];
-                    if clear(&via, &[title], work)? && clear(&via, self.walls, work)? {
+                    if clear(&via, &[title], work)? && self.walls.clear(&via, work)? {
                         for p in via {
                             knot(&mut points, p)?;
                         }
@@ -745,7 +795,7 @@ impl Connection<'_> {
                         end,
                     ]
                 };
-                if clear(&via, self.walls, work)? {
+                if self.walls.clear(&via, work)? {
                     for p in via {
                         knot(&mut points, p)?;
                     }
@@ -754,7 +804,8 @@ impl Connection<'_> {
                 }
             }
         }
-        let path = flat::corridor(start, end, &[], self.walls, self.gap, work)?;
+        let walls = self.walls.collect(work)?;
+        let path = flat::corridor(start, end, &[], &walls, self.gap, work)?;
         for point in path {
             work.visit(1)?;
             knot(
@@ -810,16 +861,16 @@ impl TitleSweep {
         &self,
         side: Side,
         straight_runways: bool,
-        walls: &[Rect],
+        walls: LegWalls<'_>,
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
         let [port, exit, join] = self.points;
         let span = cross(side, join) - cross(side, exit);
         // A steep sweep can be painted as a rounded crossbar anywhere in the full box.
         if !straight_runways || self.depth <= crate::steep_sweep_run_limit(span) {
-            return clear(&self.points, walls, work);
+            return walls.clear(&self.points, work);
         }
-        if !clear(&[port, exit], walls, work)? {
+        if !walls.clear(&[port, exit], work)? {
             return Ok(false);
         }
         // The symmetric, monotone cubic reaches this midpoint, so each half fits
@@ -828,16 +879,7 @@ impl TitleSweep {
             x: exit.x.midpoint(join.x),
             y: exit.y.midpoint(join.y),
         };
-        for &wall in walls {
-            work.visit(1)?;
-            if blocks(wall, exit, join) {
-                work.visit(2)?;
-                if blocks(wall, exit, middle) || blocks(wall, middle, join) {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
+        walls.clear(&[exit, middle, join], work)
     }
 }
 
@@ -1816,9 +1858,20 @@ mod route_unit_tests {
             at: Point { x: 195., y: 0. },
             side: Side::Bottom,
         };
+        let index = Bvh::build_with_work(
+            Vec::new(),
+            |wall: &SeamWall| Bounds::of(wall.rect),
+            &mut work,
+        )
+        .unwrap();
         let path = Connection {
             fit: &fit,
-            walls: &[title],
+            walls: LegWalls {
+                index: &index,
+                edge: 0,
+                pair: [inner, outer],
+                titles: [Some(title), None],
+            },
             gap: TITLE_CLEAR,
             protected_title: Some(title),
         }
