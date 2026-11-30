@@ -1,4 +1,6 @@
-use super::render::node::paint_bounds::{NodePaintBounds, collects_node_paint};
+use super::render::node::collects_node_paint;
+#[cfg(feature = "canonical-edge-paint")]
+use super::render::node::paint_bounds::NodePaintBounds;
 use crate::document::{FlowchartSvgDocumentRequest, prepare_flowchart_svg_document};
 use crate::graph::FlowchartGraphTimings;
 use crate::stylesheet::FlowchartStylesheetRequest;
@@ -230,13 +232,15 @@ pub fn render_parity(
                         edge_labels: &mut edge_labels,
                         step_badges: &step_badges,
                         depth_filters: Default::default(),
+                        #[cfg(feature = "canonical-edge-paint")]
                         node_paint: collect_node_paint.then(|| NodePaintBounds::new(ctx)),
                     };
                     paint.write_graph(out, &mut graph_timings)?;
-                    Ok((
-                        ctx.steps.emitted(),
-                        paint.node_paint.and_then(NodePaintBounds::finish),
-                    ))
+                    #[cfg(feature = "canonical-edge-paint")]
+                    let node_paint = paint.node_paint.and_then(NodePaintBounds::finish);
+                    #[cfg(not(feature = "canonical-edge-paint"))]
+                    let node_paint = None;
+                    Ok((ctx.steps.emitted(), node_paint))
                 },
             )?;
 

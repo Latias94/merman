@@ -13,10 +13,17 @@ mod depth;
 pub(in crate::svg) mod geom;
 pub(in crate::svg) mod helpers;
 mod label;
+#[cfg(feature = "canonical-edge-paint")]
 pub(in crate::svg) mod paint_bounds;
 pub(in crate::svg) use depth::{native_silhouette, render_flowchart_node_depth};
 pub(in crate::svg) use merman_render_core::rough_svg::paths as roughjs;
 pub(in crate::svg) mod shapes;
+
+pub(in crate::svg) fn collects_node_paint(ctx: &FlowchartRenderCtx<'_>) -> bool {
+    matches!(ctx.diagram_type, "flowchart" | "flowchart-v2")
+        && ctx.layout.route_contract.is_canonical_axis()
+        && (ctx.compatibility.look.is_neo() || ctx.compatibility.look.is_hand_drawn())
+}
 
 pub(in crate::svg::render) struct FlowchartNodeRenderCommon<'a> {
     geometry: FlowchartNodeGeometry<'a>,
@@ -118,6 +125,7 @@ pub fn render_flowchart_node(
         timing,
         details,
         div_style_scratch,
+        #[cfg(feature = "canonical-edge-paint")]
         None,
     )
 }
@@ -134,12 +142,16 @@ pub(in crate::svg) fn render_node_with_paint(
     timing: RenderTiming,
     details: &mut FlowchartRenderDetails,
     div_style_scratch: &mut String,
-    paint: Option<(&mut paint_bounds::NodePaintBounds, kurbo::Vec2)>,
+    #[cfg(feature = "canonical-edge-paint")] paint: Option<(
+        &mut paint_bounds::NodePaintBounds,
+        kurbo::Vec2,
+    )>,
 ) -> merman_render_core::Result<()> {
     let Some(layout_node) = ctx.layout_nodes_by_id.get(node_id) else {
         return Ok(());
     };
 
+    #[cfg(feature = "canonical-edge-paint")]
     let paint = paint.map(|(bounds, root)| (bounds, root, out.len()));
     let x = layout_node.x + ctx.tx - origin_x;
     let y = layout_node.y + ctx.ty - origin_y;
@@ -354,7 +366,8 @@ pub(in crate::svg) fn render_node_with_paint(
         dy: 0.0,
     };
 
-    let mut shape_emission = shapes::ShapeEmission::Body;
+    #[cfg(feature = "canonical-edge-paint")]
+    let mut rectangle = None;
     if shape == "collapsedGroup" {
         // Mermaid appends the separator and ellipsis after the labelHelper output.
         let geometry = shapes::render_collapsed_group_body(out, ctx, &common, &mut label, details);
@@ -379,7 +392,12 @@ pub(in crate::svg) fn render_node_with_paint(
             out.push_str("</a>");
         }
     } else {
-        shape_emission = shapes::render_flowchart_shape(out, ctx, &common, &mut label, details)?;
+        let shape_emission =
+            shapes::render_flowchart_shape(out, ctx, &common, &mut label, details)?;
+        #[cfg(feature = "canonical-edge-paint")]
+        if let shapes::ShapeEmission::Rectangle(rect) = shape_emission {
+            rectangle = Some(rect);
+        }
         if !matches!(shape_emission, shapes::ShapeEmission::WithLabel) {
             label::render_flowchart_node_label(
                 out,
@@ -396,9 +414,10 @@ pub(in crate::svg) fn render_node_with_paint(
     // that terminal here so a fallback shape cannot silently turn a resource rejection into a
     // successful render.
     ctx.checkpoint_emit()?;
+    #[cfg(feature = "canonical-edge-paint")]
     if let Some((paint, root, start)) = paint {
         out.checkpoint()?;
-        if let shapes::ShapeEmission::Rectangle(rect) = shape_emission
+        if let Some(rect) = rectangle
             && !wrapped_in_a
             && matches!(class_attr_base, "node" | "node default")
         {

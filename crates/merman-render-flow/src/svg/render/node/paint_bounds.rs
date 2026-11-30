@@ -16,12 +16,6 @@ use merman_render_core::{
 
 use crate::svg::types::FlowchartRenderCtx;
 
-pub(in crate::svg) fn collects_node_paint(ctx: &FlowchartRenderCtx<'_>) -> bool {
-    matches!(ctx.diagram_type, "flowchart" | "flowchart-v2")
-        && ctx.layout.route_contract.is_canonical_axis()
-        && (ctx.compatibility.look.is_neo() || ctx.compatibility.look.is_hand_drawn())
-}
-
 pub(in crate::svg) struct NodePaintBounds {
     bounds: Option<Rect>,
     css_shadow_offset: f64,

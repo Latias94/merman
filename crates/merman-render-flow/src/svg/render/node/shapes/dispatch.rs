@@ -12,6 +12,7 @@ use super::{OuterPathShape, TerminalNodeBody, body_svg, node_body, stadium_geome
 
 pub(in super::super) enum ShapeEmission {
     Body,
+    #[cfg(feature = "canonical-edge-paint")]
     Rectangle(kurbo::Rect),
     WithLabel,
 }
@@ -219,11 +220,11 @@ fn render_rectangle(
         },
         ctx.compatibility,
     );
-    if common.look_is_hand_drawn() {
-        ShapeEmission::Body
-    } else {
-        ShapeEmission::Rectangle(rect)
+    #[cfg(feature = "canonical-edge-paint")]
+    if !common.look_is_hand_drawn() {
+        return ShapeEmission::Rectangle(rect);
     }
+    ShapeEmission::Body
 }
 
 fn render_lean(

@@ -4,7 +4,7 @@ use crate::stylesheet::TITLE_FONT_SIZE_PX;
 use rustc_hash::FxHashMap;
 
 use super::cluster_geometry::painted_cluster_frame;
-use super::render::node::paint_bounds::collects_node_paint;
+use super::render::node::collects_node_paint;
 use super::viewbox_node_bounds::include_flowchart_node_rendered_bounds;
 use super::*;
 use merman_render_core::svg_output::timing::RenderTiming;
