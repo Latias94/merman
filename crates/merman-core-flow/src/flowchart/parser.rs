@@ -502,17 +502,27 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
     }
 
     fn chain(&mut self, first: Vec<NodeAction>, nested: bool) -> ParseResult<Stmt> {
-        let mut segments = Vec::new();
-        while matches!(self.peek()?, Some(Arrow | EdgeId)) {
-            segments.push(self.edge_segment(nested)?);
-        }
+        // A single authored segment can stay local until the whole chain reduces.
+        let mut later_segments = Vec::new();
+        let first_segment = if matches!(self.peek()?, Some(Arrow | EdgeId)) {
+            let segment = self.edge_segment(nested)?;
+            while matches!(self.peek()?, Some(Arrow | EdgeId)) {
+                later_segments.push(self.edge_segment(nested)?);
+            }
+            Some(segment)
+        } else {
+            None
+        };
 
         // Admit edges only once the entire chain can reduce. A malformed later segment
         // therefore wins over maxEdges on an earlier segment, as it did in the old grammar.
+        let segment_count = later_segments.len() + usize::from(first_segment.is_some());
+        let group_capacity = if segment_count == 1 { 2 } else { 1 };
         let mut node_count = first.len();
-        let mut node_groups = vec![first];
-        let mut edge_segments = Vec::with_capacity(segments.len());
-        for segment in segments {
+        let mut node_groups = Vec::with_capacity(group_capacity);
+        node_groups.push(first);
+        let mut edge_segments = Vec::with_capacity(segment_count);
+        for segment in first_segment.into_iter().chain(later_segments) {
             let previous = node_groups
                 .last()
                 .expect("Flowchart chain starts with a node group");
@@ -608,7 +618,7 @@ fn flowchart_edge_limit_error(message: impl Into<String>, span: Option<SourceSpa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flowchart::FlowchartLexer;
+    use crate::flowchart::{FlowchartLexer, StatementEvent};
 
     fn error(source: &str, max_edges: usize) -> FlowchartSyntaxDiagnostic {
         let control = OperationControl::new();
@@ -620,12 +630,17 @@ mod tests {
 
     #[test]
     fn malformed_later_segment_wins_over_the_edge_budget_for_the_same_chain() {
-        let source = "flowchart TB\na & b --> c & d -->";
-        let FlowchartSyntaxDiagnostic::UnexpectedEof { offset, expected } = error(source, 0) else {
-            panic!("expected the last segment's missing target");
-        };
-        assert_eq!(offset, source.len());
-        assert_eq!(expected.names().collect::<Vec<_>>(), ["Id", "EdgeLabel"]);
+        for source in [
+            "flowchart TB\na & b --> c & d -->",
+            "flowchart TB\na --> b -->",
+        ] {
+            let FlowchartSyntaxDiagnostic::UnexpectedEof { offset, expected } = error(source, 0)
+            else {
+                panic!("expected the last segment's missing target");
+            };
+            assert_eq!(offset, source.len());
+            assert_eq!(expected.names().collect::<Vec<_>>(), ["Id", "EdgeLabel"]);
+        }
     }
 
     #[test]
@@ -649,6 +664,111 @@ mod tests {
     }
 
     #[test]
+    fn single_hop_chain_preserves_authored_payload_and_source_order() {
+        use merman_model::config::MermaidConfig;
+        use merman_model::families::flowchart::{FlowEdgeMarker, FlowEdgeStroke};
+
+        let source = concat!(
+            "flowchart TB\r\n",
+            "A[Start]:::hot route@<-.->|雪 😀| B[End]\r\n",
+            "B --> C --> D\r\n",
+            "A route@--> B\r\n",
+            "route@{ animate: true }\r\n",
+            "linkStyle 0 stroke:red\r\n",
+        );
+        let control = OperationControl::new();
+        let ast = parse_flowchart(FlowchartLexer::new(source), &control, 4, source.len())
+            .unwrap()
+            .unwrap();
+        let Some(StatementEvent::Enter(Stmt::Chain {
+            node_groups,
+            edge_segments,
+        })) = ast.walk().next()
+        else {
+            panic!("expected a single-hop chain");
+        };
+        assert_eq!(node_groups.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
+        assert_eq!(node_groups.capacity(), 2);
+        assert_eq!(edge_segments.len(), 1);
+        assert_eq!(edge_segments[0].edge_count(), 1);
+        let from = &node_groups[0][0];
+        let from_span = from.id_span.unwrap();
+        assert_eq!(&source[from_span.start..from_span.end], "A");
+        assert_eq!(from.classes, ["hot"]);
+        let target_start = source.find("B[End]").unwrap();
+        assert_eq!(
+            node_groups[1][0].id_span,
+            Some(SourceSpan::new(target_start, target_start + 1))
+        );
+        let edge = edge_segments[0]
+            .edges(&node_groups[0], &node_groups[1])
+            .next()
+            .unwrap();
+        assert_eq!((edge.from, edge.to, edge.id), ("A", "B", Some("route")));
+        let label = edge.label.unwrap();
+        let span = label.span.unwrap();
+        let selection = label.selection.unwrap();
+        assert_eq!(&source[span.start..span.end], "|雪 😀|");
+        assert_eq!(&source[selection.start..selection.end], "雪 😀");
+
+        let model = ast
+            .into_model(
+                "flowchart-v2",
+                &MermaidConfig::empty_object(),
+                None,
+                None,
+                &control,
+            )
+            .unwrap()
+            .unwrap();
+        let ids = model
+            .edges
+            .iter()
+            .map(|edge| edge.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["route", "L_B_C_0", "L_C_D_0", "L_A_B_2"]);
+        assert_eq!(model.vertex_calls, ["A", "B", "B", "C", "D", "A", "B"]);
+        let first = &model.edges[0];
+        assert_eq!(first.label.as_deref(), Some("雪 😀"));
+        assert_eq!(first.start_marker, FlowEdgeMarker::Point);
+        assert_eq!(first.end_marker, FlowEdgeMarker::Point);
+        assert_eq!(first.stroke_kind, FlowEdgeStroke::Dotted);
+        assert_eq!(first.style, ["stroke:red\r", "fill:none"]);
+        assert_eq!(first.animate, Some(true));
+        assert!(!model.edges[3].is_user_defined_id);
+    }
+
+    #[test]
+    fn single_hop_shares_the_edge_budget_with_grouped_links() {
+        let source = "flowchart TB\na & b --> c & d\ne --> f\n";
+        let FlowchartSyntaxDiagnostic::User {
+            message,
+            span,
+            recovery_span,
+        } = error(source, 4)
+        else {
+            panic!("expected the last hop to exceed the remaining maxEdges budget");
+        };
+        assert_eq!(
+            message,
+            "Flowchart edge limit exceeded: this edge group would create 1 edges, but only 0 of the maxEdges budget remain"
+        );
+        let start = source.find("e --> f").unwrap();
+        assert_eq!(span, Some(SourceSpan::new(start, start + 1)));
+        assert_eq!(recovery_span, SourceSpan::new(source.len(), source.len()));
+        assert!(
+            parse_flowchart(
+                FlowchartLexer::new(source),
+                &OperationControl::new(),
+                5,
+                source.len()
+            )
+            .unwrap()
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn admitted_edges_keep_the_arena_checkpoint_cadence() {
         use merman_model::{CancelReason, OperationPhase};
 
@@ -656,21 +776,41 @@ mod tests {
             .map(|index| format!("n{index}"))
             .collect::<Vec<_>>()
             .join(" & ");
-        let source = format!("flowchart TB\na & b --> {targets} --> c\n");
-        let events: Vec<_> = FlowchartLexer::new(&source).collect();
-        let edge_count: usize = 2 * 65 + 65;
-        // The lone statement adds two arena steps after the admitted pairs. The wrapper also
-        // polls once after the parser returns.
-        let checkpoints = events.len().div_ceil(128) + (edge_count + 2).div_ceil(128) + 1;
-        for budget in 0..=checkpoints {
-            let control = OperationControl::new().for_phase(OperationPhase::Parse);
-            control.cancel_after_checkpoints(budget);
-            let result =
-                parse_flowchart(events.iter().cloned(), &control, edge_count, source.len());
-            if budget < checkpoints {
-                assert_eq!(result.unwrap_err().reason, CancelReason::Requested);
-            } else {
-                assert!(result.unwrap().is_ok());
+        for (source, edge_count, statements) in [
+            (
+                format!("flowchart TB\na & b --> {targets} --> c\n"),
+                195usize,
+                1usize,
+            ),
+            (
+                format!("flowchart TB\n{}", "a --> b\n".repeat(130)),
+                130,
+                130,
+            ),
+        ] {
+            let events: Vec<_> = FlowchartLexer::new(&source).collect();
+            // Each admitted pair adds one arena step and each linked statement adds two. The
+            // wrapper also polls once after the parser returns.
+            let checkpoints =
+                events.len().div_ceil(128) + (edge_count + 2 * statements).div_ceil(128) + 1;
+            for budget in 0..=checkpoints {
+                let control = OperationControl::new().for_phase(OperationPhase::Parse);
+                control.cancel_after_checkpoints(budget);
+                let result =
+                    parse_flowchart(events.iter().cloned(), &control, edge_count, source.len());
+                if budget < checkpoints {
+                    let cancelled = result.unwrap_err();
+                    assert_eq!(cancelled.reason, CancelReason::Requested);
+                    assert_eq!(cancelled.phase, OperationPhase::Parse);
+                } else {
+                    let ast = result.unwrap().unwrap();
+                    assert_eq!(ast.flat_statement_count(), Some(statements));
+                    // Both cases have fewer than 128 node occurrences per statement.
+                    assert_eq!(
+                        ast.shape_data_free_checkpoint_count(),
+                        Some(statements.div_ceil(128) + statements + 1)
+                    );
+                }
             }
         }
     }
