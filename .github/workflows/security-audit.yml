@@ -20,27 +20,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  audit-plan:
-    name: discover tracked audit locks
-    runs-on: ubuntu-26.04
-    outputs:
-      cargo: ${{ steps.plan.outputs.cargo }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Build tracked lockfile matrices
-        id: plan
-        run: python3 scripts/audit_plan.py --github-output "$GITHUB_OUTPUT"
-
   cargo-audit:
-    name: cargo-audit (${{ matrix.lockfile }})
-    needs: audit-plan
+    name: cargo-audit
     runs-on: ubuntu-26.04
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.audit-plan.outputs.cargo) }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -54,10 +36,8 @@ jobs:
         with:
           tool: cargo-audit@0.22.2
 
-      - name: Audit Rust dependencies
-        env:
-          AUDIT_LOCKFILE: ${{ matrix.lockfile }}
-        run: cargo audit --file "$AUDIT_LOCKFILE"
+      - name: Audit tracked Cargo locks
+        run: python3 scripts/audit_plan.py --run cargo
 
   cargo-dependency-policy:
     name: cargo-deny dependency policy
