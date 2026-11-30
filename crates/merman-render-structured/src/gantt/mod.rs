@@ -1161,7 +1161,7 @@ pub fn prepare_gantt_diagram(
     native: Option<&FamilyTheme>,
     context: GanttLayoutContext<'_>,
 ) -> Result<(GanttDiagramLayout, GanttStyle, Vec<usize>)> {
-    let style = GanttStyle::resolve(config, native);
+    let mut style = GanttStyle::resolve(config, native);
     let (layout, task_source_indices) = layout_gantt_diagram_typed(
         model,
         diagram_title,
@@ -1170,6 +1170,11 @@ pub fn prepare_gantt_diagram(
         context.text_measurer,
         context.container_width,
         context.local_time_zone,
+        context.work_meter,
+    )?;
+    style.fit_axis_labels(
+        &layout.bottom_ticks,
+        context.text_measurer,
         context.work_meter,
     )?;
     Ok((layout, style, task_source_indices))
@@ -1474,7 +1479,12 @@ fn layout_gantt_diagram_typed(
             (render_end_x - start_x).max(0.0)
         };
         let bar_height_actual = if t.vert {
-            rows_height + bar_height * 2.0
+            if native_styles.is_some() {
+                // End the date marker at the plot edge above the lower tick labels.
+                (height - top_padding - bar_y).max(0.0)
+            } else {
+                rows_height + bar_height * 2.0
+            }
         } else {
             bar_height
         };

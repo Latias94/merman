@@ -868,6 +868,150 @@ Task: task, 2024-01-30, 2024-02-03
 }
 
 #[test]
+fn gantt_native_axes_keep_explicit_ticks_and_only_draw_labels_that_fit() {
+    use merman_render::LayoutAdaptation;
+    use merman_render::text::DeterministicTextMeasurer;
+    use merman_render::theme::{NativeTheme, ThemeCompiler};
+
+    struct AxisMeasurer;
+
+    impl TextMeasurer for AxisMeasurer {
+        fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
+            DeterministicTextMeasurer::default().measure(text, style)
+        }
+
+        fn measure_svg_text_bbox_x_with_ascii_overhang(
+            &self,
+            text: &str,
+            style: &TextStyle,
+        ) -> (f64, f64) {
+            assert!(text.ends_with("/01/2026"), "unexpected axis label: {text}");
+            assert_eq!(
+                style.font_family.as_deref(),
+                Some(r#""Cousine", monospace"#)
+            );
+            assert_eq!(style.font_size, 13.0);
+            assert_eq!(style.font_weight.as_deref(), Some("600"));
+            match text {
+                "01/01/2026" | "04/01/2026" => (35.0, 48.0),
+                _ => (15.0, 16.0),
+            }
+        }
+    }
+
+    let profile = TextMeasurementProfile::new(
+        TextMeasurementProfileIdentity::new(
+            MeasurementProfileId::new("test.gantt-axis-labels").unwrap(),
+            "v1",
+        )
+        .unwrap(),
+        Arc::new(AxisMeasurer),
+    );
+    let environment = RenderEnvironment::deterministic()
+        .with_text_measurement_policy(TextMeasurementPolicy::uniform(profile));
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(
+            concat!(
+                "---\nconfig:\n  gantt:\n    topAxis: true\n    axisFormat: '%Y'\n    tickInterval: 1week\n---\n",
+                "gantt\ndateFormat YYYY-MM-DD\naxisFormat %d/%m/%Y\ntickInterval 1day\ntodayMarker off\n",
+                "Task: task, 2026-01-01, 7d\n",
+                "Cut: vert, cut, 2026-01-05, 0d\n",
+            ),
+            ParseOptions::strict(),
+        )
+        .unwrap()
+        .unwrap();
+    let labels = (1..=8)
+        .map(|day| format!("{day:02}/01/2026"))
+        .collect::<Vec<_>>();
+    let native_theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_json(
+                br#"{
+                    "schema_version": 2, "extends": "studio",
+                    "typography": {
+                        "body_family": "mono", "mono": ["Cousine", "monospace"],
+                        "base_size_px": 13, "label_weight": 600
+                    }
+                }"#,
+                None,
+            )
+            .unwrap(),
+    );
+
+    for (native, width, visible_indices) in [
+        (false, 400.0, &[0, 1, 2, 3, 4, 5, 6, 7][..]),
+        (true, 400.0, &[0, 2, 4, 5, 6, 7][..]),
+        (true, 900.0, &[0, 1, 2, 3, 4, 5, 6, 7][..]),
+    ] {
+        let session = if native {
+            environment.begin_session_with_native_theme(native_theme.clone())
+        } else {
+            environment.begin_session()
+        }
+        .unwrap();
+        let mut options =
+            LayoutOptions::default().with_adaptation_if_supported(LayoutAdaptation::FitWidth);
+        options.container_width = width;
+        let artifact = family::prepare(parsed.presentation(), &options, session).unwrap();
+        let projection = artifact.layout_json().unwrap();
+        let layout: GanttDiagramLayout =
+            serde_json::from_value(projection["layout"]["GanttDiagram"].clone()).unwrap();
+        assert_eq!(layout.width, width);
+        let rendered = artifact
+            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+        let cut = document
+            .descendants()
+            .find(|element| {
+                element.has_tag_name("rect")
+                    && element
+                        .attribute("id")
+                        .is_some_and(|id| id.ends_with("-cut"))
+            })
+            .unwrap();
+        let cut_bottom: f64 = ["y", "height"]
+            .into_iter()
+            .map(|attr| cut.attribute(attr).unwrap().parse::<f64>().unwrap())
+            .sum();
+        assert_eq!(cut_bottom <= layout.height - layout.top_padding, native);
+        let axes = document
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("grid"))
+            .collect::<Vec<_>>();
+        assert_eq!(axes.len(), 2);
+        for (axis, layout_ticks) in axes
+            .into_iter()
+            .zip([layout.bottom_ticks, layout.top_ticks])
+        {
+            assert!(layout_ticks.iter().map(|tick| &tick.label).eq(&labels));
+            let ticks = axis
+                .children()
+                .filter(|node| node.attribute("class") == Some("tick"))
+                .collect::<Vec<_>>();
+            assert_eq!(ticks.len(), labels.len());
+            for (index, (tick, layout_tick)) in ticks.into_iter().zip(layout_ticks).enumerate() {
+                assert!(tick.children().any(|node| node.has_tag_name("line")));
+                let x = layout_tick.x - layout.left_padding + 0.5;
+                assert_eq!(
+                    tick.attribute("transform"),
+                    Some(format!("translate({x},0)").as_str())
+                );
+                let text = tick.children().find(|node| node.has_tag_name("text"));
+                assert_eq!(
+                    text.and_then(|node| node.text()),
+                    visible_indices
+                        .contains(&index)
+                        .then_some(labels[index].as_str()),
+                    "native={native}, width={width}, tick={index}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn gantt_svg_frontmatter_config_fields_affect_visible_output() {
     let svg = render_gantt_svg_from_text(
         r#"---
