@@ -25,6 +25,7 @@ pub(super) struct ClassBoxMeasureCtx<'a> {
     pub(super) padding: f64,
     pub(super) hide_empty_members_box: bool,
     pub(super) capture_row_metrics: bool,
+    pub(super) source_css_cascade: bool,
 }
 
 impl ClassBoxMeasureCtx<'_> {
@@ -113,7 +114,8 @@ pub(super) fn class_box_dimensions(
         None
     };
     let svg_font_family = svg_font_family.as_deref();
-    let inline = use_html_labels.then(|| node_binding::class_apply_inline_styles(node));
+    let inline = use_html_labels
+        .then(|| node_binding::class_apply_inline_styles(node, ctx.source_css_cascade));
     let node_label_style = inline
         .as_ref()
         .map_or("", |style| style.style_attr.as_str());

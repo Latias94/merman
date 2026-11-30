@@ -696,6 +696,7 @@ fn class_html_row_relative_fonts_are_applied_once() {
         ..default_style()
     };
     let context = super::ClassBoxMeasureCtx {
+        source_css_cascade: false,
         measurer: &FontSizeMeasurer,
         mermaid_config: &config,
         math_renderer: None,
@@ -809,6 +810,7 @@ fn class_svg_math_title_keeps_math_renderer_width_in_box_geometry() {
     let config = merman_model::presentation::PresentationConfig::default();
     let text_style = default_style();
     let context = super::ClassBoxMeasureCtx {
+        source_css_cascade: false,
         measurer: &ClassMathGeometryMeasurer,
         mermaid_config: &config,
         math_renderer: Some(&ClassMathGeometryRenderer),

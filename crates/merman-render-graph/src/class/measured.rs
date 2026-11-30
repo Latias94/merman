@@ -191,6 +191,7 @@ pub fn measure_into<'a>(
         padding: settings.class_padding,
         hide_empty_members_box: settings.hide_empty_members_box,
         capture_row_metrics,
+        source_css_cascade: render_config.source_css_cascade,
     };
 
     // Mermaid's ClassDB.getData() emits namespaces before classes, notes, and interfaces.

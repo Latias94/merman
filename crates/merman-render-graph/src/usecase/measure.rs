@@ -191,6 +191,7 @@ fn styles(
     model: &UsecaseDiagramModel,
     classes: &[String],
     inline: &[String],
+    mut shape_css: Option<&mut OrderedShapeStyle>,
 ) -> indexmap::IndexMap<String, String> {
     let mut values = indexmap::IndexMap::new();
     for name in std::iter::once("default").chain(classes.iter().map(String::as_str)) {
@@ -199,17 +200,26 @@ fn styles(
             .iter()
             .find(|definition| definition.id == name)
         {
-            apply_inline_styles(&mut values, &definition.styles);
+            apply_inline_styles(&mut values, &definition.styles, shape_css.as_deref_mut());
         }
     }
-    apply_inline_styles(&mut values, inline);
+    apply_inline_styles(&mut values, inline, shape_css);
     values
 }
 
-fn apply_inline_styles(values: &mut indexmap::IndexMap<String, String>, inline: &[String]) {
+fn apply_inline_styles(
+    values: &mut indexmap::IndexMap<String, String>,
+    inline: &[String],
+    mut shape_css: Option<&mut OrderedShapeStyle>,
+) {
+    use merman_render_core::mermaid_style::{is_label_style_key, parse_style_declaration};
     for item in inline {
-        if let Some(declaration) = merman_render_core::mermaid_style::parse_style_declaration(item)
-        {
+        if let Some(declaration) = parse_style_declaration(item) {
+            if let Some(css) = shape_css.as_deref_mut()
+                && !is_label_style_key(declaration.property())
+            {
+                css.push(&declaration);
+            }
             values.insert(
                 declaration.property_source().to_owned(),
                 declaration.source_value().to_owned(),
@@ -218,7 +228,80 @@ fn apply_inline_styles(values: &mut indexmap::IndexMap<String, String>, inline: 
     }
 }
 
-fn shape_style(styles: &indexmap::IndexMap<String, String>) -> String {
+#[derive(Default)]
+struct OrderedShapeStyle {
+    normal: String,
+    important: String,
+}
+
+impl OrderedShapeStyle {
+    fn push(
+        &mut self,
+        declaration: &merman_render_core::mermaid_style::ParsedStyleDeclaration<'_>,
+    ) {
+        use std::fmt::Write as _;
+        let css = if declaration.important() {
+            &mut self.important
+        } else {
+            &mut self.normal
+        };
+        if declaration.property() == "all"
+            && let Some(keyword @ ("initial" | "unset" | "inherit")) =
+                declaration.analysis().single_ident()
+        {
+            for (property, initial, inherited) in [
+                ("fill", "black", true),
+                ("stroke", "none", true),
+                ("fill-opacity", "1", true),
+                ("stroke-opacity", "1", true),
+                ("stroke-width", "1", true),
+                ("stroke-dasharray", "none", true),
+                ("stroke-dashoffset", "0", true),
+                ("stroke-linecap", "butt", true),
+                ("stroke-linejoin", "miter", true),
+                ("stroke-miterlimit", "4", true),
+                ("fill-rule", "nonzero", true),
+                ("opacity", "1", false),
+                ("display", "inline", false),
+                ("visibility", "visible", true),
+                ("filter", "none", false),
+                ("mask", "none", false),
+                ("clip-path", "none", false),
+                ("transform", "none", false),
+                ("mix-blend-mode", "normal", false),
+            ] {
+                let value = match keyword {
+                    "inherit" => "inherit",
+                    "unset" if inherited => "inherit",
+                    _ => initial,
+                };
+                let _ = write!(css, "{property}:{value} !important;");
+            }
+            return;
+        }
+        let _ = write!(
+            css,
+            "{}:{} !important;",
+            declaration.property_css(),
+            declaration.value()
+        );
+    }
+
+    fn finish(mut self) -> String {
+        // The SVG writer promotes authored styles above its defaults. Grouping them by
+        // their original priority preserves the cascade after that promotion.
+        self.normal.push_str(&self.important);
+        self.normal
+    }
+}
+
+fn shape_style_for(
+    ordered: Option<OrderedShapeStyle>,
+    styles: &indexmap::IndexMap<String, String>,
+) -> String {
+    if let Some(ordered) = ordered {
+        return ordered.finish();
+    }
     styles
         .iter()
         .filter(|(key, _)| !merman_render_core::mermaid_style::is_label_style_key(key))
@@ -713,7 +796,7 @@ pub(super) fn prepare_layered_boundary_labels(
     let formula_counter = Cell::new(0);
     for (plan, boundary) in boundaries.zip(&model.boundaries) {
         work.charge_adapter(plan.source_label.len().max(1))?;
-        let css = styles(model, &boundary.classes, &boundary.styles);
+        let css = styles(model, &boundary.classes, &boundary.styles, None);
         let style = styled(&css_binding.generic_font, None, &css, root_font_size);
         // The solver reserved the unwrapped plain title. The cluster painter uses a new
         // createText call at its default width and Markdown mode for every title.
@@ -798,7 +881,10 @@ fn measure_pass(
             .filter(|node| (node.kind == UsecaseNodeKind::Actor) == actor)
         {
             work.charge_adapter(1)?;
-            let css = styles(model, &node.classes, &node.styles);
+            let mut shape_css = css_binding
+                .source_css_cascade
+                .then(OrderedShapeStyle::default);
+            let css = styles(model, &node.classes, &node.styles, shape_css.as_mut());
             let role_font = if actor {
                 &css_binding.actor_font
             } else {
@@ -939,7 +1025,7 @@ fn measure_pass(
             };
             nodes.push(UsecaseNodePlan {
                 id: node.id.clone(),
-                source_style: shape_style(&css),
+                source_style: shape_style_for(shape_css, &css),
                 parent: node.parent_id.clone(),
                 source_label,
                 label: main,
@@ -960,7 +1046,10 @@ fn measure_pass(
     let generic = &css_binding.generic_font;
     for note in &model.notes {
         work.charge_adapter(1)?;
-        let css = styles(model, &[], &[]);
+        let mut shape_css = css_binding
+            .source_css_cascade
+            .then(OrderedShapeStyle::default);
+        let css = styles(model, &[], &[], shape_css.as_mut());
         let style = styled(generic, None, &css, root_font_size);
         let label_context = LabelContext {
             config: full_config,
@@ -984,7 +1073,7 @@ fn measure_pass(
         )?;
         nodes.push(UsecaseNodePlan {
             id: note.id.clone(),
-            source_style: shape_style(&css),
+            source_style: shape_style_for(shape_css, &css),
             parent: None,
             width: main.metrics.width + 20.0,
             height: main.metrics.height + 20.0,
@@ -1003,7 +1092,10 @@ fn measure_pass(
     }
     for node in &model.json_nodes {
         work.charge_adapter(1)?;
-        let css = styles(model, &node.classes, &node.styles);
+        let mut shape_css = css_binding
+            .source_css_cascade
+            .then(OrderedShapeStyle::default);
+        let css = styles(model, &node.classes, &node.styles, shape_css.as_mut());
         let style = styled(generic, None, &css, root_font_size);
         let label_context = LabelContext {
             config: full_config,
@@ -1069,7 +1161,7 @@ fn measure_pass(
             .unwrap_or(1.0);
         nodes.push(UsecaseNodePlan {
             id: node.id.clone(),
-            source_style: shape_style(&css),
+            source_style: shape_style_for(shape_css, &css),
             parent: None,
             source_label: main.text.clone(),
             label: main,
@@ -1094,7 +1186,15 @@ fn measure_pass(
     }
     for boundary in &model.boundaries {
         work.charge_adapter(1)?;
-        let css = styles(model, &boundary.classes, &boundary.styles);
+        let mut shape_css = css_binding
+            .source_css_cascade
+            .then(OrderedShapeStyle::default);
+        let css = styles(
+            model,
+            &boundary.classes,
+            &boundary.styles,
+            shape_css.as_mut(),
+        );
         let style = styled(generic, None, &css, root_font_size);
         let label_context = LabelContext {
             config: full_config,
@@ -1125,7 +1225,7 @@ fn measure_pass(
         )?;
         nodes.push(UsecaseNodePlan {
             id: boundary.id.clone(),
-            source_style: shape_style(&css),
+            source_style: shape_style_for(shape_css, &css),
             parent: None,
             width: main.metrics.width + 20.0,
             height: main.metrics.height + if boundary.package { 50.0 } else { 40.0 },
@@ -1147,7 +1247,10 @@ fn measure_pass(
         work.charge_adapter(1)?;
         #[cfg(feature = "layout-grid")]
         let edge_slot = edges.len();
-        let mut css = styles(model, &edge.classes, &[]);
+        let mut shape_css = css_binding
+            .source_css_cascade
+            .then(OrderedShapeStyle::default);
+        let mut css = styles(model, &edge.classes, &[], shape_css.as_mut());
         // Mermaid selects Neo marker margins from class styles before inline edge styles.
         let source_animated = css
             .iter()
@@ -1174,7 +1277,7 @@ fn measure_pass(
         } else {
             None
         };
-        apply_inline_styles(&mut css, &edge.styles);
+        apply_inline_styles(&mut css, &edge.styles, shape_css.as_mut());
         let label_context = LabelContext {
             config: full_config,
             measurer,
@@ -1224,7 +1327,7 @@ fn measure_pass(
             }
         };
         edges.push(UsecaseEdgePlan {
-            source_style: shape_style(&css),
+            source_style: shape_style_for(shape_css, &css),
             #[cfg(feature = "layout-layered")]
             layered_marker_stroke,
             // Mermaid's marker margin decision observes compiled class animation, excluding

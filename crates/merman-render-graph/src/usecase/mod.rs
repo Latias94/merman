@@ -377,13 +377,11 @@ impl UsecasePrepared {
 fn prepare_usecase_measurements(
     model: &UsecaseDiagramModel,
     config: &PresentationConfig,
-    native: Option<&FamilyTheme>,
-    canvas: Option<Color>,
+    css: UsecaseCssBinding,
     measurer: &dyn TextMeasurer,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<UsecaseMeasured> {
-    let css = resolve_css(config, native, canvas);
     let (nodes, edges) = measure::measure(
         model,
         config,
