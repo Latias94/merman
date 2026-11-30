@@ -642,7 +642,7 @@ pub(super) fn process_frontmatter_controlled(
             insert_order: None,
         });
     };
-    let parsed = match decoded.result {
+    let mut parsed = match decoded.result {
         Ok(parsed) => parsed,
         Err(message) => {
             return Ok(FrontmatterCapture {
@@ -673,16 +673,25 @@ pub(super) fn process_frontmatter_controlled(
         FrontmatterInsertOrder::from_yaml_capture(order, parsed.display_mode.as_deref())
     });
 
-    let mut config = parsed.project_config_values();
+    #[cfg(feature = "editor-facts")]
+    let has_config = parsed.fields.contains_key("config");
+    #[cfg(feature = "editor-facts")]
+    let retain_fields = capture_mode.collects() && has_config && decoded.rewrite_safe;
+    #[cfg(not(feature = "editor-facts"))]
+    let retain_fields = false;
+
+    let mut config = if retain_fields {
+        parsed.project_config_values()
+    } else {
+        parsed.take_config_values()
+    };
     crate::config::mirror_legacy_font_family_into_theme_variables(&mut config);
     if let Some(dm) = parsed.display_mode {
         config.set_value("gantt.displayMode", Value::String(dm));
     }
 
     #[cfg(feature = "editor-facts")]
-    let has_config = parsed.fields.contains_key("config");
-    #[cfg(feature = "editor-facts")]
-    let fields = if capture_mode.collects() && has_config && decoded.rewrite_safe {
+    let fields = if retain_fields {
         Some(MermaidConfig::from_value(Value::Object(parsed.fields)))
     } else {
         crate::json_value::drop_value_nonrecursive(Value::Object(parsed.fields));
