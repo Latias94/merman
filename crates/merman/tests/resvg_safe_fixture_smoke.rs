@@ -1282,9 +1282,25 @@ fn block_edge_label_fallback_keeps_the_real_mermaid_background_owner() {
     );
 }
 
-#[cfg(all(feature = "diagram-block", feature = "layout-shoal", feature = "png"))]
+#[cfg(all(
+    feature = "diagram-block",
+    feature = "layout-shoal",
+    feature = "native-fonts",
+    feature = "png"
+))]
 #[test]
 fn block_html_paragraph_rasterizes_with_adaptive_ink() {
+    use merman::svg::export::{NativeFontContext, NativeFontLimits, RasterOptions};
+
+    let fonts = NativeFontContext::from_font_bytes(
+        [include_bytes!("../../merman-export/tests/fonts/Cousine-Regular.ttf").to_vec()],
+        NativeFontLimits::default(),
+        &OperationControl::new(),
+    )
+    .unwrap();
+    let raster = RasterOptions::default()
+        .with_scale(2.0)
+        .with_font_context(fonts);
     for (shape, styling) in [
         (r#"A["WHITE TEXT"]"#, "style A fill:#101827"),
         (
@@ -1300,12 +1316,21 @@ fn block_html_paragraph_rasterizes_with_adaptive_ink() {
             "classDef navy fill:#101827\nclass A navy",
         ),
     ] {
-        assert_block_card_raster_ink(shape, styling);
+        assert_block_card_raster_ink(shape, styling, &raster);
     }
 }
 
-#[cfg(all(feature = "diagram-block", feature = "layout-shoal", feature = "png"))]
-fn assert_block_card_raster_ink(shape: &str, styling: &str) {
+#[cfg(all(
+    feature = "diagram-block",
+    feature = "layout-shoal",
+    feature = "native-fonts",
+    feature = "png"
+))]
+fn assert_block_card_raster_ink(
+    shape: &str,
+    styling: &str,
+    raster: &merman::svg::export::RasterOptions,
+) {
     let source = format!(
         "---\nconfig:\n  layout: shoal\n  htmlLabels: true\n---\nblock\n{shape}\n{styling}\n"
     );
@@ -1314,11 +1339,7 @@ fn assert_block_card_raster_ink(shape: &str, styling: &str) {
         .begin_session()
         .unwrap();
     let svg = merman_render::svg::finalize_resvg_svg(&svg, &session).unwrap();
-    let png = merman::svg::export::svg_to_png(
-        &svg,
-        &merman::svg::export::RasterOptions::default().with_scale(2.0),
-    )
-    .unwrap();
+    let png = merman::svg::export::svg_to_png(&svg, raster).unwrap();
     let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
     let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader.next_frame(&mut buffer).unwrap();
