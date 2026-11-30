@@ -199,7 +199,8 @@ cargo nextest run --locked -p merman-render --features all-diagrams,layout-shoal
 python3 -B -m unittest discover -s tools/audit
 ```
 
-The Linux `feature-contracts` job builds the CLI and runs the deterministic matrix as a required
-check. It retains the report on success and failure. The CI hygiene job runs the audit tool's
-unit tests. Use the native-font replay to verify text metrics and viewports on a particular host.
+The Linux `shoal-stress` job builds the CLI and runs the deterministic matrix as a required check
+when the planner selects its lane. It retains the report on success and failure. The CI hygiene
+job runs the audit tool's unit tests. Use the native-font replay to verify text metrics and
+viewports on a particular host.
 [CI recipe](../development/CI.md#shoal-stress-corpus)
