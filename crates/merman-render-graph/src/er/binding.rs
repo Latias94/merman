@@ -51,9 +51,9 @@ impl ErCssBinding {
         );
         let font_family = render_settings.font_family.clone();
         let text_color = roles.text_primary.to_string();
-        let line_color = roles.stroke_connector.first_color().to_string();
-        let node_border = roles.stroke_border.first_color().to_string();
-        let cluster_bkg = roles.surface_container.first_color().to_string();
+        let line_color = roles.stroke_connector.to_string();
+        let node_border = roles.stroke_border.to_string();
+        let cluster_bkg = roles.surface_container.to_string();
         let label_background = &native.label_background;
         // The shared Neo and marker rules must use the same paints as the ER writer.
         let paints = serde_json::json!({"themeVariables": {
@@ -80,10 +80,10 @@ impl ErCssBinding {
             node_text_color: text_color.clone(),
             text_color,
             line_color,
-            main_bkg: roles.surface_emphasis.first_color().to_string(),
+            main_bkg: roles.surface_emphasis.to_string(),
             cluster_border: node_border.clone(),
             node_border,
-            row_odd: Some(roles.surface_node.first_color().to_string()),
+            row_odd: Some(roles.surface_node.to_string()),
             row_even: Some(cluster_bkg.clone()),
             cluster_bkg,
             title_color: roles.text_title.to_string(),

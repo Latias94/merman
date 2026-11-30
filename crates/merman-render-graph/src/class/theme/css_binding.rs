@@ -114,8 +114,8 @@ impl ClassCssThemeBinding {
 
     pub(super) fn from_native(theme: &merman_theme_contract::v2::FamilyTheme) -> Self {
         let roles = &theme.roles;
-        let main_bkg = roles.surface_node.first_color().to_string();
-        let node_border = roles.stroke_border.first_color().to_string();
+        let main_bkg = roles.surface_node.to_string();
+        let node_border = roles.stroke_border.to_string();
         let class_text = roles.text_primary.to_string();
         Self {
             look_defs: merman_render_core::svg_css::PreparedLookDefs::new(&Value::Null),

@@ -21,8 +21,8 @@ impl XyChartCssBinding {
     pub(super) fn native(roles: &merman_theme_contract::v2::Roles) -> Self {
         let title = roles.text_title.to_string();
         let label = roles.text_muted.to_string();
-        let tick = roles.stroke_guide.first_color().to_string();
-        let axis = roles.stroke_connector.first_color().to_string();
+        let tick = roles.stroke_guide.to_string();
+        let axis = roles.stroke_connector.to_string();
         Self {
             background_color: "none".to_owned(),
             title_color: title.clone(),

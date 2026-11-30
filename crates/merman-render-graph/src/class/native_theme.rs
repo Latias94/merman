@@ -43,13 +43,13 @@ impl ClassNativeStyle {
                 font_weight: Some(typography.title_weight.to_string()),
                 ..body_style.clone()
             },
-            emphasis: roles.surface_emphasis.first_color().to_string(),
+            emphasis: roles.surface_emphasis.to_string(),
             on_emphasis: roles.text_on_emphasis.to_string(),
-            guide: roles.stroke_guide.first_color().to_string(),
+            guide: roles.stroke_guide.to_string(),
             width: theme.form.stroke_width.to_string(),
             radius: theme.form.radius,
             edge_label_bg: theme.form.edge_label_bg,
-            container: roles.surface_container.first_color(),
+            container: roles.surface_container,
         }
     }
 }
@@ -57,7 +57,7 @@ impl ClassNativeStyle {
 pub(super) fn edge_label_fill(theme: &FamilyTheme, background: Option<Color>) -> Color {
     match theme.form.edge_label_bg {
         EdgeLabelBackground::Transparent => Color::TRANSPARENT,
-        EdgeLabelBackground::Pill => theme.roles.surface_node.first_color(),
+        EdgeLabelBackground::Pill => theme.roles.surface_node,
         EdgeLabelBackground::Auto | EdgeLabelBackground::Canvas => {
             background.unwrap_or_else(|| theme.roles.canvas.first_color())
         }

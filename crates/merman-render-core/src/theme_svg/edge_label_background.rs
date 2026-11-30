@@ -61,7 +61,7 @@ impl TransparentCanvasCaption {
     pub fn theme_surface(theme: &FamilyTheme) -> Color {
         let canvas = theme.roles.canvas.first_color();
         if canvas.channels()[3] == 0 {
-            theme.roles.surface_node.first_color()
+            theme.roles.surface_node
         } else {
             canvas
         }

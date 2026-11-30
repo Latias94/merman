@@ -51,7 +51,7 @@ impl ClassTextThemePlan {
                 let paints = serde_json::json!({"themeVariables": {
                     "textColor": css.class_text,
                     "nodeBorder": css.node_border,
-                    "lineColor": theme.roles.stroke_connector.first_color().to_string(),
+                    "lineColor": theme.roles.stroke_connector.to_string(),
                     "strokeWidth": theme.form.stroke_width,
                 }});
                 let mut common =

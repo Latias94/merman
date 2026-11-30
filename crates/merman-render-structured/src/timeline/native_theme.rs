@@ -71,9 +71,9 @@ impl TimelineNativeStyle {
             title,
             connector: source("themeVariables.lineColor")
                 .or_else(|| if is_redux { border.clone() } else { None })
-                .unwrap_or_else(|| roles.stroke_connector.first_color().to_string()),
+                .unwrap_or_else(|| roles.stroke_connector.to_string()),
             connector_width: theme.form.connector_width,
-            border: border.unwrap_or_else(|| roles.stroke_border.first_color().to_string()),
+            border: border.unwrap_or_else(|| roles.stroke_border.to_string()),
             border_width: if config.explicit_config_owns_path("themeVariables.strokeWidth") {
                 merman_render_core::config::config_css_number_or_string(
                     config,
@@ -95,7 +95,7 @@ impl TimelineNativeStyle {
                 })
             }),
             event_fill: source("themeVariables.mainBkg")
-                .unwrap_or_else(|| roles.surface_node.first_color().to_string()),
+                .unwrap_or_else(|| roles.surface_node.to_string()),
         }
     }
 

@@ -34,9 +34,9 @@ impl KanbanNativeStyle {
             form: theme.form,
             elevation: theme.elevation.clone(),
             data: theme.data.clone(),
-            container: roles.surface_container.first_color(),
-            node: roles.surface_node.first_color(),
-            border: roles.stroke_border.first_color(),
+            container: roles.surface_container,
+            node: roles.surface_node,
+            border: roles.stroke_border,
             primary: roles.text_primary,
             title: roles.text_title,
             priority: [

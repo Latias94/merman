@@ -41,77 +41,68 @@ impl ResolvedThemeV2 {
         let roles = self.roles();
         let appearance = self.appearance();
         let pie = self.family("pie");
-        let on_canvas = |foreground, paint: &Paint| ContrastRow {
+        let on_canvas = |foreground, color| ContrastRow {
             foreground,
             background: "canvas",
-            ratio: paint.minimum_contrast_over(&roles.canvas, 1.0, None, appearance),
+            ratio: Paint::Solid(color).minimum_contrast_over(&roles.canvas, 1.0, None, appearance),
         };
-        let solid_on_canvas = |foreground, color| on_canvas(foreground, &Paint::Solid(color));
-        let on_surface =
-            |foreground, color, background, paint: &Paint, background_opacity| ContrastRow {
-                foreground,
-                background,
-                ratio: Paint::Solid(color).minimum_contrast_over(
-                    paint,
-                    background_opacity,
-                    Some(&roles.canvas),
-                    appearance,
-                ),
-            };
+        let on_surface = |foreground, color, background, surface| ContrastRow {
+            foreground,
+            background,
+            ratio: Paint::Solid(color).minimum_contrast_over(
+                &Paint::Solid(surface),
+                1.0,
+                Some(&roles.canvas),
+                appearance,
+            ),
+        };
         [
-            solid_on_canvas("text.primary", roles.text_primary),
+            on_canvas("text.primary", roles.text_primary),
             on_surface(
                 "text.primary",
                 roles.text_primary,
                 "surface.node",
-                &roles.surface_node,
-                1.0,
+                roles.surface_node,
             ),
             on_surface(
                 "text.primary",
                 roles.text_primary,
                 "surface.container",
-                &roles.surface_container,
-                1.0,
+                roles.surface_container,
             ),
-            solid_on_canvas("text.muted", roles.text_muted),
+            on_canvas("text.muted", roles.text_muted),
             on_surface(
                 "text.muted",
                 roles.text_muted,
                 "surface.node",
-                &roles.surface_node,
-                1.0,
+                roles.surface_node,
             ),
-            solid_on_canvas("text.title", roles.text_title),
+            on_canvas("text.title", roles.text_title),
             on_surface(
                 "text.title",
                 roles.text_title,
                 "surface.container",
-                &roles.surface_container,
-                1.0,
+                roles.surface_container,
             ),
             on_surface(
                 "text.callout",
                 roles.text_callout,
                 "surface.callout",
-                &roles.surface_callout,
-                1.0,
+                roles.surface_callout,
             ),
             on_surface(
                 "text.on_emphasis",
                 roles.text_on_emphasis,
                 "surface.emphasis",
-                &roles.surface_emphasis,
-                1.0,
+                roles.surface_emphasis,
             ),
-            on_canvas("stroke.connector", &roles.stroke_connector),
-            solid_on_canvas("data.ink[0]", self.data().ink(0)),
+            on_canvas("stroke.connector", roles.stroke_connector),
+            on_canvas("data.ink[0]", self.data().ink(0)),
             on_surface(
                 "data.fill_ink[0]",
                 self.data().fill_ink(0),
                 "data.fill",
-                &Paint::Solid(self.data().fill(0)),
-                1.0,
+                self.data().fill(0),
             ),
             ContrastRow {
                 foreground: "data.fill_ink[0]",
@@ -233,13 +224,14 @@ fn select_fill_ink(contrast: impl Fn(Color) -> f64) -> Color {
 
 #[cfg(feature = "compile")]
 pub(super) fn surface_ink(
-    surface: &Paint,
+    surface: Color,
     canvas: &Paint,
     [first, second]: [Color; 2],
     appearance: Appearance,
 ) -> Color {
+    let surface = Paint::Solid(surface);
     let contrast =
-        |ink| Paint::Solid(ink).minimum_contrast_over(surface, 1.0, Some(canvas), appearance);
+        |ink| Paint::Solid(ink).minimum_contrast_over(&surface, 1.0, Some(canvas), appearance);
     let first_ratio = contrast(first);
     let second_ratio = contrast(second);
     let (preferred, ratio) = if first_ratio >= second_ratio {

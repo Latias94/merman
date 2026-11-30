@@ -130,8 +130,8 @@ fn build_catalog() -> Result<ThemeCatalog, ThemeError> {
                 default_appearance: id.default_appearance(),
                 swatches: [
                     roles.canvas.first_color(),
-                    roles.surface_node.first_color(),
-                    roles.surface_container.first_color(),
+                    roles.surface_node,
+                    roles.surface_container,
                     roles.text_title,
                     roles.text_primary,
                     theme.data().fill(0),

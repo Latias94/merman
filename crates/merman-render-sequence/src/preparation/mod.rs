@@ -766,7 +766,7 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
             Box::new(SequenceNativeStyle {
                 form: theme.form,
                 elevation: theme.elevation.clone(),
-                container: theme.roles.surface_container.first_color(),
+                container: theme.roles.surface_container,
                 title: theme.roles.text_title,
             })
         }),

@@ -39,15 +39,15 @@ impl ClassRelationThemePlan {
     ) -> Self {
         if let Some(theme) = theme {
             let roles = &theme.roles;
-            let border = roles.stroke_border.first_color().to_string();
+            let border = roles.stroke_border.to_string();
             let title = roles.text_title.to_string();
             let label_fill = super::native_theme::edge_label_fill(theme, canvas);
             return Self {
-                stroke: roles.stroke_connector.first_color().to_string(),
+                stroke: roles.stroke_connector.to_string(),
                 width: ClassRelationWidthBinding::from_native(theme.form.connector_width),
-                note_fill: roles.surface_callout.first_color().to_string(),
+                note_fill: roles.surface_callout.to_string(),
                 note_stroke: border.clone(),
-                cluster_fill: roles.surface_container.first_color().to_string(),
+                cluster_fill: roles.surface_container.to_string(),
                 cluster_stroke: border,
                 namespace_title: title.clone(),
                 diagram_title: title,

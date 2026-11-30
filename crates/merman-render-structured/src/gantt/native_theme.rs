@@ -86,9 +86,9 @@ impl GanttNativeStyle {
         let source = |key| source_color(config, key);
         let paint =
             |key, color: Color| source(key).map_or_else(|| color.to_string(), str::to_owned);
-        let container = roles.surface_container.first_color();
-        let border = roles.stroke_border.first_color();
-        let guide = roles.stroke_guide.first_color();
+        let container = roles.surface_container;
+        let border = roles.stroke_border;
+        let guide = roles.stroke_guide;
         let strongest_ink =
             |fill| contrasting_ink(roles.text_primary, roles.text_on_emphasis, fill);
         let bar = |fill_key, stroke_key, ink_key, fill, stroke, ink| GanttBarPaint {

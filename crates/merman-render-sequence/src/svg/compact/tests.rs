@@ -634,8 +634,8 @@ fn compact_keeps_native_roles_with_a_transparent_host_canvas() {
         .compile_preset(BuiltinPreset::Prism, None)
         .unwrap();
     let resolved = theme.family("sequence");
-    let actor_fill = resolved.roles.surface_node.first_color().to_string();
-    let signal_stroke = resolved.roles.stroke_connector.first_color().to_string();
+    let actor_fill = resolved.roles.surface_node.to_string();
+    let signal_stroke = resolved.roles.stroke_connector.to_string();
     let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::interactive()));
     with_pair(
         FIXTURE,

@@ -129,13 +129,13 @@ export type ThemePaint = string | {
 
 export interface ThemeRoles {
   readonly canvas: ThemePaint;
-  readonly "surface.node": ThemePaint;
-  readonly "surface.container": ThemePaint;
-  readonly "surface.callout": ThemePaint;
-  readonly "surface.emphasis": ThemePaint;
-  readonly "stroke.border": ThemePaint;
-  readonly "stroke.connector": ThemePaint;
-  readonly "stroke.guide": ThemePaint;
+  readonly "surface.node": string;
+  readonly "surface.container": string;
+  readonly "surface.callout": string;
+  readonly "surface.emphasis": string;
+  readonly "stroke.border": string;
+  readonly "stroke.connector": string;
+  readonly "stroke.guide": string;
   readonly "text.primary": string;
   readonly "text.muted": string;
   readonly "text.title": string;

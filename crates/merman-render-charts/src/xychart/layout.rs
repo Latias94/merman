@@ -1562,7 +1562,7 @@ pub fn layout_xychart_diagram_typed(
 
     if let Some(theme) = native.filter(|theme| theme.form.chart.gridlines) {
         let horizontal = chart_cfg.chart_orientation == "horizontal";
-        let guide = theme.roles.stroke_guide.first_color().to_string();
+        let guide = theme.roles.stroke_guide.to_string();
         let paths = y_axis
             .tick_values()
             .iter()

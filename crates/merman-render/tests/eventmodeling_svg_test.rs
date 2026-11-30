@@ -225,7 +225,7 @@ fn eventmodeling_native_palette_reaches_frames_lanes_and_relations() {
         .filter(|node| node.attribute("class") == Some("em-box"))
         .collect();
     assert_eq!(boxes.len(), 5);
-    let border = family.roles.stroke_border.first_color().to_string();
+    let border = family.roles.stroke_border.to_string();
     for (node, slot) in boxes[..4].iter().zip([3, 0, 1, 2]) {
         let rect = node.first_element_child().unwrap();
         let fill = family.data.fill(slot).to_string();
@@ -242,7 +242,7 @@ fn eventmodeling_native_palette_reaches_frames_lanes_and_relations() {
         );
     }
     let processor = boxes[4].first_element_child().unwrap();
-    let node_fill = family.roles.surface_node.first_color().to_string();
+    let node_fill = family.roles.surface_node.to_string();
     let processor_stroke = family.roles.status_info.to_string();
     assert_eq!(processor.attribute("fill"), Some(node_fill.as_str()));
     assert_eq!(
@@ -256,14 +256,14 @@ fn eventmodeling_native_palette_reaches_frames_lanes_and_relations() {
         .unwrap()
         .first_element_child()
         .unwrap();
-    let lane_fill = family.roles.surface_container.first_color().to_string();
+    let lane_fill = family.roles.surface_container.to_string();
     assert_eq!(lane.attribute("fill"), Some(lane_fill.as_str()));
     assert_eq!(lane.attribute("stroke"), Some(border.as_str()));
     let relation = document
         .descendants()
         .find(|node| node.attribute("class") == Some("em-relation"))
         .unwrap();
-    let connector = family.roles.stroke_connector.first_color().to_string();
+    let connector = family.roles.stroke_connector.to_string();
     assert_eq!(relation.attribute("stroke"), Some(connector.as_str()));
     let arrowhead = document
         .descendants()

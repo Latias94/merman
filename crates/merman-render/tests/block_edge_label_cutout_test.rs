@@ -242,10 +242,7 @@ fn shoal_block_auto_caption_samples_the_composite_within_the_reserved_footprint(
         .compile_preset(BuiltinPreset::Studio, None)
         .unwrap();
     let roles = &studio.family("block").roles;
-    let [container, canvas] = [
-        roles.surface_container.first_color(),
-        roles.canvas.first_color(),
-    ];
+    let [container, canvas] = [roles.surface_container, roles.canvas.first_color()];
     assert_ne!(container, canvas);
     let svg = render_source(source, Some(NativeTheme::new(studio)), Color::TRANSPARENT);
     let document = Document::parse(&svg).unwrap();

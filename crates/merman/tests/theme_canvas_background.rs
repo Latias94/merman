@@ -56,16 +56,13 @@ fn editable_preset_reproduces_the_canvas_and_honors_background_overrides() {
 }
 
 #[test]
-fn canvas_texture_guide_includes_the_first_gradient_stop_opacity() {
+fn canvas_texture_guide_combines_its_alpha_with_texture_opacity() {
     let theme = ThemeCompiler::new()
         .compile_json(
             br##"{
                 "schema_version": 2,
                 "extends": "studio",
-                "roles": { "stroke.guide": { "kind": "linear_gradient", "stops": [
-                    { "offset": 0, "color": "#123456CC", "opacity": 0.5 },
-                    { "offset": 1, "color": "#808080" }
-                ] } },
+                "roles": { "stroke.guide": "#12345666" },
                 "appearances": { "light": { "canvas": {
                     "textures": [{ "kind": "dots", "step_px": 12, "radius_px": 1, "opacity": 0.5 }]
                 } } }

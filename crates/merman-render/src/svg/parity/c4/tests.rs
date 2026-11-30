@@ -307,7 +307,7 @@ C4Deployment
         assert!(inside_stroke.contrast(backdrop) >= 3.0);
         assert!(color(marker(inside, "marker-end"), "fill").contrast(backdrop) >= 3.0);
         if fill == "transparent" {
-            assert_eq!(inside_stroke, roles.stroke_connector.first_color());
+            assert_eq!(inside_stroke, roles.stroke_connector);
         }
         if transparent_canvas {
             let plate = inside_label.first_element_child().unwrap();
@@ -343,7 +343,7 @@ C4Deployment
         assert!(color(marker(crossing, "marker-end"), "fill").contrast(backdrop) >= 3.0);
         assert_eq!(
             color(marker(crossing, "marker-start"), "fill"),
-            roles.stroke_connector.first_color()
+            roles.stroke_connector
         );
         let stroke = color(crossing, "stroke");
         let outline = crossing

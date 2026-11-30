@@ -68,11 +68,8 @@ impl ArchitectureNativeStyle {
                 config,
                 &["themeVariables.mainBkg", "themeVariables.primaryColor"],
             )
-            .map_or_else(
-                || roles.surface_node.first_color().to_string(),
-                str::to_owned,
-            ),
-            group_fill: roles.surface_container.first_color().to_string(),
+            .map_or_else(|| roles.surface_node.to_string(), str::to_owned),
+            group_fill: roles.surface_container.to_string(),
             node_stroke: authored(
                 config,
                 &[
@@ -80,10 +77,7 @@ impl ArchitectureNativeStyle {
                     "themeVariables.primaryBorderColor",
                 ],
             )
-            .map_or_else(
-                || roles.stroke_border.first_color().to_string(),
-                str::to_owned,
-            ),
+            .map_or_else(|| roles.stroke_border.to_string(), str::to_owned),
             text_ink: authored_ink.map_or_else(|| roles.text_primary.to_string(), str::to_owned),
             icon_ink: roles.text_title.to_string(),
             #[cfg(feature = "layout-shoal")]
@@ -105,7 +99,7 @@ impl ArchitectureNativeStyle {
                 EdgeLabelBackground::Auto | EdgeLabelBackground::Canvas => {
                     roles.canvas.first_color()
                 }
-                EdgeLabelBackground::Pill => roles.surface_node.first_color(),
+                EdgeLabelBackground::Pill => roles.surface_node,
                 EdgeLabelBackground::Transparent => Color::TRANSPARENT,
             },
         }

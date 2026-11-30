@@ -27,7 +27,7 @@ pub(super) struct ZenumlNativeStyle {
 impl ZenumlNativeStyle {
     pub(super) fn resolve(theme: &FamilyTheme, background: Option<Color>) -> Self {
         let roles = &theme.roles;
-        let connector = roles.stroke_connector.first_color();
+        let connector = roles.stroke_connector;
         let badge = connector.composite(
             background.unwrap_or_else(|| roles.canvas.first_color()),
             1.0,
@@ -37,13 +37,13 @@ impl ZenumlNativeStyle {
         Self {
             form: theme.form,
             elevation: theme.elevation.clone(),
-            actor: roles.surface_node.first_color(),
-            container: roles.surface_container.first_color(),
-            callout: roles.surface_callout.first_color(),
-            emphasis: roles.surface_emphasis.first_color(),
-            border: roles.stroke_border.first_color(),
+            actor: roles.surface_node,
+            container: roles.surface_container,
+            callout: roles.surface_callout,
+            emphasis: roles.surface_emphasis,
+            border: roles.stroke_border,
             connector,
-            guide: roles.stroke_guide.first_color(),
+            guide: roles.stroke_guide,
             primary: roles.text_primary,
             muted: roles.text_muted,
             title: roles.text_title,

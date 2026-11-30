@@ -431,15 +431,13 @@ fn derive_roles(
     let emphasis = surface.mix_oklab(accent, if dark { 0.22 } else { 0.12 });
     Roles {
         canvas: canvas.into(),
-        surface_node: surface.into(),
-        surface_container: container.into(),
-        surface_callout: callout.into(),
-        surface_emphasis: emphasis.into(),
-        stroke_border: surface
-            .mix_oklab(ink, if dark { 0.28 } else { 0.24 })
-            .into(),
-        stroke_connector: canvas.mix_oklab(ink, if dark { 0.62 } else { 0.56 }).into(),
-        stroke_guide: canvas.mix_oklab(ink, if dark { 0.16 } else { 0.14 }).into(),
+        surface_node: surface,
+        surface_container: container,
+        surface_callout: callout,
+        surface_emphasis: emphasis,
+        stroke_border: surface.mix_oklab(ink, if dark { 0.28 } else { 0.24 }),
+        stroke_connector: canvas.mix_oklab(ink, if dark { 0.62 } else { 0.56 }),
+        stroke_guide: canvas.mix_oklab(ink, if dark { 0.16 } else { 0.14 }),
         text_primary: ink,
         text_muted: canvas.mix_oklab(ink, if dark { 0.72 } else { 0.68 }),
         text_title: ink,
@@ -489,22 +487,15 @@ impl AuthoredTextRoles {
         let primary = roles.text_primary.composite(canvas, 1.0);
         let candidates = match appearance {
             Appearance::Dark => [canvas, primary],
-            Appearance::Light => [
-                primary,
-                roles.surface_node.first_color().composite(canvas, 1.0),
-            ],
+            Appearance::Light => [primary, roles.surface_node.composite(canvas, 1.0)],
         };
         if !self.callout {
-            roles.text_callout = surface_ink(
-                &roles.surface_callout,
-                &roles.canvas,
-                candidates,
-                appearance,
-            );
+            roles.text_callout =
+                surface_ink(roles.surface_callout, &roles.canvas, candidates, appearance);
         }
         if !self.on_emphasis {
             roles.text_on_emphasis = surface_ink(
-                &roles.surface_emphasis,
+                roles.surface_emphasis,
                 &roles.canvas,
                 candidates,
                 appearance,
@@ -743,20 +734,24 @@ impl ContrastChecks<'_> {
         let roles = &mut family.roles;
         authored_text.resolve_surface_ink(roles, self.appearance);
         let canvas = ("canvas", &roles.canvas, None);
-        let node = ("surface.node", &roles.surface_node, Some(&roles.canvas));
+        let node = (
+            "surface.node",
+            &Paint::Solid(roles.surface_node),
+            Some(&roles.canvas),
+        );
         let container = (
             "surface.container",
-            &roles.surface_container,
+            &Paint::Solid(roles.surface_container),
             Some(&roles.canvas),
         );
         let callout = (
             "surface.callout",
-            &roles.surface_callout,
+            &Paint::Solid(roles.surface_callout),
             Some(&roles.canvas),
         );
         let emphasis = (
             "surface.emphasis",
-            &roles.surface_emphasis,
+            &Paint::Solid(roles.surface_emphasis),
             Some(&roles.canvas),
         );
 

@@ -36,7 +36,7 @@ impl C4NativeStyle {
             title_weight: theme.typography.title_weight,
             text_ink: theme.roles.text_primary.to_string(),
             #[cfg(feature = "layout-shoal")]
-            container_background: theme.roles.surface_container.first_color(),
+            container_background: theme.roles.surface_container,
             #[cfg(feature = "layout-shoal")]
             edge_label_bg: theme.form.edge_label_bg,
         }
@@ -57,12 +57,7 @@ pub(super) fn element_colors(
     };
     let data_slot = slot(name.split('_').next().unwrap_or_default());
     let (fill, ink) = data_slot.map_or_else(
-        || {
-            (
-                theme.roles.surface_node.first_color(),
-                theme.roles.text_primary,
-            )
-        },
+        || (theme.roles.surface_node, theme.roles.text_primary),
         |index| (theme.data.fill(index), theme.data.fill_ink(index)),
     );
     let color = |key| {
@@ -73,10 +68,8 @@ pub(super) fn element_colors(
     };
     super::typography::C4ElementColors {
         background: color("bg").map_or_else(|| fill.to_string(), str::to_owned),
-        border: color("border").map_or_else(
-            || theme.roles.stroke_border.first_color().to_string(),
-            str::to_owned,
-        ),
+        border: color("border")
+            .map_or_else(|| theme.roles.stroke_border.to_string(), str::to_owned),
         text: color("font").map_or_else(|| ink.to_string(), str::to_owned),
     }
 }

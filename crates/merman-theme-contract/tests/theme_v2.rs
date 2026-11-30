@@ -525,6 +525,10 @@ fn contrast_checks_between_canvas_stops_and_through_translucent_surfaces() {
     assert!((ratio - 2.75317).abs() < 0.001, "{ratio}");
     let shaded_ratio = low_contrast(&theme, "text.primary", "surface.node");
     assert!((shaded_ratio - 1.97468).abs() < 0.001, "{shaded_ratio}");
+    let rows = theme.contrast_rows();
+    assert_eq!(rows[0].ratio, ratio);
+    assert_eq!(rows[1].ratio, shaded_ratio);
+    assert_eq!(rows[12].ratio, shaded_ratio);
     assert_eq!(
         low_contrast(
             &theme,
@@ -675,23 +679,22 @@ fn derived_title_uses_the_resolved_canvas_and_keeps_authored_titles() {
 
 #[test]
 fn contrast_accounts_for_transparent_stop_color_before_compositing() {
-    let input = br##"{
-        "schema_version": 2,
-        "extends": "studio",
-        "roles": {
-            "canvas": "#818181",
-            "surface.node": {"kind": "linear_gradient", "stops": [
-                {"offset": 0.2, "color": "#00000000"},
-                {"offset": 0.8, "color": "#818181CC", "opacity": 0.9}
-            ]},
-            "text.primary": "#000000"
-        }
-    }"##;
-    let theme = ThemeCompiler::new().compile_json(input, None).unwrap();
-    let painted = theme.roles().surface_node.first_color();
-    assert_eq!(painted.channels()[3], 0);
+    let gradient = serde_json::from_value::<Paint>(json!({
+        "kind": "linear_gradient",
+        "stops": [
+            {"offset": 0.2, "color": "#00000000"},
+            {"offset": 0.8, "color": "#818181CC", "opacity": 0.9}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(gradient.first_color().channels()[3], 0);
     // Both stops composite to #818181. Halfway, the lighter stop's opacity and RGB are both halved.
-    let ratio = low_contrast(&theme, "text.primary", "surface.node");
+    let ratio = Paint::Solid(Color::rgb(0, 0, 0)).minimum_contrast_over(
+        &gradient,
+        1.0,
+        Some(&Paint::Solid(Color::rgb(129, 129, 129))),
+        Appearance::Light,
+    );
     assert!((ratio - 3.869905).abs() < 0.001, "{ratio}");
 }
 

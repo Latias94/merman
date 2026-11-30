@@ -47,10 +47,7 @@ impl ArchitectureCssBinding {
             config,
             &["themeVariables.archEdgeColor", "themeVariables.lineColor"],
         )
-        .map_or_else(
-            || theme.roles.stroke_connector.first_color().to_string(),
-            str::to_owned,
-        );
+        .map_or_else(|| theme.roles.stroke_connector.to_string(), str::to_owned);
         self.arrow_color = authored(config, &["themeVariables.archEdgeArrowColor"])
             .map_or_else(|| self.edge_color.clone(), str::to_owned);
         if !config.explicit_config_owns_path("themeVariables.archEdgeWidth") {

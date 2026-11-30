@@ -98,10 +98,15 @@
       "type": "string",
       "pattern": "^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
     },
-    "paint": {
+    "solid_paint": {
       "oneOf": [
         { "$ref": "#/$defs/hex_color" },
-        { "const": "transparent" },
+        { "const": "transparent" }
+      ]
+    },
+    "paint": {
+      "oneOf": [
+        { "$ref": "#/$defs/solid_paint" },
         {
           "type": "object",
           "additionalProperties": false,
@@ -148,13 +153,13 @@
       "additionalProperties": false,
       "properties": {
         "canvas": { "$ref": "#/$defs/paint" },
-        "surface.node": { "$ref": "#/$defs/paint" },
-        "surface.container": { "$ref": "#/$defs/paint" },
-        "surface.callout": { "$ref": "#/$defs/paint" },
-        "surface.emphasis": { "$ref": "#/$defs/paint" },
-        "stroke.border": { "$ref": "#/$defs/paint" },
-        "stroke.connector": { "$ref": "#/$defs/paint" },
-        "stroke.guide": { "$ref": "#/$defs/paint" },
+        "surface.node": { "$ref": "#/$defs/solid_paint" },
+        "surface.container": { "$ref": "#/$defs/solid_paint" },
+        "surface.callout": { "$ref": "#/$defs/solid_paint" },
+        "surface.emphasis": { "$ref": "#/$defs/solid_paint" },
+        "stroke.border": { "$ref": "#/$defs/solid_paint" },
+        "stroke.connector": { "$ref": "#/$defs/solid_paint" },
+        "stroke.guide": { "$ref": "#/$defs/solid_paint" },
         "text.primary": { "$ref": "#/$defs/hex_color" },
         "text.muted": { "$ref": "#/$defs/hex_color" },
         "text.title": { "$ref": "#/$defs/hex_color" },

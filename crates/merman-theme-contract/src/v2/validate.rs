@@ -162,33 +162,23 @@ fn fields(path: &str, values: &[(&str, Option<f64>, f64, f64)]) -> Result<(), Th
 }
 
 fn roles(path: &str, patch: &RoleOverrides) -> Result<(), ThemeError> {
-    for (name, paint) in [
-        ("canvas", &patch.canvas),
-        ("surface.node", &patch.surface_node),
-        ("surface.container", &patch.surface_container),
-        ("surface.callout", &patch.surface_callout),
-        ("surface.emphasis", &patch.surface_emphasis),
-        ("stroke.border", &patch.stroke_border),
-        ("stroke.connector", &patch.stroke_connector),
-        ("stroke.guide", &patch.stroke_guide),
-    ] {
-        if let Some(Paint::LinearGradient(gradient)) = paint {
-            let path = format!("{path}.{name}");
-            bounds(&format!("{path}.angle_deg"), gradient.angle_deg, 0.0, 360.0)?;
-            bounds(
-                &format!("{path}.stops"),
-                gradient.stops.len() as f64,
-                2.0,
-                8.0,
-            )?;
-            let mut previous = 0.0;
-            for (index, stop) in gradient.stops.iter().enumerate() {
-                let path = format!("{path}.stops[{index}]");
-                bounds(&format!("{path}.offset"), stop.offset, previous, 1.0)?;
-                bounds(&format!("{path}.opacity"), stop.opacity, 0.0, 1.0)?;
-                previous = stop.offset;
-            }
-        }
+    let Some(Paint::LinearGradient(gradient)) = &patch.canvas else {
+        return Ok(());
+    };
+    let path = format!("{path}.canvas");
+    bounds(&format!("{path}.angle_deg"), gradient.angle_deg, 0.0, 360.0)?;
+    bounds(
+        &format!("{path}.stops"),
+        gradient.stops.len() as f64,
+        2.0,
+        8.0,
+    )?;
+    let mut previous = 0.0;
+    for (index, stop) in gradient.stops.iter().enumerate() {
+        let path = format!("{path}.stops[{index}]");
+        bounds(&format!("{path}.offset"), stop.offset, previous, 1.0)?;
+        bounds(&format!("{path}.opacity"), stop.opacity, 0.0, 1.0)?;
+        previous = stop.offset;
     }
     Ok(())
 }

@@ -46,12 +46,12 @@ impl IshikawaCssBinding {
         let has_authored_surface = owns("themeVariables.mainBkg");
         let has_authored_text = owns("themeVariables.textColor");
         if !has_authored_line {
-            self.line_color = roles.stroke_connector.first_color().to_string();
+            self.line_color = roles.stroke_connector.to_string();
             self.marker_fill.clone_from(&self.line_color);
-            self.node_stroke = roles.stroke_border.first_color().to_string();
+            self.node_stroke = roles.stroke_border.to_string();
         }
         if !has_authored_surface {
-            self.main_bkg = roles.surface_node.first_color().to_string();
+            self.main_bkg = roles.surface_node.to_string();
         }
         if !has_authored_text {
             self.text_color = roles.text_primary.to_string();
@@ -60,7 +60,7 @@ impl IshikawaCssBinding {
             head_fill: if has_authored_surface {
                 self.main_bkg.clone()
             } else {
-                roles.surface_emphasis.first_color().to_string()
+                roles.surface_emphasis.to_string()
             },
             head_ink: if has_authored_text || has_authored_surface {
                 self.text_color.clone()

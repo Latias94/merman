@@ -177,12 +177,12 @@ impl AsciiColorTheme {
         };
         let text = rgb(roles.text_primary);
         let title = rgb(roles.text_title);
-        let connector = rgb(roles.stroke_connector.first_color());
-        let guide = rgb(roles.stroke_guide.first_color());
-        let border = rgb(roles.stroke_border.first_color());
+        let connector = rgb(roles.stroke_connector);
+        let guide = rgb(roles.stroke_guide);
+        let border = rgb(roles.stroke_border);
 
         Self {
-            surface: rgb(roles.surface_node.first_color()),
+            surface: rgb(roles.surface_node),
             text,
             muted_text: rgb(roles.text_muted),
             title,
@@ -196,7 +196,7 @@ impl AsciiColorTheme {
             edge_label: text,
             junction: connector,
             sequence_lifeline: guide,
-            sequence_activation: rgb(roles.surface_emphasis.first_color()),
+            sequence_activation: rgb(roles.surface_emphasis),
             sequence_frame: guide,
             chart_axis: connector,
             chart_series: std::array::from_fn(|index| rgb(data.ink(index))),

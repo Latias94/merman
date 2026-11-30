@@ -436,13 +436,13 @@ impl StateCompatibilityPlan {
         let owns = |path| config.explicit_config_owns_path(path);
         let roles = &theme.roles;
         let canvas = background.unwrap_or_else(|| roles.canvas.first_color());
-        let surface = roles.surface_node.first_color();
-        let border = roles.stroke_border.first_color();
-        let container = roles.surface_container.first_color().to_string();
+        let surface = roles.surface_node;
+        let border = roles.stroke_border;
+        let container = roles.surface_container.to_string();
         let surface_css = surface.to_string();
         let border_css = border.to_string();
         let canvas_css = canvas.to_string();
-        let connector = roles.stroke_connector.first_color().to_string();
+        let connector = roles.stroke_connector.to_string();
         let primary = roles.text_primary.to_string();
         let callout_text = roles.text_callout.to_string();
         let source_edge_background = owns("themeVariables.edgeLabelBackground");
@@ -513,7 +513,7 @@ impl StateCompatibilityPlan {
                 .unwrap_or("#ECECFF")
                 .to_owned()
         } else {
-            roles.surface_emphasis.first_color().to_string()
+            roles.surface_emphasis.to_string()
         };
         let (padding, spacing) = match theme.form.density {
             Density::Compact => (0.85, 0.85),
@@ -572,7 +572,7 @@ impl StateCompatibilityPlan {
             neo_stroke_width_px: width_px,
             neo_rough_stroke_width: width,
             note_border: border_css.clone(),
-            note_bkg: roles.surface_callout.first_color().to_string(),
+            note_bkg: roles.surface_callout.to_string(),
             note_text: callout_text,
             label_background,
             edge_label_background,

@@ -141,13 +141,13 @@ impl RequirementCssBinding {
                 .default_fill
                 .clone_from(&binding.requirement_background);
         } else if !authored_fill {
-            binding.default_fill = roles.surface_node.first_color().to_string();
+            binding.default_fill = roles.surface_node.to_string();
             binding
                 .requirement_background
                 .clone_from(&binding.default_fill);
         }
         if !owns("themeVariables.nodeBorder") && !owns("themeVariables.requirementBorderColor") {
-            binding.default_stroke = roles.stroke_border.first_color().to_string();
+            binding.default_stroke = roles.stroke_border.to_string();
             binding
                 .requirement_border_color
                 .clone_from(&binding.default_stroke);
@@ -172,7 +172,7 @@ impl RequirementCssBinding {
             binding.relation_label_color = roles.text_primary.to_string();
         }
         if !owns("themeVariables.lineColor") {
-            binding.line_color = roles.stroke_connector.first_color().to_string();
+            binding.line_color = roles.stroke_connector.to_string();
         }
         if !owns("themeVariables.relationColor") {
             binding.relation_color.clone_from(&binding.line_color);
@@ -197,7 +197,7 @@ impl RequirementCssBinding {
                 EdgeLabelBackground::Auto | EdgeLabelBackground::Canvas => {
                     canvas.unwrap_or_else(|| roles.canvas.first_color())
                 }
-                EdgeLabelBackground::Pill => roles.surface_node.first_color(),
+                EdgeLabelBackground::Pill => roles.surface_node,
                 EdgeLabelBackground::Transparent => Color::TRANSPARENT,
             };
             binding.edge_label_background = background.to_string();
@@ -225,12 +225,12 @@ impl RequirementCssBinding {
             theme.form.stroke_width
         };
         binding.native = Some(RequirementNativeStyle {
-            emphasis: (!authored_fill).then(|| roles.surface_emphasis.first_color().to_string()),
+            emphasis: (!authored_fill).then(|| roles.surface_emphasis.to_string()),
             emphasis_ink: (!authored_ink).then(|| roles.text_on_emphasis.to_string()),
             title_family,
             title_weight: typography.title_weight.to_string(),
             title_ink,
-            guide: roles.stroke_guide.first_color().to_string(),
+            guide: roles.stroke_guide.to_string(),
             radius: theme.form.radius,
             border_width,
             connector_width,

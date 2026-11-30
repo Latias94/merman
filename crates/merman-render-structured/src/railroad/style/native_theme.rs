@@ -16,16 +16,16 @@ pub(super) struct RailroadNativeTypography {
 
 pub(super) fn apply(style: &mut RailroadStyle, theme: &FamilyTheme, config: &PresentationConfig) {
     let roles = &theme.roles;
-    let border = roles.stroke_border.first_color();
-    let connector = roles.stroke_connector.first_color();
-    let node = roles.surface_node.first_color();
+    let border = roles.stroke_border;
+    let connector = roles.stroke_connector;
+    let node = roles.surface_node;
     let primary = roles.text_primary;
     for (target, key, variables, color) in [
         (
             &mut style.terminal_fill,
             "terminalFill",
             &["secondBkg", "secondaryColor"][..],
-            roles.surface_emphasis.first_color(),
+            roles.surface_emphasis,
         ),
         (
             &mut style.terminal_stroke,
