@@ -193,6 +193,134 @@ fn bounded_construction_rejects_wide_values_before_traversing_their_children() {
 }
 
 #[test]
+fn frozen_config_respects_model_ceilings_on_the_unbounded_profile() {
+    use crate::resources::ResourceProfile;
+
+    let unbounded = InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput);
+    let freeze = |policy: &InputResourcePolicy, control: &OperationControl| {
+        let values = MermaidConfig::from_value(json!({"a": ["雪", [1, 2]], "b": 0}));
+        PresentationConfig::try_from_frozen_parts_controlled(
+            FrozenPresentationConfigParts::new(values)
+                .with_explicit_config_paths(Arc::new(BTreeSet::from([Arc::from("a")]))),
+            policy,
+            control,
+        )
+    };
+    for id in [
+        InputResourceLimitId::MaxModelItems,
+        InputResourceLimitId::MaxModelTextBytes,
+        InputResourceLimitId::MaxModelNestingDepth,
+    ] {
+        let explicit = unbounded.with_limit(id, 1).unwrap();
+        let clamped = unbounded.meet(&InputResourcePolicy::default().with_limit(id, 1).unwrap());
+        for policy in [explicit, clamped] {
+            assert_eq!(policy.profile(), ResourceProfile::UnboundedForTrustedInput);
+            assert!(matches!(
+                freeze(&policy, &OperationControl::new()),
+                Ok(Err(PresentationConfigError::ResourceLimit(error))) if error.limit == id.as_str()
+            ));
+        }
+    }
+
+    let cancelled = OperationControl::new();
+    cancelled.cancel();
+    assert!(freeze(&unbounded, &cancelled).is_err());
+    let bounded = unbounded
+        .with_limit(InputResourceLimitId::MaxModelItems, 1_000)
+        .unwrap();
+    let mut observed_cancellation = false;
+    let mut observed_success = false;
+    for cutoff in 0..48 {
+        let run = |policy| {
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(cutoff);
+            freeze(policy, &control)
+        };
+        let expected = run(&bounded);
+        observed_cancellation |= expected.is_err();
+        observed_success |= matches!(expected, Ok(Ok(_)));
+        assert_eq!(run(&unbounded), expected, "checkpoint {cutoff}");
+    }
+    assert!(observed_cancellation && observed_success);
+}
+
+#[test]
+fn frozen_config_scheduled_cancellation_is_independent_of_cached_counts() {
+    let parts = || {
+        FrozenPresentationConfigParts::new(MermaidConfig::from_value(json!({
+            "values": vec!["snow"; 16],
+        })))
+        .with_explicit_config_paths(Arc::new(BTreeSet::from([Arc::from("values")])))
+    };
+    let policy = InputResourcePolicy::default();
+    let cold = parts();
+    let warm = PresentationConfig::try_from_frozen_parts_controlled(
+        parts(),
+        &policy,
+        &OperationControl::new(),
+    )
+    .unwrap()
+    .unwrap()
+    .frozen_parts();
+    let freeze_at = |parts| {
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(8);
+        PresentationConfig::try_from_frozen_parts_controlled(parts, &policy, &control)
+    };
+    let expected = freeze_at(cold);
+    assert!(expected.is_err());
+    assert_eq!(freeze_at(warm), expected);
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[test]
+fn unbounded_frozen_parts_skip_the_construction_walk() {
+    use crate::resources::ResourceProfile;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let unbounded = InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput);
+    let checkpoints = [16, 256, 4_096].map(|records| {
+        let base = MermaidConfig::from_value(json!({
+            "flowchart": {"padding": 0},
+            "themeVariables": {"records": vec![json!({"labels": ["雪", "x"]}); records]},
+        }));
+        let mut config = base.clone().with_shared_sections();
+        config.set_value("flowchart.padding", json!(8));
+        let paths = Arc::new(BTreeSet::from([Arc::from("flowchart.padding")]));
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let started = Instant::now();
+        let control = OperationControl::with_test_clock(Arc::new({
+            let ticks = Arc::clone(&ticks);
+            move || {
+                ticks.fetch_add(1, Ordering::Relaxed);
+                started
+            }
+        }))
+        .with_deadline(Duration::from_secs(30));
+        let before = ticks.load(Ordering::Relaxed);
+        let frozen = PresentationConfig::try_from_frozen_parts_controlled(
+            FrozenPresentationConfigParts::new(config)
+                .with_explicit_config_paths(Arc::clone(&paths)),
+            &unbounded,
+            &control,
+        )
+        .unwrap()
+        .unwrap();
+        let checkpoints = ticks.load(Ordering::Relaxed) - before;
+        println!("unbounded_frozen_parts records={records} checkpoints={checkpoints}");
+        assert_eq!(frozen.get_path(&["flowchart", "padding"]), Some(&json!(8)));
+        assert!(std::ptr::eq(
+            frozen.get("themeVariables").unwrap(),
+            base.get("themeVariables").unwrap()
+        ));
+        assert!(Arc::ptr_eq(frozen.shared_explicit_config_paths(), &paths));
+        checkpoints
+    });
+    assert_eq!(checkpoints, [1; 3]);
+}
+
+#[test]
 fn shared_construction_count_preserves_first_failure_with_a_tighter_budget() {
     let json = json!({"early": "太长", "middle": [{"nested": [1]}], "later": [0, 1, 2, 3]});
     let config = MermaidConfig::from_value(json.clone());

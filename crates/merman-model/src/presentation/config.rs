@@ -10,7 +10,10 @@ use crate::config::values_equal_controlled;
 use crate::resources::InputResourcePolicy;
 use crate::{MermaidConfig, OperationControl, OperationControlResult};
 
-use super::{PresentationConfigError, validation::ConfigConstructionBudget};
+use super::{
+    PresentationConfigError,
+    validation::{ConfigConstructionBudget, charge_frozen_config},
+};
 
 /// Unvalidated frozen declarations, accepted only by the checked config constructor.
 ///
@@ -105,14 +108,13 @@ impl PresentationConfig {
         policy: &InputResourcePolicy,
         control: &OperationControl,
     ) -> OperationControlResult<Result<Self, PresentationConfigError>> {
-        let mut budget = ConfigConstructionBudget::new(policy, control);
-        if let Err(error) = budget.charge_config(&parts.values)? {
+        if let Err(error) = charge_frozen_config(
+            &parts.values,
+            parts.authored_paths.iter().map(AsRef::as_ref),
+            policy,
+            control,
+        )? {
             return Ok(Err(error));
-        }
-        for path in parts.authored_paths.iter() {
-            if let Err(error) = budget.charge(1, path.len(), 0)? {
-                return Ok(Err(error));
-            }
         }
         control.checkpoint()?;
         Ok(Ok(Self {

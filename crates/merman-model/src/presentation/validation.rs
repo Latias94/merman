@@ -1,9 +1,40 @@
 use serde_json::Value;
 
-use crate::resources::{InputResourcePolicy, ModelComplexity};
+use crate::resources::{InputResourceLimitId, InputResourcePolicy, ModelComplexity};
 use crate::{MermaidConfig, OperationControl, OperationControlResult};
 
 use super::PresentationConfigError;
+
+pub(super) fn charge_frozen_config<'p>(
+    values: &MermaidConfig,
+    authored_paths: impl Iterator<Item = &'p str>,
+    policy: &InputResourcePolicy,
+    control: &OperationControl,
+) -> OperationControlResult<Result<(), PresentationConfigError>> {
+    let has_model_ceiling = [
+        InputResourceLimitId::MaxModelItems,
+        InputResourceLimitId::MaxModelTextBytes,
+        InputResourceLimitId::MaxModelNestingDepth,
+    ]
+    .into_iter()
+    .any(|id| policy.value(id).is_some());
+    // These declarations already own their values and paths. Their counts are bounded by
+    // the storage they occupy. The caller still checkpoints before publishing the config.
+    if !has_model_ceiling && !control.has_scheduled_cancellation() {
+        return Ok(Ok(()));
+    }
+
+    let mut budget = ConfigConstructionBudget::new(policy, control);
+    if let Err(error) = budget.charge_config(values)? {
+        return Ok(Err(error));
+    }
+    for path in authored_paths {
+        if let Err(error) = budget.charge(1, path.len(), 0)? {
+            return Ok(Err(error));
+        }
+    }
+    Ok(Ok(()))
+}
 
 /// Construction-local work, independent of a diagram's retained model complexity.
 ///
@@ -59,7 +90,11 @@ impl<'a> ConfigConstructionBudget<'a> {
         config: &MermaidConfig,
     ) -> OperationControlResult<Result<(), PresentationConfigError>> {
         let cached = config.construction_complexity();
-        if let Some(&count) = cached.get()
+        // A scheduled test cancellation observes each checkpoint and needs the same walk
+        // whether or not a previous operation populated the count cache.
+        let reuse_counts = !self.control.has_scheduled_cancellation();
+        if reuse_counts
+            && let Some(&count) = cached.get()
             && self.try_charge_count(count)?
         {
             return Ok(Ok(()));
@@ -69,12 +104,13 @@ impl<'a> ConfigConstructionBudget<'a> {
             Ok(depth) => depth,
             Err(error) => return Ok(Err(error)),
         };
-        let count = ModelComplexity::new(
-            self.work.items - before.items,
-            self.work.text_bytes - before.text_bytes,
-            depth,
-        );
-        let _ = cached.set(count);
+        if reuse_counts {
+            let _ = cached.set(ModelComplexity::new(
+                self.work.items - before.items,
+                self.work.text_bytes - before.text_bytes,
+                depth,
+            ));
+        }
         Ok(Ok(()))
     }
 

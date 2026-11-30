@@ -465,9 +465,8 @@ pub(crate) fn apply_hardened_site_policy(config: &mut SourcePresentationConfig) 
     );
 }
 
-/// Source parse entrypoints do not accept a model admission policy. Keep their existing lack of
-/// an implicit config ceiling; construction remains iterative, checked, and cancellable. Hosts
-/// supplying frozen data use the explicit policy accepted by the model constructor.
+/// Source parse entrypoints impose no separate effective configuration ceiling.
+/// Hosts supplying frozen data use the explicit policy accepted by the model constructor.
 pub(crate) fn source_config_construction_policy() -> InputResourcePolicy {
     InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput)
 }
