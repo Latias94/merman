@@ -2288,7 +2288,8 @@ mod tests {
         let names = [
             PathBuf::from(cwd.file_name().unwrap()),
             Path::new("themes").join("saved-theme"),
-            #[cfg(any(unix, windows))]
+            // Apple filesystems validate UTF-8 names before the CLI can read them.
+            #[cfg(any(all(unix, not(target_vendor = "apple")), windows))]
             non_unicode_path("saved-theme-"),
         ];
         let document = merman::theme::BuiltinPreset::Studio.json();
