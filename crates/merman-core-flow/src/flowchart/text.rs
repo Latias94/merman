@@ -200,7 +200,7 @@ pub(super) fn borrowed_span(source: &str, slice: &str) -> SourceSpan {
     SourceSpan::new(start, start + slice.len())
 }
 
-pub(super) fn parse_quoted_label(raw: &str) -> Result<(&str, TitleKind), LexError> {
+pub(super) fn parse_quoted_prefix(raw: &str) -> Result<(&str, TitleKind, usize), LexError> {
     let invalid = || LexError::new("Invalid string token sequence in flowchart label");
     let mut state = LabelStringState::default();
     let mut pos = 0;
@@ -211,7 +211,9 @@ pub(super) fn parse_quoted_label(raw: &str) -> Result<(&str, TitleKind), LexErro
             pos += consumed;
             continue;
         }
-        let kind = state.stack.last().ok_or_else(invalid)?;
+        let Some(kind) = state.stack.last() else {
+            break;
+        };
         let len = match kind {
             TitleKind::Markdown => rest.find(['`', '"']).unwrap_or(rest.len()),
             TitleKind::String => rest.find('"').unwrap_or(rest.len()),
@@ -226,7 +228,17 @@ pub(super) fn parse_quoted_label(raw: &str) -> Result<(&str, TitleKind), LexErro
     if !state.is_plain() {
         return Err(invalid());
     }
-    token.ok_or_else(invalid)
+    let (payload, kind) = token.ok_or_else(invalid)?;
+    Ok((payload, kind, pos))
+}
+
+pub(super) fn parse_quoted_label(raw: &str) -> Result<(&str, TitleKind), LexError> {
+    match parse_quoted_prefix(raw)? {
+        (payload, kind, len) if len == raw.len() => Ok((payload, kind)),
+        _ => Err(LexError::new(
+            "Invalid string token sequence in flowchart label",
+        )),
+    }
 }
 
 pub(super) fn unquote(s: &str) -> String {

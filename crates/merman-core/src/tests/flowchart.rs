@@ -403,6 +403,42 @@ B --> |Other text| C[Node 3]
 }
 
 #[test]
+fn parse_diagram_flowchart_string_labels_concatenate_trailing_text_like_mermaid() {
+    // Mermaid's Jison `text` rule accepts one STR / MD_STR followed by TEXT tokens and keeps the
+    // string label type for the concatenated payload.
+    let engine = MermaidEngine::new();
+    let text = r#"
+graph LR
+subgraph s["a" b]
+A["a"   b  c ] -->|"foo"<br>bar| B("a" b)
+B -- "`md`" tail --> C{"a" }
+end
+"#;
+    let res = block_on(engine.parse_diagram(text, ParseOptions::default()))
+        .unwrap()
+        .unwrap();
+    let nodes = res.model["nodes"].as_array().unwrap();
+    let node = |id: &str| nodes.iter().find(|node| node["id"] == json!(id)).unwrap();
+    assert_eq!(node("A")["label"], json!("a   b  c"));
+    assert_eq!(node("A")["labelType"], json!("string"));
+    assert_eq!(node("B")["label"], json!("a b"));
+    assert_eq!(node("B")["labelType"], json!("string"));
+    assert_eq!(node("C")["label"], json!("a"));
+    assert_eq!(node("C")["labelType"], json!("string"));
+
+    let edges = res.model["edges"].as_array().unwrap();
+    assert_eq!(edges[0]["label"], json!("foo<br>bar"));
+    assert_eq!(edges[0]["labelType"], json!("string"));
+    assert_eq!(edges[1]["label"], json!("md tail"));
+    assert_eq!(edges[1]["labelType"], json!("markdown"));
+
+    let subgraph = &res.model["subgraphs"][0];
+    assert_eq!(subgraph["id"], json!("s"));
+    assert_eq!(subgraph["title"], json!("a b"));
+    assert_eq!(subgraph["labelType"], json!("string"));
+}
+
+#[test]
 fn parse_diagram_flowchart_edge_stroke_and_type_normal_thick_dotted() {
     let engine = MermaidEngine::new();
 
