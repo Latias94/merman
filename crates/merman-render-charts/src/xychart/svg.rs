@@ -26,6 +26,8 @@ use super::{
     XyChartStyle, XyChartTextRole, layout::bar_baseline_value, rect_data_labels,
 };
 
+const BAR_LABEL_RASTER_OUTSET_PX: f64 = 1.0;
+
 /// The host state used to emit the complete XYChart document.
 pub struct XyChartSvgContext<'a> {
     pub diagram_id: SvgId<'a>,
@@ -188,7 +190,8 @@ impl BarLabelSeat {
             self.at.y + top,
             center + right,
             self.at.y + bottom,
-        );
+        )
+        .inflate(BAR_LABEL_RASTER_OUTSET_PX, BAR_LABEL_RASTER_OUTSET_PX);
         bounds.is_finite().then_some(bounds)
     }
 }
