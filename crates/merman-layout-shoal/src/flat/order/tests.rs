@@ -169,6 +169,36 @@ fn graph(sizes: &[usize], segments: &[Segment]) -> (Expanded, Vec<NodeSpec>) {
     (g, nodes)
 }
 
+#[test]
+fn restored_caption_tier_orders_shared_source_strands_by_their_targets() {
+    let (mut before, _) = graph(&[1, 2], &[(0, 2, 0., 0., 1.), (0, 1, 0., 0., 1.)]);
+    before.logical_rank = vec![0, 1];
+    before.chains = vec![vec![0, 2], vec![0, 1]];
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let seed = CaptionOrder::capture(&before, 3, 0, &mut work)
+        .unwrap()
+        .unwrap();
+
+    let (mut after, _) = graph(
+        &[1, 2, 2],
+        &[
+            (0, 3, 0., 0., 1.),
+            (3, 2, 0., 0., 1.),
+            (0, 4, 0., 0., 1.),
+            (4, 1, 0., 0., 1.),
+        ],
+    );
+    after.rank = vec![0, 2, 2, 1, 1];
+    after.logical_rank = vec![0, 1, 2];
+    after.inserted_ranks = vec![1];
+    after.layers = vec![vec![0], vec![3, 4], vec![2, 1]];
+    after.chains = vec![vec![0, 3, 2], vec![0, 4, 1]];
+
+    assert_eq!(seed.restore(&mut after, 3, &mut work).unwrap(), Some(0));
+    assert_eq!(after.layers, [vec![0], vec![4, 3], vec![1, 2]]);
+}
+
 fn ports<'a>(g: &'a Expanded, work: &mut Work<'_>) -> Ports<'a> {
     Ports {
         source: Face::new(g, false, work).unwrap(),
@@ -225,18 +255,27 @@ fn brute_order(g: &Expanded, order: &Order) -> u64 {
 }
 
 #[test]
-fn packed_rank_counts_match_fenwick_with_shared_ports_at_both_limits() {
-    let mut control = NoopWorkControl;
-    let mut work = Work::new(&mut control);
-    let mut wide = Fenwick::default();
-    wide.reset(64, &mut work).unwrap();
-    let mut planes = [0; 2];
-    let mut narrow = RankCounter::Narrow(&mut planes);
-    for slot in [63, 0, 31, 62, 63, 0, 32, 0, 63, 31] {
-        narrow.insert(slot);
-        wide.insert(slot);
-        for cut in 0..64 {
-            assert_eq!(narrow.greater(cut), wide.greater(cut), "{slot} at {cut}");
+fn rank_counts_keep_shared_ports_across_the_packed_word_limit() {
+    for occurrences in [63, 64, 65, 128] {
+        let mut random = Random(0x5aa1);
+        let segments: Vec<_> = (0..occurrences)
+            .map(|_| {
+                let source = random.below(3) as u32;
+                let target = 3 + random.below(3) as u32;
+                let source_port = [0.0, 2.0][random.below(2)];
+                (source, target, source_port, 0.0, 1.0)
+            })
+            .collect();
+        let (g, nodes) = graph(&[3, 3], &segments);
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let ports = ports(&g, &mut work);
+        let (mut order, ..) = initial_order(&g, &nodes, &ports, &mut work).unwrap();
+        for swap in [0, 1, 3, 4] {
+            order.swap(swap, &ports);
+            let exact = brute_order(&g, &order);
+            let measured = crossings(&order, &ports, &mut Fenwick::default(), &mut work);
+            assert_eq!(measured.unwrap(), exact, "{occurrences} occurrences");
         }
     }
 }

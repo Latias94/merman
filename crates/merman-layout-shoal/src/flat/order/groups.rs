@@ -1,5 +1,5 @@
 use super::{Expanded, Place, numeric_cmp};
-use crate::work::{LayoutResult, Work, filled, push};
+use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{GroupId, LayoutError, WorkError};
 
 const UNSEEN: usize = usize::MAX;
@@ -65,6 +65,7 @@ impl Mean {
 
 pub(super) struct Groups<'a> {
     pub(super) owner: Vec<Option<GroupId>>,
+    mixed: Vec<bool>,
     parents: &'a [Option<GroupId>],
     active: Vec<usize>,
     touched: Vec<usize>,
@@ -118,9 +119,20 @@ impl<'a> Groups<'a> {
                 owner[vertex as usize] = common;
             }
         }
+        work.charge(g.layers.len())?;
+        let mut mixed = reserved(g.layers.len())?;
+        for row in &g.layers {
+            work.visit(row.len())?;
+            mixed.push(row.first().is_some_and(|&first| {
+                row[1..]
+                    .iter()
+                    .any(|&id| owner[id as usize] != owner[first as usize])
+            }));
+        }
         work.charge(parents.len())?;
         Ok(Self {
             owner,
+            mixed,
             parents,
             active: filled(parents.len(), UNSEEN)?,
             touched: Vec::new(),
@@ -129,6 +141,10 @@ impl<'a> Groups<'a> {
             means: Vec::new(),
             stack: Vec::new(),
         })
+    }
+
+    pub(super) fn needs_tree(&self, rank: usize) -> bool {
+        self.mixed[rank]
     }
 
     fn block(&mut self, mut group: Option<GroupId>, work: &mut Work<'_>) -> LayoutResult<usize> {
@@ -160,6 +176,7 @@ impl<'a> Groups<'a> {
 
     pub(super) fn arrange(
         &mut self,
+        rank: usize,
         row: &mut [u32],
         place: &[Place],
         key: impl Fn(usize) -> f64,
@@ -167,6 +184,22 @@ impl<'a> Groups<'a> {
     ) -> LayoutResult<bool> {
         if row.len() < 2 {
             return Ok(false);
+        }
+        if !self.needs_tree(rank) {
+            // A rank entirely inside one scope is a single sibling list. The nesting
+            // contributes no ordering decision, so keep the same keys and stable ties.
+            let cmp = |&a: &u32, &b: &u32| {
+                let (a, b) = (a as usize, b as usize);
+                numeric_cmp(key(a), key(b)).then(place[a].pos.cmp(&place[b].pos))
+            };
+            work.visit(row.len() - 1)?;
+            if row.is_sorted_by(|a, b| !cmp(a, b).is_gt()) {
+                return Ok(false);
+            }
+            work.charge_sort(row.len())?;
+            row.sort_unstable_by(cmp);
+            work.check()?;
+            return Ok(true);
         }
         if self.children.is_empty() {
             push(&mut self.children, Vec::new())?;
@@ -198,13 +231,25 @@ impl<'a> Groups<'a> {
             if !total.sum.is_finite() {
                 return Err(WorkError::ArithmeticOverflow.into());
             }
-            work.charge_sort(children.len())?;
-            children.sort_unstable_by(|&a, &b| {
+            let compare = |&a: &Item, &b: &Item| {
                 let (a, b) = (summary(a), summary(b));
                 numeric_cmp(a.sum / a.count as f64, b.sum / b.count as f64)
                     .then(a.first.cmp(&b.first))
-            });
-            work.check()?;
+            };
+            match children.as_mut_slice() {
+                [] | [_] => {}
+                [a, b] => {
+                    work.visit(1)?;
+                    if compare(a, b).is_gt() {
+                        std::mem::swap(a, b);
+                    }
+                }
+                children => {
+                    work.charge_sort(children.len())?;
+                    children.sort_unstable_by(compare);
+                    work.check()?;
+                }
+            }
             self.means[block] = total;
         }
         push(&mut self.stack, Item::Group(0))?;

@@ -398,17 +398,28 @@ fn order_component(
     {
         return Ok(crossings);
     }
-    let mut crossings = if c.boundaries || c.pinned {
+    let crossings = if c.boundaries || c.pinned {
         order::constrained(expanded, c, None, options, work)?
     } else {
         order::reduce(expanded, &c.nodes, options, work)?
     };
+    order_exterior(expanded, c, orientation, options, crossings, work)
+}
+
+fn order_exterior(
+    expanded: &mut Expanded,
+    c: &Component,
+    orientation: &acyclic::Orientation,
+    options: &Options,
+    crossings: u64,
+    work: &mut Work<'_>,
+) -> LayoutResult<u64> {
     if options.cycle_policy == crate::CyclePolicy::HybridAdaptive
         && !c.boundaries
         && !c.pinned
         && !c.group_proxies
     {
-        crossings = order::reserve_exterior_lanes(expanded, c, orientation, crossings, work)?;
+        return order::reserve_exterior_lanes(expanded, c, orientation, crossings, work);
     }
     Ok(crossings)
 }
@@ -604,6 +615,59 @@ pub(crate) fn run_with_detail(
     run_packed(graph, options, g, detail, None, work).map(|(drawing, _)| drawing)
 }
 
+pub(crate) fn longitudinal_width_floor(
+    graph: &Graph,
+    options: &Options,
+    target: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<f64> {
+    if !graph.rank_constraints.is_empty() || graph.nodes.len() < 2 {
+        return Ok(0.0);
+    }
+    work.visit(graph.nodes.len())?;
+    if graph.nodes.iter().map(|node| node.size.width).sum::<f64>() <= target {
+        return Ok(0.0);
+    }
+    let (components, _) = validate::partition(graph, options, false, work)?;
+    let mut floor = 0.0_f64;
+    for component in components {
+        let nodes = &component.nodes;
+        let links = &component.links;
+        let orientation = boundary::orient(nodes, links, component.boundaries, options, work)?;
+        let oriented = |i: usize| {
+            let link = links[i];
+            if orientation.reversed[i] {
+                link.flipped()
+            } else {
+                link
+            }
+        };
+        let outgoing = Csr::new(
+            nodes.len(),
+            (0..links.len()).map(|i| oriented(i).from),
+            work,
+        )?;
+        work.charge(nodes.len())?;
+        let mut depth = crate::work::filled(nodes.len(), 0.0_f64)?;
+        // Every oriented edge separates its two real bands. Flat rank compaction
+        // can shorten a straight run but cannot reverse a predecessor/successor pair.
+        // A chain's bodies alone therefore bound the width for either spacing trial.
+        for vertex in orientation.topo {
+            work.visit(1)?;
+            let i = vertex as usize;
+            let width = nodes[i].size.width;
+            let end = (depth[i] + width).next_down().max(width);
+            floor = floor.max(end);
+            for &edge in outgoing.at(vertex) {
+                work.visit(1)?;
+                let next = oriented(edge as usize).to as usize;
+                depth[next] = depth[next].max(end);
+            }
+        }
+    }
+    Ok(floor)
+}
+
 pub(crate) fn fold(
     graph: &Graph,
     options: &Options,
@@ -612,7 +676,10 @@ pub(crate) fn fold(
     detail: crate::LayoutDetail,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<LayoutOutput>> {
-    if !graph.groups.is_empty() || !matches!(graph.direction, Direction::Down | Direction::Up) {
+    if !graph.groups.is_empty()
+        || !matches!(graph.direction, Direction::Down | Direction::Up)
+        || !fan::may_fold(graph, work)?
+    {
         return Ok(None);
     }
     run_packed(graph, options, g, detail, Some(max_width), work)
@@ -737,6 +804,7 @@ fn solve_component(
 ) -> LayoutResult<(component_cache::LocalLayout, bool)> {
     let editor_choice = work.editor_choice;
     let mut restored_labels = Vec::new();
+    let mut prior_order: Option<order::CaptionOrder> = None;
     let ranking = expand::Ranking::new(c, &local, work)?;
     let orientation = &ranking.orientation;
     let reversed = orientation
@@ -746,7 +814,16 @@ fn solve_component(
         .count();
     loop {
         expand::build(c, &ranking, graph, &local, (&restored_labels, &[]), work, g)?;
-        let crossings = order_component(g, c, orientation, graph, &local, work)?;
+        let seeded = match prior_order.take() {
+            Some(prior) => prior.restore(g, c.nodes.len(), work)?,
+            None => None,
+        };
+        let crossings = if let Some(seed) = seeded {
+            g.exterior_lanes.clear();
+            order_exterior(g, c, orientation, &local, seed, work)?
+        } else {
+            order_component(g, c, orientation, graph, &local, work)?
+        };
         let dummies = g.rank.len() - c.nodes.len();
         let fallbacks = g.direct.iter().filter(|&&direct| direct).count();
         let ranks = if options.capture_node_ranks {
@@ -797,6 +874,15 @@ fn solve_component(
             match placement {
                 label_place::Placement::Placed => {}
                 label_place::Placement::Restore(gaps) if restored_labels.is_empty() => {
+                    work.visit(c.nodes.len())?;
+                    if c.constraints.is_empty()
+                        && c.nodes
+                            .iter()
+                            .all(|node| node.effective_order_hint().is_none())
+                    {
+                        prior_order =
+                            order::CaptionOrder::capture(g, c.nodes.len(), crossings, work)?;
+                    }
                     restored_labels = gaps;
                     work.editor_choice = editor_choice;
                     continue;

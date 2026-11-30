@@ -24,6 +24,7 @@ use hierarchy::Hierarchy;
 use solve::Frame;
 use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 struct Pass<'a> {
     graph: &'a Graph,
@@ -375,6 +376,7 @@ impl Frames {
         if proxy_crossings
             .is_some_and(|proxy| crossings > proxy.saturating_add(proxy / 2).saturating_add(4))
         {
+            let started = work.completed();
             let alternative = self.consider(
                 independent,
                 first,
@@ -386,10 +388,12 @@ impl Frames {
             if let Some(alternative) = alternative {
                 *drawing = alternative;
                 baseline = independent;
+                work.retain_trial_room_after_progress(started);
             }
         }
         let mut port_keys: Option<Vec<Option<f64>>> = None;
         for _ in 0..first.hierarchy.depth.min(4) {
+            let started = work.completed();
             let crossings = drawing.output.stats.routed_crossings;
             if crossings == 0 {
                 break;
@@ -413,6 +417,7 @@ impl Frames {
                 if let Some(alternative) = alternative {
                     *drawing = alternative;
                     port_keys = outer;
+                    work.retain_trial_room_after_progress(started);
                     continue;
                 }
             }
@@ -437,6 +442,7 @@ pub(super) struct Topology {
     sides: Vec<Side>,
     root_returns: Option<Vec<bool>>,
     lane_order_cache: RefCell<OrderCache>,
+    ordinal_order: RefCell<Option<(Options, OrderedHints)>>,
 }
 
 impl Topology {
@@ -448,7 +454,50 @@ impl Topology {
             sides,
             root_returns,
             lane_order_cache: RefCell::default(),
+            ordinal_order: RefCell::new(None),
         })
+    }
+
+    fn order(
+        &self,
+        graph: &Graph,
+        options: &Options,
+        expanded: &mut Expanded,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<OrderedHints> {
+        let mut order_options = *options;
+        let ordinal = self.root_returns.is_some();
+        if ordinal {
+            // The ordinal proxy uses measured boxes and contacts without solving coordinates.
+            // Its nodes and edges survive a width retry, which changes only group padding
+            // and these two spacing values. The direction change creates a new topology.
+            order_options.spacing.node = 0.0;
+            order_options.spacing.rank = 0.0;
+            if let Some((options, hints)) = self.ordinal_order.borrow().as_ref()
+                && *options == order_options
+            {
+                work.check()?;
+                return Ok(hints.clone());
+            }
+        }
+        let (hints, by_editor) = work.capture_editor_choice(|work| {
+            pre_order::ordered(
+                graph,
+                &self.hierarchy,
+                &order_options,
+                (&self.sides, self.root_returns.as_deref()),
+                expanded,
+                work,
+            )
+        })?;
+        let result = OrderedHints {
+            hints: hints.map(Rc::new),
+            by_editor,
+        };
+        if ordinal {
+            *self.ordinal_order.borrow_mut() = Some((order_options, result.clone()));
+        }
+        Ok(result)
     }
 }
 
@@ -463,10 +512,15 @@ pub(super) fn run(
         .finish(graph, options, &topology, expanded, work)
 }
 
+#[derive(Clone, Default)]
+struct OrderedHints {
+    hints: Option<Rc<pre_order::Hints>>,
+    by_editor: bool,
+}
+
 struct InitialOrder {
     refine_ports: bool,
-    ordered: Option<pre_order::Hints>,
-    ordered_by_editor: bool,
+    ordered: OrderedHints,
     no_keys: Vec<Option<f64>>,
     no_hints: Vec<Option<f64>>,
 }
@@ -488,10 +542,11 @@ impl InitialOrder {
             ordered_by_editor: false,
             lane_order_cache: Some(&topology.lane_order_cache),
         };
+        let hints = self.ordered.hints.as_deref();
         let first = Pass {
-            items: self.ordered.as_ref().map_or(&self.no_keys, |h| &h.items),
-            ports: self.ordered.as_ref().map_or(&self.no_hints, |h| &h.ports),
-            ordered_by_editor: self.ordered.is_some() && self.ordered_by_editor,
+            items: hints.map_or(&self.no_keys, |h| &h.items),
+            ports: hints.map_or(&self.no_hints, |h| &h.ports),
+            ordered_by_editor: hints.is_some() && self.ordered.by_editor,
             ..independent
         };
         (first, independent)
@@ -524,19 +579,10 @@ impl Prepared {
                 .len()
                 .saturating_add(graph.rank_constraints.len())
                 <= options.caps.max_ordered_compound_edges;
-        let (ordered, ordered_by_editor) = if refine_ports {
-            work.capture_editor_choice(|work| {
-                pre_order::ordered(
-                    graph,
-                    hierarchy,
-                    options,
-                    (&topology.sides, topology.root_returns.as_deref()),
-                    expanded,
-                    work,
-                )
-            })?
+        let ordered = if refine_ports {
+            topology.order(graph, options, expanded, work)?
         } else {
-            (None, false)
+            OrderedHints::default()
         };
         let item_count = graph
             .nodes
@@ -551,7 +597,6 @@ impl Prepared {
         let order = InitialOrder {
             refine_ports,
             ordered,
-            ordered_by_editor,
             no_keys: filled(item_count, None)?,
             no_hints: filled(hierarchy.borders.len(), None)?,
         };
@@ -619,7 +664,11 @@ impl Prepared {
                         drawing,
                         width_limit,
                         (&first, &independent),
-                        order.ordered.as_ref().map(|hints| hints.flat_crossings),
+                        order
+                            .ordered
+                            .hints
+                            .as_deref()
+                            .map(|hints| hints.flat_crossings),
                         expanded,
                         trial,
                     )?;

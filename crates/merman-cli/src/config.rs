@@ -360,6 +360,7 @@ fn renderer_from_config(
         environment,
         layout: LayoutOptions::default()
             .with_adaptation_if_supported(render.adaptation)
+            .with_fold_wide_ranks(render.adaptation == merman::svg::LayoutAdaptation::FitWidth)
             .with_container_size(
                 render.container_width.unwrap_or(800.0),
                 render.container_height.unwrap_or(600.0),

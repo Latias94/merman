@@ -175,6 +175,45 @@ fn candidates(
             }
         })
     };
+    let mut tight = wrapped;
+    tight.spacing.node *= 0.5;
+    tight.spacing.rank *= 0.75;
+    let can_turn = allow_turn
+        && max_width < turn_breakpoint
+        && matches!(graph.direction, Direction::Right | Direction::Left);
+    if can_turn && graph.groups.is_empty() && graph.lane_order.is_empty() {
+        let floor = flat::longitudinal_width_floor(graph, &wrapped, max_width, work)?;
+        if floor > max_width {
+            let mut turned = copy_graph(graph, work)?;
+            turn_down(&mut turned, &wrapped, work)?;
+            let turned = Rc::new(turned);
+            let mut vertical = wrapped;
+            vertical.group_policy.inherit_crossed_direction = false;
+            // The authored axis cannot fit. Target width directly on the new cross axis.
+            // Preserving rank spacing keeps the original marker and caption runway budget.
+            vertical.spacing.node = tight.spacing.node;
+            match solve(Some(&turned), &vertical, None, expanded, work) {
+                Ok((drawing, editor_choice)) if drawing.width() < floor => {
+                    let trial = WidthTrial {
+                        options: vertical,
+                        turned: true,
+                        ..original
+                    };
+                    let mut best = WidthSolution {
+                        drawing,
+                        trial,
+                        editor_choice,
+                    };
+                    if fold_wide_ranks && best.drawing.width() > max_width {
+                        try_fold(&mut best, &turned, trial, expanded, max_width, detail, work)?;
+                    }
+                    return Ok(best);
+                }
+                Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
     let topology = prepare(graph, &wrapped, work)?;
     let (drawing, editor_choice) = solve(None, &wrapped, topology.as_ref(), expanded, work)?;
     let mut best = WidthSolution {
@@ -185,17 +224,12 @@ fn candidates(
     if best.drawing.width() <= max_width {
         return Ok(best);
     }
-
-    let mut tight = wrapped;
-    tight.spacing.node *= 0.5;
-    tight.spacing.rank *= 0.75;
     let compact = if graph.groups.is_empty() {
         solve(None, &tight, topology.as_ref(), expanded, work)
     } else {
         let mut compact = copy_graph(graph, work)?;
         tighten_groups(&mut compact, work)?;
-        // Tightening changes only padding and spacing. Topology owns the validated
-        // hierarchy and semantic port sides, which are the same for both widths.
+        // Tightening only changes padding and spacing, so retain the same hierarchy and sides.
         solve(
             Some(&Rc::new(compact)),
             &tight,
@@ -214,10 +248,7 @@ fn candidates(
         return Ok(best);
     }
 
-    if allow_turn
-        && max_width < turn_breakpoint
-        && matches!(graph.direction, Direction::Right | Direction::Left)
-    {
+    if can_turn {
         drop(topology);
         let mut turned = copy_graph(graph, work)?;
         turn_down(&mut turned, &wrapped, work)?;
