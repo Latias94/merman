@@ -388,6 +388,103 @@ fn fit_width_stacks_linked_groups_and_preserves_local_rows_and_ports() {
 }
 
 #[test]
+fn fit_width_turns_only_folded_point_junction_ports() {
+    for (source, target, down, up) in [
+        (Side::Right, Side::Left, Side::Bottom, Side::Top),
+        (Side::Left, Side::Right, Side::Top, Side::Bottom),
+    ] {
+        let mut entry = edge(0, 1, source, target);
+        entry.source_port = PortSideHint::FixedOffset {
+            side: source,
+            offset: 7.0,
+        };
+        let mut middle = edge(1, 2, source, target);
+        middle.target_port = PortSideHint::FixedOffset {
+            side: target,
+            offset: 0.0,
+        };
+        let mut exit = edge(2, 3, source, target);
+        exit.end_marker = crate::MarkerMetrics {
+            length: 6.0,
+            width: 4.0,
+        };
+        let graph = Graph {
+            direction: Direction::Right,
+            nodes: vec![
+                node(0, None),
+                NodeSpec::new(Size::default(), 1),
+                NodeSpec::new(Size::default(), 2),
+                NodeSpec::new(
+                    Size {
+                        width: 8.0,
+                        height: 8.0,
+                    },
+                    3,
+                ),
+                node(4, None),
+            ],
+            edges: vec![entry, middle, exit, edge(3, 4, source, target)],
+            ..Default::default()
+        };
+        let junctions = [NodeId(1), NodeId(2), NodeId(3)];
+        let solve = |width_policy| {
+            layout_with_placement_hints(
+                &graph,
+                PlacementHints {
+                    junctions: &junctions,
+                    ..Default::default()
+                },
+                &Options {
+                    width_policy,
+                    routing: RoutingStyle::Orthogonal,
+                    ..Default::default()
+                },
+                &mut NoopWorkControl,
+            )
+            .unwrap()
+        };
+        let fit_width = |max_width| crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: false,
+        };
+        let natural = solve(crate::WidthPolicy::Natural);
+        assert!(
+            natural
+                .edges
+                .iter()
+                .all(|edge| edge.ports == (source, target))
+        );
+        assert_eq!(solve(fit_width(natural.bounds.width + 1.0)), natural);
+
+        let fitted = solve(fit_width(140.0));
+        assert_eq!(fitted.edges[0].ports, (source, up));
+        assert_eq!(fitted.edges[1].ports, (down, up));
+        assert_eq!(fitted.edges[2].ports, (down, target));
+        assert_eq!(fitted.edges[3].ports, (source, target));
+        let start = at(fitted.edges[0].points[0]);
+        assert!(face(start, fitted.nodes[0], source));
+        assert_eq!(start.y, fitted.nodes[0].center().y + 7.0);
+        let marked = at(*fitted.edges[2].points.last().unwrap());
+        assert!(face(marked, fitted.nodes[3], target));
+
+        let [first, second] = [fitted.nodes[1].center(), fitted.nodes[2].center()];
+        let shaft = &fitted.edges[1].points;
+        assert_eq!(at(shaft[0]), first);
+        assert_eq!(at(*shaft.last().unwrap()), second);
+        let sign = normal(down).1 as f64;
+        assert!(sign * (second.y - first.y) > 0.0);
+        assert!(shaft.iter().all(|point| point.x == first.x));
+        assert!(
+            shaft
+                .windows(2)
+                .all(|pair| sign * (pair[1].y - pair[0].y) >= 0.0)
+        );
+    }
+}
+
+#[test]
 fn fit_width_counts_the_routed_overhang_and_discards_unused_margins() {
     let mut graph = Graph {
         direction: Direction::Right,

@@ -255,6 +255,7 @@ struct Placement<'a> {
     placed: Vec<bool>,
     incidence: Vec<Incidence>,
     occupied: Occupied,
+    folded_junction_edges: Vec<usize>,
 }
 
 impl Placement<'_> {
@@ -481,6 +482,18 @@ impl Placement<'_> {
                 * self
                     .occupied
                     .stride(there, axis, sign, &self.blocks, work)?;
+        }
+        if stacked
+            && fold == Fold::Rows
+            && link.items == link.ends
+            && link
+                .items
+                .into_iter()
+                .any(|item| self.junctions.get(item) == Some(&true))
+            && let Some(edge) = link.edge
+        {
+            work.charge(1)?;
+            push(&mut self.folded_junction_edges, edge)?;
         }
         self.put(to, there, work)
     }
@@ -1086,6 +1099,7 @@ pub(super) struct PlacedGrid {
     node_ranks: Vec<u32>,
     xs: Tracks,
     row_captions: Vec<CaptionGap>,
+    pub(super) folded_junction_edges: Vec<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -1112,6 +1126,7 @@ fn measure_placement(
         placed: filled(count, false)?,
         incidence: filled(count, Incidence::default())?,
         occupied: Occupied::default(),
+        folded_junction_edges: Vec::new(),
     };
     let fit_limit = if let WidthPolicy::FitWidth { max_width, .. } = options.width_policy {
         let mut max_node = 0.0_f64;
@@ -1191,6 +1206,7 @@ fn measure_placement(
         node_ranks,
         xs,
         row_captions,
+        folded_junction_edges: placement.folded_junction_edges,
     })
 }
 
@@ -1273,6 +1289,7 @@ pub(super) fn fit(
                 node_ranks: Vec::new(),
                 xs: Tracks::default(),
                 row_captions: Vec::new(),
+                folded_junction_edges: Vec::new(),
             },
             work,
         );
@@ -1381,6 +1398,7 @@ pub(super) fn materialize(
         node_ranks,
         xs,
         row_captions,
+        ..
     } = placed;
     let mut drawing = LayoutOutput {
         direction: graph.direction,

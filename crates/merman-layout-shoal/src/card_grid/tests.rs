@@ -133,6 +133,76 @@ fn mixed_scopes_use_requested_columns_for_each_item_kind() {
 }
 
 #[test]
+fn natural_mixed_scope_packs_a_card_column_beside_a_dominant_boundary() {
+    let mut graph = cards(5);
+    let mut group = GroupSpec::new(0);
+    group.min_size = Size {
+        width: 520.0,
+        height: 320.0,
+    };
+    graph.groups.push(group);
+    for node in &mut graph.nodes[3..] {
+        node.parent = Some(GroupId(0));
+    }
+    for (from, to) in [(0, 3), (4, 2)] {
+        let mut relation = edge(from, to);
+        relation.label = Some(Size {
+            width: 90.0,
+            height: 20.0,
+        });
+        graph.edges.push(relation);
+    }
+    let options = Options {
+        capture_node_ranks: true,
+        ..Options::default()
+    };
+    let layout =
+        |options, hints| layout_with_hints(&graph, options, hints, &mut NoopWorkControl).unwrap();
+    let hints = CardGridOptions::default();
+    let stacked = layout(&options, hints);
+    let compact = layout(&options, hints.compact_mixed_scopes(true));
+    assert!(compact.bounds.height < stacked.bounds.height);
+    assert_eq!(&compact.node_ranks[..3], &[0, 1, 2]);
+    let boundary = compact.groups[0].rect;
+    for card in &compact.nodes[..3] {
+        assert!(card.x + card.width + 90.0 < boundary.x);
+        assert!(card.y > boundary.y);
+        assert!(card.y + card.height < boundary.y + boundary.height);
+    }
+    for (route, card) in compact.edges.iter().zip([0, 2]) {
+        assert!(route.points.iter().any(|point| point.x == boundary.x));
+        assert!(route.points.windows(2).all(|leg| {
+            compact.nodes[..3]
+                .iter()
+                .enumerate()
+                .all(|(index, &wall)| index == card || !crosses(wall, [leg[0], leg[1]]))
+        }));
+    }
+
+    for (cards, boundaries) in [(true, false), (false, true)] {
+        let explicit =
+            CardGridOptions::with_column_limits(Some(2), Some(1)).prefer_columns(cards, boundaries);
+        assert_eq!(
+            layout(&options, explicit),
+            layout(&options, explicit.compact_mixed_scopes(true))
+        );
+    }
+    let fit = Options {
+        width_policy: WidthPolicy::FitWidth {
+            max_width: 480.0,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..options
+    };
+    assert_eq!(
+        layout(&fit, hints),
+        layout(&fit, hints.compact_mixed_scopes(true))
+    );
+}
+
+#[test]
 fn automatic_marker_leaves_room_for_a_fixed_contact_at_the_adjacent_corner() {
     let mut graph = cards(3);
     graph.nodes[0].anchor_y = Some(1.0);
