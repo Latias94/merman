@@ -344,6 +344,7 @@ pub(super) fn wrap_svg_line_uax14<'a>(
     while index < breaks.len() {
         probe.reset();
         let mut measured_end = start;
+        let mut first_break = None;
         let mut fitting = None;
         for (candidate, cut) in breaks.iter().enumerate().skip(index) {
             checkpoint().ok()?;
@@ -352,11 +353,12 @@ pub(super) fn wrap_svg_line_uax14<'a>(
             }
             let tail = &text[measured_end..cut.visible_end];
             let (natural, selected) = probe.push_break_candidate(tail, cut.kind)?;
+            first_break.get_or_insert(candidate);
             if selected <= limit {
                 fitting = Some(candidate);
             }
             if natural > limit {
-                fitting.get_or_insert(candidate);
+                fitting = fitting.or(first_break);
                 break;
             }
             measured_end = cut.visible_end;
@@ -380,7 +382,40 @@ pub(super) fn wrap_svg_line_uax14<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::{TextMetrics, measurement::TrustedMeasurementQuery};
+    use crate::text::{
+        DeterministicTextMeasurer, TextMetrics, measurement::TrustedMeasurementQuery,
+    };
+
+    #[test]
+    fn svg_uax14_uses_first_soft_break_when_visible_hyphen_overflows() {
+        struct ComputedLengthOnly<'a>(&'a DeterministicTextMeasurer);
+
+        impl TextMeasurer for ComputedLengthOnly<'_> {
+            fn measure(&self, _text: &str, _style: &TextStyle) -> TextMetrics {
+                panic!("SVG wrapping must use computed length")
+            }
+
+            fn measure_svg_text_computed_length_px(&self, text: &str, style: &TextStyle) -> f64 {
+                self.0.measure_svg_text_computed_length_px(text, style)
+            }
+        }
+
+        let builtin = DeterministicTextMeasurer::default();
+        let style = TextStyle::default();
+        let natural = builtin.measure_svg_text_computed_length_px("inter\u{00ad}", &style);
+        let selected = builtin.measure_svg_text_computed_length_px("inter-", &style);
+        assert!(natural < selected);
+        for measurer in [&builtin as &dyn TextMeasurer, &ComputedLengthOnly(&builtin)] {
+            let rows = wrap_svg_line_uax14(
+                measurer,
+                &style,
+                "inter\u{00ad}nationalization",
+                natural.midpoint(selected),
+            )
+            .unwrap();
+            assert_eq!(rows, ["inter-", "nationalization"]);
+        }
+    }
 
     #[test]
     fn builtin_svg_word_wrapping_streams_long_grapheme_labels() {
