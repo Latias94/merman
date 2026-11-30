@@ -44,4 +44,8 @@ impl GitGraphNativeStyle {
     pub(super) fn slot(&self, branch: i64) -> usize {
         branch.rem_euclid(self.data.ink.len() as i64) as usize
     }
+
+    pub(super) fn tag_stroke_clearance(&self) -> f64 {
+        (self.stroke_width + self.connector_width) / 2.0
+    }
 }
