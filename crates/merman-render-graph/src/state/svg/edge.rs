@@ -15,7 +15,7 @@ use merman_render_core::{
     svg_edge_parity::{
         curve::interpolated_path_d,
         edge_label_geometry::position_edge_label,
-        edge_path::{maybe_fix_corners, render_path, write_neo_edge_mask},
+        edge_path::{maybe_fix_corners, render_path, write_metered_neo_edge_mask},
         line_hops::rewrite_style_after_line_hop,
         svg_path_length_from_d,
     },
@@ -1076,16 +1076,16 @@ fn write_state_edge_path(
         #[cfg(not(feature = "layout-shoal"))]
         let length: Option<f64> = None;
         if let Some(length) = length.or_else(|| svg_path_length_from_d(base_d)) {
-            write_neo_edge_mask(
+            write_metered_neo_edge_mask(
                 original_style,
                 length,
-                None,
-                arrow_type_end,
+                [None, arrow_type_end],
                 classes
                     .split_whitespace()
                     .any(|class| class == "edge-pattern-dashed"),
                 false,
-            );
+                work_meter,
+            )?;
         }
     }
     original_style.push_str(if ctx.uses_canonical_routes() {

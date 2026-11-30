@@ -168,25 +168,14 @@ pub(super) fn path_style(
     work.charge_emit_work(plan.source_style.len())?;
     let mut style = String::new();
     if let Some(length) = paint.initial_length {
-        // The Neo dotted mask can expand linearly with physical path length.
-        let units = if plan.dotted {
-            (length / 4.0).max(0.0) as usize
-        } else {
-            1
-        };
-        work.charge_emit_work(
-            units
-                .checked_mul(4)
-                .ok_or_else(|| work.arithmetic_overflow())?,
-        )?;
-        edge_path::write_neo_edge_mask(
+        edge_path::write_metered_neo_edge_mask(
             &mut style,
             length,
-            plan.legacy_marker_name(true, marker_style),
-            plan.legacy_marker_name(false, marker_style),
+            [true, false].map(|start| plan.legacy_marker_name(start, marker_style)),
             plan.dotted,
             false,
-        );
+            work,
+        )?;
     }
     style.push_str(&plan.source_style);
     style.push(';');

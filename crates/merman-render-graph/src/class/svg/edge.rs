@@ -841,16 +841,21 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             if let Some(length) = length
                 .or_else(|| merman_render_core::svg_edge_parity::svg_path_length_from_d(paint_d))
             {
-                merman_render_core::svg_edge_parity::edge_path::write_neo_edge_mask(
+                merman_render_core::svg_edge_parity::edge_path::write_metered_neo_edge_mask(
                     &mut edge_style_buf,
                     length,
-                    relation.and_then(|rel| class_arrow_type_for_relation_end(rel.relation.type1)),
-                    relation.and_then(|rel| class_arrow_type_for_relation_end(rel.relation.type2)),
+                    [
+                        relation
+                            .and_then(|rel| class_arrow_type_for_relation_end(rel.relation.type1)),
+                        relation
+                            .and_then(|rel| class_arrow_type_for_relation_end(rel.relation.type2)),
+                    ],
                     edge_class_buf
                         .split_whitespace()
                         .any(|class| class == "edge-pattern-dashed"),
                     false,
-                );
+                    ctx.work_meter,
+                )?;
             }
         }
         if uses_canonical_routes {

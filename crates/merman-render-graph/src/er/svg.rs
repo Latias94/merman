@@ -1399,14 +1399,14 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                     svg_path_length_from_d(&original_d)
                 };
                 if let Some(length) = length {
-                    edge_path::write_neo_edge_mask(
+                    edge_path::write_metered_neo_edge_mask(
                         &mut edge_style,
                         length,
-                        None,
-                        None,
+                        [None, None],
                         is_dashed,
                         false,
-                    );
+                        options.work_meter,
+                    )?;
                 }
             }
             if !uses_canonical_routes {

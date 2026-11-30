@@ -1023,14 +1023,14 @@ pub fn render_requirement_diagram_svg_model(
             && look == "neo"
             && let Some(length) = svg_path_length_from_d(d)
         {
-            edge_path::write_neo_edge_mask(
+            edge_path::write_metered_neo_edge_mask(
                 &mut masked_style,
                 length,
-                None,
-                None,
+                [None, None],
                 !is_contains,
                 false,
-            );
+                options.work_meter,
+            )?;
         }
         masked_style.push_str(style);
         let hopped_d = hop_paths.get(e.id.as_str()).map(String::as_str);
