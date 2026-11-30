@@ -1,5 +1,6 @@
 #![cfg(feature = "diagram-er")]
 
+use merman_core::presentation::SourcePresentationConfig;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::presentation::{PresentationDiagram, RenderSemanticModel};
 use merman_model::{CancelReason, OperationControl};
@@ -11,12 +12,27 @@ use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use serde_json::{Value, json};
 
 fn parsed(label: &str, config: Value) -> PresentationDiagram {
+    parse_with_engine(MermaidEngine::new(), label, config)
+}
+
+fn parse_with_engine(engine: MermaidEngine, label: &str, config: Value) -> PresentationDiagram {
     let source = format!("---\nconfig: {config}\n---\nerDiagram\nA ||--|| B : \"{label}\"\n");
-    MermaidEngine::new()
+    engine
         .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
         .unwrap()
         .unwrap()
         .into_presentation()
+}
+
+fn sanitizer_host(remove_style: bool) -> MermaidEngine {
+    let engine = MermaidEngine::new();
+    if remove_style {
+        engine.with_site_config(SourcePresentationConfig::from_value(json!({
+            "dompurifyConfig": {"FORBID_ATTR": ["style"]},
+        })))
+    } else {
+        engine
+    }
 }
 
 #[test]
@@ -78,12 +94,9 @@ fn er_relationship_native_admission_observes_svg_and_sanitizer_removals() {
             (false, false, false),
             (true, true, false),
         ] {
-            let mut config = json!({"layout": "swimlane", "htmlLabels": html});
-            if remove_style {
-                config["dompurifyConfig"] = json!({"FORBID_ATTR": ["style"]});
-            }
+            let config = json!({"layout": "swimlane", "htmlLabels": html});
             let label = format!("<span style='{style}'>AAAA</span>");
-            let source = parsed(&label, config);
+            let source = parse_with_engine(sanitizer_host(remove_style), &label, config);
             assert_eq!(
                 unsupported_native_html_style(&source, &OperationControl::new())
                     .unwrap()
@@ -131,22 +144,20 @@ fn er_relationship_native_admission_observes_svg_and_sanitizer_removals() {
 #[test]
 fn er_grid_native_admission_uses_the_relationship_label_rect_html_mode() {
     let label = "<span style='letter-spacing:20px'>AAAA</span>";
-    for (label, overrides, retained) in [
-        (label, json!({}), true),
-        (label, json!({"htmlLabels": false}), false),
-        (
-            label,
-            json!({"dompurifyConfig": {"FORBID_ATTR": ["style"]}}),
-            false,
-        ),
+    for (label, overrides, remove_style, retained) in [
+        (label, json!({}), false, true),
+        (label, json!({"htmlLabels": false}), false, false),
+        (label, json!({}), true, false),
         (
             "<span style='letter-spacing:20px'></span>",
             json!({}),
+            false,
             false,
         ),
         (
             "<i class='fas fa-cog' style='letter-spacing:20px'></i>",
             json!({}),
+            false,
             true,
         ),
     ] {
@@ -155,7 +166,7 @@ fn er_grid_native_admission_uses_the_relationship_label_rect_html_mode() {
             unreachable!("test overrides are an object");
         };
         config.as_object_mut().unwrap().extend(overrides);
-        let source = parsed(label, config);
+        let source = parse_with_engine(sanitizer_host(remove_style), label, config);
         let artifact = family::prepare(
             &source,
             &LayoutOptions::default(),

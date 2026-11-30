@@ -139,6 +139,20 @@ pub(super) struct RenderedFormula {
 }
 
 #[cfg(feature = "math")]
+pub(super) fn minimum_serialized_bytes(primitives: usize, path_commands: usize) -> usize {
+    // fit_resolved_ink writes this root with at least one byte per number. Every retained
+    // primitive has a tag name of at least four bytes and these two owned paint declarations.
+    const MIN_ROOT_BYTES: usize = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 0" width="0em" height="0em" style="font-size:inherit!important"></svg>"#.len();
+    const MIN_PRIMITIVE_BYTES: usize =
+        r#"<path style="opacity:0!important;filter:none!important"/>"#.len();
+    // Each structural path command adds at least its one-byte opcode. Glyph outline and raster
+    // payload lengths depend on font resolution, so only the element itself is counted here.
+    MIN_ROOT_BYTES
+        .saturating_add(primitives.saturating_mul(MIN_PRIMITIVE_BYTES))
+        .saturating_add(path_commands)
+}
+
+#[cfg(feature = "math")]
 pub(super) fn render(
     display_list: &ratex_types::DisplayList,
     root_width: f64,

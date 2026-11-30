@@ -26,8 +26,8 @@ fn request(context: NativeFontContext) -> SvgRequest {
     }
 }
 
-fn render(source: &str, request: SvgRequest) -> SvgOutput {
-    match Renderer::new()
+fn render(renderer: &Renderer, source: &str, request: SvgRequest) -> SvgOutput {
+    match renderer
         .render(RenderRequest::svg(source, OperationControl::new(), request))
         .unwrap()
     {
@@ -69,21 +69,26 @@ fn native_requirement_rejects_retained_font_shorthand_before_measurement() {
 #[test]
 fn native_requirement_accepts_removed_styles_svg_labels_and_measured_longhands() {
     let request = request(context());
-    for (config, style) in [
-        (r#"{"htmlLabels":false}"#, "font:italic 48px Cousine"),
+    let renderer = Renderer::new();
+    let with_policy =
+        Renderer::new().with_presentation_engine(merman::MermaidEngine::new().with_site_config(
+            merman::SourcePresentationConfig::from_value(
+                serde_json::json!({"dompurifyConfig": {"FORBID_ATTR": ["style"]}}),
+            ),
+        ));
+    for (renderer, html_labels, style) in [
+        (&renderer, false, "font:italic 48px Cousine"),
+        (&with_policy, true, "font:italic 48px Cousine"),
         (
-            r#"{"htmlLabels":true,"dompurifyConfig":{"FORBID_ATTR":["style"]}}"#,
-            "font:italic 48px Cousine",
-        ),
-        (
-            r#"{"htmlLabels":true}"#,
+            &renderer,
+            true,
             "font-style:italic;font-size:48px;font-family:Cousine",
         ),
     ] {
         let source = format!(
-            "---\nconfig: {config}\n---\nrequirementDiagram\nrequirement r {{\ntext: \"<span style='{style}'>WWWW</span>\"\n}}\n",
+            "---\nconfig: {{\"htmlLabels\":{html_labels}}}\n---\nrequirementDiagram\nrequirement r {{\ntext: \"<span style='{style}'>WWWW</span>\"\n}}\n",
         );
-        let output = render(&source, request.clone());
+        let output = render(renderer, &source, request.clone());
         let entries = output.evidence().measurement().entries();
         assert!(!entries.is_empty());
         assert!(
@@ -99,24 +104,25 @@ fn native_requirement_accepts_removed_styles_svg_labels_and_measured_longhands()
 #[test]
 fn native_requirement_points_share_pixel_geometry_and_relative_sizes_fail_admission() {
     let request = request(context());
+    let renderer = Renderer::new();
     let source = |size| {
         format!(
             "---\nconfig: {{htmlLabels: false, look: classic, themeVariables: {{fontFamily: Cousine, fontSize: 16px}}}}\n---\nrequirementDiagram\nrequirement r {{\ntext: WWWWWWWWWWWW\n}}\nstyle r font-size:{size}\n",
         )
     };
-    let points = render(&source("24pt"), request.clone());
-    let pixels = render(&source("32px"), request.clone());
+    let points = render(&renderer, &source("24pt"), request.clone());
+    let pixels = render(&renderer, &source("32px"), request.clone());
     assert_eq!(
         points.svg().replace("font-size:24pt", "font-size:32px"),
         pixels.svg()
     );
-    let baseline = render(&source("16px"), request.clone());
+    let baseline = render(&renderer, &source("16px"), request.clone());
     assert_ne!(
         points.svg().replace("font-size:24pt", "font-size:16px"),
         baseline.svg()
     );
     for size in ["2em", "125%", "calc(24pt)"] {
-        let error = Renderer::new()
+        let error = renderer
             .render(RenderRequest::svg(
                 &source(size),
                 OperationControl::new(),

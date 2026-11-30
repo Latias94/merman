@@ -1,4 +1,4 @@
-use merman_model::text::decode_mermaid_entity_placeholders;
+use merman_model::text::{decode_mermaid_entity_placeholders, is_xml_1_0_char};
 
 /// Identifies the representation layer of an SVG URI attribute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,9 @@ pub fn prepare_mermaid_navigation_href(
     value: &str,
     security: MermaidNavigationSecurity,
 ) -> Option<SerializedMermaidNavigationHref> {
+    if !value.chars().all(is_xml_1_0_char) {
+        return None;
+    }
     let serialized_before_cleanup = serialize_svg_attribute_value(value);
     let cleaned_serialized = decode_mermaid_entity_placeholders(&serialized_before_cleanup);
 
@@ -85,9 +88,6 @@ pub fn normalize_mermaid_tooltip_attribute(value: &str) -> &str {
 fn serialize_svg_attribute_value(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
-        if !is_xml_1_0_char(ch) {
-            continue;
-        }
         match ch {
             '\n' => out.push_str("&#10;"),
             '\r' => out.push_str("&#13;"),
@@ -100,14 +100,6 @@ fn serialize_svg_attribute_value(value: &str) -> String {
         }
     }
     out
-}
-
-fn is_xml_1_0_char(ch: char) -> bool {
-    matches!(ch, '\u{9}' | '\u{A}' | '\u{D}')
-        || matches!(
-            ch,
-            '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'
-        )
 }
 
 #[cfg(test)]

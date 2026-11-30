@@ -11,6 +11,7 @@
 use std::fmt::{Debug, Formatter};
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
+use std::num::NonZeroU64;
 use std::ops::DerefMut;
 use std::sync::Arc;
 
@@ -29,6 +30,9 @@ use crate::serialize::SerializeContext;
 use crate::stream::{deflate_encode, FilterStreamBuilder};
 use crate::util::{set_colorspace, Deferred, NameExt, SipHashable};
 use crate::Data;
+
+// Preserve gif's existing per-frame RGBA ceiling for direct PDF image callers.
+const MAX_GIF_FRAME_RGBA_BYTES: NonZeroU64 = NonZeroU64::new(50_000_000).unwrap();
 
 /// The number of bits per color component.
 #[derive(Debug, Hash, Eq, PartialEq, Copy, Clone)]
@@ -248,9 +252,10 @@ impl Image {
     pub fn from_gif(data: Data, interpolate: bool) -> Result<Image, String> {
         let hash = data.as_ref().sip_hash();
         let metadata = gif_metadata(data.as_ref())?;
+        let size = metadata.size;
 
         Ok(Self(Arc::new(ImageRepr {
-            inner: Deferred::new(move || decode_gif(data)),
+            inner: Deferred::new(move || decode_gif(data, size)),
             metadata,
             sip: hash,
             interpolate,
@@ -651,16 +656,25 @@ fn decode_jpeg(data: Data) -> Result<Repr, String> {
     }
 }
 
-fn decode_gif(data: Data) -> Result<Repr, String> {
-    let mut decoder = gif::DecodeOptions::new();
-    decoder.set_color_output(gif::ColorOutput::RGBA);
-    let mut decoder = decoder
+fn gif_decode_options() -> gif::DecodeOptions {
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    options.check_frame_consistency(true);
+    options.set_memory_limit(gif::MemoryLimit::Bytes(MAX_GIF_FRAME_RGBA_BYTES));
+    options
+}
+
+fn decode_gif(data: Data, size: (u32, u32)) -> Result<Repr, String> {
+    let mut decoder = gif_decode_options()
         .read_info(data.as_ref())
         .map_err(|e| e.to_string().to_ascii_lowercase())?;
     let first_frame = decoder
         .read_next_frame()
         .map_err(|e| e.to_string())?
-        .ok_or("GIF image seems to be empty".to_string())?;
+        .ok_or_else(|| "GIF image seems to be empty".to_string())?;
+    if (u32::from(first_frame.width), u32::from(first_frame.height)) != size {
+        return Err("GIF first frame dimensions do not match its metadata".to_string());
+    }
 
     let (color_channel, alpha_channel, bits_per_component) =
         handle_u8_image(first_frame.buffer.as_ref(), ColorSpace::RGBA);
@@ -673,13 +687,29 @@ fn decode_gif(data: Data) -> Result<Repr, String> {
 }
 
 fn gif_metadata(data: &[u8]) -> Result<ImageMetadata, String> {
-    let size = imagesize::blob_size(data).map_err(|e| e.to_string().to_ascii_lowercase())?;
+    let mut decoder = gif_decode_options()
+        .read_info(data)
+        .map_err(|e| e.to_string().to_ascii_lowercase())?;
+    let first_frame = decoder
+        .next_frame_info()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "GIF image seems to be empty".to_string())?;
+    let width = u32::from(first_frame.width);
+    let height = u32::from(first_frame.height);
+    let rgba_bytes = u64::from(width) * u64::from(height) * 4;
+    if rgba_bytes == 0 {
+        return Err("GIF first frame must have positive dimensions".to_string());
+    }
+    if rgba_bytes > MAX_GIF_FRAME_RGBA_BYTES.get() {
+        return Err("GIF first frame exceeds the RGBA byte limit".to_string());
+    }
 
     Ok(ImageMetadata {
         // We always decode GIFs using RGBA, see `decode_gif`
         has_alpha: true,
         bits_per_component: BitsPerComponent::Eight,
-        size: (size.width as u32, size.height as u32),
+        // The PDF sample stream contains only the first frame, which can be smaller than the canvas.
+        size: (width, height),
         color_space: ImageColorspace::Rgb,
         icc: None,
     })

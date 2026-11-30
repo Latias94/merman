@@ -698,10 +698,10 @@ style A fill:u\72l(https://example.invalid/image.svg)"#,
 
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 #[test]
-fn cargo_build_script_tracks_external_diagram_changes_and_recovery() {
+fn cargo_build_script_tracks_included_diagram_changes_and_recovery() {
     let temp = TempDir::new().expect("create unique test directory");
     let consumer = temp.path().join("consumer");
-    let diagrams = temp.path().join("shared-diagrams");
+    let diagrams = consumer.join("diagrams");
     fs::create_dir(&consumer).unwrap();
     fs::create_dir(&diagrams).unwrap();
     fs::write(
@@ -711,7 +711,7 @@ fn cargo_build_script_tracks_external_diagram_changes_and_recovery() {
     .unwrap();
     fs::write(
         consumer.join("build.rs"),
-        "fn main() { println!(\"cargo::rerun-if-changed=../shared-diagrams\"); }\n",
+        "fn main() { println!(\"cargo::rerun-if-changed=diagrams\"); }\n",
     )
     .unwrap();
     fs::write(
@@ -719,10 +719,10 @@ fn cargo_build_script_tracks_external_diagram_changes_and_recovery() {
         r#"
 #[cfg_attr(doc, merman_rustdoc::merman(scope = "tree", fail = "keep-source", theme = "default"))]
 pub struct Diagram {
-    /// include_mmd!("../shared-diagrams/architecture.mmd")
+    /// include_mmd!("diagrams/architecture.mmd")
     pub active: u8,
     #[cfg(any())]
-    /// include_mmd!("../shared-diagrams/never-created.mmd")
+    /// include_mmd!("diagrams/never-created.mmd")
     pub disabled: u8,
 }
 "#,
@@ -785,6 +785,37 @@ pub struct Diagram {
     let html = fs::read_to_string(&page).unwrap();
     assert!(html.contains("RESTORED_REVISION"));
     assert_eq!(diagram_svgs(&html).len(), 1);
+}
+
+#[test]
+fn rustdoc_include_diagnostic_keeps_location_without_echoing_source() {
+    let temp = TempDir::new().expect("create unique test directory");
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        "[package]\nname = \"merman-regressions\"\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
+    let marker = "INERT_RUSTDOC_DIAGNOSTIC_FIXTURE";
+    fs::write(temp.path().join("diagram.mmd"), marker).unwrap();
+    let output = rustdoc(
+        temp.path(),
+        r#"
+#[merman_rustdoc::merman(theme = "default")]
+/// include_mmd!("diagram.mmd")
+pub fn invalid_diagram() {}
+"#,
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Mermaid block at doc line 1, column 1"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("failed to render Mermaid diagram #1"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(marker), "{stderr}");
 }
 
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]

@@ -175,17 +175,24 @@ impl GanttDb {
         }
     }
 
-    pub(super) fn set_link(&mut self, ids: &str, link_str: &str) {
-        let mut link_str = link_str.to_string();
-        if self.security_level != "loose" {
-            link_str = merman_markup::url::sanitize_url(&link_str);
-        }
+    pub(super) fn set_link(
+        &mut self,
+        ids: &str,
+        link_str: &str,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
+        let link_str = if self.security_level == "loose" {
+            link_str.to_owned()
+        } else {
+            merman_markup::url::sanitize_url_with_checkpoints(link_str, || control.checkpoint())?
+        };
         for id in ids.split(',') {
             if self.find_task_by_id(id).is_some() {
                 self.links.insert(id.to_string(), link_str.clone());
             }
         }
         self.set_class(ids, "clickable");
+        Ok(())
     }
 
     pub(super) fn set_click_event(

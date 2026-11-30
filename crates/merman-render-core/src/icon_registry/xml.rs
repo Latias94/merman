@@ -20,6 +20,44 @@ const SCOPED_ID_HASH_HEX_LEN: usize = 16;
 const DEFS_OPEN: &str = "<defs>";
 const DEFS_CLOSE: &str = "</defs>";
 
+#[cfg(feature = "icon-svg")]
+pub(super) fn scoped_id_prefix(scope: IconIdScope) -> String {
+    format!("{SCOPED_ID_PREFIX}{:016x}", scope.hash())
+}
+
+pub(super) fn is_idref_list_attribute(name: &str) -> bool {
+    matches!(
+        name,
+        "aria-activedescendant"
+            | "aria-controls"
+            | "aria-describedby"
+            | "aria-details"
+            | "aria-errormessage"
+            | "aria-flowto"
+            | "aria-labelledby"
+            | "aria-owns"
+    )
+}
+
+pub(super) fn is_url_value_attribute(name: &str) -> bool {
+    matches!(
+        name,
+        "background"
+            | "background-image"
+            | "clip-path"
+            | "color-profile"
+            | "cursor"
+            | "fill"
+            | "filter"
+            | "marker"
+            | "marker-end"
+            | "marker-mid"
+            | "marker-start"
+            | "mask"
+            | "stroke"
+    )
+}
+
 /// Structurally admitted icon XML with a bounded internal ID rewrite plan.
 /// Host content still requires the renderer's sanitizer and terminal SVG validation.
 #[doc(hidden)]
@@ -933,17 +971,21 @@ fn fragment_reference_edits(
     maximum: usize,
     pack_index: usize,
 ) -> Result<Vec<SemanticEdit>, IconRegistryBuildError> {
-    let Some(id) = value.strip_prefix('#') else {
+    let Some(fragment) = value.trim_ascii_start().strip_prefix('#') else {
         return Ok(Vec::new());
     };
-    let Some(&id_index) = id_indexes.get(id) else {
+    let Some((id, &id_index)) = id_indexes
+        .get_key_value(fragment)
+        .or_else(|| id_indexes.get_key_value(fragment.trim_ascii_end()))
+    else {
         return Ok(Vec::new());
     };
+    let id_start = value.len() - fragment.len();
     let mut edits = Vec::new();
     push_semantic_edit(
         &mut edits,
         SemanticEdit {
-            range: 1..value.len(),
+            range: id_start..id_start + id.len(),
             id_index,
         },
         base_count,
@@ -2060,6 +2102,27 @@ mod tests {
         assert!(scoped.contains(&format!("url(#{clip})")), "{scoped}");
         assert!(scoped.contains(&format!("url( '#{paint}' )")), "{scoped}");
         assert!(scoped.contains(&format!("URL( \"#{paint}\" )")), "{scoped}");
+    }
+
+    #[test]
+    fn scopes_padded_href_and_background_references_without_reformatting() {
+        let body = parse(
+            r##"<path id="shape"/><use href=" #shape " xlink:href="&#x9;#shape&#xA;" background="url(#shape)" background-image="url('#shape')"/>"##,
+        )
+        .unwrap();
+        let scoped = scoped_id("diagram-a", 0);
+        let rewritten = rewrite_inline(&body, "diagram-a");
+        let (_, content) = rewritten.untrusted_xml_parts();
+        assert_eq!(
+            content,
+            format!(
+                r##"<path id="{scoped}"/><use href=" #{scoped} " xlink:href="&#x9;#{scoped}&#xA;" background="url(#{scoped})" background-image="url('#{scoped}')"/>"##
+            )
+        );
+        assert_eq!(
+            body.rewritten_len(IconDefsPlacement::Inline).unwrap(),
+            content.len()
+        );
     }
 
     #[test]

@@ -128,7 +128,7 @@ fn treemap_styles2_string(
     // Ported from Mermaid `handDrawnShapeStyles.compileStyles()` / `styles2String()`:
     // - preserve insertion order of the first occurrence of a key
     // - later occurrences override values, without changing order
-    // - tolerate tokens without `:` (JS `split(':')` yields `value = undefined`)
+    // - omit entries that cannot be emitted as a CSS declaration
     let mut m = OrderedMap::default();
 
     for entry in css_compiled_styles {
@@ -139,24 +139,9 @@ fn treemap_styles2_string(
             &mut checkpoint,
             |boundary| {
                 work_meter.charge(1)?;
-                let raw = boundary.raw();
-                let s = raw
-                    .trim()
-                    .strip_suffix(';')
-                    .unwrap_or_else(|| raw.trim())
-                    .trim();
-                if s.is_empty() {
-                    return Ok(true);
+                if let Some(declaration) = mermaid_style::parse_style_declaration(boundary.raw()) {
+                    m.set(declaration.property_source(), declaration.source_value());
                 }
-                let (k, v) = if let Some(declaration) = mermaid_style::parse_style_declaration(raw)
-                {
-                    (declaration.property_source(), declaration.source_value())
-                } else if let Some((k, v)) = s.split_once(':') {
-                    (k.trim(), v.trim())
-                } else {
-                    (s.trim(), "")
-                };
-                m.set(k, v);
                 Ok(true)
             },
         )?;

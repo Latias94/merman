@@ -1,7 +1,5 @@
-use merman_render_core::config::{
-    ConfigLookup, config_bool, config_f64, config_string, config_string_vec,
-};
-use merman_render_core::mermaid_style::font_family_css;
+use merman_render_core::config::{ConfigLookup, config_bool, config_f64, config_string};
+use merman_render_core::mermaid_style::{font_family_css, is_safe_css_interpolation_value};
 use merman_render_core::text::TextStyle;
 use merman_theme_contract::v2::FamilyTheme;
 use serde_json::Value;
@@ -28,6 +26,7 @@ const DEFAULT_ACTOR_COLOURS: [&str; 6] = [
 const DEFAULT_SECTION_FILLS: [&str; 7] = [
     "#191970", "#8B008B", "#4B0082", "#2F4F4F", "#800000", "#8B4513", "#00008B",
 ];
+const DEFAULT_SECTION_COLOURS: [&str; 1] = ["#fff"];
 
 pub(crate) struct JourneyConfigView<'a> {
     journey_config: &'a Value,
@@ -62,9 +61,7 @@ impl<'a> JourneyConfigView<'a> {
                     .journey_config
                     .get("sectionFills")
                     .and_then(Value::as_array)
-                    .map_or(0, |fills| {
-                        fills.iter().filter(|fill| fill.is_string()).count()
-                    });
+                    .map_or(0, Vec::len);
                 (
                     Vec::new(),
                     if count == 0 {
@@ -152,14 +149,35 @@ impl<'a> JourneyConfigView<'a> {
 
     fn section_colours(&self) -> Vec<String> {
         if self.journey_config.get("sectionColours").is_none() {
-            vec!["#fff".to_owned()]
+            DEFAULT_SECTION_COLOURS.map(str::to_owned).into()
         } else {
-            config_string_vec(self.journey_config, &["sectionColours"])
+            self.journey_style_list("sectionColours", &DEFAULT_SECTION_COLOURS)
         }
     }
 
     fn journey_string(&self, key: &str, fallback: &str) -> String {
-        config_string(self.journey_config, &[key]).unwrap_or_else(|| fallback.to_owned())
+        config_string(self.journey_config, &[key])
+            .filter(|value| is_safe_css_interpolation_value(value))
+            .unwrap_or_else(|| fallback.to_owned())
+    }
+
+    fn journey_style_list(&self, key: &str, defaults: &[&str]) -> Vec<String> {
+        let Some(values) = self.journey_config.get(key).and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        // Source admission leaves rejected entries as null. Every declared slot still
+        // determines the palette's wrap and the section class indices.
+        values
+            .iter()
+            .zip(defaults.iter().copied().cycle())
+            .map(|(value, fallback)| {
+                value
+                    .as_str()
+                    .filter(|value| is_safe_css_interpolation_value(value))
+                    .unwrap_or(fallback)
+                    .to_owned()
+            })
+            .collect()
     }
 
     fn text_placement(&self) -> JourneyTextPlacement {
@@ -186,7 +204,7 @@ impl<'a> JourneyConfigView<'a> {
     }
 
     fn actor_colours(&self) -> Vec<String> {
-        let actor_colours = config_string_vec(self.journey_config, &["actorColours"]);
+        let actor_colours = self.journey_style_list("actorColours", &DEFAULT_ACTOR_COLOURS);
         if actor_colours.is_empty() {
             DEFAULT_ACTOR_COLOURS
                 .iter()
@@ -198,7 +216,7 @@ impl<'a> JourneyConfigView<'a> {
     }
 
     fn section_fills(&self) -> Vec<String> {
-        let section_fills = config_string_vec(self.journey_config, &["sectionFills"]);
+        let section_fills = self.journey_style_list("sectionFills", &DEFAULT_SECTION_FILLS);
         if section_fills.is_empty() {
             DEFAULT_SECTION_FILLS
                 .iter()
@@ -397,6 +415,53 @@ mod tests {
         assert_eq!(settings.actor_colours, vec!["#111", "#222"]);
         assert_eq!(settings.section_fills, vec!["#333", "#444"]);
         assert!(!settings.use_max_width);
+    }
+
+    #[test]
+    fn journey_palettes_preserve_rejected_source_slots() {
+        let config = json!({
+            "journey": {
+                "actorColours": ["#111", "rgb(", "#222", null],
+                "sectionFills": ["#333", null, "#444", "rgb("],
+                "sectionColours": ["#555", "rgb(", "#666", null]
+            }
+        });
+        let view = JourneyConfigView::new(&config);
+        let layout = view.layout_settings(None);
+        assert_eq!(
+            layout.actor_colours,
+            [
+                "#111",
+                DEFAULT_ACTOR_COLOURS[1],
+                "#222",
+                DEFAULT_ACTOR_COLOURS[3]
+            ]
+        );
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(|ordinal| layout.section_paint(ordinal)),
+            [
+                (0, "#333"),
+                (1, DEFAULT_SECTION_FILLS[1]),
+                (2, "#444"),
+                (3, DEFAULT_SECTION_FILLS[3]),
+                (0, "#333"),
+            ]
+        );
+        assert_eq!(
+            view.render_settings().section_colours,
+            ["#555", "#fff", "#666", "#fff"]
+        );
+
+        let theme = merman_theme_contract::v2::ThemeCompiler::new()
+            .compile_preset(merman_theme_contract::v2::BuiltinPreset::Studio, None)
+            .unwrap();
+        let native =
+            JourneyNativeStyle::new(theme.family("journey"), &PresentationConfig::empty_object());
+        let native_layout = view.layout_settings(Some(&native));
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(|ordinal| native_layout.section_paint(ordinal).0),
+            [0, 1, 2, 3, 0]
+        );
     }
 
     #[test]

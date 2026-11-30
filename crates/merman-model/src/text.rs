@@ -1,5 +1,15 @@
 //! Pure text value helpers shared by family data and consumers.
 
+/// Returns whether a character can be represented in an XML 1.0 document.
+#[doc(hidden)]
+pub fn is_xml_1_0_char(ch: char) -> bool {
+    matches!(ch, '\u{9}' | '\u{A}' | '\u{D}')
+        || matches!(
+            ch,
+            '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'
+        )
+}
+
 /// Decodes the exact minimal entity subset used by Mermaid's visible class text.
 ///
 /// Replacement is deliberately split into two stages to preserve the historical order:

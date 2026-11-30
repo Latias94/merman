@@ -4,6 +4,7 @@ use crate::node_geometry::{ImageSquareGeometry, ImageSquareSizing};
 use crate::svg::types::{FlowchartRenderCtx, FlowchartRenderDetails};
 use crate::svg::{escape_attr_display, fmt_display};
 use merman_model::OperationPhase;
+use merman_render_core::{resources::OperationWorkMeter, svg_safety::inline_raster_url};
 
 use super::super::roughjs::roughjs_stroke_path_for_svg_path;
 use super::super::{FlowchartNodeGeometry, FlowchartNodeLabelState, FlowchartNodeRenderCommon};
@@ -86,10 +87,14 @@ pub(in crate::svg::render::node) fn try_render_image_square(
         r#"<g><path d="{}" stroke="none" stroke-width="0" fill="none"/></g>"#,
         escape_attr_display(&outer_path)
     );
+    out.push_str("<image");
+    out.checkpoint()?;
+    if let Some(href) = admit_image_href(href, common.work_meter)? {
+        let _ = write!(out, r#" href="{}""#, escape_attr_display(href));
+    }
     let _ = write!(
         out,
-        r#"<image href="{}" width="{}" height="{}" preserveAspectRatio="none" transform="translate({},{})"/>"#,
-        escape_attr_display(href),
+        r#" width="{}" height="{}" preserveAspectRatio="none" transform="translate({},{})"/>"#,
         fmt_display(image.width),
         fmt_display(image.height),
         fmt_display(image_x),
@@ -101,6 +106,61 @@ pub(in crate::svg::render::node) fn try_render_image_square(
         out.push_str("</a>");
     }
     Ok(true)
+}
+
+fn admit_image_href<'a>(
+    href: &'a str,
+    meter: &OperationWorkMeter,
+) -> merman_render_core::Result<Option<&'a str>> {
+    meter.charge_emit_work(1 + href.len() / 64)?;
+    let value = href.trim_ascii();
+    let admitted = if !href
+        .chars()
+        .all(|ch| !ch.is_ascii_control() && merman_render_core::xml::is_xml_1_0_char(ch))
+    {
+        false
+    } else if let Some(raster) = inline_raster_url(value) {
+        let mut decoded_bytes = 0;
+        raster
+            .decode(|chunk| {
+                let previous = decoded_bytes;
+                decoded_bytes += chunk.len();
+                if previous / 4096 != decoded_bytes / 4096 {
+                    meter.checkpoint(OperationPhase::Emit)?;
+                }
+                Ok::<_, merman_render_core::resources::OperationWorkError>(())
+            })
+            .is_ok()
+            && decoded_bytes != 0
+    } else {
+        is_web_image_reference(value)
+    };
+    // Replays a cancellation observed by the streaming decoder as an operation terminal.
+    meter.checkpoint(OperationPhase::Emit)?;
+    Ok(admitted.then_some(href))
+}
+
+fn is_web_image_reference(value: &str) -> bool {
+    if value.is_empty()
+        || value.starts_with("//")
+        || value
+            .bytes()
+            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control() || byte == b'\\')
+    {
+        return false;
+    }
+    let first_segment = value.split(['/', '?', '#']).next().unwrap_or_default();
+    if !first_segment.contains(':') {
+        return true;
+    }
+    let Some((scheme, address)) = value.split_once("://") else {
+        return false;
+    };
+    (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        && address
+            .split(['/', '?', '#'])
+            .next()
+            .is_some_and(|authority| !authority.is_empty())
 }
 
 fn image_geometry(
@@ -180,4 +240,57 @@ pub(super) fn advance_rough_geometry(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_model::OperationControl;
+    use merman_render_core::{Error, resources::RenderResourcePolicy};
+
+    #[test]
+    fn image_href_admission_keeps_inline_raster_and_explicit_web_addresses() {
+        const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        for admitted in [
+            PNG,
+            "https://example.invalid/thumbnail.png?scale=1&size=2",
+            "HTTP://example.invalid/thumbnail.png",
+            "images/thumbnail.png",
+            "/images/thumbnail.png",
+        ] {
+            assert_eq!(admit_image_href(admitted, &meter).unwrap(), Some(admitted));
+        }
+        for rejected in [
+            "//example.invalid/thumbnail.png",
+            "\timages/thumbnail.png",
+            "images/thumbnail.png\n",
+            "file:thumbnail.png",
+            "preview:thumbnail.png",
+            "https://",
+            "data:image/svg+xml,placeholder",
+            "data:image/png;base64,?",
+            "data:image/png,",
+        ] {
+            assert_eq!(admit_image_href(rejected, &meter).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn image_href_admission_charges_and_replays_emit_cancellation() {
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let control = OperationControl::new();
+        let meter = OperationWorkMeter::new_with_control(policy, control.clone());
+        let href = "https://example.invalid/thumbnail.png";
+        assert!(admit_image_href(href, &meter).unwrap().is_some());
+        let used = 1 + href.len() / 64;
+        assert_eq!(meter.used(), used);
+
+        control.cancel();
+        assert!(matches!(
+            admit_image_href(href, &meter),
+            Err(Error::Cancelled(error)) if error.phase == OperationPhase::Emit
+        ));
+        assert_eq!(meter.used(), used);
+    }
 }

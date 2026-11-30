@@ -14,6 +14,7 @@ use cssparser::{
     BasicParseErrorKind, Delimiter, Delimiters, ParseError, Parser, SourcePosition, Token,
     parse_important,
 };
+use merman_model::text::is_xml_1_0_char;
 
 /// A declaration value that is invalid for the requested CSS length property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,8 +35,7 @@ impl<'a> ParsedStyleDeclaration<'a> {
         &self.property
     }
 
-    /// Returns the source spelling of the property for compatibility callers that
-    /// must borrow the original declaration instead of allocating a decoded name.
+    /// Returns the property spelling borrowed from the declaration after source normalization.
     pub const fn property_source(&self) -> &'a str {
         self.property_source
     }
@@ -115,8 +115,10 @@ fn parse_style_declaration_with_policy(
     raw: &str,
     policy: CssValuePolicy,
 ) -> Option<ParsedStyleDeclaration<'_>> {
-    let raw = raw.trim();
-    let raw = raw.strip_suffix(';').unwrap_or(raw).trim();
+    if policy != CssValuePolicy::HtmlLabelMeasurement && !raw.chars().all(is_xml_1_0_char) {
+        return None;
+    }
+    let raw = strip_optional_css_terminator(raw);
     if raw.is_empty() {
         return None;
     }
@@ -124,21 +126,40 @@ fn parse_style_declaration_with_policy(
     let mut parser = Parser::new(raw);
     let property_start = parser.position();
     let property = parser.expect_ident_cloned().ok()?;
-    if property == "--" {
+    let property_source = parser.slice(property_start..parser.position());
+    let (property, property_source) = if policy == CssValuePolicy::MermaidSourceStyle {
+        // Mermaid trims Unicode whitespace next to the declaration colon. CSS tokenization
+        // treats some of those characters as part of the identifier.
+        let trimmed = trim_css_component_source(property_source);
+        if trimmed.len() == property_source.len() {
+            (property, property_source)
+        } else {
+            let mut normalized = Parser::new(trimmed);
+            let property = normalized.expect_ident_cloned().ok()?;
+            if !normalized.is_exhausted() {
+                return None;
+            }
+            (property, trimmed)
+        }
+    } else {
+        (property, property_source)
+    };
+    if property == "--"
+        || property.eq_ignore_ascii_case("-moz-binding")
+        || !property.chars().all(is_xml_1_0_char)
+    {
         return None;
     }
-    let property_end = parser.position();
     parser.expect_colon().ok()?;
     let value_start = parser.position();
     let (value_end, analysis, important) =
         parse_css_value_from_parser(&mut parser, value_start, policy).ok()?;
-    let source_value = parser.slice(value_start..parser.position()).trim();
-    let value = parser.slice(value_start..value_end).trim();
+    let source_value = trim_css_component_source(parser.slice(value_start..parser.position()));
+    let value = trim_css_component_source(parser.slice(value_start..value_end));
     if value.is_empty() {
         return None;
     }
 
-    let property_source = parser.slice(property_start..property_end).trim();
     let property = property.to_string();
     let property = if property.starts_with("--") {
         property
@@ -174,11 +195,20 @@ pub struct ParsedCssFontFamilyValue<'a> {
     literal_family_list: bool,
 }
 
-/// Checks the outer list and priority without evaluating host-dependent font functions.
-/// Emission safety remains separate, including for opaque function bodies.
+/// Checks the list, priority, and function boundaries without evaluating host-dependent fonts.
 pub fn parse_css_font_family_value(value: &str) -> Option<ParsedCssFontFamilyValue<'_>> {
-    let value = value.trim();
-    if value.chars().any(char::is_control) {
+    parse_css_font_family_value_inner(value, false)
+}
+
+fn parse_css_font_family_value_inner(
+    value: &str,
+    static_only: bool,
+) -> Option<ParsedCssFontFamilyValue<'_>> {
+    if !value.chars().all(is_xml_1_0_char) {
+        return None;
+    }
+    let value = trim_css_component_source(value);
+    if !static_only && value.chars().any(char::is_control) {
         return None;
     }
 
@@ -199,16 +229,22 @@ pub fn parse_css_font_family_value(value: &str) -> Option<ParsedCssFontFamilyVal
     loop {
         let state = parser.state();
         let start = parser.position();
-        match parser.next_including_whitespace_and_comments() {
+        let token = parser.next_including_whitespace_and_comments().cloned();
+        let source = parser.slice(start..parser.position());
+        match token {
+            Ok(token) if !css_token_has_explicit_end(&token, source) => return None,
             Ok(Token::WhiteSpace(_)) => {}
+            Ok(Token::Comment(_)) if static_only => {}
             Ok(Token::Ident(name))
                 if !matches!(family, FamilyName::Quoted | FamilyName::WideKeyword) =>
             {
-                if name.eq_ignore_ascii_case("default") {
+                if (!static_only && name.eq_ignore_ascii_case("default"))
+                    || !name.chars().all(is_xml_1_0_char)
+                {
                     return None;
                 }
-                if crate::text::is_css_wide_keyword(name) {
-                    if family != FamilyName::Missing || family_count != 0 {
+                if crate::text::is_css_wide_keyword(&name) {
+                    if static_only || family != FamilyName::Missing || family_count != 0 {
                         return None;
                     }
                     family = FamilyName::WideKeyword;
@@ -217,30 +253,27 @@ pub fn parse_css_font_family_value(value: &str) -> Option<ParsedCssFontFamilyVal
                     family = FamilyName::Identifiers;
                 }
             }
-            Ok(Token::QuotedString(_))
+            Ok(Token::QuotedString(name))
                 if matches!(family, FamilyName::Missing | FamilyName::Host) =>
             {
-                // cssparser recovers a string at EOF, so also require its actual closing quote.
-                let raw = parser.slice(start..parser.position());
-                if raw.len() < 2 || raw.as_bytes().first() != raw.as_bytes().last() {
-                    return None;
-                }
-                let trailing_backslashes = raw[..raw.len() - 1]
-                    .bytes()
-                    .rev()
-                    .take_while(|byte| *byte == b'\\')
-                    .count();
-                if !trailing_backslashes.is_multiple_of(2) {
+                if (static_only && name.is_empty()) || !name.chars().all(is_xml_1_0_char) {
                     return None;
                 }
                 if family != FamilyName::Host {
                     family = FamilyName::Quoted;
                 }
             }
-            Ok(Token::Function(_)) if family != FamilyName::WideKeyword => {
-                // Consume cssparser's pending nested block before recording the next token's
-                // start. Adjacent priority or terminators must not include the function body.
-                parser.skip_whitespace();
+            Ok(token @ Token::Function(_)) if !static_only && family != FamilyName::WideKeyword => {
+                let mut has_dynamic_reference_function = false;
+                validate_css_component(
+                    &mut parser,
+                    start,
+                    token,
+                    CssValuePolicy::HostFontSyntax,
+                    0,
+                    &mut has_dynamic_reference_function,
+                )
+                .ok()?;
                 // A host function may supply a name or list, but cannot repair an outer item.
                 family = FamilyName::Host;
                 literal_family_list = false;
@@ -251,8 +284,10 @@ pub fn parse_css_font_family_value(value: &str) -> Option<ParsedCssFontFamilyVal
                 family_count += 1;
                 family = FamilyName::Missing;
             }
-            Ok(Token::Delim('!') | Token::Semicolon) if family != FamilyName::Missing => {
-                let important = parser.slice(start..parser.position()) == "!";
+            Ok(Token::Delim('!') | Token::Semicolon)
+                if !static_only && family != FamilyName::Missing =>
+            {
+                let important = source == "!";
                 if important {
                     parser.reset(&state);
                     parser.try_parse(cssparser::parse_important).ok()?;
@@ -267,7 +302,7 @@ pub fn parse_css_font_family_value(value: &str) -> Option<ParsedCssFontFamilyVal
                     }
                 }
                 return Some(ParsedCssFontFamilyValue {
-                    value: parser.slice(value_start..start).trim(),
+                    value: trim_css_component_source(parser.slice(value_start..start)),
                     important,
                     literal_family_list,
                 });
@@ -405,28 +440,15 @@ pub fn css_font_size_override(declaration_list: &str) -> Option<CssFontSizeOverr
 /// The declaration scanner conservatively retains host CSS outside the safe emission subset,
 /// including comments. Check only the value/priority boundary here; do not evaluate host CSS.
 pub fn css_font_size_value_override(value: &str) -> Option<CssFontSizeOverride> {
-    let mut parser = Parser::new(value);
-    let mut has_value = false;
-    loop {
-        let state = parser.state();
-        match parser.next() {
-            Ok(Token::Delim('!')) => {
-                parser.reset(&state);
-                if !has_value
-                    || parser.try_parse(parse_important).is_err()
-                    || !parser.is_exhausted()
-                {
-                    return None;
-                }
-                break;
-            }
-            Ok(Token::Semicolon | Token::BadString(_) | Token::BadUrl(_)) => return None,
-            Ok(_) => has_value = true,
-            Err(error) if matches!(error.kind, BasicParseErrorKind::EndOfInput) => break,
-            Err(_) => return None,
-        }
+    if !value.chars().all(is_xml_1_0_char) {
+        return None;
     }
-    has_value
+    let mut parser = Parser::new(value);
+    let value_start = parser.position();
+    let (_, analysis, _) =
+        parse_css_value_from_parser(&mut parser, value_start, CssValuePolicy::HostFontSyntax)
+            .ok()?;
+    (analysis.component_count != 0)
         .then(|| css_font_size_override(&format!("font-size:{value}")))
         .flatten()
 }
@@ -744,34 +766,7 @@ fn font_size_value_ownership(
 }
 
 pub fn is_static_css_font_family_list(value: &str) -> bool {
-    let mut parser = Parser::new(value);
-    let mut family_count = 0usize;
-    while !parser.is_exhausted() {
-        if let Ok(family) = parser.try_parse(|parser| parser.expect_string_cloned()) {
-            if family.is_empty() {
-                return false;
-            }
-        } else {
-            let mut component_count = 0usize;
-            while let Ok(component) = parser.try_parse(|parser| parser.expect_ident_cloned()) {
-                if crate::text::is_css_wide_keyword(component.as_ref()) {
-                    return false;
-                }
-                component_count = component_count.saturating_add(1);
-            }
-            if component_count == 0 {
-                return false;
-            }
-        }
-        family_count = family_count.saturating_add(1);
-        if parser.is_exhausted() {
-            break;
-        }
-        if parser.expect_comma().is_err() || parser.is_exhausted() {
-            return false;
-        }
-    }
-    family_count != 0
+    parse_css_font_family_value_inner(value, true).is_some()
 }
 
 pub fn visit_style_declaration_boundaries<'a>(
@@ -833,6 +828,21 @@ fn declaration_metadata_for_fallback(raw: &str) -> FontDeclarationFallbackMetada
 
 pub fn is_resource_free_css_value(value: &str) -> bool {
     css_value_is_safe(value, CssValuePolicy::PortableTheme)
+}
+
+/// Checks a CSS value before emitting it inside a renderer-owned declaration.
+pub fn is_safe_css_interpolation_value(value: &str) -> bool {
+    if value.trim().is_empty() {
+        return value.chars().all(is_xml_1_0_char);
+    }
+    if !css_value_source_is_safe(value) {
+        return false;
+    }
+
+    let mut parser = Parser::new(value);
+    let value_start = parser.position();
+    parse_css_value_from_parser(&mut parser, value_start, CssValuePolicy::MermaidSourceStyle)
+        .is_ok()
 }
 
 pub fn is_label_style_key(key: &str) -> bool {
@@ -964,8 +974,7 @@ fn is_css_length_unit(unit: &str) -> bool {
 }
 
 pub fn strip_css_important(raw: &str) -> &str {
-    let raw = raw.trim();
-    let raw = raw.strip_suffix(';').unwrap_or(raw).trim();
+    let raw = strip_optional_css_terminator(raw);
     parse_css_value(raw, CssValuePolicy::MermaidSourceStyle)
         .map(|parsed| parsed.value)
         .unwrap_or(raw)
@@ -1238,16 +1247,16 @@ struct ParsedCssValue<'a> {
 }
 
 fn parse_css_value(raw: &str, policy: CssValuePolicy) -> Option<ParsedCssValue<'_>> {
-    let raw = raw.trim().strip_suffix(';').unwrap_or(raw.trim()).trim();
     if !css_value_source_is_safe(raw) {
         return None;
     }
+    let raw = strip_optional_css_terminator(raw);
 
     let mut parser = Parser::new(raw);
     let value_start = parser.position();
     let (value_end, analysis, _) =
         parse_css_value_from_parser(&mut parser, value_start, policy).ok()?;
-    let value = parser.slice(value_start..value_end).trim();
+    let value = trim_css_component_source(parser.slice(value_start..value_end));
     (!value.is_empty()).then_some(ParsedCssValue { value, analysis })
 }
 
@@ -1259,6 +1268,7 @@ fn parse_css_value_from_parser<'i>(
     let mut component_count = 0;
     let mut scalar = None;
     let mut has_dynamic_reference_function = false;
+    let mut important_at = None;
     loop {
         let token_start = parser.position();
         let state = parser.state();
@@ -1268,50 +1278,43 @@ fn parse_css_value_from_parser<'i>(
                 return finish_css_value(
                     parser,
                     value_start,
-                    parser.position(),
+                    important_at.unwrap_or_else(|| parser.position()),
                     CssValueAnalysis {
                         scalar,
                         component_count,
                         has_dynamic_reference_function,
                     },
-                    false,
+                    important_at.is_some(),
                     policy,
                 );
             }
             Err(error) => return Err(error.into()),
         };
 
-        if matches!(token, Token::WhiteSpace(_))
-            || (policy == CssValuePolicy::HtmlLabelMeasurement
-                && matches!(token, Token::Comment(_)))
-        {
+        if matches!(token, Token::WhiteSpace(_)) {
             continue;
         }
-
-        if matches!(token, Token::Delim('!')) {
-            parser.reset(&state);
-            if parser.try_parse(parse_important).is_ok() {
-                if parser.is_exhausted() && component_count > 0 {
-                    while parser.next_including_whitespace().is_ok() {}
-                    return finish_css_value(
-                        parser,
-                        value_start,
-                        state.position(),
-                        CssValueAnalysis {
-                            scalar,
-                            component_count,
-                            has_dynamic_reference_function,
-                        },
-                        true,
-                        policy,
-                    );
-                }
+        let token_source = parser.slice(token_start..parser.position());
+        if policy.allows_comments() && matches!(token, Token::Comment(_)) {
+            if !css_token_has_explicit_end(&token, token_source) {
                 return Err(ParseError::custom(()));
             }
+            continue;
+        }
+        if important_at.is_some() {
             return Err(ParseError::custom(()));
         }
 
-        let token_source = parser.slice(token_start..parser.position());
+        if matches!(token, Token::Delim('!')) {
+            if component_count == 0 {
+                return Err(ParseError::custom(()));
+            }
+            parser.reset(&state);
+            parse_important(parser)?;
+            important_at = Some(token_start);
+            continue;
+        }
+
         let scalar_candidate = (component_count == 0)
             .then(|| parse_css_scalar(&token, token_source))
             .flatten();
@@ -1341,7 +1344,7 @@ fn finish_css_value<'i>(
     policy: CssValuePolicy,
 ) -> Result<(SourcePosition, CssValueAnalysis, bool), ParseError<()>> {
     let source = parser.slice(value_start..parser.position());
-    if policy != CssValuePolicy::HtmlLabelMeasurement && !css_value_source_is_safe(source) {
+    if !policy.allows_comments() && !css_value_source_is_safe(source) {
         return Err(ParseError::custom(()));
     }
     Ok((value_end, analysis, important))
@@ -1451,6 +1454,13 @@ enum CssValuePolicy {
     MermaidSourceStyle,
     PortableTheme,
     HtmlLabelMeasurement,
+    HostFontSyntax,
+}
+
+impl CssValuePolicy {
+    fn allows_comments(self) -> bool {
+        matches!(self, Self::HtmlLabelMeasurement | Self::HostFontSyntax)
+    }
 }
 
 fn css_value_is_safe(value: &str, policy: CssValuePolicy) -> bool {
@@ -1458,13 +1468,98 @@ fn css_value_is_safe(value: &str, policy: CssValuePolicy) -> bool {
 }
 
 fn css_value_source_is_safe(value: &str) -> bool {
-    let value = value.trim();
-    !value.is_empty()
+    !value.trim().is_empty()
         && !value.contains("/*")
         && !value.contains("*/")
-        && !value
-            .chars()
-            .any(|character| character.is_control() || matches!(character, '<' | '>' | '{' | '}'))
+        && value.chars().all(|ch| {
+            is_xml_1_0_char(ch)
+                && (!ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
+                && !matches!(ch, '<' | '>' | '{' | '}')
+        })
+}
+
+/// CSS Syntax supplies implicit terminators at EOF. Check the actual source spelling of
+/// tokens whose completion matters when the value will be followed by another delimiter.
+pub(crate) fn css_token_has_explicit_end(token: &Token<'_>, source: &str) -> bool {
+    match token {
+        Token::QuotedString(_) => {
+            source.len() >= 2
+                && source.starts_with(['\'', '"'])
+                && css_source_ends_with_unescaped(source, char::from(source.as_bytes()[0]))
+        }
+        Token::Comment(_) => source.len() >= 4 && source.ends_with("*/"),
+        Token::UnquotedUrl(_) => css_source_ends_with_unescaped(source, ')'),
+        Token::Ident(_)
+        | Token::AtKeyword(_)
+        | Token::Hash(_)
+        | Token::IDHash(_)
+        | Token::Dimension { .. } => !ends_in_css_escape(source),
+        Token::Delim('\\') => false,
+        _ => true,
+    }
+}
+
+fn css_source_ends_with_unescaped(source: &str, closing: char) -> bool {
+    source
+        .strip_suffix(closing)
+        .is_some_and(|body| !ends_in_css_escape(body))
+}
+
+fn ends_in_css_escape(source: &str) -> bool {
+    !source
+        .bytes()
+        .rev()
+        .take_while(|byte| *byte == b'\\')
+        .count()
+        .is_multiple_of(2)
+}
+
+/// Removes surrounding whitespace while keeping an escaped character in the final token.
+pub(crate) fn trim_css_component_source(source: &str) -> &str {
+    let source = source.trim_start();
+    let trimmed = source.trim_end();
+    if ends_in_css_escape(trimmed)
+        && let Some(escaped) = source[trimmed.len()..].chars().next()
+        && !matches!(escaped, '\n' | '\r' | '\x0c')
+    {
+        return &source[..trimmed.len() + escaped.len_utf8()];
+    }
+    trimmed
+}
+
+fn strip_optional_css_terminator(source: &str) -> &str {
+    let source = trim_css_component_source(source);
+    source
+        .strip_suffix(';')
+        .filter(|body| !ends_in_css_escape(body))
+        .map_or(source, trim_css_component_source)
+}
+
+/// Parses a just-opened block and verifies its closing delimiter without re-tokenizing its body.
+/// The callback owns validation of the block contents. The parser can leave trailing trivia.
+pub(crate) fn parse_closed_css_block<'i, T, E>(
+    parser: &mut Parser<'i>,
+    parse: impl FnOnce(&mut Parser<'i>) -> Result<T, ParseError<E>>,
+    unclosed: E,
+) -> Result<T, ParseError<E>> {
+    let (value, close_start) = parser.parse_nested_block(|nested| -> Result<_, ParseError<E>> {
+        let value = parse(nested)?;
+        match nested.next() {
+            Err(error) if matches!(error.kind, BasicParseErrorKind::EndOfInput) => {
+                Ok((value, nested.position()))
+            }
+            Err(error) => Err(error.into()),
+            Ok(_) => Err(ParseError::unexpected_token()),
+        }
+    })?;
+
+    // A successful nested parser stopped at the matching delimiter or at EOF. Only
+    // the first case advances the outer parser past one byte.
+    if matches!(parser.slice_from(close_start), ")" | "]" | "}") {
+        Ok(value)
+    } else {
+        Err(ParseError::custom(unclosed))
+    }
 }
 
 fn validate_css_component<'i>(
@@ -1477,57 +1572,51 @@ fn validate_css_component<'i>(
 ) -> Result<(), ParseError<()>> {
     const MAX_NESTING: u8 = 32;
 
+    if token.is_parse_error()
+        || !css_token_has_explicit_end(&token, parser.slice(token_start..parser.position()))
+        || (matches!(token, Token::Comment(_)) && !policy.allows_comments())
+        || (matches!(token, Token::Semicolon) && depth == 0)
+    {
+        return Err(ParseError::custom(()));
+    }
+
+    let host_font_syntax = policy == CssValuePolicy::HostFontSyntax;
+    if !host_font_syntax
+        && matches!(
+            token,
+            Token::UnquotedUrl(_)
+                | Token::AtKeyword(_)
+                | Token::Semicolon
+                | Token::CurlyBracketBlock
+                | Token::CDO
+                | Token::CDC
+                | Token::Delim('!')
+        )
+    {
+        return Err(ParseError::custom(()));
+    }
+
     match token {
-        Token::UnquotedUrl(_)
-        | Token::AtKeyword(_)
-        | Token::Comment(_)
-        | Token::Semicolon
-        | Token::CurlyBracketBlock
-        | Token::BadUrl(_)
-        | Token::BadString(_)
-        | Token::CloseParenthesis
-        | Token::CloseSquareBracket
-        | Token::CloseCurlyBracket
-        | Token::CDO
-        | Token::CDC
-        | Token::Delim('!') => Err(ParseError::custom(())),
         Token::Function(name) => {
             *has_dynamic_reference_function |=
-                matches!(name.to_ascii_lowercase().as_str(), "var" | "env");
-            if function_is_forbidden(&name, policy) || depth >= MAX_NESTING {
+                name.eq_ignore_ascii_case("var") || name.eq_ignore_ascii_case("env");
+            if !host_font_syntax && function_is_forbidden(&name, policy) {
                 return Err(ParseError::custom(()));
             }
-            parser.parse_nested_block(|nested| {
-                consume_safe_component_values(
-                    nested,
-                    policy,
-                    depth + 1,
-                    has_dynamic_reference_function,
-                )
-            })?;
-            ensure_source_closed_block(parser, token_start, ')')
         }
-        Token::ParenthesisBlock | Token::SquareBracketBlock => {
-            if depth >= MAX_NESTING {
-                return Err(ParseError::custom(()));
-            }
-            let close = if matches!(token, Token::ParenthesisBlock) {
-                ')'
-            } else {
-                ']'
-            };
-            parser.parse_nested_block(|nested| {
-                consume_safe_component_values(
-                    nested,
-                    policy,
-                    depth + 1,
-                    has_dynamic_reference_function,
-                )
-            })?;
-            ensure_source_closed_block(parser, token_start, close)
-        }
-        _ => Ok(()),
+        Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {}
+        _ => return Ok(()),
     }
+    if depth >= MAX_NESTING {
+        return Err(ParseError::custom(()));
+    }
+    parse_closed_css_block(
+        parser,
+        |nested| {
+            consume_safe_component_values(nested, policy, depth + 1, has_dynamic_reference_function)
+        },
+        (),
+    )
 }
 
 fn consume_safe_component_values<'i>(
@@ -1538,7 +1627,7 @@ fn consume_safe_component_values<'i>(
 ) -> Result<(), ParseError<()>> {
     loop {
         let token_start = parser.position();
-        let token = match parser.next_including_whitespace() {
+        let token = match parser.next_including_whitespace_and_comments() {
             Ok(token) => token.clone(),
             Err(error) if matches!(error.kind, BasicParseErrorKind::EndOfInput) => return Ok(()),
             Err(error) => return Err(error.into()),
@@ -1565,56 +1654,12 @@ fn function_is_forbidden(name: &str, policy: CssValuePolicy) -> bool {
             | "image-set"
             | "-webkit-image-set"
             | "cross-fade"
+            | "-webkit-cross-fade"
             | "element"
             | "paint"
             | "expression"
     ) || (policy == CssValuePolicy::PortableTheme
         && matches!(name.as_str(), "var" | "env" | "attr"))
-}
-
-fn ensure_source_closed_block<'i>(
-    parser: &Parser<'i>,
-    token_start: SourcePosition,
-    close: char,
-) -> Result<(), ParseError<()>> {
-    let raw_block = parser.slice(token_start..parser.position());
-    if raw_block.trim_end().ends_with(close) && source_closes_initial_block(raw_block, close) {
-        return Ok(());
-    }
-    Err(ParseError::custom(()))
-}
-
-fn source_closes_initial_block(raw_block: &str, close: char) -> bool {
-    const SENTINEL: &str = "__merman_css_closed_block_sentinel__";
-
-    let mut probe = String::with_capacity(raw_block.len() + SENTINEL.len() + 1);
-    probe.push_str(raw_block);
-    probe.push(' ');
-    probe.push_str(SENTINEL);
-
-    let mut parser = Parser::new(&probe);
-    let Ok(token) = parser.next_including_whitespace().cloned() else {
-        return false;
-    };
-    if !matches!(
-        (&token, close),
-        (Token::Function(_) | Token::ParenthesisBlock, ')') | (Token::SquareBracketBlock, ']')
-    ) {
-        return false;
-    }
-    if parser
-        .parse_nested_block(|nested| {
-            while nested.next_including_whitespace().is_ok() {}
-            Ok::<_, ParseError<()>>(())
-        })
-        .is_err()
-    {
-        return false;
-    }
-    matches!(
-        parser.next(),
-        Ok(Token::Ident(name)) if name.as_ref() == SENTINEL
-    )
 }
 
 /// Serializes a resolved native-theme font stack for CSS.
@@ -1743,6 +1788,35 @@ mod tests {
     }
 
     #[test]
+    fn font_value_parsers_reject_implicit_eof_endings() {
+        for value in [r#""Open Sans"#, r"Open\", r#""Open\""#, "Open/*/"] {
+            assert!(!is_safe_css_font_family_value(value), "{value:?}");
+            assert!(parse_css_font_family_value(value).is_none(), "{value:?}");
+            assert!(!is_static_css_font_family_list(value), "{value:?}");
+        }
+        for value in [
+            "var(--font, var(--fallback)",
+            r#"var(--font, "Open Sans)"#,
+            r"var(--font\)",
+        ] {
+            assert!(parse_css_font_family_value(value).is_none(), "{value:?}");
+            assert!(!is_safe_css_font_family_value(value), "{value:?}");
+        }
+        for value in [
+            "calc(calc(1px)",
+            r"var(--size\)",
+            r"12px\",
+            "12px !important /*/",
+            "\u{c}12px",
+        ] {
+            assert!(css_font_size_value_override(value).is_none(), "{value:?}");
+        }
+        assert!(is_static_css_font_family_list(
+            r#""Open Sans", /* note */ serif"#
+        ));
+    }
+
+    #[test]
     fn parse_safe_style_decl_accepts_mermaid_style_values() {
         assert_eq!(
             parse_safe_style_decl("fill: rgba(232,232,232, 0.8)"),
@@ -1782,6 +1856,18 @@ mod tests {
             None
         );
         assert_eq!(parse_style_declaration("fill: red !foo"), None);
+    }
+
+    #[test]
+    fn mermaid_style_trims_property_spacing_before_validating_the_emitted_name() {
+        let declaration = parse_style_declaration("letter-spacing\u{2003}:20px").unwrap();
+        assert_eq!(declaration.property(), "letter-spacing");
+        assert_eq!(declaration.property_css(), "letter-spacing");
+        assert!(parse_style_declaration("-moz-binding\u{2003}:none").is_none());
+
+        let escaped = parse_style_declaration(r"--sample\ :1").unwrap();
+        assert_eq!(escaped.property(), "--sample ");
+        assert_eq!(escaped.property_css(), r"--sample\ ");
     }
 
     #[test]
@@ -2430,5 +2516,80 @@ mod tests {
         ] {
             assert!(is_resource_free_css_value(raw), "expected accept: {raw}");
         }
+    }
+
+    #[test]
+    fn emitted_css_values_preserve_xml_legal_whitespace() {
+        let value = "rgb(1\r\n2\t3)";
+        assert!(is_safe_css_interpolation_value(value));
+        assert!(is_resource_free_css_value(value));
+        assert!(is_safe_css_interpolation_value("\t\r\n"));
+
+        let declaration = format!("fill: {value}");
+        assert_eq!(
+            parse_style_declaration(&declaration).unwrap().value(),
+            value
+        );
+    }
+
+    #[test]
+    fn emitted_css_values_reject_invalid_xml_scalars_before_trimming() {
+        for value in ["bl\u{fffe}ue", "\u{c}blue", "blue\u{b}", "\u{c}"] {
+            assert!(!is_safe_css_interpolation_value(value), "{value:?}");
+            assert!(!is_resource_free_css_value(value), "{value:?}");
+            assert!(
+                parse_style_declaration(&format!("fill: {value}")).is_none(),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn emitted_css_values_require_explicit_token_and_block_endings() {
+        for value in [
+            r#""sample"#,
+            r#""sample\""#,
+            r"sample\",
+            r"#abcd\",
+            r"12px\",
+            "sample\\\n",
+            "calc(calc(1px)",
+            r"calc(1px\)",
+            "calc([1))",
+        ] {
+            assert!(!is_safe_css_interpolation_value(value), "{value:?}");
+            assert!(!is_resource_free_css_value(value), "{value:?}");
+            assert!(
+                parse_style_declaration(&format!("--sample: {value}")).is_none(),
+                "{value:?}"
+            );
+        }
+        for value in [
+            r#""sample\\""#,
+            r"sample\\",
+            r"sample\5c",
+            r"sample\ ",
+            "calc((1px + 2px) * 3)",
+        ] {
+            assert!(is_safe_css_interpolation_value(value), "{value:?}");
+            assert!(is_resource_free_css_value(value), "{value:?}");
+        }
+        assert_eq!(
+            parse_safe_style_decl(r"--sample\ : label\;;"),
+            Some((r"--sample\ ", r"label\;"))
+        );
+        assert_eq!(
+            parse_safe_style_decl(r"--sample: label\ "),
+            Some(("--sample", r"label\ "))
+        );
+    }
+
+    #[test]
+    fn emitted_css_values_exclude_the_declaration_terminator() {
+        assert!(!is_safe_css_interpolation_value("blue;"));
+        assert_eq!(
+            parse_style_declaration("fill: blue;").unwrap().value(),
+            "blue"
+        );
     }
 }

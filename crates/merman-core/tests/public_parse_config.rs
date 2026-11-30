@@ -43,6 +43,74 @@ fn public_parse_config_contains_only_admitted_source_overrides() {
 }
 
 #[test]
+fn frontmatter_admits_ordinary_config_and_reserves_sanitizer_policy() {
+    let site_config = json!({"secure": ["theme"]});
+    let engine =
+        MermaidEngine::new().with_site_config(SourcePresentationConfig::from_value(site_config));
+    let source = "---\nconfig:\n  dompurifyConfig: {}\n  extraOption: ignored\n  flowchart:\n    htmlLabels: false\n    examples:\n      - __proto__: {}\n        constructor: {}\n        dompurifyConfig: {}\n        caption: Keep me\n---\nflowchart TD\nA-->B";
+    let parsed = engine
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let metadata = parsed.metadata();
+    assert_eq!(
+        metadata.config.as_value(),
+        &json!({"flowchart": {"htmlLabels": false, "examples": [{"caption": "Keep me"}]}})
+    );
+    assert!(metadata.effective_config.get("dompurifyConfig").is_none());
+    assert_eq!(
+        metadata.effective_config.as_value()["flowchart"]["examples"],
+        json!([{"caption": "Keep me"}])
+    );
+}
+
+#[test]
+fn frontmatter_preserves_registered_extension_config_before_detection() {
+    let mut engine = MermaidEngine::new();
+    engine
+        .registry_mut()
+        .add_config_fn("sample-diagram", |text, config| {
+            text.starts_with("sample diagram")
+                && config
+                    .get(&["sample-diagram", "enabled"])
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+        });
+    engine
+        .diagram_registry_mut()
+        .insert("sample-diagram", |_, _, _| Ok(Ok(json!({}))));
+    let source = "---\nconfig:\n  sample-diagram: {enabled: true}\n  unregistered: {enabled: true}\n---\nsample diagram";
+    let parsed = engine
+        .parse_diagram_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    assert_eq!(parsed.meta.diagram_type, "sample-diagram");
+    assert_eq!(
+        parsed.meta.config.as_value(),
+        &json!({"sample-diagram": {"enabled": true}})
+    );
+}
+
+#[test]
+fn grid_placement_keys_retain_their_literal_node_identity() {
+    let source = "---\nconfig:\n  layout: grid\n  grid:\n    placements:\n      dompurifyConfig: {row: 1, column: 2}\n---\nflowchart TD\ndompurifyConfig-->B";
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let metadata = parsed.metadata();
+    for config in [
+        metadata.config.as_value(),
+        metadata.effective_config.as_value(),
+    ] {
+        assert_eq!(
+            config["grid"]["placements"]["dompurifyConfig"],
+            json!({"column": 2, "row": 1})
+        );
+    }
+}
+
+#[test]
 fn init_namespaces_match_selected_mermaid_single_and_multiple_directives() {
     let engine = MermaidEngine::new();
     for (directives, expected) in [

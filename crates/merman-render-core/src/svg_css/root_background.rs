@@ -1,10 +1,11 @@
 use super::postprocess::PostprocessWork;
 use crate::Result;
+use crate::mermaid_style::is_safe_css_interpolation_value;
 use crate::resources::OperationWorkMeter;
 use crate::svg_output::{BoundedSvgOutput, SvgOutput};
 use crate::svg_scan::{
-    CssXmlLocation, SvgTagScanner, XmlCssSource, next_svg_quoted_attr_with_checkpoints,
-    start_tag_name, trim_with_checkpoints,
+    CssXmlLocation, SvgTagScanner, XmlCssSource, checkpoint_loop,
+    next_svg_quoted_attr_with_checkpoints, start_tag_name, trim_with_checkpoints,
 };
 use cssparser::{Delimiter, ParseError, Parser};
 use std::borrow::Cow;
@@ -18,9 +19,34 @@ pub fn set_root_background_color<'a>(
 ) -> Result<Cow<'a, str>> {
     let execution = PostprocessWork(work_meter);
     let mut checkpoint = || execution.checkpoint();
+    for (index, ch) in background_color.chars().enumerate() {
+        checkpoint_loop(index, &mut checkpoint)?;
+        if !crate::xml::is_xml_1_0_char(ch) {
+            return Err(crate::Error::svg_postprocess(
+                "root-background",
+                "background color must contain only XML 1.0 characters",
+            ));
+        }
+    }
     let background_color = trim_with_checkpoints(background_color, &mut checkpoint)?;
     if background_color.is_empty() {
         return Ok(svg);
+    }
+    // The structural check rejects control characters. Spaces preserve its character and
+    // substring checks for CSS whitespace, while XML escaping preserves the original value.
+    let css_whitespace = ['\r', '\n', '\t'];
+    let structural_value = if background_color.contains(css_whitespace) {
+        Cow::Owned(background_color.replace(css_whitespace, " "))
+    } else {
+        Cow::Borrowed(background_color)
+    };
+    if !merman_markup::style::is_safe_css_declaration_value(&structural_value)
+        || !is_safe_css_interpolation_value(background_color)
+    {
+        return Err(crate::Error::svg_postprocess(
+            "root-background",
+            "background color must be a single CSS declaration value",
+        ));
     }
     let mut scanner = SvgTagScanner::new(&svg);
     let root = loop {
@@ -128,12 +154,61 @@ mod tests {
     }
 
     #[test]
+    fn root_background_accepts_only_one_declaration_value() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let svg = Cow::Borrowed("<svg/>");
+        assert!(set_root_background_color(svg, "red; color: green", &work).is_err());
+    }
+
+    #[test]
+    fn root_background_rejects_incomplete_css_components() {
+        for color in ["rgb(1 2 3", "rgb(calc(1) 2 3", "\"blue", "rgb([1) 2 3)"] {
+            let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+            assert!(set_root_background_color(Cow::Borrowed("<svg/>"), color, &work).is_err());
+            assert_eq!(work.projected_svg_bytes(), 0);
+        }
+    }
+
+    #[test]
     fn root_background_escapes_xml_attribute_value() {
         let svg = r#"<svg id="diagram" style="max-width: 400px;"><g/></svg>"#;
+        let color = "rgb(1, 2, 3)&";
 
-        let out = apply_root_background_edit(svg, "rgb(1, 2, 3)&");
+        let out = apply_root_background_edit(svg, color);
 
         assert!(out.contains("background-color: rgb(1, 2, 3)&amp;;"));
+        let parsed = roxmltree::Document::parse(&out).unwrap();
+        let expected = format!("max-width: 400px; background-color: {color};");
+        assert_eq!(
+            parsed.root_element().attribute("style"),
+            Some(expected.as_str())
+        );
+    }
+
+    #[test]
+    fn root_background_preserves_css_whitespace_in_xml() {
+        let color = "rgb(1\r\n2\t3)";
+        let expected = format!("background-color: {color};");
+        for svg in ["<svg/>", "<svg style='background-color: white;'/>"] {
+            let out = apply_root_background_edit(svg, color);
+            assert!(out.contains("rgb(1&#13;&#10;2&#9;3)"));
+            let parsed = roxmltree::Document::parse(&out).unwrap();
+            assert_eq!(
+                parsed.root_element().attribute("style"),
+                Some(expected.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn root_background_rejects_invalid_xml_scalars_before_trimming() {
+        for color in ["bl\u{ffff}ue", "\u{c}blue", "\u{c}"] {
+            let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+            let error =
+                set_root_background_color(Cow::Borrowed("<svg/>"), color, &work).unwrap_err();
+            assert!(error.to_string().contains("XML 1.0 characters"));
+            assert_eq!(work.projected_svg_bytes(), 0);
+        }
     }
 
     #[test]

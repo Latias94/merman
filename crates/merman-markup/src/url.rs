@@ -5,6 +5,7 @@
 
 use ::url::Url;
 use merman_model::config::MermaidConfig;
+use std::convert::Infallible;
 
 pub const BLANK_URL: &str = "about:blank";
 
@@ -261,15 +262,30 @@ fn is_invalid_protocol_like(url_scheme: &str) -> bool {
 }
 
 pub fn sanitize_url(url: &str) -> String {
+    match sanitize_url_with_checkpoints(url, || Ok::<(), Infallible>(())) {
+        Ok(url) => url,
+        Err(error) => match error {},
+    }
+}
+
+/// Normalizes a navigation URL and polls the caller between decoding rounds.
+#[doc(hidden)]
+pub fn sanitize_url_with_checkpoints<E>(
+    url: &str,
+    mut checkpoint: impl FnMut() -> Result<(), E>,
+) -> Result<String, E> {
     // Ported to match `@braintree/sanitize-url@7.1.2` behavior (Mermaid 11.16 dependency).
     // The 7.1.2 runtime source is unchanged from 7.1.1; the upstream vectors remain applicable.
+    checkpoint()?;
     if url.is_empty() {
-        return BLANK_URL.to_string();
+        return Ok(BLANK_URL.to_owned());
     }
 
     let mut decoded_url = decode_uri_component_like(url.trim());
 
-    loop {
+    const MAX_DECODE_ROUNDS: usize = 32;
+    for round in 1..=MAX_DECODE_ROUNDS {
+        checkpoint()?;
         decoded_url = decode_html_characters_like(&decoded_url);
         decoded_url = strip_html_ctrl_entities_like(&decoded_url);
         decoded_url = strip_ctrl_characters_like(&decoded_url);
@@ -285,38 +301,42 @@ pub fn sanitize_url(url: &str) -> String {
         if !chars_to_decode {
             break;
         }
+        if round == MAX_DECODE_ROUNDS {
+            return Ok(BLANK_URL.to_owned());
+        }
     }
 
+    checkpoint()?;
     let sanitized_url = decoded_url;
     if sanitized_url.is_empty() {
-        return BLANK_URL.to_string();
+        return Ok(BLANK_URL.to_owned());
     }
 
     if matches!(sanitized_url.as_bytes().first(), Some(b'.' | b'/')) {
-        return sanitized_url;
+        return Ok(sanitized_url);
     }
 
     let trimmed_url = sanitized_url.trim_start();
     let Some(url_scheme) = url_scheme_like(trimmed_url) else {
-        return sanitized_url;
+        return Ok(sanitized_url);
     };
 
     let url_scheme = url_scheme.to_ascii_lowercase();
     let url_scheme = url_scheme.trim();
 
     if is_invalid_protocol_like(url_scheme) {
-        return BLANK_URL.to_string();
+        return Ok(BLANK_URL.to_owned());
     }
 
     let back_sanitized = trimmed_url.replace('\\', "/");
 
     if url_scheme == "mailto:" || url_scheme.contains("://") {
-        return back_sanitized;
+        return Ok(back_sanitized);
     }
 
     if url_scheme == "http:" || url_scheme == "https:" {
         let Ok(mut parsed) = Url::parse(&back_sanitized) else {
-            return BLANK_URL.to_string();
+            return Ok(BLANK_URL.to_owned());
         };
 
         let scheme = parsed.scheme().to_ascii_lowercase();
@@ -326,21 +346,35 @@ pub fn sanitize_url(url: &str) -> String {
             let _ = parsed.set_host(Some(&lower_host));
         }
 
-        return parsed.to_string();
+        return Ok(parsed.to_string());
     }
 
-    back_sanitized
+    Ok(back_sanitized)
 }
 
 pub fn format_url(link_str: &str, config: &MermaidConfig) -> Option<String> {
+    match format_url_with_checkpoints(link_str, config, || Ok::<(), Infallible>(())) {
+        Ok(url) => url,
+        Err(error) => match error {},
+    }
+}
+
+/// Applies the Mermaid link policy with the caller's cancellation observer.
+#[doc(hidden)]
+pub fn format_url_with_checkpoints<E>(
+    link_str: &str,
+    config: &MermaidConfig,
+    mut checkpoint: impl FnMut() -> Result<(), E>,
+) -> Result<Option<String>, E> {
     let url = link_str.trim();
     if url.is_empty() {
-        return None;
+        return Ok(None);
     }
     if config.get_str("securityLevel") != Some("loose") {
-        return Some(sanitize_url(url));
+        return sanitize_url_with_checkpoints(url, checkpoint).map(Some);
     }
-    Some(url.to_string())
+    checkpoint()?;
+    Ok(Some(url.to_owned()))
 }
 
 #[cfg(test)]

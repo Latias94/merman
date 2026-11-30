@@ -3,8 +3,8 @@ use super::{SvgValidation, is_css_value_attribute, is_svg_idref_attribute};
 use crate::resources::ResourceLimitPhase;
 use crate::{Error, Result};
 use cssparser::{
-    BasicParseErrorKind, CssStringWriter, Parser, SourcePosition, Token, serialize_identifier,
-    serialize_name,
+    BasicParseErrorKind, CssStringWriter, ParseError, ParseErrorKind, Parser, SourcePosition,
+    Token, serialize_identifier, serialize_name,
 };
 use merman_model::OperationPhase;
 use quick_xml::XmlVersion;
@@ -68,6 +68,7 @@ impl SvgIdRebase {
 
 const REBASE_CHECKPOINT_BATCH: usize = 64;
 const REBASE_PREFIX_CHECKPOINT_BYTES: usize = 4096;
+const CSS_NESTING_HARD_LIMIT: u8 = 64;
 
 struct RebaseCadence<'a> {
     execution: SvgValidation<'a>,
@@ -573,10 +574,7 @@ fn rewrite_attribute_to<W: fmt::Write>(
                 write_rebased(output, value)?;
             }
         }
-        "href" if value.starts_with('#') => {
-            write_rebased(output, "#")?;
-            write_rebased_reference(prefix, &value[1..], output, cadence)?;
-        }
+        "href" => write_rebased_href(value, prefix, output, cadence)?,
         name if is_svg_idref_attribute(name) => {
             for (index, id) in value.split_ascii_whitespace().enumerate() {
                 cadence.tick()?;
@@ -590,6 +588,23 @@ fn rewrite_attribute_to<W: fmt::Write>(
         _ => write_rebased(output, value)?,
     }
     Ok(())
+}
+
+fn write_rebased_href<W: fmt::Write>(
+    value: &str,
+    prefix: &str,
+    output: &mut W,
+    cadence: &mut RebaseCadence<'_>,
+) -> Result<()> {
+    let after_padding = value.trim_ascii_start();
+    let reference = after_padding.trim_ascii_end();
+    let Some(id) = reference.strip_prefix('#') else {
+        return write_rebased(output, value);
+    };
+    write_rebased(output, &value[..value.len() - after_padding.len()])?;
+    write_rebased(output, "#")?;
+    write_rebased_reference(prefix, id, output, cadence)?;
+    write_rebased(output, &after_padding[reference.len()..])
 }
 
 fn write_rebased_reference<W: fmt::Write>(
@@ -651,6 +666,41 @@ fn serialize_rebased_identifier<W: fmt::Write>(
         .write_char('-')
         .map_err(|_| rebase_error(format!("failed to serialize rebased {context}")))?;
     serialize_name_with_checkpoints(id, output, cadence, context)
+}
+
+fn serialize_rebased_unquoted_url(
+    prefix: &str,
+    id: &str,
+    output: &mut impl fmt::Write,
+    cadence: &mut RebaseCadence<'_>,
+) -> Result<()> {
+    write_rebased(output, "url(#")?;
+    write_sanitized_prefix(prefix, output, cadence)?;
+    write_rebased(output, "-")?;
+    let mut start = 0;
+    for (index, byte) in id.bytes().enumerate() {
+        if index.is_multiple_of(REBASE_PREFIX_CHECKPOINT_BYTES) {
+            cadence.checkpoint()?;
+        }
+        // An unquoted URL permits punctuation such as dots and colons as literal bytes.
+        // Native SVG consumers use those bytes to look up the referenced paint server.
+        let hex = match byte {
+            0..=b' ' | 0x7f => true,
+            b'(' | b')' | b'"' | b'\'' | b'\\' => false,
+            _ => continue,
+        };
+        write_rebased(output, &id[start..index])?;
+        let written = if hex {
+            write!(output, "\\{byte:x} ")
+        } else {
+            write!(output, "\\{}", char::from(byte))
+        };
+        written.map_err(|_| rebase_error("failed to serialize rebased CSS URL"))?;
+        start = index + 1;
+    }
+    cadence.checkpoint()?;
+    write_rebased(output, &id[start..])?;
+    write_rebased(output, ")")
 }
 
 fn serialize_identifier_with_checkpoints<W: fmt::Write>(
@@ -735,6 +785,7 @@ fn rewrite_component_values_to<W: fmt::Write>(
     cadence: &mut RebaseCadence<'_>,
 ) -> Result<()> {
     let mut parser = Parser::new(css);
+    parser.set_nested_block_limit(CSS_NESTING_HARD_LIMIT);
     rewrite_parser(&mut parser, ids, prefix, rewrite_hashes, output, cadence)
 }
 
@@ -764,11 +815,11 @@ fn rewrite_parser<W: fmt::Write>(
         match token {
             Token::AtKeyword(name) => {
                 let name = name.to_ascii_lowercase();
-                group_at_rule = matches!(
+                group_at_rule = (matches!(
                     name.as_str(),
                     "container" | "document" | "layer" | "media" | "scope" | "supports"
-                )
-                .then_some(name);
+                ) || (rewrite_hashes && name == "starting-style"))
+                    .then_some(name);
                 write_rebased(output, input.slice(start..end))?;
             }
             Token::IDHash(id) | Token::Hash(id)
@@ -779,12 +830,12 @@ fn rewrite_parser<W: fmt::Write>(
                     .map_err(|_| rebase_error("failed to write rebased CSS selector prefix"))?;
                 serialize_rebased_identifier(prefix, id.as_ref(), output, "CSS selector", cadence)?;
             }
-            Token::UnquotedUrl(url) if url.starts_with('#') => {
-                write_rebased(output, "url(#")?;
-                write_rebased_reference(prefix, &url[1..], output, cadence)?;
-                output
-                    .write_char(')')
-                    .map_err(|_| rebase_error("failed to write rebased CSS URL terminator"))?;
+            Token::UnquotedUrl(url) => {
+                if let Some(id) = url.strip_prefix('#') {
+                    serialize_rebased_unquoted_url(prefix, id, output, cadence)?;
+                } else {
+                    write_rebased(output, input.slice(start..end))?;
+                }
             }
             Token::Function(name) => {
                 write_rebased(output, input.slice(start..end))?;
@@ -813,7 +864,7 @@ fn rewrite_parser<W: fmt::Write>(
                 if let Some(error) = rewrite_error {
                     return Err(error);
                 }
-                nested.map_err(|_| rebase_error("invalid CSS function"))?;
+                nested.map_err(|error| rebase_css_block_error(error, "invalid CSS function"))?;
                 output
                     .write_char(')')
                     .map_err(|_| rebase_error("failed to write rebased CSS function terminator"))?;
@@ -848,7 +899,8 @@ fn rewrite_parser<W: fmt::Write>(
                 if let Some(error) = rewrite_error {
                     return Err(error);
                 }
-                nested.map_err(|_| rebase_error("invalid nested CSS block"))?;
+                nested
+                    .map_err(|error| rebase_css_block_error(error, "invalid nested CSS block"))?;
                 output
                     .write_char(match token {
                         Token::ParenthesisBlock => ')',
@@ -937,7 +989,7 @@ fn rewrite_attribute_selector_to<W: fmt::Write>(
                     let mut escaped = CssStringWriter::new(output);
                     rewrite_selector_attribute_value_to(
                         attribute_name.as_deref(),
-                        operator.expect("guarded above"),
+                        operator.take().expect("guarded above"),
                         &value,
                         prefix,
                         &mut escaped,
@@ -951,7 +1003,7 @@ fn rewrite_attribute_selector_to<W: fmt::Write>(
             Token::Ident(value) if operator.is_some() => {
                 serialize_selector_attribute_ident_to(
                     attribute_name.as_deref(),
-                    operator.expect("guarded above"),
+                    operator.take().expect("guarded above"),
                     &value,
                     prefix,
                     output,
@@ -964,7 +1016,7 @@ fn rewrite_attribute_selector_to<W: fmt::Write>(
                 })?;
                 serialize_selector_attribute_id_hash_to(
                     attribute_name.as_deref(),
-                    operator.expect("guarded above"),
+                    operator.take().expect("guarded above"),
                     &value,
                     prefix,
                     output,
@@ -1069,9 +1121,8 @@ fn rewrite_selector_attribute_value_to<W: fmt::Write>(
     match attribute_name {
         Some("id") if operator.preserves_id_value() => write_rebased(output, value)?,
         Some("id") => write_rebased_reference(prefix, value, output, cadence)?,
-        Some("href" | "xlink:href") if value.starts_with('#') => {
-            write_rebased(output, "#")?;
-            write_rebased_reference(prefix, &value[1..], output, cadence)?;
+        Some("href" | "xlink:href") => {
+            write_rebased_href(value, prefix, output, cadence)?;
         }
         Some(name) if is_svg_idref_attribute(name) => {
             for (index, id) in value.split_ascii_whitespace().enumerate() {
@@ -1134,18 +1185,22 @@ fn rewrite_url_or_nested_to<W: fmt::Write>(
 
     write_rebased(output, input.slice(body_start..token_start))?;
     match token {
-        Token::QuotedString(value) if value.starts_with('#') => {
-            output
-                .write_char('"')
-                .map_err(|_| rebase_error("failed to write rebased CSS URL quote"))?;
-            {
-                let mut escaped = CssStringWriter::new(output);
-                write_rebased(&mut escaped, "#")?;
-                write_rebased_reference(prefix, &value[1..], &mut escaped, cadence)?;
+        Token::QuotedString(value) => {
+            if let Some(id) = value.trim_ascii().strip_prefix('#') {
+                output
+                    .write_char('"')
+                    .map_err(|_| rebase_error("failed to write rebased CSS URL quote"))?;
+                {
+                    let mut escaped = CssStringWriter::new(output);
+                    write_rebased(&mut escaped, "#")?;
+                    write_rebased_reference(prefix, id, &mut escaped, cadence)?;
+                }
+                output
+                    .write_char('"')
+                    .map_err(|_| rebase_error("failed to write rebased CSS URL quote"))?;
+            } else {
+                write_rebased(output, input.slice(token_start..token_end))?;
             }
-            output
-                .write_char('"')
-                .map_err(|_| rebase_error("failed to write rebased CSS URL quote"))?;
         }
         Token::IDHash(value) => {
             output
@@ -1156,6 +1211,15 @@ fn rewrite_url_or_nested_to<W: fmt::Write>(
         _ => write_rebased(output, input.slice(token_start..token_end))?,
     }
     write_rebased(output, input.slice(token_end..body_end))
+}
+
+fn rebase_css_block_error(error: ParseError<()>, fallback: &'static str) -> Error {
+    match error.kind {
+        ParseErrorKind::Basic(BasicParseErrorKind::TooManyNestedBlocks) => rebase_error(format!(
+            "CSS nesting exceeds the SVG ID rebase limit of {CSS_NESTING_HARD_LIMIT}"
+        )),
+        _ => rebase_error(fallback),
+    }
 }
 
 fn rebase_error(message: impl Into<String>) -> Error {
@@ -1169,8 +1233,141 @@ fn write_error(error: std::io::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId};
     use merman_model::{CancelReason, OperationControl};
+
+    #[test]
+    fn css_id_rebase_limits_nested_components_inclusively() {
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let mut cadence = RebaseCadence::new(SvgValidation::new(&meter));
+        let ids = CollectedIds {
+            ids: BTreeSet::new(),
+        };
+        let limit = usize::from(CSS_NESTING_HARD_LIMIT);
+
+        for (open, close) in [("f(", ")"), ("(", ")"), ("[", "]"), ("{", "}")] {
+            for nesting in [limit, limit + 1] {
+                let css = format!(
+                    "--sample:{}0{}",
+                    open.repeat(nesting),
+                    close.repeat(nesting)
+                );
+                let mut output = String::new();
+                let result = rewrite_component_values_to(
+                    &css,
+                    &ids,
+                    "scope",
+                    false,
+                    &mut output,
+                    &mut cadence,
+                );
+                if nesting == limit {
+                    result.unwrap();
+                    assert_eq!(output, css);
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(Error::SvgPostprocess { pass, message })
+                            if pass == "rebase-svg-ids" && message.contains("CSS nesting exceeds")
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn css_id_rebase_preserves_literal_punctuation_for_native_svg_paint_lookup() {
+        let source = r##"<svg><defs><linearGradient id="paint.blue"/></defs><rect fill="url(#paint.blue)"/></svg>"##;
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let output = SvgIdRebase::new("scope")
+            .apply(Cow::Borrowed(source), SvgValidation::new(&meter))
+            .unwrap();
+        let document = roxmltree::Document::parse(&output).unwrap();
+        let paint = document
+            .descendants()
+            .find(|node| node.has_tag_name("linearGradient"))
+            .unwrap();
+        let fill = document
+            .descendants()
+            .find(|node| node.has_tag_name("rect"))
+            .unwrap()
+            .attribute("fill")
+            .unwrap();
+        let svgtypes::Paint::FuncIRI(id, _) = svgtypes::Paint::from_str(fill).unwrap() else {
+            panic!("expected a local paint reference");
+        };
+        assert_eq!(Some(id), paint.attribute("id"));
+    }
+
+    #[test]
+    fn css_id_rebase_escapes_local_fragments_and_preserves_exact_byte_admission() {
+        let source = r##"<svg id="drawing"><defs><linearGradient id="paint(blue)"/></defs><path fill="url(#paint\(blue\))" stroke="url( ' #paint(blue) ' )"/></svg>"##;
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let rebase = |policy| {
+            let meter = OperationWorkMeter::new(policy);
+            SvgIdRebase::new("scope").apply(Cow::Borrowed(source), SvgValidation::new(&meter))
+        };
+        let output = rebase(policy).unwrap();
+        let document = roxmltree::Document::parse(&output).unwrap();
+        let path = document
+            .descendants()
+            .find(|node| node.has_tag_name("path"))
+            .unwrap();
+        let fill = path.attribute("fill").unwrap();
+        assert_eq!(fill, r"url(#scope-paint\(blue\))");
+        assert!(matches!(
+            Parser::new(fill).next().unwrap(),
+            Token::UnquotedUrl(url) if url.as_ref() == "#scope-paint(blue)"
+        ));
+        assert_eq!(
+            path.attribute("stroke"),
+            Some(r##"url( "#scope-paint(blue)" )"##)
+        );
+        assert!(
+            document
+                .descendants()
+                .any(|node| node.attribute("id") == Some("scope-paint(blue)"))
+        );
+
+        let exact_limit = policy
+            .with_limit(ResourceLimitId::MaxSvgBytes, output.len())
+            .unwrap();
+        assert_eq!(rebase(exact_limit).unwrap(), output);
+        let below_limit = policy
+            .with_limit(ResourceLimitId::MaxSvgBytes, output.len() - 1)
+            .unwrap();
+        assert!(matches!(
+            rebase(below_limit),
+            Err(Error::ResourceLimitExceeded(_))
+        ));
+    }
+
+    #[test]
+    fn rebases_fragment_padding_and_preserves_selector_match_flags() {
+        let source = concat!(
+            r#"<svg><style>@starting-style { [id="sample" i] { opacity: 0 } }"#,
+            r#"[href=" #sample " s] { opacity: 0.5 }</style>"#,
+            r#"<g id="sample"/><use href=" #sample "/></svg>"#,
+        );
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let output = SvgIdRebase::new("scope")
+            .apply(Cow::Borrowed(source), SvgValidation::new(&meter))
+            .unwrap();
+        let document = roxmltree::Document::parse(&output).unwrap();
+        let style = document
+            .descendants()
+            .find(|node| node.has_tag_name("style"))
+            .and_then(|node| node.text())
+            .unwrap();
+        assert!(style.contains(r#"[id="scope-sample" i]"#), "{style}");
+        let href = document
+            .descendants()
+            .find(|node| node.has_tag_name("use"))
+            .and_then(|node| node.attribute("href"))
+            .unwrap();
+        assert_eq!(href, " #scope-sample ");
+        assert!(style.contains(&format!(r#"[href="{href}" s]"#)), "{style}");
+    }
 
     #[test]
     fn id_collection_observes_mid_stream_cancellation() {

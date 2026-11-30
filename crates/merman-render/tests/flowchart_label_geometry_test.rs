@@ -503,9 +503,16 @@ fn labeled_image_edges_clip_to_the_image_and_label_outline() {
 
 #[test]
 fn unresolved_image_sources_keep_the_declared_size_fallback() {
-    for source in [
-        "https://example.com/image.png",
-        "data:image/png;base64,eA==",
+    const WEB_IMAGE: &str = "https://example.invalid/image.png?scale=1&size=2";
+    const RELATIVE_IMAGE: &str = "images/thumbnail.png";
+    for (source, expected_href) in [
+        (WEB_IMAGE, Some(WEB_IMAGE)),
+        (RELATIVE_IMAGE, Some(RELATIVE_IMAGE)),
+        ("data:image/svg+xml,placeholder", None),
+        (
+            "data:image/png;base64,eA==",
+            Some("data:image/png;base64,eA=="),
+        ),
     ] {
         let (layout, svg) = render(
             &format!("flowchart TB\nA@{{ img: \"{source}\", h: 40, constraint: on }}\n"),
@@ -518,7 +525,7 @@ fn unresolved_image_sources_keep_the_declared_size_fallback() {
             .children()
             .find(|node| node.has_tag_name("image"))
             .unwrap();
-        assert_eq!(image.attribute("href"), Some(source));
+        assert_eq!(image.attribute("href"), expected_href);
         assert_eq!(
             (dimension(image, "width"), dimension(image, "height")),
             (40.0, 40.0)

@@ -66,9 +66,15 @@ slicing.
 
 Rendering does not embed a retained body verbatim. For each insertion, Merman applies XML-aware
 deterministic ID scoping, assembles the icon SVG, sanitizes under the request's effective Mermaid
-configuration, and validates the result again. Ambiguous sanitizer output fails closed. The threat
-matrix verifies that scripts, event attributes, style elements, `foreignObject`, and dangerous SVG
-or XLink URLs do not survive in either strict or loose mode.
+configuration, and validates the result again. The final XML walk admits SVG paint and structure,
+same-document references, and inline raster URLs on image and filter-image elements. Surviving
+elements and attributes outside that policy cause a typed render error in both strict and loose
+mode.
+
+Flowchart image nodes emit resource references for HTTP(S) URLs, relative paths, and syntactically
+valid inline PNG, JPEG, GIF, and WebP data URLs. Rejected references leave the node's geometry and
+label in place. Browser and export consumers apply their own admission policies to the resulting
+SVG.
 
 The SDK performs no filesystem lookup, package resolution, environment lookup, network request, or
 per-render icon acquisition. This is an acquisition-I/O guarantee about Merman, not a guarantee that
@@ -110,7 +116,8 @@ Output type determines the relevant allocation policy:
   intrinsic pixels per image, with 32 MiB and 33,554,432 pixels in aggregate. Aggregate data bytes
   and resource counts include every same-document `<use>` occurrence that will duplicate an image,
   plus conservative applications of local filter, mask, and clip-path definitions to each
-  `<use>`-expanded source element.
+  `<use>`-expanded source element. GIF preflight also checks that the first frame fits the logical
+  screen and the decoders' fixed 50,000,000-byte limit for one RGBA frame.
 - Merman's PNG/JPG/PDF exporters independently disable `usvg` string-href resolution. This defense
   remains required even though the sealed SVG contract removes external image paths, so later
   exporter refactors cannot silently restore host-file reads.

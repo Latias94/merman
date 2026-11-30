@@ -1,4 +1,5 @@
 use merman_render_core::config::{ConfigLookup, config_string};
+use merman_render_core::mermaid_style::is_safe_css_interpolation_value;
 
 #[derive(Debug)]
 pub(crate) struct JourneyCssBinding {
@@ -17,9 +18,12 @@ pub(crate) struct JourneyCssBinding {
 
 impl JourneyCssBinding {
     pub(super) fn new(config: &(impl ConfigLookup + ?Sized)) -> Self {
-        let color = |key: &str, fallback: &str| {
-            config_string(config, &["themeVariables", key]).unwrap_or_else(|| fallback.to_owned())
+        let style_value = |key: &str| {
+            config_string(config, &["themeVariables", key])
+                .filter(|value| is_safe_css_interpolation_value(value))
         };
+        let color =
+            |key: &str, fallback: &str| style_value(key).unwrap_or_else(|| fallback.to_owned());
         let text_color = color("textColor", "#333");
         let title_color = color("titleColor", &text_color);
         Self {
@@ -36,7 +40,7 @@ impl JourneyCssBinding {
                 .map(|index| color(&format!("fillType{index}"), default_fill_type(index)))
                 .collect(),
             actor_colors: (0..6)
-                .map(|index| config_string(config, &["themeVariables", &format!("actor{index}")]))
+                .map(|index| style_value(&format!("actor{index}")))
                 .collect(),
         }
     }
