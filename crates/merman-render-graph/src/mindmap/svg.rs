@@ -677,7 +677,7 @@ pub fn render_mindmap_diagram_svg_for_target(
     prepared: &MindmapPreparedArtifact,
     context: MindmapSvgContext<'_>,
     diagram_title: Option<&str>,
-    retain_mermaid_icon_backing: bool,
+    mermaid_parity: bool,
 ) -> Result<root_svg::RootedSvg> {
     let timing = context.timing;
     let mut timings = RenderTimings::default();
@@ -693,6 +693,7 @@ pub fn render_mindmap_diagram_svg_for_target(
         MindmapAppearance::Mermaid(binding) => (Some(binding.as_ref()), None),
         MindmapAppearance::Native(native) => (None, Some(native)),
     };
+    let mermaid_parity = mermaid_parity && native.is_none();
     let text_style = appearance.text_style();
 
     struct MindmapLabelSpec<'a> {
@@ -1348,11 +1349,14 @@ pub fn render_mindmap_diagram_svg_for_target(
                 // Recover label bbox dimensions from the rendered node size + padding rules.
                 let bbox_w = label_w.unwrap_or_else(|| (w - 8.0 * half_padding).max(0.0));
                 let bbox_h = label_h.unwrap_or_else(|| (h - 2.0 * half_padding).max(0.0));
+                out.push_str("<path");
+                if mermaid_parity {
+                    let _ = write!(&mut out, r#" id="{}""#, escape_attr(&node_dom_id));
+                }
                 let _ = write!(
                     &mut out,
-                    r#"<path id="{id}" class="node-bkg node-0" style="" d="{d}"/>"#,
-                    id = escape_attr(&mindmap_dom_id(diagram_id, &n.dom_id)),
-                    d = escape_attr(&rect_path),
+                    r#" class="node-bkg node-0" style="" d="{}"/>"#,
+                    escape_attr(&rect_path),
                 );
                 context.work_meter.checkpoint(OperationPhase::Emit)?;
                 let _ = write!(
@@ -1502,8 +1506,7 @@ pub fn render_mindmap_diagram_svg_for_target(
             MindmapLabelSpec {
                 text: &n.label,
                 prepared_xhtml: prepared_labels.xhtml_for(&n.id),
-                label_bkg: icon_label.is_some()
-                    || (retain_mermaid_icon_backing && native.is_none() && n.icon.is_some()),
+                label_bkg: icon_label.is_some() || (mermaid_parity && n.icon.is_some()),
                 width,
                 height,
                 tx,

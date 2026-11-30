@@ -225,6 +225,15 @@ fn mindmap_only_paints_unregistered_icon_backings_in_mermaid_parity() {
                     )
                     .unwrap();
             let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+            if !retain_backing {
+                let mut ids = std::collections::HashSet::new();
+                assert!(
+                    document
+                        .descendants()
+                        .filter_map(|element| element.attribute("id"))
+                        .all(|id| ids.insert(id))
+                );
+            }
             let root = node(&document, "mindmap-node_0");
             assert_eq!(
                 root.descendants()
