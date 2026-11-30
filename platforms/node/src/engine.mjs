@@ -473,6 +473,10 @@ export class MermanEngine {
     });
     return this.#disposePromise;
   }
+
+  [Symbol.asyncDispose]() {
+    return this.dispose();
+  }
 }
 
 function invocationCancellationReasons(signal, timeoutMs) {

@@ -2872,7 +2872,7 @@ test("queue admission is bounded and dispose drains only executing work", async 
     MermanQueueSaturatedError,
   );
 
-  const disposing = engine.dispose();
+  const disposing = engine[Symbol.asyncDispose]();
   assert.equal(engine.dispose(), disposing);
   await assert.rejects(queued, MermanDisposedError);
   assert.equal(transportDisposed, false);

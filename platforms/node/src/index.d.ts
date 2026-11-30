@@ -1,3 +1,5 @@
+/// <reference lib="esnext.disposable" />
+
 export type MermanResourceProfile =
   | "interactive"
   | "constrained"
@@ -538,6 +540,7 @@ export declare class MermanEngine {
     options?: Pick<RenderSvgOptions, "timeoutMs">,
   ): MermanOperationResult;
   dispose(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
 }
 
 export declare function createNodeEngine(
