@@ -1,5 +1,7 @@
 //! Mermaid 12 Usecase paint over its prepared graph and measured labels.
 
+#[cfg(feature = "layout-shoal")]
+use super::UsecaseCssBinding;
 use super::{
     UsecaseLabelPlan, UsecaseNodePlan, UsecasePrepared, accessible_html_text, create_text_source,
     package_tab_geometry, sanitize_source_label, shoal_html_labels,
@@ -182,6 +184,22 @@ fn has_caption_ink(plan: &UsecaseLabelPlan, default_color: &str) -> bool {
         .get("color")
         .map_or(default_color, |color| color.trim_end_matches("!important"));
     !plan.text.trim().is_empty() && !cutout::is_transparent_paint(color)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn actor_caption_bounds(
+    plan: &UsecaseNodePlan,
+    caption_top: f64,
+    binding: &UsecaseCssBinding,
+) -> Option<Rect> {
+    let name = has_caption_ink(&plan.label, binding.actor_text.css())
+        .then(|| super::actor::name_bounds(plan, caption_top));
+    let stereotype = plan
+        .stereotype
+        .as_ref()
+        .filter(|label| has_caption_ink(label, binding.text.css()))
+        .map(|label| super::actor::label_bounds(label, caption_top));
+    name.into_iter().chain(stereotype).reduce(|a, b| a.union(b))
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -842,13 +860,14 @@ pub fn render_usecase_diagram_svg_model(
             else {
                 continue;
             };
-            if !has_caption_ink(&plan.label, css_binding.actor_text.css()) {
-                continue;
-            }
             let placement = super::actor::ActorPlacement::canonical(plan, actor.actor_type);
-            let label = super::actor::name_bounds(plan, placement.placement.caption_top);
+            let Some(caption) =
+                actor_caption_bounds(plan, placement.placement.caption_top, &css_binding)
+            else {
+                continue;
+            };
             let node = geometry[plan.id.as_str()];
-            let bounds = plate.footprint(label) + Vec2::new(node.x, node.y);
+            let bounds = plate.footprint(caption) + Vec2::new(node.x, node.y);
             viewport_bounds.min_x = viewport_bounds.min_x.min(bounds.x0);
             viewport_bounds.min_y = viewport_bounds.min_y.min(bounds.y0);
             viewport_bounds.max_x = viewport_bounds.max_x.max(bounds.x1);

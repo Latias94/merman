@@ -3246,7 +3246,13 @@ fn usecase_shoal_marketplace_actor_captions_on_transparent_canvas() {
             Some(Appearance::Dark),
         )
         .unwrap();
-    let source = format!("{MARKETPLACE}style Admin color:#FFD166\n");
+    let source = format!(
+        "{}style Admin color:#FFD166\n",
+        MARKETPLACE.replace(
+            "actor Admin(\"Admin\")",
+            "actor Admin(\"Admin\") <<Human Operator>>"
+        )
+    );
     for transparent in [true, false] {
         let canvas = if transparent {
             Color::TRANSPARENT
@@ -3271,10 +3277,20 @@ fn usecase_shoal_marketplace_actor_captions_on_transparent_canvas() {
                 .descendants()
                 .filter(|node| node.attribute("class") == Some("usecase-actor-caption-background"));
             assert_eq!(plates.clone().count(), if transparent { 3 } else { 0 });
+            let mut backed_stereotypes = 0;
             for plate in plates {
                 let actor = plate.parent_element().unwrap();
                 assert_eq!(actor.attribute("data-usecase-kind"), Some("actor"));
                 let label = plate.next_sibling_element().unwrap();
+                let label = if label.attribute("class") == Some("label usecase-stereotype") {
+                    backed_stereotypes += 1;
+                    let name = label.next_sibling_element().unwrap();
+                    let height = plate.attribute("height").unwrap().parse::<f64>().unwrap();
+                    assert!(height > 30.0, "the plate must cover both lines");
+                    name
+                } else {
+                    label
+                };
                 assert_eq!(
                     label.attribute("class"),
                     Some("label actor-label usecase-actor-label")
@@ -3291,6 +3307,7 @@ fn usecase_shoal_marketplace_actor_captions_on_transparent_canvas() {
                     );
                 }
             }
+            assert_eq!(backed_stereotypes, usize::from(transparent));
             assert!(svg.contains("#FFD166"), "authored Actor color is missing");
         }
     }

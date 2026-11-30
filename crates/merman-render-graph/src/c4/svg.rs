@@ -1402,7 +1402,12 @@ pub fn render_c4_diagram_svg_typed(
     );
     #[cfg(feature = "layout-shoal")]
     let mut relation_surfaces = (is_shoal && cluster_theme.has_authored_background()).then(|| {
-        relation_paint::BoundarySurfaces::new(context.canvas_background, context.work_meter)
+        let canvas = context.canvas_background.or_else(|| {
+            native
+                .is_none()
+                .then(|| relation_paint::classic_canvas(effective_config))
+        });
+        relation_paint::BoundarySurfaces::new(canvas, context.work_meter)
     });
 
     for item in c4_paint_order(layout)? {

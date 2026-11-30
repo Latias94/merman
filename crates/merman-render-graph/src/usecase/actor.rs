@@ -83,7 +83,7 @@ impl ActorPlacement {
     }
 }
 
-fn label_bounds(label: &UsecaseLabelPlan, top: f64) -> Rect {
+pub(super) fn label_bounds(label: &UsecaseLabelPlan, top: f64) -> Rect {
     let (width, height) = (label.metrics.width, label.metrics.height);
     Rect::from_origin_size((-width / 2.0, top), (width, height))
 }

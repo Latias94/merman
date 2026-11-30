@@ -221,6 +221,17 @@ pub(super) fn write_node<O: SvgOutput>(
             placement
         };
         let glyph_y = placement.glyph_y;
+        #[cfg(feature = "layout-shoal")]
+        if let Some(plate) = context.actor_caption
+            && let Some(caption) =
+                actor_caption_bounds(plan, placement.caption_top, context.css_binding)
+        {
+            let _ = plate.write_footprint(
+                out,
+                plate.footprint(caption),
+                "usecase-actor-caption-background",
+            );
+        }
         if let Some(stereotype) = &plan.stereotype {
             write_label(
                 out,
@@ -232,16 +243,6 @@ pub(super) fn write_node<O: SvgOutput>(
             );
         }
         let name = actor::name_bounds(plan, placement.caption_top);
-        #[cfg(feature = "layout-shoal")]
-        if let Some(plate) = context.actor_caption
-            && has_caption_ink(&plan.label, context.css_binding.actor_text.css())
-        {
-            let _ = plate.write_footprint(
-                out,
-                plate.footprint(name),
-                "usecase-actor-caption-background",
-            );
-        }
         write_label(
             out,
             &plan.label,

@@ -43,14 +43,18 @@ requirementDiagram
   Auth - satisfies -> AuditTrail
 ";
 
-fn render(html: bool, adaptation: LayoutAdaptation) -> (RequirementDiagramLayout, String) {
+fn render(
+    source: &str,
+    html: bool,
+    adaptation: LayoutAdaptation,
+) -> (RequirementDiagramLayout, String) {
     let diagram = MermaidEngine::new()
         .with_site_config(
             merman_core::presentation::SourcePresentationConfig::from_value(json!({
                 "htmlLabels": html,
             })),
         )
-        .parse_diagram_for_render_model_sync(SOURCE, ParseOptions::strict())
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()
         .unwrap()
         .into_presentation();
@@ -127,8 +131,8 @@ fn html_label_y_bounds(label: Node<'_, '_>) -> (f64, f64) {
 #[test]
 fn requirement_shoal_fit_width_wraps_text_and_preserves_same_named_cards() {
     for html in [true, false] {
-        let (natural, natural_svg) = render(html, LayoutAdaptation::None);
-        let (fitted, fitted_svg) = render(html, LayoutAdaptation::FitWidth);
+        let (natural, natural_svg) = render(SOURCE, html, LayoutAdaptation::None);
+        let (fitted, fitted_svg) = render(SOURCE, html, LayoutAdaptation::FitWidth);
         let natural_dom = Document::parse(&natural_svg).unwrap();
         let fitted_dom = Document::parse(&fitted_svg).unwrap();
         assert!(view_box_width(&natural_dom) > 460.0, "html={html}");
@@ -183,6 +187,7 @@ fn requirement_shoal_fit_width_wraps_text_and_preserves_same_named_cards() {
                     style.contains("white-space: break-spaces;"),
                     "{id}: {style}"
                 );
+                assert!(style.contains("text-align: left;"), "{id}: {style}");
                 let max_width_px: f64 = style
                     .split(';')
                     .find_map(|property| property.trim().strip_prefix("max-width: "))
@@ -220,4 +225,38 @@ fn requirement_shoal_fit_width_wraps_text_and_preserves_same_named_cards() {
         }
         assert!(text(node_by_id(&fitted_dom, "Auth")).contains("REQ-001"));
     }
+}
+
+#[test]
+fn requirement_shoal_does_not_expand_short_explicitly_broken_html_rows() {
+    let source = r#"---
+config:
+  layout: shoal
+---
+requirementDiagram
+  requirement Short {
+    id: ID-01
+    text: "Line 1<br/>Line 2"
+    risk: low
+  }
+"#;
+    let (natural, _) = render(source, true, LayoutAdaptation::None);
+    let (fitted, svg) = render(source, true, LayoutAdaptation::FitWidth);
+    assert_eq!(fitted.nodes[0].width, natural.nodes[0].width);
+    let doc = Document::parse(&svg).unwrap();
+    let card = node_by_id(&doc, "Short");
+    let body = label(card, "foreignObject", "Text:");
+    assert!(body.descendants().any(|node| node.has_tag_name("br")));
+    let style = body
+        .first_element_child()
+        .unwrap()
+        .attribute("style")
+        .unwrap();
+    assert!(style.contains("text-align: left;"));
+    assert!(
+        html_label_y_bounds(body).0 >= html_label_y_bounds(label(card, "foreignObject", "ID:")).1
+    );
+    assert!(
+        html_label_y_bounds(body).1 <= html_label_y_bounds(label(card, "foreignObject", "Risk:")).0
+    );
 }

@@ -1574,7 +1574,9 @@ pub fn render_requirement_diagram_svg_model(
                         div_class: None,
                         div_style_prefix,
                         max_width_px: metrics.max_width_px,
-                        text_align: if render_settings.body_text_start && !line.keep_centered {
+                        text_align: if !line.keep_centered
+                            && (render_settings.body_text_start || line.fit_wrap_width_px.is_some())
+                        {
                             "left"
                         } else {
                             "center"

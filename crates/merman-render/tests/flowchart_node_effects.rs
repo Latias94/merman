@@ -168,6 +168,51 @@ style E fill:#0f172a,fill-opacity:var(--node-opacity),--node-opacity:0.2
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_flowchart_does_not_treat_shape_fill_as_the_external_label_surface() {
+    let source = r#"flowchart LR
+I@{ shape: icon, label: "Icon caption" }
+G@{ img: "https://mermaid.js.org/favicon.svg", label: "Image caption", h: 60 }
+B@{ shape: brace, label: "Brace caption" }
+E@{ shape: bpmn-start, label: "Event caption" }
+A@{ shape: bpmn-activity, label: "Activity caption" }
+I --> G --> B --> E --> A
+"#;
+    let styled = format!("{source}classDef dark fill:#0f172a\nclass I,G,B,E,A dark\n");
+    for html in [true, false] {
+        let config = json!({"layout": "shoal", "look": "neo", "htmlLabels": html});
+        let render = |input| render(input, config.clone(), Some(json!("flat")));
+        let control = render(source);
+        let sample = render(styled.as_str());
+        let control = Document::parse(&control).unwrap();
+        let sample = Document::parse(&sample).unwrap();
+        let label_style = |doc: &Document<'_>, id: &str| {
+            let tag = if html || matches!(id, "I" | "G") {
+                "span"
+            } else {
+                "text"
+            };
+            node(doc, id)
+                .descendants()
+                .find(|element| element.has_tag_name(tag))
+                .unwrap_or_else(|| panic!("missing {tag} caption for {id}, html={html}"))
+                .attribute("style")
+                .unwrap_or_default()
+                .to_owned()
+        };
+        for id in ["I", "G", "B", "E"] {
+            assert_eq!(
+                label_style(&control, id),
+                label_style(&sample, id),
+                "{id}, html={html}"
+            );
+        }
+        let property = if html { "color" } else { "fill" };
+        assert!(label_style(&sample, "A").contains(&format!("{property}:#FFFFFF !important")));
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_fork_join_elevation_matches_painted_bars_and_expands_the_viewbox() {
     use kurbo::{BezPath, Rect, Shape, Vec2};
 

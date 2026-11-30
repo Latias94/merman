@@ -6,6 +6,7 @@ use super::super::*;
 use crate::node_body::RoughBacking;
 use crate::shapes::FlowchartShape;
 use merman_render_core::svg_output::timing::RenderTiming;
+use merman_render_core::theme_svg::edge_label_background::literal_fill;
 
 mod depth;
 pub(in crate::svg) mod geom;
@@ -89,6 +90,24 @@ pub(in crate::svg::render) struct FlowchartNodeLabelState<'a> {
     pub label_type: &'a str,
     pub dx: f64,
     pub dy: f64,
+}
+
+fn label_over_node_fill(shape: &str) -> bool {
+    match FlowchartShape::resolve(shape) {
+        Some(FlowchartShape::Bpmn(shape)) => shape == crate::bpmn::BpmnShape::Activity,
+        Some(
+            FlowchartShape::Icon
+            | FlowchartShape::IconCircle
+            | FlowchartShape::IconRounded
+            | FlowchartShape::IconSquare
+            | FlowchartShape::ImageSquare
+            | FlowchartShape::BraceLeft
+            | FlowchartShape::BraceRight
+            | FlowchartShape::Braces,
+        )
+        | None => false,
+        Some(_) => true,
+    }
 }
 
 #[allow(
@@ -204,16 +223,21 @@ pub fn render_flowchart_node(
     let canonical_axis = ctx.layout.route_contract.is_canonical_axis();
     let native_label_color = selection.native_label_color.as_deref();
     let default_ink = native_label_color.unwrap_or(&ctx.compatibility.node_text_color);
+    let over_fill = canonical_axis && label_over_node_fill(shape);
     let resolved_label_color = match ctx.swimlane_direction {
         Some(_) if !prepared.has_structural_label_foreground => super::cluster::swimlane_label_ink(
             ctx,
             node_id,
             compiled_styles,
-            None,
+            if over_fill {
+                compiled_styles.fill.as_deref().and_then(literal_fill)
+            } else {
+                Some(Color::TRANSPARENT)
+            },
             default_ink,
             prepared.source_text_style.as_ref(),
         )?,
-        None if canonical_axis => prepared
+        None if over_fill => prepared
             .authored_fill_label_ink(default_ink)
             .map(Cow::Borrowed),
         _ => None,

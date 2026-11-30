@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use kurbo::{BezPath, ParamCurve, PathSeg, Point, Rect, RoundedRect, Shape, Vec2};
+use merman_model::config::MermaidThemeId;
 use merman_render_core::{
     Error, Result,
     resources::OperationWorkMeter,
@@ -19,6 +20,21 @@ const WHITE: Color = Color::rgb(255, 255, 255);
 const EXTREME_INKS: [(&str, Color); 2] = [("#000000", BLACK), ("#FFFFFF", WHITE)];
 const GRAPHIC_CONTRAST: f64 = 3.0;
 const TEXT_CONTRAST: f64 = 4.5;
+
+pub(super) fn classic_canvas(config: &serde_json::Value) -> Color {
+    config
+        .pointer("/themeVariables/background")
+        .and_then(serde_json::Value::as_str)
+        .and_then(literal_fill)
+        .unwrap_or_else(|| {
+            let dark = config
+                .get("theme")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|theme| MermaidThemeId::parse(theme).ok())
+                .is_some_and(MermaidThemeId::is_dark);
+            if dark { Color::rgb(51, 51, 51) } else { WHITE }
+        })
+}
 
 #[derive(Clone, Copy)]
 struct Backdrop {
@@ -50,6 +66,17 @@ impl Backdrop {
             return 1.0;
         }
         ink.contrast(dark).min(ink.contrast(light))
+    }
+
+    fn pair_contrast(self, ink: Color, outline: Color) -> f64 {
+        let [first, second] = [ink, outline].map(|color| color.contrast(BLACK));
+        let [dark, light] = self.colors.map(|color| color.contrast(BLACK));
+        let low = first.min(second);
+        let high = first.max(second);
+        // Contrast against black is proportional to luminance plus the WCAG offset.
+        // The lighter ink wins below the geometric mean and the darker ink wins above it.
+        let worst = (low * high).sqrt().clamp(dark, light);
+        (high / worst).max(worst / low)
     }
 }
 
@@ -271,7 +298,7 @@ fn adapt_ink<'a>(ink: RelationInk<'a>, samples: &[Backdrop], minimum: f64) -> Re
         if preferred.contrast(outline) >= minimum
             && samples
                 .iter()
-                .all(|sample| sample.contrast(preferred).max(sample.contrast(outline)) >= minimum)
+                .all(|sample| sample.pair_contrast(preferred, outline) >= minimum)
         {
             return RelationInk {
                 outline: Some(outline),
@@ -288,5 +315,60 @@ fn adapt_ink<'a>(ink: RelationInk<'a>, samples: &[Backdrop], minimum: f64) -> Re
     RelationInk {
         color,
         outline: Some(outline),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classic_canvas_uses_configured_background_before_the_theme_default() {
+        use serde_json::json;
+
+        assert_eq!(classic_canvas(&json!({})), WHITE);
+        assert_eq!(
+            classic_canvas(&json!({"theme": "dark"})),
+            Color::rgb(51, 51, 51)
+        );
+        assert_eq!(
+            classic_canvas(&json!({"theme": "dark", "themeVariables": {"background": "#def"}})),
+            Color::rgb(221, 238, 255)
+        );
+    }
+
+    #[test]
+    fn transparent_surfaces_keep_authored_ink_when_its_outline_covers_every_host() {
+        let surface = Backdrop {
+            authored: true,
+            ..Backdrop::canvas(Color::TRANSPARENT)
+        };
+        let preferred = Color::rgb(170, 187, 204);
+        assert_eq!(surface.contrast(preferred), 1.0);
+        assert!(
+            (surface.pair_contrast(preferred, BLACK) - preferred.contrast(BLACK).sqrt()).abs()
+                < 1e-12
+        );
+
+        let ink = adapt_ink(
+            RelationInk {
+                color: "#AABBCC",
+                outline: None,
+            },
+            &[surface],
+            GRAPHIC_CONTRAST,
+        );
+        assert_eq!(ink.color, "#AABBCC");
+        assert_eq!(ink.outline, Some(BLACK));
+
+        for background in [BLACK, WHITE] {
+            let solid = Backdrop::canvas(background);
+            assert_eq!(
+                solid.pair_contrast(preferred, BLACK),
+                preferred
+                    .contrast(background)
+                    .max(BLACK.contrast(background))
+            );
+        }
     }
 }

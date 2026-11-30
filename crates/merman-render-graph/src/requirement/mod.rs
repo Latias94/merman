@@ -553,16 +553,25 @@ fn measure_requirement_label_metrics(
             .max(0)
     });
     let max_width = (max_width_px > 0).then_some(max_width_px as f64);
-    let (measured, bbox_y) = if wrap_mode == WrapMode::HtmlLike {
-        let measured = merman_render_core::text::measure_xhtml_label_fragment_with_terminal_fonts(
-            measurer,
-            prepared_html.expect("Requirement HTML labels are prepared before measurement"),
-            html_style,
-            max_width,
-            // HTML rem units use the host document root, independently of SVG/node/probe sizes.
-            16.0,
-        );
-        (measured, 0.0)
+    let (measured, bbox_y, html_width_limited) = if wrap_mode == WrapMode::HtmlLike {
+        let html = prepared_html.expect("Requirement HTML labels are prepared before measurement");
+        let measure = |width| {
+            merman_render_core::text::measure_xhtml_label_fragment_with_terminal_fonts(
+                measurer, html, html_style, width,
+                // HTML rem units use the host root, independently of SVG/node/probe sizes.
+                16.0,
+            )
+        };
+        if let Some(limit) = fit_wrap_width_px.and(max_width) {
+            let natural = measure(None);
+            if natural.width > limit {
+                (measure(max_width), 0.0, true)
+            } else {
+                (natural, 0.0, false)
+            }
+        } else {
+            (measure(max_width), 0.0, false)
+        }
     } else {
         // requirementBox applies inline row styles after createText has wrapped the words.
         let lines = merman_render_core::text::mermaid_markdown_to_wrapped_word_lines(
@@ -573,16 +582,17 @@ fn measure_requirement_label_metrics(
             wrap_mode,
         );
         let terminal_measurer = typography.svg_terminal_measurer(measurer, bold);
-        measure_requirement_svg_word_lines(
+        let (measured, bbox_y) = measure_requirement_svg_word_lines(
             measurer,
             terminal_measurer.as_measurer(),
             &lines,
             html_style,
-        )
+        );
+        (measured, bbox_y, false)
     };
     let height = measured.height.max(1.0);
     let fit_wrapped = fit_wrap_width_px.is_some() && measured.line_count > 1;
-    let width = if fit_wrapped && wrap_mode == WrapMode::HtmlLike {
+    let width = if fit_wrapped && html_width_limited {
         // The wrapping table occupies the requested width even when the measured rows are shorter.
         measured.width.max(max_width_px as f64)
     } else {

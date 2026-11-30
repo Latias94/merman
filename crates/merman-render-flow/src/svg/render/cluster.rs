@@ -49,7 +49,7 @@ pub(in crate::svg) fn swimlane_label_ink(
     ctx: &FlowchartRenderCtx<'_>,
     id: &str,
     style: &FlowchartCompiledStyles,
-    default_fill: Option<Color>,
+    fill: Option<Color>,
     default_ink: &str,
     text_style: &TextStyle,
 ) -> Result<Option<Cow<'static, str>>> {
@@ -62,10 +62,6 @@ pub(in crate::svg) fn swimlane_label_ink(
             .terminal_foreground;
         return Ok(ink.map(|ink| Cow::Owned(ink.value().to_owned())));
     }
-    let fill = match style.fill.as_deref() {
-        Some(fill) => literal_fill(fill),
-        None => default_fill,
-    };
     let Some((fill, default_ink)) = fill.zip(literal_fill(default_ink)) else {
         return Ok(None);
     };
