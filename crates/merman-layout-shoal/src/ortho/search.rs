@@ -79,7 +79,7 @@ impl Goal {
         self.rays.iter().any(|ray| ray.min < ray.max)
     }
 
-    fn lower_bound(&self, from: Point, incoming: Option<Axis>) -> f64 {
+    pub(super) fn lower_bound(&self, from: Point, incoming: Option<Axis>) -> f64 {
         if from == self.end {
             return 0.0;
         }
@@ -116,14 +116,10 @@ impl Goal {
 
 pub(super) struct Quick {
     via: Option<RoutePoint>,
-    cost: f64,
+    pub(super) cost: f64,
 }
 
 impl Quick {
-    pub(super) fn reaches_lower_bound(&self, request: OrthoRequest, goal: &Goal) -> bool {
-        self.cost <= goal.lower_bound(at(request.start), request.start_side.map(Side::axis))
-    }
-
     pub(super) fn emit(&self, request: OrthoRequest) -> LayoutResult<Vec<RoutePoint>> {
         // Leave room for the physical contacts when the caller supplied marker leads.
         let mut points = reserved(4 + usize::from(self.via.is_some()))?;
@@ -222,9 +218,9 @@ impl Search {
         request: OrthoRequest,
         goal: &Goal,
         trails: &Trails,
-        quick: Option<&Quick>,
+        cutoff: f64,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<Vec<RoutePoint>>> {
+    ) -> LayoutResult<Option<(Vec<RoutePoint>, f64)>> {
         let states = grid
             .len()
             .checked_mul(2)
@@ -237,7 +233,6 @@ impl Search {
         let start = grid.node(source).at;
         self.queue
             .reset(goal.lower_bound(start, first_axis).to_bits());
-        let cutoff = quick.map_or(f64::INFINITY, |path| path.cost);
         let mut incumbent = f64::INFINITY;
         for axis in AXES {
             if first_axis.is_none_or(|expected| axis == expected) {
@@ -265,7 +260,7 @@ impl Search {
             self.best[state_index].settled = true;
             let node = state / 2;
             if node == target {
-                return self.emit(state, grid, request, work).map(Some);
+                return Ok(Some((self.emit(state, grid, request, work)?, best.cost)));
             }
             let incoming = AXES[state % 2];
             let current = grid.expand(node, work)?;

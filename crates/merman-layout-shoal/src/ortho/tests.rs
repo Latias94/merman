@@ -215,9 +215,9 @@ fn scoped_events_keep_touching_rays_and_disjoint_runs_in_sweep_order() {
     let bounds = Bounds::new(rect(0.0, 0.0, 12.0, 12.0)).unwrap();
     let mut grid = Grid::default();
     for (cap, reverse, expected) in [
-        (12, false, None),
-        (13, false, Some([6, 9])),
-        (13, true, Some([9, 6])),
+        (12, false, GridBuild::ExceedsCap),
+        (13, false, GridBuild::Ready([6, 9])),
+        (13, true, GridBuild::Ready([9, 6])),
     ] {
         let mut rays = rays;
         let mut query = GridQuery {
@@ -673,4 +673,43 @@ fn a_blocker_only_maze_can_add_its_corners_when_no_guided_route_exists() {
     let path = draw(&mut router, request).unwrap();
     assert_clear(&path, request, &walls, 0.5);
     assert!(router.visibility[1].corridors.is_some());
+}
+
+#[test]
+fn blocker_faces_can_improve_a_clear_shortcut_over_another_track() {
+    let blockers = [rect(40.0, 4.0, 20.0, 6.0)];
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut router = OrthoRouter::with_blockers(&[], &blockers, 2.0, 4_096, &mut work).unwrap();
+    let request = OrthoRequest {
+        start_side: Some(Side::Right),
+        end_side: Some(Side::Left),
+        bounds: Some(rect(-10.0, -10.0, 120.0, 40.0)),
+        ..request((0.0, 0.0), (100.0, 0.0))
+    };
+    router
+        .record_route(&[request.start, request.end], &mut work)
+        .unwrap();
+
+    let path = draw(&mut router, request).unwrap();
+    assert_clear(&path, request, &blockers, 1.0);
+    assert_eq!(
+        path.len(),
+        4,
+        "the direct shortcut overlaps the recorded track"
+    );
+    assert_eq!(path[1].y, 3.0);
+    assert_eq!(path[2].y, 3.0);
+}
+
+#[test]
+fn a_capped_guide_grid_does_not_build_the_larger_blocker_grid() {
+    let guides = [rect(10.0, -4.0, 4.0, 8.0)];
+    let blockers = [rect(40.0, 10.0, 10.0, 10.0)];
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut router = OrthoRouter::with_blockers(&guides, &blockers, 4.0, 4, &mut work).unwrap();
+    assert_eq!(draw(&mut router, request((0.0, 0.0), (30.0, 0.0))), None);
+    assert_eq!(router.visibility[0].grid.nodes.len(), 4);
+    assert!(router.visibility[1].corridors.is_none());
 }

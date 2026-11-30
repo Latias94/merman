@@ -9,7 +9,7 @@ use crate::model::{Axis, Point, Rect, RoutePoint, Side};
 use crate::work::{LayoutError, LayoutResult, Work, WorkControl, reserved};
 use search::{Search, Trails};
 use std::cmp::Ordering;
-use visibility::{Bounds, Grid, GridQuery, Obstacles};
+use visibility::{Bounds, Grid, GridBuild, GridQuery, Obstacles};
 
 pub(crate) const DEFAULT_MAX_ORTHO_GRID_NODES: usize = 4_096;
 
@@ -97,8 +97,8 @@ pub fn route_separated_spans(
 }
 
 /// Routes spans with guides and clearance-only obstacles. Both kinds block
-/// visibility. Begin with runs seeded by guides. If no route exists in those
-/// runs, also consider corners of clearance-only obstacles.
+/// visibility. Begin with runs seeded by guides. Consider clearance-only faces
+/// when the bounded guide grid leaves room to improve the route.
 #[doc(hidden)]
 pub fn route_separated_spans_with_blockers(
     (guides, blockers): (&[Rect], &[Rect]),
@@ -343,16 +343,16 @@ impl OrthoRouter {
             return Ok(None);
         }
         let quick = search::quick(request, [start_rays, end_rays], &self.trails, work)?;
-        if let Some(path) = quick
-            .as_ref()
-            .filter(|path| path.reaches_lower_bound(request, &goal))
-        {
+        let lower_bound = goal.lower_bound(start, request.start_side.map(Side::axis));
+        let mut cutoff = quick.as_ref().map_or(f64::INFINITY, |path| path.cost);
+        if let Some(path) = quick.as_ref().filter(|_| cutoff <= lower_bound) {
             return Ok(Some(path.emit(request)?));
         }
         let mut rays = [start_rays[0]; 12];
         rays[..4].copy_from_slice(&[start_rays[0], start_rays[1], end_rays[0], end_rays[1]]);
         let ray_count = self.offset_rays(&mut rays, [start, end], bounds, work)?;
-        let all_faces = quick.is_none() && self.obstacles.has_blockers();
+        let all_faces = self.obstacles.has_blockers();
+        let mut best = None;
         for (index, view) in self.visibility[..1 + usize::from(all_faces)]
             .iter_mut()
             .enumerate()
@@ -367,26 +367,36 @@ impl OrthoRouter {
                 rays: &mut rays[..ray_count],
                 cap,
             };
-            let terminals = view.grid.build(
+            let terminals = match view.grid.build(
                 view.corridors.as_deref().unwrap_or_default(),
                 &self.obstacles,
                 query,
                 work,
-            )?;
-            if let Some(terminals) = terminals
-                && let Some(path) = self.search.route(
-                    (&view.grid, terminals),
-                    request,
-                    &goal,
-                    &self.trails,
-                    quick.as_ref(),
-                    work,
-                )?
-            {
-                return Ok(Some(path));
+            )? {
+                GridBuild::Ready(terminals) => terminals,
+                GridBuild::MissingTerminal => continue,
+                // Adding blocker faces cannot remove vertices from this grid.
+                GridBuild::ExceedsCap => break,
+            };
+            if let Some((path, cost)) = self.search.route(
+                (&view.grid, terminals),
+                request,
+                &goal,
+                &self.trails,
+                cutoff,
+                work,
+            )? {
+                if cost <= lower_bound {
+                    return Ok(Some(path));
+                }
+                best = Some(path);
+                cutoff = cost;
             }
         }
-        quick.map(|path| path.emit(request)).transpose()
+        match best {
+            Some(path) => Ok(Some(path)),
+            None => quick.map(|path| path.emit(request)).transpose(),
+        }
     }
 
     fn offset_rays(

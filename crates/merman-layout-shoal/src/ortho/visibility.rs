@@ -2,7 +2,7 @@ mod grid;
 mod sweep;
 
 pub(super) use crate::geom::Bounds;
-pub(super) use grid::{Grid, GridQuery, Node};
+pub(super) use grid::{Grid, GridBuild, GridQuery, Node};
 
 use super::{OrthoSegment, project, zero};
 use crate::geom::{Bvh, BvhEntry};
@@ -81,15 +81,16 @@ impl Obstacles {
                 Ok(())
             };
         append(&mut rects, guides, work)?;
-        let only_guides = if blockers.is_empty() {
+        let guide_count = rects.len();
+        append(&mut rects, blockers, work)?;
+        let only_guides = if rects.len() == guide_count {
             None
         } else {
-            work.charge(rects.len())?;
-            let mut only_guides = reserved(rects.len())?;
-            only_guides.extend_from_slice(&rects);
+            work.charge(guide_count)?;
+            let mut only_guides = reserved(guide_count)?;
+            only_guides.extend_from_slice(&rects[..guide_count]);
             Some(only_guides)
         };
-        append(&mut rects, blockers, work)?;
         Ok(Self {
             rects: Bvh::from_bounds(rects, work)?,
             guides: only_guides,
