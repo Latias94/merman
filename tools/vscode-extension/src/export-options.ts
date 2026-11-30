@@ -94,33 +94,43 @@ export function pngClipboardAvailable(
   return remoteName === undefined && pngClipboardCommand(platform) !== undefined;
 }
 
-export function pngClipboardArgs(platform: NodeJS.Platform, imagePath: string): string[] {
+const MACOS_PNG_CLIPBOARD_SCRIPT = [
+  "on run argv",
+  "  set imagePath to item 1 of argv",
+  "  set the clipboard to (read (POSIX file imagePath) as «class PNGf»)",
+  "end run",
+].join("\n");
+
+const WINDOWS_PNG_CLIPBOARD_SCRIPT = [
+  "$ErrorActionPreference = 'Stop';",
+  "Add-Type -AssemblyName System.Windows.Forms;",
+  "Add-Type -AssemblyName System.Drawing;",
+  "$img = [Drawing.Image]::FromFile($env:MERMAN_PNG_CLIPBOARD_PATH);",
+  "try { [Windows.Forms.Clipboard]::SetImage($img) } finally { $img.Dispose() }",
+].join(" ");
+
+interface PngClipboardLaunch {
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+}
+
+export function pngClipboardLaunch(platform: NodeJS.Platform, imagePath: string): PngClipboardLaunch {
   switch (platform) {
     case "darwin":
-      return [
-        "-e",
-        `set the clipboard to (read (POSIX file ${JSON.stringify(imagePath)}) as ${appleScriptPngClass()})`,
-      ];
+      return { args: ["-e", MACOS_PNG_CLIPBOARD_SCRIPT, imagePath] };
     case "win32":
-      return [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "param([string]$imagePath) $ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $img = [Drawing.Image]::FromFile($imagePath); try { [Windows.Forms.Clipboard]::SetImage($img) } finally { $img.Dispose() }",
-        imagePath,
-      ];
+      return {
+        args: ["-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS_PNG_CLIPBOARD_SCRIPT],
+        env: { ...process.env, MERMAN_PNG_CLIPBOARD_PATH: imagePath },
+      };
     case "linux":
-      return ["--type", "image/png"];
+      return { args: ["--type", "image/png"] };
     default:
-      return [];
+      return { args: [] };
   }
 }
 
 interface vscodeUriLike {
   readonly fsPath: string;
   readonly path?: string;
-}
-
-function appleScriptPngClass(): string {
-  return `${String.fromCharCode(0x00ab)}class PNGf${String.fromCharCode(0x00bb)}`;
 }

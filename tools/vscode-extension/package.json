@@ -27,7 +27,11 @@
   },
   "capabilities": {
     "untrustedWorkspaces": {
-      "description": "Preview, export, and packaged language intelligence are available in Restricted Mode. Custom executable paths, custom launch arguments, and Cargo-run development settings require Workspace Trust.",
+      "description": "Preview, export, and packaged language intelligence are available in Restricted Mode. Custom executable paths, custom launch arguments, and Cargo-run development settings require Workspace Trust. Workspace overrides for analysis resource limits apply only in trusted workspaces.",
+      "restrictedConfigurations": [
+        "merman.analysis.resources.limits.max_document_diagrams",
+        "merman.analysis.resources.limits.max_source_bytes"
+      ],
       "supported": "limited"
     }
   },
