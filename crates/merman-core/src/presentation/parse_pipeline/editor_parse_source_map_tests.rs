@@ -236,7 +236,8 @@ fn flowchart_elk_layout_replay_keeps_the_cached_projection_shared() {
 
 #[test]
 fn disjoint_source_spacing_reuses_the_site_palette_and_keeps_its_assignment() {
-    use super::{MermaidConfig, OperationConfigBuilder};
+    use super::OperationConfigBuilder;
+    use crate::MermaidConfig;
     use crate::config::AppearanceDecision;
 
     let engine = MermaidEngine::new().with_exact_site_config(None);
