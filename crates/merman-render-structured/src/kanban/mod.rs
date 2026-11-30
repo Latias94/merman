@@ -1,6 +1,6 @@
 //! Layout, prepared labels, and complete SVG emission for Kanban boards.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use merman_model::{families::kanban::KanbanDiagramRenderModel, presentation::PresentationConfig};
 #[cfg(test)]
@@ -14,9 +14,11 @@ use merman_render_core::{
     svg_security::{
         MermaidNavigationSecurity, SerializedMermaidNavigationHref, prepare_mermaid_navigation_href,
     },
+    svg_xml::prepared_fragment::{FragmentEvent, visit as visit_prepared_fragment},
     text::{
         TextMeasurer, TextMetrics, TextStyle, measure_xhtml_label_fragment_with_terminal_fonts,
-        mermaid_markdown_to_xhtml_label_fragment,
+        mermaid_markdown_to_xhtml_label_fragment, mermaid_xhtml_label_text_content,
+        wrap_text_lines_measurer,
     },
     theme_svg::elevation,
 };
@@ -162,6 +164,7 @@ impl KanbanPreparedArtifact {
 pub(crate) struct KanbanPreparedMarkdownLabel {
     pub(crate) html: String,
     pub(crate) geometry: KanbanPreparedLabelGeometry,
+    pub(crate) svg_lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -187,6 +190,7 @@ pub(crate) struct KanbanPreparedItem {
     pub(crate) ticket: KanbanPreparedMetadataLabel,
     pub(crate) assigned: KanbanPreparedMetadataLabel,
     pub(crate) ticket_link: Option<KanbanPreparedTicketLink>,
+    pub(crate) native_svg: bool,
 }
 
 pub(crate) struct KanbanItemLabelPositions {
@@ -198,19 +202,36 @@ pub(crate) struct KanbanItemLabelPositions {
 
 impl KanbanPreparedItem {
     pub(crate) fn label_positions(&self, item: &KanbanItemLayout) -> KanbanItemLabelPositions {
-        let height_adjustment = self
+        let detail_height = self
             .ticket
             .geometry
             .content_height
             .max(self.assigned.geometry.content_height)
-            / 2.0;
+            .max(0.0);
+        let height_adjustment = if self.native_svg {
+            detail_height
+        } else {
+            detail_height / 2.0
+        };
+        let (title_y, details_y) = if self.native_svg {
+            let height = self.title.geometry.content_height
+                + 2.0 * KANBAN_ITEM_LABEL_PADDING_Y_PX
+                + detail_height;
+            let title_y = -height / 2.0 + KANBAN_ITEM_LABEL_PADDING_Y_PX;
+            (title_y, title_y + self.title.geometry.content_height)
+        } else {
+            (
+                -height_adjustment - self.title.geometry.content_height / 2.0,
+                -height_adjustment + self.title.geometry.content_height / 2.0,
+            )
+        };
         KanbanItemLabelPositions {
             left_x: -item.width / 2.0 + KANBAN_SECTION_PADDING_PX,
             right_x: item.width / 2.0
                 - KANBAN_SECTION_PADDING_PX
                 - self.assigned.geometry.foreign_object_width,
-            title_y: -height_adjustment - self.title.geometry.content_height / 2.0,
-            details_y: -height_adjustment + self.title.geometry.content_height / 2.0,
+            title_y,
+            details_y,
         }
     }
 }
@@ -219,6 +240,7 @@ impl KanbanPreparedItem {
 pub(crate) struct KanbanPreparedMetadataLabel {
     pub(crate) html: String,
     pub(crate) geometry: KanbanPreparedLabelGeometry,
+    pub(crate) svg_lines: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -274,14 +296,130 @@ fn prepare_kanban_ticket_link(
     Some(KanbanPreparedTicketLink { href })
 }
 
+#[derive(Debug)]
+enum KanbanSvgFragmentPart {
+    Text(Range<usize>),
+    Break,
+}
+
+fn kanban_xhtml_text_lines(xhtml: &str) -> Result<Vec<String>> {
+    let mut parts = Vec::new();
+    visit_prepared_fragment(xhtml, None, &mut |_, event| {
+        match event {
+            FragmentEvent::Start(tag) if tag.local_name.eq_ignore_ascii_case("br") => {
+                parts.push(KanbanSvgFragmentPart::Break);
+            }
+            FragmentEvent::Text(range) => parts.push(KanbanSvgFragmentPart::Text(range)),
+            _ => {}
+        }
+        Ok(())
+    })?;
+
+    let mut lines = vec![String::new()];
+    for part in parts {
+        match part {
+            KanbanSvgFragmentPart::Break => lines.push(String::new()),
+            KanbanSvgFragmentPart::Text(range) => {
+                let raw = &xhtml[range];
+                let fragment = format!("<p>{raw}</p>");
+                let text = mermaid_xhtml_label_text_content(&fragment).ok_or_else(|| {
+                    Error::InvalidModel {
+                        message: "Kanban native label XHTML is not text-projectable".to_owned(),
+                    }
+                })?;
+                lines
+                    .last_mut()
+                    .expect("Kanban native label line")
+                    .push_str(&text);
+            }
+        }
+    }
+    Ok(lines)
+}
+
+struct KanbanSvgTextMeasurer<'a> {
+    inner: &'a dyn TextMeasurer,
+}
+
+impl TextMeasurer for KanbanSvgTextMeasurer<'_> {
+    fn cancellation_requested(&self) -> bool {
+        self.inner.cancellation_requested()
+    }
+
+    fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
+        TextMetrics {
+            width: self.inner.measure_svg_raw_text_bbox_width_px(text, style),
+            height: self
+                .inner
+                .measure_svg_tspan_text_bbox_height_px(text, style),
+            line_count: 1,
+        }
+    }
+}
+
+fn prepare_kanban_native_svg_label(
+    xhtml: &str,
+    measurer: &dyn TextMeasurer,
+    style: &TextStyle,
+    max_width: f64,
+) -> Result<(KanbanPreparedLabelGeometry, Vec<String>)> {
+    let source_lines = kanban_xhtml_text_lines(xhtml)?;
+    let svg_measurer = KanbanSvgTextMeasurer { inner: measurer };
+    let mut lines = Vec::new();
+    let width_limit = (max_width > 0.0).then_some(max_width);
+    for line in &source_lines {
+        lines.extend(wrap_text_lines_measurer(
+            line,
+            &svg_measurer,
+            style,
+            width_limit,
+        ));
+    }
+    let natural_width = lines
+        .iter()
+        .map(|line| measurer.measure_svg_raw_text_bbox_width_px(line, style))
+        .fold(0.0, f64::max);
+    let wrapped = lines.len() != source_lines.len()
+        || width_limit.is_some_and(|limit| {
+            source_lines
+                .iter()
+                .any(|line| measurer.measure_svg_raw_text_bbox_width_px(line, style) > limit)
+        });
+    let line_height = style.font_size.max(0.0) * 1.5;
+    let geometry = KanbanPreparedLabelGeometry {
+        content_height: if lines.iter().all(String::is_empty) {
+            0.0
+        } else {
+            lines.len() as f64 * line_height
+        },
+        foreign_object_width: if wrapped {
+            max_width.max(natural_width)
+        } else {
+            natural_width
+        },
+        wrapped,
+    };
+    Ok((geometry, lines))
+}
+
 fn prepare_kanban_markdown_label(
     markdown: &KanbanMarkdown<'_>,
     measurer: &dyn TextMeasurer,
     raw: &str,
     style: &TextStyle,
     max_width: f64,
-) -> KanbanPreparedMarkdownLabel {
+    native_svg: bool,
+) -> Result<KanbanPreparedMarkdownLabel> {
     let html = markdown.render(raw);
+    if native_svg {
+        let (geometry, svg_lines) =
+            prepare_kanban_native_svg_label(&html, measurer, style, max_width)?;
+        return Ok(KanbanPreparedMarkdownLabel {
+            html,
+            geometry,
+            svg_lines,
+        });
+    }
     let raw_metrics = markdown.measure_html(measurer, &html, style, None);
     let wrapped = max_width > 0.0 && raw_metrics.width > max_width;
     let metrics = if wrapped {
@@ -290,7 +428,7 @@ fn prepare_kanban_markdown_label(
         raw_metrics
     };
 
-    KanbanPreparedMarkdownLabel {
+    Ok(KanbanPreparedMarkdownLabel {
         html,
         geometry: KanbanPreparedLabelGeometry {
             content_height: metrics.height,
@@ -302,7 +440,8 @@ fn prepare_kanban_markdown_label(
             },
             wrapped,
         },
-    }
+        svg_lines: Vec::new(),
+    })
 }
 
 fn prepare_kanban_title_label(
@@ -311,12 +450,15 @@ fn prepare_kanban_title_label(
     raw: &str,
     style: &TextStyle,
     max_width: f64,
-) -> KanbanPreparedMarkdownLabel {
-    let mut prepared = prepare_kanban_markdown_label(markdown, measurer, raw, style, max_width);
+    native_svg: bool,
+) -> Result<KanbanPreparedMarkdownLabel> {
+    let mut prepared =
+        prepare_kanban_markdown_label(markdown, measurer, raw, style, max_width, native_svg)?;
     if raw.is_empty() {
         prepared.geometry.foreign_object_width = 0.0;
+        prepared.svg_lines.clear();
     }
-    prepared
+    Ok(prepared)
 }
 
 fn prepare_kanban_metadata_label(
@@ -325,7 +467,8 @@ fn prepare_kanban_metadata_label(
     text: Option<&str>,
     style: &TextStyle,
     max_width: f64,
-) -> KanbanPreparedMetadataLabel {
+    native_svg: bool,
+) -> Result<KanbanPreparedMetadataLabel> {
     // Metadata takes the non-Markdown HTML path. Keep its original source on the public model;
     // only this private terminal owns HTML parsing, sanitization, and XHTML serialization.
     let html = text
@@ -341,6 +484,14 @@ fn prepare_kanban_metadata_label(
         });
     let geometry = if html.is_empty() {
         KanbanPreparedLabelGeometry::empty()
+    } else if native_svg {
+        let (geometry, svg_lines) =
+            prepare_kanban_native_svg_label(&html, measurer, style, max_width)?;
+        return Ok(KanbanPreparedMetadataLabel {
+            html,
+            geometry,
+            svg_lines,
+        });
     } else {
         let raw_metrics = markdown.measure_html(measurer, &html, style, None);
         let wrapped = max_width > 0.0 && raw_metrics.width > max_width;
@@ -359,7 +510,11 @@ fn prepare_kanban_metadata_label(
             wrapped,
         }
     };
-    KanbanPreparedMetadataLabel { geometry, html }
+    Ok(KanbanPreparedMetadataLabel {
+        geometry,
+        html,
+        svg_lines: Vec::new(),
+    })
 }
 
 fn kanban_layout_work_units(model: &KanbanDiagramRenderModel) -> usize {
@@ -533,7 +688,8 @@ fn prepare_kanban_diagram_typed_with_work_meter(
             &section.label,
             section_text_style,
             section_width,
-        );
+            native.is_some(),
+        )?;
         let label_height = prepared_label
             .geometry
             .content_height
@@ -581,21 +737,29 @@ fn prepare_kanban_diagram_typed_with_work_meter(
                 &item.label,
                 &legend_style,
                 item_inner_max_width,
-            );
+                native.is_some(),
+            )?;
+            let detail_max_width = if native.is_some() {
+                ((item_width - 3.0 * padding) / 2.0).max(1.0)
+            } else {
+                item_inner_max_width
+            };
             let prepared_ticket = prepare_kanban_metadata_label(
                 &markdown,
                 measurer,
                 item.ticket.as_deref(),
                 &legend_style,
-                item_inner_max_width,
-            );
+                detail_max_width,
+                native.is_some(),
+            )?;
             let prepared_assigned = prepare_kanban_metadata_label(
                 &markdown,
                 measurer,
                 item.assigned.as_deref(),
                 &legend_style,
-                item_inner_max_width,
-            );
+                detail_max_width,
+                native.is_some(),
+            )?;
 
             let detail_height = prepared_ticket
                 .geometry
@@ -603,7 +767,11 @@ fn prepare_kanban_diagram_typed_with_work_meter(
                 .max(prepared_assigned.geometry.content_height);
             let height = prepared_title.geometry.content_height
                 + 2.0 * KANBAN_ITEM_LABEL_PADDING_Y_PX
-                + detail_height / 2.0;
+                + if native.is_some() {
+                    detail_height
+                } else {
+                    detail_height / 2.0
+                };
 
             let center_x = section.center_x;
             let center_y = y + height / 2.0;
@@ -632,6 +800,7 @@ fn prepare_kanban_diagram_typed_with_work_meter(
                     item.ticket.as_deref(),
                     effective_config,
                 ),
+                native_svg: native.is_some(),
             });
 
             y = center_y + height / 2.0 + padding / 2.0;
@@ -820,41 +989,48 @@ pub(crate) fn prepare_kanban_artifact_from_layout_for_test(
                 &section.label,
                 &settings.text_style,
                 section.width,
+                false,
             )
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     let items: Vec<KanbanPreparedItem> = layout
         .items
         .iter()
-        .map(|item| KanbanPreparedItem {
-            title: prepare_kanban_title_label(
-                &markdown,
-                measurer,
-                &item.label,
-                &settings.text_style,
-                (item.width - KANBAN_SECTION_PADDING_PX).max(0.0),
-            ),
-            ticket: prepare_kanban_metadata_label(
-                &markdown,
-                measurer,
-                item.ticket.as_deref(),
-                &settings.text_style,
-                (item.width - KANBAN_SECTION_PADDING_PX).max(0.0),
-            ),
-            assigned: prepare_kanban_metadata_label(
-                &markdown,
-                measurer,
-                item.assigned.as_deref(),
-                &settings.text_style,
-                (item.width - KANBAN_SECTION_PADDING_PX).max(0.0),
-            ),
-            ticket_link: prepare_kanban_ticket_link(
-                ticket_base_url.as_deref(),
-                item.ticket.as_deref(),
-                effective_config,
-            ),
+        .map(|item| {
+            Ok(KanbanPreparedItem {
+                title: prepare_kanban_title_label(
+                    &markdown,
+                    measurer,
+                    &item.label,
+                    &settings.text_style,
+                    (item.width - KANBAN_SECTION_PADDING_PX).max(0.0),
+                    false,
+                )?,
+                ticket: prepare_kanban_metadata_label(
+                    &markdown,
+                    measurer,
+                    item.ticket.as_deref(),
+                    &settings.text_style,
+                    (item.width - KANBAN_SECTION_PADDING_PX).max(0.0),
+                    false,
+                )?,
+                assigned: prepare_kanban_metadata_label(
+                    &markdown,
+                    measurer,
+                    item.assigned.as_deref(),
+                    &settings.text_style,
+                    (item.width - KANBAN_SECTION_PADDING_PX).max(0.0),
+                    false,
+                )?,
+                ticket_link: prepare_kanban_ticket_link(
+                    ticket_base_url.as_deref(),
+                    item.ticket.as_deref(),
+                    effective_config,
+                ),
+                native_svg: false,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     let css = KanbanCssBinding::mermaid(effective_config, common)?;
     Ok(KanbanPreparedArtifact {
         layout: layout.clone(),

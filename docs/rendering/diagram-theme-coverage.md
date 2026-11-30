@@ -20,4 +20,6 @@ State, Usecase, and Block apply Theme v2 connector geometry, sketch strokes, and
 
 GitGraph spaces vertical branches and routes their bypasses using the measured, rotated tag outlines. In left-to-right diagrams, incoming connections from upper branches approach beside their destination tags. In Theme v2, `gitGraph.titleTopMargin` sets the gap between the measured title and diagram, with a minimum of zero.
 
+Kanban Theme v2 measures ticket and assignee metadata into separate card columns, reserves the complete height of multiline metadata, and emits section, title, ticket, and assignee labels as measured SVG text. The Mermaid rendering path retains its HTML label terminal for pinned DOM parity.
+
 [Theme authoring and selection](custom-diagram-themes.md)
