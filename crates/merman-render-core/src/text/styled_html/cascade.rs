@@ -1464,7 +1464,10 @@ impl CascadeIndex {
                     }
                     fragments.push(terminal_line_break(computed_styles.last()));
                     previous_text_node_path = None;
-                } else if name.eq_ignore_ascii_case("p") || name.eq_ignore_ascii_case("li") {
+                } else if is_label_line_container(name)
+                    || name.eq_ignore_ascii_case("li")
+                    || list_kind(name).is_some()
+                {
                     fragments.push(HtmlTextFragment::BlockBoundary);
                     previous_text_node_path = None;
                 }
@@ -1523,7 +1526,7 @@ impl CascadeIndex {
                     }
                     fragments.push(terminal_line_break(computed_styles.last()));
                     previous_text_node_path = None;
-                } else if name.eq_ignore_ascii_case("p") || is_item {
+                } else if is_label_line_container(name) || is_item || list_kind.is_some() {
                     fragments.push(HtmlTextFragment::BlockBoundary);
                     previous_text_node_path = None;
                 }
@@ -1575,6 +1578,7 @@ impl CascadeIndex {
                         .cloned()
                         .unwrap_or_else(default_style);
                     list.start_item(&parse_tag_attributes(tag, checkpoint)?, style);
+                    has_text_geometry = true;
                     if self_closing {
                         list.close_item();
                     }
@@ -3922,7 +3926,7 @@ mod tests {
                 (HtmlWhiteSpace::Nowrap, None),
                 (HtmlWhiteSpace::Normal, Some((2, HtmlWhiteSpace::Normal))),
                 (HtmlWhiteSpace::Normal, None),
-                (HtmlWhiteSpace::Normal, Some((1, HtmlWhiteSpace::Normal))),
+                (HtmlWhiteSpace::Normal, None),
                 (HtmlWhiteSpace::Normal, Some((2, HtmlWhiteSpace::Nowrap))),
             ]
         );
@@ -4350,7 +4354,14 @@ mod tests {
                 &mut selector_limit,
             )
             .unwrap();
-        assert_eq!(resolved.fragments.len(), 256);
+        assert_eq!(
+            resolved
+                .fragments
+                .iter()
+                .filter(|fragment| !matches!(fragment, HtmlTextFragment::BlockBoundary))
+                .count(),
+            256
+        );
         assert_eq!(cascade.budget.match_work, MAX_SELECTOR_MATCH_WORK);
     }
 
@@ -4380,18 +4391,26 @@ mod tests {
             observed_limit,
             Some((MAX_SELECTOR_ANCESTRY_DEPTH + 1, MAX_SELECTOR_ANCESTRY_DEPTH))
         );
-        assert_eq!(resolved.fragments.len(), 3);
+        assert_eq!(resolved.fragments.len(), 5);
         assert!(matches!(
             &resolved.fragments[0],
+            HtmlTextFragment::BlockBoundary
+        ));
+        assert!(matches!(
+            &resolved.fragments[1],
             HtmlTextFragment::Text { text, white_space: HtmlWhiteSpace::Normal, .. } if text == "  a "
         ));
         assert!(matches!(
-            resolved.fragments[1],
+            resolved.fragments[2],
             HtmlTextFragment::HardBreak(_)
         ));
         assert!(matches!(
-            &resolved.fragments[2],
+            &resolved.fragments[3],
             HtmlTextFragment::Text { text, white_space: HtmlWhiteSpace::Normal, .. } if text == " "
+        ));
+        assert!(matches!(
+            resolved.fragments[4],
+            HtmlTextFragment::BlockBoundary
         ));
         assert_eq!(resolved.typography.font_size, DEFAULT_FONT_SIZE);
     }
