@@ -382,9 +382,9 @@ impl CanonicalRoutes {
         work: &OperationWorkMeter,
         scratch: &'points mut CanonicalPaintScratch,
     ) -> Result<CanonicalPaintedEdge<&'points [LayoutPoint]>> {
-        let painted =
+        let (painted, _) =
             self.paint_into_scratch(edge, translation, stroke_outset, style, work, scratch)?;
-        Ok(painted.with_data_points(scratch.data_points.as_slice()))
+        Ok(painted)
     }
 
     #[cfg(any(
@@ -392,15 +392,18 @@ impl CanonicalRoutes {
         feature = "diagram-er",
         feature = "diagram-state"
     ))]
-    pub(crate) fn paint_into_scratch(
+    pub(crate) fn paint_into_scratch<'points>(
         &self,
         edge: &crate::model::LayoutEdge,
         translation: Vec2,
         stroke_outset: f64,
         style: RouteStyle,
         work: &OperationWorkMeter,
-        scratch: &mut CanonicalPaintScratch,
-    ) -> Result<CanonicalPaintedEdge<()>> {
+        scratch: &'points mut CanonicalPaintScratch,
+    ) -> Result<(
+        CanonicalPaintedEdge<&'points [LayoutPoint]>,
+        &'points mut route_paint::RoutePaintScratch,
+    )> {
         let route = self.fill_paint_points(
             &edge.id,
             edge.points.iter().map(|p| (p.x, p.y)),
@@ -418,7 +421,10 @@ impl CanonicalRoutes {
         )?;
         scratch.data_points.clear();
         scratch.data_points.extend(layout_points(&scratch.points));
-        Ok(painted)
+        Ok((
+            painted.with_data_points(scratch.data_points.as_slice()),
+            &mut scratch.route,
+        ))
     }
 
     // Specialize only point preparation for each source iterator.

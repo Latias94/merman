@@ -45,7 +45,7 @@ pub(super) fn paint_edge<'points>(
     let style = native.map_or(RouteStyle::Curved, |theme| {
         RouteStyle::from_theme(theme.edge_style)
     });
-    let geometry =
+    let (geometry, route_scratch) =
         routes.paint_into_scratch(edge, translation, stroke_outset, style, work_meter, scratch)?;
     let path = geometry.path;
     let sketch = native.is_some_and(|theme| theme.edge_style == EdgeStyle::Sketch);
@@ -93,10 +93,10 @@ pub(super) fn paint_edge<'points>(
             bounds = bounds.union(footprint);
         }
     }
-    scratch.route.store_rough_centerline(centerline);
+    route_scratch.store_rough_centerline(centerline);
     Ok(PaintedEdge {
         d,
-        points: scratch.data_points.as_slice(),
+        points: geometry.data_points,
         bounds,
     })
 }
