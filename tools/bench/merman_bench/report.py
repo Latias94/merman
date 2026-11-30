@@ -46,6 +46,8 @@ def text(value):
 
 def code_span(value):
     value = " ".join(str(value).split())
+    if not value:
+        return ""
     ticks = max((len(run) for run in re.findall(r"`+", value)), default=0)
     if ticks == 0:
         return f"`{value}`"
