@@ -17,6 +17,8 @@ use super::node::{
     render_class_svg_node_body,
 };
 use super::note::{ClassNoteRenderContext, ClassNoteRenderState, render_class_note_node};
+#[cfg(feature = "layout-shoal")]
+use super::relation_ink::ClassRelationInk;
 use super::*;
 use super::{ClassSvgInterface, ClassSvgNode, ClassSvgNote};
 use crate::class::ClassRenderConfig;
@@ -73,6 +75,18 @@ pub(super) struct ClassNodesRenderContext<'a> {
     pub(super) emit: ClassEmitCheckpoint<'a>,
 }
 
+#[cfg(feature = "layout-shoal")]
+impl<'a> ClassNodesRenderContext<'a> {
+    fn relation_ink(&self) -> Result<Option<ClassRelationInk<'a>>> {
+        if self.layout.clusters.is_empty()
+            || !(self.uses_canonical_routes || self.settings.native_style.is_some())
+        {
+            return Ok(None);
+        }
+        ClassRelationInk::new(self.relation_theme, self.emit.work_meter)
+    }
+}
+
 pub(super) fn render_class_render_tree<O: SvgOutput>(
     state: ClassNodesRenderState<'_, O>,
     ctx: &ClassNodesRenderContext<'_>,
@@ -102,6 +116,8 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
         .map(|edge| (edge.id.as_str(), edge))
         .collect::<HashMap<_, _>>();
     validate_class_render_tree(ctx, &layout_nodes_by_id, &clusters_by_id, &edges_by_id)?;
+    #[cfg(feature = "layout-shoal")]
+    let mut relation_ink = ctx.relation_ink()?;
 
     enum RenderFrame<'a> {
         Enter {
@@ -182,6 +198,8 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                         namespace_id,
                         origin.0,
                         origin.1,
+                        #[cfg(feature = "layout-shoal")]
+                        relation_ink.as_mut(),
                     )?;
                 } else {
                     let clusters = root
@@ -215,6 +233,8 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                             timing: ctx.timing,
                             emit: ctx.emit,
                         },
+                        #[cfg(feature = "layout-shoal")]
+                        relation_ink.as_mut(),
                     )?;
                 }
 
@@ -238,6 +258,8 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                     origin.0,
                     origin.1,
                     in_namespace_root,
+                    #[cfg(feature = "layout-shoal")]
+                    relation_ink.as_mut(),
                 )?;
                 out.push_str(r#"<g class="nodes">"#);
 
@@ -337,6 +359,8 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
     }
 
     // Mermaid 12 paints clusters before paths so namespace fills cannot cover relations.
+    #[cfg(feature = "layout-shoal")]
+    let mut relation_ink = ctx.relation_ink()?;
     let clusters = &ctx.layout.clusters;
     let paint_clusters = (0..clusters.len()).map(|index| {
         #[cfg(feature = "layout-layered")]
@@ -365,10 +389,20 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
             timing: ctx.timing,
             emit: ctx.emit,
         },
+        #[cfg(feature = "layout-shoal")]
+        relation_ink.as_mut(),
     )?;
 
-    let edge_label_centers =
-        render_class_split_edge_paths(out, content_bounds, detail, edge_ctx, 0.0, 0.0)?;
+    let edge_label_centers = render_class_split_edge_paths(
+        out,
+        content_bounds,
+        detail,
+        edge_ctx,
+        0.0,
+        0.0,
+        #[cfg(feature = "layout-shoal")]
+        relation_ink.as_mut(),
+    )?;
     render_class_split_edge_labels(
         out,
         content_bounds,
@@ -610,6 +644,7 @@ fn render_class_split_edges_for_namespace<O: SvgOutput>(
     root_dx: f64,
     root_dy: f64,
     in_namespace_root: bool,
+    #[cfg(feature = "layout-shoal")] relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> Result<()> {
     let local_ctx = ClassSplitEdgeGroupsRenderContext {
         edges,
@@ -667,6 +702,8 @@ fn render_class_split_edges_for_namespace<O: SvgOutput>(
         &local_ctx,
         if in_namespace_root { root_dx } else { 0.0 },
         if in_namespace_root { root_dy } else { 0.0 },
+        #[cfg(feature = "layout-shoal")]
+        relation_ink,
     )
 }
 

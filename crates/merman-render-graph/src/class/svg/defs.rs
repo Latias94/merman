@@ -1,11 +1,14 @@
 use super::*;
 use merman_render_core::svg_bounds::SvgPathBounds;
+use merman_theme_contract::v2::Color;
 
 const CLASS_DIAMOND_MARKER_PATH: &str = "M 18,7 L9,13 L1,7 L9,1 Z";
 const CLASS_EXTENSION_START_MARKER_PATH: &str = "M 1,7 L18,13 V 1 Z";
 const CLASS_EXTENSION_END_MARKER_PATH: &str = "M 1,1 V 13 L18,7 Z";
 const CLASS_DEPENDENCY_START_MARKER_PATH: &str = "M 5,7 L9,13 L1,7 L9,1 Z";
 const CLASS_DEPENDENCY_END_MARKER_PATH: &str = "M 18,7 L9,13 L14,7 L9,1 Z";
+pub(super) const CLASS_RELATION_CASING_OUTSET: f64 = 1.0;
+pub(super) type ClassRelationPaint<'a> = (&'a str, Option<Color>);
 
 const RELATIONS: [(&str, [&str; 2]); 5] = [
     ("aggregation", ["aggregationStart", "aggregationEnd"]),
@@ -41,9 +44,12 @@ impl MarkerGlyph {
 /// The same local marker geometry supplies both the SVG definition and the layout footprint.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ClassMarkerPaintSpec {
+    ty: usize,
+    start: bool,
+    margin: bool,
     ref_x: f64,
     glyph: MarkerGlyph,
-    stroke_outset: f64,
+    stroke_width: u8,
 }
 
 impl ClassMarkerPaintSpec {
@@ -53,10 +59,11 @@ impl ClassMarkerPaintSpec {
 
     pub(super) fn local_paint_bounds(self) -> SvgPathBounds {
         let mut bounds = self.glyph.bounds();
-        bounds.min_x -= self.stroke_outset;
-        bounds.min_y -= self.stroke_outset;
-        bounds.max_x += self.stroke_outset;
-        bounds.max_y += self.stroke_outset;
+        let stroke_outset = f64::from(self.stroke_width) * if self.ty == 4 { 0.5 } else { 4.0 };
+        bounds.min_x -= stroke_outset;
+        bounds.min_y -= stroke_outset;
+        bounds.max_x += stroke_outset;
+        bounds.max_y += stroke_outset;
         bounds
     }
 
@@ -70,6 +77,97 @@ impl ClassMarkerPaintSpec {
             .abs()
             .max((bounds.max_y - ref_y).abs());
         dx.hypot(dy)
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub(super) fn key(self) -> u32 {
+        marker_bit(self.ty, usize::from(!self.start), self.margin)
+    }
+
+    pub(super) fn write_definition(
+        self,
+        out: &mut impl SvgOutput,
+        id: impl std::fmt::Display,
+        class: &str,
+        wrap: bool,
+        paint: Option<ClassRelationPaint<'_>>,
+    ) -> Result<()> {
+        if wrap {
+            out.push_str("<defs>");
+            out.checkpoint()?;
+        }
+        let [width, height] = if self.ty == 4 || (self.start && self.ty != 1) {
+            [190, 240]
+        } else {
+            [20, 28]
+        };
+        let (ref_x, ref_y) = self.reference_point();
+        let kind = RELATIONS[self.ty].0;
+        let class = escape_attr_display(class);
+        let _ = write!(
+            out,
+            r#"<marker id="{id}" class="marker {kind} {class}" refX="{ref_x}" refY="{ref_y}" markerWidth="{width}" markerHeight="{height}" orient="auto" markerUnits="userSpaceOnUse""#
+        );
+        if matches!(self.glyph, MarkerGlyph::Polygon(_)) {
+            out.push_str(r#" viewBox="0 0 20 14""#);
+        }
+        let casing = paint.and_then(|(_, outline)| outline);
+        if casing.is_some() {
+            out.push_str(r#" overflow="visible""#);
+        }
+        out.push('>');
+        if let Some(outline) = casing {
+            self.write_glyph(out, Some(&outline.to_string()), true);
+        }
+        self.write_glyph(out, paint.map(|(ink, _)| ink), false);
+        out.push_str(if wrap {
+            "</marker></defs>"
+        } else {
+            "</marker>"
+        });
+        out.checkpoint()
+    }
+
+    fn write_glyph(self, out: &mut impl SvgOutput, ink: Option<&str>, casing: bool) {
+        match self.glyph {
+            MarkerGlyph::Path(d, _) => {
+                let _ = write!(out, r#"<path d="{d}""#);
+                if self.margin && !casing {
+                    if self.ty == 2 && self.start {
+                        out.push_str(r#" viewBox="0 0 15 15""#);
+                    }
+                    let _ = write!(out, r#" style="stroke-width: {};""#, self.stroke_width);
+                }
+            }
+            MarkerGlyph::Polygon(points) => {
+                let _ = write!(out, r#"<polygon points="{points}""#);
+                if !casing {
+                    out.push_str(r#" style="stroke-width: 2; stroke-dasharray: 0;""#);
+                }
+            }
+            MarkerGlyph::Circle => {
+                out.push_str(r#"<circle fill="transparent" cx="7" cy="7" r="6""#);
+                if self.margin && !casing {
+                    out.push_str(r#" stroke-width="2""#);
+                }
+            }
+        }
+        if let Some(ink) = ink {
+            if !matches!(self.glyph, MarkerGlyph::Circle) {
+                let fill = if !casing && matches!(self.ty, 2 | 3) {
+                    ink
+                } else {
+                    "transparent"
+                };
+                let _ = write!(out, r#" fill="{}""#, escape_attr_display(fill));
+            }
+            let _ = write!(out, r#" stroke="{}""#, escape_attr_display(ink));
+            if casing {
+                let width = f64::from(self.stroke_width) + 2.0 * CLASS_RELATION_CASING_OUTSET;
+                let _ = write!(out, r#" stroke-width="{width}" stroke-linejoin="round""#);
+            }
+        }
+        out.push_str("/>");
     }
 }
 
@@ -106,17 +204,18 @@ pub(super) fn class_marker_paint_spec(
         _ => return None,
     };
     let end = usize::from(!is_start);
-    let stroke_outset = match (ty, margin) {
-        (0 | 1, true) => 8.0,
-        (2 | 3, true) => 0.0,
-        (4, true) => 1.0,
-        (4, false) => 0.5,
-        _ => 4.0,
+    let stroke_width = match (ty, margin) {
+        (0 | 1 | 4, true) => 2,
+        (2 | 3, true) => 0,
+        _ => 1,
     };
     Some(ClassMarkerPaintSpec {
+        ty: ty as usize,
+        start: is_start,
+        margin,
         ref_x: references[end],
         glyph: glyphs[end],
-        stroke_outset,
+        stroke_width,
     })
 }
 
@@ -199,7 +298,7 @@ pub(super) fn class_markers<I: SvgDiagramIdValue>(
     used: Option<u32>,
 ) -> Result<()> {
     // Preserve Mermaid's per-definition wrappers and exact order.
-    for (ty, (kind, names)) in RELATIONS.into_iter().enumerate() {
+    for (ty, (_, names)) in RELATIONS.into_iter().enumerate() {
         for margin in [false, true] {
             for (side, name) in names.into_iter().enumerate() {
                 if used.is_some_and(|used| used & marker_bit(ty, side, margin) == 0) {
@@ -209,52 +308,15 @@ pub(super) fn class_markers<I: SvgDiagramIdValue>(
                 let spec =
                     class_marker_paint_spec(ty as i32, start, margin).expect("known Class marker");
                 let suffix = if margin { "-margin" } else { "" };
-                let [width, height] = if ty == 4 || (start && ty != 1) {
-                    [190, 240]
-                } else {
-                    [20, 28]
-                };
                 let wrap = used.is_some() || !(start && ty == 1 && margin);
-                if wrap {
-                    out.push_str("<defs>");
-                    out.checkpoint()?;
-                }
-                let (ref_x, ref_y) = spec.reference_point();
                 let class = escape_attr_display(diagram_marker_class);
-                let _ = write!(
+                spec.write_definition(
                     out,
-                    r#"<marker id="{diagram_id}_{class}-{name}{suffix}" class="marker {kind} {class}" refX="{ref_x}" refY="{ref_y}" markerWidth="{width}" markerHeight="{height}" orient="auto" markerUnits="userSpaceOnUse""#
-                );
-                match spec.glyph {
-                    MarkerGlyph::Path(d, _) => {
-                        let _ = write!(out, r#"><path d="{d}""#);
-                        if margin {
-                            if ty == 2 && start {
-                                out.push_str(r#" viewBox="0 0 15 15""#);
-                            }
-                            let stroke = if ty == 0 { 2 } else { 0 };
-                            let _ = write!(out, r#" style="stroke-width: {stroke};""#);
-                        }
-                    }
-                    MarkerGlyph::Polygon(points) => {
-                        let _ = write!(
-                            out,
-                            r#" viewBox="0 0 20 14"><polygon points="{points}" style="stroke-width: 2; stroke-dasharray: 0;""#
-                        );
-                    }
-                    MarkerGlyph::Circle => {
-                        out.push_str(r#"><circle fill="transparent" cx="7" cy="7" r="6""#);
-                        if margin {
-                            out.push_str(r#" stroke-width="2""#);
-                        }
-                    }
-                }
-                out.push_str(if wrap {
-                    "/></marker></defs>"
-                } else {
-                    "/></marker>"
-                });
-                out.checkpoint()?;
+                    format_args!("{diagram_id}_{class}-{name}{suffix}"),
+                    diagram_marker_class,
+                    wrap,
+                    None,
+                )?;
             }
         }
     }

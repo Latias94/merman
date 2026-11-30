@@ -45,6 +45,9 @@ mod layered;
 
 mod namespace;
 
+#[cfg(feature = "layout-shoal")]
+mod relation_ink;
+
 mod node;
 
 mod nodes;
