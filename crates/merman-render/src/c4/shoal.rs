@@ -28,7 +28,8 @@ use merman_render_core::rough_svg::{
 };
 use merman_render_core::theme_svg::marker::{CanonicalMarkerSpec, MarkerCasing};
 use merman_render_graph::c4::{
-    C4RoutedBoundaryTitle, C4RoutedGeometry, C4RoutedRelation, CLASSIC_SHAFT_OUTLINE_WIDTH,
+    C4PaintedShaft, C4RoutedBoundaryTitle, C4RoutedGeometry, C4RoutedRelation, C4ShoalSvgRoutes,
+    CLASSIC_SHAFT_OUTLINE_WIDTH,
 };
 use merman_theme_contract::v2::EdgeStyle;
 use rustc_hash::FxHashMap;
@@ -46,6 +47,7 @@ const MARKER: Marker = Marker {
 pub(crate) struct C4ShoalGeometry {
     placement: GraphPlacement,
     routed: C4RoutedGeometry,
+    shafts: Vec<C4PaintedShaft>,
     rough_centerlines: Vec<Option<String>>,
 }
 
@@ -61,8 +63,8 @@ impl C4ShoalGeometry {
         &self.placement
     }
 
-    pub(crate) const fn routed(&self) -> &C4RoutedGeometry {
-        &self.routed
+    pub(crate) const fn routed(&self) -> C4ShoalSvgRoutes<'_> {
+        C4ShoalSvgRoutes::new(&self.routed, self.shafts.as_slice())
     }
 
     pub(crate) fn rough_centerlines(&self) -> &[Option<String>] {
@@ -261,7 +263,8 @@ pub(crate) fn layout_c4_shoal(
     let native = typography.native_style();
     let node_radius = native.map_or(C4_ROUNDED_RADIUS, |theme| theme.radius);
     let marker_glyph = native.and_then(|theme| theme.relation_marker());
-    let can_emit_casing = cluster_theme.has_authored_background()
+    let authored_background = cluster_theme.has_authored_background();
+    let can_emit_casing = authored_background
         || execution
             .family
             .session()
@@ -281,7 +284,7 @@ pub(crate) fn layout_c4_shoal(
     marker.width = marker.width.max(MARKER.width);
     let stroke_outset = native.map_or_else(
         || {
-            if cluster_theme.has_authored_background() {
+            if authored_background {
                 CLASSIC_SHAFT_OUTLINE_WIDTH / 2.0
             } else {
                 0.5
@@ -559,16 +562,17 @@ pub(crate) fn layout_c4_shoal(
         }
     }
     let mut painted_routes = work.try_vec_with_capacity(relation_count)?;
-    let mut shafts = Vec::new();
     let check_labels = labels.iter().any(Option::is_some);
     let check_titles = solved.groups.iter().any(|group| group.title.is_some());
-    let record_shafts = check_labels || check_titles;
-    if record_shafts {
+    let check_placement = check_labels || check_titles;
+    // The SVG surface stack can sample even an unlabeled shaft.
+    let record_shafts = check_placement || authored_background;
+    let mut shafts = if record_shafts {
         work.charge_adapter(relation_count)?;
-        shafts
-            .try_reserve_exact(relation_count)
-            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
-    }
+        work.try_vec_with_capacity(relation_count)?
+    } else {
+        Vec::new()
+    };
     let mut paint_scratch = CanonicalPaintScratch::default();
     for ((id, edge), label) in ids.iter().zip(&solved.edges).zip(&labels) {
         work.charge_adapter(edge.points.len())?;
@@ -607,7 +611,7 @@ pub(crate) fn layout_c4_shoal(
         };
         let markers = marker_ink(&painted, marker_glyph, marker_casing);
         if record_shafts {
-            shafts.push(labels::PaintedShaft::from_segments(
+            shafts.push(labels::prepare_shaft(
                 &painted,
                 paint_scratch.route.segments(),
                 rough.as_ref(),
@@ -637,7 +641,7 @@ pub(crate) fn layout_c4_shoal(
             seated,
         });
     }
-    if record_shafts {
+    if check_placement {
         let shafts = labels::ShaftIndex::new(&shafts, stroke_outset, &mut work)?;
         work.charge_adapter(solved.groups.len())?;
         for group in &mut solved.groups {
@@ -835,6 +839,7 @@ pub(crate) fn layout_c4_shoal(
         layout,
         C4ShoalGeometry {
             placement,
+            shafts,
             rough_centerlines: rough_centerlines.unwrap_or_default(),
             routed: C4RoutedGeometry {
                 boundary_titles,
@@ -852,7 +857,7 @@ mod tests {
     use crate::family::FamilyExecutionView;
     use crate::layout_backend::GraphLayoutBackend;
     use crate::model::LayoutPoint;
-    use kurbo::{BezPath, ParamCurveNearest};
+    use kurbo::{BezPath, ParamCurve, ParamCurveNearest};
     use merman_core::{MermaidEngine, ParseOptions};
     use merman_model::presentation::RenderSemanticModel;
     use merman_render_graph::c4::measure_c4_relation_label;
@@ -938,7 +943,7 @@ C4Context
             &execution,
         )
         .unwrap();
-        let routes = &geometry.routed().relations;
+        let routes = &geometry.routed.relations;
         let settings = C4ConfigView::new(config.as_value()).layout_settings();
         let measure = C4Measurement {
             typography: &typography,
@@ -951,9 +956,29 @@ C4Context
             .unwrap()
             .routed_shaft_outline_width()
             / 2.0;
+        assert_eq!(geometry.shafts.len(), routes.len());
         let paths: Vec<_> = routes
             .iter()
-            .map(|route| BezPath::from_svg(&route.path).unwrap())
+            .zip(&geometry.shafts)
+            .map(|(route, shaft)| {
+                let path = BezPath::from_svg(&route.path).unwrap();
+                assert_eq!(
+                    path.segments().count(),
+                    shaft.segments.len(),
+                    "{}",
+                    route.id
+                );
+                for (svg, recorded) in path.segments().zip(&shaft.segments) {
+                    for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                        assert!(
+                            (svg.eval(t) - recorded.path.eval(t)).hypot() < 1e-9,
+                            "{}",
+                            route.id
+                        );
+                    }
+                }
+                path
+            })
             .collect();
         for (owner, (route, relation)) in routes.iter().zip(&mut layout.rels).enumerate() {
             let origin = route.label_origin.as_ref().unwrap();
@@ -986,7 +1011,6 @@ C4Context
             {
                 assert!(
                     !shaft.segments().any(|segment| {
-                        use kurbo::ParamCurve;
                         guard.contains(segment.start())
                             || guard.contains(segment.end())
                             || guard.path_segments(0.0).any(|side| {
@@ -1114,7 +1138,7 @@ C4Context
                     "64-card C4 used {units} layout work units"
                 );
             }
-            let routes = &geometry.routed().relations;
+            let routes = &geometry.routed.relations;
             assert_eq!(
                 routes.len(),
                 2 + boundaries * (cards - 1) + (boundaries - 1) * (cards / 2)

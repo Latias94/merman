@@ -720,8 +720,7 @@ BiRel(c4-rel-0-label-cutout, gradient, "Reads widely distributed state", "TLS")
     let options = LayoutOptions::headless_svg_defaults()
         .with_container_size(310.0, 600.0)
         .with_adaptation(LayoutAdaptation::FitWidth);
-    let (_, svg) = render(source, &options);
-    let verify = |svg: &str| {
+    let verify = |svg: &str, sketch: bool| {
         let doc = Document::parse(svg).unwrap();
         let root_id = doc.root_element().attribute("id").unwrap();
         let gradient = format!("{root_id}-gradient");
@@ -732,6 +731,9 @@ BiRel(c4-rel-0-label-cutout, gradient, "Reads widely distributed state", "TLS")
         assert!(definitions.next().is_none());
         assert!(svg.contains(&format!("url(#{gradient})")));
         let shaft = element(&doc, "edge", "c4-rel-0");
+        let centerline = shaft.attribute("data-merman-centerline");
+        assert_eq!(centerline.is_some(), sketch);
+        assert_ne!(centerline, shaft.attribute("d"));
         let reference = shaft
             .attribute("clip-path")
             .expect("the caption crosses the shaft");
@@ -753,13 +755,13 @@ BiRel(c4-rel-0-label-cutout, gradient, "Reads widely distributed state", "TLS")
         let data = points(shaft);
         check_terminal(shaft, data[0], true, true);
         check_terminal(shaft, *data.last().unwrap(), false, true);
-        let axis = path(shaft).segments().next().unwrap();
-        assert!(cutout.contains(axis.start()));
-        assert!(cutout.contains(path(shaft).segments().last().unwrap().end()));
+        let painted = path(shaft);
+        assert!(cutout.contains(painted.segments().next().unwrap().start()));
+        assert!(cutout.contains(painted.segments().last().unwrap().end()));
         let label = relation_label(&doc, "c4-rel-0");
         let at: svgtypes::Transform = label.attribute("transform").unwrap().parse().unwrap();
         assert!(!cutout.contains(Point::new(at.e, at.f)));
-        assert!(path(shaft).segments().any(|segment| {
+        assert!(painted.segments().any(|segment| {
             let p = segment.eval(segment.nearest(Point::new(at.e, at.f), 1e-6).t);
             !cutout.contains(p)
         }));
@@ -770,11 +772,18 @@ BiRel(c4-rel-0-label-cutout, gradient, "Reads widely distributed state", "TLS")
             1
         );
     };
-    verify(svg.svg());
-    let finalized = svg
-        .finalize_resvg(&crate::svg::SvgPipeline::resvg_safe())
-        .unwrap();
-    verify(finalized.svg().as_str());
+    let hand_drawn = source.replace(
+        "  layout: shoal",
+        "  layout: shoal\n  look: handDrawn\n  handDrawnSeed: 12",
+    );
+    for (source, sketch) in [(source, false), (hand_drawn.as_str(), true)] {
+        let (_, svg) = render(source, &options);
+        verify(svg.svg(), sketch);
+        let finalized = svg
+            .finalize_resvg(&crate::svg::SvgPipeline::resvg_safe())
+            .unwrap();
+        verify(finalized.svg().as_str(), sketch);
+    }
 }
 
 #[test]

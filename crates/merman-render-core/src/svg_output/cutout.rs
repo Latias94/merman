@@ -151,6 +151,17 @@ impl CaptionCutouts {
         outset: f64,
         work: &OperationWorkMeter,
     ) -> Result<Vec<Rect>> {
+        self.segment_holes(path.segments(), outset, work)
+    }
+
+    /// Queries the painted shaft runs supplied by a typed geometry producer.
+    #[doc(hidden)]
+    pub fn segment_holes(
+        &self,
+        segments: impl IntoIterator<Item = PathSeg>,
+        outset: f64,
+        work: &OperationWorkMeter,
+    ) -> Result<Vec<Rect>> {
         let mut hits = Vec::new();
         let mut query = |segment: PathSeg| {
             let region = segment.bounding_box().inflate(outset, outset);
@@ -163,7 +174,7 @@ impl CaptionCutouts {
             })
         };
         let mut pending = None;
-        for segment in path.segments() {
+        for segment in segments {
             work.charge_emit_work(1)?;
             if let Some(previous) = pending {
                 if let Some(joined) = join_straight(previous, segment) {
@@ -207,9 +218,19 @@ fn join_straight(a: PathSeg, b: PathSeg) -> Option<PathSeg> {
 
 /// Tests a shaft centerline against the rectangle expanded by the shaft's stroke outset.
 pub fn path_intersects_rect(shaft: &BezPath, rect: Rect, stroke_outset: f64) -> bool {
+    segments_intersect_rect(shaft.segments(), rect, stroke_outset)
+}
+
+/// Tests typed shaft runs against the rectangle expanded by the stroke outset.
+#[doc(hidden)]
+pub fn segments_intersect_rect(
+    segments: impl IntoIterator<Item = PathSeg>,
+    rect: Rect,
+    stroke_outset: f64,
+) -> bool {
     let ink = rect.inflate(stroke_outset, stroke_outset);
-    shaft
-        .segments()
+    segments
+        .into_iter()
         .any(|segment| segment_intersects_rect(segment, ink))
 }
 
@@ -423,6 +444,22 @@ mod tests {
                 [caption]
             );
         }
+    }
+
+    #[test]
+    fn caption_cutouts_select_only_rectangles_reached_by_a_typed_curve() {
+        let hit = Rect::new(6.0, 2.0, 9.0, 3.0);
+        let miss = Rect::new(0.0, 8.0, 2.0, 10.0);
+        let work = OperationWorkMeter::new(RenderResourcePolicy::constrained());
+        let captions = CaptionCutouts::new([hit, miss], &work).unwrap();
+        let runs = [PathSeg::Quad(kurbo::QuadBez::new(
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+        ))];
+        assert_eq!(captions.segment_holes(runs, 0.0, &work).unwrap(), [hit]);
+        assert!(segments_intersect_rect(runs, hit, 0.0));
+        assert!(!segments_intersect_rect(runs, miss, 0.0));
     }
 
     #[test]

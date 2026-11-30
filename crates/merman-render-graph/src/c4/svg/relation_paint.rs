@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
-use kurbo::{BezPath, ParamCurve, PathSeg, Rect, Shape, Vec2};
+use kurbo::{ParamCurve, PathSeg, Rect, Vec2};
 use merman_model::config::MermaidThemeId;
 use merman_render_core::{
     Result,
     resources::OperationWorkMeter,
-    svg_output::cutout::path_intersects_rect,
+    svg_output::cutout::segments_intersect_rect,
     theme_svg::{
         contrast::{self, Backdrop, GRAPHIC_CONTRAST, SurfaceStack, TEXT_CONTRAST},
         edge_label_background::literal_fill,
@@ -17,7 +17,7 @@ use merman_theme_contract::v2::Color;
 use super::super::{
     C4BoundaryLayout, C4RoutedRelation, SHAFT_CLEARANCE, theme::C4BoundaryBackground,
 };
-use super::RelationInk;
+use super::{RelationInk, routed::ShaftGeometry};
 
 pub(super) fn classic_canvas(config: &serde_json::Value) -> Color {
     config
@@ -96,13 +96,13 @@ impl<'a> BoundarySurfaces<'a> {
     fn samples(
         &self,
         bounds: Rect,
-        shaft: Option<(&BezPath, f64)>,
+        shaft: Option<(&ShaftGeometry<'_>, f64)>,
         samples: &mut Vec<Backdrop>,
     ) -> Result<()> {
         self.surfaces.sample(bounds, samples, |rect| {
             if let Some((path, outset)) = shaft {
-                self.work.charge_emit_work(path.elements().len())?;
-                Ok(path_intersects_rect(path, rect, outset))
+                self.work.charge_emit_work(path.traversal_units())?;
+                Ok(segments_intersect_rect(path.segments(), rect, outset))
             } else {
                 Ok(true)
             }
@@ -111,25 +111,23 @@ impl<'a> BoundarySurfaces<'a> {
 
     pub(super) fn shaft_and_markers<'ink>(
         &self,
-        path: &BezPath,
+        path: &ShaftGeometry<'_>,
         ink: RelationInk<'ink>,
         outset: f64,
         has_marker: [bool; 2],
         casing: Option<MarkerCasing>,
     ) -> Result<(RelationInk<'ink>, [RelationInk<'ink>; 2])> {
-        self.work.charge_emit_work(path.elements().len())?;
+        self.work.charge_emit_work(path.traversal_units())?;
         let mut samples = Vec::new();
         self.samples(
-            path.bounding_box().inflate(outset, outset),
+            path.bounds().inflate(outset, outset),
             Some((path, outset)),
             &mut samples,
         )?;
         let shaft = adapt_ink(ink, &samples, GRAPHIC_CONTRAST);
 
         let mut markers = [ink; 2];
-        let mut segments = path.segments();
-        let first = segments.next();
-        for (index, segment) in [first, segments.last().or(first)].into_iter().enumerate() {
+        for (index, segment) in path.terminals().into_iter().enumerate() {
             if let Some(segment) = segment.filter(|_| has_marker[index]) {
                 self.samples(
                     marker_bounds(segment, index == 0, casing),

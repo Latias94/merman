@@ -1,11 +1,11 @@
 use super::super::{
-    C4RelLayout, C4RoutedRelation,
+    C4PaintedShaft, C4RelLayout, C4RoutedRelation,
     routed_text::relation_label_plate,
     theme::{literal_color, readable_opaque_background},
 };
-use super::{RelationInk, captions::CaptionIndex, write_relation_markers};
+use super::{RelationInk, write_relation_markers};
 use base64::{display::Base64Display, engine::general_purpose::STANDARD};
-use kurbo::{BezPath, Rect, Vec2};
+use kurbo::{BezPath, ParamCurve, PathSeg, Rect, Shape, Vec2};
 use merman_render_core::{
     Error, LayoutPoint, Result,
     number_format::canonical_number as fmt,
@@ -27,19 +27,65 @@ pub(super) struct ShaftPaint<'a> {
     pub(super) centerline: Option<&'a str>,
 }
 
-pub(super) fn parse_shaft(d: &str, work: &OperationWorkMeter) -> Result<BezPath> {
-    work.charge_emit_work(d.len().div_ceil(16))?;
-    BezPath::from_svg(d).map_err(|error| Error::InvalidModel {
-        message: format!("c4: invalid canonical shaft: {error}"),
-    })
+pub(super) enum ShaftGeometry<'a> {
+    Recorded(&'a C4PaintedShaft),
+    Parsed(BezPath),
+}
+
+impl ShaftGeometry<'_> {
+    pub(super) fn from_svg(d: &str, work: &OperationWorkMeter) -> Result<Self> {
+        work.charge_emit_work(d.len().div_ceil(16))?;
+        BezPath::from_svg(d)
+            .map(Self::Parsed)
+            .map_err(|error| Error::InvalidModel {
+                message: format!("c4: invalid canonical shaft: {error}"),
+            })
+    }
+
+    pub(super) fn segments(&self) -> impl Iterator<Item = PathSeg> + '_ {
+        let (recorded, elements) = match self {
+            Self::Recorded(shaft) => (shaft.segments.as_slice(), &[][..]),
+            Self::Parsed(path) => (&[][..], path.elements()),
+        };
+        recorded
+            .iter()
+            .map(|segment| segment.path)
+            .chain(kurbo::segments(elements.iter().copied()))
+    }
+
+    pub(super) fn bounds(&self) -> Rect {
+        match self {
+            Self::Recorded(shaft) => shaft.bounds,
+            Self::Parsed(path) => path.bounding_box(),
+        }
+    }
+
+    pub(super) fn traversal_units(&self) -> usize {
+        match self {
+            Self::Recorded(shaft) => shaft.segments.len(),
+            Self::Parsed(path) => path.elements().len(),
+        }
+    }
+
+    pub(super) fn terminals(&self) -> [Option<PathSeg>; 2] {
+        match self {
+            Self::Recorded(shaft) => [shaft.segments.first(), shaft.segments.last()]
+                .map(|segment| segment.map(|s| s.path)),
+            Self::Parsed(path) => {
+                let mut segments = path.segments();
+                let first = segments.next();
+                [first, segments.last().or(first)]
+            }
+        }
+    }
 }
 
 pub(super) fn write_shaft(
     out: &mut impl SvgOutput,
-    (route, geometry): (&C4RoutedRelation, Option<&BezPath>),
+    (route, geometry): (&C4RoutedRelation, Option<&ShaftGeometry<'_>>),
     paint: ShaftPaint<'_>,
     diagram_id: SvgId<'_>,
-    clip: (&str, root_svg::DiagramBounds, &CaptionIndex),
+    clip: (&str, root_svg::DiagramBounds, &cutout::CaptionCutouts),
     points: &mut Vec<u8>,
     work_meter: &OperationWorkMeter,
 ) -> Result<()> {
@@ -47,12 +93,12 @@ pub(super) fn write_shaft(
     let width = paint
         .outline
         .map_or(paint.width, |(_, width)| paint.width.max(width));
-    let cutouts = if let Some(geometry) = geometry.filter(|_| !captions.is_empty()) {
-        captions.for_shaft(geometry, width / 2.0, paint.marker_reach, work_meter)?
+    let holes = if let Some(geometry) = geometry.filter(|_| !captions.is_empty()) {
+        captions.segment_holes(geometry.segments(), width / 2.0, work_meter)?
     } else {
-        Default::default()
+        Vec::new()
     };
-    let clip_id = (!cutouts.holes.is_empty()).then_some(id);
+    let clip_id = (!holes.is_empty()).then_some(id);
     if let Some(id) = clip_id {
         let bounds = Rect::new(
             viewport.min_x,
@@ -65,7 +111,7 @@ pub(super) fn write_shaft(
             scoped_svg_id(diagram_id, id),
             bounds,
             1.0,
-            &cutouts.holes,
+            &holes,
             work_meter,
         )?;
     }
@@ -100,15 +146,25 @@ pub(super) fn write_shaft(
         merman_render_core::rough_svg::RoughCenterlineAttribute(paint.centerline)
     );
     write_shaft_clip(out, diagram_id, clip_id);
-    let markers = |separate| {
-        std::array::from_fn(|i| {
-            paint.markers[i].filter(|_| cutouts.separate_markers[i] == separate)
-        })
-    };
-    write_relation_markers(out, diagram_id, markers(false))?;
+    let mut attached = paint.markers;
+    let mut separate = [None; 2];
+    if let Some(geometry) = geometry.filter(|_| clip_id.is_some())
+        && attached.iter().any(Option::is_some)
+    {
+        let [first, last] = geometry.terminals();
+        let endpoints = [first.map(|s| s.start()), last.map(|s| s.end())];
+        for (index, endpoint) in endpoints.into_iter().enumerate() {
+            if attached[index].is_some()
+                && endpoint
+                    .is_some_and(|end| cutout::marker_overlaps(&holes, end, paint.marker_reach))
+            {
+                separate[index] = attached[index].take();
+            }
+        }
+    }
+    write_relation_markers(out, diagram_id, attached)?;
     out.push_str("/>");
     out.checkpoint()?;
-    let separate = markers(true);
     if separate.iter().any(Option::is_some) {
         // The same path preserves the SVG marker orientation at both endpoints.
         // The SVG audit reads the copied shaft width from this marker carrier.
@@ -163,13 +219,15 @@ fn label_backing(
 pub(super) fn caption_box(
     relation: &C4RelLayout,
     route: &C4RoutedRelation,
-    background: Option<Color>,
+    has_backing: bool,
     ink: &str,
 ) -> Option<Rect> {
     let origin = route.label_origin.as_ref()?;
     let cutout = route.shaft_cutout?;
-    if let Some(backing) = label_backing(relation, route, background, ink) {
-        return Some(cutout.union(backing.bounds + Vec2::new(origin.x, origin.y)));
+    if has_backing
+        && let Some(plate) = relation_label_plate(relation, route.label_reference.as_deref())
+    {
+        return Some(cutout.union(plate + Vec2::new(origin.x, origin.y)));
     }
     (!cutout::is_transparent_paint(ink)).then_some(cutout)
 }
@@ -212,6 +270,7 @@ pub(super) fn open_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use merman_render_core::{resources::RenderResourcePolicy, svg_output::BoundedSvgOutput};
 
     #[test]
     fn unlabeled_shaft_and_outline_subtract_foreign_caption_union_and_keep_markers() {
@@ -226,44 +285,61 @@ mod tests {
             label_reference: None,
             shaft_cutout: None,
         };
-        let work = OperationWorkMeter::new(
-            merman_render_core::resources::RenderResourcePolicy::constrained(),
-        );
-        let captions = CaptionIndex::new(
+        let work = OperationWorkMeter::new(RenderResourcePolicy::constrained());
+        let captions = cutout::CaptionCutouts::new(
             [
                 Rect::new(15.0, 12.0, 33.0, 18.0),
                 Rect::new(25.0, 13.0, 61.0, 17.0),
                 Rect::new(40.0, 16.0, 45.0, 19.0),
                 Rect::new(2.0, 20.0, 10.0, 28.0),
-            ]
-            .into_iter(),
+            ],
             &work,
         )
         .unwrap();
-        let mut svg = "<svg>".to_owned();
-        let path = parse_shaft(&route.path, &work).unwrap();
-        write_shaft(
-            &mut svg,
-            (&route, Some(&path)),
-            ShaftPaint {
-                stroke: "#94A3B8",
-                width: 1.5,
-                outline: Some((Color::rgb(20, 27, 37), 2.8)),
-                markers: [Some("tail"), Some("tip")],
-                marker_reach: 12.0,
-                centerline: None,
-            },
-            SvgId::new("c4").unwrap(),
-            (
-                "caption",
-                root_svg::DiagramBounds::from_view_box(0.0, 0.0, 65.0, 30.0),
-                &captions,
-            ),
-            &mut Vec::new(),
-            &work,
-        )
-        .unwrap();
-        svg.push_str("</svg>");
+        let write = |geometry: &ShaftGeometry<'_>| {
+            let mut svg = BoundedSvgOutput::new(&work);
+            svg.push_str("<svg>");
+            write_shaft(
+                &mut svg,
+                (&route, Some(geometry)),
+                ShaftPaint {
+                    stroke: "#94A3B8",
+                    width: 1.5,
+                    outline: Some((Color::rgb(20, 27, 37), 2.8)),
+                    markers: [Some("tail"), Some("tip")],
+                    marker_reach: 12.0,
+                    centerline: None,
+                },
+                SvgId::new("c4").unwrap(),
+                (
+                    "caption",
+                    root_svg::DiagramBounds::from_view_box(0.0, 0.0, 65.0, 30.0),
+                    &captions,
+                ),
+                &mut Vec::new(),
+                &work,
+            )
+            .unwrap();
+            svg.push_str("</svg>");
+            svg.finish().unwrap()
+        };
+        let shaft = C4PaintedShaft {
+            bounds: Rect::new(0.0, 15.0, 60.0, 15.0),
+            segments: [(0.0, 6.0), (6.0, 20.0), (20.0, 54.0), (54.0, 60.0)]
+                .into_iter()
+                .map(|(x0, x1)| {
+                    super::super::super::C4ShaftSegment::new(
+                        kurbo::Line::new((x0, 15.0), (x1, 15.0)).into(),
+                    )
+                })
+                .collect(),
+            markers: [None; 2],
+        };
+        let svg = write(&ShaftGeometry::Recorded(&shaft));
+        assert_eq!(
+            svg,
+            write(&ShaftGeometry::from_svg(&route.path, &work).unwrap())
+        );
         let document = roxmltree::Document::parse(&svg).unwrap();
         let clip = document
             .descendants()
@@ -273,7 +349,6 @@ mod tests {
         let hole = clip.first_element_child().unwrap();
         assert_eq!(hole.attribute("clip-rule"), Some("evenodd"));
         let region = kurbo::BezPath::from_svg(hole.attribute("d").unwrap()).unwrap();
-        use kurbo::Shape as _;
         for x in [20.0, 29.0, 50.0, 60.0] {
             assert_eq!(region.winding((x, 15.0).into()) % 2, 0);
         }

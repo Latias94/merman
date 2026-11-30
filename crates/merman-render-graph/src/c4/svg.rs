@@ -6,8 +6,6 @@ use merman_model::{
     families::c4::{C4Boundary, C4DiagramModel, C4Relation, C4Shape},
     runtime::OperationContext,
 };
-#[cfg(feature = "layout-shoal")]
-use merman_render_core::text::svg_text_vertical_extents_px;
 use merman_render_core::{
     Bounds, Error, LayoutPoint, Result, entities,
     number_format::{canonical_number as fmt, canonical_number_with_nonfinite},
@@ -27,6 +25,11 @@ use merman_render_core::{
     xml::{escape_attr, escape_attr_display, escape_xml, escape_xml_display},
 };
 #[cfg(feature = "layout-shoal")]
+use merman_render_core::{
+    svg_output::cutout::{CaptionCutouts, is_transparent_paint},
+    text::svg_text_vertical_extents_px,
+};
+#[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::EdgeLabelBackground;
 use merman_theme_contract::v2::{Color, EdgeStyle};
 
@@ -38,10 +41,8 @@ use super::{
     typography::C4PreparedFont,
 };
 #[cfg(feature = "layout-shoal")]
-use super::{C4RoutedGeometry, CLASSIC_SHAFT_OUTLINE_WIDTH};
+use super::{C4PaintedShaft, C4RoutedGeometry, C4ShoalSvgRoutes, CLASSIC_SHAFT_OUTLINE_WIDTH};
 
-#[cfg(feature = "layout-shoal")]
-mod captions;
 #[cfg(feature = "layout-shoal")]
 mod relation_paint;
 #[cfg(feature = "layout-shoal")]
@@ -1090,6 +1091,7 @@ fn c4_write_unified_shape(
 #[cfg(feature = "layout-shoal")]
 struct C4ShoalSvgContext<'a> {
     routes: &'a C4RoutedGeometry,
+    shafts: Option<&'a [C4PaintedShaft]>,
     text_measurer: &'a dyn TextMeasurer,
     rough_centerlines: &'a [Option<String>],
 }
@@ -1131,14 +1133,17 @@ impl<'a> C4SvgContext<'a> {
         self
     }
 
+    /// Supplies routed C4 geometry. A plain `&C4RoutedGeometry` uses the SVG path data.
     #[cfg(feature = "layout-shoal")]
     pub fn with_shoal(
         mut self,
-        routes: &'a C4RoutedGeometry,
+        routes: impl Into<C4ShoalSvgRoutes<'a>>,
         text_measurer: &'a dyn TextMeasurer,
     ) -> Self {
+        let C4ShoalSvgRoutes { routes, shafts } = routes.into();
         self.shoal = Some(C4ShoalSvgContext {
             routes,
+            shafts,
             text_measurer,
             rough_centerlines: &[],
         });
@@ -1773,7 +1778,7 @@ pub fn render_c4_diagram_svg_typed(
                 .enumerate()
                 .filter_map(|(idx, (relation, route))| {
                     let (ink, _) = text_paint.relation_paint(idx)?;
-                    routed::caption_box(relation, route, relation_background, ink)
+                    routed::caption_box(relation, route, relation_background.is_some(), ink)
                 });
             // A title with no clear seat gets the same shaft-only knockout as a caption.
             // The cutout writer preserves the marker paint separately when it overlaps a hole.
@@ -1785,11 +1790,10 @@ pub fn render_c4_diagram_svg_typed(
                 .filter_map(|(i, title)| {
                     let title = title.as_ref().filter(|title| title.struck)?;
                     let ink = text_paint.boundary_text_color(i)?;
-                    (!merman_render_core::svg_output::cutout::is_transparent_paint(ink))
-                        .then_some(title.bounds)
+                    (!is_transparent_paint(ink)).then_some(title.bounds)
                 });
             let holes = boxes.chain(titles);
-            captions::CaptionIndex::new(holes, context.work_meter)
+            CaptionCutouts::new(holes, context.work_meter)
         })
         .transpose()?;
     let canonical_marker = native.and_then(C4NativeStyle::relation_marker);
@@ -1856,14 +1860,23 @@ pub fn render_c4_diagram_svg_typed(
         #[cfg(feature = "layout-shoal")]
         let samples_shaft = surfaces.is_some() && text_paint.uses_default_line(idx);
         #[cfg(feature = "layout-shoal")]
-        let shaft_geometry = canonical
+        let shaft_geometry = shoal
+            .zip(canonical)
             .filter(|_| {
                 samples_shaft
                     || caption_index
                         .as_ref()
                         .is_some_and(|index| !index.is_empty())
             })
-            .map(|route| routed::parse_shaft(&route.path, context.work_meter))
+            .map(|(shoal, route)| {
+                let Some(shafts) = shoal.shafts else {
+                    return routed::ShaftGeometry::from_svg(&route.path, context.work_meter);
+                };
+                let shaft = shafts.get(idx).ok_or_else(|| Error::InvalidModel {
+                    message: format!("c4: missing painted shaft {idx}"),
+                })?;
+                Ok(routed::ShaftGeometry::Recorded(shaft))
+            })
             .transpose()?;
         #[cfg(feature = "layout-shoal")]
         let (shaft_ink, marker_inks) = match surfaces.zip(shaft_geometry.as_ref()) {
