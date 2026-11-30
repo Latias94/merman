@@ -840,7 +840,6 @@ fn solve_component(
     (mode, retained): (SolveMode, Option<&mut Option<order::Prepared>>),
     work: &mut Work<'_>,
 ) -> LayoutResult<(component_cache::LocalLayout, bool)> {
-    let editor_choice = work.editor_choice;
     let mut restored_labels = Vec::new();
     let mut prior_order: Option<order::CaptionOrder> = None;
     let mut slot = retained;
@@ -854,6 +853,8 @@ fn solve_component(
         work.editor_choice |= chosen;
         Some((ranking, chosen))
     };
+    // Ranking survives a caption retry. Discard only the abandoned ordering and placement.
+    let editor_choice = work.editor_choice;
     loop {
         let positioned = prepared
             .as_mut()

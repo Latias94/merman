@@ -411,7 +411,7 @@ fn scratch_reuses_vertex_and_adjacency_buffers_across_identical_public_solves() 
 
 #[test]
 fn inline_caption_fallback_matches_a_fresh_reserved_tier_order() {
-    let mut graph = graph(15);
+    let mut graph = graph(18);
     graph.edges = [
         (0, 3),
         (1, 4),
@@ -427,9 +427,17 @@ fn inline_caption_fallback_matches_a_fresh_reserved_tier_order() {
         (9, 12),
         (7, 1),
         (10, 2),
+        (14, 15),
+        (15, 16),
+        (16, 17),
+        (17, 15),
     ]
     .map(|(from, to)| edge(from, to))
     .into();
+    graph.nodes[17].order_hint = Some(crate::OrderHint {
+        rank: 1,
+        cross_key: 0.0,
+    });
     for occurrence in [3, 10] {
         graph.edges[occurrence].label = Some(Size {
             width: 117.0,
@@ -438,6 +446,7 @@ fn inline_caption_fallback_matches_a_fresh_reserved_tier_order() {
     }
     let inline = Options {
         inline_labels: true,
+        cycle_policy: crate::CyclePolicy::SccGreedyFas,
         routing: crate::RoutingStyle::Curved,
         ..Options::default()
     };
@@ -456,12 +465,23 @@ fn inline_caption_fallback_matches_a_fresh_reserved_tier_order() {
         "the first trial must try inline captions"
     );
 
+    work.editor_choice = false;
     let actual = run(&graph, &inline, &mut expanded, &mut work).unwrap();
+    let used_editor_order = work.editor_choice;
     assert!(
         expanded.inline_labels.is_empty(),
         "the solve must fall back to reserved tiers"
     );
+    work.editor_choice = false;
     let expected = run(&graph, &reserved, &mut Expanded::default(), &mut work).unwrap();
+    assert!(
+        work.editor_choice,
+        "the cycle must use its previous editor order"
+    );
+    assert!(
+        used_editor_order,
+        "caption retry lost the previous editor order"
+    );
     assert!(
         actual == expected,
         "a full fallback must use the same order as reserved tiers"
