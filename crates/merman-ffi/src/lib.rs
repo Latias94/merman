@@ -1111,9 +1111,6 @@ unsafe fn execute_collect_impl(
     request: *const MermanNativeOperationRequest,
     out_result: *mut MermanNativeResult,
 ) -> MermanNativeStatus {
-    if let Err(failure) = unsafe { result_is_writable(out_result) } {
-        return failure.status;
-    }
     let result_len = size_of::<MermanNativeResult>();
     if !request.is_null()
         && let Err(failure) = validate_disjoint_storage(
@@ -1125,6 +1122,9 @@ unsafe fn execute_collect_impl(
             "out_result",
         )
     {
+        return failure.status;
+    }
+    if let Err(failure) = unsafe { result_is_writable(out_result) } {
         return failure.status;
     }
     let request = match unsafe { read_operation_request_record(request) } {
