@@ -115,7 +115,21 @@ fn shoal_lollipops_share_the_attached_class_namespace() {
                     assert_eq!(frame.intersect(ink).area(), 0.0);
                 }
             }
-            assert!(doc.descendants().any(|node| node.text() == Some(label)));
+            let interface = doc
+                .descendants()
+                .find(|element| {
+                    element
+                        .attribute("id")
+                        .and_then(|id| id.rsplit_once('-'))
+                        .is_some_and(|(_, suffix)| suffix == id)
+                })
+                .unwrap();
+            let text = interface
+                .descendants()
+                .find(|element| element.has_tag_name("text"))
+                .unwrap();
+            assert_eq!(text.attribute("text-anchor"), Some("middle"));
+            assert!(text.descendants().any(|node| node.text() == Some(label)));
         }
     }
 }
