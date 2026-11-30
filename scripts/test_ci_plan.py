@@ -497,6 +497,47 @@ class PlannerTests(unittest.TestCase):
                 self.assertFalse(plan["fallback"])
                 self.assertEqual(selected, expected)
 
+    def test_tracked_repository_scripts_select_their_surface_owners(self) -> None:
+        fixtures = {
+            "scripts/check_path_lengths.py": {"hygiene"},
+            "scripts/test_check_path_lengths.py": {"hygiene"},
+            "scripts/verify_release_changelog.py": {"hygiene"},
+            "scripts/ascii_capability_contract.py": {"cli", "hygiene"},
+            "scripts/test_verify_lsp_release_archive.py": {"cli", "hygiene"},
+            "scripts/verify_cli_assets.py": {"cli", "hygiene"},
+            "scripts/verify_cli_installation.py": {"cli", "hygiene"},
+            "scripts/verify_cli_process_matrix.py": {"cli", "hygiene"},
+            "scripts/verify_cli_release_archive.py": {"cli", "hygiene"},
+            "scripts/verify_cli_system_resources.py": {"cli", "hygiene"},
+            "scripts/verify_homebrew_install.py": {"cli", "hygiene"},
+            "scripts/verify_lsp_release_archive.py": {"cli", "hygiene"},
+            "scripts/reconcile_pub_package.py": {"hygiene", "platform"},
+            "scripts/test_ci_workflow_android_emulator.py": {"hygiene", "platform"},
+            "scripts/test_reconcile_pub_package.py": {"hygiene", "platform"},
+            "scripts/verify-platform-bindings.py": {"hygiene", "platform"},
+            "scripts/verify_flutter_pub_package.py": {"hygiene", "platform"},
+            "scripts/reconcile_pypi_wheels.py": {"hygiene", "python"},
+            "scripts/test_reconcile_pypi_wheels.py": {"hygiene", "python"},
+            "scripts/npm-command.mjs": {"hygiene", "node", "vscode", "web"},
+            "scripts/npm-license-report.test.mjs": {"hygiene", "vscode", "web"},
+            "scripts/test_npm_package_group.py": {"hygiene", "npm"},
+            "scripts/test_pages_workflow.py": {"hygiene", "web"},
+            "scripts/test_fuzz_config.py": {"fuzz", "hygiene"},
+        }
+        for path, expected in fixtures.items():
+            with self.subTest(path=path):
+                plan = plan_changes(
+                    parse_name_status_z(f"M\0{path}\0".encode()),
+                    base="a" * 40,
+                    head="b" * 40,
+                )
+                self.assertFalse(plan["fallback"])
+                self.assertFalse(plan["svg_parity"])
+                self.assertEqual(
+                    {name for name, enabled in plan["owners"].items() if enabled},
+                    expected,
+                )
+
     def test_pinned_upstream_authorities_select_every_owner(self) -> None:
         for path in (
             "tools/upstreams/MERMAID_REFERENCE_BUNDLE.json",
@@ -740,7 +781,15 @@ class PlannerTests(unittest.TestCase):
             "contracts/abi/merman-v4.json",
             "distribution/typst/merman/lib.typ",
             "scripts/ci_plan.py",
+            "scripts/test_ci_plan.py",
+            "scripts/collect_release_facts.py",
+            "scripts/renderer_fork_consumer.py",
+            "scripts/test_renderer_fork_consumer.py",
+            "scripts/verify-release-recovery.py",
+            "scripts/test_verify_release_recovery.py",
             "scripts/new_unclassified_owner.py",
+            "scripts/verify_cli_new_tool.py",
+            "scripts/npm-license-report.test.mjs.backup",
             "scripts/audit_plan.py.backup",
             "scripts/build-python-uniffi-wheel.py.backup",
             "scripts/release_projection.py.generated",
@@ -857,13 +906,14 @@ class PlannerTests(unittest.TestCase):
         encoded = json.dumps(plan, separators=(",", ":"), sort_keys=True)
         self.assertNotIn("\n", encoded)
 
-    def test_main_push_plan_selects_svg_parity(self) -> None:
+    def test_main_push_plan_selects_every_owner_and_svg_parity(self) -> None:
         plan = plan_all(
             base="a" * 40,
             head="b" * 40,
             reason="main push full lifecycle",
         )
 
+        self.assertEqual(plan["owners"], {name: True for name in OWNER_NAMES})
         self.assertTrue(plan["svg_parity"])
 
     def test_github_outputs_are_bounded_selectors(self) -> None:

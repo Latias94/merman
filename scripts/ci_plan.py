@@ -216,6 +216,35 @@ _SCRIPT_EXACT_OWNER_RULES = {
         {"hygiene", "security", "typst"}
     ),
     "scripts/verify_prerelease_compatibility.py": frozenset({"core", "hygiene"}),
+    "scripts/check_path_lengths.py": frozenset({"hygiene"}),
+    "scripts/test_check_path_lengths.py": frozenset({"hygiene"}),
+    "scripts/verify_release_changelog.py": frozenset({"hygiene"}),
+
+    "scripts/ascii_capability_contract.py": frozenset({"cli", "hygiene"}),
+    "scripts/test_verify_lsp_release_archive.py": frozenset({"cli", "hygiene"}),
+    # The shared native runtime workflow checks CLI assets when cli is selected.
+    "scripts/verify_cli_assets.py": frozenset({"cli", "hygiene"}),
+    "scripts/verify_cli_installation.py": frozenset({"cli", "hygiene"}),
+    "scripts/verify_cli_process_matrix.py": frozenset({"cli", "hygiene"}),
+    "scripts/verify_cli_release_archive.py": frozenset({"cli", "hygiene"}),
+    "scripts/verify_cli_system_resources.py": frozenset({"cli", "hygiene"}),
+    "scripts/verify_homebrew_install.py": frozenset({"cli", "hygiene"}),
+    "scripts/verify_lsp_release_archive.py": frozenset({"cli", "hygiene"}),
+
+    "scripts/reconcile_pub_package.py": frozenset({"hygiene", "platform"}),
+    "scripts/test_ci_workflow_android_emulator.py": frozenset({"hygiene", "platform"}),
+    "scripts/test_reconcile_pub_package.py": frozenset({"hygiene", "platform"}),
+    "scripts/verify-platform-bindings.py": frozenset({"hygiene", "platform"}),
+    "scripts/verify_flutter_pub_package.py": frozenset({"hygiene", "platform"}),
+    "scripts/reconcile_pypi_wheels.py": frozenset({"hygiene", "python"}),
+    "scripts/test_reconcile_pypi_wheels.py": frozenset({"hygiene", "python"}),
+
+    # Package and license checks load these through their surface workflows.
+    "scripts/npm-command.mjs": frozenset({"hygiene", "node", "vscode", "web"}),
+    "scripts/npm-license-report.test.mjs": frozenset({"hygiene", "vscode", "web"}),
+    "scripts/test_npm_package_group.py": frozenset({"hygiene", "npm"}),
+    "scripts/test_pages_workflow.py": frozenset({"hygiene", "web"}),
+    "scripts/test_fuzz_config.py": frozenset({"fuzz", "hygiene"}),
 }
 _SCRIPT_PREFIX_OWNER_RULES = (
     ("scripts/android_", {"hygiene", "platform"}),
