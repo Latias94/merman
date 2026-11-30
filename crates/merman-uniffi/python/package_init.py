@@ -61,8 +61,6 @@ try:
         MermanTextWhiteSpace,
         MermanTextWrapMode,
         MermanValidationResult,
-        _UniffiLib,
-        _uniffi_check_api_checksums,
     )
 except ModuleNotFoundError as exc:
     if exc.name == f"{__name__}.merman_uniffi":
@@ -74,8 +72,6 @@ except ModuleNotFoundError as exc:
             "--example generate_python_package -- --package-dir platforms/python/merman`."
         ) from exc
     raise
-
-_uniffi_check_api_checksums(_UniffiLib)
 
 
 def _engine_enter(self: MermanEngine) -> MermanEngine:
