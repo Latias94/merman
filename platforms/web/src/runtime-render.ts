@@ -21,6 +21,8 @@ import type {
   ThemeResolveOptions,
 } from "./public-types.js";
 
+const disposeSymbol = typeof Symbol.dispose === "symbol" ? Symbol.dispose : undefined;
+
 /** Parse once; each method starts a fresh output operation in the creating runtime. */
 export function prepareSource(source: string, options?: SvgBindingOptions | string): BrowserPreparedSource {
   const state = currentRuntimeState();
@@ -31,6 +33,7 @@ export function prepareSource(source: string, options?: SvgBindingOptions | stri
 }
 
 class BrowserPreparedSourceImpl implements BrowserPreparedSource {
+  declare [Symbol.dispose]: () => void;
   private native: WasmPreparedSourceBinding | null;
   private activeCalls = 0;
   private pendingFree: WasmPreparedSourceBinding | null = null;
@@ -87,6 +90,14 @@ class BrowserPreparedSourceImpl implements BrowserPreparedSource {
       }
     }
   }
+}
+
+if (disposeSymbol !== undefined) {
+  Object.defineProperty(
+    BrowserPreparedSourceImpl.prototype,
+    disposeSymbol,
+    Object.getOwnPropertyDescriptor(BrowserPreparedSourceImpl.prototype, "dispose")!,
+  );
 }
 
 export function renderSvg(source: string, options?: SvgBindingOptions | string): string {
@@ -216,7 +227,7 @@ export function createBrowserTextMeasurementSession(ownerDocument?: Document): B
     }
   };
 
-  return {
+  const session = {
     measure,
     dispose() {
       if (disposed) {
@@ -229,6 +240,10 @@ export function createBrowserTextMeasurementSession(ownerDocument?: Document): B
       }
     },
   };
+  if (disposeSymbol !== undefined) {
+    Object.defineProperty(session, disposeSymbol, Object.getOwnPropertyDescriptor(session, "dispose")!);
+  }
+  return session as BrowserTextMeasurementSession;
 }
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";

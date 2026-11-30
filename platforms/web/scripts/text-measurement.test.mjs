@@ -516,7 +516,8 @@ test("browser text measurement session routes exact operations to their DOM prim
     );
 
     const attachedProbes = [...body.children];
-    session.dispose();
+    assert.equal(session[Symbol.dispose], session.dispose);
+    session[Symbol.dispose]();
     session.dispose();
     assert.equal(body.children.length, 0);
     assert.ok(attachedProbes.every((probe) => probe.removed));

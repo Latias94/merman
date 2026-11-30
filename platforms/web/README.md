@@ -327,9 +327,10 @@ a dedicated Worker must terminate that Worker after initialization failure, repl
 application teardown. Dispose every `BrowserTextMeasurementSession` created by
 `createBrowserTextMeasurementSession()` as soon as it is no longer needed.
 
-If `Symbol.dispose` is available when the module loads, a `createEditorSession()` or
-`mountDiagram()` handle can be released with `using` when its scope ends. This calls the same
-cleanup as `session.dispose()` or `mounted.destroy()`.
+With `Symbol.dispose` available at module load, use `using` to release handles from
+`createEditorSession()`, `mountDiagram()`, `createBrowserTextMeasurementSession()`,
+`prepareSource()`, and `createRenderSession()` at scope exit. These handles also support manual
+cleanup through `dispose()`. Mounted diagrams expose the same cleanup as `destroy()`.
 
 Call `runtimeCatalog()` after initialization when an integration needs to inspect compiled
 capabilities, operations, and resource profiles. Validate the flat catalog's local relations and

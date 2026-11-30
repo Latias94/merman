@@ -425,6 +425,7 @@ export interface BrowserRenderSession {
   layoutJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string;
   edgeGeometryJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string;
   dispose(): void;
+  [Symbol.dispose](): void;
 }
 
 export interface WasmRenderSessionBinding {
@@ -470,6 +471,7 @@ export interface BrowserPreparedSource {
   layoutJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): string;
   edgeGeometryJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): string;
   dispose(): void;
+  [Symbol.dispose](): void;
 }
 
 export interface WasmPreparedSourceBinding {
@@ -570,6 +572,7 @@ export type HostTextMeasurer = (
 export interface BrowserTextMeasurementSession {
   readonly measure: HostTextMeasurer;
   dispose(): void;
+  [Symbol.dispose](): void;
 }
 
 

@@ -1,8 +1,11 @@
 import { withResourceOptions } from "../src/runtime-core.js";
 import { renderAscii, renderAsciiResult } from "../src/runtime-ascii.js";
+import { createRenderSession } from "../src/runtime-render-session.js";
 import {
+  createBrowserTextMeasurementSession,
   exportThemePreset,
   layoutJsonWithTextMeasurer,
+  prepareSource,
   resolveTheme,
   renderSvgWithTextMeasurer,
   renderSvgResult,
@@ -74,6 +77,13 @@ const themeDocument: ThemeDocumentV2 = {
 };
 const exportedPreset: ThemeDocumentV2 = exportThemePreset(preset.id);
 const source = "flowchart LR\nA --> B";
+{
+  using measurement = createBrowserTextMeasurementSession();
+  using prepared = prepareSource(source);
+  using session = createRenderSession();
+  prepared.renderSvgWithTextMeasurer(measurement.measure);
+  session.renderSvgWithTextMeasurer(source, measurement.measure);
+}
 renderSvgResult(source, { theme: preset.id });
 renderSvgResult(source, { theme: "none", background: "transparent" });
 renderSvgResult(source, { theme: exportedPreset });

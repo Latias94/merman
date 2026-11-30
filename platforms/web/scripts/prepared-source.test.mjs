@@ -63,12 +63,14 @@ test("dispose in a synchronous measurement callback invalidates immediately and 
   const { api, instances } = runtime("dispose");
   await api.initMerman();
   const prepared = api.prepareSource("flowchart LR");
-  prepared.renderSvgWithTextMeasurer(() => {
-    prepared.dispose();
+  assert.equal(prepared[Symbol.dispose], prepared.dispose);
+  const svg = prepared.renderSvgWithTextMeasurer(() => {
+    prepared[Symbol.dispose]();
     prepared.dispose();
     assert.equal(instances[0].freeCalls, 0);
     assert.throws(() => prepared.layoutJson(), /disposed/);
   });
+  assert.match(svg, /^dispose:/);
   assert.equal(instances[0].freeCalls, 1);
   assert.throws(() => prepared.edgeGeometryJson(), /disposed/);
 });
