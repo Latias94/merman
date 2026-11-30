@@ -98,6 +98,72 @@ fn block_grid_detours_keep_long_parallel_shafts_apart() {
     }
 }
 
+#[test]
+fn spreading_a_rounded_shaft_keeps_short_coincident_tracks_clear() {
+    let route = |edge: u32, coordinates: &[(f64, f64)]| {
+        let points: Vec<_> = coordinates
+            .iter()
+            .map(|&(x, y)| RoutePoint::new(x, y, Axis::Horizontal))
+            .collect();
+        let terminal = |point: RoutePoint, side| Terminal {
+            contact: point,
+            side,
+            anchor: point,
+            reference: knot_point(point),
+            marker: None,
+            inward: false,
+        };
+        Some(SolvedRequest {
+            request: Request {
+                placement: EdgePlacement {
+                    occurrence: edge as usize,
+                    index: edge as usize,
+                    bodies: [2 * edge, 2 * edge + 1],
+                    enclosing_slot: None,
+                    exterior_composites: [None; 2],
+                },
+                ends: [
+                    terminal(points[0], Side::Right),
+                    terminal(points[points.len() - 1], Side::Left),
+                ],
+                label: None,
+            },
+            points,
+            reserved_shaft: edge != 0,
+        })
+    };
+    let margin = 3.0;
+    let closest_shift = -minimum_pitch(margin);
+    let mut solved = [
+        route(
+            0,
+            &[
+                (-20.0, -30.0),
+                (0.0, -30.0),
+                (0.0, 0.0),
+                (100.0, 0.0),
+                (100.0, 30.0),
+                (120.0, 30.0),
+            ],
+        ),
+        route(1, &[(20.0, 1.0), (80.0, 1.0)]),
+        route(2, &[(30.0, closest_shift), (50.0, closest_shift)]),
+    ];
+    let (_, _, _, meter) = placed("block\nA\n");
+    let mut work = OperationLayoutWorkControl::new(meter);
+    separation::separate(
+        &mut solved,
+        &[],
+        (&[], &[]),
+        (RouteStyle::Rounded(10.0), margin),
+        &mut work,
+    )
+    .unwrap();
+    let shaft_y = solved[0].as_ref().unwrap().points[2].y;
+    assert_ne!(shaft_y, 0.0, "the long track should move");
+    assert_ne!(shaft_y, closest_shift, "the short track owns that ordinate");
+}
+
 fn placed(
     source: &str,
 ) -> (
