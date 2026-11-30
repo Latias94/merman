@@ -1,19 +1,21 @@
 use super::{
     ClassNode, ClassNodeLabelPlan, ClassNodeRowMetrics, ClassPreparedHtmlLabel,
-    ClassPreparedHtmlNodeLabels, ClassPreparedSvgTitle, ClassSvgLabel, ClassSvgTitleLabel, Rect,
-    analyze_class_svg_markdown, class_html_create_text_width_px, class_html_node_text_style,
-    class_math_label_metrics, class_member_create_text_input, class_native_svg_font_family,
-    class_node_requires_math, class_prepare_html_label, class_svg_empty_markdown_fallback,
-    class_svg_row_text_style, class_svg_text_with_family, mermaid_class_svg_create_text_width_px,
-    node_binding,
+    ClassPreparedHtmlNodeLabels, ClassPreparedMath, ClassPreparedSvgTitle, ClassSvgLabel,
+    ClassSvgTitleLabel, Rect, analyze_class_svg_markdown, class_html_create_text_width_px,
+    class_html_node_text_style, class_math_label_metrics, class_member_create_text_input,
+    class_native_svg_font_family, class_node_requires_math, class_prepare_html_label,
+    class_svg_empty_markdown_fallback, class_svg_row_text_style, class_svg_text_with_family,
+    mermaid_class_svg_create_text_width_px, node_binding,
 };
-use merman_render_core::math::MathRenderer;
 use merman_render_core::text::{MermaidMarkdownAnalysis, TextMeasurer, TextStyle, WrapMode};
+use merman_render_core::{Result, layout_work::OperationLayoutWorkControl, math::MathRenderer};
 
 pub(super) struct ClassBoxMeasureCtx<'a> {
     pub(super) measurer: &'a dyn TextMeasurer,
     pub(super) mermaid_config: &'a merman_model::presentation::PresentationConfig,
     pub(super) math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
+    pub(super) work: Option<&'a OperationLayoutWorkControl>,
+    pub(super) label_ink: &'a str,
     pub(super) text_style: &'a TextStyle,
     pub(super) code_text_style: &'a TextStyle,
     pub(super) native_title_style: Option<&'a TextStyle>,
@@ -25,18 +27,69 @@ pub(super) struct ClassBoxMeasureCtx<'a> {
     pub(super) capture_row_metrics: bool,
 }
 
+impl ClassBoxMeasureCtx<'_> {
+    fn prepare_html(
+        &self,
+        (role, id, index): (&'static str, &str, Option<usize>),
+        text: &str,
+        style: &TextStyle,
+        ink: &str,
+        max_width_px: i64,
+    ) -> Result<ClassPreparedHtmlLabel> {
+        if merman_render_core::math::contains_delimited_math(text) {
+            let key = index.map_or_else(
+                || std::borrow::Cow::Borrowed(id),
+                |index| format!("{index}:{id}").into(),
+            );
+            let max_width = max_width_px.max(1) as f64;
+            let math = ClassPreparedMath::prepare_styled(
+                (role, &key, text),
+                (self.mermaid_config, style, ink),
+                self.measurer,
+                (self.math_renderer, self.work),
+                Some(max_width),
+            )?;
+            if let Some(metrics) = math.as_ref().map(|math| math.label.metrics()).or_else(|| {
+                class_math_label_metrics(
+                    text,
+                    self.measurer,
+                    style,
+                    Some(max_width),
+                    self.mermaid_config,
+                    self.math_renderer,
+                )
+            }) {
+                return Ok(ClassPreparedHtmlLabel {
+                    metrics,
+                    max_width_px,
+                    xhtml: String::new(),
+                    unprepared_math: math.is_none(),
+                    math,
+                });
+            }
+        }
+        Ok(class_prepare_html_label(
+            self.measurer,
+            style,
+            text,
+            max_width_px,
+            "",
+        ))
+    }
+}
+
 pub(super) fn class_box_dimensions(
     node: &ClassNode,
+    id: &str,
     ctx: &ClassBoxMeasureCtx<'_>,
-) -> (
+) -> Result<(
     f64,
     f64,
     Option<ClassNodeLabelPlan>,
     Option<ClassPreparedSvgTitle>,
-) {
+)> {
     let measurer = ctx.measurer;
     let mermaid_config = ctx.mermaid_config;
-    let math_renderer = ctx.math_renderer;
     let text_style = ctx.text_style;
     let html_calc_text_style = ctx.html_calc_text_style;
     let wrap_probe_font_size = ctx.wrap_probe_font_size;
@@ -52,18 +105,22 @@ pub(super) fn class_box_dimensions(
     // Emulate that sizing logic deterministically using the same text measurer.
     let node_requires_math = class_node_requires_math(node);
     let use_html_labels = matches!(wrap_mode, WrapMode::HtmlLike) || node_requires_math;
+    let prepare_html_labels =
+        use_html_labels && (!node_requires_math || ctx.math_renderer.zip(ctx.work).is_some());
     let svg_font_family = if !use_html_labels && ctx.native_title_style.is_some() {
         class_native_svg_font_family(node)
     } else {
         None
     };
     let svg_font_family = svg_font_family.as_deref();
-    let prepare_html_labels = use_html_labels && !node_requires_math;
-    let node_label_style = if use_html_labels {
-        node_binding::class_apply_inline_styles(node).style_attr
-    } else {
-        String::new()
-    };
+    let inline = use_html_labels.then(|| node_binding::class_apply_inline_styles(node));
+    let node_label_style = inline
+        .as_ref()
+        .map_or("", |style| style.style_attr.as_str());
+    let label_ink = inline
+        .as_ref()
+        .and_then(|style| style.svg_color)
+        .unwrap_or(ctx.label_ink);
     let padding = padding.max(0.0);
     let gap = padding;
     let text_padding = if use_html_labels { 0.0 } else { 3.0 };
@@ -170,13 +227,14 @@ pub(super) fn class_box_dimensions(
 
     let measure_label = |text: &str,
                          css_style: &str,
-                         base_style: &TextStyle|
-     -> (
+                         base_style: &TextStyle,
+                         (role, index): (&'static str, Option<usize>)|
+     -> Result<(
         merman_render_core::text::TextMetrics,
         Option<ClassPreparedHtmlLabel>,
-    ) {
+    )> {
         let effective_style = if use_html_labels {
-            class_html_node_text_style(base_style, css_style, &node_label_style)
+            class_html_node_text_style(base_style, css_style, node_label_style)
         } else {
             class_svg_row_text_style(
                 base_style,
@@ -192,19 +250,10 @@ pub(super) fn class_box_dimensions(
             html_calc_text_style
         };
         let max_width_px = class_html_create_text_width_px(text, measurer, calc_style);
-        if let Some(metrics) = class_math_label_metrics(
-            text,
-            measurer,
-            style,
-            Some(max_width_px.max(1) as f64),
-            mermaid_config,
-            math_renderer,
-        ) {
-            return (metrics, None);
-        }
-        if use_html_labels {
-            let prepared = class_prepare_html_label(measurer, style, text, max_width_px, "");
-            (prepared.metrics, prepare_html_labels.then_some(prepared))
+        Ok(if use_html_labels {
+            let prepared =
+                ctx.prepare_html((role, id, index), text, style, label_ink, max_width_px)?;
+            (prepared.metrics, Some(prepared))
         } else if let Some(fallback) = class_svg_empty_markdown_fallback(text) {
             (
                 measurer.measure_wrapped(&fallback, style, None, wrap_mode),
@@ -241,7 +290,7 @@ pub(super) fn class_box_dimensions(
                 measurer.measure_wrapped(&wrapped, style, None, wrap_mode)
             };
             (metrics, None)
-        }
+        })
     };
 
     fn label_rect(m: merman_render_core::text::TextMetrics, y_offset: f64) -> Option<Rect> {
@@ -263,7 +312,7 @@ pub(super) fn class_box_dimensions(
     let mut annotation_group_height = 0.0;
     let mut annotation_prepared = None;
     if let Some(t) = node.annotation_text_for_render() {
-        let (m, prepared) = measure_label(&t, "", text_style);
+        let (m, prepared) = measure_label(&t, "", text_style, ("class-annotation", None))?;
         annotation_prepared = prepared;
         annotation_rect = label_rect(m, 0.0);
         if let Some(r) = annotation_rect {
@@ -334,16 +383,15 @@ pub(super) fn class_box_dimensions(
     let title_max_width_px = use_html_labels.then(|| {
         class_html_create_text_width_px(title_text.as_str(), measurer, title_calc_style).max(1)
     });
-    let title_max_width = title_max_width_px.map(|width| width as f64);
 
     let bold_title_style = if let Some(native) = ctx.native_title_style {
         if use_html_labels {
-            class_html_node_text_style(native, "", &node_label_style).into_owned()
+            class_html_node_text_style(native, "", node_label_style).into_owned()
         } else {
             native.clone()
         }
     } else if use_html_labels {
-        class_html_node_text_style(text_style, "font-weight:bolder", &node_label_style).into_owned()
+        class_html_node_text_style(text_style, "font-weight:bolder", node_label_style).into_owned()
     } else {
         TextStyle {
             font_family: text_style.font_family.clone(),
@@ -352,33 +400,18 @@ pub(super) fn class_box_dimensions(
             font_style: text_style.font_style.clone(),
         }
     };
-    let math_title_metrics =
-        merman_render_core::math::contains_delimited_math(&title_text).then(|| {
-            let max_width = title_max_width.unwrap_or_else(|| {
-                class_html_create_text_width_px(title_text.as_str(), measurer, title_calc_style)
-                    .max(1) as f64
-            });
-            class_math_label_metrics(
+    let title_prepared = title_max_width_px
+        .map(|width| {
+            ctx.prepare_html(
+                ("class-title", id, None),
                 &title_text,
-                measurer,
                 &bold_title_style,
-                Some(max_width),
-                mermaid_config,
-                math_renderer,
+                label_ink,
+                width,
             )
-        });
-    let math_title_metrics = math_title_metrics.flatten();
-    let has_math_title_metrics = math_title_metrics.is_some();
-    let title_prepared = (use_html_labels && !has_math_title_metrics).then(|| {
-        class_prepare_html_label(
-            measurer,
-            &bold_title_style,
-            &title_text,
-            title_max_width_px.unwrap_or(1),
-            "",
-        )
-    });
-    let title_metrics = math_title_metrics.unwrap_or_else(|| {
+        })
+        .transpose()?;
+    let title_metrics = {
         if let Some(prepared) = &title_prepared {
             prepared.metrics
         } else {
@@ -387,23 +420,26 @@ pub(super) fn class_box_dimensions(
                 .expect("prepared SVG title")
                 .metrics(measurer, title_style)
         }
-    });
+    };
     let title_rect = label_rect(title_metrics, 0.0);
     let title_group_height = title_rect.map(|r| r.height()).unwrap_or(0.0);
     let capture_fallback_row_metrics = capture_row_metrics && !prepare_html_labels;
-    let measure_rows = |rows: &[merman_model::families::class::ClassMember]| {
+    let measure_rows = |rows: &[merman_model::families::class::ClassMember],
+                        role: &'static str|
+     -> Result<_> {
         let mut rows_rect: Option<Rect> = None;
         let mut metrics_out: Option<Vec<merman_render_core::text::TextMetrics>> =
             capture_fallback_row_metrics.then(|| Vec::with_capacity(rows.len()));
         let mut prepared_out = prepare_html_labels.then(|| Vec::with_capacity(rows.len()));
         let mut y_offset = 0.0;
-        for row in rows {
+        for (index, row) in rows.iter().enumerate() {
             let (metrics, prepared) = if use_html_labels {
                 measure_label(
                     &class_member_create_text_input(row),
                     row.css_style.as_str(),
                     ctx.code_text_style,
-                )
+                    (role, Some(index)),
+                )?
             } else if let Some(source) =
                 node_binding::class_generic_member_source(row, ["&lt;", "&gt;"])
             {
@@ -428,7 +464,8 @@ pub(super) fn class_box_dimensions(
                     &row.display_text_for_render(),
                     row.css_style.as_str(),
                     ctx.code_text_style,
-                )
+                    (role, Some(index)),
+                )?
             };
             if let Some(out) = metrics_out.as_mut() {
                 out.push(metrics);
@@ -446,11 +483,12 @@ pub(super) fn class_box_dimensions(
             y_offset += metrics.height.max(0.0) + text_padding;
         }
 
-        (rows_rect, metrics_out, prepared_out)
+        Ok((rows_rect, metrics_out, prepared_out))
     };
 
     // Members group.
-    let (members_rect, members_metrics_out, members_prepared_out) = measure_rows(&node.members);
+    let (members_rect, members_metrics_out, members_prepared_out) =
+        measure_rows(&node.members, "class-member")?;
     let mut members_group_height = members_rect.map(|r| r.height()).unwrap_or(0.0);
     if members_group_height <= 0.0 {
         // Mermaid reserves half a gap when the members group is empty.
@@ -458,7 +496,8 @@ pub(super) fn class_box_dimensions(
     }
 
     // Methods group.
-    let (methods_rect, methods_metrics_out, methods_prepared_out) = measure_rows(&node.methods);
+    let (methods_rect, methods_metrics_out, methods_prepared_out) =
+        measure_rows(&node.methods, "class-method")?;
 
     // Combine into the bbox returned by `textHelper(...)`.
     let mut bbox_opt: Option<Rect> = None;
@@ -559,5 +598,5 @@ pub(super) fn class_box_dimensions(
         metrics: title_metrics,
         _retained_reservation: None,
     });
-    (rect_w.max(1.0), rect_h.max(1.0), label_plan, svg_title)
+    Ok((rect_w.max(1.0), rect_h.max(1.0), label_plan, svg_title))
 }

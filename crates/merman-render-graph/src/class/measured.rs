@@ -6,7 +6,7 @@ use super::EdgeTerminalMetrics;
 use super::class_arrow_type_for_relation_end;
 use super::{
     ClassBoxMeasureCtx, ClassDiagramModel, ClassNodeLabelPlan, ClassPreparedLabels,
-    ClassPreparedSvgEdgeLabel, ClassRenderConfig, class_box_dimensions,
+    ClassPreparedMath, ClassPreparedSvgEdgeLabel, ClassRenderConfig, class_box_dimensions,
     class_cardinality_text_style, class_layout_parent, class_namespace_ids_in_decl_order,
     class_namespace_label, class_namespace_layout_parent, class_requires_math, note_dimensions,
     plain_label_metrics, prepare_edge_title, validate_class_namespace_hierarchy,
@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use merman_model::families::class::ClassRelation;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::Result;
-use merman_render_core::entities::decode_entities_minimal;
+use merman_render_core::entities::{decode_entities_minimal, decode_entities_minimal_cow};
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk", test))]
 use merman_render_core::graph_layout::{Direction, direction_from_rank};
 use merman_render_core::layout_work::OperationLayoutWorkControl;
@@ -24,7 +24,7 @@ use merman_render_core::math::MathRenderer;
 #[cfg(feature = "layout-grid")]
 use merman_render_core::resources::OperationWorkMeter;
 use merman_render_core::text::{
-    TextMeasurer, WrapMode, create_text_html::FlowchartLabelMetricsRequest,
+    TextMeasurer, TextStyle, WrapMode, create_text_html::FlowchartLabelMetricsRequest,
     html_label_layout::CreateTextLayoutPolicy,
 };
 use rustc_hash::FxHashMap;
@@ -163,11 +163,22 @@ pub fn measure_into<'a>(
     let capture_note_label_metrics = matches!(wrap_mode_note, WrapMode::HtmlLike) || contains_math;
     let note_html_config = capture_note_label_metrics.then_some(mermaid_config);
     let mut labels = MeasuredLabels::default();
+    let prepare_math = |role: &'static str, id: &str, text: &str, style: &TextStyle, width| {
+        ClassPreparedMath::prepare_styled(
+            (role, id, text),
+            (mermaid_config, style, &render_config.label_ink),
+            measurer,
+            (math_renderer, work_control),
+            width,
+        )
+    };
 
     let class_box_measure_ctx = ClassBoxMeasureCtx {
         measurer,
         mermaid_config,
         math_renderer,
+        work: work_control,
+        label_ink: &render_config.label_ink,
         text_style,
         code_text_style: render_config.code_text_style(),
         native_title_style: render_config
@@ -184,18 +195,34 @@ pub fn measure_into<'a>(
 
     // Mermaid's ClassDB.getData() emits namespaces before classes, notes, and interfaces.
     let mut measure_namespace = |id: &'a str| {
-        let title = plain_label_metrics(
-            class_namespace_label(model, id),
-            measurer,
+        let source = class_namespace_label(model, id);
+        let title = if let Some(math) = prepare_math(
+            "namespace-title",
+            id,
+            &decode_entities_minimal_cow(source),
             text_style,
-            if render_config.edge_use_html_labels {
-                WrapMode::HtmlLike
-            } else {
-                WrapMode::SvgLike
-            },
-            mermaid_config,
-            math_renderer,
-        );
+            None,
+        )? {
+            let metrics = math.label.metrics();
+            labels
+                .prepared_labels
+                .namespace_math
+                .insert(id.to_owned(), math);
+            (metrics.width.max(0.0), metrics.height.max(0.0))
+        } else {
+            plain_label_metrics(
+                source,
+                measurer,
+                text_style,
+                if render_config.edge_use_html_labels {
+                    WrapMode::HtmlLike
+                } else {
+                    WrapMode::SvgLike
+                },
+                mermaid_config,
+                math_renderer,
+            )
+        };
         target.namespace(id, class_namespace_layout_parent(model, id), title)
     };
     if shared_ids {
@@ -213,8 +240,10 @@ pub fn measure_into<'a>(
             work_control.checked_add(0, 0)?;
         }
         let id = if shared_ids { c.node.id.as_str() } else { key };
-        let (w, h, label_plan, svg_title) = class_box_dimensions(c.node, &class_box_measure_ctx);
+        let (w, h, label_plan, svg_title) =
+            class_box_dimensions(c.node, id, &class_box_measure_ctx)?;
         if let Some(mut label_plan) = label_plan {
+            labels.prepared_labels.has_node_math |= label_plan.math_labels().next().is_some();
             let id = id.to_owned();
             if let Some(work_control) = work_control {
                 label_plan.reserve_retained_bytes(id.capacity(), work_control)?;
@@ -235,15 +264,31 @@ pub fn measure_into<'a>(
         target.node(id, class_layout_parent(model, c.parent), (w, h))?;
     }
     for note in model.notes() {
-        let (w, h, metrics) = note_dimensions(
-            &note.text,
-            measurer,
+        let (w, h, metrics) = if let Some(math) = prepare_math(
+            "note-label",
+            note.id,
+            &decode_entities_minimal_cow(note.text.trim()),
             text_style,
-            wrap_mode_note,
-            settings.note_padding,
-            note_html_config,
-            math_renderer,
-        );
+            None,
+        )? {
+            let metrics = math.label.metrics();
+            let padding = 2.0 * settings.note_padding.max(0.0);
+            labels
+                .prepared_labels
+                .note_math
+                .insert(note.id.to_owned(), math);
+            (metrics.width + padding, metrics.height + padding, metrics)
+        } else {
+            note_dimensions(
+                &note.text,
+                measurer,
+                text_style,
+                wrap_mode_note,
+                settings.note_padding,
+                note_html_config,
+                math_renderer,
+            )
+        };
         if capture_note_label_metrics {
             labels.node_label_metrics_by_id.insert(
                 note.id.to_owned(),
@@ -266,16 +311,31 @@ pub fn measure_into<'a>(
     };
     for iface in model.interfaces() {
         let label = decode_entities_minimal(iface.label.trim());
-        let metrics = interface_text_layout.measure(FlowchartLabelMetricsRequest {
-            measurer,
-            raw_label: &label,
-            label_type: "text",
-            style: text_style,
-            max_width_px: Some(render_config.interface_wrapping_width),
-            wrap_mode: wrap_mode_node,
-            config: mermaid_config,
-            math_renderer,
-        });
+        let metrics = if let Some(math) = prepare_math(
+            "interface-label",
+            iface.id,
+            &label,
+            text_style,
+            Some(render_config.interface_wrapping_width),
+        )? {
+            let metrics = math.label.metrics();
+            labels
+                .prepared_labels
+                .interface_math
+                .insert(iface.id.to_owned(), math);
+            metrics
+        } else {
+            interface_text_layout.measure(FlowchartLabelMetricsRequest {
+                measurer,
+                raw_label: &label,
+                label_type: "text",
+                style: text_style,
+                max_width_px: Some(render_config.interface_wrapping_width),
+                wrap_mode: wrap_mode_node,
+                config: mermaid_config,
+                math_renderer,
+            })
+        };
         let (tw, th) = (metrics.width.max(0.0), metrics.height.max(0.0));
         labels
             .node_label_metrics_by_id
@@ -405,20 +465,48 @@ pub fn measure_into<'a>(
 
         #[cfg(feature = "layout-layered")]
         let layered = target.uses_layered_labels();
-        let measure_terminal = |text: Option<&str>| {
+        let measure_terminal = |role, text: Option<&str>| -> Result<_> {
             #[cfg(feature = "layout-grid")]
             let text = text.filter(|&text| !grid || text != "none");
             #[cfg(feature = "layout-layered")]
             let text = text.filter(|&text| !layered || text != "none");
-            positive_label_size(plain_label_metrics(
-                text.unwrap_or_default(),
-                measurer,
-                &cardinality_text_style,
-                wrap_mode_label,
-                mermaid_config,
-                terminal_math_renderer,
+            if let Some(text) = text
+                && let Some(math) = prepare_math(
+                    role,
+                    &rel.id,
+                    &decode_entities_minimal_cow(text.trim()),
+                    &cardinality_text_style,
+                    None,
+                )?
+            {
+                let metrics = math.label.metrics();
+                return Ok((
+                    positive_label_size((metrics.width, metrics.height)),
+                    Some(math),
+                ));
+            }
+            Ok((
+                positive_label_size(plain_label_metrics(
+                    text.unwrap_or_default(),
+                    measurer,
+                    &cardinality_text_style,
+                    wrap_mode_label,
+                    mermaid_config,
+                    terminal_math_renderer,
+                )),
+                None,
             ))
         };
+        let (start_right, start_math) =
+            measure_terminal("start-cardinality", rel.relation_title_1.as_deref())?;
+        let (end_left, end_math) =
+            measure_terminal("end-cardinality", rel.relation_title_2.as_deref())?;
+        if start_math.is_some() || end_math.is_some() {
+            labels
+                .prepared_labels
+                .terminal_math
+                .insert(rel.id.clone(), [start_math, end_math]);
+        }
         target.edge(
             rel.id1,
             rel.id2,
@@ -426,8 +514,8 @@ pub fn measure_into<'a>(
             (lw, lh),
             Some(RelationTerminals {
                 relation: rel.source,
-                start_right: measure_terminal(rel.relation_title_1.as_deref()),
-                end_left: measure_terminal(rel.relation_title_2.as_deref()),
+                start_right,
+                end_left,
             }),
         )?;
     }

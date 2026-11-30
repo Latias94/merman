@@ -26,6 +26,7 @@ fn render(source: &str, layout: &str) -> RenderedFamilySvg {
             "themeVariables": {
                 "classText": FOREGROUND,
                 "primaryTextColor": FOREGROUND,
+                "titleColor": FOREGROUND,
                 "fontSize": format!("{FONT_SIZE}px"),
             },
         })))
@@ -167,6 +168,90 @@ fn agentflow_math_is_projected_for_native_export() {
     let source =
         format!("agentflow LR\nA[\"{FORMULAS}\"] --> B[Next]\nstyle A color:{FOREGROUND}\n");
     assert_native_math(&source, "shoal");
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_cluster_math_uses_the_authored_surface_ink() {
+    for (authored_ink, expected) in [
+        ("", "rgba(15,23,42,1)"),
+        (",color:#a02020", "rgba(160,32,32,1)"),
+    ] {
+        let source = format!(
+            "flowchart TD\nsubgraph G[\"$$x^2$$\"]\n  A --> B\nend\nstyle G fill:#f1f5f9{authored_ink}\n"
+        );
+        let check = |svg: &str| {
+            let document = roxmltree::Document::parse(svg).unwrap();
+            assert!(
+                document.descendants().any(|node| {
+                    node.has_tag_name("path") && node.attribute("fill") == Some(expected)
+                }),
+                "missing {expected}"
+            );
+        };
+        let rendered = render(&source, "shoal");
+        check(rendered.svg());
+        let native = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+        check(native.svg().as_str());
+    }
+}
+
+#[cfg(feature = "diagram-mindmap")]
+#[test]
+fn mindmap_keeps_pure_and_mixed_math_in_native_exports() {
+    let rendered = render(
+        "mindmap\n  root((The $$x^2$$ formula))\n    child[$$y^2$$]\n",
+        "dagre",
+    );
+    let native = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+    let document = roxmltree::Document::parse(native.svg().as_str()).unwrap();
+    let formulas = document
+        .descendants()
+        .filter(|node| {
+            node.has_tag_name("use")
+                && node.attribute("class") == Some("merman-prepared-math-native")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(formulas.len(), 2);
+    assert_ne!(formulas[0].attribute("href"), formulas[1].attribute("href"));
+    assert!(
+        !document
+            .descendants()
+            .any(|node| node.has_tag_name("foreignObject"))
+    );
+}
+
+#[cfg(feature = "diagram-class")]
+#[test]
+fn class_math_roles_share_the_native_export_contract() {
+    let cases = [
+        ("title", "class Calc[\"Total $$x^2$$\"]"),
+        ("annotation", "class Calc {\n  <<`$$x^2$$`>>\n}"),
+        ("member", "class Calc {\n  +$$x^2$$ value\n}"),
+        ("method", "class Calc {\n  +sum($$x^2$$)\n}"),
+        ("note", "class Calc\nnote for Calc \"Total $$x^2$$\""),
+        (
+            "namespace",
+            "namespace Tools[\"Total $$x^2$$\"] {\n  class Calc\n}",
+        ),
+        ("interface", "Calc --() `$$x^2$$`"),
+        ("start cardinality", "Calc \"$$x^2$$\" --> Result"),
+        ("end cardinality", "Calc --> \"$$x^2$$\" Result"),
+    ];
+    for layout in graph_layouts() {
+        for (role, body) in cases {
+            let rendered = render(&format!("classDiagram\n{body}\n"), layout);
+            let native = rendered
+                .finalize_resvg(&SvgPipeline::resvg_safe())
+                .unwrap_or_else(|error| panic!("{layout} {role}: {error}"));
+            let document = roxmltree::Document::parse(native.svg().as_str()).unwrap();
+            let formulas = document.descendants().filter(|node| {
+                node.has_tag_name("use")
+                    && node.attribute("class") == Some("merman-prepared-math-native")
+            });
+            assert_eq!(formulas.count(), 1, "{layout} {role}");
+        }
+    }
 }
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]

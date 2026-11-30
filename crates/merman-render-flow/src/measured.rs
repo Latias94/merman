@@ -233,7 +233,7 @@ impl<'a> FlowchartMeasurement<'a> {
         index: usize,
         mode: WrapMode,
         max_width_px: Option<f64>,
-        charge: impl FnMut(usize) -> Result<()>,
+        mut charge: impl FnMut(usize) -> Result<()>,
     ) -> Result<TextMetrics> {
         let title = self.model.subgraph_title_for_render(index, group);
         let label_type = group.label_type.as_deref().unwrap_or("text");
@@ -251,7 +251,7 @@ impl<'a> FlowchartMeasurement<'a> {
                         mode == WrapMode::HtmlLike,
                         config_diagram_look(self.effective_config).is_hand_drawn(),
                     ),
-                    charge,
+                    &mut charge,
                 )
             })
             .transpose()?;
@@ -269,6 +269,32 @@ impl<'a> FlowchartMeasurement<'a> {
         );
         if let Some(structural) = structural {
             structural.apply_to_content(&mut style.style);
+        }
+        #[cfg(feature = "layout-shoal")]
+        if self.shoal_svg_node_wrapping
+            && mode == WrapMode::HtmlLike
+            && style.terminal_foreground.is_none()
+            && merman_render_core::math::contains_delimited_math(title)
+            && let Some(ink) = self
+                .svg_label_sidecar
+                .and_then(FlowchartSvgLabelSidecarBuilder::prepared_math_title_ink)
+        {
+            let class_defs = self.class_defs.source();
+            for declaration in classes
+                .iter()
+                .filter_map(|class| class_defs.get(class))
+                .flatten()
+                .chain(styles)
+            {
+                charge(declaration.len().div_ceil(16).max(1))?;
+            }
+            let source = FlowchartNodeClassStyles::new(class_defs).compile(classes, styles, false);
+            style.terminal_foreground = authored_fill_label_ink(&source, ink).map(|ink| {
+                FlowchartTerminalForeground::new(
+                    ink,
+                    FlowchartTerminalForegroundProvenance::ThemeTitle,
+                )
+            });
         }
         let mut metrics = measure_flowchart_svg_label_for_layout_with_source_style(
             self.svg_label_sidecar,

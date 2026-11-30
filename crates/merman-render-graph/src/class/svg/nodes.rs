@@ -48,6 +48,7 @@ pub(super) struct ClassNodesRenderState<'a, O: SvgOutput> {
 pub(super) struct ClassNodesRenderContext<'a> {
     pub(super) layout: &'a ClassDiagramLayout,
     pub(super) namespace_ids: &'a HashMap<&'a str, String>,
+    pub(super) prepared_labels: &'a crate::class::ClassPreparedLabels,
     pub(super) prepared_svg_titles: &'a FxHashMap<String, crate::class::ClassPreparedSvgTitle>,
     pub(super) class_nodes_by_id: &'a FxHashMap<&'a str, ClassSvgNode<'a>>,
     pub(super) class_color_indices: &'a FxHashMap<&'a str, usize>,
@@ -162,6 +163,7 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                             .map(String::as_str)
                             .collect::<Vec<_>>(),
                         ClassNamespaceClusterGroupContext {
+                            prepared_labels: ctx.prepared_labels,
                             diagram_id: ctx.diagram_id,
                             namespace_ids: ctx.namespace_ids,
                             content_tx: ctx.content_tx,
@@ -197,6 +199,7 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                         content_bounds,
                         &clusters,
                         ClassNamespaceClusterGroupContext {
+                            prepared_labels: ctx.prepared_labels,
                             diagram_id: ctx.diagram_id,
                             namespace_ids: ctx.namespace_ids,
                             content_tx: ctx.content_tx,
@@ -346,6 +349,7 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
         content_bounds,
         paint_clusters,
         ClassNamespaceClusterGroupContext {
+            prepared_labels: ctx.prepared_labels,
             diagram_id: ctx.diagram_id,
             namespace_ids: ctx.namespace_ids,
             content_tx: ctx.content_tx,
@@ -724,6 +728,11 @@ fn render_class_node_id<O: SvgOutput>(
                 mermaid_config: ctx.mermaid_config,
                 relation_theme: ctx.relation_theme,
                 math_renderer: ctx.math_renderer,
+                prepared_math: ctx
+                    .prepared_labels
+                    .note_math
+                    .get(&n.id)
+                    .map(|math| math.label.browser_xhtml()),
                 look: settings.look.as_str(),
                 hand_drawn_seed: ctx.hand_drawn_seed.clone(),
                 timing: ctx.timing,
@@ -738,6 +747,11 @@ fn render_class_node_id<O: SvgOutput>(
     }
 
     if let Some(iface) = ctx.iface_by_id.get(n.id.as_str()).copied() {
+        let prepared_math = ctx
+            .prepared_labels
+            .interface_math
+            .get(&n.id)
+            .map(|math| math.label.browser_xhtml());
         return render_class_interface_node(
             ClassInterfaceRenderState {
                 out,
@@ -750,12 +764,13 @@ fn render_class_node_id<O: SvgOutput>(
                 diagram_id: ctx.diagram_id,
                 measurer: ctx.measurer,
                 text_style: settings.text_style(),
-                use_html_labels: settings.diagram_use_html_labels,
+                use_html_labels: settings.diagram_use_html_labels || prepared_math.is_some(),
                 uses_canonical_routes: ctx.uses_canonical_routes,
                 wrapping_width: settings.interface_wrapping_width,
                 look: settings.look.as_str(),
                 mermaid_config: Some(ctx.mermaid_config),
                 math_renderer: ctx.math_renderer,
+                prepared_math,
                 emit: ctx.emit,
             },
         );

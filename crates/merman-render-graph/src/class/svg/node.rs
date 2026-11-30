@@ -789,7 +789,8 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
                 include_p: true,
                 extra_span_class: Some("markdown-node-label"),
                 span_style: Some(ctx.node_label_style_attr),
-                prepared_xhtml: annotation_prepared.map(|prepared| prepared.xhtml.as_str()),
+                prepared_xhtml: annotation_prepared
+                    .and_then(ClassPreparedHtmlLabel::prepared_xhtml),
                 mermaid_config: ctx.mermaid_config,
                 math_renderer: ctx.math_renderer,
             },
@@ -829,7 +830,7 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
             include_p: true,
             extra_span_class: Some("markdown-node-label"),
             span_style: Some(ctx.node_label_style_attr),
-            prepared_xhtml: prepared_html.map(|prepared| prepared.title.xhtml.as_str()),
+            prepared_xhtml: prepared_html.and_then(|prepared| prepared.title.prepared_xhtml()),
             mermaid_config: ctx.mermaid_config,
             math_renderer: ctx.math_renderer,
         },
@@ -1239,7 +1240,7 @@ pub(super) fn measure_class_html_node_rows<'a>(
             row_style: member.css_style.trim().to_string(),
             metrics,
             max_width_px,
-            prepared_xhtml: prepared.map(|prepared| prepared.xhtml.as_str()),
+            prepared_xhtml: prepared.and_then(ClassPreparedHtmlLabel::prepared_xhtml),
             y,
         });
     }
