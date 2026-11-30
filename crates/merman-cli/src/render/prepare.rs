@@ -25,10 +25,10 @@ use crate::runtime::SharedWriter;
 use merman::OperationControl;
 #[cfg(feature = "native-fonts")]
 use merman::model::resources::ResourceProfile;
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+use merman::svg::RenderEnvironment;
 #[cfg(feature = "svg")]
 use merman::svg::SvgPipeline;
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-use merman_render::environment::RenderEnvironment;
 use std::io::Read;
 use std::path::Path;
 
