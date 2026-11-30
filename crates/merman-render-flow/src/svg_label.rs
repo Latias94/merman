@@ -9,6 +9,7 @@ pub use occurrence::{
     FlowchartSvgLabelRenderPlan, FlowchartSvgLabelSidecar, PendingFlowchartSvgLabels,
     PreparedFlowchartHtmlLabel, PreparedFlowchartMathLabel,
 };
+pub(crate) use preparation::measure_flowchart_svg_label_for_layout_with_wrapping;
 pub use preparation::{
     FlowchartSvgLabelSidecarBuilder,
     measure_flowchart_svg_label_for_layout_with_metrics_and_source_style,
@@ -39,7 +40,69 @@ use merman_render_core::text::{
     measurement::{MeasurementReuseKey, TextMeasurementOperation, measurement_reuse_key},
 };
 
+use crate::shapes::FlowchartShape;
+
 pub const FLOWCHART_PREPARED_OWNER_SLOT_BYTES: usize = 192;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowchartSvgWrapping {
+    Mermaid { break_long_words: bool },
+    Uax14,
+}
+
+impl FlowchartSvgWrapping {
+    const MERMAID: Self = Self::Mermaid {
+        break_long_words: true,
+    };
+
+    pub(crate) fn for_node(shoal: bool, shape: &str) -> Self {
+        // Asset labels have their own HTML writer. Collapsed groups keep their title policy.
+        if shoal
+            && !matches!(
+                FlowchartShape::resolve(shape),
+                Some(
+                    FlowchartShape::CollapsedGroup
+                        | FlowchartShape::Icon
+                        | FlowchartShape::IconCircle
+                        | FlowchartShape::IconRounded
+                        | FlowchartShape::IconSquare
+                        | FlowchartShape::ImageSquare
+                )
+            )
+        {
+            Self::Uax14
+        } else {
+            Self::MERMAID
+        }
+    }
+
+    fn wrapped_lines(
+        self,
+        source: &FlowchartSvgLabelSource,
+        measurer: &dyn TextMeasurer,
+        style: &TextStyle,
+        max_width_px: Option<f64>,
+    ) -> Vec<Vec<String>> {
+        match self {
+            Self::Mermaid { break_long_words } => {
+                source.wrapped_lines(measurer, style, max_width_px, break_long_words)
+            }
+            Self::Uax14 => {
+                let mut rows = source.wrapped_lines_uax14(measurer, style, max_width_px);
+                for row in &mut rows {
+                    // Keep plain word boundaries so compact SVG can still borrow unchanged text.
+                    if let [text] = row.as_slice()
+                        && text.contains(' ')
+                        && !text.contains(['&', '<', '>'])
+                    {
+                        *row = text.split(' ').map(str::to_owned).collect();
+                    }
+                }
+                rows
+            }
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct FlowchartNodeSourceTypography {
@@ -106,7 +169,7 @@ struct FlowchartSvgLabelBinding {
     wrap_style: FlowchartSvgTextStyleKey,
     metrics_style: FlowchartSvgTextStyleKey,
     max_width_bits: Option<u64>,
-    break_long_words: bool,
+    wrapping: FlowchartSvgWrapping,
     width_mode: FlowchartSvgWidthMode,
     computed_length_key: Option<MeasurementReuseKey>,
     wrapped_key: Option<MeasurementReuseKey>,
@@ -116,7 +179,7 @@ struct FlowchartSvgLabelBinding {
 pub struct FlowchartSvgLabelWrapBindingRequest<'a> {
     wrap_style: &'a TextStyle,
     max_width_bits: Option<u64>,
-    break_long_words: bool,
+    wrapping: FlowchartSvgWrapping,
     computed_length_key: Option<MeasurementReuseKey>,
 }
 
@@ -127,10 +190,24 @@ impl<'a> FlowchartSvgLabelWrapBindingRequest<'a> {
         max_width_px: Option<f64>,
         break_long_words: bool,
     ) -> Option<Self> {
+        Self::with_wrapping(
+            measurer,
+            wrap_style,
+            max_width_px,
+            FlowchartSvgWrapping::Mermaid { break_long_words },
+        )
+    }
+
+    fn with_wrapping(
+        measurer: &dyn TextMeasurer,
+        wrap_style: &'a TextStyle,
+        max_width_px: Option<f64>,
+        wrapping: FlowchartSvgWrapping,
+    ) -> Option<Self> {
         Some(Self {
             wrap_style,
             max_width_bits: normalized_label_width_bits(max_width_px),
-            break_long_words,
+            wrapping,
             computed_length_key: Some(measurement_reuse_key(
                 measurer,
                 TextMeasurementOperation::ComputedLength,
@@ -144,7 +221,7 @@ struct FlowchartSvgLabelBindingRequest<'a> {
     wrap_style: &'a TextStyle,
     metrics_style: &'a TextStyle,
     max_width_bits: Option<u64>,
-    break_long_words: bool,
+    wrapping: FlowchartSvgWrapping,
     width_mode: FlowchartSvgWidthMode,
     computed_length_key: Option<MeasurementReuseKey>,
     wrapped_key: Option<MeasurementReuseKey>,
@@ -156,7 +233,7 @@ impl<'a> FlowchartSvgLabelBindingRequest<'a> {
         wrap_style: &'a TextStyle,
         metrics_style: &'a TextStyle,
         max_width_px: Option<f64>,
-        break_long_words: bool,
+        wrapping: FlowchartSvgWrapping,
         width_mode: FlowchartSvgWidthMode,
     ) -> Self {
         let max_width_bits = normalized_label_width_bits(max_width_px);
@@ -168,7 +245,7 @@ impl<'a> FlowchartSvgLabelBindingRequest<'a> {
             wrap_style,
             metrics_style,
             max_width_bits,
-            break_long_words,
+            wrapping,
             width_mode,
             computed_length_key,
             wrapped_key,
@@ -184,7 +261,7 @@ impl<'a> FlowchartSvgLabelBindingRequest<'a> {
             wrap_style: FlowchartSvgTextStyleKey::new(self.wrap_style),
             metrics_style: FlowchartSvgTextStyleKey::new(self.metrics_style),
             max_width_bits: self.max_width_bits,
-            break_long_words: self.break_long_words,
+            wrapping: self.wrapping,
             width_mode: self.width_mode,
             computed_length_key: self.computed_length_key,
             wrapped_key: self.wrapped_key,
@@ -196,7 +273,7 @@ impl FlowchartSvgLabelBinding {
     fn matches_wrapping(&self, request: &FlowchartSvgLabelWrapBindingRequest<'_>) -> bool {
         self.wrap_style.matches(request.wrap_style)
             && self.max_width_bits == request.max_width_bits
-            && self.break_long_words == request.break_long_words
+            && self.wrapping == request.wrapping
             && self.computed_length_key == request.computed_length_key
     }
 
@@ -204,7 +281,7 @@ impl FlowchartSvgLabelBinding {
         self.wrap_style.matches(request.wrap_style)
             && self.metrics_style.matches(request.metrics_style)
             && self.max_width_bits == request.max_width_bits
-            && self.break_long_words == request.break_long_words
+            && self.wrapping == request.wrapping
             && self.width_mode == request.width_mode
             && self.computed_length_key == request.computed_length_key
             && self.wrapped_key == request.wrapped_key
@@ -242,6 +319,7 @@ pub struct PreparedFlowchartSvgLabel {
 pub struct FlowchartSvgLabelSourceEntry {
     raw_source: Box<str>,
     source: FlowchartSvgLabelSource,
+    wrapping: FlowchartSvgWrapping,
     _retained_reservation: Option<PreparedTextRetainedReservation>,
 }
 
@@ -254,6 +332,7 @@ impl FlowchartSvgLabelSourceEntry {
 
     fn prepare(
         raw_source: &str,
+        wrapping: FlowchartSvgWrapping,
         work: Option<&Arc<OperationWorkMeter>>,
     ) -> Result<Self, OperationWorkError> {
         let source = FlowchartSvgLabelSource::new(raw_source);
@@ -267,6 +346,7 @@ impl FlowchartSvgLabelSourceEntry {
         Ok(Self {
             raw_source: raw_source.into(),
             source,
+            wrapping,
             _retained_reservation: reservation,
         })
     }
@@ -277,6 +357,15 @@ impl FlowchartSvgLabelSourceEntry {
 
     pub fn source(&self) -> &FlowchartSvgLabelSource {
         &self.source
+    }
+
+    fn wrapping_for_request(&self, break_long_words: bool) -> FlowchartSvgWrapping {
+        match self.wrapping {
+            FlowchartSvgWrapping::Uax14 => FlowchartSvgWrapping::Uax14,
+            FlowchartSvgWrapping::Mermaid { .. } => {
+                FlowchartSvgWrapping::Mermaid { break_long_words }
+            }
+        }
     }
 }
 
@@ -308,6 +397,24 @@ impl<'a> FlowchartSvgLabelMeasurementRequest<'a> {
         break_long_words: bool,
         width_mode: FlowchartSvgWidthMode,
     ) -> Self {
+        Self::with_wrapping(
+            measurer,
+            wrap_style,
+            metrics_style,
+            max_width_px,
+            FlowchartSvgWrapping::Mermaid { break_long_words },
+            width_mode,
+        )
+    }
+
+    fn with_wrapping(
+        measurer: &'a dyn TextMeasurer,
+        wrap_style: &'a TextStyle,
+        metrics_style: &'a TextStyle,
+        max_width_px: Option<f64>,
+        wrapping: FlowchartSvgWrapping,
+        width_mode: FlowchartSvgWidthMode,
+    ) -> Self {
         Self {
             measurer,
             max_width_px,
@@ -316,7 +423,7 @@ impl<'a> FlowchartSvgLabelMeasurementRequest<'a> {
                 wrap_style,
                 metrics_style,
                 max_width_px,
-                break_long_words,
+                wrapping,
                 width_mode,
             ),
         }
@@ -338,11 +445,11 @@ impl<'a> FlowchartSvgLabelMeasurementRequest<'a> {
         source: &FlowchartSvgLabelSource,
         plain_markdown: bool,
     ) -> MeasuredFlowchartSvgLabel<'a> {
-        let wrapped_lines = source.wrapped_lines(
+        let wrapped_lines = self.binding.wrapping.wrapped_lines(
+            source,
             self.measurer,
             self.binding.wrap_style,
             self.max_width_px,
-            self.binding.break_long_words,
         );
         let metrics = if plain_markdown {
             // Plain Markdown shares the prepared SVG rows, but retains its computed-length

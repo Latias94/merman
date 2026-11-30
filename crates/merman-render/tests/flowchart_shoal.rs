@@ -80,6 +80,129 @@ fn agentflow_explicit_shoal_selection_respects_build_and_session_capability() {
 }
 
 #[cfg(feature = "layout-shoal")]
+fn svg_literal_wrap_fixture(layout: &str, keyword: &str, config_key: &str) -> PresentationDiagram {
+    parse(&format!(
+        "---\nconfig:\n  layout: {layout}\n  look: classic\n  htmlLabels: false\n  {config_key}:\n    wrappingWidth: 44\n    minNodeWidth: 0\n---\n\
+         {keyword} TB\n\
+         A(\"甲乙丙、丁戊己。\")\nB(\"甲乙（丙丁）戊\")\nC(\"inter\u{00ad}face\")\nD(\"in\u{00ad}side\")\n\
+         X(\"甲乙<br/>丙、丁<br/>戊己。\")\nY(\"甲乙<br/>（丙<br/>丁）戊\")\nZ(\"inter-<br/>face\")\n\
+         A --> B --> C\n"
+    ))
+}
+
+#[cfg(feature = "layout-shoal")]
+fn svg_node_literal_rows(document: &roxmltree::Document<'_>, id: &str) -> Vec<String> {
+    let node = document
+        .descendants()
+        .find(|node| {
+            node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some(id)
+        })
+        .unwrap();
+    node.descendants()
+        .filter(|span| {
+            span.has_tag_name("tspan")
+                && span.attribute("class").is_some_and(|classes| {
+                    classes
+                        .split_ascii_whitespace()
+                        .any(|class| class == "text-outer-tspan")
+                })
+        })
+        .map(|row| {
+            row.descendants()
+                .filter(roxmltree::Node::is_text)
+                .filter_map(|text| text.text())
+                .collect()
+        })
+        .collect()
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_svg_literal_nodes_use_uax14_in_layout_and_paint() {
+    let session = || RenderEnvironment::deterministic().begin_session().unwrap();
+    let options = LayoutOptions::default();
+    for (keyword, config_key, layout_key) in [
+        #[cfg(feature = "diagram-flowchart")]
+        ("flowchart", "flowchart", "FlowchartV2"),
+        #[cfg(feature = "diagram-agentflow")]
+        ("agentflow-beta", "agentflow", "AgentflowDiagram"),
+    ] {
+        let parsed = svg_literal_wrap_fixture("shoal", keyword, config_key);
+        let layout_only = family::prepare_layout(&parsed, &options, session()).unwrap();
+        let artifact = family::prepare(&parsed, &options, session()).unwrap();
+        let geometry = artifact.layout_geometry_json().unwrap();
+        let layout = &geometry["layout"][layout_key];
+        let nodes = layout["nodes"].as_array().unwrap();
+        assert_eq!(
+            layout_only.layout_geometry_json().unwrap()["layout"][layout_key]["nodes"],
+            layout["nodes"],
+        );
+        let size = |id: &str| {
+            let node = nodes.iter().find(|node| node["id"] == id).unwrap();
+            [
+                node["width"].as_f64().unwrap(),
+                node["height"].as_f64().unwrap(),
+            ]
+        };
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let svg = roxmltree::Document::parse(svg.svg()).unwrap();
+        for (node, explicit, expected) in [
+            ("A", "X", &["甲乙", "丙、丁", "戊己。"][..]),
+            ("B", "Y", &["甲乙", "（丙", "丁）戊"][..]),
+            ("C", "Z", &["inter-", "face"][..]),
+        ] {
+            assert_eq!(
+                svg_node_literal_rows(&svg, node),
+                expected,
+                "{keyword} {node}"
+            );
+            assert_eq!(svg_node_literal_rows(&svg, explicit), expected);
+            assert_eq!(size(node), size(explicit), "{keyword} {node}");
+        }
+        assert_eq!(svg_node_literal_rows(&svg, "D"), ["in\u{00ad}side"]);
+    }
+}
+
+#[cfg(all(
+    feature = "layout-shoal",
+    any(
+        all(
+            feature = "diagram-flowchart",
+            any(feature = "layout-dagre", feature = "layout-elk")
+        ),
+        feature = "diagram-swimlane"
+    )
+))]
+#[test]
+fn svg_literal_node_wrap_keeps_classic_backends_and_shoal_swimlane() {
+    for (layout, keyword) in [
+        #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
+        ("dagre", "flowchart"),
+        #[cfg(all(feature = "diagram-flowchart", feature = "layout-elk"))]
+        ("elk", "flowchart"),
+        #[cfg(feature = "diagram-swimlane")]
+        ("shoal", "swimlane-beta"),
+    ] {
+        let parsed = svg_literal_wrap_fixture(layout, keyword, "flowchart");
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let svg = family::prepare(&parsed, &LayoutOptions::default(), session)
+            .unwrap()
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let svg = roxmltree::Document::parse(svg.svg()).unwrap();
+        assert_eq!(
+            svg_node_literal_rows(&svg, "A"),
+            ["甲乙丙", "、丁戊", "己。"]
+        );
+        assert_eq!(svg_node_literal_rows(&svg, "B"), ["甲乙（", "丙丁）", "戊"]);
+        assert_eq!(svg_node_literal_rows(&svg, "C"), ["inter\u{00ad}fa", "ce"]);
+        assert_eq!(svg_node_literal_rows(&svg, "D"), ["in\u{00ad}side"]);
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
 #[test]
 fn native_shoal_decisions_measure_and_paint_their_natural_label() {
     use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
@@ -300,6 +423,49 @@ fn shoal_compact_uses_only_physical_routes() {
         .collect();
     assert_eq!(shafts.len(), 1);
     assert!(shafts[0].attribute("marker-end").is_some());
+}
+
+#[cfg(all(
+    feature = "diagram-flowchart",
+    feature = "layout-shoal",
+    feature = "native-compact"
+))]
+#[test]
+fn shoal_compact_checks_uax14_rows_against_borrowed_text() {
+    use merman_render::svg::{SvgGeneration, SvgOutputProfile};
+
+    let render = |label: &str| {
+        let parsed = parse(&format!(
+            "---\nconfig: {{layout: shoal, look: classic, htmlLabels: false, flowchart: {{curve: linear, wrappingWidth: 44}}}}\n---\n\
+             flowchart TB\nA[{label}]\n"
+        ));
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        family::prepare(&parsed, &LayoutOptions::default(), session)
+            .unwrap()
+            .render_svg_for_target(
+                &Default::default(),
+                &Default::default(),
+                None,
+                SvgGeneration::Full,
+                SvgOutputProfile::NativeCompact,
+            )
+    };
+    let svg = render("a b c d e f g").unwrap();
+    let document = roxmltree::Document::parse(svg.svg()).unwrap();
+    let rows: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("text"))
+        .filter_map(|node| node.text())
+        .collect();
+    assert_eq!(rows, ["a b c", "d e f g"]);
+
+    assert!(matches!(
+        render("甲 乙丙丁"),
+        Err(Error::UnsupportedSvgOutputProfile {
+            profile: SvgOutputProfile::NativeCompact,
+            reason: "flowchart-literal-label",
+        })
+    ));
 }
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
@@ -1980,7 +2146,9 @@ classDiagram\n\
 
 #[cfg(all(feature = "diagram-c4", feature = "layout-shoal"))]
 #[test]
-fn c4_shoal_wide_edge_labels_stay_near_routes_not_canvas_bottom() {
+fn c4_shoal_wide_edge_labels_stay_with_their_painted_shafts() {
+    use kurbo::{BezPath, ParamCurveNearest, Point};
+
     let svg = render_studio_shoal(
         "---\nconfig:\n  layout: shoal\n---\n\
 C4Context\n\
@@ -1995,31 +2163,60 @@ C4Context\n\
   Rel(mail, customer, \"Sends alerts to\", \"SMTP\")\n",
     );
     let doc = roxmltree::Document::parse(&svg).unwrap();
-    let label_ys: Vec<f64> = doc
+    let shafts: Vec<_> = doc
         .descendants()
-        .filter(|n| {
-            n.has_tag_name("g")
-                && n.attribute("data-id")
-                    .is_some_and(|id| id.starts_with("c4-rel-"))
-        })
-        .map(|n| {
-            let tf = n.attribute("transform").unwrap();
-            let (_, y) = tf
-                .strip_prefix("translate(")
-                .unwrap()
-                .strip_suffix(')')
-                .unwrap()
-                .split_once(',')
-                .unwrap();
-            y.trim().parse::<f64>().unwrap()
+        .filter(|n| n.has_tag_name("path") && n.attribute("data-et") == Some("edge"))
+        .map(|shaft| {
+            (
+                shaft.attribute("data-id").unwrap(),
+                BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap(),
+            )
         })
         .collect();
-    assert_eq!(label_ys.len(), 3);
-    for y in label_ys {
-        assert!(
-            y < 420.0,
-            "C4 edge label detached to bottom of canvas at y={y}"
+    assert_eq!(shafts.len(), 3);
+    for (id, shaft) in &shafts {
+        let label = doc
+            .descendants()
+            .find(|n| n.has_tag_name("g") && n.attribute("data-id") == Some(id))
+            .unwrap();
+        let (x, y) = label
+            .attribute("transform")
+            .unwrap()
+            .strip_prefix("translate(")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap()
+            .split_once(',')
+            .unwrap();
+        let row_ys: Vec<f64> = label
+            .children()
+            .filter(|row| row.has_tag_name("text"))
+            .map(|row| row.attribute("y").unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(
+            row_ys.len(),
+            2,
+            "{id} must fit without an endpoint reference"
         );
+        let center = Point::new(
+            x.trim().parse().unwrap(),
+            y.trim().parse::<f64>().unwrap() + (row_ys[0] + row_ys[1]) / 2.0,
+        );
+        let distance = |path: &BezPath| {
+            path.segments()
+                .map(|segment| segment.nearest(center, 1e-3).distance_sq)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let own = distance(shaft);
+        for (other_id, other) in shafts.iter().filter(|(other_id, _)| other_id != id) {
+            let foreign = distance(other);
+            assert!(
+                own < foreign,
+                "{id} label at {center:?} is {} px from its shaft and {} px from {other_id}",
+                own.sqrt(),
+                foreign.sqrt(),
+            );
+        }
     }
 }
 

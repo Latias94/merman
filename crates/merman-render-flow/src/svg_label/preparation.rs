@@ -32,8 +32,8 @@ use rustc_hash::FxHashMap;
 use super::{
     FLOWCHART_PREPARED_OWNER_SLOT_BYTES, FLOWCHART_RENDER_ID_RECORD_BYTES,
     FlowchartNodeSourceTypography, FlowchartSvgLabelMeasurementRequest, FlowchartSvgLabelOwner,
-    FlowchartSvgLabelSidecar, FlowchartSvgLabelSourceEntry, PendingFlowchartSvgLabels,
-    PreparedFlowchartHtmlLabel, PreparedFlowchartMathLabel,
+    FlowchartSvgLabelSidecar, FlowchartSvgLabelSourceEntry, FlowchartSvgWrapping,
+    PendingFlowchartSvgLabels, PreparedFlowchartHtmlLabel, PreparedFlowchartMathLabel,
 };
 use crate::{
     layout_config::{FlowchartBaseTypographyPlan, FlowchartLayoutSettings},
@@ -301,7 +301,7 @@ impl FlowchartSvgLabelSidecarBuilder {
             render_id,
             request,
             None,
-            break_long_words,
+            FlowchartSvgWrapping::Mermaid { break_long_words },
             width_mode,
         )
     }
@@ -313,7 +313,7 @@ impl FlowchartSvgLabelSidecarBuilder {
         render_id: &str,
         request: FlowchartLabelMetricsRequest<'_>,
         source_style: Option<&FlowchartTextStyleResolution<'_>>,
-        break_long_words: bool,
+        wrapping: FlowchartSvgWrapping,
         width_mode: FlowchartSvgWidthMode,
     ) -> TextMetrics {
         let metrics_style = request.style;
@@ -323,7 +323,7 @@ impl FlowchartSvgLabelSidecarBuilder {
             request,
             metrics_style,
             source_style,
-            break_long_words,
+            wrapping,
             width_mode,
         )
     }
@@ -345,7 +345,7 @@ impl FlowchartSvgLabelSidecarBuilder {
             request,
             metrics_style,
             None,
-            break_long_words,
+            FlowchartSvgWrapping::Mermaid { break_long_words },
             width_mode,
         )
     }
@@ -358,7 +358,7 @@ impl FlowchartSvgLabelSidecarBuilder {
         request: FlowchartLabelMetricsRequest<'_>,
         metrics_style: &TextStyle,
         source_style: Option<&FlowchartTextStyleResolution<'_>>,
-        break_long_words: bool,
+        wrapping: FlowchartSvgWrapping,
         width_mode: FlowchartSvgWidthMode,
     ) -> TextMetrics {
         if self.prepared_resource_error.borrow().is_some()
@@ -443,12 +443,12 @@ impl FlowchartSvgLabelSidecarBuilder {
             );
         }
 
-        let svg_measurement = FlowchartSvgLabelMeasurementRequest::new(
+        let svg_measurement = FlowchartSvgLabelMeasurementRequest::with_wrapping(
             request.measurer,
             request.style,
             metrics_style,
             request.max_width_px,
-            break_long_words,
+            wrapping,
             width_mode,
         );
 
@@ -484,6 +484,7 @@ impl FlowchartSvgLabelSidecarBuilder {
         markdown: bool,
     ) -> std::result::Result<TextMetrics, OperationWorkError> {
         let work = self.work_meter.as_ref();
+        let wrapping = measurement.binding.wrapping;
         let (replace_id, replace_source) = {
             let mut pending = self.pending.borrow_mut();
             let same_id = pending
@@ -494,7 +495,7 @@ impl FlowchartSvgLabelSidecarBuilder {
                 && pending
                     .sources
                     .get(owner)
-                    .is_some_and(|source| source.matches(raw_label));
+                    .is_some_and(|source| source.matches(raw_label) && source.wrapping == wrapping);
             if same_source
                 && measurement.has_reusable_binding()
                 && let Some(metrics) = pending
@@ -541,7 +542,7 @@ impl FlowchartSvgLabelSidecarBuilder {
                     id_reservation = Some(work.reserve_prepared_text_retained_bytes(id_bytes)?);
                 }
             }
-            let source = FlowchartSvgLabelSourceEntry::prepare(raw_label, work)?;
+            let source = FlowchartSvgLabelSourceEntry::prepare(raw_label, wrapping, work)?;
             let measured = measurement.measure(source.source(), markdown);
             new_source = Some(source);
             measured
@@ -753,18 +754,45 @@ pub fn measure_flowchart_svg_label_for_layout_with_source_style(
     source_style: Option<&FlowchartTextStyleResolution<'_>>,
     width_mode: FlowchartSvgWidthMode,
 ) -> TextMetrics {
+    measure_flowchart_svg_label_for_layout_with_wrapping(
+        sidecar,
+        owner,
+        render_id,
+        request,
+        source_style,
+        width_mode,
+        FlowchartSvgWrapping::MERMAID,
+    )
+}
+
+pub(crate) fn measure_flowchart_svg_label_for_layout_with_wrapping(
+    sidecar: Option<&FlowchartSvgLabelSidecarBuilder>,
+    owner: Option<FlowchartSvgLabelOwner>,
+    render_id: Option<&str>,
+    request: FlowchartLabelMetricsRequest<'_>,
+    source_style: Option<&FlowchartTextStyleResolution<'_>>,
+    width_mode: FlowchartSvgWidthMode,
+    wrapping: FlowchartSvgWrapping,
+) -> TextMetrics {
     match sidecar.zip(owner).zip(render_id) {
         Some(((sidecar, owner), render_id)) => sidecar.measure_for_layout_with_source_style(
             owner,
             render_id,
             request,
             source_style,
-            true,
+            wrapping,
             width_mode,
         ),
         None => {
             let geometry = source_style.map_or(Default::default(), |style| style.html_geometry);
-            measure_svg_label_without_sidecar(request, width_mode, geometry)
+            let metrics_style = request.style;
+            measure_svg_label_without_sidecar_with_metrics_style(
+                request,
+                metrics_style,
+                width_mode,
+                geometry,
+                wrapping,
+            )
         }
     }
 }
@@ -787,7 +815,7 @@ pub fn measure_flowchart_svg_label_for_layout_with_metrics_and_source_style(
                 request,
                 metrics_style,
                 source_style,
-                true,
+                FlowchartSvgWrapping::MERMAID,
                 width_mode,
             ),
         None => {
@@ -797,6 +825,7 @@ pub fn measure_flowchart_svg_label_for_layout_with_metrics_and_source_style(
                 metrics_style,
                 width_mode,
                 geometry,
+                FlowchartSvgWrapping::MERMAID,
             )
         }
     }
@@ -835,25 +864,12 @@ fn markdown_matches_non_markdown_svg_source(raw_label: &str) -> bool {
         })
 }
 
-fn measure_svg_label_without_sidecar(
-    request: FlowchartLabelMetricsRequest<'_>,
-    width_mode: FlowchartSvgWidthMode,
-    geometry: HtmlTextGeometryDeclarations,
-) -> TextMetrics {
-    let metrics_style = request.style;
-    measure_svg_label_without_sidecar_with_metrics_style(
-        request,
-        metrics_style,
-        width_mode,
-        geometry,
-    )
-}
-
 fn measure_svg_label_without_sidecar_with_metrics_style(
     request: FlowchartLabelMetricsRequest<'_>,
     metrics_style: &TextStyle,
     width_mode: FlowchartSvgWidthMode,
     geometry: HtmlTextGeometryDeclarations,
+    wrapping: FlowchartSvgWrapping,
 ) -> TextMetrics {
     if request.wrap_mode != WrapMode::SvgLike || request.label_type == "markdown" {
         return measure_flowchart_label_for_layout(
@@ -866,8 +882,12 @@ fn measure_svg_label_without_sidecar_with_metrics_style(
         );
     }
     let source = FlowchartSvgLabelSource::new(request.raw_label);
-    let wrapped_lines =
-        source.wrapped_lines(request.measurer, request.style, request.max_width_px, true);
+    let wrapped_lines = wrapping.wrapped_lines(
+        &source,
+        request.measurer,
+        request.style,
+        request.max_width_px,
+    );
     source.metrics_from_wrapped(request.measurer, metrics_style, &wrapped_lines, width_mode)
 }
 
@@ -1535,7 +1555,7 @@ mod tests {
                 math_renderer: None,
             },
             Some(&source_style),
-            true,
+            FlowchartSvgWrapping::MERMAID,
             FlowchartSvgWidthMode::Bbox,
         );
 
@@ -2059,6 +2079,90 @@ mod tests {
         assert_eq!(sidecar_metrics.line_count, control_metrics.line_count);
         assert_eq!(sidecar_lines, control_lines);
         assert_eq!(sidecar_trace, control_trace);
+    }
+
+    #[test]
+    fn svg_uax14_node_rows_and_metrics_reuse_only_matching_wrapping() {
+        let session = TestMeasurementSession::deterministic();
+        let routed = session.text_measurer(TextMeasurementPhase::Layout);
+        let opaque = DeterministicTextMeasurer::default();
+        let config = PresentationConfig::default();
+        let style = TextStyle::default();
+        let owner = FlowchartSvgLabelOwner::Node(0);
+        let source = "inter\u{00ad}face";
+        let width = Some(48.0);
+        let width_mode = FlowchartSvgWidthMode::ComputedLength;
+        for (measurer, reusable) in [(&routed as &dyn TextMeasurer, true), (&opaque, false)] {
+            let builder = FlowchartSvgLabelSidecarBuilder::default();
+            let measure = |sidecar, wrapping| {
+                measure_flowchart_svg_label_for_layout_with_wrapping(
+                    sidecar,
+                    Some(owner),
+                    Some("node"),
+                    FlowchartLabelMetricsRequest {
+                        measurer,
+                        raw_label: source,
+                        label_type: "text",
+                        style: &style,
+                        max_width_px: width,
+                        wrap_mode: WrapMode::SvgLike,
+                        config: &config,
+                        math_renderer: None,
+                    },
+                    None,
+                    width_mode,
+                    wrapping,
+                )
+            };
+            let metrics = measure(Some(&builder), FlowchartSvgWrapping::Uax14);
+            let uncached = measure(None, FlowchartSvgWrapping::Uax14);
+            let classic = measure(None, FlowchartSvgWrapping::MERMAID);
+            assert_eq!(metrics.width, uncached.width);
+            assert_eq!(metrics.height, uncached.height);
+            assert_eq!(metrics.line_count, 2);
+            assert!(metrics.width < classic.width);
+            if let Some(prepared) = builder.pending.borrow().prepared.get(owner) {
+                let request = FlowchartSvgLabelMeasurementRequest::new(
+                    measurer, &style, &style, width, true, width_mode,
+                );
+                assert!(request.matching_metrics(prepared).is_none());
+            }
+
+            let sidecar = builder.finish();
+            let plan = |sidecar, wrapping| {
+                FlowchartSvgLabelRenderPlan::new_with_wrapping(
+                    sidecar,
+                    Some(owner),
+                    source,
+                    measurer,
+                    &style,
+                    width,
+                    wrapping,
+                )
+            };
+            let unicode_rows = [vec!["inter-".to_owned()], vec!["face".to_owned()]];
+            let inherited = FlowchartSvgLabelRenderPlan::new(
+                Some(&sidecar),
+                Some(owner),
+                source,
+                measurer,
+                &style,
+                width,
+                true,
+                width_mode,
+            );
+            assert_eq!(inherited.is_prepared(), reusable);
+            assert_eq!(inherited.wrapped_lines().as_ref(), &unicode_rows);
+            let uncached = plan(None, FlowchartSvgWrapping::Uax14);
+            assert!(!uncached.is_prepared());
+            assert_eq!(uncached.wrapped_lines().as_ref(), &unicode_rows);
+            let mismatch = plan(Some(&sidecar), FlowchartSvgWrapping::MERMAID);
+            assert!(!mismatch.is_prepared());
+            assert_eq!(
+                mismatch.wrapped_lines().as_ref(),
+                &[vec!["inter\u{00ad}fa".to_owned()], vec!["ce".to_owned()]],
+            );
+        }
     }
 
     #[test]

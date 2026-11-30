@@ -164,6 +164,10 @@ with `LayoutOptions::with_fold_wide_ranks(true)` or the binding options below.
 {"layout":{"adaptation":"fit-width","container_width":1200,"fold_wide_ranks":true}}
 ```
 
+Shoal Flowchart and Agentflow use Unicode line-break opportunities for literal node labels in
+SVG text mode. A soft hyphen appears only when its word wraps at that break. Layout and SVG
+paint use the same measured rows.
+
 The `layout_adaptation` observation reports normalized geometry width before SVG viewBox padding
 and scaling. An empty diagram has a geometry width of zero. If the diagram cannot fit, the
 observation reports overflow and describes the narrowest applicable result.

@@ -229,6 +229,51 @@ impl FlowchartSvgLabelSource {
         )
     }
 
+    /// Use UAX #14 soft breaks for literal SVG labels. The caller can reuse these rows for
+    /// both `metrics_from_wrapped` and SVG emission. Explicit source rows are preserved.
+    #[doc(hidden)]
+    pub fn wrapped_lines_uax14(
+        &self,
+        measurer: &dyn TextMeasurer,
+        style: &TextStyle,
+        max_width_px: Option<f64>,
+    ) -> Vec<Vec<String>> {
+        if measurer.cancellation_requested() {
+            return Vec::new();
+        }
+        let Some(limit) = max_width_px.filter(|width| width.is_finite() && *width > 0.0) else {
+            return self.source_lines.clone();
+        };
+
+        let mut wrapped = Vec::new();
+        for row in &self.source_lines {
+            if measurer.cancellation_requested() {
+                return Vec::new();
+            }
+            let visible = flowchart_svg_source_word_lines_plain_text(std::slice::from_ref(row));
+            let Some(lines) =
+                super::svg_word_wrap::wrap_svg_line_uax14(measurer, style, &visible, limit)
+            else {
+                return Vec::new();
+            };
+            if matches!(&lines[..], [line] if line == visible.as_str()) {
+                wrapped.push(row.clone());
+            } else {
+                // The source-word writer and metrics both decode their payload once. Protect
+                // literal entity spellings when handing them a line of already decoded text.
+                wrapped.extend(
+                    lines
+                        .into_iter()
+                        .map(|line| vec![line.replace('&', "&amp;")]),
+                );
+            }
+        }
+        if measurer.cancellation_requested() {
+            return Vec::new();
+        }
+        wrapped
+    }
+
     pub fn metrics(
         &self,
         measurer: &dyn TextMeasurer,
@@ -372,6 +417,159 @@ pub fn flowchart_non_markdown_label_for_html<'a>(label: &'a str, label_type: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::{DeterministicTextMeasurer, TextMetrics};
+
+    #[test]
+    fn svg_uax14_wraps_cjk_and_soft_hyphens_without_changing_mermaid_rows() {
+        let measurer = DeterministicTextMeasurer::default();
+        let style = TextStyle::default();
+        for (text, classic, unicode) in [
+            (
+                "甲乙丙、丁戊己。",
+                &["甲乙丙", "、丁戊", "己。"][..],
+                &["甲乙", "丙、丁", "戊己。"][..],
+            ),
+            (
+                "甲乙（丙丁）戊",
+                &["甲乙（", "丙丁）", "戊"][..],
+                &["甲乙", "（丙", "丁）戊"][..],
+            ),
+            (
+                "inter\u{00ad}face",
+                &["inter\u{00ad}fa", "ce"][..],
+                &["inter-", "face"][..],
+            ),
+            (
+                "甲乙 、丙",
+                &["甲乙", "、丙"][..],
+                &["甲", "乙 、", "丙"][..],
+            ),
+        ] {
+            let source = FlowchartSvgLabelSource::new(text);
+            let limit = 48.0;
+            let old_rows = source.wrapped_lines(&measurer, &style, Some(limit), true);
+            assert_eq!(
+                flowchart_svg_source_word_lines_plain_text(&old_rows),
+                classic.join("\n")
+            );
+
+            let rows = source.wrapped_lines_uax14(&measurer, &style, Some(limit));
+            assert_eq!(
+                flowchart_svg_source_word_lines_plain_text(&rows),
+                unicode.join("\n")
+            );
+            let metrics = source.metrics_from_wrapped(
+                &measurer,
+                &style,
+                &rows,
+                FlowchartSvgWidthMode::ComputedLength,
+            );
+            assert_eq!(metrics.line_count, unicode.len());
+            assert!(metrics.width <= limit);
+
+            let unwrapped = source.wrapped_lines_uax14(&measurer, &style, Some(256.0));
+            assert_eq!(flowchart_svg_source_word_lines_plain_text(&unwrapped), text);
+        }
+    }
+
+    #[test]
+    fn svg_uax14_probes_the_visible_hyphen_and_preserves_unselected_controls() {
+        #[derive(Default)]
+        struct Measurer {
+            requests: std::cell::RefCell<Vec<String>>,
+            cancel_on_hyphen: bool,
+            cancelled: std::cell::Cell<bool>,
+        }
+
+        impl TextMeasurer for Measurer {
+            fn cancellation_requested(&self) -> bool {
+                self.cancelled.get()
+            }
+
+            fn measure(&self, _: &str, _: &TextStyle) -> TextMetrics {
+                panic!("SVG wrapping must use computed length")
+            }
+
+            fn measure_svg_text_computed_length_px(&self, text: &str, _: &TextStyle) -> f64 {
+                self.requests.borrow_mut().push(text.to_owned());
+                if self.cancel_on_hyphen && text.ends_with('-') {
+                    self.cancelled.set(true);
+                }
+                text.chars()
+                    .map(|ch| match ch {
+                        '\u{00ad}' => 0.0,
+                        '-' => 4.0,
+                        _ => 1.0,
+                    })
+                    .sum()
+            }
+        }
+
+        let measurer = Measurer::default();
+        let style = TextStyle::default();
+        let source = FlowchartSvgLabelSource::new("p W\u{00ad}ide xxx");
+        let rows = source.wrapped_lines_uax14(&measurer, &style, Some(6.0));
+        assert_eq!(
+            flowchart_svg_source_word_lines_plain_text(&rows),
+            "p W\u{00ad}ide\nxxx"
+        );
+        assert!(measurer.requests.borrow().iter().any(|text| text == "p W-"));
+
+        let source = FlowchartSvgLabelSource::new("p W\u{00ad}id\u{00ad}text");
+        let rows = source.wrapped_lines_uax14(&measurer, &style, Some(6.0));
+        assert_eq!(
+            flowchart_svg_source_word_lines_plain_text(&rows),
+            "p\nW-\nid\u{00ad}text"
+        );
+
+        let source = FlowchartSvgLabelSource::new("inter\u{00ad}<br>face\u{00ad}");
+        let rows = source.wrapped_lines_uax14(&measurer, &style, Some(1.0));
+        assert_eq!(
+            flowchart_svg_source_word_lines_plain_text(&rows),
+            "inter\u{00ad}\nface\u{00ad}"
+        );
+
+        let measurer = Measurer {
+            cancel_on_hyphen: true,
+            ..Measurer::default()
+        };
+        let source = FlowchartSvgLabelSource::new("first<br>inter\u{00ad}face");
+        assert!(
+            source
+                .wrapped_lines_uax14(&measurer, &style, Some(8.0))
+                .is_empty()
+        );
+        assert_eq!(measurer.requests.borrow().last().unwrap(), "inter-");
+    }
+
+    #[cfg(feature = "svg-parse")]
+    #[test]
+    fn svg_uax14_emits_whole_graphemes_entities_and_explicit_blank_rows() {
+        let source = FlowchartSvgLabelSource::new("甲（乙）丙<br><br>👩‍👩‍👧‍👦丁&amp;lt;戊<br>");
+        let rows = source.wrapped_lines_uax14(
+            &DeterministicTextMeasurer::default(),
+            &TextStyle::default(),
+            Some(1.0),
+        );
+        let mut svg = String::new();
+        crate::text::svg_label::write_svg_text_source_word_lines(&mut svg, &rows, false, true);
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let rendered: Vec<_> = doc
+            .root_element()
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .map(|row| {
+                row.descendants()
+                    .filter(roxmltree::Node::is_text)
+                    .filter_map(|node| node.text())
+                    .collect::<String>()
+            })
+            .collect();
+        assert_eq!(&rendered[..4], ["甲", "（乙）", "丙", ""]);
+        assert_eq!(rendered[4], "👩‍👩‍👧‍👦");
+        assert_eq!(rendered[5..].concat(), "丁&lt;戊");
+        assert_eq!(rendered.last().map(String::as_str), Some(""));
+    }
 
     #[test]
     fn authored_entity_scan_is_bounded_to_sixty_four_bytes() {
