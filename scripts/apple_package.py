@@ -33,6 +33,9 @@ else:
     )
 
 
+SMOKE_SLICE_TARGETS = frozenset({"aarch64-apple-darwin", "aarch64-apple-ios-sim"})
+
+
 def slice_targets(entry: dict) -> tuple[str, ...]:
     """Map one XCFramework AvailableLibraries entry to its Rust target triples."""
     if not isinstance(entry, dict):
@@ -70,7 +73,7 @@ def _relative_path(root: Path, relative: object, label: str) -> Path:
     return root / _normalize_member_name(relative, is_directory=False)
 
 
-def _validate_xcframework(package: Path, recipe) -> None:
+def _validate_xcframework(package: Path, recipe, *, allow_smoke_slices: bool = False) -> None:
     xcf = package / "Merman.xcframework"
     info = xcf / "Info.plist"
     require_regular_input(info, "XCFramework Info.plist")
@@ -105,7 +108,16 @@ def _validate_xcframework(package: Path, recipe) -> None:
             if not regular_files_equal(headers / actual, generated / expected):
                 raise ArchiveVerificationError(f"XCFramework {actual} does not match the generated input")
     required = set(recipe.build_targets)
-    if observed != required:
+    if allow_smoke_slices:
+        if not SMOKE_SLICE_TARGETS.issubset(required):
+            raise ArchiveVerificationError("Apple recipe does not declare the required smoke slices")
+        if observed != SMOKE_SLICE_TARGETS:
+            raise ArchiveVerificationError(
+                f"XCFramework smoke targets differ from the Apple Silicon smoke set: "
+                f"missing={sorted(SMOKE_SLICE_TARGETS - observed)}, "
+                f"unexpected={sorted(observed - SMOKE_SLICE_TARGETS)}"
+            )
+    elif observed != required:
         raise ArchiveVerificationError(
             f"XCFramework targets differ from the Apple recipe: missing={sorted(required - observed)}, "
             f"unexpected={sorted(observed - required)}; partial --ios/--macos builds cannot be packaged"
@@ -225,7 +237,8 @@ def _write_zip(destination: Path, files: dict[str, Path]) -> None:
 
 def package_apple(*, repo_root: Path, xcframework: Path, output_dir: Path, version: str,
                   source_commit: str | None = None, artifact_url: str | None = None,
-                  expected_checksum: str | None = None) -> dict[str, Path]:
+                  expected_checksum: str | None = None,
+                  allow_smoke_slices: bool = False) -> dict[str, Path]:
     repo_root = require_repository_root(Path(repo_root))
     require_clean_source_tree(repo_root)
     if version != _workspace_version(repo_root):
@@ -237,6 +250,10 @@ def package_apple(*, repo_root: Path, xcframework: Path, output_dir: Path, versi
         raise ArchiveVerificationError("descriptor is missing the apple-uniffi-native profile")
     package_name = f"Merman-swiftpm-v{version}"
     binary_name = f"Merman.xcframework-v{version}.zip"
+    if allow_smoke_slices and artifact_url is not None:
+        raise ArchiveVerificationError(
+            "--allow-smoke-slices cannot be combined with --artifact-url; release packages require all Apple slices"
+        )
     if artifact_url is not None:
         _validate_artifact_url(artifact_url, version, binary_name)
     if expected_checksum is not None and not SHA256.fullmatch(expected_checksum.lower()):
@@ -283,7 +300,7 @@ def package_apple(*, repo_root: Path, xcframework: Path, output_dir: Path, versi
             destination = package / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
-        _validate_xcframework(package, profile.cargo)
+        _validate_xcframework(package, profile.cargo, allow_smoke_slices=allow_smoke_slices)
         (package / "Package.swift").write_text(_manifest(), encoding="utf-8", newline="\n")
         (package / "README.md").write_text(_readme(version, profile), encoding="utf-8", newline="\n")
         (package / "SOURCE_AVAILABILITY.txt").write_text(
@@ -333,6 +350,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source-commit")
     parser.add_argument("--artifact-url")
     parser.add_argument("--expected-checksum")
+    parser.add_argument(
+        "--allow-smoke-slices",
+        action="store_true",
+        help="Accept the exact Apple Silicon PR smoke slices (local packaging only).",
+    )
     args = parser.parse_args(argv)
     xcframework = args.xcframework
     if xcframework is None:
@@ -342,6 +364,7 @@ def main(argv: list[str] | None = None) -> int:
             repo_root=args.repo_root, xcframework=xcframework,
             output_dir=args.output_dir, version=args.version, source_commit=args.source_commit,
             artifact_url=args.artifact_url, expected_checksum=args.expected_checksum,
+            allow_smoke_slices=args.allow_smoke_slices,
         )
     except (ArchiveVerificationError, ArtifactProfileError, OSError) as error:
         parser.exit(1, f"{error}\n")

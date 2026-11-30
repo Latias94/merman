@@ -1,9 +1,11 @@
 """Replay the Shoal stress corpus with an existing merman-cli executable."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import struct
@@ -208,26 +210,56 @@ def check_constrained_svg(row, reference):
         row.update(status="render_failed", error="Constrained SVG differs from trusted-native SVG")
 
 
+def default_jobs():
+    return max(1, min(8, os.cpu_count() or 1))
+
+
 def render_matrix(options, manifest, selected, font_modes):
     paired_cases = {pair[side] for pair in manifest.get("size_continuity", ()) for side in ("before", "after")}
-    results = []
+    tasks = []
     for case_id, case in manifest["cases"].items():
         if case_id not in selected:
             continue
         for font in font_modes:
-            reference = render(options, case_id, case, font, "trusted-native", "svg",
-                               count_nodes=case_id in paired_cases)
-            results.append(reference)
+            reference_index = len(tasks)
+            tasks.append((
+                (case_id, case, font, "trusted-native", "svg"),
+                {"count_nodes": case_id in paired_cases},
+                None,
+            ))
             if case_id in manifest["constrained"]:
-                constrained = render(options, case_id, case, font, "constrained", "svg")
-                check_constrained_svg(constrained, reference)
-                results.append(constrained)
+                tasks.append((
+                    (case_id, case, font, "constrained", "svg"),
+                    {},
+                    reference_index,
+                ))
             if (limit := case.get("max_layout_work_units")) is not None:
-                bounded = render(options, case_id, case, font, "constrained", "svg", work_limit=limit)
-                check_constrained_svg(bounded, reference)
-                results.append(bounded)
+                tasks.append((
+                    (case_id, case, font, "constrained", "svg"),
+                    {"work_limit": limit},
+                    reference_index,
+                ))
         if options.png and case_id in manifest["png_2x"]:
-            results.append(render(options, case_id, case, "native", "trusted-native", "png"))
+            tasks.append((
+                (case_id, case, "native", "trusted-native", "png"),
+                {},
+                None,
+            ))
+
+    jobs = max(1, min(getattr(options, "jobs", default_jobs()), len(tasks) or 1))
+    if jobs == 1:
+        results = [render(options, *args, **kwargs) for args, kwargs, _ in tasks]
+    else:
+        def execute(task):
+            args, kwargs, _ = task
+            return render(options, *args, **kwargs)
+
+        with ThreadPoolExecutor(max_workers=jobs) as executor:
+            results = list(executor.map(execute, tasks))
+
+    for index, (_, _, reference_index) in enumerate(tasks):
+        if reference_index is not None:
+            check_constrained_svg(results[index], results[reference_index])
     return results
 
 
@@ -421,9 +453,13 @@ def main(argv=None):
                         help="Render the selected visual checks as 2x native PNGs")
     parser.add_argument("--timeout", type=int, default=60, metavar="SECONDS",
                         help="Per-render timeout (default 60)")
+    parser.add_argument("--jobs", type=int, default=default_jobs(), metavar="N",
+                        help="Parallel render workers (default: CPU count, capped at 8)")
     options = parser.parse_args(argv)
     if options.timeout <= 0:
         parser.error("--timeout must be positive")
+    if options.jobs <= 0:
+        parser.error("--jobs must be positive")
 
     try:
         manifest_bytes = (CORPUS / "manifest.json").read_bytes()

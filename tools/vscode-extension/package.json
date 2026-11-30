@@ -716,11 +716,11 @@
     "compile": "tsc -p .",
     "licenses:check": "node --test ../../scripts/npm-license-report.test.mjs && node ../../scripts/generate-npm-license-report.mjs --package-root tools/vscode-extension --output tools/vscode-extension/THIRD_PARTY_LICENSES/npm-production-dependencies.txt --check",
     "licenses:generate": "node ../../scripts/generate-npm-license-report.mjs --package-root tools/vscode-extension --output tools/vscode-extension/THIRD_PARTY_LICENSES/npm-production-dependencies.txt --write",
-    "package": "npm run build && node scripts/package-vsix.mjs",
+    "package": "node scripts/build-if-needed.mjs && node scripts/package-vsix.mjs",
     "prepare:binaries": "node scripts/prepare-binaries.mjs",
     "smoke:vsix": "node scripts/smoke-vsix.mjs",
-    "test": "npm run build && node --test --test-concurrency=1 dist/test/**/*.test.js scripts/*.test.mjs",
-    "test:extension-host": "npm run build && node scripts/run-extension-host-smoke.mjs",
+    "test": "node scripts/build-if-needed.mjs && node --test --test-concurrency=1 dist/test/**/*.test.js scripts/*.test.mjs",
+    "test:extension-host": "node scripts/build-if-needed.mjs && node scripts/run-extension-host-smoke.mjs",
     "verify:vsix": "node scripts/verify-vsix.mjs"
   },
   "version": "0.1.0"

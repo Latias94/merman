@@ -359,8 +359,10 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         native = workflow_job(runtime, "cli-profiles")
         self.assertNotIn("unknown-linux-gnu", native)
         gnu = workflow_job(distribution, "gnu-archives")
-        self.assertIn("os: ubuntu-22.04", gnu)
-        self.assertIn("os: ubuntu-22.04-arm", gnu)
+        self.assertIn('"os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu"', gnu)
+        self.assertIn('"os":"ubuntu-22.04-arm","target":"aarch64-unknown-linux-gnu"', gnu)
+        self.assertIn("inputs.all_targets", gnu)
+        self.assertIn("all_targets: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}", caller)
         self.assertIn("scripts/linux_binary_compatibility.py", gnu)
         self.assertIn("--execute", gnu)
         self.assertIn('tar -xJOf "target/distrib/merman-cli-$TARGET.tar.xz"', gnu)
@@ -375,6 +377,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("source_sha: ${{ github.sha }}", runtime)
         self.assertIn("check_cli_profiles: ${{ needs.ci-plan.outputs.cli == 'true' }}", runtime)
         self.assertIn("package_vscode: ${{ needs.ci-plan.outputs.vscode == 'true' }}", runtime)
+        self.assertIn("all_platforms: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}", runtime)
         self.assertNotIn("  cli-artifact-profiles:", ci)
         self.assertNotIn("  vscode-owner:", ci)
         gate = workflow_job(ci, "pr-gate")
@@ -456,7 +459,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
             ),
             (
                 "build-test",
-                "Install Linux font build dependencies",
+                "Install Linux font build dependencies and test fonts",
                 "cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --cargo-quiet",
             ),
             (
@@ -491,6 +494,99 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
                 self.assertLess(job.index(f"- name: {setup_name}"), job.index(command))
                 if owner == "build-test":
                     self.assertIn("if: runner.os == 'Linux'", setup)
+                    self.assertTrue({"fonts-dejavu-core", "fonts-noto-cjk"}.issubset(packages))
+
+    def test_wave2_build_test_feature_svg_and_node_optimizations(self) -> None:
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        build_test = workflow_job(workflow, "build-test")
+        feature = workflow_job(workflow, "feature-contracts")
+        svg = workflow_job(workflow, "svg-parity")
+        node = workflow_job(workflow, "node-contracts")
+
+        self.assertNotIn("aarch64-linux-android", build_test)
+        self.assertNotIn("wasm32-unknown-unknown", build_test)
+        self.assertIn("STRICT_FEATURE_MATRIX: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.all_owners || false)) }}", feature)
+        self.assertIn("rustup target add aarch64-linux-android wasm32-unknown-unknown wasm32-wasip1", feature)
+        self.assertIn("rustup target add wasm32-unknown-unknown", feature)
+        self.assertIn("cargo run --locked -p xtask -- verify-feature-matrix --strict", feature)
+        self.assertNotIn("docker image prune", build_test)
+        self.assertNotIn("docker image prune", feature)
+
+        self.assertIn("cargo build --locked --release -p xtask --features render-parity", svg)
+        self.assertIn("target/release/xtask verify-mermaid-reference", svg)
+        self.assertIn("target/release/xtask compare-all-svgs", svg)
+        self.assertNotIn("cargo run --locked --release -p xtask", svg)
+        self.assertIn("path: ~/.cache/ms-playwright", svg)
+
+        self.assertIn("tool: wasm-pack@0.15.1", node)
+        self.assertNotIn("cargo install wasm-pack", node)
+        self.assertIn("-v \"$HOME/.cargo/registry:/usr/local/cargo/registry\"", node)
+        self.assertIn("-v \"$HOME/.cargo/git:/usr/local/cargo/git\"", node)
+
+    def test_wave3_sccache_nix_and_companion_consolidation(self) -> None:
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for job_name in (
+            "cli-contracts",
+            "build-test",
+            "shoal-stress",
+            "feature-contracts",
+            "theme-contracts",
+            "svg-parity",
+            "typst-package",
+            "platform-bindings",
+            "python-uniffi-wheel",
+            "c-ffi-example",
+        ):
+            with self.subTest(job=job_name):
+                job = workflow_job(ci, job_name)
+                self.assertIn("mozilla-actions/sccache-action@v0.0.11", job)
+                self.assertIn('SCCACHE_GHA_ENABLED: "true"', job)
+                self.assertIn("RUSTC_WRAPPER: sccache", job)
+                self.assertIn('CARGO_INCREMENTAL: "0"', job)
+
+        nix = workflow_job(ci, "nix-cli-package")
+        self.assertIn("nix-community/cache-nix-action@v7.0.2", nix)
+        self.assertIn("gc-max-store-size: 2G", nix)
+
+        security = (ROOT / ".github/workflows/security-audit.yml").read_text(encoding="utf-8")
+        self.assertNotIn("  audit-plan:\n", security)
+        self.assertNotIn("  cargo-audit:\n", security)
+        self.assertIn("timeout-minutes: 15", security)
+        self.assertIn("Swatinem/rust-cache@v2.9.3", security)
+
+        grammar = (ROOT / ".github/workflows/tree-sitter-mermaid.yml").read_text(encoding="utf-8")
+        self.assertIn("  linux:\n", grammar)
+        self.assertNotIn("  native:\n", grammar)
+        self.assertNotIn("  wasm:\n", grammar)
+        self.assertNotIn("  packages:\n", grammar)
+        self.assertNotIn("--build-jobs 1", grammar)
+
+        vscode = (ROOT / ".github/workflows/vscode-extension.yml").read_text(encoding="utf-8")
+        self.assertIn("MERMAN_VSCODE_SKIP_BUILD:", vscode)
+        self.assertIn("tools/vscode-extension/.vscode-test", vscode)
+
+    def test_wave4_apple_and_android_pr_fast_lanes_and_sccache(self) -> None:
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        apple = workflow_job(ci, "apple-uniffi-smoke")
+        android = workflow_job(ci, "android-instrumentation")
+
+        for name, job in (("apple-uniffi-smoke", apple), ("android-instrumentation", android)):
+            with self.subTest(job=name):
+                self.assertIn("mozilla-actions/sccache-action@v0.0.11", job)
+                self.assertIn('SCCACHE_GHA_ENABLED: "true"', job)
+                self.assertIn("RUSTC_WRAPPER: sccache", job)
+                self.assertIn("cache-targets: false", job)
+
+        self.assertIn("aarch64-apple-darwin,aarch64-apple-ios-sim", apple)
+        self.assertIn("aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin", apple)
+        self.assertIn("bash scripts/build-apple-xcframework.sh --smoke-slices", apple)
+        self.assertIn("scripts/apple_package.py --allow-smoke-slices", apple)
+        self.assertIn("--simulator --skip-device-build", apple)
+        self.assertIn("--simulator --compare-original", apple)
+
+        self.assertIn("'x86_64-linux-android'", android)
+        self.assertIn("'aarch64-linux-android,x86_64-linux-android'", android)
+        self.assertIn("--only-android-instrumentation-smoke --android-targets x86_64-linux-android", android)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -100,6 +101,19 @@ def verify_remote_sources(package: Path, command: list, *, work: Path,
         raise ValueError("resolved SwiftPM sources do not match the staged remote package")
 
 
+def _swift_build_jobs() -> list[str]:
+    raw = os.environ.get("MERMAN_APPLE_SWIFT_JOBS", "").strip()
+    if not raw:
+        return []
+    try:
+        jobs = int(raw)
+    except ValueError as error:
+        raise ValueError(f"MERMAN_APPLE_SWIFT_JOBS must be a positive integer, got {raw!r}") from error
+    if jobs <= 0:
+        raise ValueError(f"MERMAN_APPLE_SWIFT_JOBS must be a positive integer, got {raw!r}")
+    return ["--jobs", str(jobs)]
+
+
 def compile_consumer(package: Path, source: Path, work: Path, *, triple=None, sdk=None,
                      remote_package_url: str | None = None,
                      remote_package_revision: str | None = None) -> Path:
@@ -122,7 +136,7 @@ def compile_consumer(package: Path, source: Path, work: Path, *, triple=None, sd
     )
     (project / "Sources").mkdir()
     shutil.copyfile(source, project / "Sources/InstalledConsumer.swift")
-    args = ["swift", "build", "--package-path", project, "--configuration", "release", "--jobs", "2"]
+    args = ["swift", "build", "--package-path", project, "--configuration", "release", *_swift_build_jobs()]
     if remote_package_url is not None:
         cache = work / "swift-cache"
         args += ["--cache-path", cache]
@@ -138,7 +152,10 @@ def compile_consumer(package: Path, source: Path, work: Path, *, triple=None, sd
 
 def qualify_package(*, repo_root: Path, package_dir: Path, work_dir: Path,
                     version: str, simulator: bool, remote_package_url: str | None = None,
-                    remote_package_revision: str | None = None) -> tuple[dict, dict]:
+                    remote_package_revision: str | None = None,
+                    skip_device_build: bool = False) -> tuple[dict, dict]:
+    if skip_device_build and remote_package_url is not None:
+        raise ValueError("--skip-device-build cannot be combined with remote package qualification")
     profile = next(p for p in load_artifact_profiles(repo_root / "capabilities/artifact-profiles-v2.json")
                    if p.profile_id == "apple-uniffi-native")
     work_dir.mkdir(parents=True, exist_ok=False)
@@ -164,10 +181,14 @@ def qualify_package(*, repo_root: Path, package_dir: Path, work_dir: Path,
                                version=version)
     report = {"macos_binary_bytes": binary.stat().st_size,
               "macos_math_sha256": hashlib.sha256(result["math"]["svg"].encode()).hexdigest()}
-    device_sdk = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], cwd=work_dir,
-                     capture_output=True, text=True).stdout.strip()
-    compile_consumer(package, source, work_dir / "device", triple="arm64-apple-ios14.0", sdk=device_sdk,
-                     **remote_options)
+    if skip_device_build:
+        report["device_build"] = "skipped-pr-smoke"
+    else:
+        device_sdk = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], cwd=work_dir,
+                         capture_output=True, text=True).stdout.strip()
+        compile_consumer(package, source, work_dir / "device", triple="arm64-apple-ios14.0", sdk=device_sdk,
+                         **remote_options)
+        report["device_build"] = "passed"
     sim_sdk = run(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], cwd=work_dir,
                   capture_output=True, text=True).stdout.strip()
     host = run(["uname", "-m"], cwd=work_dir, capture_output=True, text=True).stdout.strip()
@@ -275,6 +296,11 @@ def main() -> int:
     parser.add_argument("--version", required=True)
     parser.add_argument("--simulator", action="store_true")
     parser.add_argument("--compare-original", action="store_true")
+    parser.add_argument(
+        "--skip-device-build",
+        action="store_true",
+        help="Skip the iphoneos device consumer build (local PR smoke slices only).",
+    )
     parser.add_argument("--remote-package-url", help="HTTPS Git URL of the unmodified thin delivery tree")
     parser.add_argument("--remote-package-revision", help="Exact commit of that delivery repository")
     args = parser.parse_args()
@@ -284,6 +310,8 @@ def main() -> int:
         parser.error(str(error))
     if args.remote_package_url is not None and args.compare_original:
         parser.error("--compare-original requires the complete local package, not a remote source tree")
+    if args.skip_device_build and (args.remote_package_url is not None or args.compare_original):
+        parser.error("--skip-device-build cannot be combined with --compare-original or remote package qualification")
     work = args.work_dir.resolve()
     work.mkdir(parents=True, exist_ok=False)
     extracted = work / "extracted"
@@ -295,7 +323,8 @@ def main() -> int:
                                            work_dir=work / "installed", version=args.version,
                                            simulator=args.simulator,
                                            remote_package_url=args.remote_package_url,
-                                           remote_package_revision=args.remote_package_revision)
+                                           remote_package_revision=args.remote_package_revision,
+                                           skip_device_build=args.skip_device_build)
     if args.compare_original:
         report["matched_size"] = compare_original(repo_root=REPO_ROOT, package_dir=package,
                                                   work_dir=work / "comparison",

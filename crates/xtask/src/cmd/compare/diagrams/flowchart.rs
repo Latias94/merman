@@ -9,7 +9,7 @@ use crate::cmd::compare::{
     LabelMetricDelta, ObservedRenderOperations, RootCoverageSummary, RootDelta,
     RootDeltaReportLimit, RootEvidencePolicy, collect_label_metric_deltas,
     parse_label_delta_report_limit, parse_root_delta_report_limit, record_fixture_root_evidence,
-    record_fixture_root_evidence_from_dom, render_semantic_svg, run_svg_compare_with_parsed_dom,
+    record_fixture_root_evidence_from_dom, render_semantic_svg, run_svg_compare_parallel,
     sanitize_svg_id, source_requires_math, svg_compare_engine_with_site_config, svg_request,
     write_compare_result_section, write_label_deltas_report, write_notes_section,
     write_root_deltas_report, write_verification_policy_metadata,
@@ -222,6 +222,7 @@ fn run_flowchart_compare(
     let layout_opts = merman_render::LayoutOptions::default();
     let environment = merman::SvgEnvironment::deterministic().without_math_renderer();
     let observed_operations = ObservedRenderOperations::from_environment(&environment);
+    let expected_operations = ObservedRenderOperations::from_environment(&environment);
     let mut state = FlowchartCompareState {
         root_deltas: Vec::new(),
         root_coverage: RootCoverageSummary::default(),
@@ -229,7 +230,7 @@ fn run_flowchart_compare(
         observed_operations,
     };
 
-    run_svg_compare_with_parsed_dom(
+    run_svg_compare_parallel(
         CompareHarnessOptions {
             run: CompareRunOptions {
                 diagram: fact.diagram,
@@ -266,7 +267,7 @@ fn run_flowchart_compare(
         |_, stem, _| {
             crate::cmd::upstream_svg_baseline_skip_reason(fact.diagram, stem).map(str::to_string)
         },
-        |state, input| {
+        |input| {
             let diagram_id = if input.stem.ends_with("_katex") {
                 roxmltree::Document::parse(input.upstream_svg)
                     .ok()
@@ -317,10 +318,13 @@ fn run_flowchart_compare(
                 svg_request(environment.clone(), layout_opts.clone(), None),
             )?;
             if requires_math {
-                return Ok(CompareFixtureResult::Skipped {
-                    reason: "external host math backend injection is disabled; use the browser qualification lane"
-                        .to_string(),
-                });
+                return Ok((
+                    CompareFixtureResult::Skipped {
+                        reason: "external host math backend injection is disabled; use the browser qualification lane"
+                            .to_string(),
+                    },
+                    (RootCoverageSummary::default(), Vec::new(), Vec::new()),
+                ));
             }
 
             let rendered = match render_semantic_svg(
@@ -335,26 +339,28 @@ fn run_flowchart_compare(
                     ));
                 }
             };
-            let render_evidence = state
-                .observed_operations
-                .observe(input.stem, rendered.evidence())?;
+            let render_evidence =
+                expected_operations.verify_evidence(input.stem, rendered.evidence())?;
             let local_svg =
                 crate::cmd::apply_upstream_svg_capture_background("flowchart", rendered.svg());
 
             let mut issues = Vec::new();
+            let mut label_deltas = Vec::new();
             if report_label {
                 match collect_label_metric_deltas(input.stem, input.upstream_svg, &local_svg) {
-                    Ok(mut rows) => state.label_deltas.append(&mut rows),
+                    Ok(mut rows) => label_deltas.append(&mut rows),
                     Err(e) => {
                         issues.push(format!("label metric parse failed for {}: {e}", input.stem))
                     }
                 }
             }
 
+            let mut root_coverage = RootCoverageSummary::default();
+            let mut root_deltas = Vec::new();
             if !check_dom
                 && let Err(error) = record_fixture_root_evidence(
-                    &mut state.root_coverage,
-                    &mut state.root_deltas,
+                    &mut root_coverage,
+                    &mut root_deltas,
                     input.stem,
                     input.upstream_svg,
                     &local_svg,
@@ -367,18 +373,23 @@ fn run_flowchart_compare(
                 issues.push(format!("[root-report] {error}"));
             }
 
-            Ok(CompareFixtureResult::Rendered {
-                render_evidence,
-                local_svg,
-                compare_dom: true,
-                issues,
-                notes: Vec::new(),
-            })
+            Ok((
+                CompareFixtureResult::Rendered {
+                    render_evidence,
+                    local_svg,
+                    compare_dom: true,
+                    issues,
+                    notes: Vec::new(),
+                },
+                (root_coverage, root_deltas, label_deltas),
+            ))
         },
-        |state, stem, upstream_document, local_document| {
-            record_fixture_root_evidence_from_dom(
-                &mut state.root_coverage,
-                &mut state.root_deltas,
+        |stem, upstream_document, local_document| {
+            let mut root_coverage = RootCoverageSummary::default();
+            let mut root_deltas = Vec::new();
+            let issue = record_fixture_root_evidence_from_dom(
+                &mut root_coverage,
+                &mut root_deltas,
                 stem,
                 upstream_document,
                 local_document,
@@ -394,7 +405,18 @@ fn run_flowchart_compare(
                 } else {
                     format!("[root-report] {error}")
                 }
-            })
+            });
+            (issue, (root_coverage, root_deltas))
+        },
+        |state, (render_coverage, render_deltas, render_labels), dom_payload| {
+            state.observed_operations.mark_observed();
+            state.root_coverage.merge(render_coverage);
+            state.root_deltas.extend(render_deltas);
+            state.label_deltas.extend(render_labels);
+            if let Some((dom_coverage, dom_deltas)) = dom_payload {
+                state.root_coverage.merge(dom_coverage);
+                state.root_deltas.extend(dom_deltas);
+            }
         },
         |_, _, _| {},
         |state, report, paths, options, failures, notes| {

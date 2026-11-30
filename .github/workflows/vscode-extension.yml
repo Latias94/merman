@@ -12,8 +12,13 @@ on:
         required: true
         type: boolean
       package_vscode:
-        description: "Build, test, and package the VS Code extension on all four platforms"
+        description: "Build, test, and package the VS Code extension"
         required: true
+        type: boolean
+      all_platforms:
+        description: "Run all four desktop platforms and non-Linux CLI profiles (false runs Linux x64 only for PR feedback)"
+        required: false
+        default: true
         type: boolean
   workflow_dispatch:
     inputs:
@@ -83,12 +88,14 @@ jobs:
 
   cli-profiles:
     name: cli-profiles (${{ matrix.target }})
-    if: ${{ inputs.check_cli_profiles && !inputs.package_vscode }}
+    if: ${{ inputs.check_cli_profiles && !inputs.package_vscode && (inputs.source_sha == '' || inputs.all_platforms) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_RELEASE_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     strategy:
       fail-fast: false
       matrix:
@@ -117,6 +124,11 @@ jobs:
         with:
           cache-targets: false
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
+
       - name: Build exact CLI analysis profile
         run: python3 scripts/artifact_profile_recipe.py cli-analysis --build-host --locked
 
@@ -129,6 +141,11 @@ jobs:
     name: editor-language-contract
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -146,6 +163,11 @@ jobs:
         with:
           cache-targets: false
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
+
       - name: Verify generated editor language contract
         run: cargo run --locked -p xtask -- verify-editor-language-contract
 
@@ -159,21 +181,14 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_RELEASE_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     defaults:
       run:
         shell: bash
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            target: linux-x64
-          - os: macos-15
-            target: darwin-arm64
-          - os: macos-15-intel
-            target: darwin-x64
-          - os: windows-2025-vs2026
-            target: win32-x64
+      matrix: ${{ fromJSON((inputs.source_sha == '' || inputs.all_platforms) && '{"include":[{"os":"ubuntu-22.04","target":"linux-x64"},{"os":"macos-15","target":"darwin-arm64"},{"os":"macos-15-intel","target":"darwin-x64"},{"os":"windows-2025-vs2026","target":"win32-x64"}]}' || '{"include":[{"os":"ubuntu-22.04","target":"linux-x64"}]}') }}
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -208,6 +223,11 @@ jobs:
         with:
           cache-targets: false
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
+
       - name: Setup Node
         uses: actions/setup-node@v7.1.0
         with:
@@ -221,6 +241,12 @@ jobs:
       - name: Install extension dependencies
         working-directory: tools/vscode-extension
         run: npm ci
+
+      - name: Cache VS Code test Electron binary
+        uses: actions/cache@v6.1.0
+        with:
+          path: tools/vscode-extension/.vscode-test
+          key: vscode-test-electron-${{ runner.os }}-${{ hashFiles('tools/vscode-extension/package-lock.json') }}
 
       - name: Build exact CLI analysis profile
         if: inputs.check_cli_profiles && runner.os != 'Linux'
@@ -239,8 +265,14 @@ jobs:
         working-directory: tools/vscode-extension
         run: npm run check
 
+      - name: Build extension bundle once
+        working-directory: tools/vscode-extension
+        run: npm run build
+
       - name: Test extension
         working-directory: tools/vscode-extension
+        env:
+          MERMAN_VSCODE_SKIP_BUILD: "1"
         run: npm test
 
       - name: Stage runtime binaries
@@ -250,11 +282,15 @@ jobs:
       - name: Smoke extension host
         if: runner.os == 'Linux'
         working-directory: tools/vscode-extension
+        env:
+          MERMAN_VSCODE_SKIP_BUILD: "1"
         run: xvfb-run -a npm run test:extension-host
 
       - name: Smoke extension host
         if: runner.os != 'Linux'
         working-directory: tools/vscode-extension
+        env:
+          MERMAN_VSCODE_SKIP_BUILD: "1"
         run: npm run test:extension-host
 
       - name: Derive VSIX release metadata
@@ -281,6 +317,7 @@ jobs:
         working-directory: tools/vscode-extension
         env:
           MERMAN_VSCODE_RELEASE_VERSION: ${{ steps.vsix.outputs.extension_version }}
+          MERMAN_VSCODE_SKIP_BUILD: "1"
         run: npm run package -- --target "${{ matrix.target }}" --out "merman-vscode-${{ matrix.target }}.vsix"
 
       - name: Verify VSIX contents

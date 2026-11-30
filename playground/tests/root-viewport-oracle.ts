@@ -1,3 +1,4 @@
+import { inflateSync } from "node:zlib";
 import type { Page } from "playwright";
 
 export const ROOT_VIEWPORT_ORACLE_REVISION = "browser-root-paint-containment-v11";
@@ -425,11 +426,13 @@ async function capturePaintEvidence(
     scale: "css",
     type: "png",
   });
-  const pixelAudit = await auditScreenshotPixels(
-    page,
-    screenshot.toString("base64"),
-    rootPixelBounds,
-  );
+  const pixelAudit =
+    auditPngScreenshotPixels(screenshot, rootPixelBounds) ??
+    (await auditScreenshotPixelsViaBrowser(
+      page,
+      screenshot.toString("base64"),
+      rootPixelBounds,
+    ));
   return {
     violations: pixelAudit.edges.filter(
       (edge): edge is PaintedPixelViolation => edge.rect !== null,
@@ -871,7 +874,310 @@ async function mountSvg(
   );
 }
 
-async function auditScreenshotPixels(
+const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+export function decodePngAlphaChannel(
+  png: Uint8Array,
+): { width: number; height: number; alpha: Uint8Array } | null {
+  if (png.length < 33) return null;
+  for (let index = 0; index < PNG_SIGNATURE.length; index += 1) {
+    if (png[index] !== PNG_SIGNATURE[index]) return null;
+  }
+
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = -1;
+  let trns: Uint8Array | null = null;
+  const idatChunks: Uint8Array[] = [];
+  let sawIhdr = false;
+  let sawIend = false;
+
+  while (offset + 12 <= png.length) {
+    const length = view.getUint32(offset);
+    const type =
+      String.fromCharCode(
+        png[offset + 4],
+        png[offset + 5],
+        png[offset + 6],
+        png[offset + 7],
+      );
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > png.length) return null;
+
+    if (type === "IHDR") {
+      if (length !== 13 || sawIhdr) return null;
+      width = view.getUint32(dataStart);
+      height = view.getUint32(dataStart + 4);
+      bitDepth = png[dataStart + 8];
+      colorType = png[dataStart + 9];
+      const compressionMethod = png[dataStart + 10];
+      const filterMethod = png[dataStart + 11];
+      const interlaceMethod = png[dataStart + 12];
+      if (
+        width === 0 ||
+        height === 0 ||
+        bitDepth !== 8 ||
+        compressionMethod !== 0 ||
+        filterMethod !== 0 ||
+        interlaceMethod !== 0
+      ) {
+        return null;
+      }
+      sawIhdr = true;
+    } else if (type === "tRNS") {
+      trns = png.subarray(dataStart, dataEnd);
+    } else if (type === "IDAT") {
+      idatChunks.push(png.subarray(dataStart, dataEnd));
+    } else if (type === "IEND") {
+      sawIend = true;
+      break;
+    }
+
+    offset = dataEnd + 4;
+  }
+
+  if (!sawIhdr || !sawIend || idatChunks.length === 0) return null;
+
+  let bytesPerPixel: number;
+  switch (colorType) {
+    case 6:
+      bytesPerPixel = 4;
+      break;
+    case 2:
+      bytesPerPixel = 3;
+      break;
+    case 4:
+      bytesPerPixel = 2;
+      break;
+    case 0:
+    case 3:
+      bytesPerPixel = 1;
+      break;
+    default:
+      return null;
+  }
+
+  const inflated = inflateSync(
+    idatChunks.length === 1 ? idatChunks[0] : Buffer.concat(idatChunks),
+  );
+  const stride = width * bytesPerPixel;
+  if (inflated.length !== height * (stride + 1)) return null;
+
+  const alpha = new Uint8Array(width * height);
+  let previous = new Uint8Array(stride);
+  let current = new Uint8Array(stride);
+
+  const trnsGray = colorType === 0 && trns !== null && trns.length >= 2 ? trns[1] : -1;
+  const trnsRed = colorType === 2 && trns !== null && trns.length >= 6 ? trns[1] : -1;
+  const trnsGreen = colorType === 2 && trns !== null && trns.length >= 6 ? trns[3] : -1;
+  const trnsBlue = colorType === 2 && trns !== null && trns.length >= 6 ? trns[5] : -1;
+
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (stride + 1);
+    const filterType = inflated[rowStart];
+    const srcStart = rowStart + 1;
+
+    switch (filterType) {
+      case 0:
+        current.set(inflated.subarray(srcStart, srcStart + stride));
+        break;
+      case 1:
+        for (let index = 0; index < stride; index += 1) {
+          const left = index >= bytesPerPixel ? current[index - bytesPerPixel] : 0;
+          current[index] = (inflated[srcStart + index] + left) & 0xff;
+        }
+        break;
+      case 2:
+        for (let index = 0; index < stride; index += 1) {
+          current[index] = (inflated[srcStart + index] + previous[index]) & 0xff;
+        }
+        break;
+      case 3:
+        for (let index = 0; index < stride; index += 1) {
+          const left = index >= bytesPerPixel ? current[index - bytesPerPixel] : 0;
+          current[index] = (inflated[srcStart + index] + ((left + previous[index]) >> 1)) & 0xff;
+        }
+        break;
+      case 4:
+        for (let index = 0; index < stride; index += 1) {
+          const left = index >= bytesPerPixel ? current[index - bytesPerPixel] : 0;
+          const up = previous[index];
+          const upLeft = index >= bytesPerPixel ? previous[index - bytesPerPixel] : 0;
+          current[index] = (inflated[srcStart + index] + paethPredictor(left, up, upLeft)) & 0xff;
+        }
+        break;
+      default:
+        return null;
+    }
+
+    const alphaRowOffset = y * width;
+    if (colorType === 6) {
+      for (let x = 0; x < width; x += 1) {
+        alpha[alphaRowOffset + x] = current[x * 4 + 3];
+      }
+    } else if (colorType === 4) {
+      for (let x = 0; x < width; x += 1) {
+        alpha[alphaRowOffset + x] = current[x * 2 + 1];
+      }
+    } else if (colorType === 2) {
+      if (trnsRed >= 0) {
+        for (let x = 0; x < width; x += 1) {
+          const offsetPx = x * 3;
+          alpha[alphaRowOffset + x] =
+            current[offsetPx] === trnsRed &&
+            current[offsetPx + 1] === trnsGreen &&
+            current[offsetPx + 2] === trnsBlue
+              ? 0
+              : 255;
+        }
+      } else {
+        alpha.fill(255, alphaRowOffset, alphaRowOffset + width);
+      }
+    } else if (colorType === 0) {
+      if (trnsGray >= 0) {
+        for (let x = 0; x < width; x += 1) {
+          alpha[alphaRowOffset + x] = current[x] === trnsGray ? 0 : 255;
+        }
+      } else {
+        alpha.fill(255, alphaRowOffset, alphaRowOffset + width);
+      }
+    } else if (colorType === 3) {
+      if (trns !== null) {
+        for (let x = 0; x < width; x += 1) {
+          const paletteIndex = current[x];
+          alpha[alphaRowOffset + x] = paletteIndex < trns.length ? trns[paletteIndex] : 255;
+        }
+      } else {
+        alpha.fill(255, alphaRowOffset, alphaRowOffset + width);
+      }
+    }
+
+    const nextPrevious = current;
+    current = previous;
+    previous = nextPrevious;
+  }
+
+  return { width, height, alpha };
+}
+
+export function auditPngScreenshotPixels(
+  png: Uint8Array,
+  root: NonNullable<MountedSvgSnapshot["rootPixelBounds"]>,
+): PixelAuditSnapshot | null {
+  const decoded = decodePngAlphaChannel(png);
+  if (decoded === null) return null;
+  const { width, height, alpha } = decoded;
+  const quantizationEpsilon = ROOT_VIEWPORT_QUANTIZATION_EPSILON_CSS_PX;
+
+  type EdgeAccumulator = {
+    paintedPixelCount: number;
+    bounds: PixelBounds | null;
+    reachesAuditBoundary: boolean;
+  };
+
+  function quantize(value: number): number {
+    return Math.round(value / quantizationEpsilon) * quantizationEpsilon;
+  }
+
+  function recordPixel(
+    accumulator: EdgeAccumulator,
+    x: number,
+    y: number,
+    reachesAuditBoundary: boolean,
+  ): void {
+    accumulator.paintedPixelCount += 1;
+    accumulator.reachesAuditBoundary ||= reachesAuditBoundary;
+    if (accumulator.bounds === null) {
+      accumulator.bounds = { minX: x, minY: y, maxX: x, maxY: y };
+      return;
+    }
+    accumulator.bounds.minX = Math.min(accumulator.bounds.minX, x);
+    accumulator.bounds.minY = Math.min(accumulator.bounds.minY, y);
+    accumulator.bounds.maxX = Math.max(accumulator.bounds.maxX, x);
+    accumulator.bounds.maxY = Math.max(accumulator.bounds.maxY, y);
+  }
+
+  function rectFromBounds(bounds: PixelBounds | null): RectSnapshot | null {
+    if (bounds === null) return null;
+    const left = quantize(bounds.minX - root.left);
+    const top = quantize(bounds.minY - root.top);
+    const right = quantize(bounds.maxX + 1 - root.left);
+    const bottom = quantize(bounds.maxY + 1 - root.top);
+    return {
+      left,
+      top,
+      right,
+      bottom,
+      width: quantize(right - left),
+      height: quantize(bottom - top),
+    };
+  }
+
+  const edges: Record<RootViewportEdge, EdgeAccumulator> = {
+    top: { paintedPixelCount: 0, bounds: null, reachesAuditBoundary: false },
+    right: { paintedPixelCount: 0, bounds: null, reachesAuditBoundary: false },
+    bottom: { paintedPixelCount: 0, bounds: null, reachesAuditBoundary: false },
+    left: { paintedPixelCount: 0, bounds: null, reachesAuditBoundary: false },
+  };
+  const pixelKeys = new Set<string>();
+
+  const strips: Array<{
+    edge: RootViewportEdge;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }> = [
+    { edge: "top", x: 0, y: 0, width, height: root.top },
+    { edge: "right", x: root.right, y: 0, width: width - root.right, height },
+    { edge: "bottom", x: 0, y: root.bottom, width, height: height - root.bottom },
+    { edge: "left", x: 0, y: 0, width: root.left, height },
+  ];
+
+  for (const strip of strips) {
+    if (strip.width <= 0 || strip.height <= 0) continue;
+    const startY = Math.max(0, strip.y);
+    const endY = Math.min(height, strip.y + strip.height);
+    const startX = Math.max(0, strip.x);
+    const endX = Math.min(width, strip.x + strip.width);
+    for (let pageY = startY; pageY < endY; pageY += 1) {
+      const rowOffset = pageY * width;
+      const yAtBoundary = pageY === 0 || pageY === height - 1;
+      for (let pageX = startX; pageX < endX; pageX += 1) {
+        if (alpha[rowOffset + pageX] === 0) continue;
+        const atAuditBoundary = yAtBoundary || pageX === 0 || pageX === width - 1;
+        recordPixel(edges[strip.edge], pageX, pageY, atAuditBoundary);
+        pixelKeys.add(`${pageX - root.left},${pageY - root.top}`);
+      }
+    }
+  }
+
+  return {
+    pixelKeys: [...pixelKeys],
+    edges: strips.map(({ edge }) => ({
+      edge,
+      paintedPixelCount: edges[edge].paintedPixelCount,
+      rect: rectFromBounds(edges[edge].bounds),
+      reachesAuditBoundary: edges[edge].reachesAuditBoundary,
+    })),
+  };
+}
+
+async function auditScreenshotPixelsViaBrowser(
   page: Page,
   pngBase64: string,
   root: NonNullable<MountedSvgSnapshot["rootPixelBounds"]>,

@@ -243,6 +243,39 @@ class ApplePackageTests(unittest.TestCase):
                 with self.assertRaisesRegex(ArchiveVerificationError, "targets"):
                     self.package()
 
+    def test_smoke_slices_accept_exact_apple_silicon_pair_for_local_packaging_only(self):
+        smoke_entries = [
+            {"LibraryIdentifier": "ios-arm64-simulator", "SupportedPlatform": "ios",
+             "SupportedPlatformVariant": "simulator", "SupportedArchitectures": ["arm64"],
+             "LibraryPath": "libmerman_uniffi.a", "HeadersPath": "Headers"},
+            {"LibraryIdentifier": "macos-arm64", "SupportedPlatform": "macos",
+             "SupportedArchitectures": ["arm64"],
+             "LibraryPath": "libmerman_uniffi.a", "HeadersPath": "Headers"},
+        ]
+        for entry in smoke_entries:
+            base = self.xcf / entry["LibraryIdentifier"]
+            self.write(base / entry["LibraryPath"], "tiny smoke library\n")
+            for generated, installed in (("MermanFFI.h", "MermanFFI.h"),
+                                         ("MermanFFI.modulemap", "module.modulemap")):
+                self.write(base / "Headers" / installed, (self.generated / generated).read_text())
+        self.save_plist(smoke_entries)
+
+        with self.assertRaisesRegex(ArchiveVerificationError, "targets"):
+            self.package()
+        with self.assertRaisesRegex(ArchiveVerificationError, "--allow-smoke-slices"):
+            self.package(allow_smoke_slices=True, artifact_url=self.remote_url())
+
+        result = self.package(allow_smoke_slices=True)
+        self.assertTrue(result["package_archive"].is_file())
+        self.assertEqual(set(result), {"package_dir", "package_archive", "binary_archive"})
+
+        self.save_plist(smoke_entries[:1])
+        with self.assertRaisesRegex(ArchiveVerificationError, "smoke"):
+            self.package(output_dir=self.root / "partial-smoke", allow_smoke_slices=True)
+        self.save_plist(self.entries)
+        with self.assertRaisesRegex(ArchiveVerificationError, "smoke"):
+            self.package(output_dir=self.root / "full-under-smoke", allow_smoke_slices=True)
+
     def test_required_targets_follow_the_descriptor(self):
         self.profile["cargo"]["build_target"]["triples"].remove("x86_64-apple-darwin")
         self.write(self.descriptor, json.dumps({"schema_version": 2, "profiles": [self.profile]}))

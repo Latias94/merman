@@ -17,6 +17,7 @@ jobs:
   audit-plan:
     name: discover tracked audit locks
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       npm: ${{ steps.plan.outputs.npm }}
     steps:
@@ -32,6 +33,7 @@ jobs:
     name: npm dependency audit (${{ matrix.directory }})
     needs: audit-plan
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.audit-plan.outputs.npm) }}

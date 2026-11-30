@@ -120,7 +120,8 @@ class PagesWorkflowTests(unittest.TestCase):
         ):
             self.assertIn(command, browser)
         self.assertIn("targets: wasm32-unknown-unknown", browser)
-        self.assertIn("cargo install wasm-pack --version 0.15.1 --locked", browser)
+        self.assertIn("tool: wasm-pack@0.15.1", browser)
+        self.assertNotIn("cargo install wasm-pack", text)
         self.assertIn("if: failure()", browser)
         self.assertIn("playground/playwright-report", browser)
         self.assertIn("playground/test-results", browser)
