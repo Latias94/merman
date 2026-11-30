@@ -217,6 +217,74 @@ const TAGGED_MERGE_HISTORY: &str = concat!(
 );
 
 #[test]
+fn native_lr_release_and_cherry_pick_tags_clear_each_other() {
+    let history = concat!(
+        "gitGraph LR:\ncommit id:\"init\" tag:\"v1.0.0\"\nbranch feature/auth\n",
+        "checkout feature/auth\ncommit id:\"oauth-login\" tag:\"rc1\"\ncommit id:\"pkce-fix\"\n",
+        "checkout main\nmerge feature/auth id:\"merge-auth\" tag:\"v1.1.0\"\n",
+        "cherry-pick id:\"pkce-fix\"\n",
+    );
+    let (_, classic, _) = inspect(history);
+    assert_eq!(classic.commits[4].x - classic.commits[3].x, 50.0);
+
+    for parallel in [false, true] {
+        let source = configured(json!({"gitGraph": {"parallelCommits": parallel}}), history);
+        let (_, layout, svg) = inspect_native(&source);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let polygons = tag_polygons(&document).collect::<Vec<_>>();
+        let [_, _, release, cherry_pick] = polygons.as_slice() else {
+            panic!("expected four tag polygons, got {polygons:?}");
+        };
+        let release_right = release.iter().map(|p| p.x).reduce(f64::max).unwrap();
+        let cherry_pick_left = cherry_pick.iter().map(|p| p.x).reduce(f64::min).unwrap();
+        assert!(
+            release_right < cherry_pick_left,
+            "parallel={parallel}: release right edge {release_right}, cherry-pick left edge {cherry_pick_left}"
+        );
+
+        let merge = &layout.commits[3];
+        let picked = &layout.commits[4];
+        for (parent, child) in [
+            (&layout.commits[0], merge),
+            (&layout.commits[2], merge),
+            (merge, picked),
+            (&layout.commits[2], picked),
+        ] {
+            let arrow = svg_arrow(&document, &layout, &parent.id, &child.id);
+            assert_eq!(
+                arrow.segments().next().unwrap().start(),
+                Point::new(parent.x, parent.y)
+            );
+            assert_eq!(
+                arrow.segments().last().unwrap().end(),
+                Point::new(child.x, child.y)
+            );
+        }
+    }
+}
+
+#[test]
+fn native_lr_tag_spacing_only_reserves_room_for_same_branch_stacks() {
+    let wide_tag = "W".repeat(36);
+    let source = configured(
+        json!({"gitGraph": {"parallelCommits": true}}),
+        &format!(
+            "gitGraph LR:\nbranch side\ncommit id:\"side\" tag:\"{wide_tag}\"\ncheckout main\n\
+             commit id:\"root\" tag:\"{wide_tag}\"\ncommit id:\"untagged\"\n\
+             commit id:\"release\" tag:\"a\"\ncommit id:\"next\" tag:\"b\"\n"
+        ),
+    );
+    let (_, layout, _) = inspect_native(&source);
+    let [side, root, untagged, release, next] = layout.commits.as_slice() else {
+        panic!("expected five commits");
+    };
+    assert_eq!(side.x, root.x);
+    assert_eq!(untagged.x - root.x, 50.0);
+    assert!(release.x - untagged.x > 50.0);
+    assert!((next.x - release.x - 50.0).abs() < 1e-6);
+}
+
+#[test]
 fn native_lr_routes_approach_from_beside_the_measured_tag() {
     let cases = [
         (TAGGED_MERGE_HISTORY, "mainline", "join", "release"),
