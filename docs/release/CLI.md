@@ -35,11 +35,12 @@ layout accepted by `scripts/verify_cli_release_archive.py`.
 
 ## GNU Linux compatibility
 
-New GNU CLI and LSP builds use native Ubuntu 22.04 and Ubuntu 22.04 ARM64 runners. The
-`readelf` version-needs check in `scripts/linux_binary_compatibility.py` rejects requirements
-above GLIBC 2.35, and the final archive executes on that same baseline before publication.
-The VS Code runtime builds use the same baseline. This supports systems such as Ubuntu 22.04
-and Debian 12 without relying on a newer build host's libc symbols.
+New GNU CLI and LSP builds use native Ubuntu 24.04 and Ubuntu 24.04 ARM64 runners (migrated from
+Ubuntu 22.04 ahead of its April 2027 GitHub Actions runner retirement). The `readelf`
+version-needs check in `scripts/linux_binary_compatibility.py` rejects requirements above
+GLIBC 2.39, and the final archive executes on that same baseline before publication. The VS Code
+runtime builds use the same baseline. This supports systems such as Ubuntu 24.04+, Debian 13+, and
+modern Linux distributions without relying on a newer build host's libc symbols.
 
 The CLI Distribution Checks workflow runs each verified GNU CLI in a disposable container with
 DejaVu Sans installed and the Fontconfig runtime removed. Default and `--font-system on` PNGs

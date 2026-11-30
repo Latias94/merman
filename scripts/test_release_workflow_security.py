@@ -443,7 +443,7 @@ class WorkflowSecurityBoundaries(unittest.TestCase):
         workflow = read(CI_WORKFLOW)
         floor = workflow_job(workflow, "apple-swift-5-9-smoke")
         self.assertIn("needs.ci-plan.outputs.platform == 'true'", floor)
-        self.assertIn("runs-on: ubuntu-22.04", floor)
+        self.assertIn("runs-on: ubuntu-26.04", floor)
         self.assertRegex(floor, r"image: swift:5\.9\.2-jammy@sha256:[0-9a-f]{64}")
         self.assertIn("^Swift version 5\\.9\\.2", floor)
         self.assertIn("swiftc -typecheck -swift-version 5 -module-name Merman", floor)
@@ -455,7 +455,7 @@ class WorkflowSecurityBoundaries(unittest.TestCase):
 
         apple = workflow_job(workflow, "apple-uniffi-smoke")
         self.assertIn("needs.ci-plan.outputs.platform == 'true'", apple)
-        self.assertIn("runs-on: macos-15", apple)
+        self.assertIn("runs-on: macos-26", apple)
         self.assertIn("bash scripts/build-apple-xcframework.sh", apple)
         self.assertIn("scripts/apple_qualify.py", apple)
         self.assertIn("--simulator", apple)
@@ -528,7 +528,7 @@ class WorkflowSecurityBoundaries(unittest.TestCase):
         self.assertNotIn("needs: [validate-inputs, editor-language-contract]", package)
         self.assertIn("verify-editor-language-contract", workflow_job(read(WORKFLOW_ROOT / "vscode-extension.yml"), "editor-language-contract"))
         for job in (package, workflow_job(read(WORKFLOW_ROOT / "release-preflight.yml"), "vscode-extension-dry-run")):
-            self.assertRegex(job, r"os[\"']?:\s*[\"']?ubuntu-22\.04[\"']?[, \n]+[\"']?target[\"']?:\s*[\"']?linux-x64")
+            self.assertRegex(job, r"os[\"']?:\s*[\"']?ubuntu-24\.04[\"']?[, \n]+[\"']?target[\"']?:\s*[\"']?linux-x64")
             self.assertIn('python-version: "3.15.2"', job)
             self.assertIn("ref: ${{ github.workflow_sha }}", job)
             self.assertIn("sparse-checkout: scripts/linux_binary_compatibility.py", job)
@@ -1116,8 +1116,8 @@ jobs:
         self.assertNotIn("continue-on-error:", native)
         self.assertIn("ref: ${{ needs.validate-inputs.outputs.source_sha }}", native)
         for target, runner in (
-            ("x86_64-unknown-linux-gnu", "ubuntu-22.04"),
-            ("aarch64-unknown-linux-gnu", "ubuntu-22.04-arm"),
+            ("x86_64-unknown-linux-gnu", "ubuntu-24.04"),
+            ("aarch64-unknown-linux-gnu", "ubuntu-24.04-arm"),
             ("x86_64-apple-darwin", "macos-15-intel"),
             ("aarch64-apple-darwin", "macos-15"),
         ):
@@ -1191,19 +1191,19 @@ jobs:
                         expected.append(expected_call("lsp", []))
                     self.assertEqual(calls, expected)
 
-    def test_linux_release_builds_and_executes_on_glibc_235_baseline(self) -> None:
+    def test_linux_release_builds_and_executes_on_glibc_239_baseline(self) -> None:
         dist = tomllib.loads(read(ROOT / "dist-workspace.toml"))["dist"]
         runners = dist["github-custom-runners"]
-        self.assertEqual(runners["x86_64-unknown-linux-gnu"], "ubuntu-22.04")
+        self.assertEqual(runners["x86_64-unknown-linux-gnu"], "ubuntu-24.04")
         self.assertEqual(
             runners["aarch64-unknown-linux-gnu"],
-            {"runner": "ubuntu-22.04-arm", "host": "aarch64-unknown-linux-gnu"},
+            {"runner": "ubuntu-24.04-arm", "host": "aarch64-unknown-linux-gnu"},
         )
         release = read(WORKFLOW_ROOT / "release.yml")
         native = workflow_job(release, "verify-release-archives-native")
         for target, runner in (
-            ("x86_64-unknown-linux-gnu", "ubuntu-22.04"),
-            ("aarch64-unknown-linux-gnu", "ubuntu-22.04-arm"),
+            ("x86_64-unknown-linux-gnu", "ubuntu-24.04"),
+            ("aarch64-unknown-linux-gnu", "ubuntu-24.04-arm"),
         ):
             self.assertEqual(native.count(f"target: {target}\n            runner: {runner}"), 2)
         local = workflow_job(release, "build-local-artifacts")

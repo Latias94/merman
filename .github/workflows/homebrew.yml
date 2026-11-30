@@ -24,8 +24,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-          - os: ubuntu-24.04
+          - os: macos-26
+          - os: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7.0.1
         with:

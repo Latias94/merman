@@ -1018,7 +1018,7 @@ def evaluate_gate(owners: Mapping[str, Any], jobs: Mapping[str, Any]) -> dict[st
     failures: list[str] = []
     skipped: list[str] = []
     selected_jobs: list[str] = []
-    allowed_results = {"", "cancelled", "failure", "skipped", "success"}
+    allowed_results = {"", "abandoned", "cancelled", "failure", "skipped", "success"}
 
     for job_name, raw_entry in sorted(jobs.items()):
         if not isinstance(job_name, str) or not job_name:
@@ -1038,7 +1038,7 @@ def evaluate_gate(owners: Mapping[str, Any], jobs: Mapping[str, Any]) -> dict[st
             raise GateError(f"job {job_name!r} has invalid result {result!r}")
         owner_jobs[owner].append((job_name, required, result))
 
-        if result in {"cancelled", "failure"}:
+        if result in {"abandoned", "cancelled", "failure"}:
             failures.append(f"{job_name} ended with {result}")
 
     for owner, selected in normalized_owners.items():

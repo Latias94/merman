@@ -368,7 +368,7 @@ jobs:
       RUSTC_WRAPPER: sccache
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.ci-plan.outputs.host_matrix == 'true' && '{"include":[{"os":"ubuntu-26.04","parity":true},{"os":"macos-15","parity":false},{"os":"windows-2025-vs2026","parity":false}]}' || '{"include":[{"os":"ubuntu-26.04","parity":true}]}') }}
+      matrix: ${{ fromJSON(needs.ci-plan.outputs.host_matrix == 'true' && '{"include":[{"os":"ubuntu-26.04","parity":true},{"os":"macos-26","parity":false},{"os":"windows-2025","parity":false}]}' || '{"include":[{"os":"ubuntu-26.04","parity":true}]}') }}
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1618,7 +1618,7 @@ jobs:
     name: apple-swift-5-9-smoke
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.platform == 'true' }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     container:
       image: swift:5.9.2-jammy@sha256:006635153a77dfc9d096dfc954b362d9017f1560d74c357100b50429bf5174c7
     steps:
@@ -1651,7 +1651,7 @@ jobs:
     name: apple-uniffi-smoke
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.platform == 'true' }}
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
