@@ -1,3 +1,5 @@
+/// <reference lib="esnext.disposable" preserve="true" />
+
 import type {
   AsciiCapability,
   AsciiGraphPresentation,
@@ -1082,6 +1084,7 @@ export interface BrowserEditorSession {
   prepareRename(position: EditorPosition): EditorPrepareRename | null;
   rename(position: EditorPosition, newName: string): EditorWorkspaceEdit | null;
   dispose(): void;
+  [Symbol.dispose](): void;
 }
 
 export interface WasmEditorSessionBinding {
@@ -1303,4 +1306,7 @@ export interface MountedDiagram {
   refresh(): void;
   /** Releases resources and leaves the last published DOM in place. Idempotent. */
   destroy(): void;
+  /** Alias for destroy(). */
+  dispose(): void;
+  [Symbol.dispose](): void;
 }

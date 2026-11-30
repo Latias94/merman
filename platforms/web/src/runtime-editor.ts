@@ -43,6 +43,7 @@ export function createEditorSession(
 }
 
 class BrowserEditorSessionImpl implements BrowserEditorSession {
+  declare [Symbol.dispose]: () => void;
   private native: WasmEditorSessionBinding | null;
 
   constructor(
@@ -140,6 +141,14 @@ class BrowserEditorSessionImpl implements BrowserEditorSession {
     }
     return withMermanRuntimeState(this.runtimeState, () => run(native));
   }
+}
+
+if (typeof Symbol.dispose === "symbol") {
+  Object.defineProperty(
+    BrowserEditorSessionImpl.prototype,
+    Symbol.dispose,
+    Object.getOwnPropertyDescriptor(BrowserEditorSessionImpl.prototype, "dispose")!,
+  );
 }
 
 export function editorDiagnostics(

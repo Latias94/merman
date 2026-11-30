@@ -109,7 +109,8 @@ test("a native free failure still seals the browser editor session", () => {
   const native = nativeSessions.at(-1);
   native.throwOnFree = true;
 
-  assert.throws(() => session.dispose(), /synthetic native free failure/);
+  assert.equal(session[Symbol.dispose], session.dispose);
+  assert.throws(() => session[Symbol.dispose](), /synthetic native free failure/);
   assert.equal(native.freeCalls, 1);
   assert.throws(() => session.diagnostics(), /editor session is disposed/i);
   session.dispose();
@@ -159,7 +160,7 @@ test("browser editor session owns one native analyzed document", () => {
   assert.equal(session.version, 2);
 
   session.dispose();
-  session.dispose();
+  session[Symbol.dispose]();
   assert.equal(native.freeCalls, 1);
   for (const access of [
     () => session.version,
