@@ -140,6 +140,11 @@ font selection, [provide fixed local fonts](#explicit-fonts).
 
 Run `merman-cli --help` to see only the commands compiled into your binary, then use `<command> --help` for command-owned options.
 
+Use an explicit `render --format` when the destination has a custom suffix, for example
+`merman-cli render diagram.mmd --format svg --output diagram.svg.tmp`. A recognized suffix
+must match the selected format. For binary PNG, JPEG, or PDF output, choose a file with
+`--output` or send stdout to a pipe or redirection.
+
 Native SVG rendering leaves the canvas background unset, matching Mermaid core. Use
 `render --background white` for an opaque SVG canvas or choose another explicit color.
 The `mmdc` compatibility command defaults to white and accepts `--backgroundColor transparent`
@@ -422,7 +427,7 @@ Mermaid theme IDs, and family capabilities. `theme export` writes the editable p
 With `--minimal`, it writes an `extends` template where you can set `seed.accent`, the
 `typography` font stacks, or `form.radius`.
 
-`theme check` validates a schema-2 document and shows WCAG contrast ratios and compiler
+`theme check` reads a file or piped stdin and validates the schema-2 document. It shows WCAG contrast ratios and compiler
 notices. `--strict-contrast` exits with status `1` when a contrast check fails. `--json` emits
 the resolved theme, contrast ratios, and notices. For invalid documents it emits a message and,
 when available, the line, column, and JSON path, then exits with status `2`.

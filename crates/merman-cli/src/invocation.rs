@@ -550,11 +550,7 @@ pub(crate) fn resolve(cli: Cli, facts: &InvocationFacts) -> Result<ResolvedInvoc
                 },
             }),
             ThemeCommand::Check(args) => Ok(ResolvedInvocation::ThemeCheck(ResolvedThemeCheck {
-                input: if args.input == Path::new("-") {
-                    ResolvedInput::Stdin
-                } else {
-                    ResolvedInput::File(args.input)
-                },
+                input: resolve_native_input(args.input, facts.stdin_is_terminal, "theme check")?,
                 operation_timeout: args.operation.timeout_ms.map(Duration::from_millis),
                 appearance: args.appearance,
                 strict_contrast: args.strict_contrast,
@@ -896,6 +892,8 @@ fn normalize_render(
         }
     }
     let destination = resolve_single_destination(args.output, &input, format);
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    validate_binary_stdout(format, &destination, facts)?;
     let output = resolved_native_output(format, destination, &args.options, facts)?;
     let common = resolve_native_common(
         args.options.graphical,
@@ -1099,6 +1097,8 @@ fn normalize_mmdc(args: MmdcArgs, facts: &InvocationFacts) -> Result<ResolvedMmd
         ));
     }
     validate_mmdc_output_options(format, &args)?;
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    validate_binary_stdout(format, &destination, facts)?;
     let output_is_stdout = matches!(destination, ResolvedDestination::Stdout);
     let output = resolved_mmdc_output(format, destination, &args)?;
     #[cfg(feature = "parallel-markdown")]
@@ -1225,7 +1225,8 @@ fn infer_native_format(
     {
         return Ok(format);
     }
-    match (requested, format_from_path(path)?) {
+    let extension = path.extension().and_then(OsStr::to_str);
+    match (requested, extension.and_then(format_from_extension)) {
         (Some(requested), Some(inferred)) if requested != inferred => {
             let value = requested
                 .to_possible_value()
@@ -1239,6 +1240,10 @@ fn infer_native_format(
         }
         (Some(requested), _) => Ok(requested),
         (None, Some(inferred)) => Ok(inferred),
+        (None, None) if extension.is_some() => Err(CliError::InvalidInput(format!(
+            "cannot infer a compiled output format from {}",
+            crate::error::safe_path(path)
+        ))),
         (None, None) => Ok(RenderFormat::default()),
     }
 }
@@ -1274,11 +1279,8 @@ fn infer_mmdc_format(
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
-fn format_from_path(path: &Path) -> Result<Option<RenderFormat>, CliError> {
-    let Some(extension) = path.extension().and_then(OsStr::to_str) else {
-        return Ok(None);
-    };
-    let format = match extension.to_ascii_lowercase().as_str() {
+fn format_from_extension(extension: &str) -> Option<RenderFormat> {
+    match extension.to_ascii_lowercase().as_str() {
         #[cfg(feature = "svg")]
         "svg" => Some(RenderFormat::Svg),
         #[cfg(feature = "ascii")]
@@ -1291,14 +1293,8 @@ fn format_from_path(path: &Path) -> Result<Option<RenderFormat>, CliError> {
         "jpg" | "jpeg" => Some(RenderFormat::Jpeg),
         #[cfg(feature = "pdf")]
         "pdf" => Some(RenderFormat::Pdf),
-        _ => {
-            return Err(CliError::InvalidInput(format!(
-                "cannot infer a compiled output format from {}",
-                crate::error::safe_path(path)
-            )));
-        }
-    };
-    Ok(format)
+        _ => None,
+    }
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -1315,6 +1311,24 @@ fn resolve_single_destination(
             None => ResolvedDestination::Stdout,
         },
     }
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+fn validate_binary_stdout(
+    format: RenderFormat,
+    destination: &ResolvedDestination,
+    facts: &InvocationFacts,
+) -> Result<(), CliError> {
+    if facts.stdout_is_terminal
+        && matches!(destination, ResolvedDestination::Stdout)
+        && format.requires_svg_encoding()
+    {
+        return Err(CliError::InvalidInput(format!(
+            "cannot write binary {} output to a terminal; use --output <file> or redirect stdout",
+            format.extension()
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -2189,6 +2203,122 @@ mod tests {
             #[cfg(any(feature = "svg", feature = "ascii"))]
             color: ColorEnvironment::default(),
         }
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn theme_check_infers_stdin_only_for_a_pipe() {
+        let implicit = || Cli::try_parse_from(["merman-cli", "theme", "check"]).unwrap();
+        assert!(matches!(
+            resolve(implicit(), &facts(true)),
+            Err(CliError::MissingInput {
+                command: "theme check"
+            })
+        ));
+        let explicit = Cli::try_parse_from(["merman-cli", "theme", "check", "-"]).unwrap();
+        for (cli, input_facts) in [(implicit(), facts(false)), (explicit, facts(true))] {
+            assert!(matches!(
+                resolve(cli, &input_facts),
+                Ok(ResolvedInvocation::ThemeCheck(ResolvedThemeCheck {
+                    input: ResolvedInput::Stdin,
+                    ..
+                }))
+            ));
+        }
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn mmdc_accepts_kebab_case_config_and_svg_id() {
+        let cli = Cli::try_parse_from([
+            "merman-cli",
+            "mmdc",
+            "-i",
+            "-",
+            "--config-file",
+            "diagram.json",
+            "--svg-id",
+            "diagram-id",
+        ])
+        .unwrap();
+        let RawCommand::Mmdc(args) = cli.command else {
+            panic!("expected mmdc arguments");
+        };
+        assert_eq!(
+            args.parse.config_file.as_deref(),
+            Some(Path::new("diagram.json"))
+        );
+        assert_eq!(args.render.svg_id.as_deref(), Some("diagram-id"));
+    }
+
+    #[cfg(feature = "rustdoc")]
+    #[test]
+    fn rustdoc_accepts_short_config_and_quiet_options() {
+        let cli = Cli::try_parse_from(["merman-cli", "rustdoc", "check", "-q", "-c", "docs.toml"])
+            .unwrap();
+        let RawCommand::Rustdoc(RustdocArgs {
+            command: RustdocCommand::Check(args),
+        }) = cli.command
+        else {
+            panic!("expected rustdoc check arguments");
+        };
+        assert_eq!(args.config, Path::new("docs.toml"));
+        assert!(args.quiet);
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[test]
+    fn native_format_requires_explicit_selection_for_an_unknown_suffix() {
+        let path = Some(Path::new("diagram.svg.tmp"));
+        let format = RenderFormat::default();
+        assert_eq!(infer_native_format(path, Some(format)).unwrap(), format);
+        let error = infer_native_format(path, None).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot infer a compiled output format")
+        );
+    }
+
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[test]
+    fn binary_output_requires_a_file_or_redirected_stdout() {
+        let cases: &[(&[&str], &str)] = &[
+            #[cfg(feature = "png")]
+            (&["render", "-", "--format", "png"], "png"),
+            #[cfg(feature = "png")]
+            (&["mmdc", "-i", "-", "--outputFormat", "png"], "png"),
+            #[cfg(feature = "jpeg")]
+            (&["render", "-", "--format", "jpg"], "jpg"),
+            #[cfg(feature = "pdf")]
+            (&["render", "-", "--format", "pdf"], "pdf"),
+            #[cfg(feature = "pdf")]
+            (&["mmdc", "-i", "-", "--outputFormat", "pdf"], "pdf"),
+        ];
+        let mut terminal = facts(false);
+        terminal.stdout_is_terminal = true;
+        for &(args, extension) in cases {
+            let invocation = |path: &str| {
+                Cli::try_parse_from(
+                    ["merman-cli"]
+                        .into_iter()
+                        .chain(args.iter().copied())
+                        .chain(["--output", path]),
+                )
+                .unwrap()
+            };
+            let error = resolve(invocation("-"), &terminal).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("binary {extension} output to a terminal"))
+            );
+            assert!(resolve(invocation("-"), &facts(false)).is_ok());
+            assert!(resolve(invocation(&format!("diagram.{extension}")), &terminal).is_ok());
+        }
+
+        let svg = Cli::try_parse_from(["merman-cli", "render", "-", "--output", "-"]).unwrap();
+        assert!(resolve(svg, &terminal).is_ok());
     }
 
     #[cfg(feature = "ascii")]

@@ -256,7 +256,10 @@ fn command_needs_working_directory(command: &RawCommand) -> bool {
                 .output
                 .as_deref()
                 .is_some_and(|path| path != std::path::Path::new("-")),
-            crate::cli::ThemeCommand::Check(args) => args.input != std::path::Path::new("-"),
+            crate::cli::ThemeCommand::Check(args) => args
+                .input
+                .as_deref()
+                .is_some_and(|path| path != std::path::Path::new("-")),
         },
         #[cfg(feature = "analysis")]
         RawCommand::LintRules(_) => false,
@@ -637,10 +640,14 @@ fn nonempty_environment_value(value: Option<&OsStr>) -> bool {
 }
 
 fn write_command_help_to_stderr(name: &str, stderr: &SharedWriter) -> io::Result<()> {
-    let mut command = cli_command();
-    let Some(subcommand) = command.find_subcommand_mut(name) else {
-        return Ok(());
-    };
+    let mut root = cli_command();
+    let mut subcommand = &mut root;
+    for part in name.split_ascii_whitespace() {
+        let Some(child) = subcommand.find_subcommand_mut(part) else {
+            return Ok(());
+        };
+        subcommand = child;
+    }
     let mut help = Vec::new();
     subcommand.write_help(&mut help)?;
     stderr.write_all(&help)?;

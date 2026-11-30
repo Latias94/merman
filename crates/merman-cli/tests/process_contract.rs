@@ -304,6 +304,31 @@ fn native_render_format_options_preserve_native_and_mmdc_contracts() {
 }
 
 #[test]
+fn native_render_writes_an_explicit_format_to_a_custom_suffix() {
+    let directory = tempfile::tempdir().unwrap();
+    let output_path = directory.path().join("diagram.svg.tmp");
+    let output = run_with_stdin(
+        &[
+            "render",
+            "-",
+            "--format",
+            "svg",
+            "--output",
+            output_path.to_str().unwrap(),
+        ],
+        "flowchart LR\nA-->B\n",
+    );
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(output.stdout.is_empty());
+    assert!(
+        std::fs::read_to_string(output_path)
+            .unwrap()
+            .trim_start()
+            .starts_with("<svg")
+    );
+}
+
+#[test]
 fn native_e_is_rejected_before_input_acquisition() {
     let tmp = tempfile::tempdir().expect("tempdir");
     for args in [

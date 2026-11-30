@@ -93,6 +93,10 @@ fn full_and_minimal_exports_check_to_the_same_palette() {
         &["theme", "check", "-", "--appearance", "dark", "--json"],
         std::str::from_utf8(&full.stdout).unwrap(),
     );
+    let piped_check = run_with_stdin(
+        &["theme", "check", "--appearance", "dark", "--json"],
+        std::str::from_utf8(&full.stdout).unwrap(),
+    );
     let minimal_check = run(
         directory.path(),
         &[
@@ -105,6 +109,8 @@ fn full_and_minimal_exports_check_to_the_same_palette() {
         ],
     );
     success(&full_check);
+    success(&piped_check);
+    assert_eq!(full_check.stdout, piped_check.stdout);
     success(&minimal_check);
     let full = json(&full_check);
     let minimal = json(&minimal_check);
