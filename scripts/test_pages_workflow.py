@@ -128,6 +128,16 @@ class PagesWorkflowTests(unittest.TestCase):
         self.assertNotIn("--budget-file", report)
         self.assertIn("tool: wasm-tools@1.263.0", report)
 
+    def test_web_build_and_playground_provenance_use_the_same_wasm_pack(self) -> None:
+        text = PAGES.read_text(encoding="utf-8")
+        for job in ("web-package", "build"):
+            with self.subTest(job=job):
+                steps = workflow_job(text, job).split("\n      - name: ")
+                install = next(step for step in steps if step.startswith("Install wasm-pack\n"))
+                self.assertRegex(install, r"uses: taiki-e/install-action@[0-9a-f]{40}")
+                self.assertIn("tool: wasm-pack@0.15.1", install)
+                self.assertNotIn("cargo install wasm-pack", install)
+
     def test_playground_assembles_shoal_after_qualifying_standard_packages(self) -> None:
         text = PAGES.read_text(encoding="utf-8")
         assembly = "npm run assemble:shoal --prefix playground"
@@ -187,7 +197,6 @@ class PagesWorkflowTests(unittest.TestCase):
             self.assertIn(command, browser)
             self.assertLess(browser.index(command), browser.index("actions/upload-pages-artifact@"))
         self.assertIn("targets: wasm32-unknown-unknown", browser)
-        self.assertIn("cargo install wasm-pack --version 0.15.1 --locked", browser)
         self.assertIn("if: failure()", browser)
         self.assertIn("playground/playwright-report", browser)
         self.assertIn("playground/test-results", browser)
