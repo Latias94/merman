@@ -4,6 +4,20 @@ All notable changes to the Python package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [Unreleased]
+
+### Breaking changes
+
+- Upgrade the wheel and native library together and migrate Options JSON from schema `3` to `4` for Theme v2. Use `export-theme-preset` and `resolve-theme` through `execute()`, and read `theme_outcome` in graphical operation metadata. UniFFI binding API remains `8`. [Theme v2 guide](../../../docs/rendering/custom-diagram-themes.md), [Binding options](../../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+
+### Added
+
+- Support context-manager engine scopes (`with MermanEngine(...)`) and structured `render_svg_result` responses. [#429](https://github.com/Latias94/merman/pull/429), [#430](https://github.com/Latias94/merman/pull/430)
+
+### Changed and fixed
+
+- Advance to Mermaid `12.4.0` semantics, including crowded ELK arrowhead spreading, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across diagram families. [Mermaid 12.4 migration](../../../docs/migrations/mermaid-12-4.md), [#348](https://github.com/Latias94/merman/pull/348), [#385](https://github.com/Latias94/merman/pull/385), [#410](https://github.com/Latias94/merman/pull/410)
+
 ## [0.11.0] - 2026-11-21
 
 ### Breaking changes

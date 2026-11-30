@@ -6,7 +6,21 @@ All notable changes to the `@mermanjs/node` package group will be documented in 
 
 ### Breaking changes
 
-- Upgrade the loader and its native addon or Node-WASM artifact together for Node transport API `3`. Theme v2 uses `export-theme-preset` and `resolve-theme` for authoring and reports `theme_outcome` in SVG operation metadata. [Theme guide](../../docs/rendering/custom-diagram-themes.md)
+- Upgrade the loader and its native addon or Node-WASM artifact together for Node transport API `3` and Binding Options JSON schema `4`. Theme v2 uses `export-theme-preset` and `resolve-theme` for authoring and reports `theme_outcome` in SVG operation metadata. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+
+### Added
+
+- Support explicit async engine scope disposal (`Symbol.asyncDispose`) alongside synchronous `dispose()` in `@mermanjs/node`. [#429](https://github.com/Latias94/merman/pull/429)
+- Target Mermaid `12.4.0` semantics and support opt-in local source builds with Mermaid `grid`, Mermaid `layered`, and experimental `shoal` layouts. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md), [#385](https://github.com/Latias94/merman/pull/385)
+
+### Performance
+
+- Use `mimalloc` for Windows x64 N-API builds and bound direct SVG source admission before payload allocation. [#406](https://github.com/Latias94/merman/pull/406)
+
+### Changed and fixed
+
+- Preserve JSON wire limit traversal order, string field-limit diagnostics, byte-ceiling precedence on raw JSON documents, and explicit diagram ID admission; reject invalid async SVG options as promise rejections. [#394](https://github.com/Latias94/merman/pull/394), [#429](https://github.com/Latias94/merman/pull/429)
+- Include Mermaid `12.4.0` ELK arrowhead spreading, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across Flowchart, Sequence, Gantt, GitGraph, Journey, Mindmap, Chart, and Structured diagrams. [#348](https://github.com/Latias94/merman/pull/348), [#410](https://github.com/Latias94/merman/pull/410)
 
 ## [0.11.0] - 2026-11-21
 

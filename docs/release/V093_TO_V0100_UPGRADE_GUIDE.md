@@ -44,7 +44,7 @@ merman-cli render docs/rendering/theme-gallery/brutalist.mmd --theme-preset edit
 merman-cli render docs/rendering/theme-gallery/brutalist.mmd --theme-preset editor --theme-appearance dark -o editor-dark.svg
 ```
 
-The maintained Rust [preset example](../../crates/merman/examples/theme_preset.rs) defaults to Paper Cut. Its arguments are `[preset-id [light|dark]]`; the examples below render one preset and both Editor appearances:
+The `0.10.0` Rust [preset example](https://github.com/Latias94/merman/blob/v0.10.0/crates/merman/examples/theme_preset.rs) defaults to Paper Cut. Its arguments are `[preset-id [light|dark]]`; the examples below render one preset and both Editor appearances:
 
 ```text
 cargo run --locked -p merman --features svg --example theme_preset > paper-cut.svg
@@ -55,7 +55,7 @@ cargo run --locked -p merman --features svg --example theme_preset -- editor dar
 
 In an application, compile a built-in theme with `DiagramThemeCompiler::compile_preset(ThemePreset::PaperCut)`, or select a paired design with `compile_preset_selection("editor", Some(ThemeAppearance::Dark))`. Attach the resulting `DiagramTheme` with `RenderRequest::with_theme(...)`. The example contains the complete imports, operation control, SVG pipeline and output handling.
 
-Run the maintained [recipe example](../../crates/merman/examples/theme_recipe.rs) to export, edit, reimport and render a complete document:
+Run the `0.10.0` [recipe example](https://github.com/Latias94/merman/blob/v0.10.0/crates/merman/examples/theme_recipe.rs) to export, edit, reimport and render a complete document:
 
 ```text
 cargo run --locked -p merman --features svg --example theme_recipe -- target/theme-recipe

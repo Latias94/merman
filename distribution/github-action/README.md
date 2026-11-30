@@ -46,7 +46,7 @@ digest of the downloaded bytes before extraction. An unavailable asset or invali
 fails the step without publishing an installation to `PATH`. The checksum binds downloaded
 bytes to the repository's release metadata; it is not an independent provenance check.
 Archives are trusted as official release payloads after this check. Merman's release workflow
-validates their structure before publication; see the [CLI release contract](../../docs/releasing/CLI.md).
+validates their structure before publication; see the [CLI release contract](../../docs/release/CLI.md).
 
 Each invocation extracts into a separate directory under `RUNNER_TEMP` and preserves the
 archive's licenses, notices and support assets. It writes only GitHub's `GITHUB_PATH` and

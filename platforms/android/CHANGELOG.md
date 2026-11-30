@@ -4,6 +4,17 @@ All notable changes to the Android JNI package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [Unreleased]
+
+### Breaking changes
+
+- Upgrade the AAR as a unit and migrate Options JSON from schema `3` to `4` for Theme v2. Use the updated schema-2 theme document grammar and operations (`export-theme-preset`, `resolve-theme`, `theme-catalog`) and read `theme_outcome` in graphical metadata. Android JNI transport API remains `2`. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+
+### Changed and fixed
+
+- Share strict native icon-pack byte preflight validation with the other native bindings.
+- Advance to Mermaid `12.4.0` semantics, including crowded ELK arrowhead spreading, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across diagram families. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md), [#348](https://github.com/Latias94/merman/pull/348), [#385](https://github.com/Latias94/merman/pull/385), [#410](https://github.com/Latias94/merman/pull/410)
+
 ## [0.11.0] - 2026-11-21
 
 ### Breaking changes
