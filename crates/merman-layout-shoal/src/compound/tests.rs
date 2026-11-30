@@ -15,6 +15,19 @@ impl WorkControl for Meter {
     }
 }
 
+struct CappedMeter(usize);
+
+impl WorkControl for CappedMeter {
+    fn check(&mut self) -> Result<(), WorkError> {
+        Ok(())
+    }
+
+    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
+        Ok(())
+    }
+}
+
 #[test]
 fn dense_stitched_tiers_keep_their_captions_inside_the_constrained_work_budget() {
     use crate::{Direction, Insets, MarkerMetrics, TitlePosition};
@@ -147,27 +160,70 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
     };
     let mut frames = Frames::new(hierarchy.levels.len()).unwrap();
     let mut scratch = Expanded::default();
-    frames
-        .draw(
-            &first,
-            None,
-            &mut scratch,
-            Some((u64::MAX, f64::INFINITY)),
-            &mut work,
-        )
+    let scoring = (u64::MAX, f64::INFINITY);
+    let original = frames
+        .draw(&first, None, &mut scratch, Some(scoring), &mut work)
+        .unwrap()
         .unwrap();
+    let original_caps = frames.dummy_caps.clone();
+
+    let mut rejected = Meter::default();
+    assert_eq!(
+        frames
+            .consider(
+                &edited,
+                &first,
+                &mut scratch,
+                scoring,
+                &mut Work::new(&mut rejected),
+                |proposed, _| {
+                    assert_ne!(proposed.output.nodes, original.output.nodes);
+                    Ok(false)
+                },
+            )
+            .unwrap(),
+        None
+    );
+    assert_eq!(frames.dummy_caps, original_caps);
+    assert_eq!(
+        assemble::drawing(&first, &frames.levels, &mut work).unwrap(),
+        original.output
+    );
+
+    let mut interrupted = CappedMeter(rejected.0 - 1);
+    assert_eq!(
+        frames.consider(
+            &edited,
+            &first,
+            &mut scratch,
+            scoring,
+            &mut Work::new(&mut interrupted),
+            |_, _| Ok(true),
+        ),
+        Err(WorkError::Interrupted.into())
+    );
+    assert_eq!(frames.dummy_caps, original_caps);
+    assert_eq!(
+        assemble::drawing(&first, &frames.levels, &mut work).unwrap(),
+        original.output
+    );
+
     let measure = |frames: &mut Frames, previous: Option<&Pass<'_>>| {
         let mut meter = Meter::default();
         let mut work = Work::new(&mut meter);
-        let result = frames
-            .draw(
+        let mut expanded = Expanded::default();
+        let result = match previous {
+            Some(previous) => frames.consider(
                 &edited,
                 previous,
-                &mut Expanded::default(),
-                Some((u64::MAX, f64::INFINITY)),
+                &mut expanded,
+                scoring,
                 &mut work,
-            )
-            .unwrap();
+                |_, _| Ok(true),
+            ),
+            None => frames.draw(&edited, None, &mut expanded, Some(scoring), &mut work),
+        }
+        .unwrap();
         work.finish().unwrap();
         (result, meter.0)
     };
