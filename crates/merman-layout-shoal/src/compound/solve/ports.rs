@@ -650,9 +650,14 @@ pub(super) fn beside_title(
     let middle = title.center().x;
     let lower = slots.partition_point(|slot| slot.at < middle);
     let upper = slots.partition_point(|slot| slot.at <= middle);
-    let split = (lower + (upper - lower).div_ceil(2))
-        .max(slots.len().saturating_sub(right_count))
-        .min(left_count);
+    let split = match (left_count, right_count) {
+        (0, 0) => return Ok(()),
+        (0, _) => 0,
+        (_, 0) => slots.len(),
+        _ => (lower + (upper - lower).div_ceil(2))
+            .max(slots.len().saturating_sub(right_count))
+            .min(left_count),
+    };
     let (before, after) = slots.split_at(split);
     let count = slots
         .len()
