@@ -42,14 +42,18 @@ pub use projection::project_prepared_math_with_checkpoints;
 pub use terminal::PreparedMathTerminalReceipt;
 
 #[cfg(feature = "math")]
+use crate::resources::{RenderResourcePolicy, ResourceLimitId};
+#[cfg(feature = "math")]
 use crate::text::split_mermaid_common_br_lines;
 use crate::text::{TextMetrics, TextStyle, WrapMode};
 use merman_model::presentation::PresentationConfig;
 #[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(any(feature = "math", test))]
+use std::borrow::Cow;
 #[cfg(test)]
 use std::collections::HashMap;
-#[cfg(any(feature = "math", test))]
+#[cfg(test)]
 use std::fmt::Write as _;
 #[cfg(test)]
 use std::io::Write as _;
@@ -167,30 +171,27 @@ pub struct DelimitedMathLine<'a> {
     pub trailing_text: &'a str,
 }
 
-pub fn parse_delimited_math_line(text: &str) -> Option<DelimitedMathLine<'_>> {
-    let mut fragments = Vec::new();
-    let mut search_from = 0usize;
+fn take_delimited_math_fragment<'a>(remaining: &mut &'a str) -> Option<DelimitedMathFragment<'a>> {
+    let text = *remaining;
+    let start = text.find("$$")?;
+    let content_start = start + 2;
+    let end_start = content_start + text[content_start..].find("$$")?;
+    let end = end_start + 2;
+    *remaining = &text[end..];
+    Some(DelimitedMathFragment {
+        leading_text: &text[..start],
+        #[cfg(feature = "math")]
+        formula: &text[content_start..end_start],
+        delimited: &text[start..end],
+    })
+}
 
-    while let Some(start_rel) = text[search_from..].find("$$") {
-        let start = search_from + start_rel;
-        let content_start = start + 2;
-        let Some(end_rel) = text[content_start..].find("$$") else {
-            break;
-        };
-        let end_start = content_start + end_rel;
-        let end = end_start + 2;
-        fragments.push(DelimitedMathFragment {
-            leading_text: &text[search_from..start],
-            #[cfg(feature = "math")]
-            formula: &text[content_start..end_start],
-            delimited: &text[start..end],
-        });
-        search_from = end;
-    }
-
+pub fn parse_delimited_math_line(mut text: &str) -> Option<DelimitedMathLine<'_>> {
+    let fragments: Vec<_> =
+        std::iter::from_fn(|| take_delimited_math_fragment(&mut text)).collect();
     (!fragments.is_empty()).then_some(DelimitedMathLine {
         fragments,
-        trailing_text: &text[search_from..],
+        trailing_text: text,
     })
 }
 
@@ -200,12 +201,30 @@ pub fn contains_delimited_math(text: &str) -> bool {
     }
     crate::text::split_mermaid_common_br_lines(text)
         .into_iter()
-        .any(|line| parse_delimited_math_line(line).is_some())
+        .any(|mut line| take_delimited_math_fragment(&mut line).is_some())
 }
 
 #[cfg(any(test, feature = "math"))]
-fn normalized_math_text(text: &str) -> String {
-    text.replace("\\\\", "\\")
+fn normalized_math_text(text: &str) -> Cow<'_, str> {
+    if text.contains("\\\\") {
+        Cow::Owned(text.replace("\\\\", "\\"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+#[cfg(feature = "math")]
+fn ratex_formula_row_has_only_formulas<'a>(
+    mut fragments: impl Iterator<Item = DelimitedMathFragment<'a>>,
+) -> bool {
+    // Browser flex rows collapse ASCII whitespace between formulas.
+    fragments.next().is_none_or(|first| {
+        first.leading_text.trim().is_empty()
+            && fragments.all(|fragment| {
+                crate::text::trim_html_collapsible_ascii_whitespace(fragment.leading_text)
+                    .is_empty()
+            })
+    })
 }
 
 pub struct MathLabelMetricsRequest<'a> {
@@ -436,21 +455,115 @@ impl RatexMathLineMetrics {
 }
 
 #[cfg(feature = "math")]
+const MAX_RATEX_LABEL_BYTES: usize = RenderResourcePolicy::interactive()
+    .value(ResourceLimitId::MaxModelTextBytes)
+    .expect("interactive model text ceiling");
+
+#[cfg(feature = "math")]
+fn ratex_label_source_fits(bytes: usize) -> bool {
+    bytes <= MAX_RATEX_LABEL_BYTES
+}
+
+#[cfg(feature = "math")]
+fn ratex_source_work(text: &str) -> usize {
+    1 + text.len() / 64
+}
+
+#[cfg(feature = "math")]
+struct LegacyRatexBudget {
+    remaining_output_bytes: usize,
+    remaining_work: usize,
+}
+
+#[cfg(feature = "math")]
+impl Default for LegacyRatexBudget {
+    fn default() -> Self {
+        let policy = RenderResourcePolicy::interactive();
+        Self {
+            remaining_output_bytes: policy
+                .value(ResourceLimitId::MaxSvgBytes)
+                .expect("interactive SVG ceiling"),
+            // Give one legacy label at most one upstream display-work allowance.
+            remaining_work: ratex_layout::MAX_LAYOUT_OUTPUT_ITEMS.min(
+                policy
+                    .value(ResourceLimitId::MaxLayoutWorkUnits)
+                    .expect("interactive layout ceiling"),
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "math")]
+impl LegacyRatexBudget {
+    fn charge_work(&mut self, units: usize) -> Option<()> {
+        self.remaining_work = self.remaining_work.checked_sub(units)?;
+        Some(())
+    }
+
+    fn charge_output(&mut self, bytes: usize) -> Option<()> {
+        self.remaining_output_bytes = self.remaining_output_bytes.checked_sub(bytes)?;
+        Some(())
+    }
+
+    fn append(&mut self, output: &mut String, markup: &str) -> Option<()> {
+        self.charge_output(markup.len())?;
+        output.try_reserve(markup.len()).ok()?;
+        output.push_str(markup);
+        Some(())
+    }
+}
+
+#[cfg(feature = "math")]
+fn ratex_math_only_lines(text: &str) -> Option<Vec<&str>> {
+    let lines = split_mermaid_common_br_lines(text);
+    let mut saw_math = false;
+    for mut line in lines.iter().copied() {
+        let first = take_delimited_math_fragment(&mut line);
+        saw_math |= first.is_some();
+        let fragments = first.into_iter().chain(std::iter::from_fn(|| {
+            take_delimited_math_fragment(&mut line)
+        }));
+        if !ratex_formula_row_has_only_formulas(fragments) || !line.trim().is_empty() {
+            return None;
+        }
+    }
+    saw_math.then_some(lines)
+}
+
+#[cfg(feature = "math")]
 impl RatexMathRenderer {
-    fn measure_math_only_label(text: &str, empty_line_height_em: f64) -> Option<RatexMathMetrics> {
-        let lines = prepared::compiled_ratex_math_only_lines(text)?;
+    fn measure_math_only_label(
+        text: &str,
+        empty_line_height_em: f64,
+        mut budget: LegacyRatexBudget,
+    ) -> Option<RatexMathMetrics> {
+        if !ratex_label_source_fits(text.len()) || !text.contains("$$") {
+            return None;
+        }
+        let normalized = normalized_math_text(text);
+        let lines = ratex_math_only_lines(&normalized)?;
         let mut width_em: f64 = 0.0;
         let mut height_em: f64 = 0.0;
         let line_count = lines.len();
-        for formulas in lines {
-            if formulas.is_empty() {
+        for mut line in lines {
+            budget.charge_work(ratex_source_work(line))?;
+            let Some(first) = take_delimited_math_fragment(&mut line) else {
                 height_em += empty_line_height_em.max(1.0);
                 continue;
-            }
+            };
             let mut row = RatexMathLineMetrics::default();
-            for formula in formulas {
-                let (width, height) = prepared::measure_compiled_ratex_formula(&formula)?;
-                row.append(width, height);
+            let fragments = std::iter::once(first).chain(std::iter::from_fn(|| {
+                take_delimited_math_fragment(&mut line)
+            }));
+            for fragment in fragments {
+                // Glyph SVG supplies the same fitted viewport used by the browser projection.
+                let formula = prepared::render_compiled_ratex_formula(
+                    fragment.formula,
+                    Some(ratex_types::Color::BLACK),
+                    Some(&mut budget),
+                )?;
+                budget.charge_output(formula.svg.len())?;
+                row.append(formula.width_em, formula.height_em);
             }
             width_em = width_em.max(row.width);
             height_em += row.height;
@@ -462,48 +575,48 @@ impl RatexMathRenderer {
         })
     }
 
-    fn render_katex_like_line_html(parsed: DelimitedMathLine<'_>) -> Option<String> {
-        let mut html = String::new();
-        for fragment in parsed.fragments {
-            let rendered = prepared::render_compiled_ratex_formula(fragment.formula, None)?;
-            html.push_str(fragment.leading_text);
-            html.push_str(&rendered.svg);
-        }
-        html.push_str(parsed.trailing_text);
-        Some(html)
-    }
-
-    fn render_katex_like_label(text: &str) -> Option<String> {
-        let normalized = normalized_math_text(text);
-        if !normalized.contains("$$") {
+    fn render_katex_like_label(text: &str, mut budget: LegacyRatexBudget) -> Option<String> {
+        if !ratex_label_source_fits(text.len()) || !text.contains("$$") {
             return None;
         }
-
+        let normalized = normalized_math_text(text);
         let mut html = String::new();
         let mut saw_math = false;
-        for line in split_mermaid_common_br_lines(&normalized) {
-            if let Some(parsed) = parse_delimited_math_line(line) {
+        for mut line in split_mermaid_common_br_lines(&normalized) {
+            budget.charge_work(ratex_source_work(line))?;
+            if let Some(first) = take_delimited_math_fragment(&mut line) {
                 saw_math = true;
-                let rendered_line = Self::render_katex_like_line_html(parsed)?;
-                let _ = write!(
-                    &mut html,
-                    r#"<div style="display: flex; align-items: center; justify-content: center; white-space: nowrap;">{rendered_line}</div>"#
-                );
+                budget.append(&mut html, r#"<div style="display: flex; align-items: center; justify-content: center; white-space: nowrap;">"#)?;
+                let fragments = std::iter::once(first).chain(std::iter::from_fn(|| {
+                    take_delimited_math_fragment(&mut line)
+                }));
+                for fragment in fragments {
+                    budget.append(&mut html, fragment.leading_text)?;
+                    let rendered = prepared::render_compiled_ratex_formula(
+                        fragment.formula,
+                        None,
+                        Some(&mut budget),
+                    )?;
+                    budget.append(&mut html, &rendered.svg)?;
+                }
             } else {
-                let _ = write!(&mut html, "<div>{line}</div>");
+                budget.append(&mut html, "<div>")?;
             }
+            budget.append(&mut html, line)?;
+            budget.append(&mut html, "</div>")?;
         }
-
         saw_math.then_some(html)
     }
 
-    fn metrics_from_em(measured: &RatexMathMetrics, font_size: f64) -> TextMetrics {
+    fn metrics_from_em(measured: &RatexMathMetrics, font_size: f64) -> Option<TextMetrics> {
         let font_size = font_size.max(1.0);
-        TextMetrics {
-            width: measured.width_em * font_size,
-            height: measured.height_em * font_size,
+        let width = measured.width_em * font_size;
+        let height = measured.height_em * font_size;
+        (width.is_finite() && height.is_finite()).then_some(TextMetrics {
+            width,
+            height,
             line_count: measured.line_count,
-        }
+        })
     }
 }
 
@@ -524,10 +637,7 @@ impl MathRenderer for RatexMathRenderer {
     }
 
     fn render_html_label(&self, text: &str, _config: &PresentationConfig) -> Option<String> {
-        if !text.contains("$$") {
-            return None;
-        }
-        Self::render_katex_like_label(text)
+        Self::render_katex_like_label(text, LegacyRatexBudget::default())
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -536,7 +646,7 @@ impl MathRenderer for RatexMathRenderer {
         text: &str,
         _config: &PresentationConfig,
     ) -> Option<String> {
-        Self::render_katex_like_label(text)
+        Self::render_katex_like_label(text, LegacyRatexBudget::default())
     }
 
     fn measure_html_label(
@@ -547,12 +657,15 @@ impl MathRenderer for RatexMathRenderer {
         _max_width_px: Option<f64>,
         wrap_mode: WrapMode,
     ) -> Option<TextMetrics> {
-        if wrap_mode != WrapMode::HtmlLike || !text.contains("$$") {
+        if wrap_mode != WrapMode::HtmlLike {
             return None;
         }
-        let measured =
-            Self::measure_math_only_label(text, crate::text::flowchart_html_line_height_px(1.0))?;
-        Some(Self::metrics_from_em(&measured, style.font_size))
+        let measured = Self::measure_math_only_label(
+            text,
+            crate::text::flowchart_html_line_height_px(1.0),
+            LegacyRatexBudget::default(),
+        )?;
+        Self::metrics_from_em(&measured, style.font_size)
     }
 
     fn measure_sequence_html_label(
@@ -569,12 +682,12 @@ impl MathRenderer for RatexMathRenderer {
         _config: &PresentationConfig,
         style: &TextStyle,
     ) -> Option<TextMetrics> {
-        if !text.contains("$$") {
-            return None;
-        }
-        let measured =
-            Self::measure_math_only_label(text, crate::text::sequence_text_line_step_px(1.0))?;
-        Some(Self::metrics_from_em(&measured, style.font_size))
+        let measured = Self::measure_math_only_label(
+            text,
+            crate::text::sequence_text_line_step_px(1.0),
+            LegacyRatexBudget::default(),
+        )?;
+        Self::metrics_from_em(&measured, style.font_size)
     }
 }
 
@@ -726,7 +839,7 @@ impl NodeKatexMathRenderer {
     fn render_key(text: &str, config: &PresentationConfig) -> RenderCacheKey {
         let config = Self::math_config(config);
         RenderCacheKey {
-            text: normalized_math_text(text),
+            text: normalized_math_text(text).into_owned(),
             legacy_mathml: config.legacy_mathml,
             force_legacy_mathml: config.force_legacy_mathml,
         }
@@ -1074,21 +1187,89 @@ mod tests {
     #[test]
     fn ratex_math_renderer_splits_math_only_labels_with_source_br_shape() {
         assert_eq!(
-            prepared::compiled_ratex_math_only_lines("$$x$$</BR > $$y$$<bR\u{feff}/>$$z$$"),
-            Some(vec![
-                vec!["x".to_string()],
-                vec!["y".to_string()],
-                vec!["z".to_string()],
-            ])
+            ratex_math_only_lines("$$x$$</BR > $$y$$<bR\u{feff}/>$$z$$"),
+            Some(vec!["$$x$$", " $$y$$", "$$z$$"])
         );
         assert_eq!(
-            prepared::compiled_ratex_math_only_lines("$$x$$<br></br>$$y$$"),
-            Some(vec![vec!["x".to_string()], vec![], vec!["y".to_string()]])
+            ratex_math_only_lines("$$x$$<br></br>$$y$$"),
+            Some(vec!["$$x$$", "", "$$y$$"])
         );
         assert!(
-            prepared::compiled_ratex_math_only_lines("$$x$$<brx>$$y$$").is_none(),
+            ratex_math_only_lines("$$x$$<brx>$$y$$").is_none(),
             "non-source <br> lookalikes must not split a same-line multi-formula label"
         );
+    }
+
+    #[cfg(feature = "math")]
+    #[test]
+    fn ratex_legacy_label_ceiling_and_normalization_preserve_small_source() {
+        assert!(ratex_label_source_fits(MAX_RATEX_LABEL_BYTES));
+        assert!(!ratex_label_source_fits(MAX_RATEX_LABEL_BYTES + 1));
+        assert!(matches!(
+            normalized_math_text("$$x$$"),
+            Cow::Borrowed("$$x$$")
+        ));
+        assert_eq!(normalized_math_text(r"$$\\sqrt{x}$$"), r"$$\sqrt{x}$$");
+    }
+
+    #[cfg(feature = "math")]
+    #[test]
+    fn ratex_legacy_caps_are_aggregate_across_rows() {
+        let label = "$$x$$<br>$$y$$";
+        let html = RatexMathRenderer::render_katex_like_label(label, LegacyRatexBudget::default())
+            .expect("two ordinary formulas should render");
+        let exact = || LegacyRatexBudget {
+            remaining_output_bytes: html.len(),
+            // Each row and formula costs one source unit and each formula paints one glyph.
+            remaining_work: 6,
+        };
+        assert_eq!(
+            RatexMathRenderer::render_katex_like_label(label, exact()).as_deref(),
+            Some(html.as_str())
+        );
+        for budget in [
+            LegacyRatexBudget {
+                remaining_output_bytes: html.len() - 1,
+                ..exact()
+            },
+            LegacyRatexBudget {
+                remaining_work: 5,
+                ..exact()
+            },
+        ] {
+            assert!(RatexMathRenderer::render_katex_like_label(label, budget).is_none());
+        }
+
+        let formula_bytes = ["x", "y"]
+            .into_iter()
+            .map(|formula| {
+                prepared::render_compiled_ratex_formula(
+                    formula,
+                    Some(ratex_types::Color::BLACK),
+                    None,
+                )
+                .unwrap()
+                .svg
+                .len()
+            })
+            .sum::<usize>();
+        let exact_measure = || LegacyRatexBudget {
+            remaining_output_bytes: formula_bytes,
+            remaining_work: 6,
+        };
+        assert!(RatexMathRenderer::measure_math_only_label(label, 1.0, exact_measure()).is_some());
+        for budget in [
+            LegacyRatexBudget {
+                remaining_output_bytes: formula_bytes - 1,
+                ..exact_measure()
+            },
+            LegacyRatexBudget {
+                remaining_work: 5,
+                ..exact_measure()
+            },
+        ] {
+            assert!(RatexMathRenderer::measure_math_only_label(label, 1.0, budget).is_none());
+        }
     }
 
     #[cfg(feature = "math")]
@@ -1100,7 +1281,7 @@ mod tests {
             line_count: 1,
         };
 
-        let metrics = RatexMathRenderer::metrics_from_em(&rendered, 16.0);
+        let metrics = RatexMathRenderer::metrics_from_em(&rendered, 16.0).unwrap();
 
         assert_eq!(metrics.width, rendered.width_em * 16.0);
         assert_eq!(metrics.height, rendered.height_em * 16.0);
@@ -1253,7 +1434,7 @@ mod tests {
         let config = PresentationConfig::default();
         let style = TextStyle::default();
         let rendered =
-            prepared::render_compiled_ratex_formula("x^2", Some(ratex_types::Color::BLACK))
+            prepared::render_compiled_ratex_formula("x^2", Some(ratex_types::Color::BLACK), None)
                 .expect("ratex should emit the formula SVG");
         let svg = rendered.svg;
         let width_em = rendered.width_em;
@@ -1290,6 +1471,7 @@ mod tests {
         for label in [
             "$$x^2$$",
             r"$$\frac{1}{\sqrt{x}}$$",
+            r"$$\begin{array}{:c}x\end{array}$$",
             "$$α+β$$",
             r"$$\text{中文}$$",
             r"$$\smash{x^2}$$",
