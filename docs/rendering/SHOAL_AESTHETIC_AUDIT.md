@@ -25,10 +25,10 @@ Omit `--png` for an SVG-only run. Repeat `--case` to focus on specific IDs, for 
 fonts.
 
 The manifest owns the case IDs, inputs, theme and viewport arguments, budget witnesses, and visual
-sample. It covers `S41`–`S98` with the `S49`, `S65`, and `S80` variants, the Class namespace fan
-`S114`, the `R1`–`R5` reproductions with their variants, and the `c4_8b_64c` budget witness. Cases with
-byte-identical source share a file and keep their own options. The three custom theme documents
-live in the corpus beside the diagrams.
+sample. It includes the `S41`–`S98` stress cases and selected `S101`–`S118` cases, the `R1`–`R5`
+reproductions with their variants, and the `P01`, `P09`, `P10`, and `c4_8b_64c` budget witnesses.
+Cases with byte-identical source share a file and keep their own options. The three custom theme
+documents live in the corpus beside the diagrams.
 [Corpus manifest](../../fixtures/_verification/shoal-stress/manifest.json)
 
 ## Read the report
@@ -38,14 +38,17 @@ live in the corpus beside the diagrams.
 | `svg/deterministic/` | SVGs laid out with explicit deterministic measurement |
 | `svg/native/` | SVGs laid out with native measurement and system fonts enabled |
 | `constrained/` | Both font modes for manifest-selected cases under the default constrained profile |
+| `layout-work/` | SVGs replayed with each selected case's explicit layout work ceiling |
 | `png-2x/` | Optional native PNG visual sample rendered directly from Mermaid at `--scale 2` |
 | `report.json` | Renderer identity, exact commands, per-row diagnostics and artifact metadata, and audit findings and coverage |
 
 The regular SVG lanes use `trusted-native`. The additional constrained lanes keep the default
-layout work ceiling of 125,000. Each constrained SVG must match the corresponding regular SVG byte
-for byte. The report keeps the hashes and any CLI rejection text, including the limit identifier
-and the first rejected work total. `--fit-width` is checked against the emitted `viewBox`. Cases
-with a best-effort target record their overflow and continue through the geometry checks.
+layout work ceiling of 125,000. Explicit `max_layout_work_units` witnesses use the constrained
+profile with the manifest's layout ceiling. SVGs from both budget lanes must match the corresponding
+regular SVG byte for byte. The report keeps the hashes and any CLI rejection text, including the
+limit identifier and the first rejected work total. `--fit-width` is checked against the emitted
+`viewBox`. Cases with a best-effort target record their overflow and continue through the geometry
+checks.
 
 Use the same auditor revision when comparing baseline and candidate renderers. Compare findings by
 case ID, font mode, and rule. The report summary rolls up rule counts and coverage for each font mode.
@@ -62,7 +65,8 @@ manifest's minimum number of observations per selected case and font. It also co
 count and viewport dimensions of the paired `S80a` and `S80b` cases for each font.
 
 A01 excludes a common portion from spacing diagnostics when both paths follow it in the same
-direction from the same source or target anchor to the first branch. The proof uses matching
+direction from the same source or target anchor to the first branch and their opposite endpoints
+are resolved to distinct owners. The proof uses matching
 opaque strokes and clips and compares collinear segments and matching parsed curves in path order.
 A marker-trim dash can qualify when both shafts paint the whole common prefix. A common suffix
 requires a solid stroke. Edges with the same resolved source and target remain subject to spacing
