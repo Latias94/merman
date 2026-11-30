@@ -150,6 +150,9 @@ impl LevelOrder {
             order_work,
         });
         scratch.component_cache = component_cache;
+        // The retained pose needs its own ports and refined coordinates. Leave
+        // the allocations from other components with the shared workspace.
+        scratch.recycle_position_buffers(&mut entry.expanded);
         let result: LayoutResult<f64> = (|| {
             let g = &mut entry.expanded;
             let prepared = entry.prepared.as_mut().unwrap();
@@ -319,14 +322,16 @@ mod tests {
     }
 
     #[test]
-    fn a_width_probe_returns_large_order_buffers_without_charging_the_leaf_cache() {
+    fn a_width_probe_keeps_large_workspace_buffers_out_of_the_leaf_cache() {
         let options = Options {
             inline_labels: false,
             ..Options::default()
         };
         let mut scratch = Expanded::default();
         scratch.order_scratch.initial.reserve_exact(MAX_BYTES);
+        scratch.keep.reserve_exact(2 * MAX_BYTES);
         let before = scratch.order_scratch.retained_bytes();
+        let keep_capacity = scratch.keep.capacity();
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         let mut cache = LevelOrder::default();
@@ -336,6 +341,7 @@ mod tests {
             .unwrap();
         assert!(width.is_some());
         assert!(scratch.order_scratch.retained_bytes() >= before);
+        assert!(scratch.keep.capacity() >= keep_capacity);
     }
 
     #[test]
@@ -365,6 +371,54 @@ mod tests {
         assert!(shared_work > 0);
         assert!(scratch.keep.capacity() >= capacity);
         assert!(cache.0.is_some());
+    }
+
+    #[test]
+    fn an_interrupted_cached_draw_returns_its_borrowed_scratch() {
+        struct Interrupt;
+        impl crate::WorkControl for Interrupt {
+            fn check(&mut self) -> Result<(), crate::WorkError> {
+                Err(crate::WorkError::Interrupted)
+            }
+
+            fn charge(&mut self, _: usize) -> Result<(), crate::WorkError> {
+                self.check()
+            }
+        }
+
+        let graph = scene();
+        let wide = Options {
+            inline_labels: false,
+            ..Options::default()
+        };
+        let mut tight = wide;
+        tight.spacing.node *= 0.5;
+        let mut scratch = Expanded::default();
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut cache = LevelOrder::default();
+        assert!(
+            cache
+                .body_width(&graph, &wide, &mut scratch, &mut work)
+                .unwrap()
+                .is_some()
+        );
+        scratch.keep.reserve_exact(2 * MAX_BYTES);
+        let capacity = scratch.keep.capacity();
+
+        let refused = cache.draw(&graph, &tight, &mut scratch, &mut Work::new(&mut Interrupt));
+        assert_eq!(refused.unwrap_err(), crate::WorkError::Interrupted.into());
+        assert!(scratch.keep.capacity() >= capacity);
+        let (retried, _) = cache.draw(&graph, &tight, &mut scratch, &mut work).unwrap();
+        let fresh = run_with_detail(
+            &graph,
+            &tight,
+            &mut Expanded::default(),
+            LayoutDetail::Geometry,
+            &mut work,
+        )
+        .unwrap();
+        assert_eq!(retried, fresh);
     }
 
     #[test]
