@@ -1375,6 +1375,91 @@ erDiagram
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn er_shoal_entity_titles_contrast_with_the_authored_fill() {
+    for (theme, fill, ink) in [
+        ("redux-color", "#1a1a2e", "#FFFFFF"),
+        ("redux-dark-color", "#ffffff", "#0F172A"),
+    ] {
+        for (look, html) in [("classic", true), ("handDrawn", false)] {
+            let source = format!(
+                r#"---
+config:
+  layout: shoal
+  look: {look}
+  htmlLabels: {html}
+  theme: {theme}
+---
+erDiagram
+  PLAIN ||--|| TABLE : owns
+  TABLE {{
+    int id
+  }}
+  EXPLICIT
+  FADED
+  classDef custom fill:{fill}
+  class PLAIN,TABLE custom
+  style EXPLICIT fill:{fill},color:#123456
+  style FADED fill:{fill}80
+"#,
+            );
+            let svg = render_er_svg_from_text(&source, &SvgRenderOptions::default());
+            let document = roxmltree::Document::parse(&svg).unwrap();
+            let property = if html { "color" } else { "fill" };
+            let label_ink = |node: roxmltree::Node<'_, '_>| {
+                er_inline_style_property(node.attribute("style").unwrap_or(""), property)
+                    .map(str::to_owned)
+            };
+            for (entity, expected) in [
+                ("PLAIN", Some(ink)),
+                ("TABLE", Some(ink)),
+                ("EXPLICIT", Some("#123456")),
+                ("FADED", None),
+            ] {
+                let prefix = format!("entity-{entity}-");
+                let node = document
+                    .descendants()
+                    .find(|node| {
+                        node.attribute("data-id")
+                            .is_some_and(|id| id.starts_with(&prefix))
+                    })
+                    .unwrap();
+                let label = node
+                    .children()
+                    .find(|node| matches!(node.attribute("class"), Some("label" | "label name")))
+                    .unwrap();
+                let terminal = label
+                    .descendants()
+                    .find(|node| node.has_tag_name(if html { "span" } else { "text" }))
+                    .unwrap();
+                assert_eq!(
+                    label_ink(terminal).or_else(|| label_ink(label)).as_deref(),
+                    expected,
+                    "{theme}/{look}/{entity}"
+                );
+                if html && expected == Some(ink) {
+                    assert_eq!(
+                        label_ink(terminal.parent_element().unwrap()).as_deref(),
+                        Some(ink)
+                    );
+                }
+                if entity == "TABLE" {
+                    let attribute = node
+                        .children()
+                        .find(|node| node.attribute("class") == Some("label attribute-name"))
+                        .unwrap();
+                    assert!(
+                        attribute
+                            .descendants()
+                            .all(|part| label_ink(part).is_none())
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn er_shoal_hand_drawn_tables_apply_redux_palette_by_paint_role() {
     for (theme, background, second_background) in [
         ("redux-color", "#FDF4FF", "#FFF7ED"),

@@ -86,6 +86,128 @@ fn er_classic_zero_markers_respect_the_canvas() {
     }
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn er_shoal_dashed_single_cardinalities_join_the_entity_wall() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use kurbo::{BezPath, ParamCurve, PathSeg, Point};
+    use merman_render::model::LayoutPoint;
+
+    for look in ["classic", "neo"] {
+        let svg = render_er_source(&format!(
+            r#"---
+config:
+  layout: shoal
+  look: {look}
+---
+erDiagram
+  direction RL
+  subgraph Domain ["Domain"]
+    A ||..o| B : first
+    C |o..|| D : second
+  end
+  style Domain fill:#1a1a2e
+"#,
+        ));
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let edges: Vec<_> = document
+            .descendants()
+            .filter(|node| node.attribute("data-edge") == Some("true"))
+            .collect();
+        assert_eq!(edges.len(), 2);
+        for edge in edges {
+            assert!(
+                edge.attribute("class")
+                    .unwrap()
+                    .contains("edge-pattern-dashed")
+            );
+            let reference = |attribute| {
+                let id = edge
+                    .attribute(attribute)
+                    .unwrap()
+                    .strip_prefix("url(#")
+                    .unwrap()
+                    .strip_suffix(')')
+                    .unwrap();
+                document
+                    .descendants()
+                    .find(|node| node.attribute("id") == Some(id))
+                    .unwrap()
+            };
+            let points: Vec<LayoutPoint> = serde_json::from_slice(
+                &STANDARD
+                    .decode(edge.attribute("data-points").unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            let shaft = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+            let mask = reference("mask");
+            assert_eq!(mask.attribute("mask-type"), Some("luminance"));
+            let mut holes = mask.children().filter(|shape| shape.has_tag_name("circle"));
+            let hole = holes.next().unwrap();
+            assert!(holes.next().is_none());
+            let number = |node: roxmltree::Node<'_, '_>, attribute| {
+                node.attribute(attribute).unwrap().parse::<f64>().unwrap()
+            };
+            let terminals = [
+                (
+                    "marker-start",
+                    &points[0],
+                    shaft.segments().next().unwrap().start(),
+                ),
+                (
+                    "marker-end",
+                    points.last().unwrap(),
+                    shaft.segments().last().unwrap().end(),
+                ),
+            ];
+            for (attribute, contact, shaft_end) in terminals {
+                let marker = reference(attribute);
+                let x = number(marker, "refX");
+                let wall = if attribute == "marker-start" {
+                    0.0
+                } else {
+                    number(marker, "markerWidth")
+                };
+                let stem = shaft_end - Point::new(contact.x, contact.y);
+                assert!((stem.hypot() - 15.0).abs() < 1e-6);
+                assert_eq!((x - wall).abs(), 15.0);
+                let glyph = marker.last_element_child().unwrap();
+                let path = BezPath::from_svg(glyph.attribute("d").unwrap()).unwrap();
+                assert!(
+                    path.segments()
+                        .any(|segment| matches!(segment, PathSeg::Line(line)
+                    if line.p0 == Point::new(wall, 9.0) && line.p1 == Point::new(x, 9.0)))
+                );
+                if let Some(circle) = marker.children().find(|shape| shape.has_tag_name("circle")) {
+                    assert_eq!(circle.attribute("fill"), Some("none"));
+                    let center = Point::new(number(hole, "cx"), number(hole, "cy"));
+                    let expected = shaft_end + stem.normalize() * number(circle, "r");
+                    assert!((center - expected).hypot() < 1e-6);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn er_shoal_reveals_the_host_behind_zero_markers_without_a_known_canvas() {
+    let source = "---\nconfig:\n  layout: shoal\n  look: neo\n---\nerDiagram\nA |o..o| B : owns\n";
+    let svg = render_er_source(source);
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let edge = document
+        .descendants()
+        .find(|node| node.attribute("data-edge") == Some("true"))
+        .unwrap();
+    assert!(edge.attribute("mask").is_some());
+    for circle in document.descendants().filter(|node| {
+        node.has_tag_name("circle") && node.parent_element().unwrap().has_tag_name("marker")
+    }) {
+        assert_eq!(circle.attribute("fill"), Some("none"));
+    }
+}
+
 #[test]
 fn er_neo_cardinality_markers_use_theme_and_source_geometry() {
     for look in ["neo", "classic", "handDrawn"] {

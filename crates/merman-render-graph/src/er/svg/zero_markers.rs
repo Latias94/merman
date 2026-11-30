@@ -1,4 +1,7 @@
-use super::super::{ErCssBinding, markers::er_zero_marker_circle};
+use super::super::{
+    ErCssBinding,
+    markers::{er_zero_marker_circle, marker_axis},
+};
 use kurbo::{BezPath, Circle, PathSeg, Shape};
 use merman_markup::theme_color::{ColorChannel, ThemeColor};
 use merman_model::presentation::PresentationConfig;
@@ -14,6 +17,7 @@ pub(super) fn background<'a>(
     binding: &'a ErCssBinding,
     canvas_background: Option<Color>,
     canvas_has_texture: bool,
+    canonical: bool,
 ) -> Cow<'a, str> {
     if canvas_has_texture {
         return Cow::Borrowed("none");
@@ -25,7 +29,8 @@ pub(super) fn background<'a>(
             Cow::Borrowed("none")
         };
     }
-    if binding.native.is_some() {
+    // Shoal can reveal the actual host through a cutout when it has no known canvas color.
+    if canonical || binding.native.is_some() {
         return Cow::Borrowed("none");
     }
     let neo = binding.render_settings.diagram_look == "neo";
@@ -144,13 +149,9 @@ fn circle_on_segment(
     if radius <= 0.0 {
         return None;
     }
-    let segment = segment.to_cubic();
-    let tangent = [segment.p1, segment.p2, segment.p3]
-        .into_iter()
-        .map(|point| point - segment.p0)
-        .find(|tangent| tangent.hypot2() > 0.0)?;
+    let (reference, direction) = marker_axis(segment)?;
     Some(Circle::new(
-        segment.p0 + tangent.normalize() * (offset * scale),
+        reference + direction * (offset * scale),
         radius,
     ))
 }
@@ -186,7 +187,7 @@ mod tests {
             write_cutout(
                 &mut out,
                 "overlap",
-                "M0 20L40 20",
+                "M0 20L20 20",
                 &edge,
                 &binding,
                 true,
