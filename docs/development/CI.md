@@ -180,6 +180,10 @@ Pull requests answer whether a change is safe to review and merge:
   change;
 - binding or package smoke in the workflow that owns that user surface.
 
+The hygiene job and `xtask verify-generated` compare the shipped Python support modules with
+their source templates without building a wheel. The Python wheel job runs the SDK tests against
+the newly installed wheel in the same isolated environment as the standalone smoke script.
+
 The central `CI` workflow is the pull-request and merge-queue orchestrator. Its planner compares the
 trusted base and head commits with a NUL-delimited Git name-status diff, selects owner jobs, and
 records the reasons in one validated JSON document. The detailed plan remains at the producer
