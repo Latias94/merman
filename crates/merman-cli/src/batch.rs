@@ -1,5 +1,6 @@
 use crate::error::CliError;
 use crate::invocation::{ResolvedOutput, ResolvedRenderCommon};
+use crate::io::{is_native_markdown_path, lexical_absolute};
 use crate::markdown::{
     self, MarkdownChart, MarkdownChartLimitExceeded, MarkdownImage, NumberedOutputNamespace,
 };
@@ -36,7 +37,7 @@ impl BatchDialect {
     fn writes_document(self, output_path: &Path) -> bool {
         match self {
             Self::NativeBatchV1 => true,
-            Self::Mmdc11_16_0 => markdown::is_markdown_path(output_path),
+            Self::Mmdc11_16_0 => is_native_markdown_path(output_path),
         }
     }
 
@@ -303,10 +304,10 @@ impl RequestedLayout {
         artefacts: Option<&Path>,
         chart_count: usize,
     ) -> Result<Self, CliError> {
-        let root = markdown::absolute_path(transaction_root, cwd);
-        let output = markdown::absolute_path(output_path, cwd);
+        let root = lexical_absolute(transaction_root, cwd);
+        let output = lexical_absolute(output_path, cwd);
         let namespace = NumberedOutputNamespace::new(output_path, format, artefacts);
-        let artifact_directory = markdown::absolute_path(
+        let artifact_directory = lexical_absolute(
             if namespace.directory().as_os_str().is_empty() {
                 Path::new(".")
             } else {
@@ -315,15 +316,15 @@ impl RequestedLayout {
             cwd,
         );
         let artifacts = (1..=chart_count)
-            .map(|index| markdown::absolute_path(&namespace.path(index), cwd))
+            .map(|index| lexical_absolute(&namespace.path(index), cwd))
             .collect::<Vec<_>>();
         let writes_document = dialect.writes_document(output_path);
         let manifest = match dialect {
             BatchDialect::NativeBatchV1 => {
-                markdown::absolute_path(&markdown::native_manifest_path(transaction_root), cwd)
+                lexical_absolute(&markdown::native_manifest_path(transaction_root), cwd)
             }
             BatchDialect::Mmdc11_16_0 => {
-                markdown::absolute_path(&markdown::strict_manifest_path(output_path)?, cwd)
+                lexical_absolute(&markdown::strict_manifest_path(output_path)?, cwd)
             }
         };
 

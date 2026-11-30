@@ -21,6 +21,7 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::{Elevation, MarkerStyle};
 use rustc_hash::FxHashMap;
+use std::{ops::Range, sync::LazyLock};
 
 use super::css::write_sequence_css;
 
@@ -41,62 +42,130 @@ const SEQUENCE_SCOPED_DEF_IDS: [(&str, &str); 11] = [
     (r#"id="stickBottomArrowHead""#, "stickBottomArrowHead"),
 ];
 
-fn write_scoped_sequence_defs_fragment(
-    out: &mut impl SvgOutput,
-    fragment: &str,
-    diagram_id: impl Copy + std::fmt::Display,
-) -> Result<()> {
-    let mut written = 0;
-    for (offset, _) in fragment.match_indices("id=\"") {
-        let Some((needle, local_id)) = SEQUENCE_SCOPED_DEF_IDS
-            .iter()
-            .copied()
-            .find(|(needle, _)| fragment[offset..].starts_with(needle))
-        else {
-            continue;
+type ScopedDefId = (usize, usize, &'static str);
+
+fn scoped_sequence_def_ids(fragment: &str) -> impl Iterator<Item = ScopedDefId> {
+    fragment
+        .match_indices("id=\"")
+        .filter_map(move |(offset, _)| {
+            let (needle, local_id) = SEQUENCE_SCOPED_DEF_IDS
+                .iter()
+                .copied()
+                .find(|(needle, _)| fragment[offset..].starts_with(needle))?;
+            Some((offset, offset + needle.len(), local_id))
+        })
+}
+
+struct ScopedSequenceDefs<const N: usize> {
+    fragment: &'static str,
+    ids: Option<[Option<ScopedDefId>; N]>,
+}
+
+impl<const N: usize> ScopedSequenceDefs<N> {
+    fn new(fragment: &'static str) -> Self {
+        let mut ids = scoped_sequence_def_ids(fragment);
+        let slots = std::array::from_fn(|_| ids.next());
+        Self {
+            fragment,
+            ids: ids.next().is_none().then_some(slots),
+        }
+    }
+
+    fn write(
+        &self,
+        out: &mut impl SvgOutput,
+        range: Range<usize>,
+        diagram_id: impl Copy + std::fmt::Display,
+    ) -> Result<()> {
+        let (planned, fallback) = match &self.ids {
+            Some(ids) => (ids.as_slice(), None),
+            None => (&[][..], Some(scoped_sequence_def_ids(self.fragment))),
         };
-        out.push_str(&fragment[written..offset]);
-        let _ = write!(
-            out,
-            r#"id="{}-{}""#,
-            escape_attr_display(diagram_id),
-            local_id
-        );
-        out.checkpoint()?;
-        written = offset + needle.len();
+        let ids = planned
+            .iter()
+            .flatten()
+            .copied()
+            .chain(fallback.into_iter().flatten());
+        let mut written = range.start;
+        for (offset, end, local_id) in ids {
+            if offset < range.start {
+                continue;
+            }
+            if end > range.end {
+                break;
+            }
+            // Preserve the append even when the prefix is empty.
+            out.push_str(&self.fragment[written..offset]);
+            let _ = write!(
+                out,
+                r#"id="{}-{}""#,
+                escape_attr_display(diagram_id),
+                local_id
+            );
+            out.checkpoint()?;
+            written = end;
+        }
+        if written < range.end {
+            out.push_str(&self.fragment[written..range.end]);
+            return out.checkpoint();
+        }
+        Ok(())
     }
-    if written < fragment.len() {
-        out.push_str(&fragment[written..]);
-        return out.checkpoint();
-    }
-    Ok(())
 }
 
-fn write_scoped_sequence_base_defs(
-    out: &mut impl SvgOutput,
-    diagram_id: impl Copy + std::fmt::Display,
-) -> Result<()> {
-    write_scoped_sequence_defs_fragment(out, PINNED_MERMAID_SEQUENCE_BASE_DEFS, diagram_id)?;
-    write_scoped_sequence_defs_fragment(out, MERMAID_SEQUENCE_EXTRA_MARKER_DEFS_PINNED, diagram_id)
+struct SequenceDefsPlan {
+    base: ScopedSequenceDefs<7>,
+    extra: ScopedSequenceDefs<4>,
+    native_arrowhead: Option<(usize, usize)>,
 }
 
-fn write_native_sequence_defs(
-    out: &mut impl SvgOutput,
-    id: SvgDiagramId<'_>,
-    marker: MarkerStyle,
-) -> Result<()> {
-    let fragment = PINNED_MERMAID_SEQUENCE_BASE_DEFS;
-    let Some((symbols, markers)) = fragment.split_once(r#"<defs><marker id="arrowhead""#) else {
-        return write_scoped_sequence_base_defs(out, id);
-    };
-    let Some((_, remaining)) = markers.split_once("</marker></defs>") else {
-        return write_scoped_sequence_base_defs(out, id);
-    };
-    write_scoped_sequence_defs_fragment(out, symbols, id)?;
-    write_arrowhead_def(out, id, marker)?;
-    write_scoped_sequence_defs_fragment(out, remaining, id)?;
-    write_scoped_sequence_defs_fragment(out, MERMAID_SEQUENCE_EXTRA_MARKER_DEFS_PINNED, id)
+impl SequenceDefsPlan {
+    fn new(base: &'static str, extra: &'static str) -> Self {
+        let native_arrowhead =
+            base.split_once(r#"<defs><marker id="arrowhead""#)
+                .and_then(|(symbols, markers)| {
+                    let (_, remaining) = markers.split_once("</marker></defs>")?;
+                    Some((symbols.len(), base.len() - remaining.len()))
+                });
+        Self {
+            base: ScopedSequenceDefs::new(base),
+            extra: ScopedSequenceDefs::new(extra),
+            native_arrowhead,
+        }
+    }
+
+    fn write_base(
+        &self,
+        out: &mut impl SvgOutput,
+        id: impl Copy + std::fmt::Display,
+    ) -> Result<()> {
+        self.base.write(out, 0..self.base.fragment.len(), id)?;
+        self.extra.write(out, 0..self.extra.fragment.len(), id)
+    }
+
+    fn write_native(
+        &self,
+        out: &mut impl SvgOutput,
+        id: SvgDiagramId<'_>,
+        marker: MarkerStyle,
+    ) -> Result<()> {
+        let Some((start, end)) = self.native_arrowhead else {
+            return self.write_base(out, id);
+        };
+        self.base.write(out, 0..start, id)?;
+        write_arrowhead_def(out, id, marker)?;
+        self.base.write(out, end..self.base.fragment.len(), id)?;
+        self.extra.write(out, 0..self.extra.fragment.len(), id)
+    }
 }
+
+// The first Sequence defs emission scans only these two immutable fragments.
+static SEQUENCE_DEFS: LazyLock<SequenceDefsPlan> = LazyLock::new(|| {
+    SequenceDefsPlan::new(
+        PINNED_MERMAID_SEQUENCE_BASE_DEFS,
+        MERMAID_SEQUENCE_EXTRA_MARKER_DEFS_PINNED,
+    )
+});
 
 /// Emits the balanced Sequence document before shared canvas and terminal processing.
 pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::RootedSvg> {
@@ -262,9 +331,9 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
     out.checkpoint()?;
     // Mermaid's sequence output includes a shared set of <defs> for icons/markers.
     if let Some(native) = native {
-        write_native_sequence_defs(&mut out, diagram_id, native.form.marker_style)?;
+        SEQUENCE_DEFS.write_native(&mut out, diagram_id, native.form.marker_style)?;
     } else {
-        write_scoped_sequence_base_defs(&mut out, diagram_id)?;
+        SEQUENCE_DEFS.write_base(&mut out, diagram_id)?;
     }
     if compat.is_neo {
         let flood_color = compat.neo_flood_color;
@@ -514,13 +583,114 @@ mod tests {
         defs
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    enum DefsEvent {
+        Push(usize),
+        Checkpoint(usize),
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct DefsTrace {
+        text: String,
+        events: Vec<DefsEvent>,
+    }
+
+    impl std::fmt::Write for DefsTrace {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.text.push_str(text);
+            Ok(())
+        }
+    }
+
+    impl SvgOutput for DefsTrace {
+        fn push_str(&mut self, text: &str) {
+            self.events.push(DefsEvent::Push(text.len()));
+            self.text.push_str(text);
+        }
+
+        fn push(&mut self, _: char) {
+            unreachable!("Sequence defs append string fragments");
+        }
+
+        fn len(&self) -> usize {
+            self.text.len()
+        }
+
+        fn as_str(&self) -> &str {
+            &self.text
+        }
+
+        fn replace_range(&mut self, _: std::ops::Range<usize>, _: &str) -> Result<()> {
+            unreachable!("Sequence defs append to the output");
+        }
+
+        fn checkpoint(&mut self) -> Result<()> {
+            self.events.push(DefsEvent::Checkpoint(self.text.len()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sequence_defs_preserve_empty_prefix_and_tail_boundaries() {
+        let fragment = r#"id="computer"id="clock""#;
+        let defs = ScopedSequenceDefs::<2>::new(fragment);
+        let mut output = DefsTrace::default();
+        defs.write(&mut output, 0..defs.fragment.len(), "x")
+            .unwrap();
+        assert_eq!(output.text, r#"id="x-computer"id="x-clock""#);
+        assert_eq!(
+            output.events,
+            [
+                DefsEvent::Push(0),
+                DefsEvent::Checkpoint(15),
+                DefsEvent::Push(0),
+                DefsEvent::Checkpoint(27),
+            ],
+        );
+
+        let overflow = ScopedSequenceDefs::<1>::new(fragment);
+        assert!(overflow.ids.is_none());
+        let mut fallback = DefsTrace::default();
+        overflow
+            .write(&mut fallback, 0..fragment.len(), "x")
+            .unwrap();
+        assert_eq!(fallback, output);
+
+        let plan = SequenceDefsPlan::new(r#"<defs><marker id="arrowhead"></marker></defs>"#, "");
+        let id = SvgDiagramId::new("x").unwrap();
+        let mut expected = DefsTrace::default();
+        write_arrowhead_def(&mut expected, id, MarkerStyle::Open).unwrap();
+        let mut output = DefsTrace::default();
+        plan.write_native(&mut output, id, MarkerStyle::Open)
+            .unwrap();
+        assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn sequence_native_defs_fall_back_if_either_marker_delimiter_is_missing() {
+        let id = SvgDiagramId::new("x").unwrap();
+        for fragment in [
+            r#"<defs><marker id="crosshead"></marker></defs>"#,
+            r#"</marker></defs><defs><marker id="arrowhead">"#,
+        ] {
+            let plan = SequenceDefsPlan::new(fragment, r#"id="stickTopArrowHead""#);
+            let mut expected = DefsTrace::default();
+            plan.write_base(&mut expected, id).unwrap();
+            let mut output = DefsTrace::default();
+            plan.write_native(&mut output, id, MarkerStyle::Open)
+                .unwrap();
+            assert_eq!(output, expected);
+        }
+    }
+
     #[test]
     fn sequence_base_defs_stream_byte_identically_to_the_pinned_scoping_rule() {
         let diagram_id = "sequence<&budget";
         let expected = reference_scoped_sequence_base_defs(diagram_id);
         let mut actual = String::new();
 
-        write_scoped_sequence_base_defs(&mut actual, diagram_id)
+        SEQUENCE_DEFS
+            .write_base(&mut actual, diagram_id)
             .expect("stream scoped Sequence defs");
 
         assert_eq!(actual, expected);
@@ -536,7 +706,8 @@ mod tests {
             .expect("valid exact SVG limit");
         let exact_meter = OperationWorkMeter::new(exact_policy);
         let mut exact = BoundedSvgOutput::new(&exact_meter);
-        write_scoped_sequence_base_defs(&mut exact, diagram_id)
+        SEQUENCE_DEFS
+            .write_base(&mut exact, diagram_id)
             .expect("exact Sequence defs budget");
         assert_eq!(
             exact.finish().expect("finish exact Sequence defs"),
@@ -549,7 +720,7 @@ mod tests {
         let short_meter = OperationWorkMeter::new(short_policy);
         let mut short = BoundedSvgOutput::new(&short_meter);
         assert!(matches!(
-            write_scoped_sequence_base_defs(&mut short, diagram_id),
+            SEQUENCE_DEFS.write_base(&mut short, diagram_id),
             Err(Error::ResourceLimitExceeded(_))
         ));
         assert!(short.as_str().len() < expected.len());

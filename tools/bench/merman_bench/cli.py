@@ -176,7 +176,10 @@ def prepare_plan(data: bytes, run_dir: Path, *, svg=True) -> tuple[str | None, l
 def wait_for_exit(process):
     if os.name == "nt":
         process.wait()
-        return {"peak_working_set_bytes": windows_peak_working_set(process)}
+        try:
+            return {"peak_working_set_bytes": windows_peak_working_set(process)}
+        except OSError as error:
+            return {"peak_working_set_bytes": None, "peak_working_set_error": str(error)}
     _, status, usage = os.wait4(process.pid, 0)
     process.returncode = os.waitstatus_to_exitcode(status)
     return {

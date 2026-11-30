@@ -117,7 +117,7 @@ interface PngClipboardLaunch {
 export function pngClipboardLaunch(platform: NodeJS.Platform, imagePath: string): PngClipboardLaunch {
   switch (platform) {
     case "darwin":
-      return { args: ["-e", MACOS_PNG_CLIPBOARD_SCRIPT, imagePath] };
+      return { args: ["-e", MACOS_PNG_CLIPBOARD_SCRIPT, "--", imagePath] };
     case "win32":
       return {
         args: ["-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS_PNG_CLIPBOARD_SCRIPT],

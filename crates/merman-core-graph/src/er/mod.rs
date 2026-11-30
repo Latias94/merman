@@ -57,7 +57,7 @@ impl ErSyntax {
         self,
         control: &OperationControl,
     ) -> OperationControlResult<Result<ErDiagramModel, ErSyntaxDiagnostic>> {
-        self.resolve(control, false)
+        resolve(self.into_actions(control)?, control, false)
             .map(|result| result.map(|(model, _)| model))
     }
 
@@ -68,32 +68,43 @@ impl ErSyntax {
     ) -> OperationControlResult<
         Result<(ErDiagramModel, Option<ErRenderTopology>), ErSyntaxDiagnostic>,
     > {
-        self.resolve(control, true)
-    }
-
-    fn resolve(
-        self,
-        control: &OperationControl,
-        capture_topology: bool,
-    ) -> OperationControlResult<
-        Result<(ErDiagramModel, Option<ErRenderTopology>), ErSyntaxDiagnostic>,
-    > {
-        let (arena, actions) = match self.into_actions(control)? {
-            Ok(parsed) => parsed,
-            Err(diagnostic) => return Ok(Err(diagnostic)),
-        };
-        let mut db = ErDb::new();
-        db.topology = (capture_topology && arena.has_subgraphs).then(ErRenderTopology::default);
-        match db.replay(arena, actions, control, STYLE_REPLAY_LIMIT) {
-            Ok(()) => Ok(Ok(db.finish())),
-            Err(ErFailure::Syntax(diagnostic)) => Ok(Err(diagnostic)),
-            Err(ErFailure::Cancelled(cancelled)) => Err(cancelled),
-        }
+        resolve(self.into_actions(control)?, control, true)
     }
 
     fn into_actions(self, control: &OperationControl) -> OperationControlResult<ErParsedActions> {
-        control.checkpoint()?;
-        parser::parse(self.events.into_iter(), control)
+        parser::parse(self.events.into_iter(), control, |_| Ok(()))
+    }
+}
+
+/// Constructs ER semantics without retaining the lexical events for editor projection.
+#[doc(hidden)]
+pub fn parse_omitting_editor_facts(
+    code: &str,
+    capture_topology: bool,
+    control: &OperationControl,
+) -> OperationControlResult<Result<(ErDiagramModel, Option<ErRenderTopology>), ErSyntaxDiagnostic>>
+{
+    let events = lexer::ControlledLexicalEvents::new(code, control);
+    let parsed = parser::parse(events, control, lexer::ControlledLexicalEvents::finish)?;
+    resolve(parsed, control, capture_topology)
+}
+
+fn resolve(
+    parsed: ErParsedActions,
+    control: &OperationControl,
+    capture_topology: bool,
+) -> OperationControlResult<Result<(ErDiagramModel, Option<ErRenderTopology>), ErSyntaxDiagnostic>>
+{
+    let (arena, actions) = match parsed {
+        Ok(parsed) => parsed,
+        Err(diagnostic) => return Ok(Err(diagnostic)),
+    };
+    let mut db = ErDb::new();
+    db.topology = (capture_topology && arena.has_subgraphs).then(ErRenderTopology::default);
+    match db.replay(arena, actions, control, STYLE_REPLAY_LIMIT) {
+        Ok(()) => Ok(Ok(db.finish())),
+        Err(ErFailure::Syntax(diagnostic)) => Ok(Err(diagnostic)),
+        Err(ErFailure::Cancelled(cancelled)) => Err(cancelled),
     }
 }
 

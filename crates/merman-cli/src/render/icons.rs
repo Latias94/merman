@@ -3,7 +3,9 @@ use crate::input::InputLimit;
 use crate::invocation::ResolvedIconSources;
 use crate::io::read_named_bytes_file_controlled;
 #[cfg(feature = "network-icons")]
-use crate::network::{NetworkAcquirer, NetworkAuthorization, NetworkPolicy, SanitizedEndpoint};
+use crate::network::{
+    NetworkAcquirer, NetworkAuthorization, NetworkError, NetworkPolicy, SanitizedEndpoint,
+};
 use crate::resources::{ByteLedgerKind, CheckedBytes, CountLedgerKind, ResolvedResourcePolicy};
 use merman::svg::{IconPack, IconRegistry, IconRegistryBuilder, IconRegistryResourceLimitId};
 use std::path::{Path, PathBuf};
@@ -385,7 +387,14 @@ fn read_icon_pack_source(
                 effective_body_limit(body_limits.remote, remaining, renderer_input_remaining);
             policy.max_body_bytes = limit.max_bytes;
             policy.max_body_limit_id = limit.stable_id;
-            network.fetch(url, policy)?
+            network
+                .fetch(url, policy, control)
+                .map_err(|error| match error {
+                    NetworkError::Cancelled(cancelled) => {
+                        CliError::Render(merman::RenderError::Cancelled(cancelled))
+                    }
+                    error => error.into(),
+                })?
         }
         #[cfg(feature = "network-icons")]
         IconPackSource::RemoteUrl { .. } => {

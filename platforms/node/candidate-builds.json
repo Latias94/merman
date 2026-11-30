@@ -21,7 +21,7 @@
   },
   "candidates": {
     "node-wasm": {
-      "profile": "release",
+      "profile": "wasm-size",
       "transport_feature": "transport-wasm",
       "rust_target": "wasm32-unknown-unknown",
       "wasm_pack_target": "nodejs",

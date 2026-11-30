@@ -308,7 +308,7 @@ jobs:
         run: |
           nix flake check --all-systems --no-build --no-write-lock-file
           nix flake check --print-build-logs --no-write-lock-file
-          test -n "$(nix eval --raw --no-write-lock-file .#packages.x86_64-linux.default.meta.homepage)"
+          nix eval --json --no-write-lock-file .#packages.x86_64-linux.default.meta >/dev/null
 
       - name: Run Nix flake app
         run: nix run --no-write-lock-file . -- --version

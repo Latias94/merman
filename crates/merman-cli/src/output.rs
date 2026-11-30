@@ -9,6 +9,11 @@ use crate::input::{IO_CHUNK_BYTES, InputReadError};
 use crate::invocation::ResolvedDestination;
 use crate::invocation::ResolvedInput;
 use crate::invocation::ResolvedInvocation;
+use crate::io::anchored_absolute;
+#[cfg(feature = "markdown")]
+use crate::io::is_native_markdown_path;
+#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+use crate::io::lexical_absolute;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "markdown")]
@@ -22,7 +27,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
 use std::io::Write;
-#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+#[cfg(feature = "markdown")]
 use std::path::Component;
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
 use std::sync::{Arc, OnceLock};
@@ -601,7 +606,7 @@ pub(crate) fn preflight(
                         })?;
                     let transaction_root =
                         prospective_directory(&output_parent, target, MissingParent::Reject)?;
-                    if crate::markdown::is_markdown_path(target) {
+                    if is_native_markdown_path(target) {
                         let target =
                             preflight_file_target(target, cwd, &inputs, MissingParent::Reject)?;
                         publications.approve_exact(target)?;
@@ -2166,36 +2171,6 @@ fn open_canonical_directory_with(
         path: canonical,
         identity,
     })
-}
-
-fn anchored_absolute(path: &Path, cwd: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd.join(path)
-    }
-}
-
-#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
-fn lexical_absolute(path: &Path, cwd: &Path) -> PathBuf {
-    let absolute = anchored_absolute(path, cwd);
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if normalized.file_name().is_some() {
-                    normalized.pop();
-                } else if !normalized.has_root() {
-                    normalized.push(component.as_os_str());
-                }
-            }
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                normalized.push(component.as_os_str());
-            }
-        }
-    }
-    normalized
 }
 
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]

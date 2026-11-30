@@ -168,12 +168,15 @@ export function candidateBuildInvocation(recipe, stage, environment = process.en
         path.dirname(path.join(repositoryRoot, descriptor.cargo.manifest)),
         "--target",
         recipe.wasmPackTarget,
-        "--release",
+        "--profile",
+        recipe.cargoProfile,
         "--no-pack",
         "--out-dir",
         stage,
         "--",
         ...cargoArguments,
+        "--target",
+        recipe.rustTarget,
         "--no-default-features",
         "--features",
         featureArgument,
@@ -1118,7 +1121,7 @@ function assertDescriptor() {
     stableJson(descriptor.cargo.features) !== stableJson(["all-diagrams"]) ||
     descriptor.cargo.manifest !== "crates/merman-node/Cargo.toml" ||
     descriptor.candidates?.napi?.profile !== "native-sdk" ||
-    descriptor.candidates?.["node-wasm"]?.profile !== "release" ||
+    descriptor.candidates?.["node-wasm"]?.profile !== "wasm-size" ||
     descriptor.capability_recipe?.descriptor !== "capabilities/feature-surface-v1.json" ||
     descriptor.capability_recipe?.target !== "native" ||
     packageSurface.schema_version !== 1 ||

@@ -2,7 +2,7 @@
 
 use crate::scan::{ScanStep, TokenScanner, consume_line_ending};
 use merman_model::text::is_ecmascript_whitespace;
-use merman_model::{OperationControl, SourceSpan};
+use merman_model::{OperationControl, OperationControlResult, SourceSpan};
 
 /// One spanned token or recoverable lexical error.
 pub type ErLexicalEvent = Result<(usize, ErToken, usize), ErLexicalError>;
@@ -1039,6 +1039,56 @@ impl TokenScanner for Lexer<'_> {
             format!("Unexpected character at {start}"),
             SourceSpan::new(start, self.pos),
         )))
+    }
+}
+
+/// Pulls one event at a time with the same scan-step checkpoints as bulk collection.
+pub(super) struct ControlledLexicalEvents<'input> {
+    lexer: Lexer<'input>,
+    control: &'input OperationControl,
+    steps: usize,
+    terminal: Option<OperationControlResult<()>>,
+}
+
+impl<'input> ControlledLexicalEvents<'input> {
+    pub(super) fn new(input: &'input str, control: &'input OperationControl) -> Self {
+        Self {
+            lexer: Lexer::new(input, Some(control)),
+            control,
+            steps: 0,
+            terminal: None,
+        }
+    }
+
+    pub(super) fn finish(&mut self) -> OperationControlResult<()> {
+        self.by_ref().for_each(drop);
+        self.terminal.expect("ER lexical cursor finished")
+    }
+}
+
+impl Iterator for ControlledLexicalEvents<'_> {
+    type Item = ErLexicalEvent;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.terminal.is_none() {
+            if self.steps.is_multiple_of(128)
+                && let Err(cancelled) = self.control.checkpoint()
+            {
+                self.terminal = Some(Err(cancelled));
+                break;
+            }
+
+            let step = self.lexer.scan_step();
+            if let ScanStep::End = step {
+                self.terminal = Some(self.control.checkpoint());
+                break;
+            }
+            self.steps = self.steps.wrapping_add(1);
+            if let ScanStep::Emit(event) = step {
+                return Some(event);
+            }
+        }
+        None
     }
 }
 

@@ -79,9 +79,18 @@ test("candidate builds project diagram selection, capabilities, and one transpor
       assert.equal(invocation.args[invocation.args.indexOf("--package") + 1], "merman-node-candidate");
       assert.equal(invocation.args.includes("--release"), false);
     } else {
-      assert.equal(recipe.cargoProfile, "release");
-      assert.equal(invocation.args.includes("--release"), true);
-      assert.equal(invocation.args.includes("--profile"), false);
+      assert.equal(recipe.cargoProfile, "wasm-size");
+      assert.equal(invocation.command, "wasm-pack");
+      const cargoArgsStart = invocation.args.indexOf("--");
+      assert.deepEqual(invocation.args.slice(2, cargoArgsStart), [
+        "--target", "nodejs",
+        "--profile", "wasm-size",
+        "--no-pack",
+        "--out-dir", "/tmp/merman-node-candidate",
+      ]);
+      const cargoTarget = invocation.args.lastIndexOf("--target");
+      assert.ok(cargoTarget > cargoArgsStart);
+      assert.equal(invocation.args[cargoTarget + 1], "wasm32-unknown-unknown");
     }
   }
   assert.equal(resolveCandidateRecipe("napi", "linux-x64-gnu").glibcFloor, "2.31");
