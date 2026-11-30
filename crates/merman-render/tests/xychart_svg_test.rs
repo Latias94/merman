@@ -58,6 +58,55 @@ fn render_native_xychart_svg(source: &str, theme: Arc<ResolvedThemeV2>) -> Strin
         .to_owned()
 }
 
+#[test]
+fn native_xychart_keeps_signed_outside_bar_labels_in_the_viewport() {
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    for orientation in ["horizontal", "vertical"] {
+        let source = format!(
+            "---\nconfig:\n  xyChart:\n    showDataLabel: true\n    showDataLabelOutsideBar: true\n    xAxis: {{showLabel: false, showTitle: false, showTick: false, showAxisLine: false}}\n---\n\
+             xychart {orientation}\nx-axis [A, B]\ny-axis -10 --> 10\nbar [-10, 10]\n"
+        );
+        let svg = render_native_xychart_svg(&source, theme.clone());
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let viewport: Vec<f64> = document
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .split_ascii_whitespace()
+            .map(|part| part.parse().unwrap())
+            .collect();
+        let bars = xychart_plot_group(&document, "bar-plot-0");
+        for (value, lower) in [("-10", true), ("10", false)] {
+            let label = bars
+                .children()
+                .find(|node| node.has_tag_name("text") && node.text() == Some(value))
+                .unwrap();
+            let font: f64 = label
+                .attribute("font-size")
+                .unwrap()
+                .strip_suffix("px")
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(font > 10.0);
+            let (axis, extent, outward) = match (orientation, lower) {
+                ("horizontal", true) => (0, "x", -1.0),
+                ("horizontal", false) => (0, "x", 1.0),
+                (_, true) => (1, "y", 1.0),
+                (_, false) => (1, "y", -1.0),
+            };
+            let anchor: f64 = label.attribute(extent).unwrap().parse().unwrap();
+            let ink = anchor + outward * font / 2.0;
+            assert!(
+                viewport[axis] <= ink && ink <= viewport[axis] + viewport[axis + 2],
+                "{orientation} label {value} at {anchor} with font {font} extends past {viewport:?}"
+            );
+        }
+    }
+}
+
 fn try_render_xychart_svg_from_text(text: &str) -> Result<String, merman_render::Error> {
     try_render_xychart_svg_with_resource_policy(
         text,

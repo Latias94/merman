@@ -23,5 +23,7 @@ pub use model::{
 };
 pub use preparation::{XyChartStyle, prepare_xychart_diagram};
 pub use series::XyChartSeriesPaintPlan;
+#[doc(hidden)]
+pub use svg::render_xychart_svg_with_measurer;
 pub use svg::{XyChartSvgContext, render_xychart_svg};
 pub use typography::{XyChartRoleFonts, XyChartTextRole};

@@ -1151,7 +1151,9 @@ fn render_builtin_family_artifact_raw(
         }
         #[cfg(feature = "diagram-xychart")]
         BuiltinFamilyArtifact::XyChart(artifact) => {
-            use merman_render_charts::xychart::{XyChartSvgContext, render_xychart_svg};
+            use merman_render_charts::xychart::{
+                XyChartSvgContext, render_xychart_svg_with_measurer,
+            };
 
             let diagram_id = options.diagram_id_or("xychart");
             let context = XyChartSvgContext {
@@ -1160,11 +1162,12 @@ fn render_builtin_family_artifact_raw(
                 work_meter: options.work_meter(),
                 native_theme: options.native_family_theme(),
             };
-            render_xychart_svg(
+            render_xychart_svg_with_measurer(
                 artifact.pair().layout(),
                 artifact.pair().semantic(),
                 artifact.style(),
                 &context,
+                measurer,
             )
         }
         #[cfg(feature = "diagram-git-graph")]
