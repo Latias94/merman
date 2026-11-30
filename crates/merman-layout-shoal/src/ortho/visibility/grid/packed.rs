@@ -216,14 +216,14 @@ impl PackedGrid {
         } else {
             [None; 4]
         };
-        Node {
-            at: Point {
+        Node::new(
+            Point {
                 x: grid.lines[v].fixed,
                 y: grid.lines[h].fixed,
             },
+            [h, v],
             adjacent,
-            runs: [h, v],
-        }
+        )
     }
 }
 
@@ -509,8 +509,10 @@ mod tests {
                         assert_eq!(actual.at.y.to_bits(), node.at.y.to_bits());
                         assert_eq!(actual.runs, node.runs);
                         assert_eq!(
-                            actual.adjacent.map(|id| id.map(PackedGrid::ordinal)),
-                            node.adjacent
+                            actual
+                                .neighbor_slots()
+                                .map(|id| id.map(PackedGrid::ordinal)),
+                            node.neighbor_slots()
                         );
                     }
                 }

@@ -14,8 +14,34 @@ use std::{cmp::Ordering, ops::Range};
 pub(in crate::ortho) struct Node {
     pub at: Point,
     // Left, right, top, bottom, in drawing coordinates.
-    pub adjacent: [Option<usize>; 4],
+    adjacent: [usize; 4],
     pub runs: [usize; 2],
+}
+
+impl Node {
+    // Neither a vector index nor a packed vertex key can reach this sentinel.
+    const NO_VERTEX: usize = usize::MAX;
+
+    fn new(at: Point, runs: [usize; 2], adjacent: [Option<usize>; 4]) -> Self {
+        Self {
+            at,
+            adjacent: adjacent.map(|id| id.unwrap_or(Self::NO_VERTEX)),
+            runs,
+        }
+    }
+
+    pub(in crate::ortho) fn neighbors(self) -> impl Iterator<Item = (usize, usize)> {
+        self.adjacent
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, id)| id != Self::NO_VERTEX)
+    }
+
+    #[cfg(test)]
+    pub(in crate::ortho) fn neighbor_slots(self) -> [Option<usize>; 4] {
+        self.adjacent
+            .map(|id| (id != Self::NO_VERTEX).then_some(id))
+    }
 }
 
 struct Crossing {
@@ -348,16 +374,12 @@ impl Grid {
                 .map_err(|_| LayoutError::AllocationLimit)?;
         }
         let left = tail.replace(id);
-        nodes.push(Node {
-            at,
-            adjacent: [left, None, *above, None],
-            runs,
-        });
+        nodes.push(Node::new(at, runs, [left, None, *above, None]));
         if let Some(left) = left {
-            nodes[left].adjacent[1] = Some(id);
+            nodes[left].adjacent[1] = id;
         }
         if let Some(top) = above.replace(id) {
-            nodes[top].adjacent[3] = Some(id);
+            nodes[top].adjacent[3] = id;
         }
         for (i, anchor) in anchors.into_iter().enumerate() {
             if at == anchor {

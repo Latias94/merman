@@ -239,11 +239,14 @@ fn scoped_events_keep_touching_rays_and_disjoint_runs_in_sweep_order() {
         assert_eq!(grid.nodes.len(), cap);
         // The source ray connects three static horizontal pieces. The zero-length
         // target ray still intersects its vertical ray at the shared sweep position.
-        assert_eq!(grid.nodes[6].adjacent, [Some(2), None, Some(5), Some(7)]);
-        assert_eq!(grid.nodes[9].adjacent, [None; 4]);
+        assert_eq!(
+            grid.nodes[6].neighbor_slots(),
+            [Some(2), None, Some(5), Some(7)]
+        );
+        assert_eq!(grid.nodes[9].neighbor_slots(), [None; 4]);
         // Disjoint runs on either axis do not acquire a link across their gap.
-        assert_eq!(grid.nodes[7].adjacent[1..=3], [None, Some(6), None]);
-        assert_eq!(grid.nodes[8].adjacent, [None, Some(10), None, None]);
+        assert_eq!(grid.nodes[7].neighbor_slots()[1..=3], [None, Some(6), None]);
+        assert_eq!(grid.nodes[8].neighbor_slots(), [None, Some(10), None, None]);
     }
 }
 

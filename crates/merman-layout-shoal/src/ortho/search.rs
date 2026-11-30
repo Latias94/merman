@@ -270,10 +270,10 @@ impl Search {
             let incoming = AXES[state % 2];
             let current = grid.expand(node, work)?;
             let from = current.at;
-            for (direction, next) in current.adjacent.into_iter().enumerate() {
-                let Some(next) = next.filter(|&n| n != source) else {
+            for (direction, next) in current.neighbors() {
+                if next == source {
                     continue;
-                };
+                }
                 let axis = AXES[direction / 2];
                 let next_state = next * 2 + axis_id(axis);
                 let next_index = grid.node_index(next) * 2 + axis_id(axis);
