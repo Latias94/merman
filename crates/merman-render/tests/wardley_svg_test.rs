@@ -299,6 +299,37 @@ impl TextMeasurer for WardleyLabelMeasurer {
 }
 
 #[test]
+fn wardley_native_protects_horizontal_text_at_the_unexpanded_viewport_edge() {
+    let source = r#"wardley-beta
+title Fixed coordinates
+size [400, 260]
+component "Edge label" [0.85, 0.0] label [-46, 0]
+"#;
+    let environment = RenderEnvironment::deterministic().with_text_measurement_policy(
+        TextMeasurementPolicy::uniform(TextMeasurementProfile::new(
+            TextMeasurementProfileIdentity::new(
+                MeasurementProfileId::new("test.wardley-edge-label").unwrap(),
+                "test",
+            )
+            .unwrap(),
+            Arc::new(WardleyLabelMeasurer),
+        )),
+    );
+    let (_, svg) = render_wardley_with_session(
+        source,
+        serde_json::json!({}),
+        "wardley-edge-label",
+        studio_wardley_session(&environment),
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    assert_eq!(view_box(&document), [0.0, 0.0, 400.0, 260.0]);
+    let label = element_with_class(&document, "text", "wardley-node-label");
+    assert_eq!(label.attribute("textLength"), Some("80"));
+    let title = element_with_class(&document, "text", "wardley-title");
+    assert_eq!(title.attribute("textLength"), None);
+}
+
+#[test]
 fn wardley_native_avoids_automatic_label_collisions_and_includes_authored_overflow() {
     let source = r#"wardley-beta
 title Fixed coordinates

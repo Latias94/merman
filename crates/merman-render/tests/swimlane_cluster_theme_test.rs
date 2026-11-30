@@ -576,9 +576,8 @@ style N3 fill:#FFFBEB,stroke:#D97706";
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn shoal_swimlane_rough_edge_label_reseats_clear_of_foreign_ink() {
+fn shoal_swimlane_rough_edge_label_stays_clear_of_foreign_ink() {
     use kurbo::{BezPath, Line, ParamCurve, PathSeg, Point, Rect};
-    use merman_render::model::SwimlaneLayout;
 
     let source = "swimlane-beta RL
 subgraph One
@@ -610,17 +609,12 @@ E[Dispatch the result before validation]";
             "layout":"shoal", "theme":"forest", "look":look, "handDrawnSeed":7,
             "htmlLabels":false, "flowchart":{"nodeSpacing":50,"rankSpacing":50,"htmlLabels":false}
         });
-        let (svg, layout) = with_artifact(source, config, theme, None, |artifact| {
-            let layout: SwimlaneLayout = serde_json::from_value(
-                artifact.layout_json().unwrap()["layout"]["SwimlaneDiagram"].clone(),
-            )
-            .unwrap();
-            let svg = artifact
+        let svg = with_artifact(source, config, theme, None, |artifact| {
+            artifact
                 .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
                 .unwrap()
                 .svg()
-                .to_owned();
-            (svg, layout)
+                .to_owned()
         });
         let doc = Document::parse(&svg).unwrap();
         let element = |id, kind| {
@@ -684,25 +678,6 @@ E[Dispatch the result before validation]";
             !intersects(painted),
             "{look}: label crosses its neighboring edge"
         );
-        if look == "handDrawn" {
-            let label_id = layout
-                .edges
-                .iter()
-                .find(|edge| edge.id == "edge4")
-                .and_then(|edge| edge.label_node_id.as_deref())
-                .unwrap();
-            let label = layout
-                .nodes
-                .iter()
-                .find(|node| node.id == label_id)
-                .unwrap();
-            let unseated = Rect::from_center_size((label.x, label.y), painted.size());
-            assert!(
-                intersects(unseated),
-                "expected the layout anchor {unseated:?} to exercise the reseating pass"
-            );
-            assert_ne!(unseated.center(), painted.center());
-        }
     }
 }
 

@@ -119,7 +119,10 @@ impl<'a> BoundarySurfaces<'a> {
             let fill = literal_fill(background.fill);
             if !fill.is_some_and(|fill| fill.channels()[3] == 0) {
                 backdrop = fill.map_or_else(
-                    || Backdrop::canvas(Color::TRANSPARENT),
+                    || Backdrop {
+                        authored: parent.authored || background.authored,
+                        ..Backdrop::canvas(Color::TRANSPARENT)
+                    },
                     |fill| parent.over(fill, background.opacity, background.authored),
                 );
                 let rect = Rect::from_origin_size(

@@ -128,7 +128,7 @@ pub struct FlowchartClusterSvg<'a> {
     pub parent: &'a FxHashMap<&'a str, &'a str>,
 }
 
-impl FlowchartClusterSvg<'_> {
+impl<'ctx> FlowchartClusterSvg<'ctx> {
     /// Write the selected layer after the caller's terminal admission and title measurement.
     pub(crate) fn write(
         self,
@@ -169,6 +169,17 @@ impl FlowchartClusterSvg<'_> {
         self.palette.slot_for_ordinal(self.diagram_type, ordinal)
     }
 
+    fn shell_fill<'a>(&self, base_fill: &'a str, slot: Option<usize>) -> &'a str
+    where
+        'ctx: 'a,
+    {
+        if self.is_agentflow() {
+            FlowchartClusterShape::agentflow_fill(base_fill, self.palette, slot)
+        } else {
+            base_fill
+        }
+    }
+
     /// Default compatibility canvas when the source theme leaves it unspecified.
     pub fn compat_theme_canvas_fallback(config: &PresentationConfig) -> Color {
         match config.get_str("theme") {
@@ -189,20 +200,20 @@ impl FlowchartClusterSvg<'_> {
         while let Some(id) = current {
             work.charge(1)?;
             let terminal = self.prepared_nodes.cluster(id)?;
-            let fill = terminal.compiled.fill.as_deref().unwrap_or_else(|| {
-                let slot = self.color_slot(id);
-                if self.is_agentflow() {
-                    FlowchartClusterShape::agentflow_fill(&terminal.fill, self.palette, slot)
-                } else {
-                    slot.and_then(|slot| self.palette.background_color(slot))
-                        .unwrap_or(&terminal.fill)
-                }
-            });
+            let fill = terminal
+                .compiled
+                .fill
+                .as_deref()
+                .unwrap_or_else(|| self.shell_fill(&terminal.fill, self.color_slot(id)));
             let Some(fill) = literal_fill(fill) else {
                 return Ok(None);
             };
-            let layer = fill.composite(Color::TRANSPARENT, terminal.compiled.fill_opacity);
-            surface = surface.composite(layer, 1.0);
+            if fill.channels()[3] != 0 {
+                let Some(opacity) = terminal.compiled.known_fill_opacity else {
+                    return Ok(None);
+                };
+                surface = surface.composite(fill.composite(Color::TRANSPARENT, opacity), 1.0);
+            }
             if surface.channels()[3] == u8::MAX {
                 return Ok(Some(surface));
             }
@@ -226,11 +237,7 @@ impl FlowchartClusterSvg<'_> {
             stroke,
         } = shape.paint();
         let agentflow = self.is_agentflow();
-        let fill = if agentflow {
-            FlowchartClusterShape::agentflow_fill(fill, self.palette, color_slot)
-        } else {
-            fill
-        };
+        let fill = self.shell_fill(fill, color_slot);
         let form = if let Some(native) = self.native {
             ClusterShellForm::Native {
                 radius: cluster_container_radius(

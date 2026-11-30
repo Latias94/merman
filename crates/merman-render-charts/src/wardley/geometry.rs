@@ -225,13 +225,18 @@ pub(super) fn viewport_text_length(
     measurer: &dyn TextMeasurer,
     viewport: &Bounds,
 ) -> Option<f64> {
-    let (bounds, _, width) = measure_text_bounds(label, role, style, measurer)?;
-    // The enclosing viewport leaves this margin around the measured ink box. Keep labels
-    // close to a viewport edge inside their measured span when the painting font differs.
-    (bounds.min_x <= (viewport.min_x + LABEL_CLEARANCE).next_up()
-        || bounds.max_x >= (viewport.max_x - LABEL_CLEARANCE).next_down()
-        || bounds.min_y <= (viewport.min_y + LABEL_CLEARANCE).next_up()
-        || bounds.max_y >= (viewport.max_y - LABEL_CLEARANCE).next_down())
+    let (bounds, rotation, width) = measure_text_bounds(label, role, style, measurer)?;
+    // textLength compensates for a different painting width along the text baseline.
+    // A change in width cannot move an unrotated label past the top or bottom edge.
+    let [horizontal, vertical] = rotation.map_or([true, false], |rotation| {
+        [rotation.cos, rotation.sin].map(|projection| projection.abs() > f64::EPSILON)
+    });
+    (horizontal
+        && (bounds.min_x <= (viewport.min_x + LABEL_CLEARANCE).next_up()
+            || bounds.max_x >= (viewport.max_x - LABEL_CLEARANCE).next_down())
+        || vertical
+            && (bounds.min_y <= (viewport.min_y + LABEL_CLEARANCE).next_up()
+                || bounds.max_y >= (viewport.max_y - LABEL_CLEARANCE).next_down()))
     .then_some(width)
 }
 
