@@ -1145,7 +1145,7 @@ mod tests {
     use super::*;
     use crate::runtime::SharedWriter;
 
-    fn render(renderer: &PreparedGraphicalRender, source: &str, stderr: &SharedWriter) -> Vec<u8> {
+    fn render(renderer: &PreparedGraphicalRender, source: &str, stderr: &SharedWriter) -> String {
         crate::render::execute_rustdoc_svg_raw(
             renderer,
             &renderer.pipeline,

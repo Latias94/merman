@@ -60,7 +60,7 @@ pub(crate) fn execute_render(
             };
             write_output(
                 destination,
-                &artifact.bytes,
+                artifact.payload.as_bytes(),
                 &single.control,
                 &single.publications,
                 &context.stdout,
@@ -140,9 +140,16 @@ pub(crate) fn execute_rustdoc_svg_raw(
     source: &str,
     control: &merman::OperationControl,
     stderr: &SharedWriter,
-) -> Result<Vec<u8>, CliError> {
-    execute_graphical_with_pipeline(prepared, pipeline, source, control, stderr, None, false)
-        .map(ExecutedArtifact::into_bytes)
+) -> Result<String, CliError> {
+    let artifact =
+        execute_graphical_with_pipeline(prepared, pipeline, source, control, stderr, None, false)?;
+    match artifact.payload {
+        ArtifactPayload::Svg(svg) => Ok(svg),
+        #[cfg(any(feature = "ascii", feature = "png", feature = "jpeg", feature = "pdf"))]
+        ArtifactPayload::Bytes(_) => Err(CliError::InvalidOutput(
+            "Rustdoc rendering requires an SVG artifact".to_string(),
+        )),
+    }
 }
 
 #[cfg(feature = "svg")]
@@ -226,7 +233,7 @@ fn execute_graphical_with_pipeline(
                     #[cfg(feature = "markdown")]
                     let metadata = svg_metadata_for_document(&svg, writes_document);
                     Ok(ExecutedArtifact {
-                        bytes: svg.into_bytes(),
+                        payload: ArtifactPayload::Svg(svg),
                         #[cfg(feature = "layout-shoal")]
                         preview_frame,
                         _permit: Some(permit),
@@ -271,7 +278,7 @@ fn execute_graphical_with_pipeline(
                         stderr,
                     );
                     Ok(ExecutedArtifact {
-                        bytes: output.into_bytes(),
+                        payload: ArtifactPayload::Bytes(output.into_bytes()),
                         #[cfg(feature = "layout-shoal")]
                         preview_frame: None,
                         _permit: Some(permit),
@@ -317,7 +324,7 @@ fn execute_graphical_with_pipeline(
                         stderr,
                     );
                     Ok(ExecutedArtifact {
-                        bytes: output.into_bytes(),
+                        payload: ArtifactPayload::Bytes(output.into_bytes()),
                         #[cfg(feature = "layout-shoal")]
                         preview_frame: None,
                         _permit: Some(permit),
@@ -362,7 +369,7 @@ fn execute_graphical_with_pipeline(
                         stderr,
                     );
                     Ok(ExecutedArtifact {
-                        bytes: output.into_bytes(),
+                        payload: ArtifactPayload::Bytes(output.into_bytes()),
                         #[cfg(feature = "layout-shoal")]
                         preview_frame: None,
                         _permit: Some(permit),
@@ -434,9 +441,11 @@ fn execute_raw_svg(
             Ok(ExecutedArtifact {
                 #[cfg(feature = "layout-shoal")]
                 preview_frame: None,
-                bytes: prepared_raster
-                    .encode_png()
-                    .map_err(merman::RenderError::from)?,
+                payload: ArtifactPayload::Bytes(
+                    prepared_raster
+                        .encode_png()
+                        .map_err(merman::RenderError::from)?,
+                ),
                 _permit: Some(permit),
                 #[cfg(feature = "markdown")]
                 title: metadata.0,
@@ -468,9 +477,11 @@ fn execute_raw_svg(
             Ok(ExecutedArtifact {
                 #[cfg(feature = "layout-shoal")]
                 preview_frame: None,
-                bytes: prepared_raster
-                    .encode_jpeg()
-                    .map_err(merman::RenderError::from)?,
+                payload: ArtifactPayload::Bytes(
+                    prepared_raster
+                        .encode_jpeg()
+                        .map_err(merman::RenderError::from)?,
+                ),
                 _permit: Some(permit),
                 #[cfg(feature = "markdown")]
                 title: metadata.0,
@@ -511,7 +522,9 @@ fn execute_raw_svg(
             Ok(ExecutedArtifact {
                 #[cfg(feature = "layout-shoal")]
                 preview_frame: None,
-                bytes: prepared_pdf.encode().map_err(merman::RenderError::from)?,
+                payload: ArtifactPayload::Bytes(
+                    prepared_pdf.encode().map_err(merman::RenderError::from)?,
+                ),
                 _permit: Some(permit),
                 #[cfg(feature = "markdown")]
                 title: metadata.0,
@@ -629,8 +642,26 @@ fn report_pdf_filter_plan(
     }
 }
 
+enum ArtifactPayload {
+    #[cfg(feature = "svg")]
+    Svg(String),
+    #[cfg(any(feature = "ascii", feature = "png", feature = "jpeg", feature = "pdf"))]
+    Bytes(Vec<u8>),
+}
+
+impl ArtifactPayload {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            #[cfg(feature = "svg")]
+            Self::Svg(svg) => svg.as_bytes(),
+            #[cfg(any(feature = "ascii", feature = "png", feature = "jpeg", feature = "pdf"))]
+            Self::Bytes(bytes) => bytes,
+        }
+    }
+}
+
 pub(crate) struct ExecutedArtifact {
-    bytes: Vec<u8>,
+    payload: ArtifactPayload,
     #[cfg(feature = "layout-shoal")]
     preview_frame: Option<(std::path::PathBuf, Vec<u8>)>,
     _permit: Option<super::admission::BackendPermit>,
@@ -641,15 +672,10 @@ pub(crate) struct ExecutedArtifact {
 }
 
 impl ExecutedArtifact {
-    #[cfg(feature = "rustdoc")]
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-
     #[cfg(feature = "ascii")]
     fn text(bytes: Vec<u8>, permit: super::admission::BackendPermit) -> Self {
         Self {
-            bytes,
+            payload: ArtifactPayload::Bytes(bytes),
             #[cfg(feature = "layout-shoal")]
             preview_frame: None,
             _permit: Some(permit),
@@ -669,13 +695,14 @@ impl ExecutedArtifact {
     ) -> Result<ExecutedMetadata, CliError> {
         // Until this charge succeeds, the bytes remain backend working memory
         // covered by the live permit rather than staged publication memory.
-        let bytes = u64::try_from(self.bytes.len())
+        let payload = self.payload.as_bytes();
+        let bytes = u64::try_from(payload.len())
             .map_err(|_| CliError::InvalidOutput("staged output size overflow".to_string()))?;
         staged_bytes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .try_add(bytes)?;
-        slot.write_bytes_controlled(&self.bytes, control)?;
+        slot.write_bytes_controlled(payload, control)?;
         Ok(ExecutedMetadata {
             title: self.title,
             desc: self.desc,

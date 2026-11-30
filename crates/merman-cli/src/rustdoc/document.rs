@@ -593,7 +593,7 @@ impl GenerationState<'_> {
             RustdocTheme::Dark => &self.renderers.dark,
         };
         let pipeline = static_inline_pipeline(id_prefix);
-        let bytes = crate::render::execute_rustdoc_svg_raw(
+        crate::render::execute_rustdoc_svg_raw(
             renderer,
             &pipeline,
             source,
@@ -609,14 +609,6 @@ impl GenerationState<'_> {
                     "failed to render Mermaid source near {:?}",
                     source_preview(source)
                 ),
-            )
-        })?;
-        String::from_utf8(bytes).map_err(|error| {
-            CliError::rustdoc_content(
-                diagnostic_path,
-                location.line,
-                location.column,
-                format!("renderer returned non-UTF-8 SVG: {error}"),
             )
         })
     }
@@ -896,6 +888,32 @@ mod tests {
         let error = generate(&config, &resources(), &control, &stderr()).unwrap_err();
         assert!(
             matches!(error, CliError::Render(merman::RenderError::Cancelled(_))),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn rustdoc_svg_cancellation_stops_at_shared_admission() {
+        let control = OperationControl::new();
+        let renderers = crate::render::prepare_rustdoc_renderers(&resources(), &control).unwrap();
+        control.cancel();
+
+        let error = crate::render::execute_rustdoc_svg_raw(
+            &renderers.light,
+            &static_inline_pipeline("cancelled"),
+            "not a diagram",
+            &control,
+            &stderr(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+                    phase: merman::OperationPhase::Admission,
+                    reason: merman::CancelReason::Requested,
+                }))
+            ),
             "{error}"
         );
     }
@@ -1289,14 +1307,20 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let config = write_config(
             root.path(),
-            "```mermaid\nflowchart LR\nA[\"HTML label words\"] --> B\n```\n",
+            "```mermaid\nflowchart LR\nA[\"HTML label café\"] --> B\n```\n",
             "hide",
         );
 
         let bundle = generate_test(&config, &resources(), &stderr()).unwrap();
         let output = std::str::from_utf8(bundle.fragments()[0].bytes()).unwrap();
 
-        assert!(output.contains("HTML label words"));
+        for theme in ["light", "dark"] {
+            let (_, variant) = output
+                .split_once(&format!("data-merman-rustdoc-theme=\"{theme}\""))
+                .unwrap();
+            let (svg, _) = variant.split_once("</svg>").unwrap();
+            assert!(svg.contains("HTML label café"), "{theme}: {svg}");
+        }
         assert!(!output.contains("<foreignObject"));
     }
 
