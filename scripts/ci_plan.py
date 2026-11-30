@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan pull-request CI owners and aggregate their same-run results."""
+"""Plan CI owners and aggregate their same-run results."""
 
 from __future__ import annotations
 
@@ -36,6 +36,36 @@ OWNER_NAMES = (
 
 _ALL_OWNERS = frozenset(OWNER_NAMES)
 _CORE_OWNERS = frozenset({"core", "hygiene"})
+_GIT_OBJECT_ID = re.compile(r"[0-9a-f]{40}")
+_NULL_GIT_OBJECT_ID = "0" * 40
+
+# The Pages workflow contract checks these against pages-deploy.yml's push paths.
+_PAGES_DEPLOY_WORKFLOWS = frozenset({
+    ".github/workflows/pages-deploy.yml",
+    ".github/workflows/pages.yml",
+})
+_PAGES_DEPLOY_FILES = frozenset({
+    "Cargo.lock",
+    "Cargo.toml",
+    "THIRD_PARTY_NOTICES.md",
+    "distribution/tree-sitter-mermaid/tree-sitter-mermaid.wasm",
+    "distribution/tree-sitter-mermaid/queries/portable/highlights.scm",
+    "scripts/check-svg-safety-policy.mjs",
+    "scripts/generate-svg-safety-policy.mjs",
+    "scripts/svg-safety-policy.mjs",
+    "scripts/sync-release-legal-materials.py",
+    "tools/vscode-extension/src/preview-svg-safety-policy.ts",
+})
+_PAGES_DEPLOY_DIRECTORIES = (
+    "contracts/abi/",
+    "THIRD_PARTY_LICENSES/",
+    "crates/",
+    "platforms/web/",
+    "playground/",
+)
+_PAGES_DEPLOY_LICENSE_PREFIX = "LICENSE-"
+_PAGES_DEPLOY_PATH_LIMIT = 300
+
 _SVG_PARITY_CRATE_PREFIXES = (
     "crates/dugong/",
     "crates/dugong-graphlib/",
@@ -490,9 +520,12 @@ def plan_changes(changes: Sequence[Change], *, base: str, head: str) -> dict[str
     )
 
 
-def plan_repository_diff(repository: Path, base: str, head: str) -> dict[str, Any]:
-    """Resolve an exact Git diff, selecting every owner when Git cannot prove it."""
-
+def _repository_changes(
+    repository: Path, base: str, head: str, *, detect_renames: bool = True
+) -> list[Change]:
+    diff_options = (
+        ["--find-renames"] if detect_renames else ["--no-renames", "--ignore-submodules=none"]
+    )
     command = [
         "git",
         "-C",
@@ -500,7 +533,7 @@ def plan_repository_diff(repository: Path, base: str, head: str) -> dict[str, An
         "diff",
         "--name-status",
         "-z",
-        "--find-renames",
+        *diff_options,
         "--no-ext-diff",
         base,
         head,
@@ -509,20 +542,29 @@ def plan_repository_diff(repository: Path, base: str, head: str) -> dict[str, An
     try:
         completed = subprocess.run(command, check=False, capture_output=True)
     except OSError as exc:
-        return _fallback_plan(base, head, f"git diff failed to start: {exc}")
+        raise ValueError(f"git diff failed to start: {exc}") from exc
     if completed.returncode != 0:
         diagnostic = completed.stderr.decode("utf-8", "replace").strip()
         detail = f": {diagnostic}" if diagnostic else ""
-        return _fallback_plan(base, head, f"git diff failed with exit {completed.returncode}{detail}")
+        raise ValueError(f"git diff failed with exit {completed.returncode}{detail}")
     try:
-        changes = parse_name_status_z(completed.stdout)
+        return parse_name_status_z(completed.stdout)
     except ValueError as exc:
-        return _fallback_plan(base, head, f"git diff output was malformed: {exc}")
+        raise ValueError(f"git diff output was malformed: {exc}") from exc
+
+
+def plan_repository_diff(repository: Path, base: str, head: str) -> dict[str, Any]:
+    """Resolve an exact Git diff, selecting every owner when Git cannot prove it."""
+
+    try:
+        changes = _repository_changes(repository, base, head)
+    except ValueError as exc:
+        return _fallback_plan(base, head, str(exc))
     return plan_changes(changes, base=base, head=head)
 
 
 def plan_all(*, base: str, head: str, reason: str) -> dict[str, Any]:
-    """Select every owner for an explicit full lifecycle such as a main push."""
+    """Select every owner for a full lifecycle."""
 
     if not reason.strip():
         raise ValueError("full-plan reason must not be empty")
@@ -569,6 +611,85 @@ def plan_selected(
         fallback=False,
         fallback_reason=None,
         empty=False,
+    )
+
+
+def plan_push(repository: Path, base: str, head: str, *, event_path: Path) -> dict[str, Any]:
+    """Keep full push coverage unless the same source qualifies for Pages deployment."""
+
+    # Unknown revisions use the null ID in the full plan and cannot qualify for Pages.
+    base = base if _GIT_OBJECT_ID.fullmatch(base) else _NULL_GIT_OBJECT_ID
+    head = head if _GIT_OBJECT_ID.fullmatch(head) else _NULL_GIT_OBJECT_ID
+    if _pages_deploy_covers_push(repository, base, head, event_path):
+        return plan_selected(
+            base=base,
+            head=head,
+            selected=_ALL_OWNERS - {"web"},
+            reason="main push with Web verification in the Pages deployment workflow",
+            svg_parity=True,
+        )
+    return plan_all(base=base, head=head, reason="main push full lifecycle")
+
+
+def _pages_deploy_covers_push(repository: Path, base: str, head: str, event_path: Path) -> bool:
+    if base == head or _NULL_GIT_OBJECT_ID in (base, head):
+        return False
+    try:
+        event = json.loads(event_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    if (
+        not isinstance(event, dict)
+        or event.get("ref") != "refs/heads/main"
+        or event.get("before") != base
+        or event.get("after") != head
+        or any(event.get(flag) is not False for flag in ("forced", "created", "deleted"))
+    ):
+        return False
+
+    git = ["git", "-C", os.fspath(repository)]
+    try:
+        commits = subprocess.run(
+            [*git, "rev-parse", f"{base}^{{commit}}", f"{head}^{{commit}}"],
+            check=True,
+            capture_output=True,
+        ).stdout.splitlines()
+        if commits != [base.encode("ascii"), head.encode("ascii")]:
+            return False
+        subprocess.run(
+            [*git, "merge-base", "--is-ancestor", base, head], check=True, capture_output=True,
+        )
+        changes = _repository_changes(repository, base, head, detect_renames=False)
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return False
+    return _pages_deploy_matches(changes)
+
+
+def _pages_deploy_matches(changes: Sequence[Change]) -> bool:
+    # GitHub considers only the first 300 paths. Count both sides of any move.
+    if len(changes) > _PAGES_DEPLOY_PATH_LIMIT:
+        return False
+    matching: set[str] = set()
+    other: set[str] = set()
+    for change in changes:
+        if change.status not in {"A", "D", "M", "T"}:
+            return False
+        (path,) = change.paths
+        if path in _PAGES_DEPLOY_WORKFLOWS:
+            return False
+        if (
+            path in _PAGES_DEPLOY_FILES
+            or path.startswith(_PAGES_DEPLOY_DIRECTORIES)
+            or (path.startswith(_PAGES_DEPLOY_LICENSE_PREFIX) and "/" not in path)
+        ):
+            matching.add(change.status)
+        else:
+            other.add(change.status)
+    # Either name of a potential rename must match, unless another change proves the trigger.
+    return (
+        bool(matching & {"M", "T"})
+        or ("A" in matching and "D" not in other)
+        or ("D" in matching and "A" not in other)
     )
 
 
@@ -987,7 +1108,7 @@ def _validate_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
         raise GateError("planner output has an invalid schema")
     for field in ("base", "head"):
         revision = plan[field]
-        if not isinstance(revision, str) or re.fullmatch(r"[0-9a-f]{40}", revision) is None:
+        if not isinstance(revision, str) or _GIT_OBJECT_ID.fullmatch(revision) is None:
             raise GateError(f"planner {field} must be a full Git object ID")
 
     changes = plan["changes"]
@@ -1117,6 +1238,7 @@ def _build_parser() -> argparse.ArgumentParser:
     plan_parser.add_argument("--base", required=True)
     plan_parser.add_argument("--head", required=True)
     plan_parser.add_argument("--repository", type=Path, default=Path.cwd())
+    plan_parser.add_argument("--push-event", type=Path, help="GitHub push event payload")
     plan_parser.add_argument("--select-all", action="store_true")
     plan_parser.add_argument(
         "--select-svg-parity",
@@ -1146,7 +1268,11 @@ def main(argv: Iterable[str] | None = None) -> int:
             raise SystemExit("--select-all and --select-owner are mutually exclusive")
         if args.select_svg_parity and not (args.select_all or args.select_owner):
             raise SystemExit("--select-svg-parity requires an explicit owner lifecycle")
-        if args.select_all:
+        if args.push_event is not None:
+            if args.select_all or args.select_owner:
+                raise SystemExit("--push-event is mutually exclusive with explicit owner selection")
+            plan = plan_push(args.repository, args.base, args.head, event_path=args.push_event)
+        elif args.select_all:
             plan = plan_all(base=args.base, head=args.head, reason=args.reason)
         elif args.select_owner:
             plan = plan_selected(

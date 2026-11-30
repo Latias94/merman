@@ -208,12 +208,15 @@ separate comment-writing job.
 
 Reusable owner workflows do not start independent pull-request runs. The central orchestrator calls
 them after classification, so one owner executes once and its result is available directly to
-`pr-gate`. Main pushes still select every owner. A weekly and manually dispatchable core safety-net
-run executes the full workspace on Linux, macOS, and Windows; routine pull requests and main pushes keep the full
-Linux suite while host runners compile the workspace and run focused filesystem, process, FFI, and
-ELK stack-safety contracts. The historical KTD23 retirement authorization and its dedicated
-commands were removed with their witness. Current checks cover native preset colors, theme
-rendering, and font boundaries. Only pull-request and merge-queue
+`pr-gate`. Pushes select the full owner set subject to the
+[Pages Web build rule](#github-pages-and-playground).
+
+A weekly and manually dispatchable core safety-net run executes the full workspace on Linux, macOS,
+and Windows. Routine pull requests and main pushes keep the full Linux suite while host runners
+compile the workspace and run focused filesystem, process, FFI, and ELK stack-safety contracts.
+The historical KTD23 retirement authorization and its dedicated commands were removed with their
+witness. Current checks cover native preset colors, theme rendering, and font boundaries. Only
+pull-request and merge-queue
 runs emit the required `pr-gate` status name;
 push, schedule, and manual lifecycles use event-specific gate names so their results cannot satisfy
 the pull-request check by identity collision.
@@ -391,7 +394,15 @@ standard Web package group for package smoke, size reports, and the installed br
 The same producer builds an additional full WASM with `layout-shoal`. The Playground job assembles
 that variant after qualifying the standard packages, verifies its provenance, and tests the
 resulting site. Generated-source freshness remains owned by the central CI workflow for pull
-requests. A main-branch or manual Pages deployment repeats the deployable browser projections.
+requests. The independent Pages workflow runs the deployable browser projections on matching pushes
+and manual deployment runs.
+
+For an ordinary fast-forward push to `main`, CI leaves Web verification to that Pages run when the
+event's before and after commits produce a two-point diff of at most 300 paths with a definite
+match for the Pages path filter. CI counts both paths of a move and keeps the Web owner when a
+rename across the filter makes the match uncertain or when either Pages workflow changes. Other
+push owners still report through `push-gate`. Pushes without this evidence, including pushes to
+`master`, use the full CI owner set.
 
 Web and Playground WASM sizes are reported without byte ceilings. Package provenance, capability
 identity, package smoke, and browser tests remain required. Typst publication owns its separate
@@ -399,10 +410,10 @@ artifact size budgets.
 Playground engine and bootstrap bundles also have no build-time size caps; byte-length and digest
 identity, CSP, export ownership and runtime transport resource limits remain enforced.
 
-Pull requests build and test the site but do not deploy it. Main-branch runs upload the same tested
-`playground/dist` directory to GitHub Pages. Chromium exercises the full browser suite; Firefox and
-WebKit retain focused smoke coverage because browser-specific loading and worker failures are a
-user-visible contract rather than a duplicate source-level test.
+Pull requests and merge-queue runs aggregate selected Web checks in the same `pr-gate` run. The
+independent Pages workflow uploads the tested `playground/dist` directory to GitHub Pages. Chromium
+exercises the full browser suite. Firefox and WebKit retain focused smoke coverage for
+browser-specific loading and worker behavior.
 
 Mobile interaction coverage also checks shared links that initially show Preview: neither Code nor
 Config mounts an editor before the workspace becomes visible. Opening Editor or widening the page

@@ -8,16 +8,82 @@ from pathlib import Path
 import unittest
 
 try:
+    from scripts import ci_plan
     from scripts.test_release_workflow_security import workflow_job
 except ModuleNotFoundError:
+    import ci_plan
     from test_release_workflow_security import workflow_job
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = ROOT / ".github" / "workflows" / "pages.yml"
+PAGES_DEPLOY = PAGES.with_name("pages-deploy.yml")
 
 
 class PagesWorkflowTests(unittest.TestCase):
+    def test_push_planner_uses_the_deployment_path_filter(self) -> None:
+        deployment = PAGES_DEPLOY.read_text(encoding="utf-8")
+        push = deployment.split("\n  push:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0]
+        branches, paths = push.split("\n    paths:\n", 1)
+        self.assertIn("      - main", branches.splitlines())
+        self.assertCountEqual(
+            [json.loads(line.removeprefix("      - ")) for line in paths.splitlines()],
+            [
+                *ci_plan._PAGES_DEPLOY_WORKFLOWS,
+                *ci_plan._PAGES_DEPLOY_FILES,
+                *(f"{directory}**" for directory in ci_plan._PAGES_DEPLOY_DIRECTORIES),
+                f"{ci_plan._PAGES_DEPLOY_LICENSE_PREFIX}*",
+            ],
+        )
+
+    def test_push_matching_uses_exact_files_and_anchored_prefixes(self) -> None:
+        for path, matched in (
+            ("LICENSE-APACHE", True),
+            ("LICENSE-source/file.md", False),
+            ("docs/LICENSE-APACHE", False),
+            ("crates/example/src/lib.rs", True),
+            ("crates-example/src/lib.rs", False),
+            ("distribution/tree-sitter-mermaid/queries/portable/highlights.scm", True),
+            ("distribution/tree-sitter-mermaid/queries/portable/tags.scm", False),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(ci_plan._pages_deploy_matches([ci_plan.Change("M", (path,))]), matched)
+
+    def test_push_matching_keeps_ci_web_if_either_pages_workflow_changes(self) -> None:
+        matching = ci_plan.Change("M", ("crates/merman-core/src/lib.rs",))
+        for workflow in ("pages-deploy.yml", "pages.yml"):
+            for status in ("A", "M", "D", "T"):
+                with self.subTest(workflow=workflow, status=status):
+                    self.assertFalse(ci_plan._pages_deploy_matches([
+                        matching,
+                        ci_plan.Change(status, (f".github/workflows/{workflow}",)),
+                    ]))
+
+    def test_only_push_uses_pages_deduplication_and_web_stays_in_the_same_run_gate(self) -> None:
+        ci = PAGES.with_name("ci.yml").read_text(encoding="utf-8")
+        planner = workflow_job(ci, "ci-plan")
+        push = planner.split("\n            push)\n", 1)[1].split(";;", 1)[0]
+        self.assertIn("PUSH_BASE_SHA: ${{ github.event.before }}", planner)
+        self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", planner)
+        self.assertIn('base="$PUSH_BASE_SHA"', push)
+        self.assertIn('head="$PUSH_HEAD_SHA"', push)
+        self.assertIn('extra=(--push-event "${GITHUB_EVENT_PATH:-}")', push)
+        self.assertEqual(planner.count("--push-event"), 1)
+        for selector in ("web", "owners"):
+            self.assertIn(f"{selector}: ${{{{ steps.plan.outputs.{selector} }}}}", planner)
+
+        web = workflow_job(ci, "web-owner")
+        self.assertIn("needs: ci-plan", web)
+        self.assertIn("if: ${{ needs.ci-plan.outputs.web == 'true' }}", web)
+        self.assertIn("uses: ./.github/workflows/pages.yml", web)
+        self.assertIn("ci_only: true", web)
+        gate = workflow_job(ci, "pr-gate")
+        self.assertIn("      - web-owner\n", gate)
+        self.assertIn(
+            '"web-owner":{"owner":"web","required":true,"result":"${{ needs.web-owner.result }}"}',
+            gate,
+        )
+
     def test_web_and_size_tool_builds_can_start_in_parallel(self) -> None:
         text = PAGES.read_text(encoding="utf-8")
         web = workflow_job(text, "web-package")
@@ -119,12 +185,14 @@ class PagesWorkflowTests(unittest.TestCase):
             "npm run test:browser:chromium:desktop:built --prefix playground",
         ):
             self.assertIn(command, browser)
+            self.assertLess(browser.index(command), browser.index("actions/upload-pages-artifact@"))
         self.assertIn("targets: wasm32-unknown-unknown", browser)
         self.assertIn("cargo install wasm-pack --version 0.15.1 --locked", browser)
         self.assertIn("if: failure()", browser)
         self.assertIn("playground/playwright-report", browser)
         self.assertIn("playground/test-results", browser)
         self.assertIn("uses: actions/upload-pages-artifact@v5.0.0", browser)
+        self.assertIn("path: playground/dist", browser)
         self.assertNotIn("continue-on-error:", text)
         tools = workflow_job(text, "size-tool")
         for command in (
@@ -139,8 +207,11 @@ class PagesWorkflowTests(unittest.TestCase):
             self.assertIn(f"target/release/xtask {command}", tools)
         self.assertIn('node-version: "26.13.0"', tools)
         self.assertIn("if: github.event_name != 'pull_request' && inputs.ci_only != true", tools)
-        deployment = (PAGES.parent / "pages-deploy.yml").read_text(encoding="utf-8")
-        self.assertIn("uses: ./.github/workflows/pages.yml", workflow_job(deployment, "build"))
+        deployment = PAGES_DEPLOY.read_text(encoding="utf-8")
+        self.assertIn("\n  workflow_dispatch:\n", deployment)
+        build = workflow_job(deployment, "build")
+        self.assertIn("uses: ./.github/workflows/pages.yml", build)
+        self.assertIn("ci_only: false", build)
         self.assertIn("needs: build", workflow_job(deployment, "deploy"))
 
     def test_only_deployable_pages_require_render_parity_for_the_size_tool(self) -> None:

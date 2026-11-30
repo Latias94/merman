@@ -933,11 +933,11 @@ class PlannerTests(unittest.TestCase):
         encoded = json.dumps(plan, separators=(",", ":"), sort_keys=True)
         self.assertNotIn("\n", encoded)
 
-    def test_main_push_plan_selects_every_owner_and_svg_parity(self) -> None:
+    def test_full_lifecycle_selects_every_owner_and_svg_parity(self) -> None:
         plan = plan_all(
             base="a" * 40,
             head="b" * 40,
-            reason="main push full lifecycle",
+            reason="manual full owner verification",
         )
 
         self.assertEqual(plan["owners"], {name: True for name in OWNER_NAMES})
@@ -1027,6 +1027,169 @@ class PlannerTests(unittest.TestCase):
                 reason="invalid isolated selector",
                 svg_parity=True,
             )
+
+
+class PushPlannerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.repository = Path(temporary.name)
+        self.event_path = self.repository / ".git/push.json"
+        self.git("init", "-q", "--initial-branch=main")
+        self.git("config", "user.name", "CI Test")
+        self.git("config", "user.email", "ci@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.write("LICENSE-APACHE", "license\n")
+        self.write("docs/old.md", "docs\n")
+        self.write("playground/old.html", "playground\n")
+        self.base = self.commit("base")
+
+    def git(self, *arguments: str) -> str:
+        return subprocess.run(
+            ["git", "-C", self.repository, *arguments],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def write(self, path: str, content: str = "changed\n") -> None:
+        target = self.repository / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    def commit(self, message: str) -> str:
+        self.git("add", "--all")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+    def write_event(self, base: str, head: str, **overrides: object) -> None:
+        event = {
+            "ref": "refs/heads/main", "before": base, "after": head,
+            "forced": False, "created": False, "deleted": False,
+            **overrides,
+        }
+        self.event_path.write_text(json.dumps(event), encoding="utf-8")
+
+    def plan_push(self, base: str, head: str) -> dict:
+        return _validate_plan(ci_plan_module.plan_push(
+            self.repository, base, head, event_path=self.event_path,
+        ))
+
+    def assert_web_selection(self, plan: dict, web: bool) -> None:
+        self.assertEqual(plan["owners"], {name: name != "web" or web for name in OWNER_NAMES})
+        self.assertTrue(plan["svg_parity"])
+
+    def test_push_cli_uses_both_event_endpoints_and_deduplicates_only_web(self) -> None:
+        self.write("playground/old.html")
+        middle = self.commit("change Playground")
+        self.write("docs/old.md")
+        head = self.commit("change docs")
+        self.write_event(self.base, head)
+        github_output = self.repository / ".git/github-output"
+        stdout = StringIO()
+        with redirect_stdout(stdout):
+            result = main([
+                "plan", "--base", self.base, "--head", head, "--repository", str(self.repository),
+                "--push-event", str(self.event_path), "--github-output", str(github_output),
+            ])
+        self.assertEqual(result, 0)
+        plan = json.loads(stdout.getvalue())
+        self.assertEqual((plan["base"], plan["head"]), (self.base, head))
+        self.assert_web_selection(plan, False)
+        outputs = dict(
+            line.split("=", 1) for line in github_output.read_text(encoding="utf-8").splitlines()
+        )
+        self.assertEqual(outputs["web"], "false")
+        self.assertEqual(json.loads(outputs["owners"]), plan["owners"])
+        jobs = {
+            f"{owner}-owner": {
+                "owner": owner, "required": True, "result": "success" if selected else "skipped",
+            }
+            for owner, selected in plan["owners"].items()
+        }
+        self.assertEqual(evaluate_gate(plan["owners"], jobs)["skipped"], ["web-owner"])
+
+        self.write_event(middle, head)
+        self.assert_web_selection(self.plan_push(middle, head), True)
+        self.write("scripts/npm-command.mjs")
+        scripts_head = self.commit("change a Web CI input outside the deploy filter")
+        self.write_event(head, scripts_head)
+        self.assert_web_selection(self.plan_push(head, scripts_head), True)
+
+    def test_push_counts_every_unfolded_changed_path_before_matching(self) -> None:
+        self.write("playground/old.html")
+        for index in range(299):
+            self.write(f"docs/change-{index}.md")
+        head = self.commit("change 300 paths")
+        self.write_event(self.base, head)
+        self.assert_web_selection(self.plan_push(self.base, head), False)
+
+        self.write("playground/old.html", "playground\n")
+        self.git("mv", "playground/old.html", "playground/new.html")
+        head = self.commit("move Playground path within the filter")
+        self.write_event(self.base, head)
+        self.assert_web_selection(self.plan_push(self.base, head), True)
+
+    def test_push_requires_a_match_regardless_of_rename_pairing(self) -> None:
+        previous = self.base
+        for old, new, independent_match, web in (
+            ("playground/old.html", "docs/moved.html", False, True),
+            ("docs/moved.html", "playground/moved.html", False, True),
+            ("playground/moved.html", "playground/final.html", False, False),
+            ("playground/final.html", "docs/final.html", True, False),
+        ):
+            with self.subTest(old=old, new=new):
+                self.git("mv", old, new)
+                if independent_match:
+                    self.write("LICENSE-APACHE")
+                head = self.commit(f"move {old}")
+                self.write_event(previous, head)
+                self.assert_web_selection(self.plan_push(previous, head), web)
+                previous = head
+
+    def test_push_requires_ordinary_main_event_with_explicit_false_flags(self) -> None:
+        self.write("playground/old.html")
+        head = self.commit("change Playground")
+        for field, value in (
+            ("ref", "refs/heads/master"), ("ref", "refs/tags/main"),
+            ("forced", True), ("created", True), ("deleted", True),
+            ("forced", "false"), ("created", None), ("deleted", 0),
+            ("before", head), ("after", self.base),
+        ):
+            with self.subTest(field=field, value=value):
+                self.write_event(self.base, head, **{field: value})
+                self.assert_web_selection(self.plan_push(self.base, head), True)
+
+        self.write_event(self.base, head)
+        event = json.loads(self.event_path.read_text(encoding="utf-8"))
+        del event["deleted"]
+        for payload in (json.dumps(event), "{", "[]"):
+            with self.subTest(payload=payload):
+                self.event_path.write_text(payload, encoding="utf-8")
+                self.assert_web_selection(self.plan_push(self.base, head), True)
+        self.event_path.unlink()
+        self.assert_web_selection(self.plan_push(self.base, head), True)
+
+    def test_push_requires_nonzero_full_commit_ids_and_fast_forward(self) -> None:
+        self.write("playground/old.html")
+        head = self.commit("change Playground")
+        self.git("-c", "tag.gpgSign=false", "tag", "-am", "base tag", "base-tag", self.base)
+        tag = self.git("rev-parse", "base-tag")
+        for base, after in (
+            ("", head), (self.base[:8], head), (self.base, "HEAD"),
+            ("0" * 40, head), (self.base, "0" * 40), ("9" * 40, head),
+            (self.base, "9" * 40), (head, head), (head, self.base), (tag, head),
+        ):
+            with self.subTest(base=base, after=after):
+                self.write_event(base, after)
+                self.assert_web_selection(self.plan_push(base, after), True)
+
+    def test_push_keeps_web_if_the_git_diff_cannot_be_parsed(self) -> None:
+        self.write("playground/old.html")
+        head = self.commit("change Playground")
+        self.write_event(self.base, head)
+        with patch.object(ci_plan_module, "parse_name_status_z", side_effect=ValueError("malformed diff")):
+            self.assert_web_selection(self.plan_push(self.base, head), True)
 
 
 class TreeSitterWindowsWorkflowTests(unittest.TestCase):

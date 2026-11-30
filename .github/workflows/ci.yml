@@ -83,7 +83,7 @@ jobs:
             push)
               base="$PUSH_BASE_SHA"
               head="$PUSH_HEAD_SHA"
-              extra=(--select-all --reason "main push full lifecycle")
+              extra=(--push-event "${GITHUB_EVENT_PATH:-}")
               ;;
             schedule|workflow_dispatch)
               base="$PUSH_HEAD_SHA"
