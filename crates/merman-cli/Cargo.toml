@@ -274,7 +274,6 @@ svg = [
     "dep:atomic-write-file",
     "dep:ctrlc",
     "dep:same-file",
-    "dep:merman-markup",
     "merman/svg",
 ]
 native-fonts = ["svg", "merman/native-fonts"]
@@ -340,7 +339,6 @@ rayon = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-merman-markup = { workspace = true, optional = true, features = ["color"] }
 same-file = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 similar = { workspace = true, optional = true }

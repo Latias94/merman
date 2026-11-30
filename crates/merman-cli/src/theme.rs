@@ -83,11 +83,8 @@ pub(crate) fn validate_bare_document_name(
 
 #[cfg(feature = "svg")]
 pub(crate) fn parse_background(value: &str) -> Result<Color, String> {
-    let [r, g, b, a] = merman_markup::theme_color::ThemeColor::parse(value.trim())
-        .map_err(|_| "expected a CSS color or 'transparent'".to_owned())?
-        .rgba_channels()
-        .to_rgba8();
-    Ok(Color::rgba(r, g, b, a))
+    merman::theme::parse_css_color(value)
+        .ok_or_else(|| "expected a CSS color or 'transparent'".to_owned())
 }
 
 pub(crate) fn prepare(

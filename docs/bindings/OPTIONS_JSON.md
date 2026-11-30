@@ -161,7 +161,7 @@ Every field is optional.
 | `fixed_unix_millis` | integer or null | selected policy instant | Exact Unix milliseconds in JavaScript Date's inclusive range `[-8640000000000000, 8640000000000000]`. Derives the local date through the selected time zone and preserves time of day. Cannot be combined with a non-null `fixed_today`. |
 | `fixed_local_offset_minutes` | integer | selected policy time zone | Replaces the selected policy's time-zone rules with one fixed offset in minutes. The deterministic policy otherwise uses UTC; the native policy uses discovered system time-zone rules. |
 | `theme` | string, object, or null | none | Native preset ID, Theme v2 document, or a selection object. `none` or null clears it. |
-| `background` | string or null | none | Graphical canvas base color in hex or `transparent`. |
+| `background` | string or null | none | Solid CSS color for the graphical canvas base. |
 | `export_matte` | string or null | target default | Opaque matte for PNG, JPEG, or PDF. |
 | `site_config` | object | defaults | Mermaid site configuration merged onto the pinned Mermaid defaults before diagram directives are applied. |
 | `parse` | object | defaults | Parse behavior. |
@@ -365,7 +365,7 @@ selection supplied at preparation, pass a new selection to replace it for one ou
 `"none"` or `null` to clear it. Redraws reuse the frozen parse configuration and runtime policy and
 stay within the original resource ceiling.
 
-The top-level `background` replaces the graphical canvas base. It accepts `#RRGGBB`, `#RRGGBBAA`, or `transparent`. Theme textures remain visible over paint with nonzero opacity. A fully transparent background suppresses them. The top-level `export_matte` accepts an opaque hex color and selects the raster matte or PDF page paint. For terminal output, `ascii.theme` takes precedence over colors projected from the native theme. Color projection takes effect in `truecolor` and `ansi256` modes.
+The top-level `background` replaces the graphical canvas base. It accepts solid CSS colors in hex, RGB(A), HSL(A), and keyword forms, including `transparent`. Theme textures remain visible over paint with nonzero opacity. A fully transparent background suppresses them. The top-level `export_matte` accepts the same solid color forms with full opacity and selects the raster matte or PDF page paint. For terminal output, `ascii.theme` takes precedence over colors projected from the native theme. Color projection takes effect in `truecolor` and `ansi256` modes.
 
 ### Theme authoring operations
 

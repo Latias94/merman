@@ -15,7 +15,7 @@ use crate::viewport::parse_root_svg_metadata;
 use crate::{
     EmbeddedImageLimit, EmbeddedImagePlan, ExportError, ExportFontPlan, ExportRgbaColor,
     ParsedExportSvg, Result, SvgConversionLimits, SvgConversionPlan, SvgExportFonts,
-    parse_export_color, parse_svg_tree,
+    parse_svg_tree,
 };
 #[cfg(feature = "native-fonts")]
 use crate::{NativeFontContext, NativeFontError};
@@ -398,9 +398,8 @@ fn prepare_pdf_on_backend_stack(
     let page_paint = options
         .page_paint
         .as_deref()
-        .map(parse_export_color)
-        .transpose()
-        .map_err(|_| ExportError::InvalidPdfPagePaint)?;
+        .map(|text| ExportRgbaColor::parse(text).ok_or(ExportError::InvalidPdfPagePaint))
+        .transpose()?;
     let data_plan = plan_embedded_data_resource_bytes(
         svg.inline_raster_sources(),
         options.embedded_image_limit,
