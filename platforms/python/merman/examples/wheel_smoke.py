@@ -135,13 +135,12 @@ def _execute_theme_operation(
     return result
 
 
-def _resolve_theme(client, document: dict | str, **options) -> dict:
-    request = json.dumps({"document": document, **options})
-    return json.loads(bytes(_execute_theme_operation(client, "resolve-theme", request).data))
-
-
 def assert_theme_v2(api) -> None:
     """Validate authoring and rendering through the installed native library."""
+    from importlib.resources import files
+    from merman.theme import export_theme_preset, resolve_theme
+
+    require(files("merman.theme").joinpath("py.typed").is_file(), "theme typing marker is missing")
     engine = merman.MermanEngine('{"theme":"studio"}', None)
     try:
         catalog = json.loads(api.theme_catalog_json())
@@ -164,26 +163,27 @@ def assert_theme_v2(api) -> None:
         for name, client in (("one-shot", api), ("reusable", engine)):
             exported = _execute_theme_operation(client, "export-theme-preset", studio["id"])
             text = bytes(exported.data).decode("utf-8")
-            document = json.loads(text)
+            document = export_theme_preset(client, studio["id"])
             require(
                 exported.media_type == "application/json"
+                and document == json.loads(text)
                 and document["schema_version"] == 2
                 and document["id"] == studio["id"]
                 and set(document["appearances"]) == {"light", "dark"},
                 f"{name} did not export the editable preset",
             )
-            result = _resolve_theme(client, document, appearance="dark")
+            result = resolve_theme(client, document, appearance="dark")
             require(
                 result["ok"] and result["resolved"]["appearance"] == "dark"
                 and isinstance(result["notices"], list)
-                and result == _resolve_theme(client, text, appearance="dark"),
+                and result == resolve_theme(client, text, appearance="dark"),
                 f"{name} could not resolve both document forms: {result}",
             )
             for raw, column, path, message in (
                 ('{\n  "schema_version": 2,\n  "extends": ]\n}', 14, "extends", "expected value"),
                 ('{\n  "schema_version": 2,\n  "schema_version": 2\n}', 18, ".", "duplicate key"),
             ):
-                diagnostic = _resolve_theme(client, raw)
+                diagnostic = resolve_theme(client, raw)
                 require(
                     diagnostic["ok"] is False and diagnostic["line"] == 3
                     and diagnostic["column"] == column and diagnostic["path"] == path
@@ -195,7 +195,7 @@ def assert_theme_v2(api) -> None:
                 "schema_version": 2, "extends": studio["id"],
                 "roles": {"text.primary": "#FFFFFF"},
             }
-            fixed = _resolve_theme(client, custom, auto_fix_contrast=True)
+            fixed = resolve_theme(client, custom, auto_fix_contrast=True)
             require(
                 fixed["ok"] and any(
                     notice["kind"] == "contrast_adjusted" and notice["foreground"] == "text.primary"
