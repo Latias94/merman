@@ -120,7 +120,11 @@ impl CliApp {
             mut execution,
         } = self;
         let error_output = error_output_mode(&process.args);
-        let cli = match parse_cli(&process.args) {
+        let cli = match parse_cli(
+            &process.args,
+            #[cfg(feature = "svg")]
+            process.stdin_is_terminal,
+        ) {
             Ok(cli) => cli,
             Err(error) => {
                 return print_clap_error(error, &execution.stdout, &execution.stderr, error_output);
@@ -347,13 +351,30 @@ pub(crate) fn completion_script(shell: clap_complete::aot::Shell) -> Vec<u8> {
     output
 }
 
-fn parse_cli(args: &[OsString]) -> Result<Cli, clap::Error> {
+fn parse_cli(
+    args: &[OsString],
+    #[cfg(feature = "svg")] stdin_is_terminal: bool,
+) -> Result<Cli, clap::Error> {
     let mut command = cli_command();
     let normalized_args = root_mmdc_compatibility_args(&command, args);
     let root_mmdc_compatibility = normalized_args.is_some();
     let parse_args = normalized_args.as_deref().unwrap_or(args);
     match command.try_get_matches_from_mut(parse_args) {
-        Ok(mut matches) => Cli::from_arg_matches_mut(&mut matches),
+        Ok(mut matches) => {
+            let cli = Cli::from_arg_matches_mut(&mut matches)?;
+            #[cfg(feature = "svg")]
+            if root_mmdc_compatibility
+                && stdin_is_terminal
+                && matches!(&cli.command, RawCommand::Mmdc(args) if args.input_file.is_none())
+            {
+                return Err(clap::Error::raw(
+                    ErrorKind::MissingRequiredArgument,
+                    "root-level mmdc options require `-i INPUT` when stdin is a terminal. Use `-i -` to read stdin or `merman-cli render INPUT` for native rendering.",
+                )
+                .with_cmd(&command));
+            }
+            Ok(cli)
+        }
         Err(error) => {
             if let Some(argument) = superseded_resource_flag(error.kind(), args) {
                 return Err(clap::Error::raw(
@@ -981,6 +1002,45 @@ mod tests {
         assert_eq!(app.execute(), ExitCode::from(2));
         assert!(bytes(&stdout_bytes).is_empty());
         assert!(bytes(&stderr_bytes).contains("unexpected argument"));
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn root_mmdc_options_do_not_wait_for_implicit_terminal_input() {
+        for args in [&["--theme", "dark"][..], &["-q"], &["--format", "svg"]] {
+            let reads = Arc::new(AtomicUsize::new(0));
+            let (stdout, stdout_bytes) = capture();
+            let (stderr, stderr_bytes) = capture();
+            let app = CliApp {
+                process: snapshot(args, Ok(PathBuf::from(".")), true),
+                execution: execution(
+                    CountingReader {
+                        reads: Arc::clone(&reads),
+                        source: Cursor::new(Vec::new()),
+                    },
+                    stdout,
+                    stderr,
+                ),
+            };
+            assert_eq!(app.execute(), ExitCode::from(2), "{args:?}");
+            assert_eq!(reads.load(Ordering::SeqCst), 0, "{args:?}");
+            assert!(bytes(&stdout_bytes).is_empty(), "{args:?}");
+            assert!(
+                bytes(&stderr_bytes).contains("require `-i INPUT`"),
+                "{args:?}"
+            );
+        }
+        for (args, terminal) in [
+            (&["merman-cli", "-q"][..], false),
+            (&["merman-cli", "-q", "-i", "-"][..], true),
+            (&["merman-cli", "mmdc", "-q"][..], true),
+        ] {
+            let args: Vec<_> = args.iter().copied().map(OsString::from).collect();
+            assert!(matches!(
+                parse_cli(&args, terminal).unwrap().command,
+                RawCommand::Mmdc(_)
+            ));
+        }
     }
 
     #[test]

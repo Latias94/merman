@@ -379,7 +379,7 @@ Root-level render flags no longer belong to the advertised command tree. Keeping
 | `merman-cli render diagram.mmd -e png` | `merman-cli render diagram.mmd -f png` |
 | `merman-cli batch README.md -e png` | `merman-cli batch README.md -f png` |
 
-An invocation whose first argument is an option owned by `mmdc`, such as `-i` or `--input`, is permanently forwarded to the same parser and execution path as `merman-cli mmdc`. This silent compatibility alias is intentionally absent from help and completions. Explicit `merman-cli mmdc` remains the preferred compatibility spelling because it makes the selected contract visible to readers and tooling.
+An invocation whose first argument is an option owned by `mmdc`, such as `-i` or `--input`, is forwarded to the same parser and execution path as `merman-cli mmdc`. When stdin is a terminal, the root alias requires `-i INPUT` or an explicit `-i -`. This silent compatibility alias is intentionally absent from help and completions. Explicit `merman-cli mmdc` remains the preferred compatibility spelling because it makes the selected contract visible to readers and tooling.
 
 Bare root inputs and native-only root options exit `2` with a targeted message pointing to `mmdc`, `render`, and `batch`. New scripts should choose an explicit subcommand.
 
