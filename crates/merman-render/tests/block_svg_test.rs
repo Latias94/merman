@@ -85,6 +85,49 @@ fn native_theme_v2_block_preserves_authored_fill_and_marker_references() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_block_adapts_leaf_and_composite_text_to_authored_opaque_fills() {
+    for html in [true, false] {
+        let source = format!(
+            "---\nconfig:\n  layout: shoal\n  htmlLabels: {html}\n---\n\
+            block\nblock:Panel[\"Panel\"]\nDirect[\"Direct\"] Assigned[\"Assigned\"] Explicit[\"Explicit\"] Partial[\"Partial\"]\nend\n\
+            classDef navy fill:#101827;\nclass Assigned navy\n\
+            style Panel fill:#0f172a\nstyle Direct fill:#0f172a\nstyle Explicit fill:#0f172a,color:#fbbf24\n\
+            style Partial fill:#0f172a,fill-opacity:0.2\n",
+        );
+        let svg = render_block_svg_from_text(&source);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let style_of = |id| {
+            let node = document
+                .descendants()
+                .find(|node| node.attribute("data-id") == Some(id))
+                .unwrap();
+            node.descendants().find_map(|child| {
+                if child.has_tag_name(if html { "span" } else { "text" }) {
+                    child.attribute("style")
+                } else {
+                    None
+                }
+            })
+        };
+        let property = if html { "color" } else { "fill" };
+        for id in ["Panel", "Direct", "Assigned"] {
+            let style = style_of(id).unwrap_or_default();
+            assert!(
+                style.contains(&format!("{property}:#FFFFFF !important")),
+                "{id}: {style:?}"
+            );
+        }
+        assert!(
+            style_of("Explicit")
+                .unwrap_or_default()
+                .contains(&format!("{property}:#fbbf24"))
+        );
+        assert!(!style_of("Partial").unwrap_or_default().contains("#FFFFFF"));
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_block_paints_double_circle_opacity_once_and_keeps_definition_ids_unique() {
     let source = r#"---
 config:

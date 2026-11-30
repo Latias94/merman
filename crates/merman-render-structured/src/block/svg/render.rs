@@ -26,7 +26,10 @@ use merman_render_core::{
     xml::{escape_attr, escape_attr_into},
 };
 #[cfg(feature = "layout-shoal")]
-use merman_render_core::{svg_output::cutout, theme_svg::edge_label_background::literal_fill};
+use merman_render_core::{
+    svg_output::cutout,
+    theme_svg::edge_label_background::{literal_fill, text_ink_style},
+};
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::Color;
 use merman_theme_contract::v2::EdgeStyle;
@@ -586,6 +589,11 @@ pub fn render_block_diagram_svg_model_with_theme(
     );
     let node_theme = typography_theme.css_binding();
     #[cfg(feature = "layout-shoal")]
+    let default_node_ink = options
+        .shoal
+        .then(|| literal_fill(&node_theme.node_text_color))
+        .flatten();
+    #[cfg(feature = "layout-shoal")]
     let cutout_labels =
         options.shoal && typography_theme.transparent_edge_labels(options.canvas_background);
     #[cfg(not(feature = "layout-shoal"))]
@@ -726,6 +734,22 @@ pub fn render_block_diagram_svg_model_with_theme(
         let node_text_style = &binding.text_style;
         let node_svg_text_style = &binding.svg_text_style;
         let node_div_style_prefix = &binding.div_style_prefix;
+        #[cfg(feature = "layout-shoal")]
+        let (adaptive_html, adaptive_svg);
+        #[cfg(feature = "layout-shoal")]
+        let (node_text_style, node_svg_text_style) = if let Some(ink) = default_node_ink {
+            let ink =
+                binding.adaptive_ink(ink, node.classes, &model.class_defs, options.work_meter)?;
+            if html_labels {
+                adaptive_html = text_ink_style(node_text_style, ink, true);
+                (adaptive_html.as_ref(), node_svg_text_style.as_str())
+            } else {
+                adaptive_svg = text_ink_style(node_svg_text_style, ink, false);
+                (node_text_style.as_str(), adaptive_svg.as_ref())
+            }
+        } else {
+            (node_text_style.as_str(), node_svg_text_style.as_str())
+        };
 
         let geometry =
             shape_geometries_by_id
