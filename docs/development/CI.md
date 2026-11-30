@@ -365,7 +365,8 @@ case and font byte for byte. Changes to the corpus, the audit tools, and their R
 `core` through the CI planner. The hygiene job runs the Python audit contracts.
 
 The runner measures root `viewBox` widths against the manifest's `--fit-width` targets. Hard
-limits are 420 units for Flowchart `S41` and `W8_05`, Architecture `S44` and `S92`, and Requirement `S117`,
+limits are 420 units for Flowchart `S41` and `W8_05`, Architecture `S44` and `S92`, and Requirement
+`S117` and `W8_13`,
 480 units for C4 `S42`, and 500 units for Flowchart `S106`. Cases marked `fit_width_best_effort`
 record overflow and still run the SVG audit. Each trusted-native SVG must also meet the
 `required_coverage` minima declared for its case. The `S80a`/`S80b` continuity witness checks the

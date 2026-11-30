@@ -124,44 +124,40 @@ pub(super) fn layout(
         measured_edges.push(edge);
     }
 
-    let solve = |graph: &MeasuredGraph,
-                 nodes: &indexmap::IndexMap<_, _>,
-                 work: &mut OperationLayoutWorkControl| {
-        placement::solve(
-            graph,
-            nodes
-                .keys()
-                .map(|id: &std::borrow::Cow<'_, str>| id.as_ref()),
-            std::iter::empty(),
-            execution,
-            placement::Constraints {
-                allow_turn: true,
-                capture_ranks: fit_execution.is_some(),
-                viewport_x_outset,
-                ..Default::default()
-            },
-            work,
-        )
-    };
-    let (mut solved, mut placement) = solve(&graph, &nodes, &mut work)?;
+    let fit = (fit_execution.is_some(), viewport_x_outset);
+    let (mut solved, mut placement) = solve(
+        &graph,
+        nodes.keys().map(AsRef::as_ref),
+        execution,
+        fit,
+        &mut work,
+    )?;
     if let Some(execution) = fit_execution {
         let width = (execution.container_width - 2.0 * viewport_x_outset).max(1.0);
-        let caps = crowded_rank_widths(&solved, width, &mut work)?;
-        let mut trial = Vec::new();
-        trial
-            .try_reserve_exact(caps.len())
-            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
-        for (index, cap) in caps {
-            if let Some(measured) =
-                nodes[index].fit_shoal_width(cap, text_measurer, &styles, work_meter)?
-            {
-                let (node, profile) = project_node(index, measured.width, measured.height);
-                let old_node = std::mem::replace(&mut graph.nodes[index], node);
-                trial.push((index, old_node, measured, profile));
+        // Reflow can change the routes and expose a caption outside the card span. Allow
+        // a second pass to account for that measured overhang, keeping only narrower results.
+        for _ in 0..2 {
+            let caps = crowded_rank_widths(&solved, width, &mut work)?;
+            let mut trial = work.try_vec_with_capacity(caps.len())?;
+            for (index, cap) in caps {
+                if let Some(measured) =
+                    nodes[index].fit_shoal_width(cap, text_measurer, &styles, work_meter)?
+                {
+                    let (node, profile) = project_node(index, measured.width, measured.height);
+                    let old_node = std::mem::replace(&mut graph.nodes[index], node);
+                    trial.push((index, old_node, measured, profile));
+                }
             }
-        }
-        if !trial.is_empty() {
-            let (candidate, fit_placement) = solve(&graph, &nodes, &mut work)?;
+            if trial.is_empty() {
+                break;
+            }
+            let (candidate, fit_placement) = solve(
+                &graph,
+                nodes.keys().map(AsRef::as_ref),
+                Some(execution),
+                fit,
+                &mut work,
+            )?;
             if candidate.bounds.width < solved.bounds.width {
                 for (index, _, node, profile) in trial {
                     nodes[index] = node;
@@ -172,6 +168,7 @@ pub(super) fn layout(
                 for (index, node, _, _) in trial {
                     graph.nodes[index] = node;
                 }
+                break;
             }
         }
     }
@@ -240,6 +237,28 @@ pub(super) fn layout(
     })
 }
 
+fn solve<'id>(
+    graph: &MeasuredGraph,
+    node_ids: impl ExactSizeIterator<Item = &'id str> + Clone,
+    execution: Option<&crate::LayoutExecution<'_>>,
+    (capture_ranks, viewport_x_outset): (bool, f64),
+    work: &mut OperationLayoutWorkControl,
+) -> Result<(SolvedGraph, crate::layout_frame::GraphPlacement)> {
+    placement::solve(
+        graph,
+        node_ids,
+        std::iter::empty(),
+        execution,
+        placement::Constraints {
+            allow_turn: true,
+            capture_ranks,
+            viewport_x_outset,
+            ..Default::default()
+        },
+        work,
+    )
+}
+
 /// Each rank shares the width left after its measured gaps. Narrow cards keep their full width.
 fn crowded_rank_widths(
     solved: &SolvedGraph,
@@ -247,23 +266,30 @@ fn crowded_rank_widths(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<(usize, f64)>> {
     if solved.bounds.width <= width
+        || solved.nodes.is_empty()
         || matches!(solved.direction, Direction::Left | Direction::Right)
         || solved.node_ranks.len() != solved.nodes.len()
     {
         return Ok(Vec::new());
     }
     let count = solved.nodes.len();
+    work.charge_adapter(count)?;
+    let (left, right) = solved
+        .nodes
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(left, right), node| {
+            (left.min(node.x), right.max(node.x + node.width))
+        });
+    // Card widths shrink around centered contacts. Reserve the larger exterior inset on
+    // both sides so reflow has room to draw captions beyond either end of the card span.
+    let overhang = left.max(solved.bounds.width - right).max(0.0);
+    let width = (width - 2.0 * overhang).max(1.0);
     let comparisons = count
         .checked_ilog2()
         .map_or(0, |levels| levels as usize + 1);
     work.charge_adapter(work.checked_mul(count, comparisons)?)?;
-    let mut cards = Vec::new();
-    let mut caps = Vec::new();
-    for storage in [&mut cards, &mut caps] {
-        storage
-            .try_reserve_exact(count)
-            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
-    }
+    let mut cards = work.try_vec_with_capacity(count)?;
+    let mut caps = work.try_vec_with_capacity(count)?;
     cards.extend(
         solved
             .nodes
@@ -279,9 +305,6 @@ fn crowded_rank_widths(
     });
     for rank in cards.chunk_by(|&(i, _), &(j, _)| solved.node_ranks[i] == solved.node_ranks[j]) {
         work.charge_adapter(rank.len())?;
-        if rank.len() < 2 {
-            continue;
-        }
         let (low, high, used) = rank.iter().fold(
             (f64::INFINITY, f64::NEG_INFINITY, 0.0),
             |(low, high, used), &(index, card_width)| {

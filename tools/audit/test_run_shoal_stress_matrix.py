@@ -115,7 +115,7 @@ class StressMatrixTests(unittest.TestCase):
         }
         self.assertEqual(hard_widths, {
             "S41": "420", "S42": "480", "S44": "420", "S92": "420", "S106": "500", "S117": "420",
-            "W8_05": "420",
+            "W8_05": "420", "W8_13": "420",
         })
 
     def test_corpus_requires_stadium_coverage_for_all_witnesses(self):

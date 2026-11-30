@@ -318,6 +318,22 @@ requirementDiagram
 }
 
 #[test]
+fn requirement_shoal_budgets_the_exterior_relationship_caption() {
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/W8_13_req_all6types_all7rels_fit420.mmd"
+    );
+    for html in [true, false] {
+        let (layout, svg) = render(source, html, LayoutAdaptation::FitWidth);
+        let dom = Document::parse(&svg).unwrap();
+        let width = view_box_width(&dom);
+        assert!(width <= 420.0, "html={html}, viewBox width {width}");
+        assert_eq!(layout.nodes.len(), 7);
+        assert_eq!(layout.edges.len(), 7);
+        assert!(text(dom.root_element()).contains("verifies"));
+    }
+}
+
+#[test]
 fn requirement_shoal_wrapped_html_rows_keep_their_start_anchor_in_resvg() {
     let (_, rendered) = render_family(SOURCE, true, LayoutAdaptation::FitWidth);
     let portable = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();

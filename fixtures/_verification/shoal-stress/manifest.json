@@ -88,7 +88,7 @@
     "W8_10": {"input": "mmd/W8_10_c4_dynamic_birel_legend.mmd", "args": ["--theme", "studio", "--appearance", "light"], "required_coverage": {"track_spacing": 4, "marker_tip_clearance": 5}},
     "W8_11": {"input": "mmd/W8_11_block_3deep_nested_all_arrows.mmd", "args": ["--theme", "studio", "--appearance", "light"], "required_coverage": {"container_crossings": 20, "self_intersection": 7}},
     "W8_12": {"input": "mmd/W8_12_usecase_business_packages_json.mmd", "args": ["--theme", "studio", "--appearance", "light"], "required_coverage": {"node_shadow": 4, "viewbox_clip": 19}},
-    "W8_13": {"input": "mmd/W8_13_req_all6types_all7rels_fit420.mmd", "args": ["--theme", "studio", "--appearance", "dark", "--fit-width", "--width", "420"], "fit_width_best_effort": true, "required_coverage": {"edge_through_label": 42, "text_overflow": 40}},
+    "W8_13": {"input": "mmd/W8_13_req_all6types_all7rels_fit420.mmd", "args": ["--theme", "studio", "--appearance", "dark", "--fit-width", "--width", "420"], "required_coverage": {"edge_through_label": 42, "text_overflow": 40}},
     "W8_14": {"input": "mmd/W8_14_swimlane_empty_nested_subgraphs.mmd", "args": ["--theme", "studio", "--appearance", "light"], "required_coverage": {"container_crossings": 45, "container_title": 45}},
     "W8_15a": {"input": "mmd/W8_15a_theme_cyberpunk_compound.mmd", "args": ["--theme", "cyberpunk", "--appearance", "dark"], "required_coverage": {"track_spacing": 5, "marker_tip_clearance": 5}},
     "W8_15b": {"input": "mmd/W8_15b_theme_riso_handdrawn.mmd", "args": ["--theme", "riso", "--appearance", "light"], "required_coverage": {"hatch_bounds": 5, "rough_route_drift": 5}},
