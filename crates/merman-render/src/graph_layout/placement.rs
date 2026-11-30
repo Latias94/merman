@@ -55,6 +55,7 @@ pub(crate) fn previous_order_hints<'id>(
     hints(graph, nodes, groups, previous, None, work)
 }
 
+#[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
 fn adaptation(
     execution: &LayoutExecution<'_>,
     solved: &SolvedGraph,

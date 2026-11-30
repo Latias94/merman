@@ -41,8 +41,8 @@ mod typography_admission;
 
 pub use config::RequirementConfigView;
 pub use css_binding::RequirementCssBinding;
-use html_label::RequirementHtmlLabel;
 pub use html_label::sanitize_label_with_sink;
+use html_label::{RequirementHtmlLabel, sanitize_label};
 use native_theme::RequirementNativeStyle;
 pub use preparation::{RequirementLayoutRequest, prepare_layout};
 pub use source_typography::RequirementNodeTypography;
@@ -51,6 +51,10 @@ pub use svg::{RequirementCanonicalEdge, RequirementCanonicalEdgePainter};
 pub use svg::{RequirementSvgContext, render_requirement_diagram_svg_model};
 pub use theme::RequirementPaintThemePlan;
 pub use typography_admission::{unsupported_html_style, unsupported_text_style};
+
+/// Padding on each side of the painted Requirement content.
+pub const REQUIREMENT_VIEWPORT_PADDING: f64 = 8.0;
+const REQUIREMENT_BOX_PADDING: f64 = 20.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Geometry and routes keyed by layout IDs. If a requirement and an element share a
@@ -89,6 +93,7 @@ pub(crate) struct RequirementLabelMetrics {
     pub(crate) height: f64,
     pub(crate) bbox_y: f64,
     pub(crate) max_width_px: i64,
+    fit_wrapped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,6 +245,7 @@ pub(crate) struct RequirementNodeLabelLine {
     pub(crate) display_text: String,
     pub(crate) html: Option<Arc<RequirementHtmlLabel>>,
     pub(crate) metrics: RequirementLabelMetrics,
+    fit_wrap_width_px: Option<i64>,
     pub(crate) y_offset: f64,
     pub(crate) source_index: usize,
     pub(crate) measurement_bold: bool,
@@ -361,9 +367,9 @@ impl RequirementRenderLabelMeasurements<'_> {
             typography,
             styles,
             &line.display_text,
-            &line.display_text,
             line.html.as_ref().map(|html| html.as_str()),
             line.measurement_bold,
+            line.fit_wrap_width_px,
         )
         .map(|metrics| requirement_node_label_metrics(metrics, styles.node_wrap_mode))
     }
@@ -390,6 +396,7 @@ impl RequirementRenderLabelMeasurements<'_> {
                     RequirementLabelSpec {
                         display_text: line.display_text.clone(),
                         html: line.html.clone(),
+                        fit_wrap_width_px: line.fit_wrap_width_px,
                         measurement_bold: line.measurement_bold,
                         render_bold: line.bold,
                         keep_centered: line.keep_centered,
@@ -399,7 +406,8 @@ impl RequirementRenderLabelMeasurements<'_> {
             })
             .collect::<Option<Vec<_>>>()?;
         let (_, _, mut plan) =
-            requirement_box_layout_from_measured_lines(lines, 20.0, 20.0).into_node_plan();
+            requirement_box_layout_from_measured_lines(lines, 20.0, REQUIREMENT_BOX_PADDING)
+                .into_node_plan();
         plan.typography = prepared.typography.clone();
         Some(Cow::Owned(plan))
     }
@@ -424,6 +432,7 @@ impl RequirementRenderLabelMeasurements<'_> {
 struct RequirementLabelSpec {
     display_text: String,
     html: Option<Arc<RequirementHtmlLabel>>,
+    fit_wrap_width_px: Option<i64>,
     measurement_bold: bool,
     render_bold: bool,
     keep_centered: bool,
@@ -525,9 +534,9 @@ fn measure_requirement_label_metrics(
     typography: &RequirementNodeTypography,
     styles: &RequirementMeasurementStyles,
     display_text: &str,
-    calculation_text: &str,
     prepared_html: Option<&str>,
     bold: bool,
+    fit_wrap_width_px: Option<i64>,
 ) -> Option<RequirementLabelMetrics> {
     if display_text.trim().is_empty() {
         return None;
@@ -539,10 +548,10 @@ fn measure_requirement_label_metrics(
         &styles.html_regular
     };
     let wrap_mode = styles.node_wrap_mode;
-    let max_width_px =
-        (calculate_text_width_like_mermaid_px(measurer, &styles.calculation, calculation_text)
-            + 50)
-            .max(0);
+    let max_width_px = fit_wrap_width_px.unwrap_or_else(|| {
+        (calculate_text_width_like_mermaid_px(measurer, &styles.calculation, display_text) + 50)
+            .max(0)
+    });
     let max_width = (max_width_px > 0).then_some(max_width_px as f64);
     let (measured, bbox_y) = if wrap_mode == WrapMode::HtmlLike {
         let measured = merman_render_core::text::measure_xhtml_label_fragment_with_terminal_fonts(
@@ -558,7 +567,7 @@ fn measure_requirement_label_metrics(
         // requirementBox applies inline row styles after createText has wrapped the words.
         let lines = merman_render_core::text::mermaid_markdown_to_wrapped_word_lines(
             measurer,
-            calculation_text,
+            display_text,
             html_style,
             max_width,
             wrap_mode,
@@ -572,15 +581,23 @@ fn measure_requirement_label_metrics(
         )
     };
     let height = measured.height.max(1.0);
+    let fit_wrapped = fit_wrap_width_px.is_some() && measured.line_count > 1;
+    let width = if fit_wrapped && wrap_mode == WrapMode::HtmlLike {
+        // The wrapping table occupies the requested width even when the measured rows are shorter.
+        measured.width.max(max_width_px as f64)
+    } else {
+        measured.width
+    };
     // Requirement's createText widths stay on the existing DOM 1/64px lattice, including
     // plain paragraphs that can now use the prepared-XHTML shortcut. Height keeps host precision.
-    let width = merman_render_core::text::round_to_1_64_px(measured.width).max(1.0);
+    let width = merman_render_core::text::round_to_1_64_px(width).max(1.0);
 
     Some(RequirementLabelMetrics {
         width,
         height,
         bbox_y,
         max_width_px,
+        fit_wrapped,
     })
 }
 
@@ -631,6 +648,7 @@ fn measure_requirement_edge_label_metrics(
         height: (measured.height + padding).max(1.0),
         bbox_y: 0.0,
         max_width_px: 200,
+        fit_wrapped: false,
     })
 }
 
@@ -674,9 +692,9 @@ fn requirement_box_layout(
                 typography,
                 styles,
                 &line.display_text,
-                &line.display_text,
                 line.html.as_ref().map(|html| html.as_str()),
                 line.measurement_bold,
+                line.fit_wrap_width_px,
             )?;
             let metrics = requirement_node_label_metrics(metrics, styles.node_wrap_mode);
             Some((idx, line, metrics))
@@ -690,6 +708,7 @@ fn requirement_box_layout_from_measured_lines(
     gap: f64,
     padding: f64,
 ) -> RequirementBoxLayout {
+    let stack_wrapped_body = lines.iter().any(|(_, _, metrics)| metrics.fit_wrapped);
     let mut max_w: f64 = 0.0;
     let mut min_y = 0.0;
     let mut max_y = 0.0;
@@ -702,36 +721,46 @@ fn requirement_box_layout_from_measured_lines(
     for (idx, line, metrics) in lines {
         max_w = max_w.max(metrics.width);
 
-        if idx == 0 {
-            min_y = -metrics.height / 2.0;
-            max_y = metrics.height / 2.0;
-            type_height = metrics.height;
-            y_offset = metrics.height;
-        } else if idx == 1 {
-            let top = -metrics.height / 2.0 + y_offset;
-            let bottom = metrics.height / 2.0 + y_offset;
-            min_y = min_y.min(top);
-            max_y = max_y.max(bottom);
-            name_height = metrics.height;
-            y_offset += metrics.height + gap;
-        } else {
-            let top = -metrics.height / 2.0 + y_offset;
-            let bottom = metrics.height / 2.0 + y_offset;
-            min_y = min_y.min(top);
-            max_y = max_y.max(bottom);
-            y_offset += metrics.height;
-            has_body = true;
-        }
-
         let line_y_offset = match idx {
-            0 => 0.0,
-            1 => type_height,
-            _ => y_offset - metrics.height,
+            0 => {
+                min_y = -metrics.height / 2.0;
+                max_y = metrics.height / 2.0;
+                type_height = metrics.height;
+                y_offset = metrics.height;
+                0.0
+            }
+            1 => {
+                let top = -metrics.height / 2.0 + y_offset;
+                let bottom = metrics.height / 2.0 + y_offset;
+                min_y = min_y.min(top);
+                max_y = max_y.max(bottom);
+                name_height = metrics.height;
+                y_offset += metrics.height + gap;
+                type_height
+            }
+            _ if stack_wrapped_body => {
+                // Stack the painted rows from the divider down. Centering a taller row on
+                // the old cursor would place its first line over the previous field.
+                let top = max_y.max(type_height + name_height + gap - padding / 2.0);
+                max_y = top + metrics.height;
+                has_body = true;
+                top + metrics.height / 2.0 - metrics.bbox_y
+            }
+            _ => {
+                let top = -metrics.height / 2.0 + y_offset;
+                let bottom = metrics.height / 2.0 + y_offset;
+                min_y = min_y.min(top);
+                max_y = max_y.max(bottom);
+                y_offset += metrics.height;
+                has_body = true;
+                y_offset - metrics.height
+            }
         };
         prepared_lines.push(RequirementNodeLabelLine {
             display_text: line.display_text,
             html: line.html,
             metrics,
+            fit_wrap_width_px: line.fit_wrap_width_px,
             y_offset: line_y_offset,
             source_index: idx,
             measurement_bold: line.measurement_bold,
@@ -772,6 +801,7 @@ fn node_label_spec(
     RequirementLabelSpec {
         display_text,
         html: None,
+        fit_wrap_width_px: None,
         measurement_bold,
         render_bold,
         keep_centered,
@@ -784,21 +814,30 @@ fn prepare_requirement_label_specs(
     config: &merman_model::MermaidConfig,
     work_meter: &Arc<OperationWorkMeter>,
 ) -> Result<Vec<RequirementLabelSpec>> {
-    if html_labels {
-        for line in &mut lines {
-            if !line.display_text.trim().is_empty() {
-                line.html = Some(RequirementHtmlLabel::prepare(
-                    &line.display_text,
-                    config,
-                    work_meter,
-                )?);
-            }
+    for line in &mut lines {
+        if line.display_text.trim().is_empty() {
+            continue;
+        }
+        if html_labels {
+            line.html = Some(RequirementHtmlLabel::prepare(
+                &line.display_text,
+                config,
+                work_meter,
+            )?);
+        } else if line.fit_wrap_width_px.is_some() {
+            // Measure and emit the same word stream when a body width is fixed by Shoal.
+            work_meter.charge(line.display_text.len())?;
+            line.display_text = sanitize_label(&line.display_text, config);
+            work_meter.charge(line.display_text.len())?;
         }
     }
     Ok(lines)
 }
 
-fn requirement_node_label_specs(node: &RequirementNode) -> Vec<RequirementLabelSpec> {
+fn requirement_node_label_specs(
+    node: &RequirementNode,
+    text_wrap_width_px: Option<i64>,
+) -> Vec<RequirementLabelSpec> {
     vec![
         node_label_spec(
             format!("&lt;&lt;{}&gt;&gt;", node.node_type),
@@ -813,12 +852,15 @@ fn requirement_node_label_specs(node: &RequirementNode) -> Vec<RequirementLabelS
             false,
             false,
         ),
-        node_label_spec(
-            prefixed_nonempty_line("Text: ", &node.text),
-            false,
-            false,
-            false,
-        ),
+        RequirementLabelSpec {
+            fit_wrap_width_px: text_wrap_width_px,
+            ..node_label_spec(
+                prefixed_nonempty_line("Text: ", &node.text),
+                false,
+                false,
+                false,
+            )
+        },
         node_label_spec(
             prefixed_nonempty_line("Risk: ", &node.risk),
             false,
@@ -854,7 +896,7 @@ fn element_node_label_specs(node: &RequirementElement) -> Vec<RequirementLabelSp
 }
 
 pub fn requirement_node_label_sources(node: &RequirementNode) -> impl Iterator<Item = String> {
-    requirement_node_label_specs(node)
+    requirement_node_label_specs(node, None)
         .into_iter()
         .map(|line| line.display_text)
 }
@@ -962,7 +1004,7 @@ pub fn measure_requirement<'a>(
             &node_styles,
             prepare_requirement_label_specs(specs, settings.html_labels, config, work_meter)?,
             20.0,
-            20.0,
+            REQUIREMENT_BOX_PADDING,
         );
         // Replay terminals from the infallible text measurer before validating the next node.
         work_meter.checkpoint(OperationPhase::Layout)?;
@@ -987,7 +1029,7 @@ pub fn measure_requirement<'a>(
             measure(
                 ordinal,
                 &requirement.css_styles,
-                requirement_node_label_specs(requirement),
+                requirement_node_label_specs(requirement, settings.text_wrap_width_px),
             )?,
         );
     }
@@ -1430,9 +1472,9 @@ mod tests {
             &RequirementNodeTypography::default(),
             &styles,
             body,
-            body,
             Some(&format!("<p>{body}</p>")),
             false,
+            None,
         )
         .expect("text line should be measured");
         let layout = requirement_box_layout(
@@ -1580,9 +1622,9 @@ mod tests {
                 &typography,
                 &styles,
                 text,
-                text,
                 None,
                 bold,
+                None,
             )
             .unwrap();
             assert_eq!(metrics.max_width_px, 60);
@@ -1711,9 +1753,9 @@ mod tests {
             &RequirementNodeTypography::default(),
             &styles,
             "plain",
-            "plain",
             Some("<p>plain</p>"),
             false,
+            None,
         )
         .unwrap();
         assert_eq!(metrics.width, 14.40625);
@@ -1785,6 +1827,52 @@ mod tests {
     }
 
     #[test]
+    fn opaque_requirement_measurements_replay_the_fit_width_cap() {
+        let measurer = PhaseHeightMeasurer::default();
+        for html in [true, false] {
+            let config = merman_model::MermaidConfig::from_value(serde_json::json!({
+                "htmlLabels": html,
+            }));
+            let settings = RequirementConfigView::new(config.as_value()).layout_settings();
+            let styles = requirement_measurement_styles(&settings);
+            let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::default()));
+            let row = RequirementLabelSpec {
+                fit_wrap_width_px: Some(120),
+                ..node_label_spec(
+                    "Text: Require durable proof before all access is granted".to_owned(),
+                    false,
+                    false,
+                    false,
+                )
+            };
+            let specs = prepare_requirement_label_specs(vec![row], html, &config, &meter).unwrap();
+            measurer.render_phase.set(false);
+            let (_, _, prepared) = requirement_box_layout(
+                &measurer,
+                &RequirementNodeTypography::default(),
+                &styles,
+                specs,
+                20.0,
+                REQUIREMENT_BOX_PADDING,
+            )
+            .into_node_plan();
+            measurer.render_phase.set(true);
+            let measurements = RequirementRenderLabelMeasurements {
+                measurer: &measurer,
+                styles: Some(styles),
+                reuse_prepared: false,
+            };
+            let replayed = measurements.node_plan_for_render(&prepared).unwrap();
+            assert!(matches!(replayed, Cow::Owned(_)));
+            for plan in [&prepared, replayed.as_ref()] {
+                let metrics = plan.lines[0].metrics;
+                assert_eq!(metrics.max_width_px, 120, "html={html}");
+                assert!(metrics.fit_wrapped, "html={html}");
+            }
+        }
+    }
+
+    #[test]
     fn requirement_svg_node_and_edge_padding_have_separate_owners() {
         let measurer = PhaseHeightMeasurer::default();
         let config = serde_json::json!({"htmlLabels": false});
@@ -1795,9 +1883,9 @@ mod tests {
             &RequirementNodeTypography::default(),
             &styles,
             "line",
-            "line",
             None,
             false,
+            None,
         )
         .unwrap();
         let layout = requirement_box_layout(
