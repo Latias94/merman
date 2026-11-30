@@ -3,7 +3,7 @@ use kurbo::PathEl;
 use merman_render_core::{
     mermaid_style::visit_parsed_style_declarations,
     rough_svg::{
-        RoughRandomness, ops_to_svg_path_d,
+        RoughRandomness, element_randomness, ops_to_svg_path_d,
         paths::{
             RoughGeometryTarget, roughjs_prepare_hand_drawn_stroke_path_for_svg_path,
             svg_path_bounds_from_rough_ops,
@@ -27,13 +27,15 @@ impl UsecaseSketch<'_> {
     pub(super) fn write_shape(
         &self,
         out: &mut impl SvgOutput,
-        class: &str,
+        (class, id): (&str, &str),
         style: ShapeStyle<'_>,
         outline: &str,
         translation: Vec2,
         filled: bool,
     ) -> Result<()> {
         let meter = self.work_meter;
+        meter.charge_emit_work(id.len())?;
+        let randomness = element_randomness(&self.randomness, class, id);
         // Keep a solid backing and sketch only the perimeter. Work scales with the outline's
         // segments even for a boundary around a large compound diagram.
         let operations = roughjs_prepare_hand_drawn_stroke_path_for_svg_path(
@@ -41,7 +43,7 @@ impl UsecaseSketch<'_> {
             outline,
             0.7,
             meter,
-            &self.randomness,
+            &randomness,
         );
         out.checkpoint()?;
         let operations = operations.ok_or_else(|| Error::InvalidModel {

@@ -52,12 +52,16 @@ pub use canonical::UsecasePaintedEdge;
 mod grid;
 #[cfg(feature = "layout-layered")]
 mod layered;
+#[cfg(feature = "layout-shoal")]
+mod paint;
 mod shapes;
 #[cfg(feature = "layout-shoal")]
 mod sketch;
 #[cfg(all(test, feature = "layout-shoal"))]
 mod tests;
 mod theme;
+
+const RELATIONSHIP_DASH: u8 = 3;
 
 #[cfg(feature = "layout-shoal")]
 pub type UsecaseEdgePainter<'a> =
@@ -226,6 +230,8 @@ struct UsecaseLabelRenderContext<'a> {
     measurer: &'a dyn TextMeasurer,
     inline_svg_font: bool,
     allow_html_overflow: bool,
+    #[cfg(feature = "layout-shoal")]
+    ink: Option<&'static str>,
 }
 
 enum UsecaseLabelKind<'a> {
@@ -256,6 +262,8 @@ fn write_label(
         measurer,
         inline_svg_font,
         allow_html_overflow,
+        #[cfg(feature = "layout-shoal")]
+        ink,
     } = context;
     let html = config_bool(config.as_value(), &["htmlLabels"]).unwrap_or(true);
     let font_family = plan.style.font_family.as_deref().unwrap_or("sans-serif");
@@ -275,6 +283,16 @@ fn write_label(
             )
         })
         .collect();
+    #[cfg(feature = "layout-shoal")]
+    if let Some(ink) = ink
+        && !plan
+            .styles
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case("color"))
+    {
+        let property = if html { "color" } else { "fill" };
+        let _ = write!(css, "{property}:{ink} !important;");
+    }
     if inline_svg_font && !html {
         // Raster consumers without CSS custom properties must paint the font measured by layout.
         // Append resolved values after any relative source declarations.
@@ -786,10 +804,11 @@ pub fn render_usecase_diagram_svg_model(
     let mut depth = Vec::new();
     if let Some(elevation) = elevation {
         for (index, plan) in prepared.measured.nodes.iter().enumerate() {
-            let Some(source) = source_nodes.get(plan.id.as_str()) else {
-                continue;
-            };
-            if source.kind == UsecaseNodeKind::Actor {
+            if plan.table.is_none()
+                && !source_nodes
+                    .get(plan.id.as_str())
+                    .is_some_and(|source| source.kind != UsecaseNodeKind::Actor)
+            {
                 continue;
             }
             let node = geometry[plan.id.as_str()];
@@ -843,6 +862,8 @@ pub fn render_usecase_diagram_svg_model(
         measurer,
         inline_svg_font: uses_canonical || native.is_some(),
         allow_html_overflow: uses_canonical,
+        #[cfg(feature = "layout-shoal")]
+        ink: None,
     };
     #[cfg(feature = "layout-shoal")]
     let actor_caption = native
@@ -1038,6 +1059,13 @@ pub fn render_usecase_diagram_svg_model(
         .map(|canonical| canonical.boundary_order.iter());
     #[cfg(feature = "layout-shoal")]
     let mut title_cutouts = Vec::new();
+    #[cfg(feature = "layout-shoal")]
+    let mut panel_surfaces =
+        paint::PanelSurfaces::new(native, css_binding.canvas_background, options.work_meter);
+    #[cfg(feature = "layout-shoal")]
+    let default_title_ink = uses_canonical
+        .then(|| paint::unowned_ink(&css_binding.title, config))
+        .flatten();
     let boundary_plans = std::iter::from_fn(|| {
         #[cfg(feature = "layout-shoal")]
         if let Some(order) = &mut canonical_boundaries {
@@ -1076,12 +1104,11 @@ pub fn render_usecase_diagram_svg_model(
             escape_attr(&accessible)
         );
         #[cfg(feature = "layout-shoal")]
-        let solved_title = options
+        let placed_title = options
             .canonical
             .as_ref()
-            .and_then(|canonical| canonical.titles.get(&plan.id));
-        #[cfg(feature = "layout-shoal")]
-        let placed_title = solved_title.map(|(title, _)| title);
+            .and_then(|canonical| canonical.titles.get(&plan.id))
+            .map(|(title, _)| title);
         #[cfg(not(feature = "layout-shoal"))]
         let placed_title: Option<&LayoutLabel> = None;
         #[cfg(feature = "layout-layered")]
@@ -1108,7 +1135,9 @@ pub fn render_usecase_diagram_svg_model(
                     (tab_width, tab_height),
                     &plan.source_style,
                     #[cfg(feature = "layout-shoal")]
-                    sketch_shapes.as_ref(),
+                    sketch_shapes
+                        .as_ref()
+                        .map(|sketch| (sketch, node.id.as_str())),
                     #[cfg(feature = "layout-shoal")]
                     Vec2::ZERO,
                 )?;
@@ -1126,7 +1155,9 @@ pub fn render_usecase_diagram_svg_model(
             (node.width, height - body_inset),
             &plan.source_style,
             #[cfg(feature = "layout-shoal")]
-            sketch_shapes.as_ref(),
+            sketch_shapes
+                .as_ref()
+                .map(|sketch| (sketch, node.id.as_str())),
             #[cfg(feature = "layout-shoal")]
             Vec2::ZERO,
         )?;
@@ -1156,15 +1187,47 @@ pub fn render_usecase_diagram_svg_model(
             |title| title.y,
         );
         #[cfg(feature = "layout-shoal")]
+        let title_bounds = Rect::from_center_size(
+            (title_x, title_y),
+            (plan.label.metrics.width, plan.label.metrics.height),
+        );
+        #[cfg(feature = "layout-shoal")]
+        let title_ink = if uses_canonical {
+            options
+                .work_meter
+                .charge_emit_work(plan.source_style.len().div_ceil(16))?;
+            let fill = paint::ShapeFill::resolve(
+                &plan.source_style,
+                &css_binding.boundary,
+                css_binding.palette_background(color_index),
+                config,
+            );
+            panel_surfaces.push(
+                Rect::from_origin_size((left, top), (node.width, height)),
+                plan.package
+                    .then(|| Rect::from_origin_size((tab_left, top), (tab_width, tab_height))),
+                fill,
+            );
+            paint::label_ink(fill, default_title_ink, |_| {
+                panel_surfaces.backdrop(title_bounds)
+            })?
+        } else {
+            None
+        };
+        #[cfg(feature = "layout-shoal")]
         if uses_canonical
-            && solved_title.is_some_and(|(_, struck)| *struck)
-            && has_caption_ink(&plan.label, css_binding.title.css())
+            && title_bounds.width() > 0.0
+            && title_bounds.height() > 0.0
+            && has_caption_ink(&plan.label, title_ink.unwrap_or(css_binding.title.css()))
         {
-            title_cutouts.push(Rect::from_center_size(
-                (title_x, title_y),
-                (plan.label.metrics.width, plan.label.metrics.height),
-            ));
+            // The painted shaft can graze a title cleared by the routed centerline.
+            title_cutouts.push(title_bounds);
         }
+        #[cfg(feature = "layout-shoal")]
+        let labels = UsecaseLabelRenderContext {
+            ink: title_ink,
+            ..labels
+        };
         write_label(
             &mut out,
             &plan.label,
@@ -1453,6 +1516,18 @@ pub fn render_usecase_diagram_svg_model(
             UsecaseRelationshipType::Extend => "extend",
             UsecaseRelationshipType::Generalization => "generalization",
         });
+        #[cfg(feature = "layout-shoal")]
+        let edge_paint = canonical_edge
+            .as_ref()
+            .map(|painted| {
+                let stroke = match relation_kind {
+                    "include" => &css_binding.include,
+                    "extend" => &css_binding.extend,
+                    _ => &css_binding.line,
+                };
+                panel_surfaces.edge_paint(painted, plan, stroke, &css_binding.line, config)
+            })
+            .transpose()?;
         let margin = if config_string(cfg, &["look"]).as_deref() == Some("neo") && !plan.animated {
             "-margin"
         } else {
@@ -1463,10 +1538,16 @@ pub fn render_usecase_diagram_svg_model(
             if let Some(marker) = marker {
                 let end = if start { "start" } else { "end" };
                 #[cfg(feature = "layout-shoal")]
-                if let Some(painted) = &canonical_edge {
-                    if let Some(marker) = &painted.markers[usize::from(!start)] {
+                if let Some((painted, paint)) = canonical_edge.as_ref().zip(edge_paint.as_ref()) {
+                    let slot = usize::from(!start);
+                    if let Some(marker) = &painted.markers[slot] {
                         let reference = canonical::write_marker(
-                            &mut out, diagram_id, marker, start, edge_index,
+                            &mut out,
+                            diagram_id,
+                            marker,
+                            start,
+                            edge_index,
+                            paint.markers[slot],
                         );
                         marker_references.push((end, reference));
                     }
@@ -1537,11 +1618,10 @@ pub fn render_usecase_diagram_svg_model(
                                 .as_ref()
                                 .zip(contact)
                                 .is_some_and(|(marker, contact)| {
-                                    let metrics = marker.metrics();
                                     cutout::marker_overlaps(
                                         &holes,
                                         (contact.x, contact.y).into(),
-                                        (metrics.trim + metrics.depth).hypot(metrics.width / 2.0),
+                                        marker.contact_radius(),
                                     )
                                 })
                         });
@@ -1561,6 +1641,16 @@ pub fn render_usecase_diagram_svg_model(
             escape_attr(&data_points),
             escape_attr(&classes),
             path
+        );
+        #[cfg(feature = "layout-shoal")]
+        let _ = write!(
+            out,
+            "{}",
+            merman_render_core::rough_svg::RoughCenterlineAttribute(
+                canonical_edge
+                    .as_ref()
+                    .and_then(|painted| painted.rough_centerline.as_deref())
+            )
         );
         if !plan.dagre_recursive {
             let _ = write!(
@@ -1593,7 +1683,11 @@ pub fn render_usecase_diagram_svg_model(
         }
         let mut source_style = plan.source_style.clone();
         if plan.dotted {
-            source_style.push_str("stroke-dasharray:3;");
+            let _ = write!(source_style, "stroke-dasharray:{RELATIONSHIP_DASH};");
+        }
+        #[cfg(feature = "layout-shoal")]
+        if let Some(ink) = edge_paint.as_ref().and_then(|paint| paint.stroke) {
+            let _ = write!(source_style, "stroke:{ink} !important;");
         }
         // The authored mask encodes offsets along the path before line hops.
         let source_style = if let Some(hopped_d) = hopped_paths.get(plan.id.as_str()) {
@@ -1657,6 +1751,10 @@ pub fn render_usecase_diagram_svg_model(
         }
     }
     out.push_str("</g><g class=\"nodes\">");
+    #[cfg(feature = "layout-shoal")]
+    let default_ellipse_ink = uses_canonical
+        .then(|| paint::unowned_ink(&css_binding.text, config))
+        .flatten();
     for (color_index, plan) in prepared
         .measured
         .nodes
@@ -1779,6 +1877,33 @@ pub fn render_usecase_diagram_svg_model(
             fmt(node.x),
             fmt(node.y)
         );
+        #[cfg(feature = "layout-shoal")]
+        let labels = UsecaseLabelRenderContext {
+            ink: if default_ellipse_ink.is_some() && plan.ellipse {
+                options
+                    .work_meter
+                    .charge_emit_work(plan.source_style.len().div_ceil(16))?;
+                let fill = paint::ShapeFill::resolve(
+                    &plan.source_style,
+                    &css_binding.body,
+                    css_binding
+                        .rotate
+                        .then(|| css_binding.palette_background(color_index))
+                        .flatten(),
+                    config,
+                );
+                paint::label_ink(fill, default_ellipse_ink, |fill| {
+                    let bounds =
+                        Rect::from_center_size((node.x, node.y), node_shape_size(node, plan));
+                    Ok(panel_surfaces
+                        .backdrop(bounds)?
+                        .map(|backdrop| fill.over(backdrop)))
+                })?
+            } else {
+                None
+            },
+            ..labels
+        };
         shapes::write_node(
             &mut out,
             node,

@@ -8,8 +8,7 @@ use merman_render_core::{
             RoughGeometryTarget, roughjs_paths_for_circle, roughjs_prepare_paths_for_circle,
             roughjs_prepare_paths_for_svg_path,
         },
-        roughjs_circle_operations, roughjs_circle_path_d, roughjs_paths_for_rect,
-        roughjs_rect_operations,
+        roughjs_circle_operations, roughjs_paths_for_rect, roughjs_rect_operations,
     },
     svg_output::SvgOutput,
     xml::escape_attr_display,
@@ -73,7 +72,7 @@ pub fn try_write_no_label(
         // `node.label` and does not emit a label group.
         "anchor" => {
             let d = body
-                .timed_rough(|geometry| roughjs_circle_path_d(2.0, geometry.randomness))
+                .timed_rough(|geometry| geometry.rough_circle_path(2.0))
                 .unwrap_or_else(|| "M0,0".to_string());
             let _ = write!(
                 out,
@@ -134,10 +133,10 @@ pub fn try_write_no_label(
             let inner_fill = &compatibility.state_inner_fill;
 
             let outer_d = body
-                .timed_rough(|geometry| roughjs_circle_path_d(14.0, geometry.randomness))
+                .timed_rough(|geometry| geometry.rough_circle_path(14.0))
                 .unwrap_or_else(|| "M0,0".to_string());
             let inner_d = body
-                .timed_rough(|geometry| roughjs_circle_path_d(5.0, geometry.randomness))
+                .timed_rough(|geometry| geometry.rough_circle_path(5.0))
                 .unwrap_or_else(|| "M0,0".to_string());
 
             let styles = body.path_layer_styles();
@@ -243,7 +242,7 @@ pub fn try_write_no_label(
         // paths (roughness=0), which have a slightly asymmetric bbox in Chromium.
         "f-circ" | "junction" | "filled-circle" => {
             let d = body
-                .timed_rough(|geometry| roughjs_circle_path_d(14.0, geometry.randomness))
+                .timed_rough(|geometry| geometry.rough_circle_path(14.0))
                 .unwrap_or_else(|| "M0,0".into());
             let styles = PathLayerStyles::new(style.junction_style, body.rough_backing.is_some());
             let _ = write!(out, "<g{}>", styles.group_attr());
@@ -255,9 +254,7 @@ pub fn try_write_no_label(
         // label group.
         "cross-circ" | "summary" | "crossed-circle" => {
             let circle_d = body
-                .timed_rough(|geometry| {
-                    roughjs_circle_path_d(crossed_circle_radius * 2.0, geometry.randomness)
-                })
+                .timed_rough(|geometry| geometry.rough_circle_path(crossed_circle_radius * 2.0))
                 .unwrap_or_else(|| "M0,0".into());
 
             let line_path = crossed_circle_line_path(crossed_circle_radius);

@@ -39,7 +39,9 @@ use crate::{
         FlowchartClassDefinitions, FlowchartLabelDom, FlowchartStructuralLabelTypography,
     },
     layout_config::{FlowchartConfigView, FlowchartLayoutSettings},
-    node_geometry::{NodeLayoutDimensionsRequest, flowchart_node_svg_width_mode, label_min_width},
+    node_geometry::{
+        LabelMinimum, NodeLayoutDimensionsRequest, flowchart_node_svg_width_mode, label_min_width,
+    },
     projection::{FlowchartEdgeKey, FlowchartRenderModelRef},
     style::{
         FlowchartEdgeStylePlan, flowchart_apply_html_node_class_box_metrics,
@@ -55,8 +57,17 @@ use crate::{
 #[cfg(feature = "layout-shoal")]
 use crate::{
     node_geometry::PreparedFlowchartNodeGeometry,
-    shapes::FlowchartShape,
     style::node::{RectangleRadiusSources, prepare_shoal_rectangle_radii},
+};
+use crate::{
+    node_inventory::flowchart_node_theme_ordinals,
+    shapes::FlowchartShape,
+    style::{
+        FlowchartTerminalForeground, FlowchartTerminalForegroundProvenance,
+        compiled::FlowchartNodeClassStyles,
+        flowchart_effective_node_class_names,
+        node::{authored_fill_label_ink, label_over_node_fill},
+    },
     theme::FlowchartPreparedTheme,
 };
 
@@ -91,6 +102,7 @@ pub struct FlowchartMeasurement<'a> {
     svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
     edge_style_plan: &'a FlowchartEdgeStylePlan,
     shoal_svg_node_wrapping: bool,
+    math_theme_ordinals: std::cell::OnceCell<rustc_hash::FxHashMap<&'a str, usize>>,
     pub settings: FlowchartLayoutSettings,
 }
 
@@ -117,6 +129,7 @@ impl<'a> FlowchartMeasurement<'a> {
             svg_label_sidecar,
             edge_style_plan,
             shoal_svg_node_wrapping: false,
+            math_theme_ordinals: Default::default(),
             settings,
         }
     }
@@ -348,7 +361,14 @@ impl<'a> FlowchartMeasurement<'a> {
         direction: &str,
         charge: impl FnMut(usize) -> Result<()>,
     ) -> Result<MeasuredNode> {
-        self.node_with_style_observer(node, owner, direction, false, charge, |_| {})
+        self.node_with_style_observer(
+            node,
+            owner,
+            direction,
+            (LabelMinimum::Mermaid, None),
+            charge,
+            |_| {},
+        )
     }
 
     #[cfg(feature = "layout-shoal")]
@@ -366,8 +386,19 @@ impl<'a> FlowchartMeasurement<'a> {
             FlowchartShape::Process | FlowchartShape::RoundedRectangle
         ) {
             let decision = theme.native.is_some() && shape == FlowchartShape::Diamond;
-            let mut node =
-                self.node_with_style_observer(node, owner, direction, decision, charge, |_| {})?;
+            let mut node = self.node_with_style_observer(
+                node,
+                owner,
+                direction,
+                (
+                    LabelMinimum::Canonical {
+                        natural_decision: decision,
+                    },
+                    Some(theme),
+                ),
+                charge,
+                |_| {},
+            )?;
             if decision {
                 node.widen_decision(self.settings.node_padding);
             }
@@ -378,7 +409,7 @@ impl<'a> FlowchartMeasurement<'a> {
             node,
             owner,
             direction,
-            false,
+            (LabelMinimum::Mermaid, Some(theme)),
             &mut charge,
             |declaration| sources.observe(declaration),
         )?;
@@ -398,7 +429,7 @@ impl<'a> FlowchartMeasurement<'a> {
         node: &FlowNode,
         owner: FlowchartSvgLabelOwner,
         direction: &str,
-        natural_decision: bool,
+        (minimum, theme): (LabelMinimum, Option<&FlowchartPreparedTheme>),
         mut charge: impl FnMut(usize) -> Result<()>,
         observe_style: impl FnMut(&ParsedStyleDeclaration<'_>),
     ) -> Result<MeasuredNode> {
@@ -444,6 +475,20 @@ impl<'a> FlowchartMeasurement<'a> {
             observe_style,
         );
         structural.apply_to_content(&mut node_text_style.style);
+        if let Some(theme) = theme
+            && self.settings.node_wrap_mode == WrapMode::HtmlLike
+            && self.svg_label_sidecar.is_some()
+            && raw_label.contains("$$")
+            && node_text_style.terminal_foreground.is_none()
+        {
+            node_text_style.terminal_foreground = self.math_node_foreground(
+                node,
+                FlowchartShape::resolve(shape),
+                structural.foreground.as_ref(),
+                theme,
+                &mut charge,
+            )?;
+        }
         let svg_width_mode = flowchart_node_svg_width_mode(
             raw_label,
             label_type,
@@ -485,7 +530,7 @@ impl<'a> FlowchartMeasurement<'a> {
                 raw_label,
                 node.layout_shape.as_deref(),
                 self.effective_config,
-                natural_decision,
+                minimum,
             ),
             None,
         );
@@ -523,6 +568,74 @@ impl<'a> FlowchartMeasurement<'a> {
             #[cfg(feature = "layout-shoal")]
             geometry: _geometry,
         })
+    }
+
+    fn math_node_foreground(
+        &self,
+        node: &FlowNode,
+        shape: Option<FlowchartShape>,
+        structural: Option<&crate::class_style::FlowchartStructuralFontSource>,
+        theme: &FlowchartPreparedTheme,
+        mut charge: impl FnMut(usize) -> Result<()>,
+    ) -> Result<Option<FlowchartTerminalForeground>> {
+        use FlowchartTerminalForegroundProvenance::{AssignedClass, ThemeNode};
+
+        if let Some(authored) = structural {
+            return Ok(Some(FlowchartTerminalForeground::new(
+                authored.declaration.value(),
+                AssignedClass,
+            )));
+        }
+        let mut ordinal = None;
+        if theme
+            .native
+            .as_ref()
+            .is_some_and(|native| native.uses_node_ordinal_palette())
+        {
+            if self.math_theme_ordinals.get().is_none() {
+                charge(self.model.semantic.nodes.len())?;
+                charge(self.model.semantic.subgraphs.len())?;
+            }
+            let ordinals = self.math_theme_ordinals.get_or_init(|| {
+                flowchart_node_theme_ordinals(
+                    &self.model.semantic.nodes,
+                    &self.model.semantic.subgraphs,
+                    self.model.render_context,
+                    false,
+                )
+            });
+            ordinal = ordinals.get(node.id.as_str()).copied();
+        }
+        let role_ink = theme
+            .native
+            .as_ref()
+            .and_then(|native| native.node_colors(shape, ordinal, &node.classes))
+            .map(|(_, ink)| ink.to_string());
+        let default_ink = role_ink
+            .as_deref()
+            .unwrap_or(&theme.compatibility.node_text_color);
+        let class_defs = self.class_defs.source();
+        let classes = flowchart_effective_node_class_names(class_defs, &node.classes);
+        if label_over_node_fill(shape)
+            && (!node.styles.is_empty() || classes.clone().next().is_some())
+        {
+            for raw in classes
+                .filter_map(|name| class_defs.get(name))
+                .flatten()
+                .chain(&node.styles)
+            {
+                charge(raw.len().div_ceil(16).max(1))?;
+            }
+            let source = FlowchartNodeClassStyles::new(class_defs).compile(
+                &node.classes,
+                &node.styles,
+                true,
+            );
+            if let Some(ink) = authored_fill_label_ink(&source, default_ink) {
+                return Ok(Some(FlowchartTerminalForeground::new(ink, ThemeNode)));
+            }
+        }
+        Ok(role_ink.map(|ink| FlowchartTerminalForeground::new(&ink, ThemeNode)))
     }
 
     pub fn edge_label(

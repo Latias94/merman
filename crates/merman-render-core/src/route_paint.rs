@@ -1354,6 +1354,7 @@ pub struct RoutePaintScratch {
     measured_length: Option<f64>,
     record_segments: bool,
     segments: Vec<PathSeg>,
+    rough_centerline: Option<String>,
 }
 
 /// Per-operation buffers shared by a canonical route adapter and its SVG writer.
@@ -1366,6 +1367,17 @@ pub struct CanonicalPaintScratch {
 }
 
 impl RoutePaintScratch {
+    /// Retains the canonical shaft for a family whose edge paint borrows its points from scratch.
+    #[doc(hidden)]
+    pub fn store_rough_centerline(&mut self, centerline: Option<String>) {
+        self.rough_centerline = centerline;
+    }
+
+    #[doc(hidden)]
+    pub fn take_rough_centerline(&mut self) -> Option<String> {
+        self.rough_centerline.take()
+    }
+
     /// Measures the next route through this scratch using the same segments written to SVG.
     pub fn measure_length(&mut self) {
         self.measure_length = true;

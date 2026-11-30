@@ -4,6 +4,8 @@ use merman_model::config::MermaidThemeId;
 use merman_model::families::c4::C4DiagramModel;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::mermaid_style::is_safe_css_interpolation_value;
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::theme_svg::edge_label_background::{adaptive_text_ink, literal_fill};
 
 use super::C4DiagramLayout;
 
@@ -96,19 +98,32 @@ impl C4TextPaintPlan {
                 .ok_or_else(|| merman_render_core::Error::InvalidModel {
                     message: format!("c4: missing prepared element style {}", shape.type_c4_shape),
                 })?;
-            let text = source
-                .font_color
+            let text_path = format!("c4.{}_font_color", shape.type_c4_shape);
+            let background = source
+                .bg_color
                 .as_deref()
                 .filter(|value| is_safe_css_interpolation_value(value))
-                .or_else(|| config_color(&format!("c4.{}_font_color", shape.type_c4_shape)))
-                .unwrap_or(&defaults.text);
+                .unwrap_or(&defaults.background);
+            let source_text = source
+                .font_color
+                .as_deref()
+                .filter(|value| is_safe_css_interpolation_value(value));
+            let text = source_text.or_else(|| config_color(&text_path));
+            #[cfg(feature = "layout-shoal")]
+            let authored_text = source_text.is_some()
+                || text.is_some() && config.explicit_config_owns_path(&text_path);
+            let text = text.unwrap_or(&defaults.text);
+            #[cfg(feature = "layout-shoal")]
+            let text = if uses_shoal
+                && !authored_text
+                && let (Some(backdrop), Some(ink)) = (literal_fill(background), literal_fill(text))
+            {
+                adaptive_text_ink(backdrop, ink).unwrap_or(text)
+            } else {
+                text
+            };
             elements.push(C4ElementTerminalPaint {
-                background: source
-                    .bg_color
-                    .as_deref()
-                    .filter(|value| is_safe_css_interpolation_value(value))
-                    .unwrap_or(&defaults.background)
-                    .to_owned(),
+                background: background.to_owned(),
                 border: source
                     .border_color
                     .as_deref()

@@ -327,6 +327,7 @@ struct Obstacles<'a> {
     scene: &'a Scene,
     hub: u32,
     shafts: &'a [Shaft],
+    stem: Option<usize>,
 }
 
 impl Obstacles<'_> {
@@ -356,9 +357,11 @@ impl Obstacles<'_> {
                 Owner::Label => false,
                 Owner::Marker { edge, end } => {
                     let tip = self.scene.ends[edge][end];
-                    terminal == Some(tip)
-                        || tip.marker_box() != Some(wall.bounds)
-                        || (tip.node == self.hub && !self.shafts.iter().any(|s| s.tip == tip))
+                    tip.marker_box() != Some(wall.bounds)
+                        || (Some(edge) != self.stem
+                            && (terminal == Some(tip)
+                                || (tip.node == self.hub
+                                    && !self.shafts.iter().any(|s| s.tip == tip))))
                 }
             };
             if !ignore && hit(wall.bounds)?.is_break() {
@@ -383,14 +386,13 @@ impl Obstacles<'_> {
 /// Vertical obstructions tighten a shelf limit. Horizontal obstructions remove intervals
 /// from the remaining range, including the area swept by the guarded rounded corners.
 fn shelf(
-    scene: &Scene,
-    hub: u32,
+    obstacles: Obstacles<'_>,
     face: f64,
     branches: &[Branch],
-    shafts: &[Shaft],
     runway: Runway,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<f64>> {
+    let Obstacles { scene, shafts, .. } = obstacles;
     let depth = |y| runway.depth(y);
     let corner = runway.corner;
     let mut low = depth(face) + corner;
@@ -418,7 +420,6 @@ fn shelf(
         return Ok(None);
     }
     let preferred = low.midpoint(high);
-    let obstacles = Obstacles { scene, hub, shafts };
     for shaft in shafts {
         let Shaft { tip, knee, .. } = *shaft;
         if let Some(marker) = tip.marker_box()
@@ -517,6 +518,7 @@ fn plan(
     c: &Component,
     graph: &Graph,
     options: &Options,
+    lanes: Option<&[usize]>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<Edit>> {
     let count = c.nodes.len();
@@ -529,11 +531,39 @@ fn plan(
     let mut edits = Vec::new();
     for hub in 0..count as u32 {
         work.visit(1)?;
+        if !c.nodes[hub as usize].allows_local_routing() {
+            continue;
+        }
         let [input, output] = [incoming.at(hub), outgoing.at(hub)];
         let (ids, end, hub_face, leaf_face, sign) = match (input, output) {
-            (ids, []) if ids.len() >= MIN_DEGREE => (ids, 1, Side::Top, Side::Bottom, -1.0),
-            ([], ids) if ids.len() >= MIN_DEGREE => (ids, 0, Side::Bottom, Side::Top, 1.0),
+            (ids, [] | [_]) if ids.len() >= MIN_DEGREE => (ids, 1, Side::Top, Side::Bottom, -1.0),
+            ([] | [_], ids) if ids.len() >= MIN_DEGREE => (ids, 0, Side::Bottom, Side::Top, 1.0),
             _ => continue,
+        };
+        // Lane handoffs can reroute individual branches after ranked placement.
+        let same_lane =
+            |peer: u32| lanes.is_none_or(|owners| owners[hub as usize] == owners[peer as usize]);
+        // A local hub may have a single stem on its opposite face.
+        let opposite = if end == 0 { input } else { output };
+        let stem = if let [stem] = opposite {
+            let i = *stem as usize;
+            let Some(link) = c.links.get(i) else { continue };
+            let route = &drawing.edges[i].1;
+            let (peer, actual, expected) = if end == 0 {
+                (link.from, route.ports.1, Side::Top)
+            } else {
+                (link.to, route.ports.0, Side::Bottom)
+            };
+            if route.reversed_for_ranking
+                || actual != expected
+                || !same_lane(peer)
+                || !c.nodes[peer as usize].allows_local_routing()
+            {
+                continue;
+            }
+            Some(i)
+        } else {
+            None
         };
         let mut eligible = true;
         for &id in ids {
@@ -541,7 +571,11 @@ fn plan(
             let i = id as usize;
             let (id, edge) = &drawing.edges[i];
             let spec = &graph.edges[*id as usize];
-            eligible &= !edited[i]
+            let link = c.links[i];
+            let leaf = if end == 0 { link.to } else { link.from };
+            eligible &= same_lane(leaf)
+                && c.nodes[leaf as usize].allows_local_routing()
+                && !edited[i]
                 && !edge.reversed_for_ranking
                 && spec.label.is_none()
                 && spec.start_label.is_none()
@@ -608,7 +642,13 @@ fn plan(
         } else {
             rect.y
         };
-        let Some(level) = shelf(scene, hub, face, &branches, &shafts, runway, work)? else {
+        let obstacles = Obstacles {
+            scene,
+            hub,
+            shafts: &shafts,
+            stem,
+        };
+        let Some(level) = shelf(obstacles, face, &branches, runway, work)? else {
             continue;
         };
         let comb = Comb {
@@ -660,18 +700,17 @@ pub(super) fn bundle(
     c: &Component,
     graph: &Graph,
     options: &Options,
+    lanes: Option<&[usize]>,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
     if !options.bus_routing
         || options.routing != RoutingStyle::Orthogonal
         || c.links.len() < MIN_DEGREE
-        || c.boundaries
         || c.pinned
-        || c.group_proxies
     {
         return Ok(false);
     }
-    let edits = match work.compare(|trial| plan(drawing, c, graph, options, trial)) {
+    let edits = match work.compare(|trial| plan(drawing, c, graph, options, lanes, trial)) {
         Ok(Some(edits)) => edits,
         Ok(None) | Err(LayoutError::AllocationLimit | LayoutError::InvalidInput(_)) => {
             return Ok(false);

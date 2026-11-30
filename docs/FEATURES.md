@@ -157,7 +157,7 @@ previews when the CLI advertises frame support. Swimlane can capture a placement
 shared rank grid. Swimlane and Block use their natural geometry width. [Width and frame support](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames)
 [Host integration](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames) ·
 [Playground experiment](../platforms/web/README.md#try-shoal-in-playground) ·
-[Layout benchmark](performance/2026-11-26-shoal-v4.md)
+[Layout benchmark](performance/2026-11-24-shoal.md)
 
 Use `layout: tidy-tree` for Mindmap's compact two-sided tree layout. It is available with the
 Mindmap SVG renderer and uses the diagram's measured node sizes and contours.

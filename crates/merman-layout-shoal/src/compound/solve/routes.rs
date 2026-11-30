@@ -1,5 +1,5 @@
 use super::*;
-use crate::geom::{Bounds, Bvh, BvhEntry};
+use crate::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use crate::work::push;
 use crate::{MarkerMetrics, Options};
 use fit::blocks;
@@ -194,17 +194,15 @@ impl Walls {
 
     fn into_route_walls(self) -> RouteWalls {
         RouteWalls {
-            fixed_count: self.boxes.len(),
             walls: self,
-            straight_seams: None,
+            index: None,
         }
     }
 }
 
 struct RouteWalls {
     walls: Walls,
-    fixed_count: usize,
-    straight_seams: Option<Bvh<SeamWall>>,
+    index: Option<Bvh<SeamWall>>,
 }
 
 struct SeamWall {
@@ -238,9 +236,39 @@ fn foreign_marker(
 }
 
 impl RouteWalls {
+    fn index(&mut self, work: &mut Work<'_>) -> LayoutResult<&Bvh<SeamWall>> {
+        Ok(match &mut self.index {
+            Some(index) => index,
+            slot @ None => {
+                let Walls { boxes, markers, .. } = &self.walls;
+                let count = boxes
+                    .len()
+                    .checked_add(markers.len())
+                    .ok_or(WorkError::ArithmeticOverflow)?;
+                work.charge(count)?;
+                let mut items = reserved(count)?;
+                items.extend(
+                    boxes
+                        .iter()
+                        .copied()
+                        .map(|rect| SeamWall { rect, marker: None }),
+                );
+                items.extend(markers.iter().map(|&(index, port, rect)| SeamWall {
+                    rect,
+                    marker: Some((index, port)),
+                }));
+                slot.insert(Bvh::build_with_work(
+                    items,
+                    |item| Bounds::of(item.rect),
+                    work,
+                )?)
+            }
+        })
+    }
+
     fn clear_straight_seam(
         &mut self,
-        index: usize,
+        edge: usize,
         pair: [Contact; 2],
         title: Option<Rect>,
         title_margin: f64,
@@ -257,108 +285,229 @@ impl RouteWalls {
         }) {
             return Ok(false);
         }
-        if self.straight_seams.is_none() {
-            let Walls { boxes, markers, .. } = &self.walls;
-            let count = self
-                .fixed_count
-                .checked_add(markers.len())
-                .ok_or(WorkError::ArithmeticOverflow)?;
-            work.charge(count)?;
-            let mut items = reserved(count)?;
-            items.extend(
-                boxes[..self.fixed_count]
-                    .iter()
-                    .copied()
-                    .map(|rect| SeamWall { rect, marker: None }),
-            );
-            items.extend(markers.iter().map(|&(index, port, rect)| SeamWall {
-                rect,
-                marker: Some((index, port)),
-            }));
-            self.straight_seams = Some(Bvh::build_with_work(
-                items,
-                |item| Bounds::of(item.rect),
-                work,
-            )?);
+        LegWalls {
+            index: self.index(work)?,
+            edge,
+            pair,
+            titles: [None; 2],
         }
-        let query = Bounds::between(start, end);
-        let clear = self
-            .straight_seams
-            .as_ref()
-            .unwrap()
-            .visit(|entry| -> LayoutResult<_> {
-                work.visit(1)?;
-                Ok(match entry {
-                    BvhEntry::Node(bounds) => {
-                        ControlFlow::Continue(bounds.overlaps_strictly(query))
-                    }
-                    BvhEntry::Item(wall)
-                        if blocks(wall.rect, start, end)
-                            && wall.marker.is_none_or(|(owner, marker)| {
-                                foreign_marker(index, pair, owner, marker, wall.rect)
-                            }) =>
-                    {
-                        ControlFlow::Break(())
-                    }
-                    BvhEntry::Item(_) => ControlFlow::Continue(true),
-                })
-            })?;
-        Ok(clear.is_continue())
+        .clear(&[start, end], work)
     }
 
     fn for_leg(
         &mut self,
-        index: usize,
+        edge: usize,
         pair: [Contact; 2],
         title: Option<Rect>,
         title_margin: f64,
         work: &mut Work<'_>,
-    ) -> LayoutResult<(&[Rect], Option<Rect>)> {
-        let Walls { boxes, markers, .. } = &mut self.walls;
-        boxes.truncate(self.fixed_count);
-        let extra = markers
-            .len()
-            .checked_add(1)
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        work.charge(
-            self.fixed_count
-                .checked_add(extra)
-                .ok_or(WorkError::ArithmeticOverflow)?,
-        )?;
-        boxes
-            .try_reserve_exact(extra)
-            .map_err(|_| LayoutError::AllocationLimit)?;
-        for &(owner, marker, rect) in markers.iter() {
-            work.visit(1)?;
-            if foreign_marker(index, pair, owner, marker, rect) {
-                boxes.push(rect);
-            }
-        }
-        let mut padded = None;
-        if let Some(title) = title.filter(|title| title.width > 0.0 && title.height > 0.0) {
-            let on_title = |port: &Contact| {
-                let point = port.at;
-                point.x >= title.x
-                    && point.x <= title.x + title.width
-                    && point.y >= title.y
-                    && point.y <= title.y + title.height
-            };
-            if !pair.iter().any(on_title) {
-                boxes.push(title);
-                padded = Some(Rect {
+    ) -> LayoutResult<(LegWalls<'_>, Option<Rect>)> {
+        let title = title.filter(|title| {
+            title.width > 0.0
+                && title.height > 0.0
+                && !pair.iter().any(|port| {
+                    port.at.x >= title.x
+                        && port.at.x <= title.x + title.width
+                        && port.at.y >= title.y
+                        && port.at.y <= title.y + title.height
+                })
+        });
+        let padded = title
+            .map(|title| -> LayoutResult<_> {
+                Ok(Rect {
                     x: finite(title.x - title_margin)?,
                     y: finite(title.y - title_margin)?,
                     width: finite(title.width + 2.0 * title_margin)?,
                     height: finite(title.height + 2.0 * title_margin)?,
-                });
-            }
-        }
-        Ok((boxes, padded))
+                })
+            })
+            .transpose()?;
+        Ok((
+            LegWalls {
+                index: self.index(work)?,
+                edge,
+                pair,
+                titles: [title, None],
+            },
+            padded,
+        ))
     }
 }
 
-fn overlaps(a: Rect, b: Rect) -> bool {
-    a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+#[derive(Clone, Copy)]
+struct LegWalls<'a> {
+    index: &'a Bvh<SeamWall>,
+    edge: usize,
+    pair: [Contact; 2],
+    titles: [Option<Rect>; 2],
+}
+
+impl LegWalls<'_> {
+    fn includes(&self, wall: &SeamWall) -> bool {
+        wall.marker.is_none_or(|(owner, marker)| {
+            foreign_marker(self.edge, self.pair, owner, marker, wall.rect)
+        })
+    }
+
+    fn hits(
+        &self,
+        query: Bounds,
+        mut hits: impl FnMut(Rect) -> bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        for title in self.titles.into_iter().flatten() {
+            work.visit(1)?;
+            if hits(title) {
+                return Ok(true);
+            }
+        }
+        let result = self.index.visit(|entry| -> LayoutResult<_> {
+            work.visit(1)?;
+            Ok(match entry {
+                BvhEntry::Node(bounds) => ControlFlow::Continue(bounds.overlaps_strictly(query)),
+                BvhEntry::Item(wall)
+                    if Bounds::of(wall.rect).overlaps_strictly(query)
+                        && self.includes(wall)
+                        && hits(wall.rect) =>
+                {
+                    ControlFlow::Break(())
+                }
+                BvhEntry::Item(_) => ControlFlow::Continue(true),
+            })
+        })?;
+        Ok(result.is_break())
+    }
+
+    fn clear(&self, path: &[Point], work: &mut Work<'_>) -> LayoutResult<bool> {
+        for leg in path.windows(2) {
+            let [from, to] = [leg[0], leg[1]];
+            if self.hits(
+                Bounds::between(from, to),
+                |wall| blocks(wall, from, to),
+                work,
+            )? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn collect(&self, work: &mut Work<'_>) -> LayoutResult<Vec<Rect>> {
+        let count = self
+            .index
+            .items()
+            .len()
+            .checked_add(2)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(count)?;
+        let mut walls = reserved(count)?;
+        for wall in self.index {
+            work.visit(1)?;
+            if self.includes(wall) {
+                walls.push(wall.rect);
+            }
+        }
+        walls.extend(self.titles.into_iter().flatten());
+        Ok(walls)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CaptionOwner {
+    Fixed,
+    Seat(usize),
+    Shaft(usize, usize),
+}
+
+struct CaptionWall {
+    bounds: Bounds,
+    owner: CaptionOwner,
+}
+
+struct CaptionScene {
+    original: Bvh<CaptionWall>,
+    moved: Vec<bool>,
+    placed: BoundsIndex,
+}
+
+impl CaptionScene {
+    fn new<'a>(
+        fixed: impl Iterator<Item = Rect>,
+        seats: &[Rect],
+        routes: impl Iterator<Item = (usize, &'a EdgeGeometry)>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        let mut walls = Vec::new();
+        let mut add = |bounds, owner| -> LayoutResult<()> {
+            work.visit(1)?;
+            push(&mut walls, CaptionWall { bounds, owner })
+        };
+        for rect in fixed {
+            add(Bounds::of(rect), CaptionOwner::Fixed)?;
+        }
+        for (slot, &seat) in seats.iter().enumerate() {
+            add(Bounds::of(seat), CaptionOwner::Seat(slot))?;
+        }
+        for (edge, route) in routes {
+            for (segment, leg) in route.points.windows(2).enumerate() {
+                add(
+                    Bounds::between(point(leg[0]), point(leg[1])),
+                    CaptionOwner::Shaft(edge, segment),
+                )?;
+            }
+        }
+        work.charge(seats.len())?;
+        Ok(Self {
+            original: Bvh::build_with_work(walls, |wall| wall.bounds, work)?,
+            moved: filled(seats.len(), false)?,
+            placed: BoundsIndex::default(),
+        })
+    }
+
+    fn clear(
+        &self,
+        rect: Rect,
+        own_seat: Option<usize>,
+        host: Option<(usize, usize)>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let bounds = Bounds::of(rect);
+        let hits = self.original.visit(|entry| -> LayoutResult<_> {
+            work.visit(1)?;
+            Ok(match entry {
+                BvhEntry::Node(node) => ControlFlow::Continue(bounds.overlaps_strictly(node)),
+                BvhEntry::Item(wall) if bounds.overlaps_strictly(wall.bounds) => {
+                    let active = match wall.owner {
+                        CaptionOwner::Fixed => true,
+                        CaptionOwner::Seat(slot) => Some(slot) != own_seat && !self.moved[slot],
+                        CaptionOwner::Shaft(edge, segment) => {
+                            rect.width > 0.0 && rect.height > 0.0 && Some((edge, segment)) != host
+                        }
+                    };
+                    if active {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(true)
+                    }
+                }
+                BvhEntry::Item(_) => ControlFlow::Continue(true),
+            })
+        })?;
+        Ok(hits.is_continue()
+            && !self
+                .placed
+                .visit_overlaps_with_work(bounds, work, |wall, _| {
+                    Ok(bounds.overlaps_strictly(wall))
+                })?)
+    }
+
+    fn place(&mut self, rect: Rect, slot: Option<usize>, work: &mut Work<'_>) -> LayoutResult<()> {
+        self.placed.insert_with_work(Bounds::of(rect), work)?;
+        if let Some(slot) = slot {
+            self.moved[slot] = true;
+        }
+        Ok(())
+    }
 }
 
 fn labels(
@@ -369,6 +518,7 @@ fn labels(
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<[Option<Point>; 3]>> {
     let mut placed = filled(wires.len(), [None; 3])?;
+    let mut scene = None;
     for (index, seats) in fit.seats.iter().enumerate() {
         work.visit(1)?;
         for (label, &seat) in seats.iter().enumerate() {
@@ -406,38 +556,27 @@ fn labels(
                     {
                         continue;
                     }
-                    let mut clear = true;
-                    for wall in walls
-                        .boxes
-                        .iter()
-                        .chain(&walls.title)
-                        .chain(walls.markers.iter().map(|entry| &entry.2))
-                        .chain(fit.seats.iter().flatten().flatten())
-                    {
-                        work.visit(1)?;
-                        if overlaps(*wall, candidate) {
-                            clear = false;
-                            break;
+                    let scene = match &mut scene {
+                        Some(scene) => scene,
+                        slot @ None => slot.insert(CaptionScene::new(
+                            walls
+                                .boxes
+                                .iter()
+                                .copied()
+                                .chain(walls.title)
+                                .chain(walls.markers.iter().map(|entry| entry.2))
+                                .chain(fit.seats.iter().flatten().flatten().copied()),
+                            &[],
+                            wires.iter().enumerate().filter_map(|(edge, wire)| {
+                                wire.route.as_ref().map(|route| (edge, route))
+                            }),
+                            work,
+                        )?),
+                    };
+                    if scene.clear(candidate, None, None, work)? {
+                        if candidate != rect {
+                            scene.place(candidate, None, work)?;
                         }
-                    }
-                    if !clear {
-                        continue;
-                    }
-                    for wire in wires {
-                        if let Some(route) = &wire.route {
-                            for segment in route.points.windows(2) {
-                                work.visit(1)?;
-                                if blocks(candidate, point(segment[0]), point(segment[1])) {
-                                    clear = false;
-                                    break;
-                                }
-                            }
-                        }
-                        if !clear {
-                            break;
-                        }
-                    }
-                    if clear {
                         rect = candidate;
                         break;
                     }
@@ -470,24 +609,28 @@ fn stub(
     port: Contact,
     marker: f64,
     gap: f64,
-    walls: &[Rect],
+    walls: LegWalls<'_>,
     bounds: Size,
     work: &mut Work<'_>,
 ) -> LayoutResult<Point> {
     let mut tip = towards(port.at, port.side, finite(marker + gap)?);
     tip.x = tip.x.clamp(0.0, bounds.width);
     tip.y = tip.y.clamp(0.0, bounds.height);
-    for &wall in walls {
-        work.visit(1)?;
-        if blocks(wall, port.at, tip) {
-            match port.side {
-                Side::Top => tip.y = (wall.y + wall.height).min(port.at.y),
-                Side::Right => tip.x = wall.x.max(port.at.x),
-                Side::Bottom => tip.y = wall.y.max(port.at.y),
-                Side::Left => tip.x = (wall.x + wall.width).min(port.at.x),
+    walls.hits(
+        Bounds::between(port.at, tip),
+        |wall| {
+            if blocks(wall, port.at, tip) {
+                match port.side {
+                    Side::Top => tip.y = (wall.y + wall.height).min(port.at.y),
+                    Side::Right => tip.x = wall.x.max(port.at.x),
+                    Side::Bottom => tip.y = wall.y.max(port.at.y),
+                    Side::Left => tip.x = (wall.x + wall.width).min(port.at.x),
+                }
             }
-        }
-    }
+            tip == port.at
+        },
+        work,
+    )?;
     let room = distance(port.at, tip);
     if room < marker
         && marker - room > f64::EPSILON * (1.0 + port.at.x.abs() + port.at.y.abs()) * 4.0
@@ -521,7 +664,7 @@ fn knot(points: &mut Vec<Point>, point: Point) -> LayoutResult<()> {
 
 struct Connection<'a> {
     fit: &'a fit::Fit,
-    walls: &'a [Rect],
+    walls: LegWalls<'a>,
     gap: f64,
     protected_title: Option<Rect>,
 }
@@ -546,23 +689,14 @@ impl Connection<'_> {
             return Ok(base);
         }
 
-        let count = self
-            .walls
-            .len()
-            .checked_add(1)
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        work.charge(count)?;
-        let mut walls = reserved(count)?;
-        walls.extend_from_slice(self.walls);
-        walls.push(title);
-        let candidate = Connection {
-            walls: &walls,
-            ..*self
-        }
-        .connect(inner, outer, markers, item, work);
+        let walls = LegWalls {
+            titles: [self.walls.titles[0], Some(title)],
+            ..self.walls
+        };
+        let candidate = Connection { walls, ..*self }.connect(inner, outer, markers, item, work);
         // Clamping an exterior detour to the group may reintroduce a collision.
         match candidate {
-            Ok(path) if clear(&path, &walls, work)? => Ok(path),
+            Ok(path) if walls.clear(&path, work)? => Ok(path),
             Ok(_) | Err(LayoutError::InvalidInput(_)) => Ok(base),
             Err(error) => Err(error),
         }
@@ -583,7 +717,7 @@ impl Connection<'_> {
             && cross(inner.side, inner.at) == cross(inner.side, outer.at)
             && towards(inner.at, inner.side, length) == outer.at
             && length >= markers[0] + markers[1]
-            && clear(&[inner.at, outer.at], self.walls, work)?
+            && self.walls.clear(&[inner.at, outer.at], work)?
         {
             points.push(outer.at);
             return Ok(points);
@@ -620,7 +754,7 @@ impl Connection<'_> {
                         }
                     };
                     let via = [inner.at, on_plane(start), on_plane(end), outer.at];
-                    if clear(&via, &[title], work)? && clear(&via, self.walls, work)? {
+                    if clear(&via, &[title], work)? && self.walls.clear(&via, work)? {
                         for p in via {
                             knot(&mut points, p)?;
                         }
@@ -661,7 +795,7 @@ impl Connection<'_> {
                         end,
                     ]
                 };
-                if clear(&via, self.walls, work)? {
+                if self.walls.clear(&via, work)? {
                     for p in via {
                         knot(&mut points, p)?;
                     }
@@ -670,7 +804,8 @@ impl Connection<'_> {
                 }
             }
         }
-        let path = flat::corridor(start, end, &[], self.walls, self.gap, work)?;
+        let walls = self.walls.collect(work)?;
+        let path = flat::corridor(start, end, &[], &walls, self.gap, work)?;
         for point in path {
             work.visit(1)?;
             knot(
@@ -726,16 +861,16 @@ impl TitleSweep {
         &self,
         side: Side,
         straight_runways: bool,
-        walls: &[Rect],
+        walls: LegWalls<'_>,
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
         let [port, exit, join] = self.points;
         let span = cross(side, join) - cross(side, exit);
         // A steep sweep can be painted as a rounded crossbar anywhere in the full box.
         if !straight_runways || self.depth <= crate::steep_sweep_run_limit(span) {
-            return clear(&self.points, walls, work);
+            return walls.clear(&self.points, work);
         }
-        if !clear(&[port, exit], walls, work)? {
+        if !walls.clear(&[port, exit], work)? {
             return Ok(false);
         }
         // The symmetric, monotone cubic reaches this midpoint, so each half fits
@@ -744,16 +879,7 @@ impl TitleSweep {
             x: exit.x.midpoint(join.x),
             y: exit.y.midpoint(join.y),
         };
-        for &wall in walls {
-            work.visit(1)?;
-            if blocks(wall, exit, join) {
-                work.visit(2)?;
-                if blocks(wall, exit, middle) || blocks(wall, middle, join) {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
+        walls.clear(&[exit, middle, join], work)
     }
 }
 
@@ -1331,6 +1457,7 @@ fn rehome_detached_border_captions(
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     let gap = options.spacing.edge.max(4.0);
+    let mut scene = None;
     for index in 0..wires.len() {
         work.visit(1)?;
         if !wires[index].uses_caption_band() {
@@ -1450,50 +1577,25 @@ fn rehome_detached_border_captions(
                         {
                             continue;
                         }
-                        let mut clear_ok = true;
-                        for &wall in base_boxes
-                            .iter()
-                            .chain(title.iter())
-                            .chain(markers.iter().map(|entry| &entry.2))
-                        {
-                            work.visit(1)?;
-                            if overlaps(wall, footprint) {
-                                clear_ok = false;
-                                break;
-                            }
-                        }
-                        if !clear_ok {
-                            continue;
-                        }
-                        for (other_slot, &other_label) in label_boxes.iter().enumerate() {
-                            if other_slot == box_slot {
-                                continue;
-                            }
-                            work.visit(1)?;
-                            if overlaps(other_label, footprint) {
-                                clear_ok = false;
-                                break;
-                            }
-                        }
-                        if !clear_ok {
-                            continue;
-                        }
-                        for (other_idx, other_leg) in legs.iter().enumerate() {
-                            for (segment, seg) in other_leg.points.windows(2).enumerate() {
-                                work.visit(1)?;
-                                if !beside && other_idx == index && segment == host {
-                                    continue;
-                                }
-                                if blocks(footprint, point(seg[0]), point(seg[1])) {
-                                    clear_ok = false;
-                                    break;
-                                }
-                            }
-                            if !clear_ok {
-                                break;
-                            }
-                        }
-                        if clear_ok {
+                        let scene = match &mut scene {
+                            Some(scene) => scene,
+                            slot @ None => slot.insert(CaptionScene::new(
+                                base_boxes
+                                    .iter()
+                                    .copied()
+                                    .chain(title)
+                                    .chain(markers.iter().map(|entry| entry.2)),
+                                label_boxes,
+                                legs.iter().enumerate(),
+                                work,
+                            )?),
+                        };
+                        if scene.clear(
+                            footprint,
+                            Some(box_slot),
+                            (!beside).then_some((index, host)),
+                            work,
+                        )? {
                             chosen = Some(center);
                             break 'search;
                         }
@@ -1502,8 +1604,12 @@ fn rehome_detached_border_captions(
             }
         }
         if let Some(center) = chosen {
+            let rect = centered(center, size);
+            // Only the new box should block later captions. Preserve the original
+            // BVH and publish the moved footprint in the append-only index.
+            scene.as_mut().unwrap().place(rect, Some(box_slot), work)?;
             legs[index].label_center = Some(center);
-            label_boxes[box_slot] = centered(center, size);
+            label_boxes[box_slot] = rect;
         }
     }
     Ok(())
@@ -1752,9 +1858,20 @@ mod route_unit_tests {
             at: Point { x: 195., y: 0. },
             side: Side::Bottom,
         };
+        let index = Bvh::build_with_work(
+            Vec::new(),
+            |wall: &SeamWall| Bounds::of(wall.rect),
+            &mut work,
+        )
+        .unwrap();
         let path = Connection {
             fit: &fit,
-            walls: &[title],
+            walls: LegWalls {
+                index: &index,
+                edge: 0,
+                pair: [inner, outer],
+                titles: [Some(title), None],
+            },
             gap: TITLE_CLEAR,
             protected_title: Some(title),
         }
@@ -1841,6 +1958,61 @@ mod route_unit_tests {
         assert_eq!(legs[0].label_center, Some(boxes[0].center()));
         assert_ne!(boxes[0].center(), seat);
         boxes[0]
+    }
+
+    #[test]
+    fn caption_scene_drops_the_old_seat_and_ignores_only_the_host_segment() {
+        let rect = |x, y| Rect {
+            x,
+            y,
+            width: 10.0,
+            height: 10.0,
+        };
+        let old = rect(0.0, 0.0);
+        let new = rect(20.0, 0.0);
+        let route = EdgeGeometry {
+            points: vec![
+                RoutePoint::new(40.0, 45.0, Axis::Horizontal),
+                RoutePoint::new(60.0, 45.0, Axis::Horizontal),
+                RoutePoint::new(60.0, 70.0, Axis::Vertical),
+            ],
+            ports: (Side::Right, Side::Top),
+            label_center: None,
+            start_label_center: None,
+            end_label_center: None,
+            shared_bus: false,
+            corridor_clearance: 0.0,
+            reversed_for_ranking: false,
+        };
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut scene = CaptionScene::new(
+            std::iter::empty(),
+            &[old],
+            [(7, &route)].into_iter(),
+            &mut work,
+        )
+        .unwrap();
+        assert!(!scene.clear(old, None, None, &mut work).unwrap());
+        assert!(scene.clear(old, Some(0), None, &mut work).unwrap());
+        scene.place(new, Some(0), &mut work).unwrap();
+        assert!(scene.clear(old, None, None, &mut work).unwrap());
+        assert!(!scene.clear(new, None, None, &mut work).unwrap());
+        assert!(
+            !scene
+                .clear(rect(45.0, 40.0), None, None, &mut work)
+                .unwrap()
+        );
+        assert!(
+            scene
+                .clear(rect(45.0, 40.0), None, Some((7, 0)), &mut work)
+                .unwrap()
+        );
+        assert!(
+            !scene
+                .clear(rect(55.0, 40.0), None, Some((7, 0)), &mut work)
+                .unwrap()
+        );
     }
 
     #[test]

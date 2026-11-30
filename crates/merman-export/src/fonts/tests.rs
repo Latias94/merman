@@ -412,6 +412,98 @@ fn whitespace_advance_is_not_mistaken_for_missing_glyph_coverage() {
 }
 
 #[test]
+fn native_probes_measure_xml_safe_text_and_preserve_visible_siblings() {
+    let context = NativeFontOptions::default()
+        .with_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/Cousine-Regular.ttf"),
+        )
+        .load(&OperationControl::new())
+        .unwrap()
+        .with_strict_glyph_coverage(true);
+    let style = TextStyle {
+        font_family: Some("Cousine".to_owned()),
+        font_size: 20.0,
+        ..Default::default()
+    };
+    for operation in [
+        TextMeasurementOperation::ComputedLength,
+        TextMeasurementOperation::RawBBoxWidth,
+        TextMeasurementOperation::TspanBBoxWidth,
+    ] {
+        let measure = |text, style: &TextStyle, wrap_mode| {
+            let measurement = context
+                .measure(HostTextMeasurementRequest {
+                    operation,
+                    phase: TextMeasurementPhase::SvgBBox,
+                    text,
+                    style,
+                    max_width: None,
+                    wrap_mode,
+                })
+                .unwrap();
+            let Some(HostTextMeasurement::Length(width)) = measurement else {
+                panic!("expected native length for {text:?}, got {measurement:?}");
+            };
+            width
+        };
+        for wrap_mode in [WrapMode::SvgLike, WrapMode::HtmlLike] {
+            let clean = measure("A<&\"V>", &style, wrap_mode);
+            assert!(clean > 0.0);
+            assert_eq!(
+                measure("\0A<\u{1f}&\"\u{fffe}V>\u{ffff}", &style, wrap_mode),
+                clean,
+            );
+            for invisible in [
+                "\0\u{b}\u{fffe}",
+                "\u{ad}\u{200b}\u{200d}\u{feff}",
+                "\u{7f}\u{9f}",
+            ] {
+                assert_eq!(measure(invisible, &style, wrap_mode), 0.0, "{invisible:?}");
+            }
+            let unsafe_style = TextStyle {
+                font_family: Some("Cou\0sine".to_owned()),
+                font_weight: Some("nor\u{fffe}mal".to_owned()),
+                ..style.clone()
+            };
+            assert_eq!(measure("A<&\"V>", &unsafe_style, wrap_mode), clean);
+        }
+    }
+    context.check().unwrap();
+}
+
+#[test]
+fn invisible_probe_text_still_counts_against_the_original_label_byte_limit() {
+    let control = OperationControl::new();
+    let context = NativeFontOptions::default()
+        .with_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/Cousine-Regular.ttf"),
+        )
+        .with_limits(NativeFontLimits {
+            max_label_bytes: 2,
+            ..Default::default()
+        })
+        .load(&control)
+        .unwrap();
+    let result = context.measure(HostTextMeasurementRequest {
+        operation: TextMeasurementOperation::ComputedLength,
+        phase: TextMeasurementPhase::ComputedLength,
+        text: "\0\u{b}\u{c}",
+        style: &TextStyle::default(),
+        max_width: None,
+        wrap_mode: WrapMode::SvgLike,
+    });
+    assert!(result.is_err());
+    assert!(matches!(
+        context.check(),
+        Err(NativeFontError::Limit {
+            resource: "label-bytes",
+            actual: 3,
+            limit: 2,
+        })
+    ));
+}
+
+#[test]
 fn repeated_missing_glyph_probes_share_the_bounded_measurement_cache() {
     let control = OperationControl::new();
     let context = NativeFontOptions::default()

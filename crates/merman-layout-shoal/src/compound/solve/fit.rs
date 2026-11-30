@@ -72,7 +72,10 @@ impl Fit {
         let spacing = options.spacing;
         let label_gap = spacing.end_label_across.max(spacing.port_pitch / 2.0);
         let mut walls = Vec::new();
-        if wires.iter().any(|wire| !wire.flat()) {
+        if wires
+            .iter()
+            .any(|wire| !wire.flat() || wire.uses_caption_band())
+        {
             work.charge(nodes.len())?;
             walls = reserved(nodes.len())?;
             walls.extend_from_slice(nodes);
@@ -201,7 +204,7 @@ impl Fit {
                         after_title.max(markers[1 - end].length + spacing.edge - to_body_edge);
                 }
             }
-            if flat.is_none() {
+            if manual_inner {
                 inset[index] =
                     inset[index].max(markers[0].length + markers[1].length + 2.0 * spacing.edge);
                 let projected = face(body, side, cross(side, inner.at));

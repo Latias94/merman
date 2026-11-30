@@ -128,6 +128,7 @@ struct Geometry<'a> {
     columns: Option<super::lanes::Columns<'a>>,
     data: &'a mut GeometryScratch,
     envelope: Interval,
+    min_boundary_pitch: f64,
     boundary_pitch: f64,
     has_position_hints: bool,
 }
@@ -167,11 +168,13 @@ impl<'a> Geometry<'a> {
         fill(&mut geometry.twin, n, END)?;
         fill(&mut geometry.protected, n, false)?;
         fill(&mut geometry.keep, n, true)?;
+        let min_boundary_pitch = options.spacing.min_port_pitch.max(MIN_BOUNDARY_PITCH);
         let mut s = Self {
             g,
             columns: None,
             data: geometry,
-            boundary_pitch: options.spacing.edge.max(MIN_BOUNDARY_PITCH),
+            min_boundary_pitch,
+            boundary_pitch: options.spacing.edge.max(min_boundary_pitch),
             envelope: Interval {
                 lo: f64::INFINITY,
                 hi: f64::NEG_INFINITY,
@@ -206,7 +209,14 @@ impl<'a> Geometry<'a> {
             }
         }
         let mut start = 0;
-        clear_reserve(chain_ids, g.chains.len())?;
+        clear_reserve(
+            chain_ids,
+            if g.has_parallel_links {
+                g.chains.len()
+            } else {
+                0
+            },
+        )?;
         for (i, chain) in g.chains.iter().enumerate() {
             work.visit(chain.len())?;
             if g.direct[i] {
@@ -283,7 +293,7 @@ impl<'a> Geometry<'a> {
                     s.data.free[v][side] += 1;
                 }
             }
-            if chain.len() > 2 {
+            if g.has_parallel_links && chain.len() > 2 {
                 chain_ids.push(i);
             }
             start = last + 1;
@@ -1217,7 +1227,7 @@ fn align_ports(
         else {
             continue;
         };
-        let target = |s: &Geometry<'_>, v: usize| -> Option<f64> {
+        let target = |s: &Geometry<'_>, v: usize| -> Option<(f64, bool)> {
             let [edge] = incident(g, v, side) else {
                 return None;
             };
@@ -1226,25 +1236,36 @@ fn align_ports(
             }
             let edge = *edge as usize;
             let attached = s.data.follow[side][edge];
-            Some(s.at(attached, 1 - side) - s.data.dx[side][edge])
+            Some((
+                s.at(attached, 1 - side) - s.data.dx[side][edge],
+                s.data.role[1 - side][attached] == Role::Held,
+            ))
         };
         work.charge(row.len())?;
         clear_reserve(values, row.len())?;
         clear_reserve(gaps, row.len())?;
         clear_reserve(pools, row.len())?;
-        let pitch = |a: u32, b: u32| {
-            g.width[a as usize] * 0.5 + MIN_BOUNDARY_PITCH + g.width[b as usize] * 0.5
+        // Match the shell pitch for movable contacts. Two held attachments can be
+        // intentionally closer and still get straight, distinct leads.
+        let pitch = |a: u32, b: u32, both_held: bool| {
+            let min = if both_held {
+                MIN_BOUNDARY_PITCH
+            } else {
+                s.min_boundary_pitch
+            };
+            g.width[a as usize] * 0.5 + min + g.width[b as usize] * 0.5
         };
         let mut first = 0;
+        let mut previous_held = false;
         for end in 0..=row.len() {
             work.visit(1)?;
             if let Some(&v) = row.get(end)
-                && let Some(at) = target(s, v as usize)
+                && let Some((at, held)) = target(s, v as usize)
             {
                 gaps.push(if let Some(&before) = values.last() {
-                    let minimum = pitch(row[end - 1], v);
+                    let minimum = pitch(row[end - 1], v, previous_held && held);
                     if at - before < minimum {
-                        minimum + (s.boundary_pitch - MIN_BOUNDARY_PITCH)
+                        pitch(row[end - 1], v, false) + (s.boundary_pitch - s.min_boundary_pitch)
                     } else {
                         minimum
                     }
@@ -1252,6 +1273,7 @@ fn align_ports(
                     0.0
                 });
                 values.push(at);
+                previous_held = held;
                 continue;
             }
             if first < end {
@@ -1259,12 +1281,12 @@ fn align_ports(
                     lo: if first == 0 {
                         f64::NEG_INFINITY
                     } else {
-                        s.data.x[row[first - 1] as usize] + pitch(row[first - 1], row[first])
+                        s.data.x[row[first - 1] as usize] + pitch(row[first - 1], row[first], false)
                     },
                     hi: if end == row.len() {
                         f64::INFINITY
                     } else {
-                        s.data.x[row[end] as usize] - pitch(row[end - 1], row[end])
+                        s.data.x[row[end] as usize] - pitch(row[end - 1], row[end], false)
                     },
                 };
                 work.visit(values.len())?;
@@ -1274,7 +1296,10 @@ fn align_ports(
                     // validated minimum spacing before giving up the whole run.
                     work.visit(gaps.len())?;
                     for (gap, pair) in gaps[1..].iter_mut().zip(row[first..end].windows(2)) {
-                        *gap = pitch(pair[0], pair[1]);
+                        let both_held = pair
+                            .iter()
+                            .all(|&v| target(s, v as usize).is_some_and(|(_, held)| held));
+                        *gap = pitch(pair[0], pair[1], both_held);
                     }
                     work.visit(values.len())?;
                     fits = pava(values, gaps, room, ZeroGap::Ordered, pools);

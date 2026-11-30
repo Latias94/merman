@@ -47,7 +47,7 @@ pub fn write_subroutine(out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {
         for stroke in side_strokes.iter().rev() {
             out.push_str("<g>");
             #[cfg(feature = "layout-shoal")]
-            let d = if body.geometry.compact_rough {
+            let d = if body.geometry.compact_rough() {
                 merman_render_core::rough_svg::ops_to_compact_svg_path_d(stroke)
             } else {
                 ops_to_svg_path_d(stroke)

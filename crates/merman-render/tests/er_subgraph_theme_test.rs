@@ -92,13 +92,21 @@ end
             .descendants()
             .filter(|node| node.attribute("data-et") == Some("edge"))
         {
-            let mask = edge
-                .attribute("mask")
+            let (owner, attribute, element) = if layout == "shoal" {
+                (edge.parent_element().unwrap(), "clip-path", "clipPath")
+            } else {
+                (edge, "mask", "mask")
+            };
+            let reference = owner
+                .attribute(attribute)
                 .expect("zero marker reveals the cluster surface");
-            let target = mask.strip_prefix("url(#").unwrap().trim_end_matches(')');
+            let target = reference
+                .strip_prefix("url(#")
+                .unwrap()
+                .trim_end_matches(')');
             assert!(
                 doc.descendants()
-                    .any(|node| node.has_tag_name("mask") && node.attribute("id") == Some(target))
+                    .any(|node| node.has_tag_name(element) && node.attribute("id") == Some(target))
             );
         }
     }
@@ -293,6 +301,50 @@ fn cluster_source_label_styles_stay_on_html_spans_and_do_not_leak_to_svg_or_memb
                     "{context}"
                 );
             }
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn er_shoal_subgraph_titles_contrast_with_the_authored_fill() {
+    for html in [false, true] {
+        let property = if html { "color" } else { "fill" };
+        for (fill, default, source_color, expected) in [
+            ("#1a1a2e", "#333333", "", "#FFFFFF"),
+            ("#ffffff", "#dddddd", "", "#0F172A"),
+            ("#1a1a2e", "#333333", ",color:#c0ffee", "#c0ffee"),
+        ] {
+            let svg = render_classic_cluster(
+                json!({
+                    "layout": "shoal",
+                    "look": "classic",
+                    "htmlLabels": html,
+                    "themeVariables": {"titleColor": default}
+                }),
+                &format!("style Orders fill:{fill}{source_color}"),
+            )
+            .unwrap();
+            let document = roxmltree::Document::parse(&svg).unwrap();
+            let cluster = document
+                .descendants()
+                .find(|node| node.attribute("data-id") == Some("Orders"))
+                .unwrap();
+            let title = cluster
+                .descendants()
+                .find(|node| {
+                    if html {
+                        node.attribute("class") == Some("nodeLabel")
+                    } else {
+                        node.has_tag_name("text")
+                    }
+                })
+                .unwrap();
+            assert_eq!(
+                title.attribute("style"),
+                Some(format!("{property}:{expected} !important").as_str()),
+                "html={html}, fill={fill}, source color={source_color}"
+            );
         }
     }
 }

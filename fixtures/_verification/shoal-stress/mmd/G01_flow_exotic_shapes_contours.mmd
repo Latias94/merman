@@ -1,0 +1,24 @@
+---
+config:
+  layout: shoal
+---
+flowchart LR
+  S1@{ shape: hourglass, label: "Hourglass" } --> S2@{ shape: bolt, label: "Bolt" }
+  S2 --> S3@{ shape: cloud, label: "Cloud" }
+  S3 --> S4@{ shape: bang, label: "Bang" }
+  S1 --> S5@{ shape: notch-rect, label: "Notch" }
+  S5 --> S6@{ shape: curv-trap, label: "CurvTrap" }
+  S6 --> S7@{ shape: flag, label: "Flag" }
+  S7 --> S8@{ shape: tri, label: "Tri" }
+  S8 --> S9@{ shape: flip-tri, label: "FlipTri" }
+  S5 --> S10@{ shape: lean-l, label: "LeanL" }
+  S10 --> S11@{ shape: lean-r, label: "LeanR" }
+  S11 --> S12@{ shape: delay, label: "Delay" }
+  S12 --> S13@{ shape: h-cyl, label: "HCyl" }
+  S13 --> S14@{ shape: doc, label: "Doc" }
+  S14 --> S15@{ shape: docs, label: "Docs" }
+  S15 --> S16@{ shape: odd, label: "Odd" }
+  S16 --> S17@{ shape: cross-circ, label: "X" }
+  S17 --> S18@{ shape: fr-circ, label: "End" }
+  S4 --> S18
+  S9 --> S18

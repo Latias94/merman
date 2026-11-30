@@ -56,8 +56,10 @@ impl Case {
             nodes,
             ..Default::default()
         };
+        let mut pairs = std::collections::HashSet::new();
         for (i, chain) in chains.iter().enumerate() {
             let (from, to) = (chain[0], *chain.last().unwrap());
+            g.has_parallel_links |= !pairs.insert((from, to));
             c.links.push(Link {
                 from,
                 to,
@@ -632,6 +634,21 @@ fn competing_boundary_ports_do_not_block_an_uncontested_alignment() {
     let mut geometry = case.geom(&[10., 20., 30., 20., 50., 90.], &mut scratch, &mut work);
     align_ports(&mut geometry, &mut RowScratch::default(), &mut work).unwrap();
     assert_eq!(&geometry.data.x[..3], &[33., 37., 90.]);
+}
+
+#[test]
+fn inner_boundary_ports_keep_the_shell_pitch_when_almost_aligned() {
+    let mut case = Case::new(6, &[&[0, 1, 2], &[3, 4, 5]], &[&[0, 3], &[1, 4], &[2, 5]]);
+    case.g.kind[..3].fill(Kind::StartPort);
+    case.g.width[..3].fill(0.);
+    case.options.spacing.min_port_pitch = 8.;
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut scratch = GeometryScratch::default();
+    let mut geometry = case.geom(&[10., 20., 30., 20., 21., 90.], &mut scratch, &mut work);
+    align_ports(&mut geometry, &mut RowScratch::default(), &mut work).unwrap();
+    assert!(geometry.data.x[1] - geometry.data.x[0] >= 8.);
+    assert_eq!(geometry.data.x[2], 90.);
 }
 
 #[test]

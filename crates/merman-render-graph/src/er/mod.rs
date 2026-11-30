@@ -62,6 +62,8 @@ pub use source_style::{
 pub use stylesheet::{
     er_color_indices, er_css_with_resolved_typography, er_redux_color_id, write_er_stylesheet,
 };
+#[doc(hidden)]
+pub use svg::render_er_diagram_svg_model_with_title_cutouts;
 #[cfg(feature = "layout-shoal")]
 pub use svg::{ErCanonicalEdge, ErCanonicalEdgePainter};
 pub use svg::{ErPreparedSvgLayout, ErSvgContext, ErSvgRoute, render_er_diagram_svg_model};

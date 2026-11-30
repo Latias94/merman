@@ -800,3 +800,33 @@ fn shoal_transparent_canvas_with_none_cluster_fill_omits_white_title_halo() {
         "transparent canvas with fill:none cluster must never emit a blinding white halo: {svg}"
     );
 }
+
+#[cfg(feature = "diagram-flowchart")]
+#[test]
+fn shoal_cluster_title_adapts_default_ink_and_keeps_authored_color() {
+    let body = "subgraph G[Grouped nodes]\nA --> B\nend\nstyle G fill:#161D2E";
+    for (styling, expected) in [("", "#FFFFFF"), (",color:#ABCDEF", "#ABCDEF")] {
+        let svg = render(
+            "flowchart",
+            "shoal",
+            "classic",
+            &format!("{body}{styling}"),
+            false,
+        );
+        let doc = Document::parse(&svg).unwrap();
+        let title = doc
+            .descendants()
+            .find(|node| node.attribute("class") == Some("cluster-label"))
+            .unwrap();
+        assert!(
+            title
+                .descendants()
+                .filter(|node| node.has_tag_name("text"))
+                .any(|node| {
+                    paint(node, "fill").is_some_and(|fill| fill.eq_ignore_ascii_case(expected))
+                }),
+            "{expected}: {}",
+            &svg[title.range()]
+        );
+    }
+}

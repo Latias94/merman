@@ -230,10 +230,10 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                 let label_box = standalone_node_label_box(inner, checkpoint)?;
                 let block_width = label_box.and_then(|label_box| label_box.width);
                 let text_width = block_width.unwrap_or(width);
-                let (anchor, text_x) = match attribute(tag, "text-anchor", checkpoint)?.as_deref() {
-                    Some("start") => ("start", x),
-                    Some("end") => ("end", x + text_width),
-                    _ => ("middle", x + text_width / 2.0),
+                let anchor = match attribute(tag, "text-anchor", checkpoint)?.as_deref() {
+                    Some("start") => "start",
+                    Some("end") => "end",
+                    _ => "middle",
                 };
 
                 checkpoint()?;
@@ -331,10 +331,19 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                     let mut valid = true;
                     for (idx, line) in lines.iter().enumerate() {
                         checkpoint_loop(idx, checkpoint)?;
-                        let anchor_factor = match anchor {
-                            "middle" => 0.5,
-                            "end" => 1.0,
-                            _ => 0.0,
+                        let mut runs = normalized.line_runs(line);
+                        let rtl = runs.next().map_or(typography.right_to_left, |first| {
+                            let direction = first.typography.right_to_left;
+                            if runs.all(|run| run.typography.right_to_left == direction) {
+                                direction
+                            } else {
+                                typography.right_to_left
+                            }
+                        });
+                        let (text_x, anchor_factor) = match (anchor, rtl) {
+                            ("middle", _) => (x + text_width / 2.0, 0.5),
+                            ("end", false) | ("start", true) => (x + text_width, 1.0),
+                            _ => (x, 0.0),
                         };
                         // HTML retains the trailing letter spacing in the line width. Native
                         // SVG text anchors against the advance without that final spacing.
@@ -359,7 +368,8 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                                     .measure_svg_raw_text_bbox_width_px(run.text, &style);
                                 height = height.max(
                                     text_measurer
-                                        .measure_svg_raw_text_bbox_height_px(run.text, &style),
+                                        .measure_svg_raw_text_bbox_height_px(run.text, &style)
+                                        + 2.0 * run.typography.baseline_shift_px.abs(),
                                 );
                             }
                             (width, height)
@@ -394,7 +404,7 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                             valid = false;
                             break;
                         }
-                        positions.push((line_x, y_line));
+                        positions.push((line_x, y_line, if rtl { "rtl" } else { "ltr" }));
                     }
                     if !valid {
                         i = i_next;
@@ -573,7 +583,9 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                     let text_attributes = format!(
                         r#" class="merman-foreignobject-fallback-text"{source_classes_attr}"#
                     );
-                    for (idx, (line, (line_x, y_line))) in lines.iter().zip(positions).enumerate() {
+                    for (idx, (line, (line_x, y_line, direction))) in
+                        lines.iter().zip(positions).enumerate()
+                    {
                         checkpoint_loop(idx, checkpoint)?;
                         let line_x = line_x - x;
                         let y_line = y_line - y;
@@ -581,7 +593,7 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                             push_generated_fmt(
                                 &mut overlays,
                                 format_args!(
-                                    r##"<text x="{line_x}" y="{y_line}" text-anchor="{anchor}" dominant-baseline="central" alignment-baseline="central" fill="{escaped_fill}"{text_attributes} xml:space="preserve" style="{escaped_style}">"##
+                                    r##"<text x="{line_x}" y="{y_line}" text-anchor="{anchor}" dominant-baseline="central" alignment-baseline="central" fill="{escaped_fill}"{text_attributes} xml:space="preserve" style="{escaped_style} direction: {direction};" direction="{direction}">"##
                                 ),
                                 1,
                                 svg.len().saturating_add(instance_bytes),
@@ -613,6 +625,20 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                                     run.typography.font_style.as_deref().unwrap_or("normal"),
                                     run.typography.fill,
                                 );
+                                if run.typography.baseline_shift_px != 0.0 {
+                                    write!(
+                                        style,
+                                        " baseline-shift: {}px !important;",
+                                        crate::number_format::canonical_number(
+                                            run.typography.baseline_shift_px
+                                        ),
+                                    )
+                                    .expect("writing into a string");
+                                }
+                                if let Some(decoration) = run.typography.text_decoration() {
+                                    write!(style, " text-decoration: {decoration} !important;")
+                                        .expect("writing into a string");
+                                }
                                 let run_spacing = run.typography.text_geometry.spacing;
                                 if run_spacing != spacing {
                                     write!(
@@ -648,7 +674,7 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                         push_generated_fmt(
                             &mut overlays,
                             format_args!(
-                                r##"<text x="{line_x}" y="{y_line}" text-anchor="{anchor}" dominant-baseline="central" alignment-baseline="central" fill="{escaped_fill}"{text_attributes} xml:space="preserve" style="{escaped_style}">{text}</text>"##
+                                r##"<text x="{line_x}" y="{y_line}" text-anchor="{anchor}" dominant-baseline="central" alignment-baseline="central" fill="{escaped_fill}"{text_attributes} xml:space="preserve" style="{escaped_style} direction: {direction};" direction="{direction}">{text}</text>"##
                             ),
                             1,
                             svg.len().saturating_add(instance_bytes),

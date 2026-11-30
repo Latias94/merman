@@ -457,11 +457,13 @@ fn intrinsic_boundary_for(inputs: BlockShapeInputs<'_>) -> Option<BlockShapeBoun
         },
         "space" => return None,
         "circle" => {
-            // Mermaid uses the label width. Shoal also reserves the text height so
-            // even a narrow label leaves usable contacts on the top and bottom.
+            // Mermaid uses the label width. Shoal reserves the measured corners
+            // as well as the individual padded dimensions.
             let mut diameter = (label_width + padding).max(1.0);
             if shape_settings.shoal {
-                diameter = diameter.max(label_height + padding);
+                diameter = diameter
+                    .max(label_height + padding)
+                    .max(label_width.hypot(label_height));
             }
             BlockShapeBoundary::Circle {
                 radius: diameter / 2.0,
@@ -1965,6 +1967,14 @@ mod tests {
         let hexagon = geometry_in_slot("hexagon", &[], 2.0, settings);
         assert_eq!(hexagon.face_contact(Side::Right, 0.0).unwrap().x, 120.0);
         assert_eq!(hexagon.face_contact(Side::Right, -16.0).unwrap().x, 112.0);
+    }
+
+    #[test]
+    fn shoal_circle_contains_all_label_corners_with_zero_padding() {
+        let config = serde_json::json!({"layout": "shoal"});
+        let settings = BlockShapeSettings::resolve(&config, None);
+        let size = natural_shape_size("circle", &[], 24.0, 32.0, 0.0, true, settings);
+        assert_eq!(size, Some((40.0, 40.0)));
     }
 
     #[test]

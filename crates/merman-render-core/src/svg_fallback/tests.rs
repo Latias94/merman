@@ -144,6 +144,149 @@ fn rich_text_fallback_preserves_html_emphasis_and_author_overrides() {
 }
 
 #[test]
+fn rich_text_fallback_preserves_sub_and_sup_baselines_and_measured_sizes() {
+    let svg = r#"<svg><foreignObject width="360" height="60"><div style="font-size:20px">H<sub>2</sub>O / O<sup><b>3</b></sup> <sup style="font-size:12px;vertical-align:baseline">base</sup></div></foreignObject></svg>"#;
+    let measurer = RecordingMeasurer::default();
+    let output = render_fallback(svg, &measurer);
+    let document = xml_dom::Document::parse(&output).unwrap();
+    let find_run = |text| {
+        document
+            .descendants()
+            .find(|node| {
+                node.has_tag_name("tspan") && node.text().is_some_and(|value| value.trim() == text)
+            })
+            .and_then(|node| node.attribute("style"))
+            .unwrap_or_else(|| panic!("missing run {text}: {output}"))
+    };
+    let subscript = find_run("2");
+    assert!(subscript.contains("font-size: 16px"));
+    assert!(subscript.contains("baseline-shift: -"));
+    let superscript = find_run("3");
+    assert!(superscript.contains("font-size: 16px"));
+    assert!(superscript.contains("font-weight: 700"));
+    assert!(superscript.contains("baseline-shift: ") && !superscript.contains("baseline-shift: -"));
+    let author_override = find_run("base");
+    assert!(author_override.contains("font-size: 12px"));
+    assert!(!author_override.contains("baseline-shift:"));
+    for size in [12.0, 16.0, 20.0] {
+        assert!(
+            measurer
+                .styles
+                .borrow()
+                .iter()
+                .any(|style| style.font_size == size)
+        );
+    }
+
+    let only_subscript = foreign_object_label_fallback_svg_text(
+        r#"<svg><foreignObject width="60" height="40"><div><sub>Only</sub></div></foreignObject></svg>"#,
+    );
+    assert!(
+        only_subscript.contains("baseline-shift: -") && only_subscript.contains(">Only</tspan>")
+    );
+}
+
+#[test]
+fn rich_text_fallback_keeps_decorations_and_projects_link_ink_without_navigation() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="720" height="60"><div xmlns="http://www.w3.org/1999/xhtml"><s>Strike</s> | <del><u>Both</u></del> | <a href="#details">Anchor</a> | <a href="https://example.test/">External</a> | <a href="javascript&#58;bad">Unsafe</a> <u style="text-decoration-line:none">Plain</u> | <span style="text-decoration:underline">Authored</span></div></foreignObject></svg>"##;
+    let output = foreign_object_label_fallback_svg_text(svg);
+    let document = xml_dom::Document::parse(&output).unwrap();
+    let text = document
+        .descendants()
+        .find(|node| node.has_tag_name("text"))
+        .unwrap();
+    assert!(text.descendants().all(|node| !node.has_tag_name("a")));
+    for (word, decoration) in [
+        ("Strike", "line-through"),
+        ("Both", "underline line-through"),
+        ("Anchor", "underline"),
+        ("External", "underline"),
+        ("Authored", "underline"),
+    ] {
+        let span = text
+            .children()
+            .find(|node| {
+                node.has_tag_name("tspan") && node.text().is_some_and(|value| value.trim() == word)
+            })
+            .unwrap_or_else(|| panic!("missing run {word}: {output}"));
+        assert!(
+            span.attribute("style")
+                .unwrap()
+                .contains(&format!("text-decoration: {decoration} !important")),
+            "{word}: {span:?}"
+        );
+    }
+    let undecorated = text
+        .children()
+        .find(|node| {
+            node.text()
+                .is_some_and(|text| text.contains("Unsafe Plain"))
+        })
+        .unwrap();
+    assert!(
+        !undecorated
+            .attribute("style")
+            .unwrap()
+            .contains("text-decoration:")
+    );
+}
+
+#[test]
+fn rich_text_fallback_keeps_markers_and_rows_for_html_list_items() {
+    let svg = r#"<svg><foreignObject width="240" height="180"><div>Before<ul><li>One</li><li><p>Two</p></li></ul><ol start="4"><li>Four<br/>continued</li><li value="8"><strong>Eight</strong></li><li></li></ol>After</div></foreignObject></svg>"#;
+    let output = foreign_object_label_fallback_svg_text(svg);
+    let document = xml_dom::Document::parse(&output).unwrap();
+    let rows = document
+        .descendants()
+        .filter(|node| node.has_tag_name("text"))
+        .map(|row| {
+            row.descendants()
+                .filter(|node| node.is_text())
+                .filter_map(|node| node.text())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            "Before",
+            "•\u{a0}One",
+            "•\u{a0}Two",
+            "4.\u{a0}Four",
+            "continued",
+            "8.\u{a0}Eight",
+            "After"
+        ]
+    );
+}
+
+#[test]
+fn fallback_resolves_html_and_css_direction_against_the_viewport() {
+    let svg = r#"<svg><g style="direction: RTL"><foreignObject text-anchor="start" width="200" height="100"><div>אבג</div></foreignObject><foreignObject text-anchor="end" width="200" height="100"><div dir="rtl">אבג</div></foreignObject><foreignObject text-anchor="start" width="200" height="100"><div dir="rtl" style="direction:ltr">abc</div></foreignObject></g></svg>"#;
+    let output = render_fallback(svg, &DeterministicTextMeasurer::default());
+    let document = xml_dom::Document::parse(&output).unwrap();
+    let rows: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("text"))
+        .map(|row| {
+            (
+                row.attribute("direction").unwrap(),
+                row.attribute("x").unwrap(),
+                row.attribute("text-anchor").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("rtl", "200", "start"),
+            ("rtl", "0", "end"),
+            ("ltr", "0", "start")
+        ]
+    );
+}
+
+#[test]
 fn rich_text_fallback_measures_and_emits_each_mixed_style_run() {
     let svg = "<svg><foreignObject width='400' height='24'><div>Alpha <b>Beta</b> <i>Gamma</i> אבגד</div></foreignObject></svg>";
     let measurer = RecordingMeasurer::default();

@@ -89,7 +89,7 @@ pub(super) fn render_cluster(
     let source_fill = source.and_then(|source| source.fill());
     write_lane_rect(
         out,
-        "swimlane-body",
+        ("swimlane-body", &lane.id),
         body_rect,
         source_fill,
         style_attr,
@@ -98,7 +98,7 @@ pub(super) fn render_cluster(
     )?;
     write_lane_rect(
         out,
-        "swimlane-title",
+        ("swimlane-title", &lane.id),
         title_rect,
         Some(source_fill.unwrap_or(&binding.cluster_bkg)),
         style_attr,
@@ -171,7 +171,7 @@ pub(super) fn render_cluster(
 
 fn write_lane_rect(
     out: &mut impl SvgOutput,
-    class: &str,
+    (class, id): (&str, &str),
     rect: kurbo::Rect,
     fill: Option<&str>,
     style_attr: &str,
@@ -222,8 +222,14 @@ fn write_lane_rect(
             .filter_map(|value| value.parse::<f64>().ok())
             .collect::<Vec<_>>();
         let mut builder = roughr::core::OptionsBuilder::default();
+        let randomness = if context.uses_canonical_routes {
+            context.work_meter.charge_emit_work(id.len())?;
+            merman_render_core::rough_svg::element_randomness(context.rough_randomness, class, id)
+        } else {
+            context.rough_randomness.clone()
+        };
         builder
-            .randomness(context.rough_randomness.clone())
+            .randomness(randomness)
             .roughness(0.7)
             .stroke(roughr::Srgba::new(0.0, 0.0, 0.0, 1.0))
             .stroke_width(stroke_width)

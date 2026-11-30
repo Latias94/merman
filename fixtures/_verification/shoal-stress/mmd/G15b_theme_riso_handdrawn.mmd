@@ -1,0 +1,13 @@
+---
+config:
+  layout: shoal
+  look: handDrawn
+---
+flowchart LR
+  subgraph Core["Print Studio"]
+    A([Draft]) -->|review| B{Approve?}
+    B -->|yes| C[(Press)]
+    B -->|no| D[/Revise/]
+  end
+  C --> E((Ship))
+  D -.->|rework| A

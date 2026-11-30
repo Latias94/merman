@@ -110,6 +110,41 @@ fn collect_seats(line: Line, anchor: Point, label: Rect, seats: &mut Vec<Point>)
     }
 }
 
+fn clear_seat(
+    (key, original): (FlowchartEdgeKey, Rect),
+    runs: &[Line],
+    room: Rect,
+    scene: &Bvh<Ink>,
+    moved: &[Rect],
+    seats: &mut Vec<Point>,
+    work: &OperationWorkMeter,
+) -> Result<Option<(Point, Rect)>> {
+    let anchor = original.center();
+    seats.clear();
+    work.charge(runs.len())?;
+    for &line in runs {
+        collect_seats(line, anchor, original, seats);
+    }
+    work.charge(
+        seats
+            .len()
+            .saturating_mul(seats.len().checked_ilog2().unwrap_or(0) as usize + 1),
+    )?;
+    seats.sort_by(|a, b| (*a - anchor).hypot2().total_cmp(&(*b - anchor).hypot2()));
+    for &at in seats.iter() {
+        work.charge(1)?;
+        let candidate = original + (at - anchor);
+        if !room.contains_rect(candidate) || overlaps_ink(scene, candidate, key, false, work)? {
+            continue;
+        }
+        work.charge(moved.len())?;
+        if moved.iter().all(|bounds| !bounds.overlaps(candidate)) {
+            return Ok(Some((at, candidate)));
+        }
+    }
+    Ok(None)
+}
+
 pub(in crate::svg) fn reseat(
     ctx: &FlowchartRenderCtx<'_>,
     cache: &FxHashMap<FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
@@ -183,11 +218,7 @@ pub(in crate::svg) fn reseat(
                 shafts.entry(key).or_insert_with(Vec::new).push(line);
             }
         };
-        let markers = ctx.edge_style_plan.marker_metrics_for(
-            key,
-            edge.edge,
-            ctx.compatibility.look.is_neo(),
-        )?;
+        let markers = ctx.marker_metrics(key, edge.edge)?;
         let ink = EdgeInk::new(&shaft, markers, geom, offset, outset);
         inks.extend(ink.marker_bounds().map(|bounds| Ink {
             bounds: bounds.inflate(outset, outset),
@@ -265,18 +296,6 @@ pub(in crate::svg) fn reseat(
         if !overlaps_ink(&scene, original, key, true, work)? {
             continue;
         }
-        let anchor = original.center();
-        seats.clear();
-        work.charge(runs.len())?;
-        for &line in runs {
-            collect_seats(line, anchor, original, &mut seats);
-        }
-        work.charge(
-            seats
-                .len()
-                .saturating_mul(seats.len().checked_ilog2().unwrap_or(0) as usize + 1),
-        )?;
-        seats.sort_by(|a, b| (*a - anchor).hypot2().total_cmp(&(*b - anchor).hypot2()));
         work.charge(lanes.len())?;
         let room = lanes
             .iter()
@@ -285,21 +304,63 @@ pub(in crate::svg) fn reseat(
                 viewport.map_or(original, |bounds| bounds.union(original)),
                 |room, body| room.intersect(*body),
             );
-        for &at in &seats {
-            work.charge(1)?;
-            let candidate = original + (at - anchor);
-            if !room.contains_rect(candidate) || overlaps_ink(&scene, candidate, key, false, work)?
-            {
-                continue;
-            }
-            work.charge(moved.len())?;
-            if moved.iter().any(|bounds| bounds.overlaps(candidate)) {
-                continue;
-            }
+        if let Some((at, candidate)) = clear_seat(
+            (key, original),
+            runs,
+            room,
+            &scene,
+            &moved,
+            &mut seats,
+            work,
+        )? {
             moved.push(candidate);
             positions.insert(key, LayoutPoint { x: at.x, y: at.y });
-            break;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kurbo::CubicBez;
+    use merman_render_core::resources::RenderResourcePolicy;
+
+    #[test]
+    fn reseats_only_the_label_whose_plate_hides_the_foreign_cubic() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let key = FlowchartEdgeKey::new(0);
+        let segment = PathSeg::Cubic(CubicBez::new(
+            (78.0, 0.0),
+            (67.0, 17.0),
+            (92.0, 34.0),
+            (81.0, 52.0),
+        ));
+        let scene = Bvh::build(
+            vec![Ink {
+                bounds: segment.bounding_box().inflate(0.5, 0.5),
+                kind: Obstacle::Shaft(FlowchartEdgeKey::new(1), segment, 0.5),
+            }],
+            |ink| spatial_bounds(ink.bounds),
+        )
+        .unwrap();
+        let original = Rect::from_center_size((80.0, 24.0), (40.0, 20.0));
+        let run = Line::new((0.0, 24.0), (160.0, 24.0));
+        let room = Rect::new(0.0, 0.0, 160.0, 60.0);
+        assert!(overlaps_ink(&scene, original, key, true, &work).unwrap());
+        let (at, seat) = clear_seat(
+            (key, original),
+            &[run],
+            room,
+            &scene,
+            &[],
+            &mut Vec::new(),
+            &work,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(at.y, original.center().y);
+        assert!(room.contains_rect(seat));
+        assert!(!overlaps_ink(&scene, seat, key, false, &work).unwrap());
+    }
 }

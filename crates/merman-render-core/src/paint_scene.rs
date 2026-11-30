@@ -244,7 +244,7 @@ pub struct SceneMarker<'a> {
     pub height: f64,
     pub units: SceneMarkerUnits,
     pub orient: SceneMarkerOrient,
-    /// Paint the marker stroke with round caps and joins.
+    /// Paint the marker stroke with round caps and joins outside its viewport if needed.
     pub round_stroke: bool,
     pub commands: &'a [ScenePathCommand],
     pub paint: ScenePaint,
@@ -752,6 +752,9 @@ impl SceneSvgWriter<'_, '_> {
         if let Some(view_box) = marker.view_box {
             let view_box = ViewBox::new(view_box)?;
             self.emit(format_args!(r#" viewBox="{view_box}""#))?;
+        }
+        if marker.round_stroke {
+            self.emit(format_args!(r#" overflow="visible""#))?;
         }
         self.emit(format_args!(">"))?;
         self.path_open(marker.commands)?;

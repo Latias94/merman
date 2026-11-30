@@ -365,11 +365,13 @@ pub fn render_architecture_diagram_svg_typed_with_config(
             .as_deref()
             .map(str::trim)
             .filter(|title| !title.is_empty())
+            .map(merman_render_core::entities::decode_svg_text_content_entities)
             .or_else(|| {
                 options
                     .frontmatter_title
                     .map(str::trim)
                     .filter(|title| !title.is_empty())
+                    .map(std::borrow::Cow::Borrowed)
             })
     });
     #[cfg(feature = "layout-shoal")]
@@ -543,7 +545,7 @@ pub fn render_architecture_diagram_svg_typed_with_config(
     if let Some(title) = diagram_title {
         push_architecture_diagram_title(
             &mut out,
-            title,
+            &title,
             options,
             &settings,
             native,
@@ -600,7 +602,7 @@ fn push_architecture_diagram_title(
 ) -> Result<()> {
     use super::{escape_attr_into, fmt};
     use merman_render_core::{
-        entities::{decode_mermaid_entities_for_render_text, decode_svg_text_content_entities},
+        entities::decode_mermaid_entities_for_render_text,
         text::{
             TextStyle, WrapMode, svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px,
             try_measure_wrapped_text_with_line_metrics,
@@ -618,8 +620,7 @@ fn push_architecture_diagram_title(
     let measurer = options.text_measurer;
     let work = options.work_meter;
     work.charge_emit_work(title.len())?;
-    let visible_title = decode_svg_text_content_entities(title);
-    let title = decode_mermaid_entities_for_render_text(&visible_title);
+    let title = decode_mermaid_entities_for_render_text(title);
     let measure_row = |row: &str, style: &TextStyle| -> Result<_> {
         work.charge_emit_work(row.len().saturating_add(1))?;
         let (left, right) = measurer.measure_svg_title_bbox_x(row, style);

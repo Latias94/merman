@@ -144,7 +144,7 @@ fn measure<'a>(
     let index = |index: usize, work: &OperationLayoutWorkControl| {
         u32::try_from(index).map_err(|_| Error::from(work.record_arithmetic_overflow()))
     };
-    let mut endpoints = FxHashMap::with_capacity_and_hasher(model.nodes.len(), Default::default());
+    let mut endpoints: FxHashMap<_, _> = work.try_hash_map(model.nodes.len())?;
     let mut leaves = Vec::new();
     let mut groups = Vec::new();
     for (sequence, node) in model.nodes.iter().enumerate() {
@@ -326,7 +326,7 @@ fn measure<'a>(
     } else {
         Vec::new()
     };
-    let mut edges = Vec::with_capacity(model.edges.len());
+    let mut edges = work.try_vec_with_capacity(model.edges.len())?;
     for edge in &model.edges {
         work.charge_adapter(0)?;
         if hidden.is_hidden(&edge.id)
@@ -382,7 +382,7 @@ fn measure<'a>(
         });
         edges.push(edge);
     }
-    let mut profiles = Vec::with_capacity(leaves.len());
+    let mut profiles = work.try_vec_with_capacity(leaves.len())?;
     let mut terminal_nodes = Vec::new();
     let mut flow_relative_nodes = Vec::new();
     let (face, perpendicular) = match graph.direction {
@@ -473,7 +473,7 @@ fn restore_concurrent_directions(
     measured: &mut [MeasuredGroup],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
-    let mut seen_region = vec![false; groups.len()];
+    let mut seen_region = work.try_filled(groups.len(), false)?;
     for (region, group) in groups.iter().enumerate() {
         work.charge_adapter(0)?;
         if group.node.shape != "divider" {
@@ -497,7 +497,8 @@ fn effective_group_directions(
     graph: &MeasuredGraph,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<Option<Direction>>> {
-    let mut directions: Vec<_> = graph.groups.iter().map(|group| group.direction).collect();
+    let mut directions = work.try_vec_with_capacity(graph.groups.len())?;
+    directions.extend(graph.groups.iter().map(|group| group.direction));
     let mut ancestors = Vec::new();
     for start in 0..graph.groups.len() {
         work.charge_adapter(0)?;
@@ -626,11 +627,11 @@ fn project(
 ) -> Result<StateDiagramLayout> {
     let node_count = work.checked_add(solved.nodes.len(), solved.groups.len())?;
     work.charge_adapter(work.checked_add(node_count, solved.edges.len())?)?;
-    let mut nodes = Vec::with_capacity(node_count);
+    let mut nodes = work.try_vec_with_capacity(node_count)?;
     for ((_, leaf), &rect) in input.leaves.iter().zip(&solved.nodes) {
         nodes.push(positioned_node(&leaf.id, rect, false));
     }
-    let mut clusters = Vec::with_capacity(input.groups.len());
+    let mut clusters = work.try_vec_with_capacity(input.groups.len())?;
     for (group, placed) in input.groups.iter().zip(&solved.groups) {
         let node = positioned_node(&group.node.id, placed.rect, true);
         let title_label = placed.title.clone().unwrap_or(LayoutLabel {
@@ -661,7 +662,7 @@ fn project(
         nodes.push(node);
     }
 
-    let mut edges = Vec::with_capacity(input.edges.len());
+    let mut edges = work.try_vec_with_capacity(input.edges.len())?;
     for ((edge, spec), placed) in input.edges.iter().zip(&input.graph.edges).zip(solved.edges) {
         work.charge_adapter(placed.points.len())?;
         let from = input.id(spec.source).to_owned();

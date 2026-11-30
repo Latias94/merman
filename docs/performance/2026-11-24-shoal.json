@@ -1422,7 +1422,7 @@
       }
     }
   },
-  "v3_follow_up": {
+  "coverage_and_heap_use": {
     "revision": "6b7b53fc4cce097ff99fa38e90b75f8da169645d",
     "host": {
       "cpu": "Apple M4 Pro",

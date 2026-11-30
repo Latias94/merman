@@ -168,6 +168,79 @@ fn rtl_combining_marks_keep_the_base_characters_paint_and_offsets() {
     assert_eq!(text(&fallback).bounding_box(), text(&direct).bounding_box());
 }
 
+#[test]
+fn rtl_direction_orders_mixed_runs_and_anchors_to_the_right() {
+    let options = options(include_bytes!("fonts/Cousine-Regular.ttf"));
+    let render = |direction| {
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><g style="direction:{direction}"><text id="t" x="200" y="60" font-size="20">abc אבג!</text></g></svg>"#
+        );
+        usvg::Tree::from_str(&source, &options).unwrap()
+    };
+    let ltr = render("ltr");
+    let rtl = render(" RTL ");
+    let visual_text = |tree: &usvg::Tree| glyphs(tree).into_iter().map(|g| g.2).collect::<String>();
+    assert_eq!(visual_text(&ltr), "abc גבא!");
+    assert_eq!(visual_text(&rtl), "!גבא abc");
+    assert!(text(&ltr).bounding_box().left() >= 200.0);
+    assert!(text(&rtl).bounding_box().right() <= 200.0);
+
+    let serialized = rtl.to_string(&usvg::WriteOptions {
+        preserve_text: true,
+        ..Default::default()
+    });
+    assert!(
+        serialized
+            .split("<text")
+            .nth(1)
+            .unwrap()
+            .split('>')
+            .next()
+            .unwrap()
+            .contains("direction=\"rtl\"")
+    );
+    let replayed = usvg::Tree::from_str(&serialized, &options).unwrap();
+    assert_eq!(glyphs(&replayed), glyphs(&rtl));
+    assert_eq!(transforms(&replayed), transforms(&rtl));
+}
+
+#[test]
+fn rtl_chunks_advance_from_the_right_and_ignore_plain_tspan_direction() {
+    let options = options(include_bytes!("fonts/Cousine-Regular.ttf"));
+    let render = |writing_mode, position, anchor, content: &str| {
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><g direction="rtl"><text id="t" direction="invalid" {position} writing-mode="{writing_mode}" text-anchor="{anchor}" font-size="20">{content}</text></g></svg>"#
+        );
+        usvg::Tree::from_str(&source, &options).unwrap()
+    };
+    let horizontal = render(
+        "horizontal-tb",
+        r#"x="200" y="60""#,
+        "start",
+        r#"אב<tspan y="60" direction="ltr">גד</tspan>"#,
+    );
+    let transforms = transforms(&horizontal);
+    assert_eq!(transforms.len(), 4);
+    assert!(transforms[2].tx < transforms[0].tx);
+    assert!(text(&horizontal).bounding_box().right() <= 200.0);
+    let isolated = render(
+        "horizontal-tb",
+        r#"x="200" y="60""#,
+        "start",
+        r#"אב<tspan x="200" direction="ltr" unicode-bidi="embed">גד</tspan>"#,
+    );
+    assert!(text(&isolated).bounding_box().right() > 200.0);
+
+    let vertical_start = render("vertical-rl", r#"x="200" y="160""#, "start", "אבגד");
+    let vertical_end = render("vertical-rl", r#"x="200" y="160""#, "end", "אבגד");
+    let start = text(&vertical_start).bounding_box();
+    let end = text(&vertical_end).bounding_box();
+    assert!(
+        start.bottom() <= 160.0 && end.top() >= 160.0,
+        "{start:?} {end:?}"
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires the macOS Kohinoor Devanagari font"]

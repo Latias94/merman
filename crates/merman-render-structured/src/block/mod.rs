@@ -26,6 +26,7 @@ mod typography;
 pub use css_binding::BlockCssThemeBinding;
 pub use edge_geometry::{
     BlockEdgeMarkerGeometry, BlockEdgePoints, BlockOrthogonalRoute, block_render_edge_points,
+    block_render_marked_edge_points,
 };
 #[cfg(feature = "layout-shoal")]
 pub use elastic::{BlockLoopFootprint, BlockLoopPorts};
@@ -1277,7 +1278,7 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
         layout_blocks(root, &mut records, padding)?;
     }
 
-    let resolve_geometry = |node: &LayoutNode| {
+    let resolve_geometry = |node: &LayoutNode, span: Option<f64>| {
         let source = shape_sources
             .get(node.id.as_str())
             .ok_or_else(|| Error::InvalidModel {
@@ -1288,7 +1289,7 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
             source.block_type,
             source.directions,
             padding,
-            source.width_in_columns,
+            span.unwrap_or(source.width_in_columns),
             shape_settings,
         )
         .ok_or_else(|| Error::InvalidModel {
@@ -1345,8 +1346,9 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
                 edge_spacing,
                 typography.css_binding(),
                 shape_settings.native_radii,
+                typography.shoal_marker_style(),
             ),
-            |block| resolve_geometry(&block.layout_node()),
+            |block| resolve_geometry(&block.layout_node(), Some(block.width_in_columns)),
             work_meter,
         )?;
         Some(measured)
@@ -1354,12 +1356,15 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
         None
     };
     let nodes: Vec<_> = visible_indices
-        .into_iter()
-        .map(|index| records[index].layout_node())
+        .iter()
+        .map(|&index| records[index].layout_node())
         .collect();
     let shape_geometries = nodes
         .iter()
-        .map(resolve_geometry)
+        .zip(visible_indices)
+        .map(|(node, index)| {
+            resolve_geometry(node, ELASTIC.then_some(records[index].width_in_columns))
+        })
         .collect::<Result<Vec<_>>>()?;
 
     let mut bounds = Bounds {

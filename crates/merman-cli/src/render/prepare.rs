@@ -677,8 +677,7 @@ pub(crate) fn prepare_graphical_output(
                 .preview_frame_in
                 .as_deref()
                 .map(|path| super::preview_frame::read(path, control))
-                .transpose()?
-                .flatten();
+                .transpose()?;
             if previous.is_some() || common.render.preview_frame_out.is_some() {
                 renderer.svg.layout = renderer.svg.layout.with_shoal_layout_frame(previous);
             }

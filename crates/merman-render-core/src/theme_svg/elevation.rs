@@ -3,7 +3,7 @@ use std::{
     fmt::{self, Write},
 };
 
-use kurbo::{BezPath, Rect, Shape};
+use kurbo::{BezPath, PathEl, Point, Rect, Shape};
 use merman_theme_contract::v2::{Elevation, ShadowLayer};
 
 use super::canvas::write_color;
@@ -35,10 +35,56 @@ fn blur_region(bounds: Rect, blur: f64) -> Rect {
     bounds.inflate(4.0 * blur, 4.0 * blur)
 }
 
+// Retain subpixel shadow detail while discarding host-specific noise from arc conversion.
+const OUTLINE_PRECISION: f64 = 100_000_000.0;
+const OUTLINE_OUTSET: f64 = 1.0 / OUTLINE_PRECISION;
+
+struct ShadowPoint(Point);
+
+impl fmt::Display for ShadowPoint {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn snap(value: f64) -> f64 {
+            // Above this magnitude the decimal grid is finer than the floating-point spacing.
+            if value.abs() >= (1u64 << 52) as f64 / OUTLINE_PRECISION {
+                return value;
+            }
+            let snapped = (value * OUTLINE_PRECISION).round() / OUTLINE_PRECISION;
+            if snapped == 0.0 { 0.0 } else { snapped }
+        }
+        write!(out, "{},{}", snap(self.0.x), snap(self.0.y))
+    }
+}
+
+fn write_shadow_path(out: &mut impl Write, silhouette: &BezPath) -> fmt::Result {
+    for element in silhouette.elements() {
+        match *element {
+            PathEl::MoveTo(a) => write!(out, "M{}", ShadowPoint(a))?,
+            PathEl::LineTo(a) => write!(out, "L{}", ShadowPoint(a))?,
+            PathEl::QuadTo(a, b) => write!(out, "Q{} {}", ShadowPoint(a), ShadowPoint(b))?,
+            PathEl::CurveTo(a, b, c) => {
+                write!(
+                    out,
+                    "C{} {} {}",
+                    ShadowPoint(a),
+                    ShadowPoint(b),
+                    ShadowPoint(c)
+                )?;
+            }
+            PathEl::ClosePath => out.write_char('Z')?,
+        }
+    }
+    Ok(())
+}
+
 /// Bounds of the depth layer in the surface's position-independent coordinates.
 pub fn bounds(elevation: &Elevation, surface: Rect) -> Rect {
+    layer_bounds(elevation, surface, OUTLINE_OUTSET)
+}
+
+fn layer_bounds(elevation: &Elevation, surface: Rect, outline_outset: f64) -> Rect {
+    let outline = surface.inflate(outline_outset, outline_outset);
     visible_layers(elevation).fold(surface, |bounds, layer| {
-        bounds.union(blur_region(surface, layer.blur) + kurbo::Vec2::new(layer.dx, layer.dy))
+        bounds.union(blur_region(outline, layer.blur) + kurbo::Vec2::new(layer.dx, layer.dy))
     })
 }
 
@@ -64,9 +110,10 @@ impl<'a> HardShadows<'a> {
     }
 
     pub fn bounds(self, surface: SceneBox) -> Rect {
-        bounds(
+        layer_bounds(
             self.0,
             Rect::from_origin_size((surface.x, surface.y), (surface.width, surface.height)),
+            0.0,
         )
     }
 
@@ -141,10 +188,14 @@ fn write_surface_depth(
     center: (f64, f64),
     mut filters: Option<&mut DepthFilters>,
 ) -> fmt::Result {
-    let bounds = silhouette.bounding_box();
-    let path = silhouette.to_svg();
+    let mut layers = visible_layers(elevation).enumerate().peekable();
+    if layers.peek().is_none() {
+        return Ok(());
+    }
+
+    let mut filter_bounds = None;
     let id = crate::xml::escape_attr(id);
-    for (index, layer) in visible_layers(elevation).enumerate() {
+    for (index, layer) in layers {
         write!(
             out,
             r#"<g data-merman-theme-depth="node" aria-hidden="true" pointer-events="none" transform="translate({},{})">"#,
@@ -153,6 +204,11 @@ fn write_surface_depth(
         )?;
         let unshared;
         let filter = if layer.blur > 0.0 {
+            let bounds = *filter_bounds.get_or_insert_with(|| {
+                silhouette
+                    .bounding_box()
+                    .inflate(OUTLINE_OUTSET, OUTLINE_OUTSET)
+            });
             let region = blur_region(bounds, layer.blur);
             if let Some(cache) = filters.as_mut() {
                 use std::collections::hash_map::Entry;
@@ -180,7 +236,9 @@ fn write_surface_depth(
         } else {
             None
         };
-        write!(out, r#"<path d="{path}" stroke="none" "#)?;
+        out.write_str(r#"<path d=""#)?;
+        write_shadow_path(out, silhouette)?;
+        out.write_str(r#"" stroke="none" "#)?;
         write_color(out, "fill", layer.color, layer.opacity)?;
         if let Some(filter) = filter {
             write!(out, r#" filter="url(#{filter})""#)?;
@@ -200,4 +258,72 @@ fn write_blur_filter(out: &mut impl Write, id: &str, region: Rect, blur: f64) ->
         number(region.height()),
         number(blur)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId};
+    use crate::svg_output::BoundedSvgOutput;
+    use merman_theme_contract::v2::Color;
+
+    #[test]
+    fn equivalent_shadow_contours_share_svg_precision_and_stay_inside_their_bounds() {
+        let mut silhouette = BezPath::new();
+        silhouette.move_to((0.0, 0.0));
+        silhouette.line_to((0.0, 10.125_000_006));
+        silhouette.quad_to((5.123_456_789, 12.0), (11.0, 10.0));
+        silhouette.curve_to((12.0, 8.0), (13.0, 2.0), (10.0, 0.0));
+        silhouette.close_path();
+
+        let mut path = String::new();
+        write_shadow_path(&mut path, &silhouette).unwrap();
+        assert_eq!(
+            path,
+            "M0,0L0,10.12500001Q5.12345679,12 11,10C12,8 13,2 10,0Z"
+        );
+        let shadow = BezPath::from_svg(&path).unwrap().bounding_box();
+        let original = silhouette.bounding_box();
+        assert_eq!(
+            original
+                .inflate(OUTLINE_OUTSET, OUTLINE_OUTSET)
+                .union(shadow),
+            original.inflate(OUTLINE_OUTSET, OUTLINE_OUTSET)
+        );
+
+        let mut adjacent = String::new();
+        let mut close = silhouette.clone();
+        close.apply_affine(kurbo::Affine::translate((0.0, f64::EPSILON)));
+        write_shadow_path(&mut adjacent, &close).unwrap();
+        assert_eq!(path, adjacent);
+    }
+
+    #[test]
+    fn shadow_path_writes_obey_the_document_svg_budget() {
+        let mut silhouette = BezPath::new();
+        silhouette.move_to((0.0, 0.0));
+        for index in 1..20 {
+            silhouette.line_to((f64::from(index) + 0.123_456_78, 3.0));
+        }
+        silhouette.close_path();
+        let elevation = Elevation::Shadows {
+            layers: [ShadowLayer::new(2.0, 3.0, 0.0, Color::rgb(0, 0, 0), 1.0)].into(),
+        };
+        let mut expected = String::new();
+        write_depth(&mut expected, &elevation, "shadow", &silhouette, (0.0, 0.0)).unwrap();
+        for limit in [expected.len(), expected.len() / 2] {
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxSvgBytes, limit)
+                .unwrap();
+            let meter = OperationWorkMeter::new(policy);
+            let mut out = BoundedSvgOutput::new(&meter);
+            let result = write_depth(&mut out, &elevation, "shadow", &silhouette, (0.0, 0.0));
+            if limit == expected.len() {
+                assert_eq!(out.finish().unwrap(), expected);
+            } else {
+                assert!(result.is_err());
+                assert!(out.finish().is_err());
+            }
+        }
+    }
 }

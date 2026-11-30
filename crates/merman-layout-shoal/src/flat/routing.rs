@@ -1850,8 +1850,7 @@ pub(super) fn route_with_label_gaps(
     work: &mut Work<'_>,
 ) -> LayoutResult<(Drawing, Vec<[f64; 2]>)> {
     let side_ports = exterior::attach_side_ports(g, c, orientation, graph, options, x, work)?;
-    let can_move_ports =
-        g.spine_ports.has_pending() || (g.has_parallel_links && !c.boundaries && !c.group_proxies);
+    let can_move_ports = g.spine_ports.has_pending() || g.has_local_parallel_links;
     let mut offsets = Vec::new();
     if can_move_ports {
         work.charge(g.chains.len())?;

@@ -173,6 +173,7 @@ fn late_parallel_port_balancing_moves_a_clear_straight_waypoint_with_its_ports()
     );
     scene.options.spacing.edge = 4.;
     scene.g.has_parallel_links = true;
+    scene.g.has_local_parallel_links = true;
     scene.g.width[..2].fill(80.);
     for node in scene.c.nodes.iter_mut().chain(&mut scene.graph.nodes) {
         node.size.width = 80.;

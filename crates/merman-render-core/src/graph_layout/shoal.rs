@@ -71,10 +71,7 @@ fn project_rows<I: ExactSizeIterator, T>(
 ) -> Result<Vec<T>> {
     const CHECK_INTERVAL: usize = 128;
     work.charge_adapter(rows.len())?;
-    let mut output = Vec::new();
-    output
-        .try_reserve_exact(rows.len())
-        .map_err(|_| work.map_shoal_error(shoal::LayoutError::AllocationLimit))?;
+    let mut output = work.try_vec_with_capacity(rows.len())?;
     for (index, row) in rows.enumerate() {
         if index.is_multiple_of(CHECK_INTERVAL) {
             work.charge_adapter(0)?;

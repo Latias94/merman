@@ -95,6 +95,27 @@ fn handoffs_keep_the_ranked_route_when_both_corners_enter_nodes() {
 }
 
 #[test]
+fn buses_stay_within_their_hub_lane() {
+    let edges = [(0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6)];
+    let mut graph = swimlane(&[0, 0, 0, 0, 0, 0, 1], &edges);
+    let mut options = orthogonal();
+    options.spacing.rank = 96.0;
+    for direction in DIRECTIONS {
+        graph.direction = direction;
+        let drawing = layout(&graph, &options).unwrap();
+        for route in &drawing.edges {
+            assert!(!route.shared_bus, "{direction:?}: {route:?}");
+            clear_nodes(route, &drawing);
+        }
+    }
+
+    graph.direction = Direction::Down;
+    graph.nodes[6].parent = Some(GroupId(0));
+    let drawing = layout(&graph, &options).unwrap();
+    assert!(drawing.edges.iter().all(|route| route.shared_bus));
+}
+
+#[test]
 fn blocked_cross_lane_elbows_use_an_available_shell_rail() {
     let mut graph = swimlane(&[0, 0, 1, 1], &[(0, 1), (2, 3), (0, 3)]);
     for group in &mut graph.groups {

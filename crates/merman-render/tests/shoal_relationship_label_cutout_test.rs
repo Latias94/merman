@@ -101,7 +101,7 @@ fn assert_caption_cutout(edge: Node<'_, '_>) {
 
 #[cfg(feature = "diagram-er")]
 #[test]
-fn er_shoal_caption_cutout_coexists_with_the_zero_marker_mask() {
+fn er_shoal_caption_cutout_coexists_with_the_zero_marker_clip() {
     let source = "erDiagram\ndirection LR\nA |o--o{ B : owns\nC ||--|| D : \"\"\n";
     for html in [false, true] {
         let rendered = render(source, "shoal", html, Color::TRANSPARENT);
@@ -114,9 +114,9 @@ fn er_shoal_caption_cutout_coexists_with_the_zero_marker_mask() {
                 .filter(|node| node.attribute("data-et") == Some("edge"));
             let edge = edges.next().unwrap();
             assert_caption_cutout(edge);
-            let mask = reference(edge, "mask");
-            assert_eq!(mask.attribute("id"), Some("cutout-test_er-marker-hole-0"));
-            assert_eq!(mask.attribute("mask-type"), Some("luminance"));
+            let clip = reference(edge.parent_element().unwrap(), "clip-path");
+            assert!(clip.has_tag_name("clipPath"));
+            assert_eq!(clip.attribute("id"), Some("cutout-test_er-marker-hole-0"));
             for attribute in ["marker-start", "marker-end"] {
                 assert!(reference(edge, attribute).has_tag_name("marker"));
             }

@@ -338,7 +338,7 @@ fn lean(kind: LeanKind, w: f64, h: f64) -> ShapePortProfile {
     ShapePortProfile::new(
         Outline::polygon_at(g.points, g.translate_x, g.translate_y),
         w - h / 2.0 - 16.0,
-        0.0,
+        h - 16.0,
     )
 }
 

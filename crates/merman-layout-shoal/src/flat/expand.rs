@@ -202,6 +202,7 @@ fn sublayers(
     };
     g.inline_labels.clear();
     g.has_parallel_links = false;
+    g.has_local_parallel_links = false;
     let mut pairs = HashSet::new();
     pairs
         .try_reserve(arcs.len())
@@ -224,6 +225,14 @@ fn sublayers(
         let ends = (edge.from, edge.to);
         let repeated = !pairs.insert(ends);
         g.has_parallel_links |= repeated;
+        if repeated
+            && !g.has_local_parallel_links
+            && let (crate::Endpoint::Node(source), crate::Endpoint::Node(target)) =
+                (spec.source, spec.target)
+        {
+            g.has_local_parallel_links = graph.nodes[source.0 as usize].allows_local_routing()
+                && graph.nodes[target.0 as usize].allows_local_routing();
+        }
         if let Some(size) = spec.label {
             if split[gap]
                 || busy.get(gap).copied().unwrap_or(false)

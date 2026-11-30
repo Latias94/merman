@@ -1,5 +1,6 @@
 //! Operation-owned Usecase visual values from Mermaid 12 styles.ts.
 
+use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     config::{config_f64, config_string},
     svg_css::{PreparedCommonNeoCss, PreparedLookDefs},
@@ -35,6 +36,11 @@ impl UsecaseCssPaint {
 
     pub(crate) fn css(&self) -> &str {
         &self.color
+    }
+
+    pub(crate) fn is_authored(&self, config: &PresentationConfig) -> bool {
+        self.variable
+            .is_some_and(|key| config.explicit_config_owns_path(&format!("themeVariables.{key}")))
     }
 }
 
@@ -92,14 +98,10 @@ pub(crate) struct UsecaseCssBinding {
 impl UsecaseCssBinding {
     pub(crate) fn actor_outline(
         &self,
-        config: &merman_model::presentation::PresentationConfig,
+        config: &PresentationConfig,
         canonical: bool,
     ) -> &UsecaseCssPaint {
-        let authored = self
-            .actor_border
-            .variable
-            .is_some_and(|key| config.explicit_config_owns_path(&format!("themeVariables.{key}")));
-        if canonical && self.mermaid_look.is_some() && !authored {
+        if canonical && self.mermaid_look.is_some() && !self.actor_border.is_authored(config) {
             let color = |paint: &str| {
                 let [r, g, b, a] = merman_model::css_color::parse(paint.trim())?
                     .rgba
@@ -121,6 +123,12 @@ impl UsecaseCssBinding {
             }
         }
         &self.actor_border
+    }
+
+    pub(crate) fn palette_background(&self, index: usize) -> Option<&str> {
+        let slot = index.checked_rem(self.palette.len())?;
+        let background = slot.checked_rem(self.backgrounds.len())?;
+        Some(self.backgrounds[background].as_str())
     }
 
     pub(crate) fn new(config: &Value) -> Self {
@@ -225,7 +233,7 @@ impl UsecaseCssBinding {
 
     pub(super) fn apply_native(
         &mut self,
-        config: &merman_model::presentation::PresentationConfig,
+        config: &PresentationConfig,
         theme: &merman_theme_contract::v2::FamilyTheme,
         background: Option<Color>,
     ) {
@@ -238,9 +246,7 @@ impl UsecaseCssBinding {
         self.marker_style = theme.form.marker_style;
         self.connector_width = theme.form.connector_width;
         let paint = |binding: &mut UsecaseCssPaint, color: Color| {
-            if !binding.variable.is_some_and(|key| {
-                config.explicit_config_owns_path(&format!("themeVariables.{key}"))
-            }) {
+            if !binding.is_authored(config) {
                 *binding = UsecaseCssPaint::literal(&color.to_string());
             }
         };

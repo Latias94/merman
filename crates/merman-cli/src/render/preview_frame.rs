@@ -11,14 +11,18 @@ pub(crate) const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(super) fn read(
     path: &Path,
     control: &OperationControl,
-) -> Result<Option<Arc<ShoalLayoutFrame>>, CliError> {
+) -> Result<Arc<ShoalLayoutFrame>, CliError> {
     let bytes = crate::io::read_named_bytes_file_controlled(
         path,
         "preview layout frame input",
         InputLimit::new("max_preview_layout_frame_bytes", Some(MAX_BYTES)),
         control,
     )?;
-    Ok(serde_json::from_slice(&bytes).ok().map(Arc::new))
+    serde_json::from_slice(&bytes)
+        .map(Arc::new)
+        .map_err(|error| {
+            CliError::InvalidInput(format!("invalid preview layout frame JSON: {error}"))
+        })
 }
 
 pub(super) fn encode(frame: &ShoalLayoutFrame) -> Result<Option<Vec<u8>>, CliError> {

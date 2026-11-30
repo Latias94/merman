@@ -383,13 +383,12 @@ fn kanban_xhtml_text_lines(xhtml: &str) -> Result<Vec<String>> {
     let mut line = String::new();
     let mut lines = Vec::new();
     let mut block_boundary = false;
+    let mut blank_before_text = false;
     for part in parts {
         match part {
             KanbanSvgFragmentPart::Break => {
                 lines.push(std::mem::take(&mut line));
-                if block_boundary {
-                    lines.push(String::new());
-                }
+                blank_before_text |= block_boundary;
                 block_boundary = false;
             }
             KanbanSvgFragmentPart::BlockBoundary => {
@@ -406,12 +405,18 @@ fn kanban_xhtml_text_lines(xhtml: &str) -> Result<Vec<String>> {
                     }
                 })?;
                 // Adjacent blocks share a boundary. Only an explicit break can add an empty row.
-                if block_boundary {
+                if block_boundary || blank_before_text {
                     if trim_html_collapsible_ascii_whitespace(&text).is_empty() {
                         continue;
                     }
-                    lines.push(std::mem::take(&mut line));
-                    block_boundary = false;
+                    if block_boundary {
+                        lines.push(std::mem::take(&mut line));
+                        block_boundary = false;
+                    }
+                    if blank_before_text {
+                        lines.push(String::new());
+                        blank_before_text = false;
+                    }
                 }
                 line.push_str(&text);
             }
@@ -1248,6 +1253,14 @@ mod tests {
         assert_eq!(
             super::kanban_xhtml_text_lines("<p>A</p><br/>B").unwrap(),
             ["A", "", "B"]
+        );
+        assert_eq!(
+            super::kanban_xhtml_text_lines("<p>A</p><br/>").unwrap(),
+            ["A", ""]
+        );
+        assert_eq!(
+            super::kanban_xhtml_text_lines("<p>A</p><br/><br/> ").unwrap(),
+            ["A", "", ""]
         );
         assert_eq!(
             super::kanban_xhtml_text_lines(concat!(

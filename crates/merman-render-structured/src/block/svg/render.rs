@@ -11,8 +11,8 @@ use merman_render_core::{
     resources::OperationWorkMeter,
     root_svg,
     rough_svg::{
-        closed_path_d_from_points, constrained_rough_edge_path, operation_randomness,
-        paths::roughjs_paths_for_svg_path,
+        closed_path_d_from_points, constrained_rough_edge_path, element_randomness,
+        operation_randomness, paths::roughjs_paths_for_svg_path,
     },
     svg_bounds::{svg_emitted_bounds_from_svg, svg_path_bounds_from_d},
     svg_css::{SvgId as SvgDiagramId, available_local_svg_id, write_mermaid_base_css_root_rule},
@@ -26,10 +26,13 @@ use merman_render_core::{
     xml::{escape_attr, escape_attr_into},
 };
 #[cfg(feature = "layout-shoal")]
-use merman_render_core::{svg_output::cutout, theme_svg::edge_label_background::literal_fill};
+use merman_render_core::{
+    svg_output::cutout,
+    theme_svg::edge_label_background::{literal_fill, text_ink_style},
+};
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::Color;
-use merman_theme_contract::v2::EdgeStyle;
+use merman_theme_contract::v2::{EdgeStyle, MarkerStyle};
 
 #[cfg(feature = "layout-shoal")]
 use super::super::SHOAL_CAPTION_OUTSET;
@@ -37,7 +40,7 @@ use super::super::{
     BlockCssThemeBinding, BlockDiagramLayout, BlockEdgeMarkerGeometry, BlockNodeBindings,
     BlockOrthogonalRoute, BlockPreparedLabels, BlockRectangleKind, BlockShapeBoundary,
     BlockShapeGeometry, BlockTypographyThemePlan, SVG_EDGE_LABEL_BACKGROUND_PADDING,
-    block_label_is_effectively_empty, block_render_edge_points, resolve_block_node_sources,
+    block_label_is_effectively_empty, block_render_marked_edge_points, resolve_block_node_sources,
 };
 use super::BlockSvgContext;
 
@@ -189,8 +192,21 @@ fn block_marker_extent_radius(marker: &str) -> Option<f64> {
     Some(radius + stroke_width * scale_x.max(scale_y) / 2.0)
 }
 
-fn block_marker_bounds(point: &LayoutPoint, kind: BaseEdgeMarkerKind) -> Option<Rect> {
-    let radius = block_marker_extent_radius(kind.suffix())?;
+fn block_marker_bounds(
+    point: &LayoutPoint,
+    kind: BaseEdgeMarkerKind,
+    style: MarkerStyle,
+) -> Option<Rect> {
+    let radius = if style == MarkerStyle::Open
+        && matches!(
+            kind,
+            BaseEdgeMarkerKind::PointStart | BaseEdgeMarkerKind::PointEnd
+        ) {
+        let marker = BlockEdgeMarkerGeometry::for_kind(kind, style)?;
+        marker.routing.depth.hypot(marker.routing.width / 2.0)
+    } else {
+        block_marker_extent_radius(kind.suffix())?
+    };
     Some(Rect::new(
         point.x - radius,
         point.y - radius,
@@ -405,6 +421,22 @@ pub fn render_block_diagram_svg_model_with_theme(
                 out.push('}');
                 out.checkpoint()?;
             }
+            if options.shoal {
+                // Nested shape primitives have their own default fill. Apply the authored
+                // paint on the primitive while keeping group opacity on its original owner.
+                let mut fill = declarations(&class_def.shape)
+                    .filter(|(key, _)| matches!(*key, "fill" | "fill-opacity"));
+                if let Some((key, value)) = fill.next() {
+                    let _ = write!(
+                        out,
+                        r#"#{diagram_id} .{class}>g.label-container>circle,#{diagram_id} .{class}>g.outer-path>path[stroke="none"]{{"#,
+                    );
+                    write_important_declaration(out, key, value)?;
+                    write_important_declarations(out, fill)?;
+                    out.push('}');
+                    out.checkpoint()?;
+                }
+            }
 
             let mut text_declarations = declarations(&class_def.text);
             if let Some((key, value)) = text_declarations.next() {
@@ -438,7 +470,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         let node_border = theme.node_border.as_str();
         let line_color = theme.line_color.as_str();
         let arrowhead_color = theme.arrowhead_color.as_str();
-        let stroke_width = theme.stroke_width.as_str();
+        let stroke_width = theme.stroke_width_css();
         let edge_label_background = if cutout_labels {
             "transparent"
         } else {
@@ -455,9 +487,9 @@ pub fn render_block_diagram_svg_model_with_theme(
         let connector_width = native.map(|style| style.form.connector_width.to_string());
         let connector_width = connector_width.as_deref().unwrap_or("2.0");
         let (cluster_stroke_width, label_opacity) = if native.is_some() {
-            (stroke_width, "1")
+            (stroke_width.as_ref(), "1")
         } else {
-            ("1", "0.5")
+            ("1px", "0.5")
         };
 
         let _ = write!(
@@ -468,7 +500,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         out.checkpoint()?;
         let _ = write!(
             out,
-            r#"#{} .edge-thickness-normal{{stroke-width:{}px;}}#{} .edge-thickness-thick{{stroke-width:3.5px;}}#{} .edge-pattern-solid{{stroke-dasharray:0;}}#{} .edge-thickness-invisible{{stroke-width:0;fill:none;}}#{} .edge-pattern-dashed{{stroke-dasharray:3;}}#{} .edge-pattern-dotted{{stroke-dasharray:2;}}"#,
+            r#"#{} .edge-thickness-normal{{stroke-width:{};}}#{} .edge-thickness-thick{{stroke-width:3.5px;}}#{} .edge-pattern-solid{{stroke-dasharray:0;}}#{} .edge-thickness-invisible{{stroke-width:0;fill:none;}}#{} .edge-pattern-dashed{{stroke-dasharray:3;}}#{} .edge-pattern-dotted{{stroke-dasharray:2;}}"#,
             diagram_id, stroke_width, diagram_id, diagram_id, diagram_id, diagram_id, diagram_id
         );
         out.checkpoint()?;
@@ -477,17 +509,14 @@ pub fn render_block_diagram_svg_model_with_theme(
         }
         let _ = write!(
             out,
-            r#"#{} .label{{font-family:{};color:{};}}#{} p{{margin:0;}}#{} .label text,#{} span,#{} p{{fill:{};color:{};}}"#,
-            diagram_id,
-            font_family,
-            node_text_color,
-            diagram_id,
-            diagram_id,
-            diagram_id,
-            diagram_id,
-            node_text_color,
-            node_text_color
+            r#"#{} .label{{font-family:{};color:{};}}#{} p{{margin:0;}}#{} .label text,#{} span"#,
+            diagram_id, font_family, node_text_color, diagram_id, diagram_id, diagram_id
         );
+        // A paragraph in a Shoal node label inherits the resolved span's ink.
+        if !options.shoal {
+            let _ = write!(out, ",#{diagram_id} p");
+        }
+        let _ = write!(out, "{{fill:{node_text_color};color:{node_text_color};}}");
         out.checkpoint()?;
         let _ = write!(
             out,
@@ -497,7 +526,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         out.checkpoint()?;
         let _ = write!(
             out,
-            r#"#{} .node rect,#{} .node circle,#{} .node ellipse,#{} .node polygon,#{} .node path{{fill:{};stroke:{};stroke-width:{}px;}}#{} .flowchart-label text{{text-anchor:middle;}}#{} .node .label{{text-align:center;}}#{} .node.clickable{{cursor:pointer;}}"#,
+            r#"#{} .node rect,#{} .node circle,#{} .node ellipse,#{} .node polygon,#{} .node path{{fill:{};stroke:{};stroke-width:{};}}#{} .flowchart-label text{{text-anchor:middle;}}#{} .node .label{{text-align:center;}}#{} .node.clickable{{cursor:pointer;}}"#,
             diagram_id,
             diagram_id,
             diagram_id,
@@ -553,7 +582,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         out.checkpoint()?;
         let _ = write!(
             out,
-            r#"#{} .node .cluster{{fill:{};stroke:{};stroke-width:{cluster_stroke_width}px;}}#{} .cluster text{{fill:{};}}#{} .cluster span,#{} .cluster p{{color:{};}}#{} .flowchartTitleText{{text-anchor:middle;font-size:18px;fill:{};}}"#,
+            r#"#{} .node .cluster{{fill:{};stroke:{};stroke-width:{cluster_stroke_width};}}#{} .cluster text{{fill:{};}}#{} .cluster span,#{} .cluster p{{color:{};}}#{} .flowchartTitleText{{text-anchor:middle;font-size:18px;fill:{};}}"#,
             diagram_id,
             cluster_bkg,
             cluster_border,
@@ -585,6 +614,11 @@ pub fn render_block_diagram_svg_model_with_theme(
         "render.block.roughjs",
     );
     let node_theme = typography_theme.css_binding();
+    #[cfg(feature = "layout-shoal")]
+    let default_node_ink = options
+        .shoal
+        .then(|| literal_fill(&node_theme.node_text_color))
+        .flatten();
     #[cfg(feature = "layout-shoal")]
     let cutout_labels =
         options.shoal && typography_theme.transparent_edge_labels(options.canvas_background);
@@ -670,7 +704,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         }
     }
     if let Some(style) = native {
-        super::native::write_markers(&mut out, diagram_id, style.form.marker_style)?;
+        super::native::write_markers(&mut out, diagram_id, style.form.marker_style, options.shoal)?;
     } else {
         let mut base_edge_markers = String::new();
         markers::push_base_edge_markers(&mut base_edge_markers, diagram_id, "block");
@@ -726,6 +760,22 @@ pub fn render_block_diagram_svg_model_with_theme(
         let node_text_style = &binding.text_style;
         let node_svg_text_style = &binding.svg_text_style;
         let node_div_style_prefix = &binding.div_style_prefix;
+        #[cfg(feature = "layout-shoal")]
+        let (adaptive_html, adaptive_svg);
+        #[cfg(feature = "layout-shoal")]
+        let (node_text_style, node_svg_text_style) = if let Some(ink) = default_node_ink {
+            let ink =
+                binding.adaptive_ink(ink, node.classes, &model.class_defs, options.work_meter)?;
+            if html_labels {
+                adaptive_html = text_ink_style(node_text_style, ink, true);
+                (adaptive_html.as_ref(), node_svg_text_style.as_str())
+            } else {
+                adaptive_svg = text_ink_style(node_svg_text_style, ink, false);
+                (node_text_style.as_str(), adaptive_svg.as_ref())
+            }
+        } else {
+            (node_text_style.as_str(), node_svg_text_style.as_str())
+        };
 
         let geometry =
             shape_geometries_by_id
@@ -1081,6 +1131,11 @@ pub fn render_block_diagram_svg_model_with_theme(
     }
 
     let edge_style = native.map(|style| style.form.edge_style);
+    let marker_style = if options.shoal {
+        typography_theme.shoal_marker_style()
+    } else {
+        MarkerStyle::Classic
+    };
     #[cfg(feature = "layout-shoal")]
     let cutouts = if cutout_labels || canvas_caption.is_some() {
         options.work_meter.charge_emit_work(model.edges.len())?;
@@ -1113,7 +1168,13 @@ pub fn render_block_diagram_svg_model_with_theme(
                     Some(Rect::new(b.min_x, b.min_y, b.max_x, b.max_y)),
                 );
             }
-            fallback_points = block_render_edge_points(e, le, &shape_geometries_by_id, edge_style);
+            fallback_points = block_render_marked_edge_points(
+                e,
+                le,
+                &shape_geometries_by_id,
+                edge_style,
+                marker_style,
+            );
             let (d, bounds) = match edge_style {
                 None | Some(EdgeStyle::Curved) => {
                     curve::curve_basis_path_d_and_bounds(&fallback_points.rendered_points)
@@ -1142,7 +1203,7 @@ pub fn render_block_diagram_svg_model_with_theme(
             let markers = route.map_or_else(
                 || {
                     let [start, end] = marker_kinds.map(|kind| {
-                        kind.and_then(BlockEdgeMarkerGeometry::from_kind)
+                        kind.and_then(|kind| BlockEdgeMarkerGeometry::for_kind(kind, marker_style))
                             .map(|geometry| geometry.routing)
                             .unwrap_or_default()
                     });
@@ -1150,7 +1211,15 @@ pub fn render_block_diagram_svg_model_with_theme(
                 },
                 |route| route.markers,
             );
-            let d = constrained_rough_edge_path(d, markers, options.work_meter, &hand_drawn_seed)?;
+            let element = options.shoal.then(|| {
+                element_randomness(
+                    &hand_drawn_seed,
+                    "block.edge",
+                    (edge_index as u64).to_le_bytes(),
+                )
+            });
+            let randomness = element.as_ref().unwrap_or(&hand_drawn_seed);
+            let d = constrained_rough_edge_path(d, markers, options.work_meter, randomness)?;
             options.work_meter.charge(d.len())?;
             if let Some(b) = svg_path_bounds_from_d(&d) {
                 let rough_bounds = Rect::new(b.min_x, b.min_y, b.max_x, b.max_y);
@@ -1160,12 +1229,13 @@ pub fn render_block_diagram_svg_model_with_theme(
         } else {
             None
         };
+        let centerline = (options.shoal && rough_d.is_some()).then_some(d);
         let d = rough_d.as_deref().unwrap_or(d);
         if let Some(b) = path_bounds {
             union_block_bounds(&mut content_bounds, (b.x0, b.y0, b.x1, b.y1));
         }
-        let marker_rects =
-            [0, 1].map(|end| block_marker_bounds(marker_refs[end]?, marker_kinds[end]?));
+        let marker_rects = [0, 1]
+            .map(|end| block_marker_bounds(marker_refs[end]?, marker_kinds[end]?, marker_style));
         for b in marker_rects.iter().flatten() {
             let extents = (b.x0, b.y0, b.x1, b.y1);
             union_block_bounds(marker_bounds.get_or_insert(extents), extents);
@@ -1254,6 +1324,11 @@ pub fn render_block_diagram_svg_model_with_theme(
         out.push_str(r#" data-edge="true" data-et="edge" data-id=""#);
         escape_attr_into(&mut out, &data_id);
         let _ = write!(&mut out, r#"" data-points="{data_points}""#);
+        let _ = write!(
+            &mut out,
+            "{}",
+            merman_render_core::rough_svg::RoughCenterlineAttribute(centerline)
+        );
 
         write_block_marker_references(&mut out, diagram_id, shaft_markers);
         #[cfg(feature = "layout-shoal")]

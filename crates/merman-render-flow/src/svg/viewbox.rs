@@ -116,7 +116,7 @@ pub(in crate::svg) fn prepare_flowchart_rendered_bounds<'data>(
         subgraph_title_y_shift,
         &effective_parent_for_id,
         &mut include_rect,
-    );
+    )?;
 
     if let Some(native) = ctx.native.filter(|style| style.has_depth()) {
         use kurbo::Shape;

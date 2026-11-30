@@ -68,16 +68,27 @@ impl Entry {
             .as_ref()
             .is_some_and(|p| p.positioned.is_some())
     }
-
-    fn swap_work_buffers(&mut self, g: &mut Expanded) {
-        swap(&mut self.expanded.order_scratch, &mut g.order_scratch);
-        swap(&mut self.expanded.position_scratch, &mut g.position_scratch);
-        swap(&mut self.expanded.routing_scratch, &mut g.routing_scratch);
-        swap(&mut self.expanded.hub_scratch, &mut g.hub_scratch);
-    }
 }
 
 impl Expanded {
+    fn with_leaf_temporaries<T>(
+        &mut self,
+        shared: &mut Self,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let exchange = |leaf: &mut Self, shared: &mut Self| {
+            swap(&mut leaf.order_scratch, &mut shared.order_scratch);
+            leaf.position_scratch
+                .swap_temporaries(&mut shared.position_scratch);
+            swap(&mut leaf.routing_scratch, &mut shared.routing_scratch);
+            swap(&mut leaf.hub_scratch, &mut shared.hub_scratch);
+        };
+        exchange(self, shared);
+        let result = run(self);
+        exchange(self, shared);
+        result
+    }
+
     // A positioned leaf owns these buffers until routing consumes its final ports and
     // refined coordinates. The caller can grow its own buffers in the meantime.
     fn recycle_position_buffers(&mut self, donor: &mut Self) {
@@ -92,6 +103,11 @@ impl Expanded {
         keep_larger(&mut self.spine_ports, &mut donor.spine_ports, |ports| {
             ports.retained_bytes()
         });
+        keep_larger(
+            self.position_scratch.spine_buffer(),
+            donor.position_scratch.spine_buffer(),
+            |ports| ports.retained_bytes(),
+        );
         keep_larger(
             &mut self.refine_scratch,
             &mut donor.refine_scratch,
@@ -126,20 +142,23 @@ impl LevelOrder {
         }
         work.finish()?;
         let started = work.completed();
-        let (orientation, crossings) =
-            flat::prepare_component(component, graph, options, work, scratch)?;
-        work.visit(scratch.direct.len())?;
-        if scratch.direct.contains(&true) {
+        // A retained leaf keeps only arrays prepared for this graph. The shared
+        // workspace can still hold capacity from a much larger sibling.
+        let mut expanded = Expanded::default();
+        let (orientation, crossings) = expanded.with_leaf_temporaries(scratch, |expanded| {
+            flat::prepare_component(component, graph, options, work, expanded)
+        })?;
+        work.visit(expanded.direct.len())?;
+        if expanded.direct.contains(&true) {
             return Ok(None);
         }
         work.finish()?;
         let order_work = work.completed() - started;
         let graph = crate::adaptive::copy_graph(graph, work)?;
-        let component_cache = take(&mut scratch.component_cache);
         let mut entry = Box::new(Entry {
             key: reuse_key(options),
             graph,
-            expanded: take(scratch),
+            expanded,
             prepared: Some(Prepared {
                 orientation,
                 rank_editor_choice: false,
@@ -149,12 +168,7 @@ impl LevelOrder {
             }),
             order_work,
         });
-        scratch.component_cache = component_cache;
-        // The retained pose needs its own ports and refined coordinates. Leave
-        // the allocations from other components with the shared workspace.
-        scratch.recycle_position_buffers(&mut entry.expanded);
-        let result: LayoutResult<f64> = (|| {
-            let g = &mut entry.expanded;
+        let result: LayoutResult<f64> = entry.expanded.with_leaf_temporaries(scratch, |g| {
             let prepared = entry.prepared.as_mut().unwrap();
             let offsets = [take(&mut g.source_offset), take(&mut g.target_offset)];
             let x = flat::position_component(
@@ -180,8 +194,7 @@ impl LevelOrder {
             });
             // Subsequent routing may move dummy vertices. Real rectangles keep these extents.
             Ok(right - left)
-        })();
-        entry.swap_work_buffers(scratch);
+        });
         match result {
             Ok(width) if width.is_finite() && entry.bytes() <= MAX_BYTES => {
                 self.0 = Some(entry);
@@ -224,17 +237,17 @@ impl LevelOrder {
                 if !entry.has_position() {
                     entry.expanded.recycle_position_buffers(scratch);
                 }
-                entry.swap_work_buffers(scratch);
-                let result = run_packed_with_order(
-                    graph,
-                    options,
-                    &mut entry.expanded,
-                    LayoutDetail::Geometry,
-                    None,
-                    Some(&mut entry.prepared),
-                    work,
-                );
-                entry.swap_work_buffers(scratch);
+                let result = entry.expanded.with_leaf_temporaries(scratch, |expanded| {
+                    run_packed_with_order(
+                        graph,
+                        options,
+                        expanded,
+                        LayoutDetail::Geometry,
+                        None,
+                        Some(&mut entry.prepared),
+                        work,
+                    )
+                });
                 if result.is_err() || !entry.has_position() {
                     scratch.recycle_position_buffers(&mut entry.expanded);
                 }
@@ -255,7 +268,7 @@ impl LevelOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EdgeSpec, NodeId, NodeSpec, NoopWorkControl, OrderHint, Size};
+    use crate::{EdgeSpec, NodeId, NodeSpec, NoopWorkControl, Size};
 
     fn scene() -> Graph {
         let nodes = (0..4)
@@ -267,10 +280,7 @@ mod tests {
                     },
                     seq,
                 );
-                node.internal_order_hint = Some(OrderHint {
-                    rank: 1,
-                    cross_key: f64::from(seq),
-                });
+                node.internal_cross_key = Some(f64::from(seq));
                 node
             })
             .collect();
@@ -330,8 +340,10 @@ mod tests {
         let mut scratch = Expanded::default();
         scratch.order_scratch.initial.reserve_exact(MAX_BYTES);
         scratch.keep.reserve_exact(2 * MAX_BYTES);
+        scratch.width.reserve_exact(MAX_BYTES);
         let before = scratch.order_scratch.retained_bytes();
         let keep_capacity = scratch.keep.capacity();
+        let width_capacity = scratch.width.capacity();
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         let mut cache = LevelOrder::default();
@@ -342,6 +354,7 @@ mod tests {
         assert!(width.is_some());
         assert!(scratch.order_scratch.retained_bytes() >= before);
         assert!(scratch.keep.capacity() >= keep_capacity);
+        assert!(scratch.width.capacity() >= width_capacity);
     }
 
     #[test]
@@ -371,6 +384,41 @@ mod tests {
         assert!(shared_work > 0);
         assert!(scratch.keep.capacity() >= capacity);
         assert!(cache.0.is_some());
+    }
+
+    #[test]
+    fn redoing_position_returns_the_borrowed_spine_buffer() {
+        let graph = scene();
+        let wide = Options {
+            inline_labels: false,
+            ..Options::default()
+        };
+        let mut tight = wide;
+        tight.spacing.node *= 0.5;
+        let mut scratch = Expanded::default();
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut cache = LevelOrder::default();
+        assert!(
+            cache
+                .body_width(&graph, &wide, &mut scratch, &mut work)
+                .unwrap()
+                .is_some()
+        );
+
+        scratch.spine_ports.reserve_for_test(MAX_BYTES);
+        let bytes = scratch.spine_ports.retained_bytes();
+        assert!(bytes > MAX_BYTES);
+        let (_, order_work) = cache.draw(&graph, &tight, &mut scratch, &mut work).unwrap();
+        assert!(order_work > 0);
+        assert!(cache.0.is_some());
+        assert!(
+            scratch
+                .spine_ports
+                .retained_bytes()
+                .max(scratch.position_scratch.spine_buffer().retained_bytes())
+                >= bytes
+        );
     }
 
     #[test]
@@ -432,11 +480,7 @@ mod tests {
         let mut work = Work::new(&mut control);
         let mut scratch = Expanded::default();
         let mut edited = graph.clone();
-        edited.nodes[1]
-            .internal_order_hint
-            .as_mut()
-            .unwrap()
-            .cross_key = 6.0;
+        edited.nodes[1].internal_cross_key = Some(6.0);
         let mut capped = options;
         capped.caps.max_dummies = 0;
         for (input, trial) in [(&edited, options), (&graph, capped)] {

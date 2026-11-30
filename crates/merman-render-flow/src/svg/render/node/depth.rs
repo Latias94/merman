@@ -58,6 +58,7 @@ pub(in crate::svg) fn native_silhouette(
             compatibility: ctx.compatibility,
             label_size,
             padding: ctx.node_padding,
+            source: ctx.nodes_by_id.get(node.id.as_str()).copied(),
         }
     });
     native_node_silhouette(

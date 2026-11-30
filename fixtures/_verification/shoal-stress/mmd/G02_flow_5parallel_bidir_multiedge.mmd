@@ -1,0 +1,14 @@
+---
+config:
+  layout: shoal
+---
+flowchart LR
+  A["Gateway Service"] -->|e1: auth| B["Core Engine"]
+  A -->|e2: validate| B
+  A -.->|e3: shadow| B
+  A ==>|e4: priority| B
+  B -->|e5: ack| A
+  A <-->|e6: heartbeat| B
+  A o--o|e7: stream| B
+  B --> C["Storage"]
+  A --> C

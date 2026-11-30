@@ -4,6 +4,36 @@ pub use bvh::{BoundsIndex, Bvh, BvhEntry};
 
 use crate::{MarkerMetrics, Point, Rect, Side, Size};
 
+/// Compares finite ray directions in counterclockwise order using only IEEE arithmetic.
+/// The negative horizontal axis closes the interval and a zero ray points right.
+pub fn compare_rays(a: Point, b: Point) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    let normalize = |ray: Point| {
+        let scale = ray.x.abs().max(ray.y.abs());
+        if scale == 0.0 {
+            Point { x: 1.0, y: 0.0 }
+        } else {
+            Point {
+                x: ray.x / scale,
+                y: ray.y / scale,
+            }
+        }
+    };
+    let after_zero = |ray: Point| ray.y > 0.0 || (ray.y == 0.0 && ray.x < 0.0);
+    after_zero(a).cmp(&after_zero(b)).then_with(|| {
+        let [a, b] = [a, b].map(normalize);
+        let cross = a.x * b.y - a.y * b.x;
+        if cross > 0.0 {
+            Ordering::Less
+        } else if cross < 0.0 {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }
+    })
+}
+
 /// Axis-aligned bounds stored as pairs of endpoints in drawing coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {

@@ -1,4 +1,7 @@
-use std::fmt::{self, Write};
+use std::{
+    borrow::Cow,
+    fmt::{self, Write},
+};
 
 use merman_theme_contract::v2::{Color, EdgeLabelBackground, FamilyTheme, Paint};
 
@@ -31,18 +34,33 @@ pub fn literal_opacity(value: &str) -> Option<f64> {
 /// Returns a high-contrast foreground hex color when `default_ink` fails WCAG AA (4.5:1)
 /// against an opaque `backdrop` (for example, a dark or light styled container fill).
 pub fn adaptive_text_ink(backdrop: Color, default_ink: Color) -> Option<&'static str> {
-    if backdrop.channels()[3] != u8::MAX || default_ink.contrast(backdrop) >= 4.5 {
+    const MINIMUM_CONTRAST: f64 = 4.5;
+    if backdrop.channels()[3] != u8::MAX
+        || default_ink.composite(backdrop, 1.0).contrast(backdrop) >= MINIMUM_CONTRAST
+    {
         return None;
     }
-    const LIGHT_INK: Color = Color::rgb(255, 255, 255);
-    const DARK_INK: Color = Color::rgb(15, 23, 42);
-    Some(
-        if LIGHT_INK.contrast(backdrop) >= DARK_INK.contrast(backdrop) {
-            "#FFFFFF"
-        } else {
-            "#0F172A"
-        },
-    )
+    let light = Color::rgb(255, 255, 255).contrast(backdrop);
+    let dark = Color::rgb(15, 23, 42).contrast(backdrop);
+    Some(if light >= dark && light >= MINIMUM_CONTRAST {
+        "#FFFFFF"
+    } else if dark >= MINIMUM_CONTRAST {
+        "#0F172A"
+    } else {
+        "#000000"
+    })
+}
+
+/// Applies a resolved foreground to the text element that owns its paint.
+#[doc(hidden)]
+pub fn text_ink_style<'a>(style: &'a str, ink: Option<&str>, html: bool) -> Cow<'a, str> {
+    let Some(ink) = ink else {
+        return Cow::Borrowed(style);
+    };
+    let style = style.trim_end().trim_end_matches(';');
+    let delimiter = if style.is_empty() { "" } else { ";" };
+    let property = if html { "color" } else { "fill" };
+    Cow::Owned(format!("{style}{delimiter}{property}:{ink} !important"))
 }
 
 const PILL_BORDER_WIDTH: f64 = 0.75;
@@ -280,6 +298,24 @@ impl EdgeLabelBackplate {
 mod tests {
     use super::*;
     use kurbo::Rect;
+
+    #[test]
+    fn adaptive_text_keeps_preferred_inks_and_meets_aa_on_every_gray() {
+        for channel in 0..=255 {
+            let gray = Color::rgb(channel, channel, channel);
+            let ink = adaptive_text_ink(gray, gray).unwrap();
+            assert!(
+                Color::parse(ink).unwrap().contrast(gray) >= 4.5,
+                "{gray}: {ink}"
+            );
+        }
+        let middle_gray = Color::rgb(119, 119, 119);
+        assert_eq!(
+            adaptive_text_ink(middle_gray, Color::TRANSPARENT),
+            Some("#000000")
+        );
+        assert_eq!(adaptive_text_ink(Color::TRANSPARENT, middle_gray), None);
+    }
 
     #[test]
     fn automatic_transparent_caption_uses_theme_tone_and_a_bounded_radius() {

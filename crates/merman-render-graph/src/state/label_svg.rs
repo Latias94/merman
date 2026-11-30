@@ -113,8 +113,14 @@ fn html_paragraph_with_br(raw: &str) -> String {
 
 /// Serializes a plain label from the State parser's sanitized label source.
 pub fn state_node_label_plain_html(raw: &str) -> String {
+    state_node_label_plain_html_with_style(raw, None)
+}
+
+pub(crate) fn state_node_label_plain_html_with_style(raw: &str, style: Option<&str>) -> String {
+    let style = style.map(|style| format!(r#" style="{}""#, escape_attr_display(style)));
     format!(
-        r#"<span class="nodeLabel">{}</span>"#,
+        r#"<span class="nodeLabel"{}>{}</span>"#,
+        style.as_deref().unwrap_or_default(),
         html_paragraph_with_br(raw)
     )
 }

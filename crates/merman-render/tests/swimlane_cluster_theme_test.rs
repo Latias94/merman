@@ -309,36 +309,66 @@ style Authored color:#704000
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_swimlane_text_respects_structural_shape_fill() {
-    let svg = render(
-        "swimlane-beta TD\nsubgraph Lane\nT@{ shape: text, label: \"Styled text\" }\nend\n\
-         style Lane fill:#000000\nclassDef nodes fill:#ffffff",
-        json!({"layout":"shoal", "look":"classic", "htmlLabels":false,
-            "flowchart":{"htmlLabels":false}, "themeVariables":{"nodeTextColor":"#333333"}}),
-        None,
-    );
-    let document = Document::parse(&svg).unwrap();
-    assert!(document.descendants().any(|node| {
-        node.has_tag_name("style")
-            && node
-                .text()
-                .is_some_and(|css| css.contains(".nodes rect{fill:rgb(255, 255, 255)!important;}"))
-    }));
-    let node = document
-        .descendants()
-        .find(|node| {
-            node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some("T")
-        })
-        .unwrap();
-    let label = node
-        .descendants()
-        .find(|child| child.has_tag_name("text"))
-        .unwrap();
-    assert!(
-        !label
-            .attribute("style")
-            .unwrap_or_default()
-            .contains("#FFFFFF")
-    );
+    for (look, html, styling, paint, adapts) in [
+        (
+            "classic",
+            false,
+            "classDef nodes fill:#ffffff",
+            ".nodes rect{fill:",
+            false,
+        ),
+        (
+            "classic",
+            false,
+            "classDef node fill:#ffffff",
+            ".node rect{fill:",
+            false,
+        ),
+        (
+            "handDrawn",
+            true,
+            "classDef rough-node fill:#ffffff",
+            ".rough-node>*{fill:",
+            false,
+        ),
+        (
+            "classic",
+            false,
+            "style T all:unset",
+            "all:unset !important",
+            false,
+        ),
+        ("classic", false, "", "", true),
+    ] {
+        let svg = render(
+            &format!(
+                "swimlane-beta TD\nsubgraph Lane\nT@{{ shape: text, label: \"Styled text\" }}\nend\nstyle Lane fill:#000000\n{styling}"
+            ),
+            json!({"layout":"shoal", "look":look, "htmlLabels":html,
+                "flowchart":{"htmlLabels":html}, "themeVariables":{"nodeTextColor":"#333333"}}),
+            None,
+        );
+        assert!(svg.contains(paint), "missing source paint: {styling}");
+        let document = Document::parse(&svg).unwrap();
+        let node = document
+            .descendants()
+            .find(|node| {
+                node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some("T")
+            })
+            .unwrap();
+        let label = node
+            .descendants()
+            .find(|child| child.has_tag_name(if html { "span" } else { "text" }))
+            .unwrap();
+        assert_eq!(
+            label
+                .attribute("style")
+                .unwrap_or_default()
+                .contains("#FFFFFF"),
+            adapts,
+            "{look}/{html}/{styling}"
+        );
+    }
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -576,9 +606,8 @@ style N3 fill:#FFFBEB,stroke:#D97706";
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn shoal_swimlane_rough_edge_label_reseats_clear_of_foreign_ink() {
+fn shoal_swimlane_rough_edge_label_stays_clear_of_foreign_ink() {
     use kurbo::{BezPath, Line, ParamCurve, PathSeg, Point, Rect};
-    use merman_render::model::SwimlaneLayout;
 
     let source = "swimlane-beta RL
 subgraph One
@@ -610,17 +639,12 @@ E[Dispatch the result before validation]";
             "layout":"shoal", "theme":"forest", "look":look, "handDrawnSeed":7,
             "htmlLabels":false, "flowchart":{"nodeSpacing":50,"rankSpacing":50,"htmlLabels":false}
         });
-        let (svg, layout) = with_artifact(source, config, theme, None, |artifact| {
-            let layout: SwimlaneLayout = serde_json::from_value(
-                artifact.layout_json().unwrap()["layout"]["SwimlaneDiagram"].clone(),
-            )
-            .unwrap();
-            let svg = artifact
+        let svg = with_artifact(source, config, theme, None, |artifact| {
+            artifact
                 .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
                 .unwrap()
                 .svg()
-                .to_owned();
-            (svg, layout)
+                .to_owned()
         });
         let doc = Document::parse(&svg).unwrap();
         let element = |id, kind| {
@@ -684,25 +708,6 @@ E[Dispatch the result before validation]";
             !intersects(painted),
             "{look}: label crosses its neighboring edge"
         );
-        if look == "handDrawn" {
-            let label_id = layout
-                .edges
-                .iter()
-                .find(|edge| edge.id == "edge4")
-                .and_then(|edge| edge.label_node_id.as_deref())
-                .unwrap();
-            let label = layout
-                .nodes
-                .iter()
-                .find(|node| node.id == label_id)
-                .unwrap();
-            let unseated = Rect::from_center_size((label.x, label.y), painted.size());
-            assert!(
-                intersects(unseated),
-                "expected the layout anchor {unseated:?} to exercise the reseating pass"
-            );
-            assert_ne!(unseated.center(), painted.center());
-        }
     }
 }
 

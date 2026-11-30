@@ -67,7 +67,7 @@ fn bpmn_markers_keep_their_source_viewports_no_fill_and_no_neo_margin_variant() 
             key,
             raw_color,
             false,
-            MarkerStyle::Classic,
+            (MarkerStyle::Classic, false),
         );
         svg.push_str("</svg>");
         let (marker, shape) = marker_and_shape(&svg, None);
@@ -201,7 +201,7 @@ fn marker_paint_viewports_match_emitted_marker_geometry() {
         &mut defs,
         "diagram",
         "flowchart-v2",
-        MarkerStyle::Classic,
+        (MarkerStyle::Classic, false),
         false,
     );
     let svg = format!("<svg>{defs}</svg>");
@@ -289,7 +289,7 @@ fn oversized_point_marker_widths_reuse_the_capped_marker_definition() {
             key,
             raw_color,
             false,
-            MarkerStyle::Classic,
+            (MarkerStyle::Classic, false),
         );
         svg.push_str("</svg>");
         let (marker, _) = marker_and_shape(&svg, None);
@@ -306,7 +306,7 @@ fn base_marker_defs_match_mermaid_11_16_1_bytes() {
         &mut defs,
         "diagram",
         "flowchart-v2",
-        MarkerStyle::Classic,
+        (MarkerStyle::Classic, false),
         false,
     );
 
@@ -350,7 +350,7 @@ fn colored_marker_shapes_only_add_color_identity_and_paint_to_base_bytes() {
         &mut base_defs,
         "diagram",
         "flowchart-v2",
-        MarkerStyle::Classic,
+        (MarkerStyle::Classic, false),
         false,
     );
 
@@ -390,7 +390,7 @@ fn colored_marker_shapes_only_add_color_identity_and_paint_to_base_bytes() {
             &key,
             "#2468ac",
             false,
-            MarkerStyle::Classic,
+            (MarkerStyle::Classic, false),
         );
 
         assert_eq!(
@@ -646,7 +646,7 @@ fn agentflow_hierarchy_definitions_are_included_in_the_svg_budget() {
         &mut emitted,
         diagram_id,
         "agentflow",
-        MarkerStyle::Classic,
+        (MarkerStyle::Classic, false),
         false,
     );
     let exact_meter = meter_with_limits(emitted.len(), usize::MAX);

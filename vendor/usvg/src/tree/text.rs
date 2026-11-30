@@ -569,6 +569,8 @@ pub struct TextChunk {
     pub(crate) x: Option<f32>,
     pub(crate) y: Option<f32>,
     pub(crate) anchor: TextAnchor,
+    #[cfg(feature = "writer")]
+    pub(crate) right_to_left: bool,
     pub(crate) spans: Vec<TextSpan>,
     pub(crate) text_flow: TextFlow,
     pub(crate) text: String,
@@ -625,6 +627,8 @@ pub struct Text {
     pub(crate) dy: Vec<f32>,
     pub(crate) rotate: Vec<f32>,
     pub(crate) writing_mode: WritingMode,
+    #[cfg(feature = "writer")]
+    pub(crate) right_to_left: bool,
     pub(crate) chunks: Vec<TextChunk>,
     #[cfg(feature = "writer")]
     pub(crate) length_adjustments: Vec<TextLengthAdjustment>,

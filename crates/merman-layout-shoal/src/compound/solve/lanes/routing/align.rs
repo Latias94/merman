@@ -409,6 +409,7 @@ pub(in crate::compound::solve::lanes) fn align(
             }
         }
         let scene = Scene {
+            live: Replacements::default(),
             graph,
             nodes,
             spacing: &ctx.options.spacing,
@@ -572,6 +573,7 @@ mod tests {
         });
         let graph = graph(&nodes);
         let scene = Scene {
+            live: Replacements::default(),
             graph: &graph,
             nodes: &nodes,
             spacing: &Spacing::default(),
@@ -719,6 +721,7 @@ mod tests {
         graph.nodes[1].anchor_y = Some(0.0);
         graph.nodes[1].port_span = Some(20.0);
         let scene = Scene {
+            live: Replacements::default(),
             graph: &graph,
             nodes: &nodes,
             spacing: &Spacing::default(),
@@ -735,6 +738,7 @@ mod tests {
         let nodes = [rect(0.0, 60.0, 40.0, 80.0), rect(130.0, 110.0, 40.0, 20.0)];
         let graph = graph(&nodes);
         let scene = Scene {
+            live: Replacements::default(),
             graph: &graph,
             nodes: &nodes,
             spacing: &Spacing {
@@ -771,6 +775,7 @@ mod tests {
         let stroke = || blocker(Owner::Wire(2), Bounds::of(rect(181.0, 24.0, 0.0, 12.0)));
         let trial = |top, items| {
             let scene = Scene {
+                live: Replacements::default(),
                 graph: &graph,
                 nodes: &nodes,
                 spacing: &spacing,

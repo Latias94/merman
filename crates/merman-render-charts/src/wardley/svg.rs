@@ -867,9 +867,17 @@ fn render_document(
     let aria_labelledby = acc_title.map(|_| format!("chart-title-{diagram_id}"));
     let aria_describedby = acc_descr.map(|_| format!("chart-desc-{diagram_id}"));
     let theme = wardley_style.paint_binding();
+    let canvas = Bounds {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: layout.width,
+        max_y: layout.height,
+    };
     let text = TextPaint {
         style: wardley_style,
-        viewport: layout.bounds.as_ref().filter(|_| wardley_style.is_native()),
+        viewport: wardley_style
+            .is_native()
+            .then(|| layout.bounds.as_ref().unwrap_or(&canvas)),
         measurer,
         work: work_meter,
     };

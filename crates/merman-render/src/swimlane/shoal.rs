@@ -9,8 +9,8 @@ use crate::flowchart::{
 use crate::graph_layout::axis_clearance::AxisClearance;
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
-    Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, RoutingStyle,
-    Side, Size, SolvedGraph, TitlePosition,
+    Axis, Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode,
+    RoutingStyle, Side, Size, SolvedGraph, TitlePosition,
 };
 use crate::graph_layout::placement::layered as placement;
 use crate::graph_layout::route_paint::{ObstacleOwner, marker_obstacle};
@@ -26,7 +26,8 @@ use merman_render_core::route_types::Marker;
 use merman_render_flow::node_geometry::contour as flow_contour;
 use merman_render_flow::projection::{FlowchartEdgeKey, ProjectedFlowchartEdge};
 use merman_render_flow::swimlane::CanonicalFlowSwimlaneInput;
-use rustc_hash::FxHashMap;
+use merman_theme_contract::v2::MarkerStyle;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 
 mod columns;
@@ -42,6 +43,7 @@ struct Bindings {
     group_slots: Vec<usize>,
     profiles: Vec<ShapePortProfile>,
     markers: Vec<(Marker, Marker)>,
+    flow_relative_nodes: Vec<(usize, Axis)>,
     rank_constraints: Vec<RankConstraint>,
 }
 
@@ -86,7 +88,17 @@ pub(super) fn solve(
     paint: PaintInputs<'_>,
 ) -> Result<SwimlaneShoal> {
     let mut work = OperationLayoutWorkControl::new(execution.work_meter());
-    let (graph, columns, bindings) = measure(&input, effective_config, routing, paint, &mut work)?;
+    let marker_style = execution
+        .native_family_theme()
+        .map_or(MarkerStyle::Classic, |theme| theme.form.marker_style);
+    let (graph, columns, bindings) = measure(
+        &input,
+        effective_config,
+        routing,
+        paint,
+        marker_style,
+        &mut work,
+    )?;
     let CanonicalFlowSwimlaneInput {
         working,
         render_model: view,
@@ -122,6 +134,7 @@ pub(super) fn solve(
         bindings.group_slots.iter().map(ids),
         Some(inner),
         placement::Constraints {
+            flow_relative_nodes: &bindings.flow_relative_nodes,
             lane_order: &columns.order,
             lane_boundaries: &columns.boundaries,
             edge_ports: &edge_ports,
@@ -158,6 +171,7 @@ fn measure(
     effective_config: &PresentationConfig,
     routing: RoutingStyle,
     (labels, edge_styles): PaintInputs<'_>,
+    marker_style: MarkerStyle,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(MeasuredGraph, columns::Columns, Bindings)> {
     let working = &*input.working;
@@ -174,8 +188,7 @@ fn measure(
     };
     let mut node_slots = Vec::new();
     let mut group_slots = Vec::new();
-    let mut endpoints =
-        FxHashMap::with_capacity_and_hasher(working.nodes.len(), Default::default());
+    let mut endpoints: FxHashMap<_, _> = work.try_hash_map(working.nodes.len())?;
     for (slot, node) in working.nodes.values().enumerate() {
         let endpoint = match node.kind {
             WorkingNodeKind::Content => {
@@ -198,7 +211,7 @@ fn measure(
         _ => Err(invalid_endpoint(id)),
     };
     let parent = |id: Option<&str>| id.map(group_of).transpose();
-    let mut authored_order = vec![usize::MAX; group_slots.len()];
+    let mut authored_order = work.try_filled(group_slots.len(), usize::MAX)?;
     for (ordinal, id) in working.top_lane_order.iter().enumerate() {
         work.charge_adapter(1)?;
         authored_order[group_of(id)? as usize] = ordinal;
@@ -213,9 +226,9 @@ fn measure(
         rank_spacing: config.layer_gap,
         component_spacing: config.node_gap,
         inherit_crossed_group_direction: false,
-        nodes: Vec::with_capacity(node_slots.len()),
-        groups: Vec::with_capacity(group_slots.len()),
-        edges: Vec::with_capacity(visible_edges.len()),
+        nodes: work.try_vec_with_capacity(node_slots.len())?,
+        groups: work.try_vec_with_capacity(group_slots.len())?,
+        edges: work.try_vec_with_capacity(visible_edges.len())?,
     };
     for (id, &slot) in group_slots.iter().enumerate() {
         work.charge_adapter(1)?;
@@ -278,7 +291,8 @@ fn measure(
         && effective_config.explicit_config_owns_path("themeVariables.radius"))
     .then_some(configured_radius)
     .flatten();
-    let mut profiles = Vec::with_capacity(node_slots.len());
+    let mut profiles = work.try_vec_with_capacity(node_slots.len())?;
+    let mut flow_relative_nodes = Vec::new();
     for &slot in &node_slots {
         work.charge_adapter(1)?;
         let node = &working.nodes[slot];
@@ -304,6 +318,17 @@ fn measure(
             labels.measured_node_geometry(FlowchartSvgLabelOwner::SwimlaneNode(owner))
         });
         let shape = resolve_flowchart_shape(&node.shape)?;
+        if shape == FlowchartShape::ForkJoin {
+            let axis = if horizontal {
+                Axis::Horizontal
+            } else {
+                Axis::Vertical
+            };
+            flow_relative_nodes.try_reserve(1).map_err(|_| {
+                work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+            })?;
+            flow_relative_nodes.push((graph.nodes.len(), axis));
+        }
         let radii = match shape {
             FlowchartShape::Process => process_radius,
             FlowchartShape::RoundedRectangle => configured_radius,
@@ -336,7 +361,11 @@ fn measure(
         };
         graph.nodes.push(MeasuredNode {
             size,
-            contour: shoal_contour(&profile, size),
+            contour: if shape == FlowchartShape::Stadium {
+                merman_layout_shoal::ShapeContourHint::Stadium
+            } else {
+                shoal_contour(&profile, size)
+            },
             seq: index(slot, work)?,
             parent,
             port_span: Some(profile.port_span(faces[0])),
@@ -353,10 +382,7 @@ fn measure(
             .ok_or_else(|| invalid_endpoint(id))
     };
     work.charge_adapter(input.rank_edges.len())?;
-    let mut rank_constraints = Vec::new();
-    rank_constraints
-        .try_reserve_exact(input.rank_edges.len())
-        .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+    let mut rank_constraints = work.try_vec_with_capacity(input.rank_edges.len())?;
     for (_, edge) in input.rank_edges {
         work.charge_adapter(0)?;
         rank_constraints.push(RankConstraint::new(
@@ -365,12 +391,13 @@ fn measure(
             index(edge.semantic.length.max(1), work)?,
         ));
     }
-    let mut markers = Vec::with_capacity(visible_edges.len());
+    let mut markers = work.try_vec_with_capacity(visible_edges.len())?;
     let mut widest_shaft = 0.0_f64;
     for ((key, edge), binding) in visible_edges.iter().zip(&working.original_edges) {
         work.charge_adapter(1)?;
         let label = binding.label_node_id.as_ref().map(|id| &working.nodes[id]);
-        let paint = edge_styles.marker_metrics_for(*key, edge.semantic, neo)?;
+        let paint =
+            edge_styles.themed_marker_metrics_for(*key, edge.semantic, neo, marker_style)?;
         markers.push(paint);
         let (start_marker, end_marker) = edge_styles.reserve_marker_stroke(*key, paint)?;
         widest_shaft = widest_shaft.max(edge_styles.stroke_outset_for(*key)?.unwrap_or_default());
@@ -412,6 +439,7 @@ fn measure(
             group_slots,
             profiles,
             markers,
+            flow_relative_nodes,
             rank_constraints,
         },
     ))
@@ -431,7 +459,7 @@ fn prefer_lane_chains(
             .then_some((source, target))
     };
     work.charge_adapter(nodes.len())?;
-    let mut counts = vec![[0_u8; 2]; nodes.len()];
+    let mut counts = work.try_filled(nodes.len(), [0_u8; 2])?;
     for edge in edges.iter() {
         work.charge_adapter(1)?;
         if let Some((source, target)) = lane_link(edge) {
@@ -464,8 +492,9 @@ impl Bindings {
         let Self {
             node_slots,
             group_slots,
-            profiles,
+            mut profiles,
             markers,
+            flow_relative_nodes,
             ..
         } = self;
         let turned = direction(working.direction) != solved.direction;
@@ -474,6 +503,11 @@ impl Bindings {
             working.direction,
             SwimlaneDirection::Lr | SwimlaneDirection::Rl
         );
+        work.charge_adapter(flow_relative_nodes.len())?;
+        for (index, _) in flow_relative_nodes {
+            let rect = solved.nodes[index];
+            profiles[index] = flow_contour::fork_join(rect.width, rect.height);
+        }
         let mut obstacles = Vec::new();
         for (id, (&slot, bounds)) in node_slots.iter().zip(solved.nodes).enumerate() {
             work.charge_adapter(1)?;
@@ -481,6 +515,8 @@ impl Bindings {
             let node = &mut working.nodes[slot];
             node.x = center.x;
             node.y = center.y;
+            node.width = bounds.width;
+            node.height = bounds.height;
             node.layer = solved.node_ranks[id] as usize;
             obstacles.push((
                 kurbo::Rect::from_origin_size((bounds.x, bounds.y), (bounds.width, bounds.height)),
@@ -509,7 +545,9 @@ impl Bindings {
             node.order = order;
             order += 1;
         }
-        let group_parents: Vec<_> = solved.groups.iter().map(|group| group.parent).collect();
+        let mut group_parents = work.try_vec_with_capacity(solved.groups.len())?;
+        group_parents.extend(solved.groups.iter().map(|group| group.parent));
+        let mut struck_group_titles = FxHashSet::default();
         for (id, (&slot, group)) in group_slots.iter().zip(solved.groups).enumerate() {
             work.charge_adapter(1)?;
             let parent_id = group
@@ -524,6 +562,10 @@ impl Bindings {
             node.parent_id = parent_id;
             node.requested_dir = Some(swimlane_direction(group.direction).as_str().to_owned());
             if let Some(mut label) = group.title {
+                if group.title_struck {
+                    work.charge_adapter(node.id.len())?;
+                    struck_group_titles.insert(node.id.clone());
+                }
                 if turned && is_lane_shell(node) {
                     std::mem::swap(&mut label.width, &mut label.height);
                 }
@@ -539,7 +581,7 @@ impl Bindings {
             }
         }
         work.charge_adapter(semantic_edge_count)?;
-        let mut routes = vec![None; semantic_edge_count];
+        let mut routes = work.try_filled(semantic_edge_count, None)?;
         for (((binding, route), (owner, _)), (start, end)) in working
             .original_edges
             .iter_mut()
@@ -609,7 +651,7 @@ impl Bindings {
             AxisRoutes {
                 nodes: profiles,
                 group_parents,
-                struck_group_titles: Default::default(),
+                struck_group_titles,
                 border_stitches: solved.border_stitches,
                 clearance: AxisClearance::new(obstacles),
                 routes,

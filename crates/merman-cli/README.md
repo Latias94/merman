@@ -175,10 +175,10 @@ merman-cli render diagram.mmd --output - --preview-frame-out first.json
 merman-cli render diagram.mmd --output - --preview-frame-in first.json --preview-frame-out next.json
 ```
 
-Each option is optional. Use an existing JSON file for input and a new path for output. Malformed
-frame JSON is ignored and input size is limited to 4 MiB. The CLI writes a separate frame file after
-a successful SVG render that produces an in-limit Shoal frame. The SVG payload keeps its ordinary
-format.
+Each option is optional. Use an existing frame JSON file of up to 4 MiB for input and a new path for
+output. Malformed frame JSON stops the render with an input error. The CLI writes a separate frame
+file after a successful SVG render that produces an in-limit Shoal frame. The SVG payload keeps its
+ordinary format.
 
 ## Explicit Fonts
 

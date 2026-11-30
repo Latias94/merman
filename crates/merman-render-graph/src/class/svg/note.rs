@@ -11,7 +11,7 @@ use super::context::ClassEmitCheckpoint;
 use super::label::{class_math_html_label, class_note_html_div_style};
 use super::node::ClassNodeRenderPosition;
 use super::rough::{
-    class_rough_hachure_rect_paths, class_rough_rect_stroke_path_and_bounds, class_rough_seed,
+    class_rough_hachure_rect_paths, class_rough_rect_stroke_path_and_bounds,
     write_class_rough_backing, write_class_rough_hatch,
 };
 use super::{SvgOutput, escape_attr_display, fmt};
@@ -104,7 +104,16 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
                 .bbox_y_offset(ctx.measurer, ctx.text_style)
     };
     let hand_drawn = ctx.look == "handDrawn";
-    let rough_seed = class_rough_seed(&ctx.hand_drawn_seed, ctx.diagram_id.semantic_str(), note.id);
+    let rough_seed = if ctx.uses_canonical_routes && hand_drawn {
+        ctx.emit.work_meter.charge_emit_work(note.id.len())?;
+        merman_render_core::rough_svg::element_randomness(
+            &ctx.hand_drawn_seed,
+            "class.note",
+            note.id,
+        )
+    } else {
+        ctx.hand_drawn_seed.clone()
+    };
     include_xywh(
         content_bounds,
         position.node_bounds_tx + left,

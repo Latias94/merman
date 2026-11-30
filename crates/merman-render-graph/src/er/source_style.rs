@@ -6,6 +6,9 @@ use merman_render_core::mermaid_style::{
 };
 use merman_render_core::resources::{OperationWorkError, OperationWorkMeter};
 use merman_render_core::text::TextStyle;
+use merman_render_core::theme_svg::edge_label_background::{
+    adaptive_text_ink, literal_fill, literal_opacity,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -127,8 +130,21 @@ impl ErEntitySourceStyle {
         last_source_style_value(&self.rect_declarations, property)
     }
 
-    fn text_value(&self, property: &str) -> Option<&str> {
+    pub(super) fn text_value(&self, property: &str) -> Option<&str> {
         last_source_style_value(&self.text_declarations, property)
+    }
+
+    pub(super) fn adaptive_title_ink(&self, default_ink: &str) -> Option<&'static str> {
+        let fill = self.fill()?;
+        if self.text_value("color").is_some()
+            || ["opacity", "fill-opacity"].into_iter().any(|property| {
+                self.rect_value(property)
+                    .is_some_and(|value| literal_opacity(value) != Some(1.0))
+            })
+        {
+            return None;
+        }
+        adaptive_text_ink(literal_fill(fill)?, literal_fill(default_ink)?)
     }
 
     pub fn fill(&self) -> Option<&str> {

@@ -663,7 +663,7 @@ jobs:
           cargo nextest run --locked -p merman-render --no-default-features
           --features all-diagrams,layout-shoal
           --test flowchart_node_effects --test flowchart_shoal_rough_backings_test
-          --test block_edge_label_cutout_test --test flowchart_round3_render_test
+          --test block_edge_label_cutout_test --test flowchart_shoal_label_cutout_test
           --test agentflow_shoal_geometry_test --test state_edge_label_background_test
           -E 'test(shoal_paper_cut_) | test(shoal_hand_drawn_shapes_clip_) |
           test(shoal_block_s61_) | test(cutout_marker_carriers_) |

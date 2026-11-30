@@ -286,6 +286,54 @@ pub struct FlowchartRenderCtx<'a> {
 }
 
 impl<'a> FlowchartRenderCtx<'a> {
+    pub(super) fn marker_style(&self) -> merman_theme_contract::v2::MarkerStyle {
+        self.native
+            .map_or(merman_theme_contract::v2::MarkerStyle::Classic, |style| {
+                style.form.marker_style
+            })
+    }
+
+    #[cfg(any(feature = "canonical-edge-paint", test))]
+    pub(super) fn marker_metrics(
+        &self,
+        key: crate::projection::FlowchartEdgeKey,
+        edge: &merman_model::families::flowchart::FlowEdge,
+    ) -> merman_render_core::Result<(
+        merman_render_core::route_types::Marker,
+        merman_render_core::route_types::Marker,
+    )> {
+        let style = if self.layout.route_contract.is_canonical_axis() {
+            self.marker_style()
+        } else {
+            merman_theme_contract::v2::MarkerStyle::Classic
+        };
+        self.edge_style_plan.themed_marker_metrics_for(
+            key,
+            edge,
+            self.compatibility.look.is_neo(),
+            style,
+        )
+    }
+
+    pub(in crate::svg) fn rough_shape_randomness(
+        &self,
+        domain: &str,
+        id: &str,
+        phase: merman_model::OperationPhase,
+    ) -> merman_render_core::Result<Option<roughr::core::RoughRandomness>> {
+        if self.layout.route_contract.is_canonical_axis() && self.compatibility.look.is_hand_drawn()
+        {
+            self.work_meter.charge_work(id.len(), phase)?;
+            Ok(Some(merman_render_core::rough_svg::element_randomness(
+                &self.hand_drawn_seed,
+                domain,
+                id,
+            )))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn layout_edge(&self, key: FlowchartEdgeKey) -> Option<FlowchartLayoutEdgeRef<'a>> {
         let slot = self.edge_slots.get(key)?.layout;
         (slot < self.layout.edge_owners.len())
@@ -312,6 +360,8 @@ impl<'a> FlowchartRenderCtx<'a> {
     }
 
     pub(in crate::svg) fn node_label_min_width(&self, id: &str, text: &str) -> f64 {
+        use crate::node_geometry::LabelMinimum;
+
         self.nodes_by_id
             .get(id)
             .filter(|_| !self.subgraphs_by_id.contains_key(id))
@@ -320,9 +370,14 @@ impl<'a> FlowchartRenderCtx<'a> {
                     text,
                     node.layout_shape.as_deref(),
                     self.config,
-                    self.native.is_some()
-                        && self.swimlane_direction.is_none()
-                        && self.layout.route_contract.is_canonical_axis(),
+                    if self.layout.route_contract.is_canonical_axis() {
+                        LabelMinimum::Canonical {
+                            natural_decision: self.native.is_some()
+                                && self.swimlane_direction.is_none(),
+                        }
+                    } else {
+                        LabelMinimum::Mermaid
+                    },
                 )
             })
     }

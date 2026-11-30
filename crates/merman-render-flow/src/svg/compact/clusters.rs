@@ -10,6 +10,7 @@ use merman_render_core::{
         SceneTextBaseline, SceneTextRun, SceneTextRuns, SceneTextStyle,
     },
     resources::OperationWorkMeter,
+    svg_output::cutout::title_footprint,
     text::{
         literal_label::FlowchartSvgWidthMode,
         svg_label::{SVG_SOURCE_WORD_LINE_HEIGHT_EM, measured_svg_title_length},
@@ -39,6 +40,7 @@ struct Title {
 pub(super) struct Clusters {
     shells: Vec<SceneItem<'static>>,
     titles: Vec<Title>,
+    title_cutouts: Vec<Rect>,
     rows: usize,
     geometry: Option<Rect>,
     strokes: Option<Rect>,
@@ -75,14 +77,6 @@ impl Clusters {
         };
         if ctx.model.is_subgraph_collapsed(id) || ctx.model.collapsed_replacement(id).is_some() {
             return Err(unsupported(work, "flowchart-collapsed-cluster"));
-        }
-        if ctx
-            .layout
-            .route_contract
-            .struck_group_titles()
-            .is_some_and(|titles| titles.contains(id))
-        {
-            return Err(unsupported(work, "flowchart-cluster-title-overlap"));
         }
         let terminal = ctx.prepared_nodes.cluster(id)?;
         let (classes, styles) = ctx.model.effective_subgraph_css(index, subgraph);
@@ -193,6 +187,12 @@ impl Clusters {
         if !origin.is_finite() {
             return Err(unsupported(work, "flowchart-cluster-title-metrics"));
         }
+        if super::edge_label_cutout::protects_group_titles(ctx)
+            && let Some(window) = title_footprint(&cluster.title_label)
+        {
+            reserve(&mut self.title_cutouts, 1)?;
+            self.title_cutouts.push(window + translation);
+        }
         let text_length = canonical
             .then(|| measured_svg_title_length(&wrapped, title.width))
             .flatten();
@@ -234,6 +234,10 @@ impl Clusters {
 
     pub(super) fn title_count(&self) -> usize {
         self.titles.len()
+    }
+
+    pub(super) fn title_cutouts(&self) -> &[Rect] {
+        &self.title_cutouts
     }
 
     pub(super) fn geometry(&self) -> Option<Rect> {

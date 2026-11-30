@@ -390,7 +390,6 @@ impl Label<'_> {
     fn choose(
         &self,
         clearance: &mut Clearance,
-        placed: &[(Point, Bounds)],
         options: &Options,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<(Point, Bounds)>> {
@@ -440,18 +439,8 @@ impl Label<'_> {
             {
                 continue;
             }
-            let mut free = true;
-            for &(_, wall) in placed {
-                if !clearance.visit(work)? {
-                    return Ok(None);
-                }
-                if padded.overlaps(wall) {
-                    free = false;
-                    break;
-                }
-            }
             let bounds = Bounds::label(at, self.size, 0.0);
-            if free && bounds.contains_center(at) {
+            if bounds.contains_center(at) {
                 best = Some((score, at, bounds));
             }
         }
@@ -512,8 +501,11 @@ pub(super) fn place(
             size: canonical_size(graph.direction, size),
             gap,
         };
-        match label.choose(&mut clearance, &placed, options, work)? {
-            Some(placement) => placed.push(placement),
+        match label.choose(&mut clearance, options, work)? {
+            Some((at, bounds)) => {
+                clearance.occupy(bounds, work)?;
+                placed.push(at);
+            }
             None if clearance.exhausted() => return Ok(Placement::Legacy),
             None => push(&mut blocked, rank)?,
         }
@@ -524,7 +516,7 @@ pub(super) fn place(
         }
         return Ok(Placement::Restore(blocked));
     }
-    for (&InlineLabel { edge, .. }, (at, _)) in labels.iter().zip(placed) {
+    for (&InlineLabel { edge, .. }, at) in labels.iter().zip(placed) {
         drawing.edges[edge].1.label_center = Some(at);
     }
     Ok(Placement::Placed)

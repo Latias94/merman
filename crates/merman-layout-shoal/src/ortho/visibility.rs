@@ -1,13 +1,14 @@
 mod grid;
 mod sweep;
+pub(super) use sweep::CorridorSeeds;
 
 pub(super) use crate::geom::Bounds;
-pub(super) use grid::{Grid, GridQuery, Node};
+pub(super) use grid::{Grid, GridBuild, GridQuery, Node};
 
-use super::{OrthoSegment, project, zero};
+use super::{OrthoSegment, project, sort, zero};
 use crate::geom::{Bvh, BvhEntry};
 use crate::model::{Axis, Point, Rect};
-use crate::work::{LayoutError, LayoutResult, Work, reserved};
+use crate::work::{LayoutError, LayoutResult, Work, WorkError, reserved};
 use std::ops::ControlFlow::{Break, Continue};
 
 impl Bounds {
@@ -47,27 +48,61 @@ impl Bounds {
 /// A static balanced box index for repeated visibility and channel queries.
 pub(super) struct Obstacles {
     rects: Bvh<Bounds>,
+    seeds: Option<SeedWalls>,
     margin: f64,
 }
 
+struct SeedWalls {
+    by_role: Vec<Bounds>,
+    guide_count: usize,
+}
+
 impl Obstacles {
-    pub(super) fn new(obstacles: &[Rect], margin: f64, work: &mut Work<'_>) -> LayoutResult<Self> {
-        work.charge(obstacles.len())?;
-        let mut rects = reserved(obstacles.len())?;
-        for &r in obstacles {
-            work.visit(1)?;
-            let r = Bounds::new(r)?.pad(margin);
-            if !r.finite() {
-                return Err(LayoutError::InvalidInput(
-                    "orthogonal obstacle halo overflow",
-                ));
-            }
-            if r.has_area() {
-                rects.push(r);
-            }
-        }
+    pub(super) fn new(
+        guides: &[Rect],
+        blockers: &[Rect],
+        margin: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        let count = guides
+            .len()
+            .checked_add(blockers.len())
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(count)?;
+        let mut rects = reserved(count)?;
+        let append =
+            |rects: &mut Vec<_>, walls: &[Rect], work: &mut Work<'_>| -> LayoutResult<()> {
+                for &r in walls {
+                    work.visit(1)?;
+                    let r = Bounds::new(r)?.pad(margin);
+                    if !r.finite() {
+                        return Err(LayoutError::InvalidInput(
+                            "orthogonal obstacle halo overflow",
+                        ));
+                    }
+                    if r.has_area() {
+                        rects.push(r);
+                    }
+                }
+                Ok(())
+            };
+        append(&mut rects, guides, work)?;
+        let guide_count = rects.len();
+        append(&mut rects, blockers, work)?;
+        let seeds = if rects.len() == guide_count {
+            None
+        } else {
+            work.charge(rects.len())?;
+            let mut by_role = reserved(rects.len())?;
+            by_role.extend_from_slice(&rects);
+            Some(SeedWalls {
+                by_role,
+                guide_count,
+            })
+        };
         Ok(Self {
             rects: Bvh::from_bounds(rects, work)?,
+            seeds,
             margin,
         })
     }
@@ -211,8 +246,122 @@ impl Obstacles {
         Ok(result.is_continue().then_some(run.span))
     }
 
-    pub(super) fn corridors(&self, work: &mut Work<'_>) -> LayoutResult<Vec<OrthoSegment>> {
-        sweep::corridors(self.rects.items(), work)
+    pub(super) fn has_blockers(&self) -> bool {
+        self.seeds.is_some()
+    }
+
+    pub(super) fn has_blocker_near(
+        &self,
+        start: Point,
+        end: Point,
+        slack: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let area = Bounds::between(start, end).pad(slack);
+        for wall in self.blockers() {
+            work.visit(1)?;
+            if wall.x[0] <= area.x[1]
+                && area.x[0] <= wall.x[1]
+                && wall.y[0] <= area.y[1]
+                && area.y[0] <= wall.y[1]
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn blockers(&self) -> &[Bounds] {
+        self.seeds
+            .as_ref()
+            .map_or(&[], |seeds| &seeds.by_role[seeds.guide_count..])
+    }
+
+    pub(super) fn corridors(
+        &self,
+        mode: CorridorSeeds,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<OrthoSegment>> {
+        let walls = self.rects.items();
+        sweep::corridors(self.guides(), walls, mode, work)
+    }
+
+    fn guides(&self) -> &[Bounds] {
+        self.seeds.as_ref().map_or(self.rects.items(), |seeds| {
+            &seeds.by_role[..seeds.guide_count]
+        })
+    }
+
+    pub(super) fn with_grid_faces(
+        &self,
+        channels: &[OrthoSegment],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<OrthoSegment>> {
+        // Coalesce grid halos with a common cross section. Their overlap is already
+        // blocked, so only the outside corners supply new turns. Keep the original
+        // obstacle index for all visibility and preserve the measured channels.
+        let guides = self.guides();
+        work.charge(guides.len())?;
+        let mut bands = reserved(guides.len())?;
+        bands.extend_from_slice(guides);
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            sort(
+                &mut bands,
+                |a, b| {
+                    let (u, v) = a.project(axis);
+                    let (x, y) = b.project(axis);
+                    v[0].total_cmp(&y[0])
+                        .then_with(|| v[1].total_cmp(&y[1]))
+                        .then_with(|| u[0].total_cmp(&x[0]))
+                },
+                work,
+            )?;
+            let mut kept = 0;
+            for index in 0..bands.len() {
+                work.visit(1)?;
+                let next = bands[index];
+                if kept > 0 {
+                    let previous: &mut Bounds = &mut bands[kept - 1];
+                    let (previous_run, previous_cross) = previous.project(axis);
+                    let (next_run, next_cross) = next.project(axis);
+                    if previous_cross == next_cross && next_run[0] < previous_run[1] {
+                        *previous = previous.union(next);
+                        continue;
+                    }
+                }
+                bands[kept] = next;
+                kept += 1;
+            }
+            bands.truncate(kept);
+        }
+        let mut faces = sweep::corridors(&bands, self.rects.items(), CorridorSeeds::Faces, work)?;
+        work.charge(channels.len())?;
+        faces
+            .try_reserve(channels.len())
+            .map_err(|_| LayoutError::AllocationLimit)?;
+        faces.extend_from_slice(channels);
+        Ok(faces)
+    }
+
+    pub(super) fn with_blocker_faces(
+        &self,
+        corridors: &[OrthoSegment],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<OrthoSegment>> {
+        // A blocker contributes its real faces. Midlines are a structural guide policy.
+        // All original corridors were already clipped against both roles.
+        let mut combined = sweep::corridors(
+            self.blockers(),
+            self.rects.items(),
+            CorridorSeeds::Faces,
+            work,
+        )?;
+        work.charge(corridors.len())?;
+        combined
+            .try_reserve(corridors.len())
+            .map_err(|_| LayoutError::AllocationLimit)?;
+        combined.extend_from_slice(corridors);
+        Ok(combined)
     }
 }
 

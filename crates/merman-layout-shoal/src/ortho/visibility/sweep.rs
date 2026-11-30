@@ -10,6 +10,13 @@ use std::hash::Hash;
 
 const MAX_DIRECT_TRACE_RECTS: usize = 16;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::ortho) enum CorridorSeeds {
+    All,
+    Centerlines,
+    Faces,
+}
+
 #[derive(Clone, Copy)]
 struct Seed {
     along: f64,
@@ -18,35 +25,46 @@ struct Seed {
     outward: usize,
 }
 
-pub(super) fn corridors(rects: &[Bounds], work: &mut Work<'_>) -> LayoutResult<Vec<OrthoSegment>> {
+pub(super) fn corridors(
+    guides: &[Bounds],
+    rects: &[Bounds],
+    mode: CorridorSeeds,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<OrthoSegment>> {
     let mut lines = Vec::new();
     let mut known = HashSet::new();
     let mut midlines = [Vec::new(), Vec::new()];
-    let count = rects
+    let include_midlines = mode != CorridorSeeds::Faces;
+    let include_faces = mode != CorridorSeeds::Centerlines;
+    let count = guides
         .len()
-        .checked_mul(6)
+        .checked_mul(4 * usize::from(include_faces) + 2 * usize::from(include_midlines))
         .ok_or(WorkError::ArithmeticOverflow)?;
     let mut seeds = reserved(count)?;
     for axis in [Axis::Horizontal, Axis::Vertical] {
         seeds.clear();
-        for &r in rects {
+        for &r in guides {
             work.visit(1)?;
             let (along, fixed) = r.project(axis);
             for (outward, along) in along.into_iter().enumerate() {
-                for fixed in fixed {
+                if include_faces {
+                    for fixed in fixed {
+                        seeds.push(Seed {
+                            along,
+                            fixed,
+                            corner: true,
+                            outward: if include_midlines { outward } else { 0 },
+                        });
+                    }
+                }
+                if include_midlines {
                     seeds.push(Seed {
                         along,
-                        fixed,
-                        corner: true,
+                        fixed: zero(fixed[0].midpoint(fixed[1])),
+                        corner: false,
                         outward,
                     });
                 }
-                seeds.push(Seed {
-                    along,
-                    fixed: zero(fixed[0].midpoint(fixed[1])),
-                    corner: false,
-                    outward,
-                });
             }
         }
         let rays = trace(axis, rects, &mut seeds, work)?;
@@ -69,7 +87,7 @@ pub(super) fn corridors(rects: &[Bounds], work: &mut Work<'_>) -> LayoutResult<V
                 )?;
             }
             let wall = [min, max][seed.outward];
-            if wall.is_finite() && wall != seed.along {
+            if include_midlines && wall.is_finite() && wall != seed.along {
                 let fixed = zero(seed.along.midpoint(wall));
                 if fixed != seed.along && fixed != wall {
                     push(

@@ -255,6 +255,7 @@ pub(crate) fn can_probe_end_anchor(text: &Text) -> bool {
         && text.length_adjustments.is_empty()
         && matches!(text.chunks.as_slice(), [chunk]
             if chunk.anchor == TextAnchor::Start
+                && !chunk.right_to_left
                 && matches!(chunk.text_flow, TextFlow::Linear))
 }
 
@@ -398,7 +399,7 @@ pub(crate) fn layout_text(
         }
 
         if let TextFlow::Linear = chunk.text_flow {
-            curr_pos.0 += next_chunk_offset;
+            curr_pos.0 += inline_advance(chunk, next_chunk_offset);
             if text_node.writing_mode == WritingMode::TopToBottom {
                 std::mem::swap(&mut curr_pos.0, &mut curr_pos.1);
             }
@@ -838,11 +839,20 @@ fn resolve_clusters_positions(
     fonts_cache: &FontsCache,
     clusters: &mut [GlyphCluster],
 ) -> (f32, f32) {
+    let anchor = if chunk.right_to_left {
+        match anchor {
+            TextAnchor::Start => TextAnchor::End,
+            TextAnchor::Middle => TextAnchor::Middle,
+            TextAnchor::End => TextAnchor::Start,
+        }
+    } else {
+        anchor
+    };
     let (anchor_offset, advance) = inline_anchor_and_advance(anchor, clusters, shifts);
     match chunk.text_flow {
         TextFlow::Linear => {
             resolve_clusters_positions_horizontal(text, shifts, anchor_offset, clusters);
-            (advance + shifts.end.x, shifts.end.y)
+            (inline_advance(chunk, advance) + shifts.end.x, shifts.end.y)
         }
         TextFlow::Path(ref path) => resolve_clusters_positions_path(
             text,
@@ -853,6 +863,14 @@ fn resolve_clusters_positions(
             fonts_cache,
             clusters,
         ),
+    }
+}
+
+fn inline_advance(chunk: &TextChunk, advance: f32) -> f32 {
+    if chunk.right_to_left {
+        -advance
+    } else {
+        advance
     }
 }
 
@@ -1198,7 +1216,12 @@ fn process_chunk(
     fonts: &mut FontCache,
 ) -> Vec<GlyphCluster> {
     // Reorder the full chunk once, then shape each script in its own context.
-    let bidi = unicode_bidi::BidiInfo::new(&chunk.text, Some(unicode_bidi::Level::ltr()));
+    let level = if chunk.right_to_left {
+        unicode_bidi::Level::rtl()
+    } else {
+        unicode_bidi::Level::ltr()
+    };
+    let bidi = unicode_bidi::BidiInfo::new(&chunk.text, Some(level));
     let Some(paragraph) = bidi.paragraphs.first() else {
         return Vec::new();
     };

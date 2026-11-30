@@ -799,6 +799,7 @@ mod tests {
                 data_points: Vec::new(),
                 markers: Default::default(),
             },
+            rough_centerline: None,
             label: Some(PlacedRelationLabel {
                 origin: LayoutPoint { x: 0.0, y: 0.0 },
                 ink,

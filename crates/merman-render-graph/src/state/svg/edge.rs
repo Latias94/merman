@@ -575,6 +575,7 @@ fn state_edge_stroke_outset(ctx: &StateRenderCtx<'_>) -> f64 {
 fn state_canonical_edge_bounds(
     geometry: &StateCanonicalEdge<'_>,
     stroke_outset: f64,
+    open_marker: bool,
 ) -> kurbo::Rect {
     let bounds = &geometry.bounds;
     let path_bounds = geometry
@@ -591,10 +592,19 @@ fn state_canonical_edge_bounds(
         let reference = kurbo::Point::new(reference.x, reference.y);
         let forward = (reference - kurbo::Point::new(shoulder.x, shoulder.y)).normalize();
         let across = kurbo::Vec2::new(-forward.y, forward.x);
-        let ref_x = f64::from(STATE_BARB_TIP_X) - geometry.end_marker.trim;
+        let ref_x = f64::from(STATE_BARB_TIP_X)
+            - if open_marker {
+                0.0
+            } else {
+                geometry.end_marker.trim
+            };
         let ref_y = f64::from(STATE_BARB_CENTER_Y);
-        for dx in [-ref_x, f64::from(STATE_BARB_VIEWPORT_WIDTH) - ref_x] {
-            for dy in [-ref_y, ref_y] {
+        let pad = if open_marker { stroke_outset } else { 0.0 };
+        for dx in [
+            -ref_x - pad,
+            f64::from(STATE_BARB_VIEWPORT_WIDTH) - ref_x + pad,
+        ] {
+            for dy in [-ref_y - pad, ref_y + pad] {
                 bounds = bounds.union_pt(reference + forward * dx + across * dy);
             }
         }
@@ -681,6 +691,9 @@ fn write_state_edge_path(
     let compatibility = ctx.style_plan.compatibility();
     let sketch =
         compatibility.native_edge_style == Some(merman_theme_contract::v2::EdgeStyle::Sketch);
+    let open_marker = ctx.uses_canonical_routes()
+        && compatibility.native_marker == merman_theme_contract::v2::MarkerStyle::Open;
+    let mask_terminal = look == "neo" && !sketch && !open_marker;
     #[cfg(feature = "layout-shoal")]
     let mut label_cutout = false;
     #[cfg(feature = "layout-shoal")]
@@ -688,15 +701,26 @@ fn write_state_edge_path(
     #[cfg(feature = "layout-shoal")]
     let canonical = match ctx.canonical_routes {
         Some(paint) => {
-            if look == "neo" && !sketch {
+            if mask_terminal {
                 scratch.canonical.route.measure_length();
             }
             let origin = kurbo::Vec2::new(origin_x, origin_y);
             let outset = state_edge_stroke_outset(ctx);
-            let randomness = (sketch || state_effective_look(ctx) == "handDrawn")
-                .then_some(&ctx.hand_drawn_seed);
-            let geometry = paint(le, -origin, outset, randomness, &mut scratch.canonical)?;
-            let bounds = state_canonical_edge_bounds(&geometry, outset);
+            let randomness = (sketch || state_effective_look(ctx) == "handDrawn").then(|| {
+                merman_render_core::rough_svg::element_randomness(
+                    &ctx.hand_drawn_seed,
+                    "state.edge",
+                    (ordinal as u64).to_le_bytes(),
+                )
+            });
+            let geometry = paint(
+                le,
+                -origin,
+                outset,
+                randomness.as_ref(),
+                &mut scratch.canonical,
+            )?;
+            let bounds = state_canonical_edge_bounds(&geometry, outset, open_marker);
             let d = geometry.rough_d.as_deref().unwrap_or(&geometry.d);
             let mut holes = ctx
                 .caption_cutouts
@@ -817,6 +841,12 @@ fn write_state_edge_path(
             None
         };
     let rendered_d = rough_d.as_deref().unwrap_or(rendered_d);
+    #[cfg(feature = "layout-shoal")]
+    let rough_centerline = (hopped_d.is_none()
+        && canonical
+            .as_ref()
+            .is_some_and(|paint| paint.rough_d.is_some()))
+    .then_some(base_d);
     #[cfg(feature = "layout-layered")]
     let axis_bytes = if let Some(paint) = layered {
         work_meter.charge_emit_work(points.len())?;
@@ -844,7 +874,7 @@ fn write_state_edge_path(
     base64::engine::general_purpose::STANDARD.encode_string(point_bytes, &mut scratch.base64);
     let original_style = &mut scratch.style;
     original_style.clear();
-    if look == "neo" && !sketch {
+    if mask_terminal {
         #[cfg(feature = "layout-shoal")]
         let length = if ctx.canonical_routes.is_some() {
             scratch
@@ -905,6 +935,12 @@ fn write_state_edge_path(
     out.push_str(r#"" data-look=""#);
     escape_attr_into(out, look);
     out.push('"');
+    #[cfg(feature = "layout-shoal")]
+    let _ = write!(
+        out,
+        "{}",
+        merman_render_core::rough_svg::RoughCenterlineAttribute(rough_centerline)
+    );
     #[cfg(feature = "layout-shoal")]
     if label_cutout {
         cutout::write_reference(

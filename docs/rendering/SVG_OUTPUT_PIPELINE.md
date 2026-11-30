@@ -190,6 +190,10 @@ Typical choices:
 | `SvgPipeline::readable()` | Adds best-effort SVG `<text>` overlays while retaining `<foreignObject>` labels. Consumers that render both representations may display duplicate text. |
 | `SvgPipeline::resvg_safe()` | Adds readable fallbacks, strips the original `<foreignObject>` elements, and removes common `usvg` / `resvg` hazards. Structural references are limited to same-document fragments; ordinary image resources require an approved inline PNG/JPEG/GIF/WebP data URL whose encoding is syntactically decodable; `feImage` accepts either form. `<a>` navigation links remain metadata outside the raster-resource contract. |
 
+When SVG IDs are rebased, fragment links and their CSS attribute selectors follow targets declared
+in the SVG. Navigation links to anchors in the embedding document keep the original fragment.
+Each output target still applies its own link admission policy.
+
 ### Static marker selector compatibility
 
 `resvg_safe` lowers Mermaid's single top-level `[id$="..."]` marker selectors to exact

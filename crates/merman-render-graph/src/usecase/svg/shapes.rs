@@ -81,15 +81,15 @@ pub(super) fn write_box(
     origin: (f64, f64),
     size: (f64, f64),
     style: &str,
-    #[cfg(feature = "layout-shoal")] sketch: Option<&UsecaseSketch<'_>>,
+    #[cfg(feature = "layout-shoal")] sketch: Option<(&UsecaseSketch<'_>, &str)>,
     #[cfg(feature = "layout-shoal")] translation: Vec2,
 ) -> Result<()> {
     #[cfg(feature = "layout-shoal")]
-    if let Some(sketch) = sketch {
+    if let Some((sketch, id)) = sketch {
         let bounds = Rect::from_origin_size(origin, size);
         return sketch.write_shape(
             out,
-            class,
+            (class, id),
             ShapeStyle::Local(style),
             &outline_path(bounds.path_elements(0.1)),
             translation,
@@ -137,7 +137,7 @@ fn write_usecase_body(
                 ..
             } => sketch.write_shape(
                 out,
-                class,
+                (class, &node.id),
                 ShapeStyle::Local(style),
                 &ellipse_path(0.0, rx, ry),
                 Vec2::new(node.x, node.y),
@@ -180,7 +180,7 @@ fn write_usecase_body(
             (node.width, node.height),
             style,
             #[cfg(feature = "layout-shoal")]
-            context.sketch,
+            context.sketch.map(|sketch| (sketch, node.id.as_str())),
             #[cfg(feature = "layout-shoal")]
             Vec2::new(node.x, node.y),
         )?;
@@ -268,7 +268,7 @@ pub(super) fn write_node<O: SvgOutput>(
             if let Some(sketch) = context.sketch {
                 return sketch.write_shape(
                     out,
-                    class,
+                    (class, &node.id),
                     ShapeStyle::Inherited(&plan.source_style),
                     outline,
                     Vec2::new(node.x, node.y + glyph_y),
@@ -409,7 +409,7 @@ pub(super) fn write_node<O: SvgOutput>(
             (node.width, node.height),
             &plan.source_style,
             #[cfg(feature = "layout-shoal")]
-            context.sketch,
+            context.sketch.map(|sketch| (sketch, node.id.as_str())),
             #[cfg(feature = "layout-shoal")]
             Vec2::new(node.x, node.y),
         )?;
@@ -498,7 +498,7 @@ pub(super) fn write_node<O: SvgOutput>(
                 (-node.width / 2.0, -node.height / 2.0),
                 (node.width, node.height),
                 &plan.source_style,
-                Some(sketch),
+                Some((sketch, &node.id)),
                 Vec2::new(node.x, node.y),
             )?,
             UsecaseNodeRenderContext { note: true, .. } => {

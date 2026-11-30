@@ -51,6 +51,12 @@ fn shoal_state_native_edge_styles_and_neo_open_marker_are_visible() {
             .and_then(|node| node.text())
             .unwrap();
         assert!(css.contains(r#"[id$="-barbEnd-margin"]{stroke:#123456;"#));
+        let marker = doc
+            .descendants()
+            .find(|node| node.attribute("id") == Some("merman_stateDiagram-barbEnd-margin"))
+            .unwrap();
+        assert_eq!(marker.attribute("refX"), Some("19"));
+        assert_eq!(marker.attribute("overflow"), Some("visible"));
         for edge in doc
             .descendants()
             .filter(|node| node.attribute("data-et") == Some("edge"))
@@ -58,6 +64,12 @@ fn shoal_state_native_edge_styles_and_neo_open_marker_are_visible() {
             assert_eq!(
                 edge.attribute("marker-end"),
                 Some("url(#merman_stateDiagram-barbEnd-margin)")
+            );
+            assert!(
+                !edge
+                    .attribute("style")
+                    .unwrap_or_default()
+                    .contains("stroke-dasharray")
             );
             let path = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
             assert_eq!(
@@ -82,6 +94,27 @@ fn state_digit_prefixed_classes_are_css_identifiers() {
     );
     assert!(svg.contains(r#".\32 done"#));
     assert!(svg.contains(" 2done"));
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_composite_state_html_title_keeps_its_inline_color() {
+    let svg = render_state_svg_from_text(concat!(
+        "---\nconfig:\n  layout: shoal\n  htmlLabels: true\n---\n",
+        "stateDiagram-v2\nstate Active {\n  [*] --> Ready\n}\n",
+        "style Active fill:#161d2e,color:#f8fafc\n",
+    ));
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let title = document
+        .descendants()
+        .find(|node| node.attribute("class") == Some("cluster-label"))
+        .and_then(|label| {
+            label
+                .descendants()
+                .find(|node| node.attribute("class") == Some("nodeLabel"))
+        })
+        .expect("HTML composite title");
+    assert!(title.attribute("style").unwrap().contains("color:#f8fafc"));
 }
 
 #[cfg(feature = "layout-shoal")]

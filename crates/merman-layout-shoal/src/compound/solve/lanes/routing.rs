@@ -104,14 +104,30 @@ pub(super) fn reserve_feedback(
         }
         let current = occurrence;
         occurrence += 1;
-        if reversed.next_if_eq(&current).is_none() {
-            continue;
-        }
-        let Some([a, b]) = items(wire, graph) else {
+        let is_reversed = reversed.next_if_eq(&current).is_some();
+        let Some(slots @ [a, b]) = items(wire, graph) else {
             continue;
         };
-        let lane = owners[a];
-        if lane != owners[b] {
+        let [lane, peer] = slots.map(|slot| owners[slot]);
+        if lane.abs_diff(peer) > 1 {
+            // A distant handoff can leave through a lane end without crossing an
+            // intermediate lane. Its side approaches need space for the first turn.
+            for (end, (owner, lead)) in [lane, peer]
+                .into_iter()
+                .zip(wire.spec.marker_runways())
+                .enumerate()
+            {
+                let required =
+                    finite(runway(lead, &options.spacing)? + options.spacing.edge.max(1.0))?;
+                for side in axes.cross {
+                    if named(wire.ends[end].port()).is_none_or(|hint| hint == side) {
+                        widened |= shells[owner].padding[side as usize] < required;
+                        shells[owner].reserve(side, required);
+                    }
+                }
+            }
+        }
+        if lane != peer || !is_reversed {
             continue;
         }
         let [start, end] = wire.spec.marker_runways();
@@ -351,6 +367,34 @@ impl Shaft {
     }
 }
 
+fn wire_clearance((ink, paint): (Bounds, Paint), item: &Occupied, gap: f64) -> Option<usize> {
+    let mut crossings = 0;
+    let clear = match (paint, item.paint) {
+        (Paint::Shaft(shaft), Paint::Shaft(other)) if shaft.axis == other.axis => {
+            shaft.parallel_clear(ink, other, item.bounds, gap * 0.5)
+        }
+        (Paint::Shaft(_), Paint::Shaft(_)) if ink.overlaps_strictly(item.bounds) => {
+            crossings = 1;
+            true
+        }
+        (Paint::Shaft(shaft), Paint::Marker { end, at }) => {
+            !ink.overlaps(item.bounds) || shaft.leaves_marker(ink, end, at)
+        }
+        (Paint::Marker { end, at }, Paint::Shaft(shaft)) => {
+            !ink.overlaps(item.bounds) || shaft.leaves_marker(item.bounds, end, at)
+        }
+        (
+            Paint::Marker { end, at },
+            Paint::Marker {
+                end: other,
+                at: peer,
+            },
+        ) => !ink.overlaps(item.bounds) || (end == other && at == peer && ink == item.bounds),
+        _ => !ink.overlaps(item.bounds),
+    };
+    clear.then_some(crossings)
+}
+
 fn clear_handoff(
     occupied: &Bvh<Occupied>,
     (ink, paint): (Bounds, Paint),
@@ -366,28 +410,13 @@ fn clear_handoff(
         gap,
         terminals,
         ignore,
-        |item| match (paint, item.paint) {
-            (Paint::Shaft(shaft), Paint::Shaft(other)) if shaft.axis == other.axis => {
-                shaft.parallel_clear(ink, other, item.bounds, gap * 0.5)
-            }
-            (Paint::Shaft(_), Paint::Shaft(_)) if ink.overlaps_strictly(item.bounds) => {
-                crossings = crossings.saturating_add(1);
+        |item| {
+            if let Some(count) = wire_clearance((ink, paint), item, gap) {
+                crossings = crossings.saturating_add(count);
                 true
+            } else {
+                false
             }
-            (Paint::Shaft(shaft), Paint::Marker { end, at }) => {
-                !ink.overlaps(item.bounds) || shaft.leaves_marker(ink, end, at)
-            }
-            (Paint::Marker { end, at }, Paint::Shaft(shaft)) => {
-                !ink.overlaps(item.bounds) || shaft.leaves_marker(item.bounds, end, at)
-            }
-            (
-                Paint::Marker { end, at },
-                Paint::Marker {
-                    end: other,
-                    at: peer,
-                },
-            ) => !ink.overlaps(item.bounds) || (end == other && at == peer && ink == item.bounds),
-            _ => !ink.overlaps(item.bounds),
         },
         work,
     )?;
@@ -626,6 +655,7 @@ impl Proposal {
         route.points = self.points;
         route.label_center = self.label;
         route.corridor_clearance = 0.0;
+        route.shared_bus = false;
     }
 
     fn length(&self) -> f64 {
@@ -641,9 +671,73 @@ struct Scene<'a> {
     nodes: &'a [Rect],
     spacing: &'a Spacing,
     occupied: Bvh<Occupied>,
+    live: Replacements,
+}
+
+#[derive(Default)]
+struct Replacements {
+    owners: Vec<bool>,
+    footprints: Vec<Occupied>,
+}
+
+impl Replacements {
+    fn replaces(&self, owner: Owner) -> bool {
+        matches!(owner, Owner::Wire(id) if self.owners.get(id).copied().unwrap_or(false))
+    }
+
+    fn record(&mut self, proposal: &Proposal, work: &mut Work<'_>) -> LayoutResult<()> {
+        for (bounds, paint) in proposal.footprints() {
+            work.visit(1)?;
+            add_footprint(
+                &mut self.footprints,
+                Owner::Wire(proposal.id),
+                bounds,
+                paint,
+            )?;
+        }
+        self.owners[proposal.id] = true;
+        Ok(())
+    }
 }
 
 impl Scene<'_> {
+    fn route_clearance(
+        &self,
+        (ink, paint): (Bounds, Paint),
+        terminals: &[usize],
+        ignore: impl Fn(Owner) -> bool,
+        allow_crossings: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<usize>> {
+        let gap = self.spacing.edge;
+        let ignored = |owner| ignore(owner) || self.live.replaces(owner);
+        let baseline = if allow_crossings {
+            clear_handoff(&self.occupied, (ink, paint), gap, terminals, ignored, work)?
+        } else {
+            clear_ink(&self.occupied, ink, gap, terminals, ignored, work)?.then_some(0)
+        };
+        let Some(mut crossings) = baseline else {
+            return Ok(None);
+        };
+        let guarded = inflate(ink, gap);
+        for item in &self.live.footprints {
+            work.visit(1)?;
+            if !guarded.overlaps(item.bounds) || ignore(item.owner) {
+                continue;
+            }
+            let clearance = if allow_crossings {
+                wire_clearance((ink, paint), item, gap)
+            } else {
+                (!ink.overlaps(item.bounds)).then_some(0)
+            };
+            let Some(count) = clearance else {
+                return Ok(None);
+            };
+            crossings = crossings.saturating_add(count);
+        }
+        Ok(Some(crossings))
+    }
+
     fn contact(&self, wire: &Wire, end: usize, slot: usize, side: Side) -> Option<Contact> {
         let old = travel(wire, end);
         if side == old.side {
@@ -703,14 +797,16 @@ impl Scene<'_> {
                 at.y += (b.y - a.y).signum() * (before - after) * 0.5;
             }
             let bounds = Bounds::centered(at, size);
-            if clear_ink(
-                &self.occupied,
-                bounds,
-                self.spacing.edge,
-                &[],
-                |owner| owner == Owner::Wire(id),
-                work,
-            )? {
+            if self
+                .route_clearance(
+                    (bounds, Paint::Box),
+                    &[],
+                    |owner| owner == Owner::Wire(id),
+                    false,
+                    work,
+                )?
+                .is_some()
+            {
                 best = Some(at);
                 longest = room;
             }
@@ -728,7 +824,8 @@ impl Scene<'_> {
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Proposal>> {
         let [source, target] = contacts;
-        let mut raw = [source.at, target.at, target.at, target.at];
+        let mut raw = [target.at; 6];
+        raw[0] = source.at;
         raw[1..1 + corners.len()].copy_from_slice(corners);
         let points = &raw[..corners.len() + 2];
         let metrics = [wire.spec.start_marker, wire.spec.end_marker];
@@ -751,31 +848,14 @@ impl Scene<'_> {
                 Some((&self.graph.nodes[slot], rects[end])),
             ) {
                 let ignore = |owner| owner == Owner::Wire(id) || owner == Owner::Body(slot);
-                let clear = if allow_crossings {
-                    let paint = Paint::Marker {
-                        end: (slot, end),
-                        at: contact.at,
-                    };
-                    clear_handoff(
-                        &self.occupied,
-                        (footprint, paint),
-                        self.spacing.edge,
-                        &slots,
-                        ignore,
-                        work,
-                    )?
-                    .is_some()
-                } else {
-                    clear_ink(
-                        &self.occupied,
-                        footprint,
-                        self.spacing.edge,
-                        &slots,
-                        ignore,
-                        work,
-                    )?
+                let paint = Paint::Marker {
+                    end: (slot, end),
+                    at: contact.at,
                 };
-                if !clear {
+                if self
+                    .route_clearance((footprint, paint), &slots, ignore, allow_crossings, work)?
+                    .is_none()
+                {
                     return Ok(None);
                 }
                 ink[end] = Some(footprint);
@@ -790,33 +870,21 @@ impl Scene<'_> {
             if a == b || bounds.has_area() {
                 return Ok(None);
             }
-            if allow_crossings {
-                let ends = [
-                    (i == 0).then_some(slots[0]),
-                    (i + 2 == points.len()).then_some(slots[1]),
-                ];
-                let Some(count) = clear_handoff(
-                    &self.occupied,
-                    (bounds, Paint::segment(a, b, ends)),
-                    self.spacing.edge,
-                    &slots,
-                    |owner| owner == Owner::Wire(id),
-                    work,
-                )?
-                else {
-                    return Ok(None);
-                };
-                crossings = crossings.saturating_add(count);
-            } else if !clear_ink(
-                &self.occupied,
-                bounds,
-                self.spacing.edge,
+            let ends = [
+                (i == 0).then_some(slots[0]),
+                (i + 2 == points.len()).then_some(slots[1]),
+            ];
+            let Some(count) = self.route_clearance(
+                (bounds, Paint::segment(a, b, ends)),
                 &slots,
                 |owner| owner == Owner::Wire(id),
+                allow_crossings,
                 work,
-            )? {
+            )?
+            else {
                 return Ok(None);
-            }
+            };
+            crossings = crossings.saturating_add(count);
         }
         let mut label = None;
         if let Some(size) = wire.spec.label {
@@ -933,6 +1001,169 @@ impl Scene<'_> {
         Ok(None)
     }
 
+    /// Connect non-adjacent lanes beyond their common end wall. Inside each endpoint
+    /// lane, reach the apron directly or stay in the lane's own side margin.
+    fn apron(
+        &self,
+        id: usize,
+        wire: &Wire,
+        slots: [usize; 2],
+        (lanes, options): (&Lanes<'_>, &Options),
+        tracks: &mut [Option<f64>; 2],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Proposal>> {
+        let axes = lanes.axes;
+        let rects = slots.map(|slot| self.nodes[slot]);
+        let shells = slots.map(|slot| lanes.rects[lanes.owners[slot]].0);
+        let spacing = self.spacing.edge.max(1.0);
+        let half_caption = wire
+            .spec
+            .label
+            .map_or(0.0, |size| depth(axes.start, size) * 0.5);
+        let [source, target] = rects.map(Rect::center);
+        let distance = |a: Point, b: Point| (a.x - b.x).abs() + (a.y - b.y).abs();
+        let direct = distance(source, target);
+        let mut best: Option<(Proposal, usize, f64)> = None;
+        for (retry, (i, side)) in [false, true].into_iter().flat_map(|retry| {
+            [axes.start, axes.finish]
+                .into_iter()
+                .enumerate()
+                .map(move |side| (retry, side))
+        }) {
+            if retry && i == 0 && best.is_some() {
+                break;
+            }
+            let sign = if matches!(side, Side::Top | Side::Left) {
+                -1.0
+            } else {
+                1.0
+            };
+            let wall = axes.along(face(shells[0], side, 0.0));
+            let previous = tracks[i].unwrap_or(wall);
+            let rail = finite(previous + sign * (spacing + half_caption))?;
+            let gates = |end: usize| {
+                let slot = slots[end];
+                let cross_at = |p| cross(axes.start, p);
+                let sides = [side, axes.cross[0], axes.cross[1]];
+                let marker = [wire.spec.start_marker, wire.spec.end_marker][end];
+                std::array::from_fn::<_, 6, _>(|gate| {
+                    let face_side = sides[gate % sides.len()];
+                    let alternate = gate >= sides.len();
+                    let mut contact = self.contact(wire, end, slot, face_side)?;
+                    if alternate {
+                        if !retry {
+                            return None;
+                        }
+                        let (rect, span) = movable_span(
+                            wire.ends[end],
+                            face_side,
+                            marker,
+                            self.nodes,
+                            &lanes.rects,
+                            self.graph,
+                            options,
+                        )?;
+                        if span <= 0.0 {
+                            return None;
+                        }
+                        let center = cross(face_side, rect.center());
+                        let toward_apron = if face_side == side {
+                            if lanes.owners[slot] < lanes.owners[slots[1 - end]] {
+                                1.0
+                            } else {
+                                -1.0
+                            }
+                        } else {
+                            sign
+                        };
+                        let at = center + toward_apron * (span * 0.5).min(self.spacing.port_pitch);
+                        contact.at = face(rect, face_side, at);
+                    }
+                    let along = axes.along(contact.at);
+                    let (across, elbow) = if face_side == side {
+                        (cross_at(contact.at), None)
+                    } else {
+                        let wall = cross_at(face(shells[end], face_side, 0.0));
+                        let inward = if face_side == axes.cross[0] {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        let inset = spacing * if alternate { 1.125 } else { 0.5 };
+                        let at = wall + inward * inset;
+                        (at, Some(axes.physical(at, along)))
+                    };
+                    Some((contact, axes.physical(across, rail), elbow))
+                })
+            };
+            let [sources, targets] = [gates(0), gates(1)];
+            for (start, (source, a, first)) in sources
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, gate)| gate.map(|gate| (index, gate)))
+            {
+                for (finish, (target, b, last)) in targets
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(index, gate)| gate.map(|gate| (index, gate)))
+                {
+                    if retry && start < 3 && finish < 3 {
+                        continue;
+                    }
+                    work.visit(1)?;
+                    if a == b {
+                        continue;
+                    }
+                    let mut corners = [a, b, b, b];
+                    let mut count = 2;
+                    if let Some(first) = first {
+                        corners = [first, a, b, b];
+                        count += 1;
+                    }
+                    if let Some(last) = last {
+                        corners[count] = last;
+                        count += 1;
+                    }
+                    let corners = &corners[..count];
+                    let length = distance(source.at, corners[0])
+                        + corners
+                            .windows(2)
+                            .map(|leg| distance(leg[0], leg[1]))
+                            .sum::<f64>()
+                        + distance(*corners.last().expect("apron corners"), target.at);
+                    // A far-away lane end is a poor substitute for a short connection.
+                    if length > 3.0 * direct && length - direct > 140.0 {
+                        continue;
+                    }
+                    let Some(candidate) = self.propose(
+                        id,
+                        wire,
+                        (slots, rects),
+                        ([source, target], corners),
+                        true,
+                        work,
+                    )?
+                    else {
+                        continue;
+                    };
+                    if best.as_ref().is_none_or(|(other, _, _)| {
+                        candidate
+                            .crossings
+                            .cmp(&other.crossings)
+                            .then_with(|| length.total_cmp(&other.length()))
+                            .is_lt()
+                    }) {
+                        best = Some((candidate, i, finite(rail + sign * half_caption)?));
+                    }
+                }
+            }
+        }
+        Ok(best.map(|(proposal, side, end)| {
+            tracks[side] = Some(end);
+            proposal
+        }))
+    }
+
     fn bypass(
         &self,
         id: usize,
@@ -1033,6 +1264,7 @@ impl Scene<'_> {
                     BvhEntry::Node(node) => ControlFlow::Continue(at.overlaps(node)),
                     BvhEntry::Item(item) => {
                         if item.owner != Owner::Wire(id)
+                            && !self.live.replaces(item.owner)
                             && let Paint::Shaft(shaft) = item.paint
                             && shaft.leaves_marker(item.bounds, (slots[end], end), contact.at)
                         {
@@ -1112,16 +1344,43 @@ pub(super) fn improve(
         work.charge_sort(candidates.len())?;
         candidates.sort_unstable_by_key(|&(id, _, _)| (!deferred[id], id));
     }
-    let scene = Scene {
+    work.charge(wires.len())?;
+    let mut scene = Scene {
         graph,
         nodes,
         spacing: &ctx.options.spacing,
         occupied: occupied(ctx, graph, nodes, lanes, frames, (wires, deferred), work)?,
+        live: Replacements {
+            owners: filled(wires.len(), false)?,
+            ..Default::default()
+        },
     };
+    // Commit end-wall routes as soon as they clear the live drawing. Otherwise later
+    // candidates see corridors and markers that a previous handoff has already replaced.
+    let mut apron_tracks = [None; 2];
+    for &(id, slots, _) in &candidates {
+        let [from, to] = slots.map(|slot| lanes.owners[slot]);
+        if from.abs_diff(to) > 1
+            && let Some(proposal) = scene.apron(
+                id,
+                &wires[id],
+                slots,
+                (lanes, ctx.options),
+                &mut apron_tracks,
+                work,
+            )?
+        {
+            scene.live.record(&proposal, work)?;
+            proposal.apply(&mut wires[id]);
+        }
+    }
     let mut proposals = reserved(candidates.len())?;
     let mut bounds = Vec::new();
     for (id, slots, feedback) in candidates {
         work.visit(1)?;
+        if scene.live.owners[id] {
+            continue;
+        }
         let wire = &wires[id];
         let proposal = if feedback {
             scene.feedback(id, wire, slots, lanes, work)?
@@ -1138,8 +1397,7 @@ pub(super) fn improve(
     }
     // Each accepted route clears the original scene and all previously accepted replacements.
     let index = Bvh::build_with_work(bounds, |item| item.bounds, work)?;
-    work.charge(wires.len())?;
-    let mut accepted = filled(wires.len(), false)?;
+    let mut accepted = std::mem::take(&mut scene.live.owners);
     let mut outside = [None; 2];
     let mut outer_titles = [None; 2];
     'proposals: for proposal in proposals {
@@ -1177,7 +1435,13 @@ pub(super) fn improve(
             {
                 let title = Bounds::centered(center, size);
                 // Ignore only the previous header and routes superseded by accepted proposals.
+                work.visit(scene.live.footprints.len())?;
                 if !title.finite()
+                    || scene
+                        .live
+                        .footprints
+                        .iter()
+                        .any(|part| title.overlaps(part.bounds))
                     || titles[1 - rail.side].is_some_and(|other| title.overlaps(other))
                     || !clear(
                         &scene.occupied,

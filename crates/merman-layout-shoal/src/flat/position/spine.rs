@@ -83,6 +83,11 @@ impl Centering {
 }
 
 impl SpinePorts {
+    #[cfg(test)]
+    pub(in crate::flat) fn reserve_for_test(&mut self, slots: usize) {
+        self.anchors.reserve_exact(slots);
+    }
+
     pub(super) fn clear(&mut self) {
         self.anchors.clear();
         self.pending.clear();

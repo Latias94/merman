@@ -6,7 +6,7 @@
 
 ## Context
 
-`merman-layout-shoal` has established strong engineering invariants: deterministic output, zero `unsafe` code, zero external crate dependencies, bounded cooperative work (`WorkControl`), hybrid adaptive cycle breaking, exterior feedback corridors, mental-map stability via weighted PAVA, and DDLT zero-overlap validation.
+`merman-layout-shoal` has established strong engineering invariants: deterministic output, zero `unsafe` code, zero external crate dependencies, bounded cooperative work (`WorkControl`), hybrid adaptive cycle breaking, exterior feedback corridors, mental-map stability via weighted PAVA, and validation of overlap and terminal clearance.
 
 However, visual quality evolved primarily through post-hoc passes targeting individual witness fixtures rather than a single top-down aesthetic model. As a result:
 
@@ -19,13 +19,13 @@ However, visual quality evolved primarily through post-hoc passes targeting indi
 
 ## Decision
 
-Refactor Shoal around a unified **Aesthetic Core** spanning `merman-layout-shoal`, `merman-render-core`, and `merman-render`, without introducing legacy v3/v4 aesthetic compatibility toggles.
+Refactor Shoal around a unified **Aesthetic Core** spanning `merman-layout-shoal`, `merman-render-core`, and `merman-render`.
 
 ### 1. Seven-Level Aesthetic Priority Stack
 
 All layout and routing conflicts resolve strictly in top-down priority order (higher levels supersede lower levels; each rule belongs to one owning stage):
 
-1. **P0 — Geometric Honesty**: zero overlaps, zero obstacle piercings, zero collinear adhesion, and unobstructed arrows and labels (enforced by DDLT).
+1. **P0 — Geometric Honesty**: zero overlaps, zero obstacle piercings, zero collinear adhesion, and unobstructed arrows and labels (enforced by geometry validation).
 2. **P1 — Structural Clarity**: minimum crossings, anchored cycle entry and straight spine preservation, and exterior feedback corridors for long back-edges.
 3. **P2 — Minimal and Calm Curves**: straight lines over single S-curves over multi-cubic arches over orthogonal detours; every bend must have a geometric cause, with monotone non-inverting Bézier handles.
 4. **P3 — Optical Balance and Sibling Uniformity**: centered single connections, symmetric forks/joins, uniform per-face turn start (`face_reach`), matched departure tangents and landing horizons for sibling branches on a shared face, and edge labels anchored at the optical midpoint of the visible shaft (accounting for contour inset and marker depth).
@@ -71,7 +71,7 @@ Shoal evolves as one coherent default style; Mermaid parity layouts remain separ
 
 ### 4. Domain-Native Kernel Decomposition
 
-Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contract, while decomposing internal placement into compact domain-appropriate kernels:
+Keep one public Shoal IR, `WorkControl`, geometry verifier, and `route_paint` contract, while decomposing internal placement into compact domain-appropriate kernels:
 
 - **Layered Core**: Flowchart, State, Class, ER, Requirement, Usecase.
 - **Grid Core**: Architecture (4-way port integer grid placement + group packing + Shoal orthogonal channel routing, replacing post-Sugiyama alignment patches).
@@ -84,7 +84,7 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   final routes, captions, and terminal runways.
 - **Card-Grid Core**: C4 (compact in-boundary card grid with straight-first and elbow-detour routing).
 
-### 5. Complexity Control, Budget Consistency, Performance, and DDLT v3 Gates
+### 5. Complexity Control, Budget Consistency, Performance, and Geometry Validation
 
 - **Correctness and Crossings Edge Cases**: preserve dense layer sentinel semantics (`u32::MAX`) in `prepare_layers` so dropped label sublayers never corrupt `g.inserted_ranks` monotonicity; canonicalize undirected segment endpoints `(a, b)` / `(b, a)` in `flat/crossings.rs` so reverse-collinear segments deduplicate under `compress_shared`; prevent `O(E^2)` degradation on unbundled high-fan edges under `SolveMode::Full`.
 - **Proportional `WorkControl` Accounting**: index-accelerated sweeps and queries (`ActiveIntervals::sweep` in `flat/crossings/index.rs`, `hub::Clearance::allows`, and shared BVH traversals) charge `WorkControl` proportional to actual tree nodes visited and hits reported rather than legacy linear/quadratic full-scan counts, so large sparse graphs retain the full benefit of indexing under bounded budgets.
@@ -95,10 +95,14 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
   Use `FxHashMap` for adapter endpoint lookup and defer edge identity materialization on the SVG
   path. Pool `refine`, `routing`, and `hub` scratch buffers in `LayoutScratch` and set the default
   `max_transpose_nodes` to `600`.
-- **DDLT v3 Aesthetic Gates**: extend aesthetic validation with quantitative geometry gates for `label_optical_balance_ratio`, `max_s_curve_handle_ratio <= 0.50`, `max_s_curve_flatness <= 3.5` (preventing pancake sweeps in shallow inserted-label slits and guard-heavy compound gaps, with interior cluster gaps preserving local sweeps), `max_corner_arm_px <= 16.0` on bounded orthogonal/grid routes, `max_corner_arm_ratio <= 3.05` (preventing unbounded right-angle curved corners from bowing long straight corridors into banana arcs), `micro_kink_count == 0` across `<= 2.05 px` offsets on curved, rounded, and step routes (enforcing pitch-aware de-jitter and boundary alignment), `face_turn_coherence`, `sibling_departure_symmetry` (enforced across both inline labels and forced label sub-ranks by anchoring sibling horizon to the first physical stop), and `large_fan_cubic_ratio <= 1.05`. Enforce these gates across the real product matrix (Mermaid default and Native Theme v2 `studio`, `Curved` and `Rounded` grammars, and flat, nested-compound, Architecture Grid Core, and C4 Card-Grid families).
+- **Geometry Validation**: extend aesthetic validation with quantitative geometry gates for `label_optical_balance_ratio`, `max_s_curve_handle_ratio <= 0.50`, `max_s_curve_flatness <= 3.5` (preventing pancake sweeps in shallow inserted-label slits and guard-heavy compound gaps, with interior cluster gaps preserving local sweeps), `max_corner_arm_px <= 16.0` on bounded orthogonal/grid routes, `max_corner_arm_ratio <= 3.05` (preventing unbounded right-angle curved corners from bowing long straight corridors into banana arcs), `micro_kink_count == 0` across `<= 2.05 px` offsets on curved, rounded, and step routes (enforcing pitch-aware de-jitter and boundary alignment), `face_turn_coherence`, `sibling_departure_symmetry` (enforced across both inline labels and forced label sub-ranks by anchoring sibling horizon to the first physical stop), and `large_fan_cubic_ratio <= 1.05`. Enforce these gates across the real product matrix (Mermaid default and Native Theme v2 `studio`, `Curved` and `Rounded` grammars, and flat, nested-compound, Architecture Grid Core, and C4 Card-Grid families).
 
 ## Implementation notes
 
+- Shoal hand-drawn geometry derives a seeded RoughJS stream from the diagram seed and the
+  shape or edge occurrence. Repeated shapes get independent strokes, and a node measured for
+  viewport bounds uses the same identity as its emitted outline. Compatibility renderers retain
+  Mermaid's original seeded and shared fallback streams.
 - Shoal's built-in deterministic text route for Class, State, and ER uses calibrated proportional
   widths and a bold adjustment. The operation records the selected profile and honors explicit
   host and custom measurement routes. These families let positive-size Shoal HTML viewports paint
@@ -202,7 +206,5 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
 
 ## Consequences
 
-- Existing Shoal SVG and visual snapshots (including release showcase graphics) will be refreshed deliberately as each wave lands; no legacy Shoal v3 style toggle will be carried forward.
+- Changes to rendered geometry require a deliberate refresh of the affected Shoal SVG and visual snapshots.
 - Large fan-in/fan-out SVG rendering (`fan-in-500`, `fan-out-500`) is expected to eliminate redundant cubics and BVH traversals, targeting full performance parity or superiority over Node.js Pele across all corpus scales while shrinking solver complexity.
-- Implementation proceeds in five verifiable waves (Wave 0: P0 correctness fix, unified BVH, proportional `WorkControl`, `crossings` edge cases, and adapter hot-path slimming; Wave 1: single geometric source of truth, performance inversion fix, scratch pooling, and DDLT v3 gates; Wave 2: spacing scale, universal smooth/inline defaults, and grammar-aligned decision diamonds; Wave 3: adaptive compound titles, halos, and cross-fill edge casings; Wave 4: domain-native Grid/Lane/Card-Grid kernels).
-- Once execution completes, superseded research drafts under `docs/research/` should be removed per `docs/README.md`.

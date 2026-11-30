@@ -98,6 +98,7 @@ pub fn xhtml_font_default(element: &str, property: &str) -> Option<&'static str>
         ("code" | "kbd" | "samp" | "tt", "font-family") => Some("monospace"),
         ("big", "font-size") => Some("1.2em"),
         ("small", "font-size") => Some("0.8333333333333334em"),
+        ("sub" | "sup", "font-size") => Some("0.8em"),
         _ => None,
     }
 }

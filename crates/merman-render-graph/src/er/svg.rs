@@ -1,5 +1,6 @@
 //! Complete Mermaid-compatible ER SVG emission.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use merman_render_core::{
         self, TextMeasurer, inline_html::SvgTextEntityMode,
         literal_label::flowchart_non_markdown_svg_source_word_lines, svg_label as label,
     },
+    theme_svg::edge_label_background::text_ink_style,
     xml::{escape_attr, escape_attr_display, escape_xml},
 };
 #[cfg(feature = "layout-shoal")]
@@ -94,7 +96,7 @@ pub struct ErSvgContext<'a> {
 }
 
 fn er_text_style_attr(source_style: &str) -> String {
-    format!(r#"style="{source_style}""#)
+    format!(r#"style="{}""#, escape_attr(source_style))
 }
 
 // ELK and Swimlane normalize ER's basis curve to rounded after routing.
@@ -229,7 +231,10 @@ fn render_er_subgraph_cluster(
         })?;
     let visual = source_style.visual();
     let rect_style_attr = &visual.rect_style_attr;
-    let text_style_attr = &visual.source_text_attr;
+    let title_ink = context
+        .uses_canonical_routes
+        .then(|| source_style.adaptive_title_ink(&context.theme.css_binding().title_color))
+        .flatten();
     let class_attr = if subgraph.classes.is_empty() {
         "cluster".to_string()
     } else {
@@ -267,6 +272,16 @@ fn render_er_subgraph_cluster(
         fmt(height),
     );
     if context.use_html_labels {
+        let text_style_attr = if title_ink.is_some() {
+            let source_css = source_style.label_style_css(true);
+            Cow::Owned(er_text_style_attr(&text_ink_style(
+                &source_css,
+                title_ink,
+                true,
+            )))
+        } else {
+            Cow::Borrowed(visual.source_text_attr.as_str())
+        };
         let prepared = context
             .theme
             .html_subgraph_label(&subgraph.id)
@@ -332,6 +347,12 @@ fn render_er_subgraph_cluster(
             );
         }
     } else {
+        let title_ink = context
+            .uses_canonical_routes
+            .then(|| source_style.text_value("color"))
+            .flatten()
+            .or(title_ink);
+        let title_style = text_ink_style("", title_ink, false);
         let _ = write!(
             out,
             r#"<g class="cluster-label" transform="translate({}, {})" {}>"#,
@@ -343,7 +364,7 @@ fn render_er_subgraph_cluster(
             label::write_svg_text_centered_from_create_text_source_with_style(
                 out,
                 &subgraph.title,
-                "",
+                &title_style,
             );
         } else {
             if context.layered_titles {
@@ -352,7 +373,7 @@ fn render_er_subgraph_cluster(
             label::write_svg_text_markdown_wrapped_centered_with_style(
                 out,
                 &subgraph.title,
-                "",
+                &title_style,
                 context.measurer,
                 context.label_style,
                 context.layered_titles.then_some(width),
@@ -640,6 +661,31 @@ pub fn render_er_diagram_svg_model(
     measurer: &dyn TextMeasurer,
     options: &ErSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
+    render_er_diagram_svg_model_with_title_cutouts(
+        layout,
+        model,
+        entity_theme,
+        effective_config,
+        diagram_title,
+        measurer,
+        options,
+        #[cfg(feature = "layout-shoal")]
+        &[],
+    )
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_er_diagram_svg_model_with_title_cutouts(
+    layout: ErPreparedSvgLayout<'_>,
+    model: &ErDiagramModel,
+    entity_theme: &ErEntityThemePlan,
+    effective_config: &PresentationConfig,
+    diagram_title: Option<&str>,
+    measurer: &dyn TextMeasurer,
+    options: &ErSvgContext<'_>,
+    #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
+) -> Result<root_svg::RootedSvg> {
     let ErPreparedSvgLayout {
         geometry: layout,
         swimlane,
@@ -651,17 +697,6 @@ pub fn render_er_diagram_svg_model(
     // from this type (e.g. `<diagramId>_er-zeroOrMoreEnd`).
     let diagram_type = "er";
     let binding = entity_theme.css_binding();
-    let marker_background = if clusters.is_empty() {
-        zero_markers::background(
-            effective_config,
-            binding,
-            options.canvas_background,
-            options.canvas_has_texture,
-        )
-    } else {
-        // The backing beneath a zero marker can be a subgraph or a lane rather than the canvas.
-        std::borrow::Cow::Borrowed("none")
-    };
     let native = binding.native.as_ref();
     let sketch = native.is_some_and(|style| style.edge_style == EdgeStyle::Sketch);
     let er_render_settings = &binding.render_settings;
@@ -674,6 +709,18 @@ pub fn render_er_diagram_svg_model(
     let uses_canonical_routes = canonical_routes.is_some();
     #[cfg(not(feature = "layout-shoal"))]
     let uses_canonical_routes = false;
+    let marker_background = if clusters.is_empty() {
+        zero_markers::background(
+            effective_config,
+            binding,
+            options.canvas_background,
+            options.canvas_has_texture,
+            uses_canonical_routes,
+        )
+    } else {
+        // A subgraph or lane can be the backing beneath a zero marker.
+        Cow::Borrowed("none")
+    };
     let is_elk_layout = matches!(options.route, ErSvgRoute::Prepared(ErRoutePlan::Elk));
     let is_swimlane_layout = matches!(options.route, ErSvgRoute::Prepared(ErRoutePlan::Swimlane));
     #[cfg(feature = "layout-grid")]
@@ -756,14 +803,11 @@ pub fn render_er_diagram_svg_model(
         );
     let swimlane_html_labels = ErConfigView::new(effective_config).swimlane_title_html_labels();
     let entity_wrap_mode = er_render_settings.entity_html_label_wrap_mode;
+    let entity_html_labels = entity_wrap_mode == text::WrapMode::HtmlLike;
     let entity_measurement = er_render_settings.entity_measurement;
     let hand_drawn_seed = options.rough_randomness;
     #[cfg(feature = "layout-shoal")]
-    let hand_drawn =
-        (uses_canonical_routes && data_look == "handDrawn").then_some(hand_drawn::HandDrawn {
-            work_meter: options.work_meter,
-            randomness: hand_drawn_seed,
-        });
+    let hand_drawn = uses_canonical_routes && data_look == "handDrawn";
     let insert_title_top_margin = er_render_settings.insert_title_top_margin;
     let geometry = ErSvgGeometry::prepare(
         layout,
@@ -1067,10 +1111,17 @@ pub fn render_er_diagram_svg_model(
     out.checkpoint()?;
     if options.include_edges {
         #[cfg(feature = "layout-shoal")]
-        let caption_cutouts = if automatic_caption.is_some() || cutout_labels {
-            options.work_meter.charge_emit_work(edges.len())?;
-            Some(cutout::CaptionCutouts::new(
-                edges.iter().filter_map(|edge| {
+        let caption_cutouts =
+            if automatic_caption.is_some() || cutout_labels || !title_cutouts.is_empty() {
+                let caption_edges = if automatic_caption.is_some() || cutout_labels {
+                    edges
+                } else {
+                    &[]
+                };
+                options.work_meter.charge_emit_work(caption_edges.len())?;
+                let offset = kurbo::Vec2::new(translate_x, translate_y);
+                let titles = title_cutouts.iter().map(|&bounds| bounds + offset);
+                let labels = caption_edges.iter().filter_map(|edge| {
                     let label = edge.label.as_ref()?;
                     let relation = model
                         .relationships
@@ -1083,12 +1134,14 @@ pub fn render_er_diagram_svg_model(
                         (label.width, label.height),
                     );
                     Some(automatic_caption.map_or(bounds, |plate| plate.footprint(bounds)))
-                }),
-                options.work_meter,
-            )?)
-        } else {
-            None
-        };
+                });
+                Some(cutout::CaptionCutouts::new(
+                    titles.chain(labels),
+                    options.work_meter,
+                )?)
+            } else {
+                None
+            };
         #[cfg(feature = "layout-shoal")]
         let mut paint_scratch = CanonicalPaintScratch::default();
         let mut points_json = Vec::new();
@@ -1120,10 +1173,17 @@ pub fn render_er_diagram_svg_model(
             let (original_d, shifted) = 'path: {
                 #[cfg(feature = "layout-shoal")]
                 if let Some(paint) = canonical_routes {
+                    let randomness = (hand_drawn || sketch).then(|| {
+                        merman_render_core::rough_svg::element_randomness(
+                            hand_drawn_seed,
+                            "er.edge",
+                            (edge_index as u64).to_le_bytes(),
+                        )
+                    });
                     let painted = paint(
                         e,
                         kurbo::Vec2::new(translate_x, translate_y),
-                        hand_drawn_seed,
+                        randomness.as_ref().unwrap_or(hand_drawn_seed),
                         &mut paint_scratch,
                     )?;
                     content_bounds.min_x = content_bounds.min_x.min(painted.bounds.x0);
@@ -1204,6 +1264,11 @@ pub fn render_er_diagram_svg_model(
                     .encode_string(&points_json, &mut points_base64);
             }
             let hopped_d = hop_paths.get(e.id.as_str()).map(String::as_str);
+            #[cfg(feature = "layout-shoal")]
+            let rough_centerline = paint_scratch
+                .route
+                .take_rough_centerline()
+                .filter(|_| hopped_d.is_none());
             let d = hopped_d.unwrap_or(&original_d);
             if is_grid_layout || is_layered_layout {
                 options.work_meter.charge_emit_work(d.len())?;
@@ -1255,21 +1320,6 @@ pub fn render_er_diagram_svg_model(
                 std::borrow::Cow::Borrowed(edge_style.as_str())
             };
 
-            let marker_cutout = if marker_background == "none" {
-                let id = format!("{diagram_id}_er-marker-hole-{edge_index}");
-                zero_markers::write_cutout(
-                    &mut out,
-                    &id,
-                    d,
-                    e,
-                    binding,
-                    uses_canonical_routes,
-                    options.work_meter,
-                )?
-                .then_some(id)
-            } else {
-                None
-            };
             #[cfg(feature = "layout-shoal")]
             let (caption_cutout, separate_caption_markers) = if let (Some(bounds), Some(captions)) =
                 (canonical_paint_bounds, &caption_cutouts)
@@ -1286,34 +1336,32 @@ pub fn render_er_diagram_svg_model(
                 } else {
                     let id = format!("{diagram_id}_er-edge-label-{edge_index}");
                     cutout::write_defs(&mut out, &id, bounds, 1.0, &holes, options.work_meter)?;
-                    let separate = shifted.len() >= 2
-                        && [
-                            (true, e.start_marker.as_deref()),
-                            (false, e.end_marker.as_deref()),
-                        ]
-                        .into_iter()
-                        .any(|(start, marker)| {
-                            let (tip, shoulder) = if start {
-                                (&shifted[0], &shifted[1])
-                            } else {
-                                (&shifted[shifted.len() - 1], &shifted[shifted.len() - 2])
-                            };
-                            marker
-                                .and_then(|name| {
-                                    super::markers::er_marker_paint_bounds(
-                                        name,
-                                        data_look == "neo",
-                                        tip,
-                                        shoulder,
-                                        start,
-                                    )
-                                })
-                                .is_some_and(|ink| holes.iter().any(|hole| hole.overlaps(ink)))
-                        });
+                    let separate = super::markers::er_markers_overlap_cutouts(
+                        d,
+                        [e.start_marker.as_deref(), e.end_marker.as_deref()],
+                        data_look == "neo",
+                        &holes,
+                        options.work_meter,
+                    )?;
                     (Some(id), separate)
                 }
             } else {
                 (None, false)
+            };
+            let marker_cutout_id;
+            let marker_cutout = if marker_background == "none" {
+                marker_cutout_id = format!("{diagram_id}_er-marker-hole-{edge_index}");
+                zero_markers::open_cutout(
+                    &mut out,
+                    &marker_cutout_id,
+                    d,
+                    e,
+                    binding,
+                    uses_canonical_routes,
+                    options.work_meter,
+                )?
+            } else {
+                zero_markers::MarkerCutout::default()
             };
 
             // The standard Base64 alphabet is safe in a quoted XML attribute.
@@ -1334,9 +1382,15 @@ pub fn render_er_diagram_svg_model(
                 points_base64,
                 escape_attr(data_look)
             );
-            if let Some(id) = &marker_cutout {
-                let _ = write!(&mut out, r#" mask="url(#{})""#, escape_attr(id));
-            }
+            #[cfg(feature = "layout-shoal")]
+            let _ = write!(
+                &mut out,
+                "{}",
+                merman_render_core::rough_svg::RoughCenterlineAttribute(
+                    rough_centerline.as_deref()
+                )
+            );
+            marker_cutout.write_mask_reference(&mut out);
             #[cfg(feature = "layout-shoal")]
             if let Some(id) = caption_cutout {
                 cutout::write_reference(&mut out, id);
@@ -1353,9 +1407,7 @@ pub fn render_er_diagram_svg_model(
             if separate_caption_markers {
                 out.push_str(" />");
                 cutout::open_marker_carrier(&mut out, d, options.work_meter)?;
-                if let Some(id) = &marker_cutout {
-                    let _ = write!(&mut out, r#" mask="url(#{})""#, escape_attr(id));
-                }
+                marker_cutout.write_mask_reference(&mut out);
             }
             if let Some(marker) = &start_marker_id {
                 let _ = write!(&mut out, r#" marker-start="url(#{})""#, escape_attr(marker));
@@ -1365,6 +1417,7 @@ pub fn render_er_diagram_svg_model(
             }
             options.work_meter.checkpoint(OperationPhase::Emit)?;
             out.push_str(" />");
+            marker_cutout.close(&mut out);
             out.checkpoint()?;
         }
     }
@@ -1657,12 +1710,33 @@ pub fn render_er_diagram_svg_model(
                     ),
                 })?;
         let visual = source_style.visual();
-        let source_label_style =
-            source_style.label_style(matches!(entity_wrap_mode, text::WrapMode::HtmlLike));
+        let source_label_style = source_style.label_style_css(entity_html_labels);
         let label_div_style_prefix = format!(
             "{}{}",
             visual.label_div_color_prefix, visual.label_div_typography_prefix,
         );
+        // Authored fills override both the Redux slot and the native heading surface.
+        let title_ink = uses_canonical_routes
+            .then(|| {
+                let default_ink = if entity_html_labels || native.is_some() {
+                    &binding.node_text_color
+                } else {
+                    &binding.text_color
+                };
+                source_style.adaptive_title_ink(default_ink)
+            })
+            .flatten();
+        let title_style = text_ink_style(&source_label_style, title_ink, entity_html_labels);
+        let title_style_attr = er_text_style_attr(&title_style);
+        let title_div_style = (entity_html_labels && title_ink.is_some()).then(|| {
+            format!(
+                "{}; ",
+                text_ink_style(&label_div_style_prefix, title_ink, true)
+            )
+        });
+        let title_div_style = title_div_style
+            .as_deref()
+            .unwrap_or(&label_div_style_prefix);
         let measure = prepared_labels
             .entity(&entity.id)
             .ok_or_else(|| Error::InvalidModel {
@@ -1694,7 +1768,20 @@ pub fn render_er_diagram_svg_model(
         let node_rect = kurbo::Rect::new(ox, oy, ox + w, oy + h);
         let radius = native.map_or(0.0, |style| style.radius);
         #[cfg(feature = "layout-shoal")]
-        let outline = hand_drawn
+        let randomness = hand_drawn.then(|| {
+            merman_render_core::rough_svg::element_randomness(
+                hand_drawn_seed,
+                "er.entity",
+                (ordinal as u64).to_le_bytes(),
+            )
+        });
+        #[cfg(feature = "layout-shoal")]
+        let drawing = randomness.as_ref().map(|randomness| hand_drawn::HandDrawn {
+            work_meter: options.work_meter,
+            randomness,
+        });
+        #[cfg(feature = "layout-shoal")]
+        let outline = drawing
             .as_ref()
             .map(|draw| draw.outline(node_rect, radius))
             .transpose()?;
@@ -1757,7 +1844,6 @@ pub fn render_er_diagram_svg_model(
         out.checkpoint()?;
 
         if entity.attributes.is_empty() {
-            let entity_name_style_attr = er_text_style_attr(&source_label_style);
             let rect_style_attr = &visual.rect_style_attr;
             #[cfg(feature = "layout-shoal")]
             if let Some(outline) = &outline {
@@ -1800,14 +1886,14 @@ pub fn render_er_diagram_svg_model(
                     r#"<g class="label" transform="translate({}, {})" {}><rect/><foreignObject width="{}" height="{}"{}>"#,
                     fmt(-lw / 2.0),
                     fmt(-lh / 2.0),
-                    entity_name_style_attr,
+                    title_style_attr,
                     fmt(lw),
                     fmt(lh),
                     html_label_overflow_attr(allow_html_label_overflow, lw, lh),
                 );
                 measure.label.emit_html_div(
                     &mut out,
-                    &label_div_style_prefix,
+                    title_div_style,
                     &visual.span_style_attr,
                     true,
                     "center",
@@ -1819,7 +1905,7 @@ pub fn render_er_diagram_svg_model(
                     r#"<g class="label" transform="translate({}, {})" {}><rect/><g transform="translate({}, 0)">"#,
                     fmt(0.0),
                     fmt(-lh / 2.0),
-                    entity_name_style_attr,
+                    title_style_attr,
                     fmt(-lw / 2.0),
                 );
                 write_er_svg_label_background(&mut out);
@@ -1833,6 +1919,20 @@ pub fn render_er_diagram_svg_model(
 
         let label_div_color_prefix = label_div_style_prefix.as_str();
         let span_style_attr = visual.span_style_attr.as_str();
+        if visual.rows.len() != measure.rows.len() {
+            return Err(Error::InvalidModel {
+                message: format!(
+                    "ER prepared visual has a different row count for {}",
+                    entity.id
+                ),
+            });
+        }
+        let adapted_span =
+            (entity_html_labels && title_ink.is_some()).then(|| format!(" {title_style_attr}"));
+        let title_span = adapted_span.as_deref().unwrap_or(span_style_attr);
+        let source_fill_owns_row = |row: usize| {
+            native.is_some() || !row.is_multiple_of(2) || binding.source_fill_owns_odd_rows()
+        };
 
         // Mermaid erBox.ts uses the configured label mode and paths for the table rows.
         let row_extra_height = height_delta.max(0.0) / (measure.rows.len() as f64 + 1.0);
@@ -1951,10 +2051,7 @@ pub fn render_er_diagram_svg_model(
                 };
                 #[cfg(feature = "layout-shoal")]
                 let row_fill = palette_fill.unwrap_or(row_fill);
-                let fill = if native.is_some()
-                    || !idx.is_multiple_of(2)
-                    || binding.source_fill_owns_odd_rows()
-                {
+                let fill = if source_fill_owns_row(idx) {
                     source_style.fill().unwrap_or(row_fill)
                 } else {
                     row_fill
@@ -1998,7 +2095,7 @@ pub fn render_er_diagram_svg_model(
                 opacity_css("stroke-opacity"),
             );
             #[cfg(feature = "layout-shoal")]
-            if let (Some(draw), Some(outline)) = (&hand_drawn, &outline) {
+            if let (Some(draw), Some(outline)) = (&drawing, &outline) {
                 let outline_class = if native.is_some() {
                     "er-native-outline"
                 } else {
@@ -2092,7 +2189,7 @@ pub fn render_er_diagram_svg_model(
             // Row rectangles
             let escaped_node_border = escape_attr(node_border);
             let mut y = sep_y;
-            for (idx, row) in measure.rows.iter().enumerate() {
+            for (idx, (row, row_visual)) in measure.rows.iter().zip(&visual.rows).enumerate() {
                 let row_h = row.height.max(1.0) + row_extra_height;
                 let y0 = y;
                 let y1 = y + row_h;
@@ -2103,9 +2200,6 @@ pub fn render_er_diagram_svg_model(
                 } else {
                     "row-rect-even"
                 };
-                let row_visual = visual.rows.get(idx).ok_or_else(|| Error::InvalidModel {
-                    message: format!("ER prepared visual is missing row {idx} for {}", entity.id),
-                })?;
                 let _ = write!(
                     &mut out,
                     r#"<g {} class="{}">"#,
@@ -2151,25 +2245,20 @@ pub fn render_er_diagram_svg_model(
         let name_w = measure.label_html_width.max(0.0);
         let name_x = -name_w / 2.0;
         let name_y = oy + name_row_h / 2.0 - line_h / 2.0;
-        let entity_name_style_attr = er_text_style_attr(&source_label_style);
         if matches!(entity_wrap_mode, text::WrapMode::HtmlLike) {
             let _ = write!(
                 &mut out,
                 r#"<g class="label name" transform="translate({}, {})" {}><foreignObject width="{}" height="{}"{}>"#,
                 fmt(name_x),
                 fmt(name_y),
-                entity_name_style_attr,
+                title_style_attr,
                 fmt(name_w),
                 fmt(line_h),
                 html_label_overflow_attr(allow_html_label_overflow, name_w, line_h),
             );
-            measure.label.emit_html_div(
-                &mut out,
-                label_div_color_prefix,
-                span_style_attr,
-                false,
-                "start",
-            );
+            measure
+                .label
+                .emit_html_div(&mut out, title_div_style, title_span, false, "start");
             out.push_str("</foreignObject></g>");
         } else {
             let _ = write!(
@@ -2177,7 +2266,7 @@ pub fn render_er_diagram_svg_model(
                 r#"<g class="label name" transform="translate({}, {})" {}>"#,
                 fmt(name_x),
                 fmt(name_y),
-                entity_name_style_attr,
+                title_style_attr,
             );
             write_er_svg_box_label(&mut out, &measure.label);
             out.push_str("</g>");
@@ -2190,8 +2279,21 @@ pub fn render_er_diagram_svg_model(
         let key_left = left_text_x + type_col_w + name_col_w;
         let comment_left = left_text_x + type_col_w + name_col_w + key_col_w;
 
+        let source_style_attr = title_ink
+            .is_some()
+            .then(|| er_text_style_attr(&source_label_style));
         let mut row_top = sep_y;
-        for row in &measure.rows {
+        for (index, (row, row_visual)) in measure.rows.iter().zip(&visual.rows).enumerate() {
+            let (attribute_style_attr, label_div_color_prefix, span_style_attr) =
+                if source_fill_owns_row(index) || !row_visual.has_fill {
+                    (title_style_attr.as_str(), title_div_style, title_span)
+                } else {
+                    (
+                        source_style_attr.as_deref().unwrap_or(&title_style_attr),
+                        label_div_color_prefix,
+                        span_style_attr,
+                    )
+                };
             let row_h = row.height.max(1.0) + row_extra_height;
             // erBox top-aligns independently measured cells within the shared row.
             let cell_y = row_top + (measure.text_padding + row_extra_height) / 2.0;
@@ -2205,7 +2307,7 @@ pub fn render_er_diagram_svg_model(
                     r#"<g class="label attribute-type" transform="translate({}, {})" {}><foreignObject width="{}" height="{}"{}>"#,
                     fmt(type_left),
                     fmt(cell_y),
-                    entity_name_style_attr,
+                    attribute_style_attr,
                     fmt(type_w),
                     fmt(type_h),
                     html_label_overflow_attr(allow_html_label_overflow, type_w, type_h),
@@ -2224,7 +2326,7 @@ pub fn render_er_diagram_svg_model(
                     r#"<g class="label attribute-type" transform="translate({}, {})" {}>"#,
                     fmt(type_left),
                     fmt(cell_y),
-                    entity_name_style_attr,
+                    attribute_style_attr,
                 );
                 write_er_svg_box_label(&mut out, &row.type_label);
                 out.push_str("</g>");
@@ -2236,7 +2338,7 @@ pub fn render_er_diagram_svg_model(
                     r#"<g class="label attribute-name" transform="translate({}, {})" {}><foreignObject width="{}" height="{}"{}>"#,
                     fmt(name_left),
                     fmt(cell_y),
-                    entity_name_style_attr,
+                    attribute_style_attr,
                     fmt(name_w),
                     fmt(name_h),
                     html_label_overflow_attr(allow_html_label_overflow, name_w, name_h),
@@ -2255,7 +2357,7 @@ pub fn render_er_diagram_svg_model(
                     r#"<g class="label attribute-name" transform="translate({}, {})" {}>"#,
                     fmt(name_left),
                     fmt(cell_y),
-                    entity_name_style_attr,
+                    attribute_style_attr,
                 );
                 write_er_svg_box_label(&mut out, &row.name_label);
                 out.push_str("</g>");
@@ -2267,7 +2369,7 @@ pub fn render_er_diagram_svg_model(
                     r#"<g class="label attribute-keys" transform="translate({}, {})" {}><foreignObject width="{}" height="{}"{}>"#,
                     fmt(key_left),
                     fmt(cell_y),
-                    entity_name_style_attr,
+                    attribute_style_attr,
                     fmt(keys_w),
                     fmt(keys_h),
                     html_label_overflow_attr(allow_html_label_overflow, keys_w, keys_h),
@@ -2286,7 +2388,7 @@ pub fn render_er_diagram_svg_model(
                     r#"<g class="label attribute-keys" transform="translate({}, {})" {}>"#,
                     fmt(key_left),
                     fmt(cell_y),
-                    entity_name_style_attr,
+                    attribute_style_attr,
                 );
                 write_er_svg_box_label(&mut out, &row.key_label);
                 out.push_str("</g>");
@@ -2298,7 +2400,7 @@ pub fn render_er_diagram_svg_model(
                     r#"<g class="label attribute-comment" transform="translate({}, {})" {}><foreignObject width="{}" height="{}"{}>"#,
                     fmt(comment_left),
                     fmt(cell_y),
-                    entity_name_style_attr,
+                    attribute_style_attr,
                     fmt(comment_w),
                     fmt(comment_h),
                     html_label_overflow_attr(allow_html_label_overflow, comment_w, comment_h),
@@ -2317,7 +2419,7 @@ pub fn render_er_diagram_svg_model(
                     r#"<g class="label attribute-comment" transform="translate({}, {})" {}>"#,
                     fmt(comment_left),
                     fmt(cell_y),
-                    entity_name_style_attr,
+                    attribute_style_attr,
                 );
                 write_er_svg_box_label(&mut out, &row.comment_label);
                 out.push_str("</g>");

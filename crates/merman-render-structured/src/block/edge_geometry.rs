@@ -5,7 +5,7 @@ use merman_render_core::{
     Bounds, LayoutEdge, LayoutPoint, route_types::Marker,
     svg_edge_parity::markers::BaseEdgeMarkerKind,
 };
-use merman_theme_contract::v2::EdgeStyle;
+use merman_theme_contract::v2::{EdgeStyle, MarkerStyle};
 
 use super::BlockShapeGeometry;
 
@@ -26,17 +26,46 @@ pub struct BlockEdgeMarkerGeometry {
 }
 
 impl BlockEdgeMarkerGeometry {
+    pub(super) const POINT_VIEWBOX: f64 = 10.0;
+    pub(super) const POINT_WIDTH: f64 = 8.0;
+    pub(super) const POINT_STROKE: f64 = 1.0;
+
     pub fn from_kind(kind: BaseEdgeMarkerKind) -> Option<Self> {
-        use BaseEdgeMarkerKind::*;
-        // Distances from the shared marker's refX/refY in drawing units. Point markers touch
-        // their clipped viewport tip. Circle and cross markers leave a gap.
-        let (front, depth, half_width): (f64, f64, f64) = match kind {
-            PointStart => (3.6, 4.4, 4.0),
-            PointEnd => (4.0, 4.0, 4.0),
-            CircleStart | CircleEnd => (-1.1, 12.1, 5.5),
-            CrossStart | CrossEnd => (-1.0, 12.0, 5.8),
-            _ => return None,
+        Self::for_kind(kind, MarkerStyle::Classic)
+    }
+
+    #[doc(hidden)]
+    pub fn for_edge(edge: &BlockEdge, start: bool, style: MarkerStyle) -> Option<Self> {
+        let arrow = if start {
+            edge.arrow_type_start.as_deref()
+        } else {
+            edge.arrow_type_end.as_deref()
         };
+        BaseEdgeMarkerKind::from_arrow(arrow, start).and_then(|kind| Self::for_kind(kind, style))
+    }
+
+    pub(super) fn for_kind(kind: BaseEdgeMarkerKind, style: MarkerStyle) -> Option<Self> {
+        use BaseEdgeMarkerKind::*;
+        // Open tips are referenced at the vertex and have a visible rounded stroke outside the
+        // view box. Filled points touch the clipped viewport tip. Circles and crosses leave a gap.
+        let (front, depth, half_width): (f64, f64, f64) =
+            if style == MarkerStyle::Open && matches!(kind, PointStart | PointEnd) {
+                let scale = Self::POINT_WIDTH / Self::POINT_VIEWBOX;
+                let radius = Self::POINT_STROKE / 2.0;
+                (
+                    radius * scale,
+                    (9.0 + radius) * scale,
+                    (4.0 + radius) * scale,
+                )
+            } else {
+                match kind {
+                    PointStart => (3.6, 4.4, 4.0),
+                    PointEnd => (4.0, 4.0, 4.0),
+                    CircleStart | CircleEnd => (-1.1, 12.1, 5.5),
+                    CrossStart | CrossEnd => (-1.0, 12.0, 5.8),
+                    _ => return None,
+                }
+            };
         Some(Self {
             front,
             routing: Marker {
@@ -99,6 +128,23 @@ pub fn block_render_edge_points(
     layout_edge: &LayoutEdge,
     shape_geometries_by_id: &HashMap<&str, &BlockShapeGeometry>,
     style: Option<EdgeStyle>,
+) -> BlockEdgePoints {
+    block_render_marked_edge_points(
+        edge,
+        layout_edge,
+        shape_geometries_by_id,
+        style,
+        MarkerStyle::Classic,
+    )
+}
+
+#[doc(hidden)]
+pub fn block_render_marked_edge_points(
+    edge: &BlockEdge,
+    layout_edge: &LayoutEdge,
+    shape_geometries_by_id: &HashMap<&str, &BlockShapeGeometry>,
+    style: Option<EdgeStyle>,
+    marker_style: MarkerStyle,
 ) -> BlockEdgePoints {
     let data_points = match (
         shape_geometries_by_id.get(edge.start.as_str()),
@@ -178,12 +224,22 @@ pub fn block_render_edge_points(
     let mut rendered_points = data_points.clone();
 
     if rendered_points.len() >= 2 {
-        let start_inset = block_edge_start_marker_inset(edge.arrow_type_start.as_deref());
+        let inset = |start| {
+            if marker_style == MarkerStyle::Open {
+                BlockEdgeMarkerGeometry::for_edge(edge, start, marker_style)
+                    .map_or(0.0, |marker| marker.routing.trim)
+            } else if start {
+                block_edge_start_marker_inset(edge.arrow_type_start.as_deref())
+            } else {
+                block_edge_end_marker_inset(edge.arrow_type_end.as_deref())
+            }
+        };
+        let start_inset = inset(true);
         if start_inset > 0.0 {
             rendered_points[0] =
                 move_point_towards(&rendered_points[0], &rendered_points[1], start_inset);
         }
-        let end_inset = block_edge_end_marker_inset(edge.arrow_type_end.as_deref());
+        let end_inset = inset(false);
         if end_inset > 0.0 {
             let last = rendered_points.len() - 1;
             rendered_points[last] = move_point_towards(

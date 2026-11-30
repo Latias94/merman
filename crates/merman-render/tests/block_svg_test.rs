@@ -85,6 +85,60 @@ fn native_theme_v2_block_preserves_authored_fill_and_marker_references() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_block_adapts_leaf_and_composite_text_to_authored_opaque_fills() {
+    for html in [true, false] {
+        let source = format!(
+            "---\nconfig:\n  layout: shoal\n  htmlLabels: {html}\n---\n\
+            block\nblock:Panel[\"Panel\"]\nDirect[\"Direct\"] Assigned[\"Assigned\"] Explicit[\"Explicit\"] Partial[\"Partial\"]\nend\n\
+            classDef navy fill:#101827;\nclass Assigned navy\n\
+            style Panel fill:#0f172a\nstyle Direct fill:#0f172a\nstyle Explicit fill:#0f172a,color:#fbbf24\n\
+            style Partial fill:#0f172a,fill-opacity:0.2\n",
+        );
+        let svg = render_block_svg_from_text(&source);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        if html {
+            let id = document.root_element().attribute("id").unwrap();
+            let css = block_stylesheet_text(&svg);
+            assert!(css.contains(&format!("#{id} p{{margin:0;}}")));
+            assert!(!css.contains(&format!("#{id} p{{fill:")));
+            assert!(
+                document
+                    .descendants()
+                    .any(|node| node.has_tag_name("p") && node.text() == Some("Direct"))
+            );
+        }
+        let style_of = |id| {
+            let node = document
+                .descendants()
+                .find(|node| node.attribute("data-id") == Some(id))
+                .unwrap();
+            node.descendants().find_map(|child| {
+                if child.has_tag_name(if html { "span" } else { "text" }) {
+                    child.attribute("style")
+                } else {
+                    None
+                }
+            })
+        };
+        let property = if html { "color" } else { "fill" };
+        for id in ["Panel", "Direct", "Assigned"] {
+            let style = style_of(id).unwrap_or_default();
+            assert!(
+                style.contains(&format!("{property}:#FFFFFF !important")),
+                "{id}: {style:?}"
+            );
+        }
+        assert!(
+            style_of("Explicit")
+                .unwrap_or_default()
+                .contains(&format!("{property}:#fbbf24"))
+        );
+        assert!(!style_of("Partial").unwrap_or_default().contains("#FFFFFF"));
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_block_paints_double_circle_opacity_once_and_keeps_definition_ids_unique() {
     let source = r#"---
 config:
@@ -196,6 +250,75 @@ fn shoal_block_honors_native_styles_on_routed_edges() {
     }
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_block_open_arrows_meet_both_outlines() {
+    use kurbo::{BezPath, ParamCurve, Point};
+    use merman_render::theme::BuiltinPreset;
+
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(
+            "---\nconfig: {layout: shoal}\n---\nblock\ncolumns 2\nA[\"Alpha\"] B[\"Beta\"]\nA <--> B\n",
+            ParseOptions::strict(),
+        )
+        .unwrap()
+        .unwrap();
+    for preset in [BuiltinPreset::Paper, BuiltinPreset::Blueprint] {
+        let theme = ThemeCompiler::new().compile_preset(preset, None).unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme))
+            .unwrap();
+        let rendered = family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+        let svg = roxmltree::Document::parse(rendered.svg()).unwrap();
+        let edge = svg
+            .descendants()
+            .find(|node| node.attribute("data-et") == Some("edge"))
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(edge.attribute("data-points").unwrap())
+            .unwrap();
+        let points: Vec<merman_render::model::LayoutPoint> = serde_json::from_slice(&data).unwrap();
+        let path = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+        let tips = [
+            path.segments().next().unwrap().start(),
+            path.segments().last().unwrap().end(),
+        ];
+        for (index, end) in ["start", "end"].into_iter().enumerate() {
+            let attr = format!("marker-{end}");
+            let marker_id = edge
+                .attribute(attr.as_str())
+                .unwrap()
+                .strip_prefix("url(#")
+                .unwrap()
+                .strip_suffix(')')
+                .unwrap();
+            let marker = svg
+                .descendants()
+                .find(|node| node.attribute("id") == Some(marker_id))
+                .unwrap();
+            assert_eq!(marker.attribute("overflow"), Some("visible"));
+            assert_eq!(
+                marker.attribute("refX"),
+                Some(if index == 0 { "0" } else { "10" })
+            );
+            let contact = if index == 0 {
+                points.first()
+            } else {
+                points.last()
+            }
+            .unwrap();
+            assert!(((tips[index] - Point::new(contact.x, contact.y)).hypot() - 0.4).abs() < 1e-6);
+        }
+    }
+}
+
 #[test]
 fn block_digit_prefixed_classes_are_css_identifiers() {
     let svg = render_block_svg_from_text(
@@ -203,6 +326,16 @@ fn block_digit_prefixed_classes_are_css_identifiers() {
     );
     assert!(block_stylesheet_text(&svg).contains(r#".\32 done"#));
     assert!(svg.contains(" 2done"));
+}
+
+#[test]
+fn block_css_width_accepts_a_pixel_length() {
+    let source = "---\nconfig:\n  themeVariables:\n    strokeWidth: '6px'\n---\nblock\nA --> B\n";
+    let svg = render_block_svg_from_text(source);
+    let css = block_stylesheet_text(&svg);
+    assert!(css.contains(".edge-thickness-normal{stroke-width:6px;}"));
+    assert!(css.contains("stroke-width:6px;"));
+    assert!(!css.contains("6pxpx"));
 }
 
 fn independent_block_presentation(

@@ -111,8 +111,12 @@ impl NormalizedFallbackText {
         line: &PlannedHtmlLine,
         base: &ResolvedFallbackTypography,
     ) -> bool {
-        self.line_runs(line)
-            .any(|run| !same_width_style(run.typography, base) || run.typography.fill != base.fill)
+        self.line_runs(line).any(|run| {
+            !same_width_style(run.typography, base)
+                || run.typography.fill != base.fill
+                || run.typography.baseline_shift_px != 0.0
+                || run.typography.text_decoration().is_some()
+        })
     }
 
     pub fn line_box_height(&self, line: &PlannedHtmlLine, default: f64) -> f64 {

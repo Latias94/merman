@@ -175,6 +175,102 @@ pub(crate) struct BlockNodeTerminalBinding {
     pub(crate) div_style_prefix: String,
 }
 
+#[cfg(feature = "layout-shoal")]
+impl BlockNodeTerminalBinding {
+    pub(crate) fn adaptive_ink(
+        &self,
+        default_ink: merman_theme_contract::v2::Color,
+        classes: &[String],
+        definitions: &indexmap::IndexMap<String, merman_model::families::block::BlockClassDef>,
+        work: &OperationWorkMeter,
+    ) -> Result<Option<&'static str>, OperationWorkError> {
+        use merman_render_core::{
+            mermaid_style::{parse_style_declaration, visit_parsed_style_declarations},
+            theme_svg::edge_label_background::{adaptive_text_ink, literal_fill, literal_opacity},
+        };
+
+        let properties = ["fill", "opacity", "fill-opacity"];
+        let mut class_paint = [None; 3];
+        let mut authored_ink = false;
+        work.charge_emit_work(
+            classes
+                .len()
+                .saturating_add(self.text_style.len().div_ceil(32)),
+        )?;
+        visit_parsed_style_declarations(&self.text_style, |style| {
+            authored_ink |= style.property() == "color";
+        });
+        if authored_ink {
+            return Ok(None);
+        }
+        for class in ["node", "flowchart-label"]
+            .into_iter()
+            .chain(classes.is_empty().then_some("default"))
+            .chain(classes.iter().map(String::as_str))
+        {
+            let Some((order, _, definition)) = definitions.get_full(class) else {
+                continue;
+            };
+            for raw in &definition.text_styles {
+                work.charge_emit_work(1 + raw.len().div_ceil(32))?;
+                if parse_style_declaration(raw)
+                    .is_some_and(|style| matches!(style.property(), "color" | "fill" | "all"))
+                {
+                    return Ok(None);
+                }
+            }
+            for raw in &definition.styles {
+                work.charge_emit_work(1 + raw.len().div_ceil(32))?;
+                let Some(style) = parse_style_declaration(raw) else {
+                    continue;
+                };
+                let key = style.property();
+                if matches!(
+                    key,
+                    "color"
+                        | "all"
+                        | "mask"
+                        | "filter"
+                        | "mix-blend-mode"
+                        | "clip-path"
+                        | "transform"
+                ) {
+                    // These rules also reach the SVG/HTML label wrapper or make its surface
+                    // unknown. Preserve the stylesheet's paint in either case.
+                    return Ok(None);
+                }
+                if let Some(slot) = properties.iter().position(|property| *property == key)
+                    && class_paint[slot].is_none_or(|(previous, _)| order >= previous)
+                {
+                    class_paint[slot] = Some((order, style.value()));
+                }
+            }
+        }
+        work.charge_emit_work(self.box_style.len().div_ceil(32))?;
+        let mut paint = class_paint.map(|entry| entry.map(|(_, value)| value));
+        visit_parsed_style_declarations(&self.box_style, |style| {
+            if let Some(slot) = properties
+                .iter()
+                .position(|property| *property == style.property())
+                && (class_paint[slot].is_none() || style.important())
+            {
+                paint[slot] = Some(style.value());
+            }
+        });
+        let [fill, opacity, fill_opacity] = paint;
+        if [opacity, fill_opacity]
+            .into_iter()
+            .flatten()
+            .any(|value| literal_opacity(value) != Some(1.0))
+        {
+            return Ok(None);
+        }
+        Ok(fill
+            .and_then(literal_fill)
+            .and_then(|fill| adaptive_text_ink(fill, default_ink)))
+    }
+}
+
 fn lower(
     styles: &[String],
     classes: &[String],

@@ -16,7 +16,7 @@ use crate::{
 #[cfg(feature = "canonical-edge-paint")]
 use crate::{
     node_geometry::{
-        DoubleCircleGeometry, HexagonGeometry, LeanGeometry, LeanKind, StadiumGeometry,
+        DoubleCircleGeometry, HexagonGeometry, LeanGeometry, LeanKind, StadiumGeometry, contour,
         fork_join_bar,
     },
     theme::FlowchartCompatibilityBinding,
@@ -34,6 +34,7 @@ pub(crate) struct CanonicalSilhouette<'a> {
     pub(crate) compatibility: &'a FlowchartCompatibilityBinding,
     pub(crate) label_size: Size,
     pub(crate) padding: f64,
+    pub(crate) source: Option<&'a merman_model::families::flowchart::FlowNode>,
 }
 
 pub(crate) fn native_node_silhouette(
@@ -55,7 +56,7 @@ pub(crate) fn native_node_silhouette(
     if let Some(geometry) = &canonical
         && !matches!(shape, S::Process | S::RoundedRectangle)
     {
-        return geometry.silhouette(shape, width, height);
+        return geometry.silhouette(shape, node);
     }
     match shape {
         S::Process | S::RoundedRectangle => {
@@ -111,9 +112,10 @@ pub(crate) fn native_node_silhouette(
 
 #[cfg(feature = "canonical-edge-paint")]
 impl CanonicalSilhouette<'_> {
-    fn silhouette(&self, shape: FlowchartShape, width: f64, height: f64) -> Option<BezPath> {
+    fn silhouette(&self, shape: FlowchartShape, node: &LayoutNode) -> Option<BezPath> {
         use FlowchartShape as S;
 
+        let (width, height) = (node.width, node.height);
         let neo = self.compatibility.look.is_neo();
         let hand_drawn = self.compatibility.look.is_hand_drawn();
         let lean = |kind| {
@@ -167,6 +169,39 @@ impl CanonicalSilhouette<'_> {
             S::Person => {
                 PersonGeometry::from_sizes(Size::new(width, height), self.label_size, self.padding)
                     .silhouette(hand_drawn)
+            }
+            S::CrossedCircle | S::FilledCircle | S::FramedCircle | S::SmallCircle => {
+                let radius = if shape == S::CrossedCircle {
+                    crate::node_geometry::CROSSED_CIRCLE_RADIUS
+                } else {
+                    7.0
+                };
+                Some(kurbo::Circle::new((0.0, 0.0), radius).to_path(0.05))
+            }
+            S::CurvedTrapezoid
+            | S::Delay
+            | S::Document
+            | S::Hourglass
+            | S::LightningBolt
+            | S::ManualFile
+            | S::ManualInput
+            | S::NotchedPentagon
+            | S::NotchedRectangle
+            | S::Odd
+            | S::PaperTape
+            | S::StackedDocument
+            | S::StackedRectangle
+            | S::Triangle => {
+                use merman_render_core::graph_layout::contour::Outline;
+                // These bodies use closed polygonal perimeters. Their measured port
+                // contours already carry the painted translations and wave samples.
+                let profile =
+                    contour::from_paint_metrics(self.source?, node, self.padding, neo, None, None)
+                        .ok()?;
+                let Outline::Polygon(points) = profile.outline() else {
+                    return None;
+                };
+                Some(polygon(points, (0.0, 0.0)))
             }
             _ => None,
         }

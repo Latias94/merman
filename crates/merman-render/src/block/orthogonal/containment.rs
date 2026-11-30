@@ -1,7 +1,7 @@
 use super::{
     BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary, BlockShapeGeometry, EdgePlacement,
     HashMap, OperationLayoutWorkControl, Point, Rect, Request, Reservations, Result, SIDES,
-    Terminal, Wall, across_coordinate, contact_work, edge_marker_geometry, knot_point, normal,
+    Terminal, Wall, across_coordinate, contact_work, knot_point, normal,
 };
 
 pub(super) fn ancestry(
@@ -10,7 +10,7 @@ pub(super) fn ancestry(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<[usize; 2]>> {
     work.charge_adapter(model.blocks_flat.len())?;
-    let mut ranges = vec![[0; 2]; bodies.len()];
+    let mut ranges = work.try_filled(bodies.len(), [0; 2])?;
     let Some(root) = model
         .blocks_flat
         .iter()
@@ -20,7 +20,8 @@ pub(super) fn ancestry(
     };
     // The placed model has a validated tree. Entering and leaving each record
     // gives every visible body a preorder interval over its descendants.
-    let mut stack = vec![(root, false)];
+    let mut stack = work.try_vec_with_capacity(model.blocks_flat.len())?;
+    stack.push((root, false));
     let mut next = 0;
     while let Some((index, exit)) = stack.pop() {
         let block = &model.blocks_flat[index];
@@ -88,7 +89,7 @@ pub(super) fn straight(
     let inner = 1 - outer;
     let shapes = placement.bodies.map(|body| &shapes[body as usize]);
     let bounds = placement.bodies.map(|body| bounds[body as usize]);
-    let markers = [true, false].map(|start| edge_marker_geometry(edge, start));
+    let markers = placement.markers(edge);
     let center = Point::new(shapes[inner].allocated.x, shapes[inner].allocated.y);
     let mut nearest: Option<(f64, Request)> = None;
     for side in SIDES {

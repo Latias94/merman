@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use super::super::*;
 use crate::node_body::RoughBacking;
 use crate::shapes::FlowchartShape;
+use crate::style::node::label_over_node_fill;
 use merman_render_core::svg_output::timing::RenderTiming;
 use merman_render_core::theme_svg::edge_label_background::literal_fill;
 
@@ -90,24 +91,6 @@ pub(in crate::svg::render) struct FlowchartNodeLabelState<'a> {
     pub label_type: &'a str,
     pub dx: f64,
     pub dy: f64,
-}
-
-fn label_over_node_fill(shape: Option<FlowchartShape>) -> bool {
-    match shape {
-        Some(FlowchartShape::Bpmn(shape)) => shape == crate::bpmn::BpmnShape::Activity,
-        Some(
-            FlowchartShape::Icon
-            | FlowchartShape::IconCircle
-            | FlowchartShape::IconRounded
-            | FlowchartShape::IconSquare
-            | FlowchartShape::ImageSquare
-            | FlowchartShape::BraceLeft
-            | FlowchartShape::BraceRight
-            | FlowchartShape::Braces,
-        )
-        | None => false,
-        Some(_) => true,
-    }
 }
 
 #[allow(
@@ -232,6 +215,7 @@ pub fn render_flowchart_node(
             compiled_styles,
             match compiled_styles.fill.as_deref() {
                 _ if !over_fill => Some(Color::TRANSPARENT),
+                _ if compiled_styles.resets_paint => None,
                 Some(fill) => literal_fill(fill),
                 None => (canonical_shape == Some(FlowchartShape::Text)
                     && native_fill_style.is_none()
@@ -269,8 +253,15 @@ pub fn render_flowchart_node(
     } else {
         ""
     };
+    let randomness =
+        ctx.rough_shape_randomness("flow.node", node_id, merman_model::OperationPhase::Emit)?;
     let common = FlowchartNodeRenderCommon {
-        geometry: prepare_node_geometry(ctx, node_id, &resolved)?,
+        geometry: prepare_node_geometry(
+            ctx,
+            node_id,
+            &resolved,
+            randomness.as_ref().unwrap_or(&ctx.hand_drawn_seed),
+        )?,
 
         label_emission: &label_emission,
         style,
@@ -341,6 +332,7 @@ fn prepare_node_geometry<'a>(
     ctx: &'a FlowchartRenderCtx<'a>,
     node_id: &'a str,
     resolved: &helpers::ResolvedNodeRenderInfo<'a>,
+    randomness: &'a roughr::core::RoughRandomness,
 ) -> merman_render_core::Result<FlowchartNodeGeometry<'a>> {
     let layout_node = ctx.layout_nodes_by_id.get(node_id).ok_or_else(|| {
         merman_render_core::Error::InvalidModel {
@@ -372,7 +364,7 @@ fn prepare_node_geometry<'a>(
         native_corner_radius: selection.native_radius.map(f64::from),
         source_corner_radii: selection.source_radii,
         configured_corner_radius: selection.configured_radius,
-        hand_drawn_seed: &ctx.hand_drawn_seed,
+        hand_drawn_seed: randomness,
         work_meter: ctx.work_meter,
         source_text_style: prepared.source_text_style.as_ref(),
     })
@@ -391,7 +383,7 @@ pub fn advance_rough_geometry(
     let Some(resolved) = helpers::resolve_node_render_info(ctx, node_id) else {
         return Ok(());
     };
-    let geometry = prepare_node_geometry(ctx, node_id, &resolved)?;
+    let geometry = prepare_node_geometry(ctx, node_id, &resolved, &ctx.hand_drawn_seed)?;
     let mut label = FlowchartNodeLabelState {
         text: if resolved.label_text_is_node_id {
             node_id

@@ -26,7 +26,7 @@ use crate::{
     lane_title::zero_width_lane_title_rows,
     layout_config::{FlowchartConfigView, FlowchartLayoutSettings},
     node_geometry::{
-        NodeLayoutDimensionsRequest, flowchart_node_label_min_width, flowchart_node_svg_width_mode,
+        LabelMinimum, NodeLayoutDimensionsRequest, flowchart_node_svg_width_mode, label_min_width,
         validate_flowchart_node_asset_dimensions,
     },
     projection::{
@@ -59,6 +59,7 @@ pub struct FlowSwimlanePreparation<'a> {
     pub math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
     pub svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
     pub edge_style_plan: &'a FlowchartEdgeStylePlan,
+    pub canonical: bool,
     pub default_lane_id_policy: DefaultLaneIdPolicy,
 }
 
@@ -129,6 +130,7 @@ struct MeasureContext<'a> {
     math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
     direction: SwimlaneDirection,
     settings: &'a FlowchartLayoutSettings,
+    minimum: LabelMinimum,
     title_html_labels: bool,
     svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
     edge_style_plan: &'a FlowchartEdgeStylePlan,
@@ -196,7 +198,7 @@ fn measure_content_node(
     )
     .with_label_min_width(
         label,
-        flowchart_node_label_min_width(label, node.layout_shape.as_deref(), ctx.config),
+        label_min_width(label, node.layout_shape.as_deref(), ctx.config, ctx.minimum),
         None,
     );
 
@@ -434,6 +436,7 @@ pub fn prepare_working_layout(
         math_renderer,
         svg_label_sidecar,
         edge_style_plan,
+        canonical,
         default_lane_id_policy,
     } = preparation;
     let direction = normalize_direction(model.direction.as_deref());
@@ -450,6 +453,13 @@ pub fn prepare_working_layout(
         math_renderer,
         direction,
         settings: &settings,
+        minimum: if canonical {
+            LabelMinimum::Canonical {
+                natural_decision: false,
+            }
+        } else {
+            LabelMinimum::Mermaid
+        },
         title_html_labels: swimlane_title_html_labels,
         svg_label_sidecar,
         edge_style_plan,

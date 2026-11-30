@@ -5,6 +5,7 @@ use merman_model::families::state::{
 use merman_model::presentation::PresentationConfig;
 use std::collections::{BTreeMap, BTreeSet};
 
+use merman_render_core::layout_backend::GraphLayoutBackend;
 use merman_render_core::mermaid_style::{
     CssFontSizeContext, ParsedStyleDeclaration, is_label_style_key, is_safe_css_font_family_value,
     is_supported_css_font_style_value, is_supported_css_font_weight_value, parse_style_declaration,
@@ -205,7 +206,9 @@ pub struct StateNodeStylePlan {
     label_style_attr: String,
     div_style_prefix: String,
     fill_override: Option<String>,
-    composite_fill_opacity: Option<f64>,
+    fill_opacity: Option<f64>,
+    composite_opacity_style_attr: String,
+    has_label_ink: bool,
     stroke_override: Option<String>,
     stroke_width_override: Option<f64>,
     radius_override: Option<f64>,
@@ -248,8 +251,16 @@ impl StateNodeStylePlan {
         self.fill_override.as_deref()
     }
 
-    pub(crate) const fn composite_fill_opacity(&self) -> Option<f64> {
-        self.composite_fill_opacity
+    pub(crate) const fn fill_opacity(&self) -> Option<f64> {
+        self.fill_opacity
+    }
+
+    pub(crate) fn composite_opacity_style_attr(&self) -> &str {
+        &self.composite_opacity_style_attr
+    }
+
+    pub(crate) const fn has_label_ink(&self) -> bool {
+        self.has_label_ink
     }
 
     pub(crate) fn stroke_override(&self) -> Option<&str> {
@@ -309,7 +320,11 @@ impl StateStylePlan {
         Self::prepare(
             model,
             StateCompatibilityPlan::from_value(config),
-            uses_dagre,
+            if uses_dagre {
+                GraphLayoutBackend::Dagre
+            } else {
+                GraphLayoutBackend::Native
+            },
             None,
         )
     }
@@ -321,17 +336,37 @@ impl StateStylePlan {
         native: Option<&FamilyTheme>,
         background: Option<Color>,
     ) -> Self {
+        Self::resolve_for_layout(
+            model,
+            config,
+            if uses_dagre {
+                GraphLayoutBackend::Dagre
+            } else {
+                GraphLayoutBackend::Native
+            },
+            native,
+            background,
+        )
+    }
+
+    pub(super) fn resolve_for_layout(
+        model: &StateDiagramRenderModel,
+        config: &PresentationConfig,
+        backend: GraphLayoutBackend,
+        native: Option<&FamilyTheme>,
+        background: Option<Color>,
+    ) -> Self {
         let compatibility = match native {
             Some(native) => StateCompatibilityPlan::from_native(native, config, background),
             None => StateCompatibilityPlan::from_config(config),
         };
-        Self::prepare(model, compatibility, uses_dagre, native)
+        Self::prepare(model, compatibility, backend, native)
     }
 
     fn prepare(
         model: &StateDiagramRenderModel,
         compatibility: StateCompatibilityPlan,
-        uses_dagre: bool,
+        backend: GraphLayoutBackend,
         native: Option<&FamilyTheme>,
     ) -> Self {
         let base = TextStyle {
@@ -389,11 +424,11 @@ impl StateStylePlan {
             .nodes
             .iter()
             .map(|node| {
-                let plan = prepare_node(node, model, &base, &compatibility, native);
+                let plan = prepare_node(node, model, &base, &compatibility, native, backend);
                 (node.id.clone(), plan)
             })
             .collect();
-        let shadowed_self_loop_edges = if uses_dagre {
+        let shadowed_self_loop_edges = if backend == GraphLayoutBackend::Dagre {
             let hidden_prefixes = hidden_state_prefixes(model);
             shadowed_self_loop_edge_indices(model, &hidden_prefixes)
                 .into_iter()
@@ -464,10 +499,14 @@ fn prepare_node(
     base: &TextStyle,
     compatibility: &StateCompatibilityPlan,
     native: Option<&FamilyTheme>,
+    backend: GraphLayoutBackend,
 ) -> StateNodeStylePlan {
     let kind = StateNodeKind::from_node(node);
     let surface = compatibility.node_shape_surface(node, kind);
     let composite = kind == StateNodeKind::Composite;
+    let shoal_composite =
+        backend == GraphLayoutBackend::Shoal && composite && node.shape != "divider";
+    let shoal_composite_fill = shoal_composite && compatibility.is_hand_drawn();
     let classic_body =
         kind == StateNodeKind::Ordinary && node.shape == "rect" && compatibility.is_classic();
     let mut shape = IndexMap::new();
@@ -501,15 +540,16 @@ fn prepare_node(
     }
 
     let mut apply = |declaration: ParsedStyleDeclaration<'_>, origin: SourceStyle| {
+        let property = declaration.property();
         if composite
             && !matches!(
                 origin,
                 SourceStyle::AssignedClass | SourceStyle::AssignedText
             )
+            && !(shoal_composite && origin == SourceStyle::Inline && is_label_style_key(property))
         {
             return;
         }
-        let property = declaration.property();
         if origin.is_label(property, compatibility) {
             if let Some(group) = &mut group_typography
                 && matches!(
@@ -536,6 +576,8 @@ fn prepare_node(
         } else if origin.can_style_shape(property, compatibility)
             && surface.is_none_or(|surface| {
                 compatibility.source_shape_property_reaches(surface, property)
+                    || shoal_composite_fill
+                        && matches!(property, "fill" | "opacity" | "fill-opacity")
             })
             && ((classic_body && source_compositing_property(property) == "filter")
                 || apply_source_shape_property(
@@ -599,8 +641,23 @@ fn prepare_node(
     let radius_override = radius_override.or_else(|| native.map(|theme| theme.form.radius));
     let label_style_attr = compact_style_attr(&label);
     let div_style_prefix = div_style_prefix(&label);
+    let shape_style_attr = compact_style_attr(&shape);
+    let fill_opacity = node_fill_opacity(&shape);
+    let composite_opacity_style_attr = if shoal_composite {
+        compact_filtered_style_attr(&shape, |property| {
+            ["opacity", "-webkit-opacity", "fill-opacity"]
+                .iter()
+                .any(|&opacity| property.eq_ignore_ascii_case(opacity))
+        })
+    } else {
+        String::new()
+    };
+    if shoal_composite_fill && compatibility.html_labels() {
+        // The group owns opacity for both rough paths in HTML mode.
+        shape.shift_remove("opacity");
+    }
     StateNodeStylePlan {
-        shape_style_attr: compact_style_attr(&shape),
+        shape_style_attr,
         fill_path_style_attr: compact_split_fill_path_style_attr(&shape),
         stroke_path_style_attr: compact_split_stroke_path_style_attr(&shape),
         special_state_inner_fill_path_style_attr: compact_split_fill_path_style_attr(&shape),
@@ -608,11 +665,9 @@ fn prepare_node(
         label_style_attr,
         div_style_prefix,
         fill_override,
-        composite_fill_opacity: if composite && native.is_some() {
-            composite_fill_opacity(&shape)
-        } else {
-            None
-        },
+        fill_opacity,
+        composite_opacity_style_attr,
+        has_label_ink: label.contains_key("color") || label.contains_key("fill"),
         stroke_override,
         stroke_width_override,
         radius_override,
@@ -623,7 +678,7 @@ fn prepare_node(
     }
 }
 
-fn composite_fill_opacity(declarations: &IndexMap<String, EmittedDeclaration>) -> Option<f64> {
+fn node_fill_opacity(declarations: &IndexMap<String, EmittedDeclaration>) -> Option<f64> {
     let opacity = |property| {
         let Some(declaration) = declarations.get(property) else {
             return Some(1.0);

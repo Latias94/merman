@@ -205,10 +205,10 @@ impl StatePreparation<'_> {
     }
 
     fn resolve_style(&self, backend: GraphLayoutBackend) -> StateStylePlan {
-        StateStylePlan::resolve(
+        StateStylePlan::resolve_for_layout(
             self.model,
             self.config,
-            backend == GraphLayoutBackend::Dagre,
+            backend,
             self.native_theme,
             self.canvas_background,
         )

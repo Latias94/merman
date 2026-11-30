@@ -9,8 +9,8 @@ use merman_render_core::{
     Result,
     resources::OperationWorkMeter,
     route_types::{MIN_MARKER_LEAD, Marker, Side},
-    svg_edge_parity::markers::BaseEdgeMarkerKind,
 };
+use merman_theme_contract::v2::MarkerStyle;
 
 use super::{
     BlockCssThemeBinding, BlockEdgeMarkerGeometry, BlockRectangleKind, BlockShapeBoundary,
@@ -113,15 +113,9 @@ fn marker_runway(marker: Marker) -> f64 {
     marker.trim + marker.depth.max(MIN_MARKER_LEAD)
 }
 
-fn routing_markers(edge: &BlockEdge) -> [Marker; 2] {
+fn routing_markers(edge: &BlockEdge, style: MarkerStyle) -> [Marker; 2] {
     [true, false].map(|start| {
-        let arrow = if start {
-            &edge.arrow_type_start
-        } else {
-            &edge.arrow_type_end
-        };
-        BaseEdgeMarkerKind::from_arrow(arrow.as_deref(), start)
-            .and_then(BlockEdgeMarkerGeometry::from_kind)
+        BlockEdgeMarkerGeometry::for_edge(edge, start, style)
             .map(|marker| marker.routing)
             .unwrap_or_default()
     })
@@ -132,6 +126,7 @@ pub(super) struct Spacing {
     pitch: f64,
     margin: f64,
     native_radii: Option<(f64, f64)>,
+    marker_style: MarkerStyle,
 }
 
 impl Spacing {
@@ -140,6 +135,7 @@ impl Spacing {
         edge_spacing: f64,
         css: &BlockCssThemeBinding,
         native_radii: Option<(f64, f64)>,
+        marker_style: MarkerStyle,
     ) -> Self {
         let stroke = css.edge_stroke_width_px.unwrap_or(2.0).max(0.0);
         Self {
@@ -147,6 +143,7 @@ impl Spacing {
             pitch: edge_spacing.max(stroke + 6.0),
             margin: stroke.max(super::SHOAL_CAPTION_OUTSET),
             native_radii,
+            marker_style,
         }
     }
 }
@@ -183,7 +180,16 @@ struct Scope {
     rows: Vec<Row>,
     row_room: Vec<f64>,
     column_end: f64,
+    column_width: f64,
     top_inset: f64,
+}
+
+fn spanned_width(span: f64, unit: f64, padding: f64) -> f64 {
+    if span > 0.0 {
+        span * unit + (span - 1.0) * padding
+    } else {
+        0.0
+    }
 }
 
 impl Scope {
@@ -809,11 +815,12 @@ pub(super) fn place(
     let mut channels = HashMap::new();
     let mut uses = BTreeMap::<Gap, Vec<GapUse>>::new();
     let mut loops = BTreeMap::<usize, LoopDemand>::new();
+    let mut grows_ports = false;
     for edge in measured {
         work.charge(1)?;
         let [a, b] = edge.endpoints;
         let authored = &edges[edge.occurrence];
-        let markers = routing_markers(authored);
+        let markers = routing_markers(authored, spacing.marker_style);
         let [start, end] = markers;
         let marker_width = start.width.max(end.width);
         if a == b {
@@ -880,20 +887,36 @@ pub(super) fn place(
                     caption[gap.axis as usize] + 2.0 * spacing.margin - length,
                 );
             }
-            if has_composite
-                && edge.caption.is_none()
-                && !channel.bypass
-                && channel.caption_run.is_none()
-                && marker_gap > spacing.padding
-            {
-                // A straight exterior run can use the authored gap if only the marker ink fits.
-                // Turn leads and labels use the existing larger channel reservation below.
-                reserve(&mut gaps, channel.gap, marker_gap - channel.room);
+            let collapsed = channel.room <= 0.0
+                || (spacing.padding == 0.0 && channel.room < 2.0 * spacing.margin);
+            if !channel.bypass && channel.caption_run.is_none() && edge.caption.is_none() {
+                // A collapsed straight seam needs room for the markers and a visible shaft.
+                // For an existing composite seam, preserve its width if the marker ink fits.
+                let minimum_gap = if collapsed {
+                    let across = channel.gap.axis.cross();
+                    let span = (marker_width + 2.0 * spacing.margin).max(spacing.pitch);
+                    for node in pair {
+                        let block = &records[node];
+                        let face = [block.width, block.height][across as usize];
+                        let growth = (span.next_up() - face).max(0.0);
+                        let current = &mut grid.cells[node].port_growth[across as usize];
+                        *current = current.max(growth);
+                        grows_ports |= growth > 0.0;
+                    }
+                    marker_gap + 2.0 * spacing.margin
+                } else if has_composite && marker_gap > spacing.padding {
+                    marker_gap
+                } else {
+                    0.0
+                };
+                reserve(&mut gaps, channel.gap, minimum_gap - channel.room);
             }
             uses.entry(channel.gap).or_default().push(GapUse {
                 across: channel.across,
                 room: channel.room,
-                needs_room: channel.bypass || edge.caption.is_some(),
+                needs_room: channel.bypass
+                    || edge.caption.is_some()
+                    || (collapsed && channel.caption_run.is_some()),
                 caption: edge
                     .caption
                     .map_or(0.0, |size| size[channel.gap.axis as usize]),
@@ -905,7 +928,6 @@ pub(super) fn place(
     for (gap, mut uses) in uses {
         reserve(&mut gaps, gap, required_extra(&mut uses, work)?);
     }
-    let mut grows_ports = false;
     for (node, demand) in loops {
         work.charge(1)?;
         let block = &records[node];
@@ -924,10 +946,18 @@ pub(super) fn place(
             ),
             _ => None,
         };
-        let tight_text = (block.label_width > 0.0
-            && body_width - block.label_width < 2.0 * spacing.margin)
-            || (block.label_height > 0.0
-                && body_height - block.label_height < 2.0 * spacing.margin);
+        let tight_text = match shape.boundary {
+            BlockShapeBoundary::Circle { radius, .. } => {
+                let diagonal = block.label_width.hypot(block.label_height);
+                diagonal > 0.0 && radius - diagonal / 2.0 < spacing.margin
+            }
+            _ => [
+                (body_width, block.label_width),
+                (body_height, block.label_height),
+            ]
+            .into_iter()
+            .any(|(body, text)| text > 0.0 && body - text < 2.0 * spacing.margin),
+        };
         // The circumference can fit both marker chords and still leave no clear
         // approach past text at the outline. Repeated rectangular loops also need
         // straight faces for their ordered exterior lanes.
@@ -953,7 +983,9 @@ pub(super) fn place(
             let corner_room = if count == 1 { 0.0 } else { 2.0 * radius };
             let span = demand.ports.span(spacing.margin) + corner_room + spacing.margin;
             let growth = [block.width, block.height].map(|size| (span - size).max(0.0));
-            grid.cells[node].port_growth = growth;
+            for (current, extra) in grid.cells[node].port_growth.iter_mut().zip(growth) {
+                *current = current.max(extra);
+            }
             grows_ports |= growth.into_iter().any(|extra| extra > 0.0);
         }
     }

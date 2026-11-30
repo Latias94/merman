@@ -30,7 +30,7 @@
       "fragment": "crate-overview",
       "source": "docs/rustdoc-src/crate-overview.md",
       "path": "crate-overview.md",
-      "sha256": "56f969e9c3db0d972abcd931bf90c90eb06443f466970c4d7aedd39587f7bc4c"
+      "sha256": "bf4b5afbcc095613bdd796d1ea0dbb49897cedcce92f006f278b99a4cb91763a"
     },
     {
       "fragment": "render-module",

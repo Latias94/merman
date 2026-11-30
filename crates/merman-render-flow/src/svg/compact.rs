@@ -1,6 +1,6 @@
 //! NativeCompact projection of prepared Flowchart paint.
 
-use std::{borrow::Cow, ops::Range};
+use std::ops::Range;
 
 use kurbo::{Rect, Vec2};
 use merman_markup::theme_color::ThemeColor;
@@ -32,7 +32,7 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     graph::FlowchartHierarchyPlan,
-    markers::{FlowchartMarkerBase, flowchart_marker_shape_spec},
+    markers::FlowchartPointMarkerWidth,
     projection::{FlowchartRenderEdge, FlowchartRenderEdgeRef},
 };
 
@@ -42,7 +42,7 @@ use super::edge_geom::LinearPaintedRoute;
 use super::paint::prepare_dagre_linear_edge_route;
 use super::{
     FlowchartSvgModelRequest, FlowchartSvgRoute, FlowchartSvgServices,
-    defs::compact_point_marker,
+    defs::{compact_point_marker, compact_point_viewport},
     edge_fill::FlowchartEdgeFillPlan,
     edge_label_cutout,
     paint::with_flowchart_paint_context_in_phase,
@@ -71,8 +71,6 @@ use nodes::PreparedNodes;
 use order::ProjectionOrder;
 
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
-const END_MARKER: SceneMarkerRef = SceneMarkerRef(0);
-const START_MARKER: SceneMarkerRef = SceneMarkerRef(1);
 const DOTTED_DASH: [f64; 2] = [2.0, 2.0];
 const SVG_DEFAULT_MITER_LIMIT: f64 = 4.0;
 
@@ -353,30 +351,32 @@ struct EdgeSpan {
     tips: [Option<kurbo::Point>; 2],
     stroke_width: f64,
     dotted: bool,
-    start_marker: bool,
-    end_marker: bool,
+    marker_width: FlowchartPointMarkerWidth,
+    marker_diameters: [Option<f64>; 2],
     shaft: Rect,
     caption: Option<Rect>,
 }
 
 struct EdgeMarkers<'a> {
-    style: MarkerStyle,
+    mode: (MarkerStyle, bool),
     commands: [Option<&'a [ScenePathCommand]>; 2],
-    definitions: Cow<'a, [SceneMarker<'a>]>,
-    colors: FxHashMap<([u8; 4], bool), SceneMarkerRef>,
+    base_color: SceneColor,
+    definitions: Vec<SceneMarker<'a>>,
+    variants: FxHashMap<(Option<[u8; 4]>, bool, FlowchartPointMarkerWidth), SceneMarkerRef>,
 }
 
 impl<'a> EdgeMarkers<'a> {
     fn new(
-        style: MarkerStyle,
+        mode: (MarkerStyle, bool),
         commands: [Option<&'a [ScenePathCommand]>; 2],
-        defaults: &'a [SceneMarker<'a>],
+        base_color: SceneColor,
     ) -> Self {
         Self {
-            style,
+            mode,
             commands,
-            definitions: Cow::Borrowed(defaults),
-            colors: FxHashMap::default(),
+            base_color,
+            definitions: Vec::new(),
+            variants: FxHashMap::default(),
         }
     }
 
@@ -384,44 +384,30 @@ impl<'a> EdgeMarkers<'a> {
         &mut self,
         enabled: bool,
         start: bool,
+        width: FlowchartPointMarkerWidth,
         adapted: Option<Color>,
     ) -> Result<Option<SceneMarkerRef>> {
         if !enabled {
             return Ok(None);
         }
-        let fallback = if start { START_MARKER } else { END_MARKER };
-        let Some(color) = adapted else {
-            return Ok(Some(fallback));
-        };
-        let base = self
-            .definitions
-            .get(fallback.0)
-            .ok_or_else(|| invalid("missing compact edge marker"))?;
-        let scene_color = solid_color(color);
-        if base
-            .paint
-            .stroke
-            .is_some_and(|stroke| stroke.color == scene_color)
-        {
-            return Ok(Some(fallback));
-        }
-        let key = (color.channels(), start);
-        if let Some(&marker) = self.colors.get(&key) {
+        let adapted = adapted.filter(|&color| solid_color(color) != self.base_color);
+        let key = (adapted.map(|color| color.channels()), start, width);
+        if let Some(&marker) = self.variants.get(&key) {
             return Ok(Some(marker));
         }
         let marker = SceneMarkerRef(self.definitions.len());
-        self.colors
+        self.variants
             .try_reserve(1)
             .map_err(|_| invalid("compact edge marker capacity"))?;
-        let definitions = self.definitions.to_mut();
-        reserve(definitions, 1)?;
-        definitions.push(compact_point_marker(
-            scene_color,
+        reserve(&mut self.definitions, 1)?;
+        self.definitions.push(compact_point_marker(
+            adapted.map_or(self.base_color, solid_color),
             start,
-            self.style,
+            self.mode,
+            width,
             self.commands[usize::from(start)],
         ));
-        self.colors.insert(key, marker);
+        self.variants.insert(key, marker);
         Ok(Some(marker))
     }
 }
@@ -592,14 +578,9 @@ fn render_scene(
     let node_width = css_width(&ctx.compatibility.stroke_width, meter)?;
     let line_color = resolved_color(&ctx.compatibility.line_color, meter)?;
     let connector_width = css_width(&ctx.compatibility.normal_edge_css_width(), meter)?;
-    let start_viewport =
-        flowchart_marker_shape_spec(FlowchartMarkerBase::PointStart, false).viewport;
-    let start_marker_diameter = (marker_count == 2).then(|| 2.0 * start_viewport.rotation_radius());
-    let end_marker_diameter = (marker_count != 0).then(|| {
-        2.0 * flowchart_marker_shape_spec(FlowchartMarkerBase::PointEnd, false)
-            .viewport
-            .rotation_radius()
-    });
+    let marker_style = ctx.marker_style();
+    let marker_mode = (marker_style, ctx.layout.route_contract.is_canonical_axis());
+    let start_viewport = compact_point_viewport(true, marker_mode, Default::default());
 
     let native_roles = services.native_family_theme.map(|theme| &theme.roles);
     if cluster_count != 0
@@ -793,8 +774,23 @@ fn render_scene(
         } else {
             connector_width
         };
-        let start_marker = edge.edge.start_marker == FlowEdgeMarker::Point;
-        let end_marker = edge.edge.end_marker == FlowEdgeMarker::Point;
+        let marker_width = FlowchartPointMarkerWidth::default();
+        #[cfg(any(feature = "canonical-edge-paint", test))]
+        let marker_width = if marker_mode.1 {
+            ctx.edge_style_plan
+                .point_marker_width_for(edge.key, edge.edge)?
+        } else {
+            marker_width
+        };
+        let marker_diameters = [
+            (true, edge.edge.start_marker),
+            (false, edge.edge.end_marker),
+        ]
+        .map(|(start, marker)| {
+            (marker == FlowEdgeMarker::Point).then(|| {
+                2.0 * compact_point_viewport(start, marker_mode, marker_width).rotation_radius()
+            })
+        });
         let shaft = Rect::new(
             route_bounds.min_x,
             route_bounds.min_y,
@@ -805,13 +801,10 @@ fn render_scene(
         if line_color.alpha > 0.0 {
             let miter_outset = canonicalize_number(stroke_width) / 2.0 * SVG_DEFAULT_MITER_LIMIT;
             let mut ink = shaft.inflate(miter_outset, miter_outset);
-            for (command, diameter) in [
-                (
-                    commands.get(start),
-                    start_marker_diameter.filter(|_| start_marker),
-                ),
-                (commands.last(), end_marker_diameter.filter(|_| end_marker)),
-            ] {
+            for (command, diameter) in [commands.get(start), commands.last()]
+                .into_iter()
+                .zip(marker_diameters)
+            {
                 let Some(diameter) = diameter else {
                     continue;
                 };
@@ -839,17 +832,19 @@ fn render_scene(
             tips,
             stroke_width,
             dotted: edge.edge.stroke_kind == FlowEdgeStroke::Dotted,
-            start_marker,
-            end_marker,
+            marker_width,
+            marker_diameters,
             shaft,
             caption,
         });
     }
-    let windows = if line_color.alpha > 0.0 && edge_label_cutout::applies(ctx, services) {
+    let cuts_edge_labels = edge_label_cutout::applies(ctx, services);
+    let title_cutouts = clusters.title_cutouts();
+    let windows = if line_color.alpha > 0.0 && (cuts_edge_labels || !title_cutouts.is_empty()) {
         captions::shaft_windows(
             &ranges,
             &commands,
-            [start_marker_diameter, end_marker_diameter],
+            (cuts_edge_labels, title_cutouts),
             meter,
             &mut element_count,
         )?
@@ -915,22 +910,15 @@ fn render_scene(
         .view_box()
         .ok_or_else(|| invalid("Flowchart compact viewport has no viewBox"))?;
 
-    let marker_style = ctx
-        .native
-        .map_or(MarkerStyle::Classic, |native| native.form.marker_style);
     let end_commands = arrow_commands(marker_style);
     let start_commands = end_commands
         .filter(|_| marker_count == 2)
         .map(|commands| mirrored_arrow_commands(commands, start_viewport.view_box[0], meter))
         .transpose()?;
-    let defaults = [
-        compact_point_marker(line_color, false, marker_style, end_commands),
-        compact_point_marker(line_color, true, marker_style, start_commands.as_deref()),
-    ];
     let mut markers = EdgeMarkers::new(
-        marker_style,
+        marker_mode,
         [end_commands, start_commands.as_deref()],
-        &defaults[..marker_count],
+        line_color,
     );
     let mut overlays = Vec::new();
     if !clips.is_empty() {
@@ -950,6 +938,8 @@ fn render_scene(
     for (index, edge) in ranges.into_iter().enumerate() {
         let key = ordered_edges[index].key;
         let base = fills.ink(key);
+        let [start_marker, end_marker] = edge.marker_diameters.map(|diameter| diameter.is_some());
+        let width = edge.marker_width;
         let path = ScenePath {
             commands: &commands[edge.commands],
             paint: ScenePaint {
@@ -960,8 +950,8 @@ fn render_scene(
                     dash: edge.dotted.then_some(DOTTED_DASH),
                 }),
             },
-            start_marker: markers.reference(edge.start_marker, true, base)?,
-            end_marker: markers.reference(edge.end_marker, false, base)?,
+            start_marker: markers.reference(start_marker, true, width, base)?,
+            end_marker: markers.reference(end_marker, false, width, base)?,
         };
         let window = windows.get(index).filter(|window| !window.holes.is_empty());
         if !clips.is_empty() {
@@ -972,8 +962,13 @@ fn render_scene(
                 layers.push(SceneEdgeLayer {
                     clip: layer.clip,
                     color: solid_color(layer.color),
-                    start_marker: markers.reference(edge.start_marker, true, Some(layer.color))?,
-                    end_marker: markers.reference(edge.end_marker, false, Some(layer.color))?,
+                    start_marker: markers.reference(
+                        start_marker,
+                        true,
+                        width,
+                        Some(layer.color),
+                    )?,
+                    end_marker: markers.reference(end_marker, false, width, Some(layer.color))?,
                 });
             }
             let elements_per_layer =
@@ -1120,16 +1115,24 @@ mod tests {
     fn shoal_compact_reuses_the_default_marker_for_a_matching_surface_layer() {
         let default = Color::rgb(12, 34, 56);
         let light = Color::rgb(255, 255, 255);
-        let defaults = [false, true].map(|start| {
-            compact_point_marker(solid_color(default), start, MarkerStyle::Classic, None)
-        });
-        let mut markers = EdgeMarkers::new(MarkerStyle::Classic, [None; 2], &defaults);
-        let mut marker = |start, paint| markers.reference(true, start, paint).unwrap().unwrap().0;
+        let mut markers = EdgeMarkers::new(
+            (MarkerStyle::Classic, true),
+            [None; 2],
+            solid_color(default),
+        );
+        let mut marker = |start, paint| {
+            markers
+                .reference(true, start, Default::default(), paint)
+                .unwrap()
+                .unwrap()
+                .0
+        };
         for start in [false, true] {
-            assert_eq!(marker(start, None), usize::from(start));
-            assert_eq!(marker(start, Some(default)), usize::from(start));
-            assert_eq!(marker(start, Some(light)), 2 + usize::from(start));
-            assert_eq!(marker(start, Some(light)), 2 + usize::from(start));
+            let neutral = marker(start, None);
+            assert_eq!(marker(start, Some(default)), neutral);
+            let adapted = marker(start, Some(light));
+            assert_ne!(adapted, neutral);
+            assert_eq!(marker(start, Some(light)), adapted);
         }
         assert_eq!(markers.definitions.len(), 4);
     }

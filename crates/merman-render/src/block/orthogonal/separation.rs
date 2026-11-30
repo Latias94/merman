@@ -1,9 +1,9 @@
-//! Spread long parallel shafts when their bends have room to move.
+//! Recenter orthogonal shafts when their bends have room to move.
 
 use super::{
-    Axis, EdgePlacement, OperationLayoutWorkControl, Point, Rect, Result, RoutePoint, RouteStyle,
-    SolvedRequest, Spacing, Wall, WallSearch, containment, intersects, knot_point, minimum_pitch,
-    parallel_spacing, rect_bounds,
+    Axis, EdgePlacement, ObstacleOwner, OperationLayoutWorkControl, Point, Rect, Result,
+    RoutePoint, RouteStyle, SolvedRequest, Spacing, Wall, WallSearch, containment, intersects,
+    knot_point, minimum_pitch, normal, parallel_spacing, rect_bounds,
 };
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
 use std::ops::ControlFlow;
@@ -40,11 +40,15 @@ impl Leg {
         self.span[1].min(other.span[1]) - self.span[0].max(other.span[0])
     }
 
-    fn coincident_overlap(self, other: Self) -> f64 {
-        if self.axis == other.axis && self.fixed == other.fixed {
-            return self.overlap(other).max(0.0);
+    fn reduces_parallel_clearance(self, original: Self, other: Self, gap: f64) -> bool {
+        let separation = (self.fixed - other.fixed).abs();
+        if self.axis != other.axis || separation >= gap {
+            return false;
         }
-        0.0
+        let overlap = self.overlap(other);
+        overlap > 0.0
+            && (overlap > original.overlap(other)
+                || separation < (original.fixed - other.fixed).abs())
     }
 
     fn meets(self, other: Self) -> bool {
@@ -62,14 +66,14 @@ impl Leg {
 #[derive(Clone, Copy)]
 struct Shaft {
     edge: usize,
-    knot: usize,
+    knots: [usize; 2],
     envelope: Rect,
 }
 
 impl Shaft {
     fn points(self, solved: &[Option<SolvedRequest>]) -> [Point; 2] {
         let points = &solved[self.edge].as_ref().expect("indexed shaft").points;
-        [points[self.knot], points[self.knot + 1]].map(knot_point)
+        self.knots.map(|knot| knot_point(points[knot]))
     }
 }
 
@@ -102,35 +106,48 @@ pub(super) fn separate(
     (frames, bounds): (&[Rect], &[Rect]),
     (style, margin): (RouteStyle, f64),
     work: &mut OperationLayoutWorkControl,
-) -> Result<()> {
+) -> Result<Option<Bvh<Wall>>> {
     let radius = match style {
         RouteStyle::Rounded(radius) => radius,
         RouteStyle::Step | RouteStyle::StepBefore | RouteStyle::StepAfter => 0.0,
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
     let gap = minimum_pitch(margin);
     let pitch = parallel_spacing(margin).max(gap);
+    let node_gap = gap.max(margin + pitch * 0.25);
     // Two rounded corners can consume up to two radii of straight track.
     let minimum_overlap = Spacing::default().corner_clearance;
     work.charge_adapter(solved.len())?;
     if !solved.iter().flatten().any(can_shift) {
-        return Ok(());
+        return Ok(None);
     }
     let mut entries = Vec::new();
     for (edge, route) in solved.iter().enumerate() {
         let Some(route) = route else { continue };
-        for (knot, leg) in route.points.windows(2).enumerate() {
+        let mut start = 0;
+        for end in 1..route.points.len() {
             work.charge_adapter(1)?;
+            let [a, b] = [route.points[start], route.points[end]].map(knot_point);
+            if let Some(&after) = route.points.get(end + 1)
+                && let Some(previous) = Leg::between(a, b)
+                && let Some(next) = Leg::between(b, knot_point(after))
+                && previous.axis == next.axis
+                && previous.overlap(next) == 0.0
+            {
+                // A runway anchor in the middle of a straight leg cannot create or
+                // remove a crossing when another shaft moves past that anchor.
+                continue;
+            }
             entries.push(Shaft {
                 edge,
-                knot,
-                envelope: Rect::from_points(knot_point(leg[0]), knot_point(leg[1]))
-                    .inflate(pitch, pitch),
+                knots: [start, end],
+                envelope: Rect::from_points(a, b).inflate(pitch, pitch),
             });
+            start = end;
         }
     }
     if entries.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     // Each bend can move once along each axis. The original envelopes therefore
     // stay valid while queries read the current coordinates of earlier shifts.
@@ -144,8 +161,8 @@ pub(super) fn separate(
             continue;
         }
         let count = route.points.len();
-        // Keep the physical contacts and both reserved runway anchors fixed.
-        for knot in 2..count - 3 {
+        // A bend can move along a terminal's lead if the full runway survives.
+        for knot in 1..count - 2 {
             work.charge_adapter(1)?;
             let route = solved[edge].as_ref().expect("indexed route");
             let [a, b, c, d] = &route.points[knot - 1..knot + 3] else {
@@ -163,38 +180,9 @@ pub(super) fn separate(
             else {
                 continue;
             };
-            if first.axis == bar.axis
-                || last.axis == bar.axis
-                || bar.span[1] - bar.span[0] < minimum_overlap + 2.0 * radius
-            {
+            if first.axis == bar.axis || last.axis == bar.axis {
                 continue;
             }
-            let area = Rect::from_points(b, c).inflate(gap, gap);
-            if clear(
-                &index,
-                area,
-                |other| {
-                    other.edge != edge
-                        && !same_endpoint(
-                            placement,
-                            solved[other.edge]
-                                .as_ref()
-                                .expect("indexed route")
-                                .request
-                                .placement,
-                        )
-                        && {
-                            let [a, b] = other.points(solved);
-                            Leg::between(a, b).is_some_and(|other| {
-                                bar.visible_overlap(other, radius, gap) >= minimum_overlap
-                            })
-                        }
-                },
-                work,
-            )? {
-                continue;
-            }
-
             let walls = match &wall_index {
                 Some(index) => WallSearch::with_index(walls, index),
                 None => WallSearch::with_index(
@@ -203,12 +191,71 @@ pub(super) fn separate(
                 ),
             }
             .with_exterior(placement, bounds);
-            for offset in [-gap, gap, -pitch, pitch]
-                .into_iter()
-                .take(if gap == pitch { 2 } else { 4 })
+            let other_body = |wall: &Wall| matches!(wall.owner, ObstacleOwner::Node(body) if !placement.bodies.contains(&body));
+            let bar_bounds = Rect::from_points(b, c);
+            let mut blocked = [f64::INFINITY, f64::NEG_INFINITY];
+            walls.clear(
+                bar_bounds,
+                node_gap,
+                |wall| {
+                    if other_body(wall) {
+                        let halo = wall.rect.inflate(node_gap, node_gap);
+                        if intersects(bar_bounds, halo) {
+                            let [lo, hi] = match bar.axis {
+                                Axis::Horizontal => [halo.y0, halo.y1],
+                                Axis::Vertical => [halo.x0, halo.x1],
+                            };
+                            blocked = [blocked[0].min(lo), blocked[1].max(hi)];
+                        }
+                    }
+                    false
+                },
+                work,
+            )?;
+            let near_body = blocked[0] <= blocked[1];
+            if !near_body
+                && (knot < 2
+                    || knot >= count - 3
+                    || bar.span[1] - bar.span[0] < minimum_overlap + 2.0 * radius
+                    || clear(
+                        &index,
+                        bar_bounds.inflate(gap, gap),
+                        |other| {
+                            other.edge != edge
+                                && !same_endpoint(
+                                    placement,
+                                    solved[other.edge]
+                                        .as_ref()
+                                        .expect("indexed route")
+                                        .request
+                                        .placement,
+                                )
+                                && {
+                                    let [a, b] = other.points(solved);
+                                    Leg::between(a, b).is_some_and(|other| {
+                                        bar.visible_overlap(other, radius, gap) >= minimum_overlap
+                                    })
+                                }
+                        },
+                        work,
+                    )?)
             {
-                let fixed = bar.fixed + offset;
-                if fixed == bar.fixed || !fixed.is_finite() {
+                continue;
+            }
+            let mut faces = [blocked[0].next_down(), blocked[1].next_up()];
+            if (faces[0] - bar.fixed).abs() > (faces[1] - bar.fixed).abs() {
+                faces.swap(0, 1);
+            }
+            let offsets = [-gap, gap, -pitch, pitch].map(|offset| bar.fixed + offset);
+            for fixed in faces
+                .into_iter()
+                .filter(|_| near_body)
+                .chain(offsets.into_iter().take(if gap == pitch { 2 } else { 4 }))
+            {
+                if fixed == bar.fixed
+                    || !fixed.is_finite()
+                    || !(offsets[2]..=offsets[3]).contains(&fixed)
+                {
                     continue;
                 }
                 let across = |p: Point| {
@@ -229,14 +276,29 @@ pub(super) fn separate(
                     continue;
                 }
                 let moved = [at(b, bar.axis, fixed), at(c, bar.axis, fixed)];
+                if [knot == 1, knot == count - 3]
+                    .into_iter()
+                    .zip(route.request.ends.iter().zip(moved))
+                    .any(|(terminal, (end, at))| {
+                        terminal && (at - knot_point(end.anchor)).dot(normal(end.direction())) < 0.0
+                    })
+                {
+                    continue;
+                }
                 let swept = Rect::from_points(b, moved[1]);
+                let shifted = Rect::from_points(moved[0], moved[1]);
                 if placement
                     .enclosure()
                     .is_some_and(|body| !containment::encloses(frames[body as usize], swept))
                     || !walls.clear(
                         swept,
-                        margin,
-                        |wall| intersects(swept, wall.rect.inflate(margin, margin)),
+                        node_gap,
+                        |wall| {
+                            intersects(swept, wall.rect.inflate(margin, margin))
+                                || (near_body
+                                    && other_body(wall)
+                                    && intersects(shifted, wall.rect.inflate(node_gap, node_gap)))
+                        },
                         work,
                     )?
                 {
@@ -249,7 +311,8 @@ pub(super) fn separate(
                     &index,
                     swept.inflate(gap, gap),
                     |other| {
-                        if other.edge == edge && other.knot.abs_diff(knot) <= 1 {
+                        let [start, end] = other.knots;
+                        if other.edge == edge && start < knot + 2 && end > knot - 1 {
                             return false;
                         }
                         let [u, v] = other.points(solved);
@@ -260,12 +323,15 @@ pub(super) fn separate(
                             |(i, (trial, original))| {
                                 if other.edge == edge {
                                     let trial_knot = knot - 1 + i;
-                                    return other.knot.abs_diff(trial_knot) > 1 && trial.meets(leg);
+                                    return start != trial_knot + 1
+                                        && end != trial_knot
+                                        && (trial.meets(leg)
+                                            || trial
+                                                .reduces_parallel_clearance(original, leg, gap));
                                 }
                                 let overlap = trial.visible_overlap(leg, radius, gap);
                                 (trial.axis != leg.axis && trial.meets(leg) && !original.meets(leg))
-                                    || trial.coincident_overlap(leg)
-                                        > original.coincident_overlap(leg)
+                                    || trial.reduces_parallel_clearance(original, leg, gap)
                                     || (overlap >= minimum_overlap
                                         && (i == 1
                                             || overlap
@@ -289,11 +355,11 @@ pub(super) fn separate(
             }
         }
     }
-    Ok(())
+    Ok(wall_index)
 }
 
 fn can_shift(route: &SolvedRequest) -> bool {
-    !route.reserved_shaft && route.request.label.is_none() && route.points.len() >= 6
+    !route.reserved_shaft && route.request.label.is_none() && route.points.len() >= 4
 }
 
 fn touches(a: Rect, b: Rect) -> bool {
