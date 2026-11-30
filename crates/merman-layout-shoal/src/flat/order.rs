@@ -3,7 +3,10 @@
 
 mod exterior;
 mod groups;
+mod retained;
 mod retry;
+pub(crate) use retained::LevelOrder;
+pub(super) use retained::Prepared;
 
 use super::{Component, Csr, Expanded, Kind};
 use crate::scratch::{capacity_bytes, clear_reserve};

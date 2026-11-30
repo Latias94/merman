@@ -13,6 +13,7 @@ pub(crate) mod lanes;
 pub(crate) use extras::{BoundaryRoutes, NO_CORRIDOR};
 mod label_place;
 mod order;
+pub(crate) use order::LevelOrder;
 mod pack;
 mod position;
 mod rank;
@@ -705,9 +706,33 @@ fn draw_with_label_gaps(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<(Drawing, Vec<[f64; 2]>)> {
+    let x = position_component(g, c, orientation, graph, options, work)?;
+    route_positioned(g, c, orientation, graph, options, x, work)
+}
+
+fn position_component(
+    g: &mut Expanded,
+    c: &Component,
+    orientation: &acyclic::Orientation,
+    graph: &Graph,
+    options: &Options,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<f64>> {
     let mut x = position::assign(g, c, Some(orientation), graph, options, work)?;
     refine::refine(g, c, orientation, graph, options, &mut x, work)?;
     position::straighten_exterior_lanes(g, c, options, &mut x, work)?;
+    Ok(x)
+}
+
+fn route_positioned(
+    g: &mut Expanded,
+    c: &Component,
+    orientation: &acyclic::Orientation,
+    graph: &Graph,
+    options: &Options,
+    mut x: Vec<f64>,
+    work: &mut Work<'_>,
+) -> LayoutResult<(Drawing, Vec<[f64; 2]>)> {
     let (mut drawing, label_gaps) =
         routing::route_with_label_gaps(g, c, orientation, graph, options, &mut x, None, work)?;
     extras::finish(&mut drawing, g, c, graph, options, work)?;
@@ -729,7 +754,20 @@ fn run_packed(
     fold_at: Option<f64>,
     work: &mut Work<'_>,
 ) -> LayoutResult<(LayoutOutput, bool)> {
+    run_packed_with_order(graph, options, g, detail, fold_at, None, work)
+}
+
+fn run_packed_with_order(
+    graph: &Graph,
+    options: &Options,
+    g: &mut Expanded,
+    detail: crate::LayoutDetail,
+    fold_at: Option<f64>,
+    retained: Option<&mut Option<order::Prepared>>,
+    work: &mut Work<'_>,
+) -> LayoutResult<(LayoutOutput, bool)> {
     let (components, has_editor_hints) = validate::partition(graph, options, false, work)?;
+    let mut retained = retained.filter(|_| components.len() == 1);
     // A hint in a later component can trigger a comparison of the entire drawing.
     let mode = SolveMode {
         fold_at,
@@ -755,7 +793,7 @@ fn run_packed(
         };
         let (solution, folded_component) = match cached {
             Some(solution) => (solution, false),
-            None => solve_component(g, &c, graph, options, local, mode, work)?,
+            None => solve_component(g, &c, graph, options, local, (mode, retained.take()), work)?,
         };
         if cache {
             g.component_cache
@@ -799,30 +837,69 @@ fn solve_component(
     graph: &Graph,
     options: &Options,
     mut local: Options,
-    mode: SolveMode,
+    (mode, retained): (SolveMode, Option<&mut Option<order::Prepared>>),
     work: &mut Work<'_>,
 ) -> LayoutResult<(component_cache::LocalLayout, bool)> {
     let editor_choice = work.editor_choice;
     let mut restored_labels = Vec::new();
     let mut prior_order: Option<order::CaptionOrder> = None;
-    let ranking = expand::Ranking::new(c, &local, work)?;
-    let orientation = &ranking.orientation;
-    let reversed = orientation
-        .reversed
-        .iter()
-        .filter(|&&flipped| flipped)
-        .count();
+    let mut slot = retained;
+    let mut prepared = slot.as_deref_mut().and_then(Option::take);
+    let mut ranking = if let Some(prepared) = &prepared {
+        work.editor_choice |= prepared.rank_editor_choice;
+        None
+    } else {
+        let (ranking, chosen) =
+            work.capture_editor_choice(|work| expand::Ranking::new(c, &local, work))?;
+        work.editor_choice |= chosen;
+        Some((ranking, chosen))
+    };
     loop {
-        expand::build(c, &ranking, graph, &local, (&restored_labels, &[]), work, g)?;
-        let seeded = match prior_order.take() {
-            Some(prior) => prior.restore(g, c.nodes.len(), work)?,
-            None => None,
-        };
-        let crossings = if let Some(seed) = seeded {
-            g.exterior_lanes.clear();
-            order_exterior(g, c, orientation, &local, seed, work)?
+        let positioned = prepared
+            .as_mut()
+            .and_then(|retained| retained.positioned.take());
+        let orientation = if let Some((ranking, _)) = &ranking {
+            expand::build(c, ranking, graph, &local, (&restored_labels, &[]), work, g)?;
+            &ranking.orientation
         } else {
-            order_component(g, c, orientation, graph, &local, work)?
+            &prepared.as_ref().unwrap().orientation
+        };
+        let (crossings, order_choice) = if let Some(retained) = &prepared {
+            (retained.crossings, retained.order_editor_choice)
+        } else {
+            work.capture_editor_choice(|work| {
+                let seeded = match prior_order.take() {
+                    Some(prior) => prior.restore(g, c.nodes.len(), work)?,
+                    None => None,
+                };
+                if let Some(seed) = seeded {
+                    g.exterior_lanes.clear();
+                    order_exterior(g, c, orientation, &local, seed, work)
+                } else {
+                    order_component(g, c, orientation, graph, &local, work)
+                }
+            })?
+        };
+        work.editor_choice |= order_choice;
+        let reversed = orientation
+            .reversed
+            .iter()
+            .filter(|&&flipped| flipped)
+            .count();
+        // Positioning constructs fresh offsets. Keep the authored offsets with the ranks so
+        // a later pass can rerun ordering without using any physical port placements.
+        let (offsets, positioned) = if let Some(positioned) = positioned {
+            (Some(positioned.offsets), Some(positioned.x))
+        } else {
+            (
+                slot.is_some().then(|| {
+                    [
+                        std::mem::take(&mut g.source_offset),
+                        std::mem::take(&mut g.target_offset),
+                    ]
+                }),
+                None,
+            )
         };
         let dummies = g.rank.len() - c.nodes.len();
         let fallbacks = g.direct.iter().filter(|&&direct| direct).count();
@@ -851,8 +928,11 @@ fn solve_component(
                 candidate.reversed,
             ),
             None => {
-                let (drawing, label_gaps) =
-                    draw_with_label_gaps(g, c, orientation, graph, options, work)?;
+                let (drawing, label_gaps) = if let Some(x) = positioned {
+                    route_positioned(g, c, orientation, graph, options, x, work)?
+                } else {
+                    draw_with_label_gaps(g, c, orientation, graph, options, work)?
+                };
                 (drawing, label_gaps, dummies, fallbacks, reversed)
             }
         };
@@ -914,6 +994,24 @@ fn solve_component(
             },
             ..LayoutStats::default()
         };
+        if let Some((slot, [source, target])) = slot.zip(offsets) {
+            g.source_offset = source;
+            g.target_offset = target;
+            let (orientation, rank_editor_choice) = match ranking.take() {
+                Some((ranking, choice)) => (ranking.orientation, choice),
+                None => {
+                    let retained = prepared.take().unwrap();
+                    (retained.orientation, retained.rank_editor_choice)
+                }
+            };
+            *slot = Some(order::Prepared {
+                orientation,
+                rank_editor_choice,
+                crossings,
+                order_editor_choice: order_choice,
+                positioned: None,
+            });
+        }
         return Ok((
             component_cache::LocalLayout {
                 drawing,

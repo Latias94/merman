@@ -116,6 +116,224 @@ fn dense_stitched_tiers_keep_their_captions_inside_the_constrained_work_budget()
     }
 }
 
+fn stitched_member_paths() -> (Graph, Options) {
+    use crate::{Insets, MarkerMetrics, TitlePosition};
+
+    let mut graph = Graph::default();
+    for tier in 0..6 {
+        let mut group = GroupSpec::new(tier);
+        group.padding = Insets {
+            top: 26.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 8.0,
+        };
+        group.title = Some(Size {
+            width: 48.0,
+            height: 21.0,
+        });
+        group.title_position = TitlePosition::TopAuto;
+        graph.groups.push(group);
+        for slot in 0..6 {
+            let id = tier * 6 + slot;
+            let mut node = NodeSpec::new(
+                Size {
+                    width: 152.0,
+                    height: 45.0,
+                },
+                id,
+            );
+            node.parent = Some(GroupId(tier));
+            graph.nodes.push(node);
+        }
+    }
+    let mut add = |from, to, label: Option<f64>| {
+        let mut edge = EdgeSpec::new(NodeId(from).into(), NodeId(to).into());
+        edge.label = label.map(|width| Size {
+            width,
+            height: 21.0,
+        });
+        edge.end_marker = MarkerMetrics {
+            length: 8.0,
+            width: 8.0,
+        };
+        graph.edges.push(edge);
+    };
+    for tier in 0..6 {
+        for slot in 0..5 {
+            add(tier * 6 + slot, tier * 6 + slot + 1, None);
+        }
+    }
+    for slot in 0..6 {
+        for tier in (slot % 2..5).step_by(2) {
+            let next = if tier % 2 != 0 && slot < 5 {
+                slot + 1
+            } else {
+                slot
+            };
+            add(tier * 6 + slot, (tier + 1) * 6 + next, Some(31.22));
+        }
+    }
+    for (from, to) in [
+        (32, 0),
+        (27, 7),
+        (22, 14),
+        (17, 9),
+        (8, 0),
+        (33, 1),
+        (28, 14),
+        (23, 9),
+    ] {
+        add(from, to, Some(21.0));
+    }
+    let mut options = Options::default();
+    options.spacing.node = 50.0;
+    options.spacing.rank = 50.0;
+    (graph, options)
+}
+
+#[test]
+fn stitched_member_paths_settle_the_same_order_with_and_without_redraw_room() {
+    let (graph, options) = stitched_member_paths();
+    let mut scratch = Expanded::default();
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let topology = Topology::new(&graph, &options, &mut work).unwrap();
+    let mut legacy = Prepared::draw(&graph, &options, &topology, &mut scratch, &mut work).unwrap();
+    assert!(legacy.order.independent_first);
+    legacy.order.independent_first = false;
+    legacy.frames = Frames::new(topology.hierarchy.levels.len()).unwrap();
+    let proxy = legacy.order.passes(&graph, &options, &topology).0;
+    let started = work.completed();
+    legacy.drawing = legacy
+        .frames
+        .draw(&proxy, None, &mut scratch, None, &mut work)
+        .unwrap()
+        .unwrap();
+    work.finish().unwrap();
+    legacy.solve_work = work.completed() - started;
+    let expected = legacy
+        .finish(&graph, &options, &topology, &mut scratch, &mut work)
+        .unwrap();
+    let trusted = crate::layout_geometry_with_control(
+        &graph,
+        &options,
+        &mut Default::default(),
+        &mut control,
+    )
+    .unwrap();
+    assert_eq!(trusted, crate::LayoutGeometry::from(expected.output));
+    let constrained = crate::layout_geometry_with_control(
+        &graph,
+        &options,
+        &mut Default::default(),
+        &mut CappedMeter(125_000),
+    )
+    .unwrap();
+    assert_eq!(trusted, constrained);
+}
+
+#[test]
+fn serial_member_paths_keep_a_crossing_free_layout() {
+    use crate::{Insets, MarkerMetrics, TitlePosition};
+
+    let mut graph = Graph::default();
+    for tier in 0..2 {
+        let mut group = GroupSpec::new(tier);
+        group.padding = Insets {
+            top: 26.0,
+            left: 8.0,
+            right: 8.0,
+            bottom: 8.0,
+        };
+        group.title = Some(Size {
+            width: 48.0,
+            height: 21.0,
+        });
+        group.title_position = TitlePosition::TopAuto;
+        graph.groups.push(group);
+    }
+    for id in 0..6 {
+        let mut node = NodeSpec::new(
+            Size {
+                width: 152.0,
+                height: 45.0,
+            },
+            id,
+        );
+        node.parent = Some(GroupId(id / 3));
+        graph.nodes.push(node);
+    }
+    for (from, to) in [(0, 1), (1, 2), (3, 4), (4, 5), (2, 3), (2, 5), (5, 0)] {
+        let mut edge = EdgeSpec::new(NodeId(from).into(), NodeId(to).into());
+        edge.end_marker = MarkerMetrics {
+            length: 8.0,
+            width: 8.0,
+        };
+        edge.label = (from / 3 != to / 3).then_some(Size {
+            width: 21.0,
+            height: 21.0,
+        });
+        graph.edges.push(edge);
+    }
+    let mut options = Options::default();
+    options.spacing.node = 50.0;
+    options.spacing.rank = 50.0;
+
+    let drawing = crate::layout(&graph, &options).unwrap();
+    assert_eq!(drawing.stats.routed_crossings, 0);
+}
+
+#[test]
+fn a_leaf_width_witness_replays_the_full_frame_and_root() {
+    let (graph, mut options) = stitched_member_paths();
+    for max_width in [520.0, 900.0] {
+        options.width_policy = WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: false,
+        };
+        options.packing = crate::PackingPolicy::FitWidth { max_width };
+        let mut scratch = Expanded::default();
+        let mut control = crate::NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let topology = Topology::new(&graph, &options, &mut work).unwrap();
+        let expected =
+            Prepared::draw(&graph, &options, &topology, &mut scratch, &mut work).unwrap();
+        let actual = Prepared::draw_wide(
+            &graph,
+            &options,
+            &topology,
+            &mut scratch,
+            Some(max_width),
+            &mut work,
+        )
+        .unwrap();
+        let actual = match actual {
+            Ok(actual) => {
+                assert_eq!(max_width, 900.0);
+                actual
+            }
+            Err(proof) => {
+                assert_eq!(max_width, 520.0);
+                assert!(proof.bound > max_width && proof.bound <= expected.width());
+                proof
+                    .resume(&graph, &options, &topology, &mut scratch, &mut work)
+                    .unwrap()
+            }
+        };
+        assert_eq!(actual.drawing, expected.drawing);
+        let cold = expected
+            .finish(&graph, &options, &topology, &mut scratch, &mut work)
+            .unwrap();
+        let resumed = actual
+            .finish(&graph, &options, &topology, &mut scratch, &mut work)
+            .unwrap();
+        assert_eq!(resumed.output, cold.output);
+    }
+}
+
 #[test]
 fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels() {
     let mut graph = Graph::default();
@@ -150,6 +368,7 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
         ports: &[],
         ordered_by_editor: false,
         lane_order_cache: None,
+        leaf_order: None,
     };
     let mut updated = keys.clone();
     updated[1] = Some(80.);
