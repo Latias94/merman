@@ -483,7 +483,9 @@ fn turn_down(graph: &mut Graph, options: &Options, work: &mut Work<'_>) -> Layou
             group.direction = Some(Direction::Down);
             continue;
         }
-        if let Some(direction) = group.direction
+        if let Some(direction) = group.width_turn_direction {
+            group.direction = Some(direction);
+        } else if let Some(direction) = group.direction
             && direction.axis() == Axis::Horizontal
         {
             group.direction = Some(if direction == original {
