@@ -157,6 +157,17 @@ fn spreading_a_rounded_shaft_keeps_short_coincident_tracks_clear() {
     let closest_shift = -minimum_pitch(margin);
     for (radius, short) in [
         (10.0, [(30.0, closest_shift), (50.0, closest_shift)]),
+        (
+            10.0,
+            [
+                (30.0, closest_shift.next_up()),
+                (50.0, closest_shift.next_up()),
+            ],
+        ),
+        (
+            10.0,
+            [(30.0, closest_shift + 0.01), (61.0, closest_shift + 0.01)],
+        ),
         (1.0, [(100.0, -4.0), (100.0, -1.0)]),
     ] {
         let mut solved = [

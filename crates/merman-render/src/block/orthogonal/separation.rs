@@ -40,11 +40,15 @@ impl Leg {
         self.span[1].min(other.span[1]) - self.span[0].max(other.span[0])
     }
 
-    fn coincident_overlap(self, other: Self) -> f64 {
-        if self.axis == other.axis && self.fixed == other.fixed {
-            return self.overlap(other).max(0.0);
+    fn reduces_parallel_clearance(self, original: Self, other: Self, gap: f64) -> bool {
+        let separation = (self.fixed - other.fixed).abs();
+        if self.axis != other.axis || separation >= gap {
+            return false;
         }
-        0.0
+        let overlap = self.overlap(other);
+        overlap > 0.0
+            && (overlap > original.overlap(other)
+                || separation < (original.fixed - other.fixed).abs())
     }
 
     fn meets(self, other: Self) -> bool {
@@ -262,15 +266,12 @@ pub(super) fn separate(
                                     let trial_knot = knot - 1 + i;
                                     return other.knot.abs_diff(trial_knot) > 1
                                         && (trial.meets(leg)
-                                            || trial.visible_overlap(leg, 0.0, gap).max(0.0)
-                                                > original
-                                                    .visible_overlap(leg, 0.0, gap)
-                                                    .max(0.0));
+                                            || trial
+                                                .reduces_parallel_clearance(original, leg, gap));
                                 }
                                 let overlap = trial.visible_overlap(leg, radius, gap);
                                 (trial.axis != leg.axis && trial.meets(leg) && !original.meets(leg))
-                                    || trial.coincident_overlap(leg)
-                                        > original.coincident_overlap(leg)
+                                    || trial.reduces_parallel_clearance(original, leg, gap)
                                     || (overlap >= minimum_overlap
                                         && (i == 1
                                             || overlap
