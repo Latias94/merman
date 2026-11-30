@@ -342,7 +342,7 @@ jobs:
             libc: musl
             consumer_image: node:22.0.0-alpine3.19
           - target: win32-x64-msvc
-            runner: windows-2025-vs2026
+            runner: windows-2025
             rust_target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v7.0.1

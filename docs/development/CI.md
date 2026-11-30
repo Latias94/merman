@@ -5,13 +5,15 @@ in the earliest layer that can justify its cost, but it should not be repeated i
 unless that job produces an independently releasable artifact.
 
 Ordinary Linux CI uses the explicit `ubuntu-26.04` and `ubuntu-26.04-arm` labels, which
-[became generally available in September 2026](https://github.com/actions/runner-images/issues/14747).
-Pinning the LTS version keeps runner upgrades intentional. Native artifact builders retain their
-declared compatibility images, including Ubuntu 22.04 for GNU CLI/LSP archives and VS Code runtimes.
-Release and performance workflows keep their existing qualified environments; their migration is
-separate from ordinary CI.
-Actionlint's native label configuration admits the two official 26.04 labels until its built-in
-runner list includes them.
+[became generally available in September 2026](https://github.com/actions/runner-images/issues/14747),
+ordinary Windows CI uses `windows-2025` (following the December 2026 deprecation of
+`windows-2025-vs2026`), and ordinary macOS Apple Silicon CI uses `macos-26`.
+Pinning explicit OS versions keeps runner upgrades intentional. Native GNU artifact builders retain
+their declared compatibility baseline (`ubuntu-24.04` and `ubuntu-24.04-arm`, glibc 2.39, after the
+Ubuntu 22.04 runner deprecation). Release and performance workflows keep their existing qualified
+environments; their macOS migration is separate from ordinary CI.
+Actionlint's native label configuration admits `macos-26`, `ubuntu-26.04`, and `ubuntu-26.04-arm`
+until its built-in runner list includes them.
 
 ## Rust Toolchains
 
@@ -82,7 +84,7 @@ The core, native Node, and SVG/browser owners publish separate same-run results 
   use the uploaded artifacts and run in parallel.
 - A shared native runtime workflow builds each non-Linux complete CLI once when both CLI
   and VS Code are selected. On pull requests and merge-queue runs, it packages and smokes
-  `linux-x64` (`ubuntu-22.04`) while Windows `build-test` validates PowerShell CLI completions;
+  `linux-x64` (`ubuntu-24.04`) while Windows `build-test` validates PowerShell CLI completions;
   `main` pushes, standalone dispatches, and release preflight run all four desktop platforms and
   the three non-Linux CLI analysis/complete profiles;
 - GNU archives and containers run `x86_64-unknown-linux-gnu` on pull requests and both `x86_64`
@@ -127,7 +129,7 @@ The platform owner separates compiler compatibility from Apple SDK integration:
   declarations with the official Swift **5.9.2** Linux compiler, pinned by container digest.
   A temporary module map omits the published map's Darwin imports. This exercises the real
   pre-Swift-6 compiler branches; a new compiler's `-swift-version 5` mode is not a substitute.
-- `apple-uniffi-smoke` runs on `macos-15` with `sccache`. On pull requests and merge-queue runs,
+- `apple-uniffi-smoke` runs on `macos-26` with `sccache`. On pull requests and merge-queue runs,
   it builds the two Apple Silicon smoke slices (`aarch64-apple-darwin` and `aarch64-apple-ios-sim`)
   via `scripts/build-apple-xcframework.sh --smoke-slices`, checks binding freshness and API 7
   rejection, packages a local SwiftPM smoke archive (`--allow-smoke-slices`), and compiles and
