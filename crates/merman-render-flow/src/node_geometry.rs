@@ -7,7 +7,7 @@ use merman_render_core::{Error, LayoutNode, LayoutPoint, Result, text::TextMetri
 use crate::svg_label::FlowchartSvgLabelSidecar;
 
 pub mod brace;
-#[cfg(any(feature = "layout-shoal", test))]
+#[cfg(any(feature = "canonical-edge-paint", test))]
 pub mod contour;
 mod dimensions;
 mod label;
