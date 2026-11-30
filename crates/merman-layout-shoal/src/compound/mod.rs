@@ -677,8 +677,12 @@ impl Prepared {
                 }
                 let level = &hierarchy.levels[id];
                 let nodes = level.items.len() + level.ports.len();
-                work.visit(level.ports.len() + 1)?;
+                work.visit(level.ports.len() + level.items.len() + 1)?;
                 if level.direction == graph.direction
+                    && level
+                        .items
+                        .iter()
+                        .all(|item| matches!(item, Endpoint::Node(_)))
                     && level.ports.iter().any(|&p| topology.sides[p] == upstream)
                     && level.ports.iter().any(|&p| topology.sides[p] == downstream)
                 {

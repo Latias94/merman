@@ -356,6 +356,17 @@ mod tests {
     }
 
     #[test]
+    fn signed_zero_has_one_trail_ordinate() {
+        let segment = OrthoSegment::from_points(
+            crate::Point { x: -0.0, y: -0.0 },
+            crate::Point { x: 4.0, y: 0.0 },
+        )
+        .unwrap();
+        assert_eq!(segment.fixed.to_bits(), 0);
+        assert_eq!(segment.min.to_bits(), 0);
+    }
+
+    #[test]
     fn parallel_clearance_cost_survives_visibility_subdivision() {
         let mut trails = Trails {
             spacing: 32.0,

@@ -1508,11 +1508,10 @@ fn span_obstacles(
         let index = Bvh::build_controlled(
             obstacles
                 .iter()
-                .map(|&(obstacle, _)| obstacle)
-                .filter(|obstacle| obstacle.width > 0.0 && obstacle.height > 0.0)
-                .map(bounds_of)
+                .filter(|(obstacle, _)| obstacle.width > 0.0 && obstacle.height > 0.0)
+                .map(|&(obstacle, guide)| (bounds_of(obstacle), guide))
                 .collect(),
-            |bounds| *bounds,
+            |(bounds, _)| *bounds,
             work,
         )
         .map_err(|error| work.map_shoal_error(error))?;
@@ -1524,22 +1523,43 @@ fn span_obstacles(
         };
         let mut kept = 0;
         for index_in_input in 0..obstacles.len() {
-            let (obstacle, guide) = obstacles[index_in_input];
+            let (obstacle, mut guide) = obstacles[index_in_input];
             let bounds = bounds_of(obstacle);
             let covered = index.visit(|entry| -> Result<_> {
                 work.charge_adapter(1)?;
                 Ok(match entry {
                     BvhEntry::Node(outer) => ControlFlow::Continue(encloses(outer, bounds)),
-                    BvhEntry::Item(&outer) if outer != bounds && encloses(outer, bounds) => {
+                    BvhEntry::Item(&(outer, _)) if outer != bounds && encloses(outer, bounds) => {
                         ControlFlow::Break(())
                     }
                     BvhEntry::Item(_) => ControlFlow::Continue(true),
                 })
             })?;
-            if covered.is_continue() {
-                obstacles[kept] = (obstacle, guide);
-                kept += 1;
+            if covered.is_break() {
+                continue;
             }
+            if !guide {
+                // A retained wall supplies the visibility faces of a guide it subsumes.
+                guide = index
+                    .visit(|entry| -> Result<_> {
+                        work.charge_adapter(1)?;
+                        Ok(match entry {
+                            BvhEntry::Node(outer) => ControlFlow::Continue(
+                                [bounds.x, bounds.y]
+                                    .into_iter()
+                                    .zip([outer.x, outer.y])
+                                    .all(|([a, b], [c, d])| a < d && c < b),
+                            ),
+                            BvhEntry::Item(&(inner, true)) if encloses(bounds, inner) => {
+                                ControlFlow::Break(())
+                            }
+                            BvhEntry::Item(_) => ControlFlow::Continue(true),
+                        })
+                    })?
+                    .is_break();
+            }
+            obstacles[kept] = (obstacle, guide);
+            kept += 1;
         }
         obstacles.truncate(kept);
     }
@@ -2090,7 +2110,7 @@ pub(super) fn prepare(
     };
     let mut label_walls = active_walls(&solved, &captions, false, &mut work)?;
     // Settle shaft positions before measuring caption seats against them.
-    separation::separate(
+    let mut wall_index = separation::separate(
         &mut solved,
         &label_walls,
         (&frames, &bounds),
@@ -2102,7 +2122,7 @@ pub(super) fn prepare(
         work.charge_adapter(route.points.len())?;
         shafts.extend(route.shafts());
     }
-    let mut caption_indexes = None;
+    let mut shaft_index = None;
     work.charge_adapter(placements.len())?;
     for &placement in &placements {
         let occurrence = placement.occurrence;
@@ -2113,12 +2133,13 @@ pub(super) fn prepare(
         let edge = &layout.edges[placement.index];
         if let Some(route) = &solved[occurrence] {
             let Some(label) = &edge.label else { continue };
-            let (wall_index, shaft_index) = match &caption_indexes {
-                Some(indexes) => indexes,
-                None => caption_indexes.insert((
-                    WallSearch::build(&label_walls, &mut work)?,
-                    WallSearch::build(&shafts, &mut work)?,
-                )),
+            let wall_index = match &wall_index {
+                Some(index) => index,
+                None => wall_index.insert(WallSearch::build(&label_walls, &mut work)?),
+            };
+            let shaft_index = match &shaft_index {
+                Some(index) => index,
+                None => shaft_index.insert(WallSearch::build(&shafts, &mut work)?),
             };
             if let Some(caption) = captions::seat_on_route(
                 &route.points,
@@ -2190,7 +2211,8 @@ pub(super) fn prepare(
                 shafts.retain(|shaft| shaft.owner != ObstacleOwner::EdgeLabel(occurrence));
                 shafts.extend(route.shafts());
                 // A successful repair replaces marker walls and shafts within the indexed prefixes.
-                caption_indexes = None;
+                wall_index = None;
+                shaft_index = None;
                 continue;
             }
             solved[occurrence] = draft;

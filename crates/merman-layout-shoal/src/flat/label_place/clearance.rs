@@ -271,14 +271,13 @@ impl Clearance {
         if result.is_break() {
             return Ok(false);
         }
-        let before = work.incurred();
-        let occupied = self
-            .placed
-            .visit_overlaps_with_work(label, work, |_, _| Ok(true))?;
-        let checks = work.incurred() - before;
-        let within_budget = checks <= self.remaining;
-        self.remaining = self.remaining.saturating_sub(checks);
-        Ok(within_budget && !occupied)
+        let blocked = self.placed.visit_overlaps_while(
+            label,
+            work,
+            |work| visit_check(remaining, work),
+            |_, _| Ok(true),
+        )?;
+        Ok(!blocked)
     }
 }
 

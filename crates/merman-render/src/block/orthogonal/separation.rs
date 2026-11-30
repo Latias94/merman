@@ -102,11 +102,11 @@ pub(super) fn separate(
     (frames, bounds): (&[Rect], &[Rect]),
     (style, margin): (RouteStyle, f64),
     work: &mut OperationLayoutWorkControl,
-) -> Result<()> {
+) -> Result<Option<Bvh<Wall>>> {
     let radius = match style {
         RouteStyle::Rounded(radius) => radius,
         RouteStyle::Step | RouteStyle::StepBefore | RouteStyle::StepAfter => 0.0,
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
     let gap = minimum_pitch(margin);
     let pitch = parallel_spacing(margin).max(gap);
@@ -114,7 +114,7 @@ pub(super) fn separate(
     let minimum_overlap = Spacing::default().corner_clearance;
     work.charge_adapter(solved.len())?;
     if !solved.iter().flatten().any(can_shift) {
-        return Ok(());
+        return Ok(None);
     }
     let mut entries = Vec::new();
     for (edge, route) in solved.iter().enumerate() {
@@ -130,7 +130,7 @@ pub(super) fn separate(
         }
     }
     if entries.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     // Each bend can move once along each axis. The original envelopes therefore
     // stay valid while queries read the current coordinates of earlier shifts.
@@ -260,7 +260,12 @@ pub(super) fn separate(
                             |(i, (trial, original))| {
                                 if other.edge == edge {
                                     let trial_knot = knot - 1 + i;
-                                    return other.knot.abs_diff(trial_knot) > 1 && trial.meets(leg);
+                                    return other.knot.abs_diff(trial_knot) > 1
+                                        && (trial.meets(leg)
+                                            || trial.visible_overlap(leg, 0.0, gap).max(0.0)
+                                                > original
+                                                    .visible_overlap(leg, 0.0, gap)
+                                                    .max(0.0));
                                 }
                                 let overlap = trial.visible_overlap(leg, radius, gap);
                                 (trial.axis != leg.axis && trial.meets(leg) && !original.meets(leg))
@@ -289,7 +294,7 @@ pub(super) fn separate(
             }
         }
     }
-    Ok(())
+    Ok(wall_index)
 }
 
 fn can_shift(route: &SolvedRequest) -> bool {

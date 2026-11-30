@@ -195,9 +195,9 @@ impl OrthoSegment {
         let (min, max) = (a.min(b), a.max(b));
         (min < max && [min, max, fixed].into_iter().all(f64::is_finite)).then_some(Self {
             axis,
-            fixed,
-            min,
-            max,
+            fixed: zero(fixed),
+            min: zero(min),
+            max: zero(max),
         })
     }
 }

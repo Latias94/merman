@@ -8,6 +8,27 @@ use merman_render_core::text::DeterministicTextMeasurer;
 use merman_theme_contract::v2::{Appearance, BuiltinPreset, FamilyTheme, ThemeCompiler};
 
 #[test]
+fn a_marker_that_subsumes_a_guide_keeps_its_visibility_role() {
+    let meter = Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    ));
+    let mut work = OperationLayoutWorkControl::new(meter);
+    let guide = Wall {
+        rect: Rect::new(2.0, 3.0, 4.0, 5.0),
+        owner: ObstacleOwner::EdgeLabel(2),
+    };
+    let marker = Wall::marker(
+        Rect::new(0.0, 0.0, 8.0, 8.0),
+        1,
+        0,
+        RoutePoint::new(0.0, 0.0, Axis::Horizontal),
+    );
+    let [guides, blockers] = span_obstacles(&[guide], &[marker], 1.0, &mut work).unwrap();
+    assert_eq!(guides.as_slice(), &[marker.obstacle(0.0)]);
+    assert!(blockers.is_empty());
+}
+
+#[test]
 fn wall_search_checks_halos_and_appended_fallbacks() {
     let meter = Arc::new(OperationWorkMeter::new(
         RenderResourcePolicy::unbounded_for_trusted_input(),

@@ -102,24 +102,29 @@ pub(crate) fn run(
         trial,
         editor_choice,
     } = candidates(graph, options, expanded, detail, work)?;
-    let mut drawing = match drawing {
-        WidthDrawing::Flat(drawing) => Solved::flat(drawing),
+    let (mut drawing, adapted) = match drawing {
+        WidthDrawing::Flat(drawing) => (Solved::flat(drawing), None),
         WidthDrawing::Compound {
             drawing,
             topology,
             adapted,
-        } => drawing.finish(
-            adapted.as_deref().unwrap_or(graph),
-            &trial.options,
-            &topology,
-            expanded,
-            work,
-        )?,
+        } => {
+            let drawing = drawing.finish(
+                adapted.as_deref().unwrap_or(graph),
+                &trial.options,
+                &topology,
+                expanded,
+                work,
+            )?;
+            (drawing, adapted)
+        }
     };
-    // Seam edits stay inside the participating groups and their connecting corridor.
-    // Trial-specific geometry is in the drawing. Endpoint ownership and label and marker sizes
-    // come from the original graph and are shared by all trials.
-    crate::compound::relax_seams(graph, &trial.options, &mut drawing, work)?;
+    crate::compound::relax_seams(
+        adapted.as_deref().unwrap_or(graph),
+        &trial.options,
+        &mut drawing,
+        work,
+    )?;
     work.editor_choice |= editor_choice;
     Ok((drawing, trial))
 }
@@ -178,6 +183,45 @@ fn candidates(
     let mut tight = wrapped;
     tight.spacing.node *= 0.5;
     tight.spacing.rank *= 0.75;
+    let tight_early_turn = WidthTrial {
+        options: Options {
+            group_policy: crate::GroupPolicy {
+                inherit_crossed_direction: false,
+                ..tight.group_policy
+            },
+            ..tight
+        },
+        turned: true,
+        ..original
+    };
+    let try_tight_early_turn = |turned: &Rc<Graph>,
+                                best: &mut WidthSolution,
+                                expanded: &mut Expanded,
+                                work: &mut Work<'_>| {
+        try_narrower(
+            best,
+            solve(
+                Some(turned),
+                &tight_early_turn.options,
+                None,
+                expanded,
+                work,
+            ),
+            tight_early_turn,
+        )?;
+        if fold_wide_ranks && best.drawing.width() > max_width {
+            try_fold(
+                best,
+                turned,
+                tight_early_turn,
+                expanded,
+                max_width,
+                detail,
+                work,
+            )?;
+        }
+        Ok::<(), LayoutError>(())
+    };
     let can_turn = allow_turn
         && max_width < turn_breakpoint
         && matches!(graph.direction, Direction::Right | Direction::Left);
@@ -231,6 +275,9 @@ fn candidates(
                         )?;
                     }
                     if best.drawing.width() < floor {
+                        if best.drawing.width() > max_width {
+                            try_tight_early_turn(&turned, &mut best, expanded, work)?;
+                        }
                         return Ok(best);
                     }
                     early_turned = Some((turned, best));
@@ -338,17 +385,9 @@ fn candidates(
         if candidate.drawing.width() < best.drawing.width() {
             best = candidate;
         }
-        tight.group_policy.inherit_crossed_direction = false;
-        let trial = WidthTrial {
-            options: tight,
-            turned: true,
-            ..original
-        };
-        try_narrower(
-            &mut best,
-            solve(Some(&turned), &tight, None, expanded, work),
-            trial,
-        )?;
+        if best.drawing.width() > max_width {
+            try_tight_early_turn(&turned, &mut best, expanded, work)?;
+        }
         return Ok(best);
     }
 
