@@ -13,7 +13,7 @@ use merman_render::resources::{
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use merman_render::text::{TextMeasurer, TextMetrics, TextStyle};
-use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
 use serde_json::Value;
 
 const WARDLEY_COMPLETE_FEATURE_SOURCE: &str = r#"wardley-beta
@@ -136,6 +136,312 @@ fn element_with_class<'a, 'input>(
         .descendants()
         .find(|node| node.has_tag_name(tag) && has_class(*node, class))
         .unwrap_or_else(|| panic!("missing <{tag}>.{class}"))
+}
+
+fn studio_wardley_session(environment: &RenderEnvironment) -> RenderSession {
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    environment
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap()
+}
+
+fn svg_number(node: roxmltree::Node<'_, '_>, attribute: &str) -> f64 {
+    node.attribute(attribute).unwrap().parse().unwrap()
+}
+
+fn view_box(document: &roxmltree::Document<'_>) -> [f64; 4] {
+    document
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .split_whitespace()
+        .map(|number| number.parse().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+}
+
+#[test]
+fn wardley_coincident_links_keep_the_map_and_their_semantics() {
+    let source = r#"wardley-beta
+title Coincident links
+component A [0.6, 0.4] (build)
+component B [0.6, 0.4]
+component C [0.2, 0.8]
+A +<> B; handoff
+A +> A; internal flow
+B -.-> A; standby
+B +> C
+"#;
+    let environment = RenderEnvironment::deterministic();
+    for session in [
+        environment.begin_session().unwrap(),
+        studio_wardley_session(&environment),
+    ] {
+        let (layout, svg) = render_wardley_with_session(
+            source,
+            serde_json::json!({}),
+            "wardley-coincident",
+            session,
+        );
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        assert_eq!(
+            element_with_class(&document, "text", "wardley-title").text(),
+            Some("Coincident links")
+        );
+        assert_eq!(layout["nodes"].as_array().unwrap().len(), 3);
+        let links = layout["links"].as_array().unwrap();
+        assert_eq!(links.len(), 4);
+        assert_eq!(links[0]["source"], "A");
+        assert_eq!(links[0]["target"], "B");
+        assert_eq!(
+            links[0]["markers"],
+            serde_json::json!({"start": true, "end": true})
+        );
+        assert_eq!(links[1]["source"], "A");
+        assert_eq!(links[1]["target"], "A");
+        assert_eq!(
+            links[1]["markers"],
+            serde_json::json!({"start": false, "end": true})
+        );
+        assert_eq!(links[2]["dashed"], true);
+        for link in &links[..3] {
+            let line = &link["line"];
+            assert!(line["x1"].as_f64().unwrap().is_finite());
+            assert!(line["y1"].as_f64().unwrap().is_finite());
+            assert_eq!(line["x1"], line["x2"]);
+            assert_eq!(line["y1"], line["y2"]);
+        }
+        let visible_links: Vec<_> = document
+            .descendants()
+            .filter(|node| has_class(*node, "wardley-link"))
+            .collect();
+        assert_eq!(visible_links.len(), 1);
+        assert_eq!(
+            visible_links[0].attribute("marker-end"),
+            Some("url(#link-arrow-end-wardley-coincident)")
+        );
+        let labels: Vec<_> = document
+            .descendants()
+            .filter(|node| has_class(*node, "wardley-link-label"))
+            .map(|label| {
+                assert!(svg_number(label, "x").is_finite());
+                assert!(svg_number(label, "y").is_finite());
+                label.text().unwrap()
+            })
+            .collect();
+        assert_eq!(labels, ["handoff", "internal flow", "standby"]);
+    }
+}
+
+#[test]
+fn wardley_native_places_an_implicit_annotation_legend_and_classic_keeps_opt_in() {
+    let source = r#"wardley-beta
+title Annotation descriptions
+component API [0.6, 0.4]
+annotation 5,[0.2, 0.9] "Later decision"
+annotation 2,[0.8, 0.1] "First decision"
+annotation 3,[0.5, 0.5] ""
+"#;
+    let config = serde_json::json!({});
+    let classic = render_wardley(source, config.clone(), "wardley-classic-annotations");
+    let classic = roxmltree::Document::parse(&classic).unwrap();
+    assert!(
+        !classic
+            .descendants()
+            .any(|node| has_class(node, "wardley-annotations-box"))
+    );
+    let annotation_points = |document: &roxmltree::Document<'_>| {
+        document
+            .descendants()
+            .filter(|node| has_class(*node, "wardley-annotation"))
+            .count()
+    };
+    assert_eq!(annotation_points(&classic), 3);
+    let environment = RenderEnvironment::deterministic();
+    let (layout, svg) = render_wardley_with_session(
+        source,
+        config,
+        "wardley-implicit-legend",
+        studio_wardley_session(&environment),
+    );
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    assert_eq!(annotation_points(&doc), 3);
+    let legend = element_with_class(&doc, "g", "wardley-annotations-box");
+    let rect = legend.first_element_child().unwrap();
+    let texts: Vec<_> = legend
+        .children()
+        .filter(|node| node.has_tag_name("text"))
+        .map(|node| node.text().unwrap())
+        .collect();
+    assert_eq!(texts, ["2. First decision", "5. Later decision"]);
+    let box_bottom = svg_number(rect, "y") + svg_number(rect, "height");
+    let [_, min_y, _, height] = view_box(&doc);
+    let map_height = layout["height"].as_f64().unwrap();
+    assert_eq!(map_height, 600.0);
+    assert!(svg_number(rect, "y") > map_height);
+    assert!(box_bottom < min_y + height);
+}
+
+#[derive(Debug)]
+struct WardleyLabelMeasurer;
+
+impl TextMeasurer for WardleyLabelMeasurer {
+    fn measure(&self, text: &str, _style: &TextStyle) -> TextMetrics {
+        TextMetrics {
+            width: text.chars().count() as f64 * 8.0,
+            height: 14.0,
+            line_count: 1,
+        }
+    }
+}
+
+#[test]
+fn wardley_native_avoids_automatic_label_collisions_and_includes_authored_overflow() {
+    let source = r#"wardley-beta
+title Fixed coordinates
+size [400, 260]
+component "First nearby component" [0.60, 0.30]
+component "Second nearby component" [0.59, 0.31]
+component "Explicit left label" [0.85, 0.0] label [-150, 0]
+note "Right note extends beyond the authored canvas" [0.40, 1.0]
+"#;
+    let environment = RenderEnvironment::deterministic().with_text_measurement_policy(
+        TextMeasurementPolicy::uniform(TextMeasurementProfile::new(
+            TextMeasurementProfileIdentity::new(
+                MeasurementProfileId::new("test.wardley-label-geometry").unwrap(),
+                "test",
+            )
+            .unwrap(),
+            Arc::new(WardleyLabelMeasurer),
+        )),
+    );
+    let config = serde_json::json!({});
+    let (classic, classic_svg) = render_wardley_with_session(
+        source,
+        config.clone(),
+        "wardley-classic-labels",
+        environment.begin_session().unwrap(),
+    );
+    let (native, native_svg) = render_wardley_with_session(
+        source,
+        config,
+        "wardley-native-labels",
+        studio_wardley_session(&environment),
+    );
+    let classic_doc = roxmltree::Document::parse(&classic_svg).unwrap();
+    let native_doc = roxmltree::Document::parse(&native_svg).unwrap();
+    let labels_overlap = |doc: &roxmltree::Document<'_>| {
+        let labels: Vec<_> = doc
+            .descendants()
+            .filter(|node| has_class(*node, "wardley-node-label"))
+            .collect();
+        let a = labels[0];
+        let b = labels[1];
+        let right = |label: roxmltree::Node<'_, '_>| {
+            svg_number(label, "x") + label.text().unwrap().len() as f64 * 8.0
+        };
+        svg_number(a, "x") < right(b)
+            && svg_number(b, "x") < right(a)
+            && (svg_number(a, "y") - svg_number(b, "y")).abs() < 14.0
+    };
+    assert!(labels_overlap(&classic_doc));
+    assert!(!labels_overlap(&native_doc));
+    for index in 0..3 {
+        assert_eq!(
+            native["nodes"][index]["position"],
+            classic["nodes"][index]["position"]
+        );
+    }
+    for axis in ["x", "y"] {
+        assert_eq!(
+            native["nodes"][2]["label_layout"][axis],
+            classic["nodes"][2]["label_layout"][axis]
+        );
+        assert_eq!(
+            native["notes"][0]["text"][axis],
+            classic["notes"][0]["text"][axis]
+        );
+    }
+    assert_eq!(view_box(&classic_doc), [0.0, 0.0, 400.0, 260.0]);
+    let [min_x, _, width, _] = view_box(&native_doc);
+    assert!(min_x < -102.0, "authored label at x=-102 must be visible");
+    let note = element_with_class(&native_doc, "g", "wardley-notes")
+        .first_element_child()
+        .unwrap();
+    assert!(min_x + width > svg_number(note, "x") + note.text().unwrap().len() as f64 * 8.0);
+}
+
+#[test]
+fn wardley_native_separates_rotated_link_labels_without_moving_the_links() {
+    let source = r#"wardley-beta
+component A [0.8, 0.2]
+component B [0.3, 0.8]
+A -> B; first flow
+A -> B; second flow
+"#;
+    let environment = RenderEnvironment::deterministic();
+    let config = serde_json::json!({});
+    let (classic, _) = render_wardley_with_session(
+        source,
+        config.clone(),
+        "wardley-classic-link-labels",
+        environment.begin_session().unwrap(),
+    );
+    let (native, _) = render_wardley_with_session(
+        source,
+        config,
+        "wardley-native-link-labels",
+        studio_wardley_session(&environment),
+    );
+    let label = |layout: &Value, i: usize| layout["links"][i]["label"].clone();
+    assert_eq!(label(&classic, 0)["x"], label(&classic, 1)["x"]);
+    assert_eq!(label(&classic, 0)["y"], label(&classic, 1)["y"]);
+    let first = label(&native, 0);
+    let second = label(&native, 1);
+    assert_ne!(first["x"], second["x"]);
+    assert_ne!(first["y"], second["y"]);
+    for i in 0..2 {
+        assert_eq!(native["links"][i]["line"], classic["links"][i]["line"]);
+        let placed = label(&native, i);
+        assert_eq!(
+            placed["rotation"]["degrees"],
+            label(&classic, i)["rotation"]["degrees"]
+        );
+        assert_eq!(placed["rotation"]["cx"], placed["x"]);
+        assert_eq!(placed["rotation"]["cy"], placed["y"]);
+    }
+}
+
+#[test]
+fn wardley_native_viewport_includes_an_oversize_authored_legend() {
+    let source = r#"wardley-beta
+size [320, 240]
+component API [0.6, 0.4]
+annotations [0.2, 0.8]
+annotation 1,[0.8, 0.1] "A long description at the far side of a small authored canvas"
+"#;
+    let environment = RenderEnvironment::deterministic();
+    let (layout, svg) = render_wardley_with_session(
+        source,
+        serde_json::json!({}),
+        "wardley-oversize-legend",
+        studio_wardley_session(&environment),
+    );
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let legend = element_with_class(&doc, "g", "wardley-annotations-box");
+    let rect = legend.first_element_child().unwrap();
+    let [min_x, _, width, _] = view_box(&doc);
+    assert_eq!(layout["width"], 320.0);
+    assert_eq!(
+        svg_number(rect, "x"),
+        48.0,
+        "explicit box still clamps to the plot margin"
+    );
+    assert!((svg_number(rect, "y") + svg_number(rect, "height") - 192.0).abs() < 1e-9);
+    assert!(min_x + width > svg_number(rect, "x") + svg_number(rect, "width"));
 }
 
 #[test]
@@ -619,8 +925,7 @@ impl WardleyFontProbeMeasurer {
 }
 
 impl TextMeasurer for WardleyFontProbeMeasurer {
-    fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
-        self.assert_style(style);
+    fn measure(&self, text: &str, _style: &TextStyle) -> TextMetrics {
         TextMetrics {
             width: text.chars().count() as f64 * 10.0,
             height: 17.0,
@@ -633,8 +938,10 @@ impl TextMeasurer for WardleyFontProbeMeasurer {
         123.0
     }
 
-    fn measure_svg_raw_text_bbox_height_px(&self, _text: &str, style: &TextStyle) -> f64 {
-        self.assert_style(style);
+    fn measure_svg_raw_text_bbox_height_px(&self, text: &str, style: &TextStyle) -> f64 {
+        if text.ends_with("Font winner") {
+            self.assert_style(style);
+        }
         17.0
     }
 }

@@ -8,6 +8,7 @@ use merman_render_core::{
 use merman_theme_contract::v2::FamilyTheme;
 
 mod font_size;
+mod geometry;
 mod layout;
 mod model;
 mod svg;
@@ -42,30 +43,34 @@ pub fn prepare_wardley_diagram(
 ) -> Result<(WardleyDiagramLayout, WardleyStyle)> {
     let style = WardleyStyle::resolve(config, native);
     let mut annotation_style = None;
-    let layout = layout_wardley_diagram_typed(
+    let mut measure_annotation = |text: &str, font_size, measurement| {
+        let text_style = annotation_style.get_or_insert_with(|| TextStyle {
+            font_family: Some(style.font_family_css().to_owned()),
+            font_size,
+            font_weight: style
+                .native_font_weight(theme::WardleyTextRole::AnnotationBoxLine)
+                .map(|weight| weight.to_string()),
+            font_style: None,
+        });
+        match measurement {
+            WardleyAnnotationMeasurement::ComputedLength => {
+                measurer.measure_svg_text_computed_length_px(text, text_style)
+            }
+            WardleyAnnotationMeasurement::RawBboxHeight => {
+                measurer.measure_svg_raw_text_bbox_height_px(text, text_style)
+            }
+        }
+    };
+    let mut layout = layout_wardley_diagram_typed(
         model,
         diagram_title,
         config.as_value(),
         style.layout_overrides(),
-        |text, font_size, measurement| {
-            let text_style = annotation_style.get_or_insert_with(|| TextStyle {
-                font_family: Some(style.font_family_css().to_owned()),
-                font_size,
-                font_weight: style
-                    .native_font_weight(theme::WardleyTextRole::AnnotationBoxLine)
-                    .map(|weight| weight.to_string()),
-                font_style: None,
-            });
-            match measurement {
-                WardleyAnnotationMeasurement::ComputedLength => {
-                    measurer.measure_svg_text_computed_length_px(text, text_style)
-                }
-                WardleyAnnotationMeasurement::RawBboxHeight => {
-                    measurer.measure_svg_raw_text_bbox_height_px(text, text_style)
-                }
-            }
-        },
+        &mut measure_annotation,
     )?;
+    if style.is_native() {
+        geometry::fit_native_geometry(model, &mut layout, &style, measurer, measure_annotation);
+    }
     Ok((layout, style))
 }
 

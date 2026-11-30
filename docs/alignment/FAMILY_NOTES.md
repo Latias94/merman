@@ -1093,9 +1093,22 @@ Owners: [Tree View parser](../../crates/merman-core-structured/src/tree_view.rs)
 
 ## Wardley
 
-Annotation sizing uses distinct text-length and bbox measurements from the operation's measurer.
-Coincident link endpoints are rejected instead of emitting upstream non-finite geometry. Browser
-font differences remain measurement diagnostics, not a fixture-specific layout rule.
+Links between coincident projected endpoints retain their source, target, dash and flow data in
+the layout. SVG omits the zero-length stroke and its markers and keeps any authored link label
+horizontal near the shared point. The pinned renderer divides by the distance when clipping
+links and placing their labels. [Mermaid link geometry](https://github.com/mermaid-js/mermaid/blob/9f93a44a36e46a36b1379f9de72fb1ee5684ee3f/packages/mermaid/src/diagrams/wardley/wardleyRenderer.ts#L384-L530)
+
+Mermaid theme rendering uses the configured or authored canvas as its viewBox, applies fixed
+label offsets, and requires `annotations [x,y]` to show the legend. Numbered annotation points
+appear with or without that directive. [Canvas](https://github.com/mermaid-js/mermaid/blob/9f93a44a36e46a36b1379f9de72fb1ee5684ee3f/packages/mermaid/src/diagrams/wardley/wardleyRenderer.ts#L80-L88) · [Label offsets](https://github.com/mermaid-js/mermaid/blob/9f93a44a36e46a36b1379f9de72fb1ee5684ee3f/packages/mermaid/src/diagrams/wardley/wardleyRenderer.ts#L779-L823) · [Annotation box](https://github.com/mermaid-js/mermaid/blob/9f93a44a36e46a36b1379f9de72fb1ee5684ee3f/packages/mermaid/src/diagrams/wardley/wardleyRenderer.ts#L825-L955)
+
+Native themes place the default annotation legend below the map when any annotation has text.
+The legend uses the same text-length and bbox measurements and stable numbering as an explicitly
+positioned box. Native layout tries nearby positions for automatic component and link labels
+against measured labels and symbols. Explicit offsets, anchor and note positions, and coordinate
+projection still follow the source. The native SVG viewBox expands around measured text and the
+legend when needed. Crowded maps may retain overlaps where local placement is exhausted, and
+CSS-dependent font sizes and browser-specific text bounds can limit measurement accuracy.
 
 Annotation numbers retain the grammar's binary64 conversion instead of saturating to `u64`.
 Point and annotation-box labels use JavaScript Number text, and numeric box sorting remains stable

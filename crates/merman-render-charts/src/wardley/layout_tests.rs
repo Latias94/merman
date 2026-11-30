@@ -376,9 +376,9 @@ fn links_clip_endpoints_place_readable_labels_and_precompute_flow_markers() {
 }
 
 #[test]
-fn zero_distance_links_are_rejected_instead_of_serializing_nan() {
+fn nonfinite_link_endpoints_are_rejected_instead_of_serializing_nan() {
     let model = WardleyDiagramModel {
-        nodes: vec![node("a", 50.0, 50.0), node("b", 50.0, 50.0)],
+        nodes: vec![node("a", 50.0, 50.0), node("b", f64::INFINITY, 50.0)],
         links: vec![WardleyLink {
             source: "a".into(),
             target: "b".into(),
@@ -389,10 +389,9 @@ fn zero_distance_links_are_rejected_instead_of_serializing_nan() {
         ..Default::default()
     };
     let error = layout_wardley_diagram_typed(&model, None, &json!({}), &PrimitiveProbe::default())
-        .expect_err("coincident link endpoints must fail");
-    assert!(matches!(error, Error::InvalidModel { .. }));
-    assert!(error.to_string().contains("a"));
-    assert!(error.to_string().contains("b"));
+        .expect_err("non-finite link endpoints must fail");
+    assert!(matches!(error, Error::InvalidModel { message }
+        if message == "wardley link `a` -> `b` has non-finite projected endpoints"));
 }
 
 #[test]

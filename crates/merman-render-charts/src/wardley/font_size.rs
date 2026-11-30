@@ -21,7 +21,7 @@ pub(super) struct WardleyFontSizes {
 #[derive(Debug)]
 pub(super) struct WardleyFontSize {
     pub(super) css: String,
-    used_px: Option<f64>,
+    pub(super) used_px: Option<f64>,
 }
 
 impl WardleyFontSize {
