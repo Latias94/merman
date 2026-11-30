@@ -14,8 +14,11 @@ use merman_render::theme::{NativeTheme, ThemeCompiler};
 use serde_json::json;
 
 fn render_mindmap_svg_from_text(text: &str, diagram_id: &str) -> String {
+    render_mindmap_svg_with_engine(&MermaidEngine::new(), text, diagram_id)
+}
+
+fn render_mindmap_svg_with_engine(engine: &MermaidEngine, text: &str, diagram_id: &str) -> String {
     let session = RenderEnvironment::deterministic().begin_session().unwrap();
-    let engine = MermaidEngine::new();
     let parsed = engine
         .parse_diagram_for_render_model_sync(text, ParseOptions::default())
         .expect("parse ok")
@@ -302,25 +305,30 @@ fn mindmap_configured_root_font_sizes_html_measurement_and_terminal_geometry() {
 
 #[test]
 fn mindmap_html_recovery_and_policy_removal_share_layout_and_emitted_geometry() {
+    let default_engine = MermaidEngine::new();
+    let policy_engine = MermaidEngine::new().with_site_config(
+        merman_core::presentation::SourcePresentationConfig::from_value(json!({
+            "dompurifyConfig": { "FORBID_TAGS": ["strong"], "KEEP_CONTENT": false }
+        })),
+    );
     let mut layouts = vec!["tidy-tree", "dagre", "swimlane"];
     if cfg!(feature = "layout-elk") {
         layouts.push("elk");
     }
     for layout in layouts {
-        for (label, policy) in [
-            ("Alpha</div>Beta", ""),
-            (
-                "Alpha<strong>removed</strong>Beta",
-                "  dompurifyConfig:\n    FORBID_TAGS: [strong]\n    KEEP_CONTENT: false\n",
-            ),
+        for (label, engine) in [
+            ("Alpha</div>Beta", &default_engine),
+            ("Alpha<strong>removed</strong>Beta", &policy_engine),
         ] {
             let source = |label: &str| {
                 format!(
-                    "---\nconfig:\n  layout: {layout}\n  securityLevel: loose\n{policy}---\nmindmap\n  root[\"{label}\"]\n    child[Child]\n"
+                    "---\nconfig:\n  layout: {layout}\n  securityLevel: loose\n---\nmindmap\n  root[\"{label}\"]\n    child[Child]\n"
                 )
             };
-            let recovered = render_mindmap_svg_from_text(&source(label), "recovered-mindmap");
-            let expected = render_mindmap_svg_from_text(&source("AlphaBeta"), "recovered-mindmap");
+            let recovered =
+                render_mindmap_svg_with_engine(engine, &source(label), "recovered-mindmap");
+            let expected =
+                render_mindmap_svg_with_engine(engine, &source("AlphaBeta"), "recovered-mindmap");
             assert_eq!(
                 recovered, expected,
                 "layout and emission must both consume the final recovered label for {label:?}, {layout}"
