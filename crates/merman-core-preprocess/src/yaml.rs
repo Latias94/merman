@@ -1237,7 +1237,7 @@ impl YamlValueBuilder {
             JsonTask::Visit(root),
             &mut output,
             *remaining_bytes,
-            self.max_nesting_depth,
+            self.max_nesting_depth.saturating_add(1),
             control,
         )? {
             return Ok(None);
@@ -1796,8 +1796,13 @@ fn yaml_nonfinite_number(raw: &str) -> Option<YamlNonfiniteNumber> {
 }
 
 fn scalar_to_value(raw: &str, style: ScalarStyle, tag: Option<&Tag>) -> Result<Value, String> {
-    if let Some(core_suffix) = tag.and_then(Tag::core_suffix) {
-        return scalar_to_tagged_value(raw, core_suffix);
+    if let Some(tag) = tag {
+        if let Some(core_suffix) = tag.core_suffix() {
+            return scalar_to_tagged_value(raw, core_suffix);
+        }
+        if tag.parts() == ("", "!") {
+            return Ok(Value::String(raw.to_owned()));
+        }
     }
 
     if style != ScalarStyle::Plain {
@@ -1882,8 +1887,10 @@ fn parse_yaml_int(raw: &str) -> Option<Number> {
 
 fn parse_yaml_float(raw: &str) -> Option<Number> {
     let body = raw.strip_prefix(['-', '+']).unwrap_or(raw);
-    if body.is_empty() || !is_yaml_float_body(body) {
-        return None;
+    match body.as_bytes().first()? {
+        b'0'..=b'9' => {}
+        b'.' if body.len() == raw.len() => {}
+        _ => return None,
     }
 
     Number::from_f64(raw.parse().ok()?)
@@ -1924,53 +1931,6 @@ fn parse_nondecimal_int(digits: &str, radix: u32, negative: bool) -> Option<Numb
     }
 }
 
-fn is_yaml_float_body(body: &str) -> bool {
-    let mut chars = body.chars().peekable();
-    let mut saw_digit = false;
-
-    let mut int_digits = 0usize;
-    while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
-        chars.next();
-        saw_digit = true;
-        int_digits += 1;
-    }
-
-    let mut frac_digits = 0usize;
-    if chars.peek() == Some(&'.') {
-        chars.next();
-        while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
-            chars.next();
-            saw_digit = true;
-            frac_digits += 1;
-        }
-        if int_digits == 0 && frac_digits == 0 {
-            return false;
-        }
-    } else if int_digits == 0 && chars.peek() != Some(&'.') {
-        return false;
-    }
-
-    if let Some(&ch) = chars.peek()
-        && (ch == 'e' || ch == 'E')
-    {
-        chars.next();
-        if matches!(chars.peek(), Some('+') | Some('-')) {
-            chars.next();
-        }
-        let mut exp_digits = 0usize;
-        while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
-            chars.next();
-            exp_digits += 1;
-        }
-        if exp_digits == 0 {
-            return false;
-        }
-        saw_digit = true;
-    }
-
-    saw_digit && chars.next().is_none()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1979,15 +1939,26 @@ mod tests {
 
     #[test]
     fn yaml_json_schema_preserves_numeric_lookalikes() {
-        let input = "title: __0__\nvalues: [_1, 0_x_10, 1_000, 1.2_3, 0B10, 0O10, 0X10, 0b10, 0o10, -0x10, 0123, 1.2e3]\n";
+        let input = concat!(
+            "title: __0__\n",
+            "values: [_1, 0_x_10, 1_000, 1.2_3, 0B10, 0O10, 0X10, 0b10, 0o10, -0x10, 0123, 1.2e3]\n",
+            "fractions: [.5, -.5, +.5, -0.5]\n",
+            "tagged: [! 12, ! true, ! null]\n",
+        );
         assert_eq!(
             parse_yaml_value(input, 16).unwrap(),
             json!({
                 "title": "__0__",
-                "values": ["_1", "0_x_10", "1_000", "1.2_3", "0B10", "0O10", "0X10", 2, 8, -16, 123, 1200.0]
+                "values": ["_1", "0_x_10", "1_000", "1.2_3", "0B10", "0O10", "0X10", 2, 8, -16, 123, 1200.0],
+                "fractions": [0.5, "-.5", "+.5", -0.5],
+                "tagged": ["12", "true", "null"]
             })
         );
-        for input in ["value: !!int 1_000", "value: !!float 1.2_3"] {
+        for input in [
+            "value: !!int 1_000",
+            "value: !!float 1.2_3",
+            "value: !!float -.5",
+        ] {
             assert!(parse_yaml_value(input, 16).is_err(), "{input}");
         }
     }
@@ -2084,6 +2055,19 @@ mod tests {
         );
         assert!(parse(5120).is_none());
         assert_eq!(parse(expected.len()), Some(expected));
+    }
+
+    #[cfg(feature = "yaml-editor")]
+    #[test]
+    fn ordered_document_keeps_empty_aliases_at_the_materialization_depth_limit() {
+        let control = OperationControl::new();
+        let parse =
+            |source| parse_yaml_ordered_document_controlled(source, 4096, 2, &control).unwrap();
+        assert_eq!(
+            parse("base: &base []\ntitle: [*base]"),
+            Some(r#"{"base":[],"title":[[]]}"#.to_owned())
+        );
+        assert!(parse("base: &base [1]\ntitle: [*base]").is_none());
     }
 
     #[cfg(feature = "yaml-editor")]
