@@ -101,7 +101,8 @@ nothing.
 
 Result storage must not overlap input records or borrowed input bytes. Constructor outputs also
 follow the disjoint-storage rules below; shared read-only input bytes may overlap only where the
-constructor contract permits it.
+constructor contract permits it. Collect calls that detect output overlap return
+`MERMAN_NATIVE_STATUS_INVALID_ARGUMENT` and preserve the result record.
 
 ## Runtime Catalog
 
@@ -361,11 +362,12 @@ longer wants.
 
 ## Results, Errors, And Ownership
 
-The status return and `MermanNativeResult.status` agree. On successful generic operations, `data`
-holds the requested bytes and `metadata_or_error_json` holds versioned operation metadata. Named
-metadata calls instead place their JSON document in `metadata_or_error_json`. On failure,
-`metadata_or_error_json` contains a structured UTF-8 error payload. `media_type` is a borrowed
-static slice valid until the library unloads.
+Use the function's return value for the operation status. A nonzero
+`MermanNativeResult.allocation_token` indicates a published result whose `status` agrees with the
+return value. On a published success for a generic operation, `data` holds the requested bytes and
+`metadata_or_error_json` holds versioned operation metadata. Named metadata calls place their JSON
+document in `metadata_or_error_json`. A published failure carries a structured UTF-8 error payload
+in that field. `media_type` is a borrowed static slice valid until the library unloads.
 
 PNG and JPEG operation metadata includes the requested and effective raster plan. PDF operation
 metadata includes the requested and effective filter-image plan. ASCII operation metadata includes
