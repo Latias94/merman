@@ -84,7 +84,9 @@ fn free_title_start(
     let margin = (title.y0 - frame.y0).max(0.0);
     let left = (frame.x0 + margin).min(title.x0);
     let right = (frame.x1 - margin).max(title.x1);
-    let band = InkRect::new(left, title.y0, right, title.y1).inflate(0.0, clearance);
+    let band = InkRect::new(left, title.y0, right, title.y1)
+        .inflate(0.0, clearance)
+        .intersect(frame);
     intervals.clear();
     let mut crosses_title = false;
     let _ = index.visit(|entry| -> Result<_> {
@@ -223,6 +225,21 @@ mod tests {
         let index = Bvh::build_controlled(legs, spatial_bounds, &mut work).unwrap();
         assert_eq!(
             free_title_start(&index, frame, title, 2.0, &mut intervals, &mut work).unwrap(),
+            Some(title.x0)
+        );
+    }
+
+    #[test]
+    fn title_padding_does_not_reseat_a_heading_for_a_shaft_outside_its_group() {
+        let mut work = OperationLayoutWorkControl::new(std::sync::Arc::new(
+            OperationWorkMeter::new(RenderResourcePolicy::constrained()),
+        ));
+        let frame = InkRect::new(0.0, 0.0, 165.0, 100.0);
+        let title = InkRect::new(24.0, 6.0, 96.0, 26.0);
+        let shaft = InkRect::new(4.0, -4.0, 161.0, -2.0);
+        let index = Bvh::build_controlled(vec![shaft], spatial_bounds, &mut work).unwrap();
+        assert_eq!(
+            free_title_start(&index, frame, title, 12.0, &mut Vec::new(), &mut work).unwrap(),
             Some(title.x0)
         );
     }

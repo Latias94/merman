@@ -181,12 +181,16 @@ impl Header {
         if let Some(heading) = &group.title {
             let left = heading.x - heading.width / 2.0;
             if group.title_struck {
-                struck_heading = Some(Bounds {
-                    min_x: left - TEXT_CLEARANCE,
-                    max_x: left + heading.width + TEXT_CLEARANCE,
-                    min_y: heading.y - heading.height / 2.0 - clearance,
-                    max_y: heading.y + heading.height / 2.0 + clearance,
-                });
+                let bounds = Bounds {
+                    min_x: (left - TEXT_CLEARANCE).max(group.rect.x),
+                    max_x: (left + heading.width + TEXT_CLEARANCE)
+                        .min(group.rect.x + group.rect.width),
+                    min_y: (heading.y - heading.height / 2.0 - clearance).max(group.rect.y),
+                    max_y: (heading.y + heading.height / 2.0 + clearance)
+                        .min(group.rect.y + group.rect.height),
+                };
+                struck_heading =
+                    (bounds.min_x < bounds.max_x && bounds.min_y < bounds.max_y).then_some(bounds);
             }
             icon_origin = self.icon_size.map(|size| Point {
                 x: left,
