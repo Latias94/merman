@@ -106,6 +106,26 @@ fn malformed_site_secure_does_not_remove_authored_metadata_protection() {
 }
 
 #[test]
+fn frontmatter_titles_share_one_public_projection() {
+    let site = json!({"securityLevel": "loose", "htmlLabels": true});
+    let semantic = SemanticParser::new().with_site_config(MermaidConfig::from_value(site.clone()));
+    for (title, expected) in [("'<!-- hidden -->'", None), ("__0__", Some("__0__"))] {
+        let source = format!("---\ntitle: {title}\n---\nflowchart TD\nA-->B");
+        let parsed_semantic = semantic.parse_diagram_sync(&source).unwrap();
+        assert_eq!(
+            parsed_semantic.metadata.title.as_deref(),
+            expected,
+            "{title}"
+        );
+        let parsed = MermaidEngine::new()
+            .with_site_config(SourcePresentationConfig::from_value(site.clone()))
+            .parse_metadata_sync(&source)
+            .unwrap();
+        assert_eq!(parsed.title.as_deref(), expected, "{title}");
+    }
+}
+
+#[test]
 fn frontmatter_admits_ordinary_config_and_reserves_sanitizer_policy() {
     let site_config = json!({"secure": ["theme"]});
     let engine =

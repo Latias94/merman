@@ -1,5 +1,6 @@
 //! Semantic-only parsing without resolving Mermaid themes or creating render state.
 
+use crate::common_db::sanitize_frontmatter_title_controlled;
 use crate::preprocess::{preprocess_builtin_semantic_controlled, validate_grid_for_parser};
 use crate::{Error, MermaidConfig, OperationControl, OperationControlResult, Result};
 
@@ -638,10 +639,8 @@ impl SemanticParser {
             crate::config::authored_site_authority(&self.site_config_overrides, &upstream_defaults);
         let config =
             crate::config::authored_source_overrides(source_authority, pre.config, control)?;
-        let title = pre
-            .title
-            .as_deref()
-            .map(|title| crate::sanitize::sanitize_text(title, &semantic_config));
+        let title =
+            sanitize_frontmatter_title_controlled(pre.title.as_deref(), &semantic_config, control)?;
         let metadata = SemanticMetadata {
             diagram_type: diagram_type.to_string(),
             config,

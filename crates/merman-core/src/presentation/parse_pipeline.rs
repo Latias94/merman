@@ -5,6 +5,7 @@ use self::operation_config::OperationConfigBuilder;
 use super::{PresentationMetadata, SourcePresentationMetadata};
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 use crate::EditorSemanticFacts;
+use crate::common_db::sanitize_frontmatter_title_controlled;
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 use crate::diagram::{
     CapturedPanic, DiagramParseOutcome, DiagramParseSnapshot, DiagramSnapshotCapture,
@@ -23,8 +24,8 @@ use crate::preprocess::{
     preprocess_diagram_with_known_type_and_directive_recovery_controlled, validate_grid_for_parser,
 };
 use crate::{
-    Error, MermaidConfig, MermaidEngine, OperationControl, OperationControlResult, ParseOptions,
-    Result, diagrams::error_diagram, family, runtime, sanitize,
+    Error, MermaidEngine, OperationControl, OperationControlResult, ParseOptions, Result,
+    diagrams::error_diagram, family, runtime,
 };
 #[cfg(feature = "compat-json")]
 use crate::{ManagedSemanticJson, common_db, diagram};
@@ -1050,7 +1051,11 @@ impl<'a> ParsePipeline<'a> {
         };
 
         control.checkpoint()?;
-        let title = sanitized_title(pre.title.as_deref(), effective_config.as_config());
+        let title = sanitize_frontmatter_title_controlled(
+            pre.title.as_deref(),
+            effective_config.as_config(),
+            control,
+        )?;
         control.checkpoint()?;
 
         let source = crate::preprocess::select_family_parser_source_controlled(
@@ -1176,12 +1181,6 @@ struct ParseTimingSuccess<'a> {
     parse: Option<std::time::Duration>,
     sanitize: Option<std::time::Duration>,
     input_bytes: usize,
-}
-
-fn sanitized_title(title: Option<&str>, effective_config: &MermaidConfig) -> Option<String> {
-    title
-        .map(|title| sanitize::sanitize_text(title, effective_config))
-        .filter(|title| !title.is_empty())
 }
 
 #[cfg(test)]
