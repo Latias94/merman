@@ -43,6 +43,8 @@ use crate::cli::{
     TextLayoutProfile, TextOutputCliArgs, TextWidthProfile,
 };
 use crate::error::CliError;
+#[cfg(feature = "markdown")]
+use crate::io::is_native_markdown_path;
 use crate::resources::ResolvedResourcePolicy;
 use merman::model::runtime::RuntimePolicy;
 #[cfg(feature = "fixes")]
@@ -2089,17 +2091,6 @@ fn text_options_are_configured(options: &TextOutputCliArgs) -> bool {
             TextGraphRoutingSpace::Fixed
         )
         || options.ascii_report
-}
-
-#[cfg(any(feature = "svg", feature = "ascii"))]
-fn is_native_markdown_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(OsStr::to_str)
-        .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("md")
-                || extension.eq_ignore_ascii_case("markdown")
-                || extension.eq_ignore_ascii_case("mdx")
-        })
 }
 
 #[cfg(feature = "svg")]

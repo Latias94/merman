@@ -3,7 +3,51 @@ use crate::input::{InputLimit, InputReadError, read_utf8, read_utf8_controlled};
 use crate::runtime::SharedWriter;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+use std::path::Component;
+use std::path::{Path, PathBuf};
+
+pub(crate) fn anchored_absolute(path: &Path, cwd: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    }
+}
+
+/// Resolves dot components lexically, without inspecting the filesystem.
+#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+pub(crate) fn lexical_absolute(path: &Path, cwd: &Path) -> PathBuf {
+    let absolute = anchored_absolute(path, cwd);
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normalized.file_name().is_some() {
+                    normalized.pop();
+                } else if !normalized.has_root() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                normalized.push(component.as_os_str());
+            }
+        }
+    }
+    normalized
+}
+
+#[cfg(feature = "markdown")]
+pub(crate) fn is_native_markdown_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("md")
+                || extension.eq_ignore_ascii_case("markdown")
+                || extension.eq_ignore_ascii_case("mdx")
+        })
+}
 
 #[cfg(feature = "fixes")]
 pub(crate) struct AcquiredFixSource {

@@ -1,5 +1,6 @@
 use crate::cli::RenderFormat;
 use crate::error::CliError;
+use crate::io::{is_native_markdown_path, lexical_absolute};
 use std::ffi::OsString;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
@@ -70,16 +71,6 @@ pub(crate) struct MarkdownChartLimitExceeded {
     pub(crate) observed: u64,
     pub(crate) max: u64,
     pub(crate) location: MarkdownFenceLocation,
-}
-
-pub(crate) fn is_markdown_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("md")
-                || extension.eq_ignore_ascii_case("markdown")
-                || extension.eq_ignore_ascii_case("mdx")
-        })
 }
 
 #[cfg(test)]
@@ -255,7 +246,7 @@ impl NumberedOutputNamespace {
             .extension()
             .and_then(|ext| ext.to_str())
             .unwrap_or_else(|| format.extension());
-        let extension = if is_markdown_path(output_template) {
+        let extension = if is_native_markdown_path(output_template) {
             format.extension()
         } else {
             original_ext
@@ -319,8 +310,8 @@ pub(crate) fn relative_markdown_url(
     cwd: &Path,
 ) -> Result<String, CliError> {
     let base_dir = markdown_output.parent().unwrap_or_else(|| Path::new("."));
-    let base = absolute_path(base_dir, cwd);
-    let target = absolute_path(image_output, cwd);
+    let base = lexical_absolute(base_dir, cwd);
+    let target = lexical_absolute(image_output, cwd);
     let relative = relative_path(&base, &target).unwrap_or(target);
     Ok(format!("./{}", path_to_markdown_url(&relative)))
 }
@@ -385,35 +376,6 @@ fn escape_title(value: &str) -> String {
         out.push(ch);
     }
     out
-}
-
-pub(crate) fn absolute_path(path: &Path, cwd: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd.join(path)
-    };
-    lexical_normalize(&absolute)
-}
-
-fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if normalized.file_name().is_some() {
-                    normalized.pop();
-                } else if !normalized.has_root() {
-                    normalized.push(component.as_os_str());
-                }
-            }
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                normalized.push(component.as_os_str());
-            }
-        }
-    }
-    normalized
 }
 
 fn relative_path(base: &Path, target: &Path) -> Option<PathBuf> {
