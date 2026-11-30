@@ -97,6 +97,33 @@ def compose(outer, inner):
             *transform_point(outer, inner[4:]))
 
 
+def inverse_vector(matrix, point):
+    a, b, c, d, _, _ = matrix
+    x, y = point
+    determinant = a * d - b * c
+    if determinant == 0:
+        raise GeometryError("SVG transform has no inverse")
+    return (d * x - c * y) / determinant, (a * y - b * x) / determinant
+
+
+def view_box_transform(box, width, height, preserve):
+    """Map viewBox coordinates into a viewport at (0, 0)."""
+    x, y, w, h = box
+    sx, sy = width / w, height / h
+    parts = preserve.split()
+    if parts and (len(parts) == 1 or parts[1:] in (["meet"], ["slice"])):
+        align, *mode = parts
+        if align == "none":
+            return sx, 0, 0, sy, -x * sx, -y * sy
+        match = re.fullmatch(r"x(Min|Mid|Max)Y(Min|Mid|Max)", align)
+        if match:
+            fractions = {"Min": 0, "Mid": .5, "Max": 1}
+            ax, ay = (fractions[axis] for axis in match.groups())
+            s = max(sx, sy) if mode == ["slice"] else min(sx, sy)
+            return s, 0, 0, s, (width - w * s) * ax - x * s, (height - h * s) * ay - y * s
+    raise GeometryError("Marker uses unsupported preserveAspectRatio")
+
+
 class Scanner:
     def __init__(self, text):
         self.text = text
@@ -164,12 +191,16 @@ def parse_transform(text):
 
 
 def distance_to_segment(point, a, b):
+    return math.dist(point, project_to_segment(point, a, b))
+
+
+def project_to_segment(point, a, b):
     direction = difference(b, a)
     squared_length = dot(direction, direction)
     if squared_length == 0:
-        return math.dist(point, a)
+        return a
     t = max(0, min(1, dot(difference(point, a), direction) / squared_length))
-    return math.dist(point, lerp(a, b, t))
+    return lerp(a, b, t)
 
 
 @dataclass(frozen=True)
@@ -369,6 +400,7 @@ class Fill:
     def __init__(self, contours, rule="nonzero"):
         self.contours = tuple(tuple(points) for points in contours if len(points) >= 3)
         self.evenodd = rule == "evenodd"
+        self.approximation = 0.0
         self.box = bounds(p for contour in self.contours for p in contour) if self.contours else None
         self.sides = tuple((a, b, bounds((a, b))) for contour in self.contours
                            for a, b in pairwise((*contour, contour[0])) if a != b)
@@ -395,13 +427,14 @@ class Fill:
         return winding % 2 != 0 if self.evenodd else winding != 0
 
 
-def line_in_region(a, b, fills, work, *, inside=True, boundary=True):
-    """Intersect a line with the union of filled shapes, or subtract that union."""
+def line_sections(a, b, fills, work):
+    """Yield ordered sections with no contour crossing in their interiors."""
     box = bounds((a, b))
     work.charge(len(fills))
     shapes = [fill for fill in fills if fill.box is not None and boxes_touch(box, fill.box, EPSILON)]
     if not shapes:
-        return [] if inside else [(a, b)]
+        yield a, b, ()
+        return
     cuts = {0.0, 1.0}
     for fill in shapes:
         work.charge(len(fill.sides))
@@ -416,16 +449,179 @@ def line_in_region(a, b, fills, work, *, inside=True, boundary=True):
                 if abs(b[axis] - a[axis]) > EPSILON:
                     for point in (p, q):
                         cuts.add(max(0, min(1, (point[axis] - a[axis]) / (b[axis] - a[axis]))))
-    result = []
     length = math.dist(a, b)
     for start, end in pairwise(sorted(cuts)):
-        if (end - start) * length <= EPSILON:
+        if (end - start) * length > EPSILON:
+            yield lerp(a, b, start), lerp(a, b, end), shapes
+
+
+def line_in_region(a, b, fills, work, *, inside=True, boundary=True):
+    """Intersect a line with the union of filled shapes, or subtract that union."""
+    return [(p, q) for p, q, shapes in line_sections(a, b, fills, work)
+            if any(fill.contains(lerp(p, q, .5), work, boundary) for fill in shapes) == inside]
+
+
+def contour_runs(path, fill, work):
+    """Partition an ordered path into interior (1), boundary (0), and exterior (-1)."""
+    runs = []
+    for a, b in pairwise(path):
+        if math.dist(a, b) <= EPSILON:
             continue
-        middle = lerp(a, b, (start + end) / 2)
-        present = any(fill.contains(middle, work, boundary) for fill in shapes)
-        if present == inside:
-            result.append((lerp(a, b, start), lerp(a, b, end)))
-    return result
+        for p, q, shapes in line_sections(a, b, (fill,), work):
+            middle = lerp(p, q, .5)
+            side = -1
+            if shapes and fill.contains(middle, work):
+                side = 1 if fill.contains(middle, work, boundary=False) else 0
+            if not runs or runs[-1][0] != side:
+                runs.append((side, [p]))
+            runs[-1][1].append(q)
+    return runs
+
+
+def path_slice(path, start, end):
+    """Slice a continuous polyline by distance along the path."""
+    points = []
+    offset = 0.0
+    for a, b in pairwise(path):
+        size = math.dist(a, b)
+        low, high = max(start, offset), min(end, offset + size)
+        if low < high:
+            if not points:
+                points.append(lerp(a, b, (low - offset) / size))
+            points.append(lerp(a, b, (high - offset) / size))
+        offset += size
+        if offset >= end:
+            break
+    return points
+
+
+def outline_distance(point, fill, work):
+    work.charge(len(fill.sides))
+    return min(distance_to_segment(point, a, b) for a, b, _ in fill.sides)
+
+
+def signed_outline_distance(point, fill, work):
+    """Signed clearance and an inward normal where the nearest face is unambiguous."""
+    work.charge(len(fill.sides))
+    origin = fill.contours[0][0]
+    winding = math.fsum(cross(difference(a, origin), difference(b, origin)) for a, b, _ in fill.sides)
+    nearest = math.inf
+    foot = None
+    normals = []
+    for a, b, _ in fill.sides:
+        projection = project_to_segment(point, a, b)
+        distance = math.dist(point, projection)
+        if distance > nearest + EPSILON:
+            continue
+        if distance < nearest - EPSILON:
+            normals.clear()
+        if distance < nearest:
+            nearest, foot = distance, projection
+        x, y = difference(b, a)
+        sign = math.copysign(1, winding) / math.hypot(x, y)
+        normals.append((-y * sign, x * sign))
+    # Adjacent chords on a smooth outline can have slightly different normals.
+    normal = None
+    parallel = math.cos(math.radians(15)) if fill.approximation else 1 - EPSILON
+    if all(dot(normals[0], other) >= parallel for other in normals[1:]):
+        normal = tuple(map(sum, zip(*normals)))
+    return (-nearest if fill.contains(point, work, boundary=False) else nearest), normal, foot
+
+
+def stroke_strip_distance(point, a, b, matrix, radius):
+    """Distance to the affine image of one butt-ended stroke segment."""
+    x, y = inverse_vector(matrix, difference(b, a))
+    size = math.hypot(x, y)
+    if size <= EPSILON:
+        return math.inf
+    dx, dy = vector(matrix, (-y * radius / size, x * radius / size))
+    corners = ((a[0] + dx, a[1] + dy), (b[0] + dx, b[1] + dy),
+               (b[0] - dx, b[1] - dy), (a[0] - dx, a[1] - dy))
+    sides = tuple(pairwise((*corners, corners[0])))
+    cross_products = [cross(difference(q, p), difference(point, p)) for p, q in sides]
+    if min(cross_products) >= 0 or max(cross_products) <= 0:
+        return 0.0
+    return min(distance_to_segment(point, p, q) for p, q in sides)
+
+
+def depth_beyond(paths, fill, threshold, work, *, tolerance=0):
+    """Return a depth witness or whether the sampled geometry proves a clean result."""
+    safe, hit = threshold - tolerance + EPSILON, threshold + tolerance + EPSILON
+    resolved = True
+    for path in paths:
+        distances = [outline_distance(point, fill, work) for point in path]
+        peak = max(distances, default=0)
+        if peak > hit:
+            return peak, True
+        for (a, b), (da, db) in zip(pairwise(path), pairwise(distances)):
+            stack = [(a, b, da, db)]
+            while stack:
+                a, b, da, db = stack.pop()
+                size = math.dist(a, b)
+                # Distance to the perimeter is 1-Lipschitz. Distance to any
+                # individual side is also convex along the interval.
+                limit = safe if max(da, db) <= safe else hit
+                bounded = (da + db + size) / 2 <= limit
+                if not bounded:
+                    work.charge(len(fill.sides))
+                    bounded = any(max(distance_to_segment(a, p, q), distance_to_segment(b, p, q)) <= limit
+                                  for p, q, _ in fill.sides)
+                if bounded or size <= FLATNESS:
+                    resolved &= bounded and limit == safe
+                    continue
+                middle = lerp(a, b, .5)
+                depth = outline_distance(middle, fill, work)
+                if depth > hit:
+                    return depth, True
+                stack.extend(((middle, b, depth, db), (a, middle, da, depth)))
+    return None, resolved
+
+
+def pointed_apex(paths, sign, work):
+    """Find a unique axial tip and its two incident flanks in marker coordinates."""
+    points = [point for path in paths for point in path]
+    work.charge(len(points))
+    if not points:
+        return None
+    tip = max(points, key=lambda p: sign * p[0])
+    if any(abs(p[0] - tip[0]) <= EPSILON and math.dist(p, tip) > EPSILON for p in points):
+        return None
+    flanks = []
+    joined = False
+    for path in paths:
+        if path[0] == path[-1]:
+            path = (*path, path[1])
+        brush = []
+        for a, b in pairwise(path):
+            if b == tip:
+                a, b = b, a
+            if a != tip or (size := math.dist(a, b)) <= EPSILON:
+                continue
+            unit = tuple(value / size for value in difference(b, a))
+            brush.append(unit)
+            if all(math.dist(unit, other) > EPSILON for other in flanks):
+                flanks.append(unit)
+                if len(flanks) > 2:
+                    return None
+        joined |= len(brush) >= 2
+    if len(flanks) != 2 or dot(*flanks) <= math.cos(math.radians(150)):
+        return None
+    return tip, flanks, joined, sign * tip[0] - min(sign * p[0] for p in points)
+
+
+def stroke_apex(tip, flanks, radius, join, miter_limit):
+    """Extend a polygonal apex to the stroke join on its outward bisector."""
+    u, v = flanks
+    bisector = (-u[0] - v[0], -u[1] - v[1])
+    norm = math.hypot(*bisector)
+    half_sine = math.dist(u, v) / 2
+    if join == "round":
+        extension = radius
+    elif join == "miter" and half_sine * miter_limit >= 1:
+        extension = radius / half_sine
+    else:
+        extension = radius * half_sine
+    return tuple(p + d * extension / norm for p, d in zip(tip, bisector))
 
 
 def visible_chains(paths, clips, work, *, boundary=True):

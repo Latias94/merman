@@ -83,10 +83,46 @@ the marker ratio. A10 measures visible hatching against the backing contours. It
 seams on individual outer passes of an unbacked outline. An inferred inset pass qualifies
 when its drawn segments follow the painted perimeter, including when one side is missing.
 An explicitly marked inset pass can stray inward if most of its drawn length follows the
-perimeter.
+perimeter. An intact pass of comparable extent can corroborate a marked pass whose notch
+reaches the center. The allowable drift for a seam continuation scales with the short side
+of its pass.
 When a separate intact pass establishes the perimeter, a seam fragment must follow that
 painted perimeter and join the seam. The closure check records open interior strokes,
 ambiguous geometry, and clipped outlines as skipped observations.
+
+### Route, container, and terminal geometry
+
+These checks use root SVG user units. Endpoint ownership comes from a unique declared owner
+or a unique contour contact. A generated Flowchart or Block edge ID can corroborate ownership
+when the node pair is unambiguous and the terminal tangent reaches its outline nearby. Separate
+marker paths use their explicit shaft DOM ID or, for C4, a unique matching shaft in the same
+paint group. Coverage records unresolved ownership and unsupported geometry per observation.
+
+| Rule | Findings |
+| --- | --- |
+| A13 | `EXCESSIVE_DETOUR` requires a non-loop shaft over three times its endpoint Manhattan distance and more than 140 units longer, or two reversals on one axis with a demonstrably shorter, clear rectilinear shortcut. `EDGE_THROUGH_OWN_NODE` requires more than 3 continuous units inside a source or target outline after discounting up to 4 units of adjoining terminal contact. |
+| A14 | `CLUSTER_REENTRY` requires a crossing count other than one for a shaft with one member endpoint. `CLUSTER_ESCAPE` requires at least two crossings and an excursion more than 4 units outside the frame when both endpoints are members. `FOREIGN_CLUSTER_CROSSING` requires penetration more than 6 units into a frame that contains neither endpoint. |
+| A15 | `ARROW_FLOATING` requires a tip gap greater than `max(3.5, 1.5 × shaft stroke width)`. `ARROW_BURIED` requires penetration greater than `max(4, 0.45 × arrow length)`. `ARROW_MISALIGNED` warns when a tip in contact range points more than 65 degrees from the expected normal. |
+
+A13 uses the emitted shaft centerline for route length. A reversal needs at least 8 units on each
+participating axial run. The shortcut needs clearance from measured nodes, frames, captions, and
+neighboring shafts. The penetration check applies the known clips and requires evidence of
+continuous ink through the reported run. Compound sketch paths, ambiguous ownership, and
+inconclusive dash placement leave coverage gaps.
+
+A14 counts changes of side across the transformed contour. Tangencies and travel along the border
+do not add a crossing. Depth is the distance to the nearest point on the boundary, measured on the
+visible part of the excursion. Membership follows SVG ancestry where emitted and otherwise requires a
+geometrically enclosed or disjoint endpoint contour. Overlapping endpoint contours and clips that
+obscure a crossing leave coverage gaps. A route that ends directly on a container boundary has no
+crossing expectation for that container.
+
+A15 composes the shaft tangent with the marker's `orient`, `markerUnits`, `viewBox`, reference
+point, and child transforms. It measures a uniquely identifiable directional tip against the
+painted terminal outline, including resolved stroke reach. A marker approaching a container
+from a known member uses the inside face. Marks without a directional tip, clipped tips,
+ambiguous corner normals, and threshold decisions that depend on unresolved paint or curve
+sampling are recorded as skipped observations.
 
 For a single SVG, run the audit tool directly. [Audit CLI](../../tools/audit/shoal_aesthetic_audit.py)
 
