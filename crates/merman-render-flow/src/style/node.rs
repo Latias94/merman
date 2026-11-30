@@ -159,7 +159,7 @@ impl NodeSourcePaint {
             let paint = &shell.paint;
             for (applies, owner) in [
                 (
-                    (paint.fill || (shape == FlowchartShape::Text && paint.resets_properties))
+                    (paint.fill || (shape == FlowchartShape::Text && shell.resets_properties))
                         && (direct_terminal || inherits_paint),
                     &mut owners.fill,
                 ),
@@ -271,7 +271,7 @@ pub(crate) fn prepare_shoal_rectangle_radii(
         for class in ["root", "nodes"] {
             if class_defs
                 .prepare_shell(class, &mut charge)?
-                .is_some_and(|shell| shell.paint.radius || shell.paint.resets_properties)
+                .is_some_and(|shell| shell.paint.radius || shell.resets_properties)
             {
                 return Ok(None);
             }
