@@ -57,7 +57,11 @@ fn render_vector(
 mod raster_images {
     use crate::OptionLog;
     use std::io::Cursor;
+    use std::num::NonZeroU64;
     use usvg::ImageRendering;
+
+    // Preserve gif's existing per-frame RGBA ceiling for direct renderer callers.
+    const MAX_GIF_FRAME_RGBA_BYTES: NonZeroU64 = NonZeroU64::new(50_000_000).unwrap();
 
     fn decode_raster(image: &usvg::ImageKind) -> Option<tiny_skia::Pixmap> {
         match image {
@@ -108,6 +112,8 @@ mod raster_images {
     fn decode_gif(data: &[u8]) -> Option<tiny_skia::Pixmap> {
         let mut decoder = gif::DecodeOptions::new();
         decoder.set_color_output(gif::ColorOutput::RGBA);
+        decoder.check_frame_consistency(true);
+        decoder.set_memory_limit(gif::MemoryLimit::Bytes(MAX_GIF_FRAME_RGBA_BYTES));
         let mut decoder = decoder.read_info(data).ok()?;
         let first_frame = decoder.read_next_frame().ok()??;
 

@@ -1,22 +1,27 @@
 use super::css_override::{CssOverridePolicy, strip_css_important};
-use super::decode_mermaid_css_hash_placeholders;
 use super::postprocess::PostprocessWork;
+use super::{decode_mermaid_css_hash_placeholders, escape_css_identifier};
 use crate::resources::OperationWorkMeter;
 use crate::svg_scan::{
-    checkpoint_loop, find_tag_end_with_checkpoints, find_with_checkpoints, rfind_with_checkpoints,
+    CssXmlLocation, SvgTag, SvgTagScanner, XmlCssSource, checkpoint_loop, end_tag_name,
+    extract_quoted_attr_with_checkpoints, next_svg_quoted_attr_with_checkpoints, start_tag_name,
     trim_with_checkpoints,
 };
+use crate::svg_xml::{SVG_NAMESPACE, validate_well_formed_svg_with_controls};
+use crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints;
 use crate::{Error, Result};
+use merman_model::OperationPhase;
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 mod rewrite;
 
-const STYLE_OPEN: &str = r#"<style data-merman-postprocess="scoped-css">"#;
-const STYLE_CLOSE: &str = "</style>";
+const STYLE_OPEN: &str = r#"style data-merman-postprocess="scoped-css">"#;
+const STYLE_CLOSE: &str = "style>";
 
 /// Scopes and inserts CSS using the original SVG document and operation meter.
-/// The caller owns final XML and resource admission.
+/// Validates the changed XML before returning it to the caller.
 pub fn apply_scoped_css<'a>(
     svg: Cow<'a, str>,
     css: &str,
@@ -37,8 +42,10 @@ pub fn apply_scoped_css<'a>(
         CssOverridePolicy::StripExistingImportant => strip_css_important(svg, work_meter)?,
     };
     let css = decode_mermaid_css_hash_placeholders(css, &mut checkpoint)?;
-    let scope = css_scope(svg_id, execution)?;
+    // CSS tokens must be read after removing scalars that the XML writer would discard.
+    let css = strip_forbidden_xml_1_0_chars_cow_with_checkpoints(css, &mut checkpoint)?;
     let plan = InjectionPlan::locate(base.as_ref(), merge_into_existing_style, execution)?;
+    let scope = css_scope(svg_id, plan.root, execution)?;
 
     let projected_css_bytes =
         rewrite::projected_css_bytes(css.as_ref(), scope.as_deref(), execution)?;
@@ -57,13 +64,29 @@ pub fn apply_scoped_css<'a>(
                 format!("failed to allocate scoped SVG: {error}"),
             )
         })?;
-    output.push_str(&base[..plan.insertion]);
-    if plan.wrapped {
+    if plan.location == InjectionLocation::ExpandRoot {
+        output.push_str(&base[..plan.insertion - 2]);
+        output.push('>');
+    } else {
+        output.push_str(&base[..plan.insertion]);
+    }
+    if plan.location == InjectionLocation::Merge {
+        output.push_str(plan.separator);
+    } else {
+        output.push('<');
+        output.push_str(plan.prefix);
         output.push_str(STYLE_OPEN);
     }
     rewrite::materialize_css(css.as_ref(), scope.as_deref(), &mut output, execution)?;
-    if plan.wrapped {
+    if plan.location != InjectionLocation::Merge {
+        output.push_str("</");
+        output.push_str(plan.prefix);
         output.push_str(STYLE_CLOSE);
+    }
+    if plan.location == InjectionLocation::ExpandRoot {
+        output.push_str("</");
+        output.push_str(plan.prefix);
+        output.push_str("svg>");
     }
     output.push_str(&base[plan.insertion..]);
     execution.checkpoint()?;
@@ -73,10 +96,18 @@ pub fn apply_scoped_css<'a>(
             "scoped SVG byte projection changed during materialization",
         ));
     }
+    validate_well_formed_svg_with_controls(&output, &mut checkpoint, &mut |elements, _| {
+        work_meter.preflight_svg_element_count(elements, OperationPhase::Postprocess)?;
+        Ok(())
+    })?;
     Ok(Cow::Owned(output))
 }
 
-fn css_scope(svg_id: Option<&str>, execution: PostprocessWork<'_>) -> Result<Option<String>> {
+fn css_scope(
+    svg_id: Option<&str>,
+    root: SvgTag<'_>,
+    execution: PostprocessWork<'_>,
+) -> Result<Option<String>> {
     let Some(svg_id) = svg_id else {
         return Ok(None);
     };
@@ -86,19 +117,24 @@ fn css_scope(svg_id: Option<&str>, execution: PostprocessWork<'_>) -> Result<Opt
         return Ok(None);
     }
 
-    let mut checkpoint = || execution.checkpoint();
-    let mut escaped_bytes = 1usize;
-    for (iteration, character) in svg_id.chars().enumerate() {
+    // Metadata recovered from raw SVG can contain the serialized attribute spelling.
+    let decoded = if svg_id.contains(['&', '\t', '\r', '\n'])
+        && extract_quoted_attr_with_checkpoints(root.raw(), "id", &mut checkpoint)? == Some(svg_id)
+    {
+        XmlCssSource::new(svg_id, CssXmlLocation::Attribute, &mut checkpoint)?
+    } else {
+        None
+    };
+    let svg_id = decoded.as_ref().map_or(svg_id, XmlCssSource::logical);
+    for (iteration, _) in svg_id.chars().enumerate() {
         checkpoint_loop(iteration, &mut checkpoint)?;
-        escaped_bytes = escaped_bytes
-            .checked_add(if is_css_identifier_character(character) {
-                character.len_utf8()
-            } else {
-                1 + character.len_utf8()
-            })
-            .ok_or_else(|| execution.svg_byte_count_overflow())?;
     }
+    let escaped = escape_css_identifier(svg_id);
     checkpoint()?;
+    let escaped_bytes = escaped
+        .len()
+        .checked_add(1)
+        .ok_or_else(|| execution.svg_byte_count_overflow())?;
     let mut scope = String::new();
     scope.try_reserve_exact(escaped_bytes).map_err(|error| {
         Error::svg_postprocess(
@@ -107,82 +143,212 @@ fn css_scope(svg_id: Option<&str>, execution: PostprocessWork<'_>) -> Result<Opt
         )
     })?;
     scope.push('#');
-    for (iteration, character) in svg_id.chars().enumerate() {
-        checkpoint_loop(iteration, &mut checkpoint)?;
-        if !is_css_identifier_character(character) {
-            scope.push('\\');
-        }
-        scope.push(character);
-    }
+    scope.push_str(&escaped);
     checkpoint()?;
     Ok(Some(scope))
 }
 
-fn is_css_identifier_character(character: char) -> bool {
-    character.is_ascii_alphanumeric() || character == '-' || character == '_'
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InjectionLocation {
+    Merge,
+    Wrap,
+    ExpandRoot,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct InjectionPlan {
+struct InjectionPlan<'a> {
+    root: SvgTag<'a>,
+    prefix: &'a str,
     insertion: usize,
-    wrapped: bool,
+    separator: &'static str,
+    location: InjectionLocation,
 }
 
-impl InjectionPlan {
+impl<'a> InjectionPlan<'a> {
     fn locate(
-        svg: &str,
+        svg: &'a str,
         merge_into_existing_style: bool,
         execution: PostprocessWork<'_>,
     ) -> Result<Self> {
         let mut checkpoint = || execution.checkpoint();
-        if merge_into_existing_style
-            && let Some(insertion) = find_with_checkpoints(svg, "</style", &mut checkpoint)?
-        {
-            return Ok(Self {
-                insertion,
-                wrapped: false,
-            });
-        }
-
-        if let Some(root_start) = find_with_checkpoints(svg, "<svg", &mut checkpoint)?
-            && let Some(root_end) = find_tag_end_with_checkpoints(svg, root_start, &mut checkpoint)?
-        {
-            if let Some(style_start) = rfind_with_checkpoints(svg, "</style", &mut checkpoint)?
-                && let Some(style_end) =
-                    find_tag_end_with_checkpoints(svg, style_start, &mut checkpoint)?
-            {
-                return Ok(Self {
-                    insertion: style_end + 1,
-                    wrapped: true,
-                });
+        let mut scanner = SvgTagScanner::new(svg);
+        let (root, prefix) = loop {
+            let Some(tag) = scanner.next_with_checkpoints(&mut checkpoint)? else {
+                return Err(Error::svg_postprocess("scoped-css", "missing SVG root"));
+            };
+            if let Some(name) = start_tag_name(tag.raw()) {
+                if name.rsplit(':').next() != Some("svg") {
+                    return Err(Error::svg_postprocess("scoped-css", "expected an SVG root"));
+                }
+                break (tag, &name[..name.len() - "svg".len()]);
             }
-            return Ok(Self {
-                insertion: root_end + 1,
-                wrapped: true,
-            });
+        };
+        let mut plan = Self {
+            root,
+            prefix,
+            insertion: root.end(),
+            separator: "",
+            location: InjectionLocation::Wrap,
+        };
+        if root.is_self_closing() {
+            plan.location = InjectionLocation::ExpandRoot;
+            return Ok(plan);
         }
 
-        Ok(Self {
-            insertion: svg.len(),
-            wrapped: true,
-        })
+        let namespaces = merge_into_existing_style
+            .then(|| RootStyleNamespaces::read(root, prefix.is_empty(), &mut checkpoint))
+            .transpose()?;
+        let mut depth = 0usize;
+        let mut subtree_has_style = false;
+        while let Some(tag) = scanner.next_with_checkpoints(&mut checkpoint)? {
+            if let Some(name) = start_tag_name(tag.raw()) {
+                let (style_prefix, local_name) = name.rsplit_once(':').unwrap_or(("", name));
+                let is_style = local_name == "style";
+                if is_style
+                    && depth == 0
+                    && !tag.is_self_closing()
+                    && let Some(namespaces) = &namespaces
+                    && namespaces.contains_style(tag, style_prefix, &mut checkpoint)?
+                {
+                    let Some(close) =
+                        scanner.matching_end_with_checkpoints(tag, &mut checkpoint)?
+                    else {
+                        return Err(Error::svg_postprocess("scoped-css", "unclosed SVG style"));
+                    };
+                    plan.insertion = close.start();
+                    plan.location = InjectionLocation::Merge;
+                    // The writer's bracket state starts at the inserted text. Close the raw
+                    // text boundary if the preceding document bytes end with a bracket.
+                    if svg[..plan.insertion].ends_with(']') {
+                        plan.separator = "\n";
+                    }
+                    return Ok(plan);
+                }
+                subtree_has_style |= is_style;
+                if !tag.is_self_closing() {
+                    depth += 1;
+                    continue;
+                }
+            } else if end_tag_name(tag.raw()).is_some() {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            } else {
+                continue;
+            }
+            if depth == 0 && subtree_has_style {
+                // Keep cascade order while making the inserted style a child of the SVG root.
+                plan.insertion = tag.end();
+                subtree_has_style = false;
+            }
+        }
+        Ok(plan)
     }
 
-    fn projected_svg_bytes(self, svg_bytes: usize, css_bytes: usize) -> Option<usize> {
-        let wrapper_bytes = if self.wrapped {
-            STYLE_OPEN.len() + STYLE_CLOSE.len()
+    fn projected_svg_bytes(&self, svg_bytes: usize, css_bytes: usize) -> Option<usize> {
+        let wrapper_bytes = if self.location == InjectionLocation::Merge {
+            self.separator.len()
         } else {
-            0
+            self.prefix
+                .len()
+                .checked_mul(2)?
+                .checked_add(3 + STYLE_OPEN.len() + STYLE_CLOSE.len())?
         };
-        svg_bytes.checked_add(css_bytes)?.checked_add(wrapper_bytes)
+        let bytes = svg_bytes
+            .checked_add(css_bytes)?
+            .checked_add(wrapper_bytes)?;
+        if self.location == InjectionLocation::ExpandRoot {
+            // Replace the slash of `/>` with the complete closing `</prefix:svg>`.
+            bytes.checked_add(self.prefix.len())?.checked_add(5)
+        } else {
+            Some(bytes)
+        }
+    }
+}
+
+struct RootStyleNamespaces<'a> {
+    svg_prefixes: HashSet<&'a str>,
+    legacy_unqualified: bool,
+}
+
+impl<'a> RootStyleNamespaces<'a> {
+    fn read(
+        root: SvgTag<'a>,
+        unqualified_root: bool,
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Self> {
+        let raw = root.raw();
+        let mut namespaces = Self {
+            svg_prefixes: HashSet::new(),
+            legacy_unqualified: unqualified_root,
+        };
+        let mut cursor = 0;
+        while let Some(attribute) = next_svg_quoted_attr_with_checkpoints(raw, cursor, checkpoint)?
+        {
+            cursor = attribute.full_end;
+            let name = &raw[attribute.name_start..attribute.name_end];
+            let Some(prefix) = namespace_binding_prefix(name) else {
+                continue;
+            };
+            let value = &raw[attribute.value_start..attribute.value_end];
+            let binding = XmlCssSource::new(value, CssXmlLocation::Attribute, checkpoint)?;
+            let namespace = binding.as_ref().map(XmlCssSource::logical);
+            if namespace == Some(SVG_NAMESPACE) {
+                namespaces.svg_prefixes.try_reserve(1).map_err(|error| {
+                    Error::svg_postprocess(
+                        "scoped-css",
+                        format!("failed to store SVG namespace: {error}"),
+                    )
+                })?;
+                namespaces.svg_prefixes.insert(prefix);
+            }
+            if prefix.is_empty() {
+                namespaces.legacy_unqualified &= namespace == Some("");
+            }
+        }
+        Ok(namespaces)
+    }
+
+    fn contains_style(
+        &self,
+        style: SvgTag<'_>,
+        prefix: &str,
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<bool> {
+        let legacy_style = prefix.is_empty() && self.legacy_unqualified;
+        let raw = style.raw();
+        let mut cursor = 0;
+        while let Some(attribute) = next_svg_quoted_attr_with_checkpoints(raw, cursor, checkpoint)?
+        {
+            cursor = attribute.full_end;
+            let name = &raw[attribute.name_start..attribute.name_end];
+            if namespace_binding_prefix(name) == Some(prefix) {
+                let value = &raw[attribute.value_start..attribute.value_end];
+                let binding = XmlCssSource::new(value, CssXmlLocation::Attribute, checkpoint)?;
+                let namespace = binding.as_ref().map(XmlCssSource::logical);
+                return Ok(
+                    namespace == Some(SVG_NAMESPACE) || (legacy_style && namespace == Some(""))
+                );
+            }
+        }
+        Ok(legacy_style || self.svg_prefixes.contains(prefix))
+    }
+}
+
+fn namespace_binding_prefix(name: &str) -> Option<&str> {
+    if name == "xmlns" {
+        Some("")
+    } else {
+        name.strip_prefix("xmlns:")
+            .filter(|prefix| !prefix.is_empty())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resources::RenderResourcePolicy;
-    use merman_model::{CancelReason, OperationControl, OperationPhase};
+    use crate::resources::{RenderResourcePolicy, ResourceLimitId, ResourceLimitPhase};
+    use merman_model::{CancelReason, OperationControl};
 
     fn scoped_selector(selector: &str) -> String {
         let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
@@ -202,15 +368,263 @@ mod tests {
     }
 
     #[test]
+    fn scoped_css_serializes_xml_text_once_at_the_exact_byte_limit() {
+        let svg = r#"<s:svg xmlns:s="http://www.w3.org/2000/svg" id="7&amp;notes"><s:g/></s:svg>"#;
+        let css = r#":root, .node[title="A&B"], :not(&) { content: "A < B ]]> C"; }"#;
+        let expected = concat!(
+            r#"<s:svg xmlns:s="http://www.w3.org/2000/svg" id="7&amp;notes">"#,
+            r##"<s:style data-merman-postprocess="scoped-css">#\37 \26 notes, #\37 \26 notes "##,
+            r##".node[title="A&amp;B"], #\37 \26 notes :not(#\37 \26 notes)"##,
+            r#" { content: "A &lt; B ]]&gt; C"; }</s:style><s:g/></s:svg>"#,
+        );
+        let apply = |max| {
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxSvgBytes, max)
+                .unwrap();
+            let work = OperationWorkMeter::new(policy);
+            let result = apply_scoped_css(
+                Cow::Borrowed(svg),
+                css,
+                Some("7&amp;notes"),
+                CssOverridePolicy::Preserve,
+                false,
+                &work,
+            );
+            assert_eq!(work.used(), 0);
+            assert_eq!(work.projected_svg_bytes(), 0);
+            result
+        };
+        assert_eq!(apply(expected.len()).unwrap(), expected);
+        let Error::ResourceLimitExceeded(details) = apply(expected.len() - 1).unwrap_err() else {
+            panic!("expected a structured SVG byte limit error");
+        };
+        assert_eq!(details.phase, ResourceLimitPhase::SvgPostprocess);
+        assert_eq!(details.limit, "max_svg_bytes");
+        assert_eq!(details.actual, expected.len());
+        assert_eq!(details.max, expected.len() - 1);
+    }
+
+    #[test]
+    fn scoped_css_merges_only_the_first_direct_style_in_the_svg_namespace() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let head = concat!(
+            r#"<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns:t="http://www.w3.org/2000/svg" id="diagram">"#,
+            "<s:g><t:style>.nested{fill:blue;}</t:style></s:g>",
+            r#"<t:style xmlns:t="urn:notes">.notes{fill:gray;}</t:style>"#,
+            "<style>.unqualified{fill:black;}</style>",
+        );
+        let tail = "<s:style>.later{fill:orange;}</s:style></s:svg>";
+        for (open, close) in [
+            ("<t:style>", "</t:style>"),
+            (
+                r#"<u:style xmlns:u="http://www.w3.org/2000/svg">"#,
+                "</u:style>",
+            ),
+            (
+                r#"<style xmlns="http://www.w3.org/2000/sv&#103;">"#,
+                "</style>",
+            ),
+        ] {
+            let svg = format!("{head}{open}.base{{fill:red;}}{close}{tail}");
+            let output = apply_scoped_css(
+                Cow::Borrowed(&svg),
+                ".node { fill: green; }",
+                Some("diagram"),
+                CssOverridePolicy::Preserve,
+                true,
+                &work,
+            )
+            .unwrap();
+            assert_eq!(
+                output,
+                format!(
+                    "{head}{open}.base{{fill:red;}}#diagram .node {{ fill: green; }}{close}{tail}"
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_css_wraps_after_a_nested_style_as_a_direct_root_child() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let head = concat!(
+            r#"<s:svg xmlns:s="http://www.w3.org/2000/svg" id="diagram">"#,
+            "<s:g><s:style>.node{fill:blue;}</s:style></s:g>",
+        );
+        let tail = "<s:g/></s:svg>";
+        let svg = format!("{head}{tail}");
+        let output = apply_scoped_css(
+            Cow::Borrowed(&svg),
+            ".node { fill: green; }",
+            Some("diagram"),
+            CssOverridePolicy::Preserve,
+            true,
+            &work,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            format!(
+                r#"{head}<s:style data-merman-postprocess="scoped-css">#diagram .node {{ fill: green; }}</s:style>{tail}"#,
+            ),
+        );
+    }
+
+    #[test]
+    fn scoped_css_locates_the_actual_root_and_style_close() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let prolog = "<!-- <svg><style></style></svg> -->";
+        let root = "<svg id='diagram' data-note='a > b'>";
+        let css = ".node { fill: red; }";
+        let rule = "#diagram .node { fill: red; }";
+        let apply = |svg, merge| {
+            apply_scoped_css(
+                Cow::Borrowed(svg),
+                css,
+                Some("diagram"),
+                CssOverridePolicy::Preserve,
+                merge,
+                &work,
+            )
+            .unwrap()
+            .into_owned()
+        };
+        let source = format!("{prolog}{root}<g/></svg>");
+        assert_eq!(
+            apply(&source, false),
+            format!(
+                r#"{prolog}{root}<style data-merman-postprocess="scoped-css">{rule}</style><g/></svg>"#
+            ),
+        );
+
+        let style = "<style>/* base */<!-- </style> -->.base{fill:blue;}";
+        let tail = "</style ><g><style>.nested{fill:green;}</style></g>";
+        let source = format!("{prolog}{root}{style}{tail}</svg>");
+        assert_eq!(
+            apply(&source, true),
+            format!("{prolog}{root}{style}{rule}{tail}</svg>"),
+        );
+        assert_eq!(
+            apply(&source, false),
+            format!(
+                r#"{prolog}{root}{style}{tail}<style data-merman-postprocess="scoped-css">{rule}</style></svg>"#
+            ),
+        );
+    }
+
+    #[test]
+    fn scoped_css_expands_an_empty_root_and_serializes_its_id() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let svg = r#"<s:svg xmlns:s="http://www.w3.org/2000/svg" id="7&amp;notes"/>"#;
+        let output = apply_scoped_css(
+            Cow::Borrowed(svg),
+            ":root { fill: blue; }",
+            Some("7&amp;notes"),
+            CssOverridePolicy::Preserve,
+            false,
+            &work,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            concat!(
+                r#"<s:svg xmlns:s="http://www.w3.org/2000/svg" id="7&amp;notes">"#,
+                r##"<s:style data-merman-postprocess="scoped-css">#\37 \26 notes { fill: blue; }</s:style></s:svg>"##,
+            ),
+        );
+    }
+
+    #[test]
+    fn scoped_css_removes_import_rules_without_an_id() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let css = concat!(
+            r#"/* keep @import in the comment */@import;@\69mport;"#,
+            r#"@font-face { font-family: Test; } .node{content:"@import";} "#,
+        );
+        let output = apply_scoped_css(
+            Cow::Borrowed("<svg><g/></svg>"),
+            css,
+            None,
+            CssOverridePolicy::Preserve,
+            false,
+            &work,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            concat!(
+                r#"<svg><style data-merman-postprocess="scoped-css">/* keep @import in the comment */"#,
+                r#"@font-face { font-family: Test; } .node{content:"@import";} </style><g/></svg>"#,
+            ),
+        );
+    }
+
+    #[test]
+    fn scoped_css_keeps_a_raw_text_boundary_at_a_merge() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let output = apply_scoped_css(
+            Cow::Borrowed("<svg><style>/* text */]]</style></svg>"),
+            "> .note { fill: blue; }",
+            None,
+            CssOverridePolicy::Preserve,
+            true,
+            &work,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            "<svg><style>/* text */]]\n> .note { fill: blue; }</style></svg>"
+        );
+    }
+
+    #[test]
+    fn scoped_css_checks_terminal_xml_before_returning_an_edit() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let error = apply_scoped_css(
+            Cow::Borrowed("<svg><g></svg>"),
+            ".node { fill: red; }",
+            None,
+            CssOverridePolicy::Preserve,
+            false,
+            &work,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::SvgPostprocess { pass, .. } if pass == crate::svg_xml::XML_VALIDATION_PASS)
+        );
+    }
+
+    #[test]
+    fn scoped_css_replays_xml_writer_cancellation() {
+        let control = OperationControl::new();
+        let work = OperationWorkMeter::new_with_control(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+            control.clone(),
+        );
+        let css = format!(r#".node{{content:"{}";}}"#, "note ".repeat(1_024));
+        // The first checkpoint is in the token walk. A single long text write then crosses
+        // the XML sink's observation interval before the final parser checkpoint.
+        control.cancel_after_checkpoints(1);
+        let mut output = String::new();
+        let error =
+            rewrite::materialize_css(&css, None, &mut output, PostprocessWork(&work)).unwrap_err();
+        let Error::Cancelled(cancelled) = error else {
+            panic!("expected structured cancellation, got {error}");
+        };
+        assert_eq!(cancelled.phase, OperationPhase::Postprocess);
+        assert_eq!(cancelled.reason, CancelReason::Requested);
+        assert!(output.is_empty());
+    }
+
+    #[test]
     fn scoped_css_matches_mermaid_namespace_boundary_rules() {
         let cases = [
             ("& ~ *", "color: red;", "#diagram #diagram ~ *"),
             (
                 "& \n\t \r \u{000C} \r\n + *",
                 "color: red;",
-                "#diagram #diagram \n\t \r \u{000C} \r\n + *",
+                "#diagram #diagram \n\t \r  \r\n + *",
             ),
-            ("& || *", "color: red;", "#diagram #diagram || *"),
             ("&", "color: red;", "#diagram #diagram"),
             (
                 "&",
@@ -258,6 +672,96 @@ mod tests {
                 "svg + .outside, svg ~ .outside, svg:has(+ .outside), #diagram-other .node",
             ),
             "#diagram svg + .outside, #diagram svg ~ .outside, #diagram svg:has(+ .outside), #diagram #diagram-other .node"
+        );
+    }
+
+    #[test]
+    fn scoped_css_keeps_sibling_selectors_with_a_descendant_left_operand() {
+        assert_eq!(
+            scoped_selector(concat!(
+                r".a + .b, #diagram > g ~ g, #diagr\61 m.notice /* note */ .a + .b, ",
+                "& /* note */ + .b, #diagram.notice ~ .b, .note:has(+ .label)",
+            )),
+            concat!(
+                r"#diagram .a + .b, #diagram > g ~ g, #diagr\61 m.notice /* note */ .a + .b, ",
+                "#diagram #diagram /* note */ + .b, #diagram #diagram.notice ~ .b, ",
+                "#diagram .note:has(+ .label)",
+            )
+        );
+    }
+
+    #[test]
+    fn scoped_css_keeps_whitespace_that_belongs_to_selector_tokens() {
+        assert_eq!(
+            scoped_selector(r".note\ , & > .label, .section\31  "),
+            r"#diagram .note\ , #diagram > .label, #diagram .section\31 "
+        );
+    }
+
+    #[test]
+    fn scoped_css_rejects_unsupported_and_recovered_rules() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        for scope in [Some("#diagram"), None] {
+            for css in [
+                "@scope (.note){.label{fill:red}}",
+                r"@media all{@sco\70 e (.note){.label{fill:red}}}",
+                "@notes local;",
+                "@layer notes",
+                ".a { fill:red; .b { fill:blue; } }",
+                ".a { fill:red; /* note */ @media all {} }",
+                ".a { --sample: { blue }; }",
+                ".a { content: 'note",
+                ".a { fill: rgb(1, 2, 3)",
+                ".a { fill:red; } /* note",
+            ] {
+                let error = rewrite::projected_css_bytes(css, scope, PostprocessWork(&work))
+                    .expect_err(css);
+                assert!(
+                    error.to_string().contains("invalid scoped CSS"),
+                    "{css}: {error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scoped_css_rejects_invalid_selector_delimiters() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        for selector in [
+            "+ .note",
+            "/* note */ ~ .label",
+            "& || .label",
+            "#diagram .note || .label",
+            ".note > + .label",
+            ".note +",
+            ".note, /* note */",
+            ".note; .label",
+            ".note[data-label=']'] ]",
+            ".note:is(.label] )",
+            "&note",
+            r".note:is(&\6c abel)",
+        ] {
+            let css = format!("{selector}{{fill:red}}");
+            assert!(
+                rewrite::projected_css_bytes(&css, Some("#diagram"), PostprocessWork(&work))
+                    .is_err(),
+                "{selector}"
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_css_preserves_keyframes_and_declaration_values() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let keyframes = "@keyframes fade { from { opacity: 1; } to { opacity: 0; } }";
+        let body = r#"--note:@sample;content:"{ } /* text */";fill:rgb(1,2,3)"#;
+        let css = format!("@layer theme; {keyframes} @media all{{.note{{{body}}}}}");
+        let mut output = String::new();
+        rewrite::materialize_css(&css, Some("#diagram"), &mut output, PostprocessWork(&work))
+            .unwrap();
+        assert_eq!(
+            output,
+            format!("@layer theme;{keyframes}@media all{{#diagram .note {{{body}}}}}")
         );
     }
 

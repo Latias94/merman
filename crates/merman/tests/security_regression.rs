@@ -544,7 +544,10 @@ fn resvg_safe_pipeline_strips_active_content_from_trusted_custom_icons() {
         "prefix":"test",
         "icons":{
             "active":{
-                "body":"<script>alert(1)</script><path id=\"shape\" d=\"M0 0H16V16H0z\"/><use href=\"#shape\" onclick=\"alert(1)\"/><a href=\"javascript:alert(1)\"><path d=\"M1 1H2V2H1z\"/></a>"
+                "body":"<script>alert(1)</script><path id=\"shape\" d=\"M0 0H16V16H0z\"/><use href=\"#shape\" onclick=\"alert(1)\"/>"
+            },
+            "navigation":{
+                "body":"<a><path d=\"M1 1H2V2H1z\"/></a>"
             }
         }
     }"##;
@@ -568,6 +571,17 @@ fn resvg_safe_pipeline_strips_active_content_from_trusted_custom_icons() {
     assert!(!lower.contains("onclick"), "{svg}");
     assert!(!lower.contains("javascript:"), "{svg}");
     assert!(svg.contains("IconifyId"), "{svg}");
+
+    let error = renderer
+        .render_resvg_safe_result("flowchart TD\nA@{ icon: \"test:navigation\", label: \"A\" }")
+        .expect_err("non-paint link elements must be rejected at the icon boundary");
+    assert!(
+        matches!(
+            error.as_ref(),
+            RenderError::Svg(merman_render::Error::InvalidIconOutput { .. })
+        ),
+        "{error}"
+    );
 }
 
 #[test]

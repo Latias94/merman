@@ -72,6 +72,7 @@ pub(crate) const HARDENED_SECURE_KEYS: &[&str] = &[
     "suppressErrorRendering",
     "maxEdges",
     "themeCSS",
+    "dompurifyConfig",
 ];
 
 pub(crate) fn apply_hardened_site_policy(config: &mut MermaidConfig) {
@@ -115,31 +116,53 @@ pub(crate) fn source_filtered_overrides(
 }
 
 fn remove_secure_keys_recursive(site_config: &Value, overrides: &mut Value) {
+    // These keys are reserved even when a host supplies a different secure list.
+    const RESERVED_SOURCE_KEYS: &[&str] = &[
+        "secure",
+        "__proto__",
+        "constructor",
+        "prototype",
+        "dompurifyConfig",
+    ];
+    enum ConfigPosition {
+        Root,
+        Grid,
+        GridPlacements,
+        Other,
+    }
     let secure_keys = site_config
         .get("secure")
         .and_then(Value::as_array)
         .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>())
         .unwrap_or_default();
 
-    let mut stack = vec![overrides];
-    while let Some(current) = stack.pop() {
+    let mut stack = vec![(overrides, ConfigPosition::Root)];
+    while let Some((current, position)) = stack.pop() {
         match current {
             Value::Object(map) => {
-                if let Some(old) = map.remove("secure") {
-                    drop_value_nonrecursive(old);
-                }
-                for key in &secure_keys {
-                    if let Some(old) = map.remove(*key) {
+                for &key in RESERVED_SOURCE_KEYS.iter().chain(&secure_keys) {
+                    if matches!(position, ConfigPosition::GridPlacements)
+                        && key == "dompurifyConfig"
+                    {
+                        // Grid validates this dictionary separately, where keys are node IDs.
+                        continue;
+                    }
+                    if let Some(old) = map.remove(key) {
                         drop_value_nonrecursive(old);
                     }
                 }
-                for child in map.values_mut().rev() {
-                    stack.push(child);
+                for (key, child) in map.iter_mut().rev() {
+                    let child_position = match (&position, key.as_str()) {
+                        (ConfigPosition::Root, "grid") => ConfigPosition::Grid,
+                        (ConfigPosition::Grid, "placements") => ConfigPosition::GridPlacements,
+                        _ => ConfigPosition::Other,
+                    };
+                    stack.push((child, child_position));
                 }
             }
             Value::Array(items) => {
                 for child in items.iter_mut().rev() {
-                    stack.push(child);
+                    stack.push((child, ConfigPosition::Other));
                 }
             }
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}

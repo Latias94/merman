@@ -307,7 +307,7 @@ impl<'xml> Projection<'xml> {
                     if !text.chars().all(is_xml_1_0_char) {
                         return Err("invalid XML comment".into());
                     }
-                    self.record_separator(Some(text))?;
+                    self.record_separator()?;
                 }
                 Event::Decl(declaration) => {
                     if start != bom {
@@ -336,7 +336,7 @@ impl<'xml> Projection<'xml> {
                     {
                         return Err("invalid XML processing instruction".into());
                     }
-                    self.record_separator(None)?;
+                    self.record_separator()?;
                 }
                 Event::DocType(_) => return Err("XML with DTD detected".into()),
                 Event::Eof => break,
@@ -543,18 +543,13 @@ impl<'xml> Projection<'xml> {
         Ok(())
     }
 
-    fn record_separator(&mut self, text: Option<&'xml str>) -> XmlResult<()> {
+    fn record_separator(&mut self) -> XmlResult<()> {
         self.count_node()?;
         if let Some(frame) = self.open.last_mut() {
             frame.text_run = None;
             frame.outer_style_slot = None;
             if let Some(style) = frame.style {
-                let slot = text.map(|text| {
-                    let index = self.xml.text.len();
-                    self.xml.text.push(Cow::Borrowed(text));
-                    index
-                });
-                self.xml.styles[style].push(slot);
+                self.xml.styles[style].push(None);
             }
         }
         Ok(())
@@ -830,6 +825,20 @@ mod tests {
     }
 
     #[test]
+    fn style_text_omits_xml_comments_but_retains_document_ordinals() {
+        let source = "<svg><style>.note{fill:<!-- annotation -->blue;}</style><g/></svg>";
+        let view = InlineXml::read(source, true).unwrap();
+        let mut children = view.root().child_elements();
+        let style = children.next().unwrap();
+        assert_eq!(
+            style.style_children().collect::<Vec<_>>(),
+            [Some(".note{fill:"), None, Some("blue;}")],
+        );
+        assert_eq!(style.document_ordinal(), 2);
+        assert_eq!(children.next().unwrap().document_ordinal(), 6);
+    }
+
+    #[test]
     fn style_consumes_legacy_direct_child_text_and_preserves_child_slots() {
         let source = concat!(
             "<svg><style>a\r&amp;\r<![CDATA[\r]]><!--comment\r\n--><g>child&#13;\r</g>",
@@ -847,7 +856,7 @@ mod tests {
             [
                 vec![
                     Some("a\r&\r\n"),
-                    Some("comment\r\n"),
+                    None,
                     Some("child\r\r"),
                     None,
                     Some("nested")

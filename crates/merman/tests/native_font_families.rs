@@ -145,10 +145,15 @@ A ||--|| B : \"<span style='letter-spacing:20px'>AAAA</span>\"
     #[test]
     fn er_native_admits_svg_relationships_and_removed_inline_styles() {
         let context = single_font_context();
-        for config in [
-            r#"{"layout":"swimlane","htmlLabels":false}"#,
-            r#"{"layout":"swimlane","htmlLabels":true,"dompurifyConfig":{"FORBID_ATTR":["style"]}}"#,
-        ] {
+        let renderer = Renderer::new();
+        let with_policy = Renderer::new().with_presentation_engine(
+            merman::MermaidEngine::new().with_site_config(
+                merman::SourcePresentationConfig::from_value(
+                    serde_json::json!({"dompurifyConfig": {"FORBID_ATTR": ["style"]}}),
+                ),
+            ),
+        );
+        for (renderer, html_labels) in [(&renderer, false), (&with_policy, true)] {
             for style in [
                 "letter-spacing:20px",
                 "all:initial",
@@ -156,9 +161,9 @@ A ||--|| B : \"<span style='letter-spacing:20px'>AAAA</span>\"
                 "font-size:64px;all:unset",
             ] {
                 let source = format!(
-                    "---\nconfig: {config}\n---\nerDiagram\nA ||--|| B : \"<span style='{style}'>AAAA</span>\"\n"
+                    "---\nconfig: {{\"layout\":\"swimlane\",\"htmlLabels\":{html_labels}}}\n---\nerDiagram\nA ||--|| B : \"<span style='{style}'>AAAA</span>\"\n"
                 );
-                let output = render(&source, Some(context.clone()));
+                let output = render_with_pipeline(renderer, &source, Some(context.clone()), None);
                 assert_native_without_fallback(&output, "er");
             }
         }
@@ -255,10 +260,11 @@ A ||--|| B : \"<span style='letter-spacing:20px'>AAAA</span>\"
 }
 
 fn render(source: &str, context: Option<NativeFontContext>) -> SvgOutput {
-    render_with_pipeline(source, context, None)
+    render_with_pipeline(&Renderer::new(), source, context, None)
 }
 
 fn render_with_pipeline(
+    renderer: &Renderer,
     source: &str,
     context: Option<NativeFontContext>,
     pipeline: Option<SvgPipeline>,
@@ -269,7 +275,7 @@ fn render_with_pipeline(
             .expect("native font environment"),
         None => SvgEnvironment::deterministic(),
     };
-    match Renderer::new()
+    match renderer
         .render(RenderRequest::svg(
             source,
             OperationControl::new(),
@@ -899,6 +905,7 @@ fn standalone_svg_label_ink_fits_the_clipped_viewport_with_matching_faces() {
         let parity = render(&source, Some(context.clone()));
         let source_xml = roxmltree::Document::parse(parity.svg()).unwrap();
         let output = render_with_pipeline(
+            &Renderer::new(),
             &source,
             Some(context.clone()),
             Some(SvgPipeline::resvg_safe()),

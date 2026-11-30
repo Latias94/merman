@@ -245,7 +245,7 @@ pub(super) fn write_collection_actor_shape(
         label_ctx.write_style_attr(out, "collections", actor_index);
         out.push_str("/>");
     }
-    write_actor_property_icon(out, n, property_icon);
+    write_actor_property_icon(out, n, property_icon)?;
     label_ctx.write_actor(out, n.x - OFFSET, y + OFFSET + height / 2.0, actor)
 }
 
@@ -293,7 +293,7 @@ pub(super) fn write_queue_actor_shape(
         }
         out.push_str("\"/></g>");
     }
-    write_actor_property_icon(out, n, property_icon);
+    write_actor_property_icon(out, n, property_icon)?;
     label_ctx.write_actor(out, n.x, y_mid, actor)
 }
 
@@ -388,7 +388,7 @@ pub(super) fn write_rect_actor_shape(
         rect_style,
     );
     out.checkpoint()?;
-    write_actor_property_icon(out, n, property_icon);
+    write_actor_property_icon(out, n, property_icon)?;
     label_ctx.write_actor(out, n.x, n.y, actor)
 }
 
@@ -451,12 +451,12 @@ fn write_actor_property_icon(
     out: &mut impl SvgOutput,
     node: &LayoutNode,
     property_icon: Option<&str>,
-) {
+) -> Result<()> {
     let Some(icon) = property_icon else {
-        return;
+        return Ok(());
     };
     let (x, y) = node_left_top(node);
-    let icon = merman_markup::url::sanitize_url(icon);
+    let icon = merman_markup::url::sanitize_url_with_checkpoints(icon, || out.checkpoint())?;
     // Match the loose Mermaid DOM reference without rebasing it to our scoped definitions.
     // Resource resolution and browser admission remain with the SVG consumer (ADR 0078).
     let _ = write!(
@@ -466,6 +466,7 @@ fn write_actor_property_icon(
         fmt(y + 10.0),
         escape_attr(&icon),
     );
+    Ok(())
 }
 
 pub(super) fn actor_placement_class(actor: &SequenceActor, placement_class: &str) -> String {

@@ -1,6 +1,9 @@
 use merman_render_core::{
-    config::{config_f64, config_string, json_f64, value_at},
-    mermaid_style::{is_resource_free_css_value, resolve_explicit_css_absolute_font_size_px},
+    config::{config_f64, json_f64, value_at},
+    mermaid_style::{
+        is_resource_free_css_value, is_safe_css_interpolation_value,
+        resolve_explicit_css_absolute_font_size_px,
+    },
     number_format::{canonical_number, canonicalize_number},
 };
 
@@ -95,20 +98,24 @@ pub(crate) struct RadarCssBinding {
 }
 
 impl RadarCssBinding {
+    fn safe_color_at<'a>(config: &'a serde_json::Value, path: &[&str]) -> Option<&'a str> {
+        value_at(config, path)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| is_safe_css_interpolation_value(value))
+    }
+
     pub(super) fn configured_color<'a>(
         config: &'a serde_json::Value,
         key: &str,
     ) -> Option<&'a str> {
-        value_at(config, &["themeVariables", key]).and_then(serde_json::Value::as_str)
+        Self::safe_color_at(config, &["themeVariables", key])
     }
 
     fn configured_axis_color(config: &serde_json::Value) -> Option<(&str, &'static str)> {
-        value_at(config, &["radar", "axisColor"])
-            .and_then(serde_json::Value::as_str)
+        Self::safe_color_at(config, &["radar", "axisColor"])
             .map(|color| (color, "radar.axisColor"))
             .or_else(|| {
-                value_at(config, &["themeVariables", "radar", "axisColor"])
-                    .and_then(serde_json::Value::as_str)
+                Self::safe_color_at(config, &["themeVariables", "radar", "axisColor"])
                     .map(|color| (color, "themeVariables.radar.axisColor"))
             })
     }
@@ -119,7 +126,9 @@ impl RadarCssBinding {
     }
 
     pub(super) fn font_size_css_or_default(configured: Option<String>) -> String {
-        configured.unwrap_or_else(|| "16px".to_owned())
+        configured
+            .filter(|value| is_safe_css_interpolation_value(value))
+            .unwrap_or_else(|| "16px".to_owned())
     }
 
     pub(super) fn resolve_styles(config: &serde_json::Value) -> Self {
@@ -129,9 +138,10 @@ impl RadarCssBinding {
                 .to_owned()
         };
         let scoped_string = |key: &str, fallback: &str| {
-            config_string(config, &["radar", key])
-                .or_else(|| config_string(config, &["themeVariables", "radar", key]))
-                .unwrap_or_else(|| fallback.to_string())
+            Self::safe_color_at(config, &["radar", key])
+                .or_else(|| Self::safe_color_at(config, &["themeVariables", "radar", key]))
+                .unwrap_or(fallback)
+                .to_owned()
         };
         let scoped_number = |key: &str, fallback: f64| {
             config_f64(config, &["radar", key])

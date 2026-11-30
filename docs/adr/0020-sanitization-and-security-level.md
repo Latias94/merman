@@ -44,9 +44,12 @@ model so downstream renderers (SVG/Canvas/UI wrappers) can match Mermaid behavio
     then map it into the detected diagram namespace;
   - remove attempts to set `secure`, then recursively filter the effective diagram config with the
     site's secure list.
-- Keep upstream data and local policy distinct: Mermaid's value artifact contains six secure keys,
-  while Merman's default site policy adds `themeCSS` for a seven-key default. Whole stylesheets
-  remain host-controlled by default; colors and typography are validated values, not privileges.
+- Mermaid's value artifact contains six secure keys. Merman's default site policy also protects
+  `themeCSS` and `dompurifyConfig`. The diagram's YAML `config` map admits top-level keys from the
+  generated config shape, built-in and registered diagram namespaces, and current layout
+  configuration. Reserved prototype and host policy keys are removed before publishing source
+  metadata or merging into effective config. Grid validates literal placement IDs under its
+  own dictionary policy.
 
 ## Source presentation admission (2026-09-16)
 
@@ -55,8 +58,9 @@ frontmatter and init directives. It runs after legacy font normalization and sec
 and before theme calculation. Trusted host config bypasses this source policy; an explicit host
 `secure` list may additionally lock fonts or `themeVariables`.
 
-Every string leaf in `themeVariables`, and font family, size, and weight fields at any nesting
-level, must be a complete CSS component-value sequence. The existing `cssparser` tokenizer handles
+Every string leaf in `themeVariables`, font family, size, and weight fields, and the color and
+paint settings used by Radar, Treemap, Journey, and C4 must be complete CSS component-value
+sequences. The `cssparser` tokenizer handles
 CSS escapes. Admission rejects declaration/rule boundaries, comments, incomplete strings/functions,
 resource functions, host-variable substitution, markup and entity encodings that could change the
 value after validation. Pure color, numeric, calculation and shadow functions are admitted with

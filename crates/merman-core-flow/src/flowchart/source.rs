@@ -7,7 +7,9 @@ use super::{
 };
 use crate::grid::{InlineGridCoordinates, InlineGridReplay};
 use indexmap::IndexMap;
-use merman_markup::sanitize::{sanitize_text, sanitize_text_as_html_fragment};
+use merman_markup::sanitize::{
+    sanitize_text_as_html_fragment_controlled, sanitize_text_controlled,
+};
 #[cfg(feature = "presentation")]
 use merman_model::families::flowchart::FlowchartRenderContext;
 use merman_model::families::flowchart::{
@@ -379,7 +381,8 @@ impl FlowchartSemanticSource {
             if index % 128 == 0 {
                 control.checkpoint()?;
             }
-            let node = flow_node_to_model(node, config, preserve_svg_text, &mut label_sources);
+            let node =
+                flow_node_to_model(node, config, preserve_svg_text, &mut label_sources, control)?;
             render_nodes.push(node);
         }
         let mut render_edges = Vec::with_capacity(edges.len());
@@ -387,7 +390,14 @@ impl FlowchartSemanticSource {
             if index % 128 == 0 {
                 control.checkpoint()?;
             }
-            match flow_edge_to_model(edge, config, index, preserve_svg_text, &mut label_sources) {
+            match flow_edge_to_model(
+                edge,
+                config,
+                index,
+                preserve_svg_text,
+                &mut label_sources,
+                control,
+            )? {
                 Ok(edge) => {
                     render_edges.push(edge);
                 }
@@ -405,7 +415,8 @@ impl FlowchartSemanticSource {
                 index,
                 preserve_svg_text,
                 &mut label_sources,
-            );
+                control,
+            )?;
             render_subgraphs.push(subgraph);
         }
         let mut render_tooltips = rustc_hash::FxHashMap::default();
@@ -505,12 +516,14 @@ fn flow_node_to_model(
     config: &MermaidConfig,
     preserve_svg_text: bool,
     label_sources: &mut FlowchartRenderLabelSources,
-) -> FlowNode {
+    control: &OperationControl,
+) -> OperationControlResult<FlowNode> {
     let layout_shape = layout_shape_for_node(&n);
-    let label = sanitized_node_label(&n, config);
+    let label = sanitized_node_label(&n, config, control)?;
     let label_raw = n.label.as_deref().unwrap_or(&n.id);
     if let Some(source) = render_label_source_needs_provenance(label_raw)
-        .then(|| sanitized_node_render_label_source(&n, config))
+        .then(|| sanitized_node_render_label_source(&n, config, control))
+        .transpose()?
         .filter(|source| *source != label)
     {
         label_sources.insert_node(n.id.clone(), source);
@@ -525,7 +538,7 @@ fn flow_node_to_model(
         label_sources.insert_svg_text(FlowchartLabelSourceOwner::Node(&n.id), source);
     }
 
-    FlowNode {
+    Ok(FlowNode {
         id: n.id,
         provenance: n.provenance,
         label: Some(label),
@@ -544,7 +557,7 @@ fn flow_node_to_model(
         link: n.link,
         link_target: n.link_target,
         have_callback: n.have_callback,
-    }
+    })
 }
 
 fn flow_edge_to_model(
@@ -553,13 +566,19 @@ fn flow_edge_to_model(
     semantic_index: usize,
     preserve_svg_text: bool,
     label_sources: &mut FlowchartRenderLabelSources,
-) -> Result<FlowEdge> {
-    let label = sanitized_optional_label(e.label.as_deref(), config);
+    control: &OperationControl,
+) -> OperationControlResult<Result<FlowEdge>> {
+    let label = e
+        .label
+        .as_deref()
+        .map(|raw| sanitized_label(raw, config, control))
+        .transpose()?;
     let render_label_source = e
         .label
         .as_deref()
         .filter(|raw| render_label_source_needs_provenance(raw))
-        .map(|raw| sanitized_render_label_source(raw, config));
+        .map(|raw| sanitized_render_label_source(raw, config, control))
+        .transpose()?;
     if let (Some(label), Some(source)) = (&label, render_label_source)
         && *label != source
     {
@@ -575,12 +594,13 @@ fn flow_edge_to_model(
     {
         label_sources.insert_svg_text(FlowchartLabelSourceOwner::Edge(semantic_index), source);
     }
-    let id =
-        e.id.ok_or_else(|| "flowchart edge id missing".to_string())?;
+    let Some(id) = e.id else {
+        return Ok(Err("flowchart edge id missing".to_string()));
+    };
     let edge_type = link::compatibility_edge_type(&e.link).to_string();
     let stroke = link::compatibility_stroke(&e.link).to_string();
 
-    Ok(FlowEdge {
+    Ok(Ok(FlowEdge {
         id,
         from: e.from,
         to: e.to,
@@ -601,7 +621,7 @@ fn flow_edge_to_model(
         animate: e.animate,
         animation: e.animation,
         step: e.step,
-    })
+    }))
 }
 
 fn layout_shape_for_node(n: &Node) -> String {
@@ -625,22 +645,30 @@ fn layout_shape_for_node(n: &Node) -> String {
     }
 }
 
-fn sanitized_node_label(n: &Node, config: &MermaidConfig) -> String {
+fn sanitized_node_label(
+    n: &Node,
+    config: &MermaidConfig,
+    control: &OperationControl,
+) -> OperationControlResult<String> {
     let label_raw = n.label.as_ref().unwrap_or(&n.id);
-    let mut label = sanitized_label(label_raw, config);
+    let mut label = sanitized_label(label_raw, config, control)?;
     if label.len() >= 2 && label.starts_with('\"') && label.ends_with('\"') {
         label = label[1..label.len() - 1].to_string();
     }
-    label
+    Ok(label)
 }
 
-fn sanitized_node_render_label_source(n: &Node, config: &MermaidConfig) -> String {
+fn sanitized_node_render_label_source(
+    n: &Node,
+    config: &MermaidConfig,
+    control: &OperationControl,
+) -> OperationControlResult<String> {
     let label_raw = n.label.as_ref().unwrap_or(&n.id);
-    let mut label = sanitized_render_label_source(label_raw, config);
+    let mut label = sanitized_render_label_source(label_raw, config, control)?;
     if label.len() >= 2 && label.starts_with('"') && label.ends_with('"') {
         label = label[1..label.len() - 1].to_string();
     }
-    label
+    Ok(label)
 }
 
 fn strip_label_quotes(text: &str) -> &str {
@@ -649,19 +677,23 @@ fn strip_label_quotes(text: &str) -> &str {
         .unwrap_or(text)
 }
 
-fn sanitized_optional_label(label: Option<&str>, config: &MermaidConfig) -> Option<String> {
-    label.map(|s| sanitized_label(s, config))
-}
-
-fn sanitized_label(raw: &str, config: &MermaidConfig) -> String {
+fn sanitized_label(
+    raw: &str,
+    config: &MermaidConfig,
+    control: &OperationControl,
+) -> OperationControlResult<String> {
     let decoded = decode_mermaid_hash_entities(raw);
-    sanitize_text(&decoded, config)
+    sanitize_text_controlled(&decoded, config, control)
 }
 
-fn sanitized_render_label_source(raw: &str, config: &MermaidConfig) -> String {
-    let flow_db_label = sanitize_text(raw, config);
+fn sanitized_render_label_source(
+    raw: &str,
+    config: &MermaidConfig,
+    control: &OperationControl,
+) -> OperationControlResult<String> {
+    let flow_db_label = sanitize_text_controlled(raw, config, control)?;
     let decoded = merman_model::text::restore_mermaid_entity_spelling(&flow_db_label);
-    sanitize_text_as_html_fragment(decoded.as_ref(), config)
+    sanitize_text_as_html_fragment_controlled(decoded.as_ref(), config, control)
 }
 
 fn render_label_source_needs_provenance(raw: &str) -> bool {
@@ -681,11 +713,13 @@ fn flow_subgraph_to_model(
     declaration_ordinal: usize,
     preserve_svg_text: bool,
     label_sources: &mut FlowchartRenderLabelSources,
-) -> FlowSubgraph {
-    let sanitized_title = sanitize_text(&sg.title, config);
+    control: &OperationControl,
+) -> OperationControlResult<FlowSubgraph> {
+    let sanitized_title = sanitize_text_controlled(&sg.title, config, control)?;
     let title = decode_mermaid_hash_entities(&sanitized_title).into_owned();
     let render_title_source = render_label_source_needs_provenance(&sg.title)
-        .then(|| sanitized_render_label_source(&sg.title, config))
+        .then(|| sanitized_render_label_source(&sg.title, config, control))
+        .transpose()?
         .filter(|source| *source != title);
     if let Some(source) = render_title_source {
         label_sources.insert_subgraph(sg.id.clone(), declaration_ordinal, Some(source));
@@ -704,7 +738,7 @@ fn flow_subgraph_to_model(
             source,
         );
     }
-    FlowSubgraph {
+    Ok(FlowSubgraph {
         id: sg.id,
         nodes: sg.nodes,
         title,
@@ -714,8 +748,36 @@ fn flow_subgraph_to_model(
         has_explicit_dir: sg.has_explicit_dir,
         label_type: Some(sg.label_type),
         metadata: sg.metadata,
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn semantic_label_projection_can_cancel_inside_a_single_label() {
+    use merman_model::{CancelReason, OperationCancelled, OperationPhase};
+
+    let config = MermaidConfig::from_value(serde_json::json!({"securityLevel": "loose"}));
+    let source = build_flowchart_source(
+        tests::parse_ast("flowchart TD\nA[\"<b>Readable label</b>\"]\n"),
+        None,
+        None,
+        &config,
+        false,
+        &OperationControl::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let control = OperationControl::new().for_phase(OperationPhase::Semantic);
+    // Without the label's checkpoints, the entry, node batch, and exit all succeed.
+    control.cancel_after_checkpoints(3);
+    assert!(matches!(
+        source.into_model_parts_controlled("flowchart-v2", &config, false, &control),
+        Err(OperationCancelled {
+            phase: OperationPhase::Semantic,
+            reason: CancelReason::Requested,
+        })
+    ));
+}

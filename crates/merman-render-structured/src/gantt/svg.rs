@@ -4,7 +4,7 @@ use merman_model::{OperationPhase, families::gantt::GanttDiagramRenderModel, tim
 use merman_render_core::{
     Result,
     config::{ConfigLookup, config_string, json_bool, value_at},
-    mermaid_style::visit_comma_separated_style_declarations,
+    mermaid_style::{parse_style_declaration, visit_comma_separated_style_declarations},
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg,
@@ -667,6 +667,9 @@ pub fn render_gantt_svg(
                 &mut checkpoint,
                 |declaration| {
                     let raw = declaration.raw();
+                    if parse_style_declaration(raw.strip_suffix(',').unwrap_or(raw)).is_none() {
+                        return Ok(true);
+                    }
                     if let Some(value) = raw.strip_suffix(',') {
                         let _ = write!(&mut out, "{};", escape_attr_display(value));
                     } else {

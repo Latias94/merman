@@ -7,6 +7,7 @@ use html5ever::tree_builder::{
     ElementFlags, NodeOrText, QuirksMode, Tracer, TreeBuilder, TreeSink,
 };
 use html5ever::{Attribute, LocalName, Namespace, QualName, TokenizerResult, ns};
+use merman_model::text::is_xml_1_0_char;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -918,16 +919,20 @@ fn unsafe_literal_html<S: SanitizeOutputSink>(
         match &nodes[child].kind {
             Kind::Element { .. } => return Ok(true),
             Kind::Text(text) => {
-                for (offset, byte) in text.bytes().enumerate() {
-                    if offset % CHUNK_BYTES == 0 {
+                let mut next_checkpoint = 0;
+                for (offset, character) in text.char_indices() {
+                    if offset >= next_checkpoint {
                         sink.checkpoint().map_err(SanitizeFailure::Output)?;
+                        next_checkpoint = offset.saturating_add(CHUNK_BYTES);
                     }
-                    if markup_start
-                        && (byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'/' | b'!'))
+                    if !is_xml_1_0_char(character)
+                        || (markup_start
+                            && (character.is_ascii_alphanumeric()
+                                || matches!(character, '_' | '/' | '!')))
                     {
                         return Ok(true);
                     }
-                    markup_start = byte == b'<';
+                    markup_start = character == '<';
                 }
             }
             _ => {}
@@ -975,16 +980,7 @@ impl<S: SanitizeOutputSink> Writer<'_, S> {
                 '\r' if attr && xhtml => Some("&#13;"),
                 '\t' if attr && xhtml => Some("&#9;"),
                 '\u{a0}' if !xhtml => Some("&nbsp;"),
-                '\u{0}'..='\u{8}'
-                | '\u{b}'
-                | '\u{c}'
-                | '\u{e}'..='\u{1f}'
-                | '\u{fffe}'
-                | '\u{ffff}'
-                    if xhtml =>
-                {
-                    Some("")
-                }
+                _ if xhtml && !is_xml_1_0_char(ch) => Some(""),
                 _ => None,
             };
             if let Some(replacement) = replacement {
@@ -1081,12 +1077,14 @@ fn serialize<S: SanitizeOutputSink>(
                     if xhtml && !is_xml_local_name(&name.local) {
                         return Err(SanitizeFailure::RejectedInput);
                     }
-                    if xhtml {
+                    if xhtml || cfg.is_some() {
                         attrs.retain(|attr| {
-                            is_xml_local_name(&attr.name.local)
-                                && attr.name.prefix.as_ref().is_none_or(|prefix| {
-                                    matches!(&**prefix, "xml" | "xlink" | "xmlns")
-                                })
+                            attr.value.chars().all(is_xml_1_0_char)
+                                && (!xhtml
+                                    || (is_xml_local_name(&attr.name.local)
+                                        && attr.name.prefix.as_ref().is_none_or(|prefix| {
+                                            matches!(&**prefix, "xml" | "xlink" | "xmlns")
+                                        })))
                         });
                     }
                     if let Some(cfg) = cfg {
