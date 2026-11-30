@@ -20,12 +20,15 @@ def parse_layouts(value: str) -> list[str]:
 def _receipt_revision(path: Path, runner_hash: str) -> str:
     receipt = parse_workload_json(path.read_bytes(), str(path))
     try:
-        revision = receipt["git"]["revision"]
+        git = receipt["git"]
+        revision = git["revision"]
         expected_hash = receipt["executable"]["sha256"]
     except (KeyError, TypeError):
         raise ValueError(f"{path}: expected build receipt fields git.revision and executable.sha256") from None
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
         raise ValueError(f"{path}: expected a full Git revision in the build receipt")
+    if git.get("dirty", False) is not False:
+        raise ValueError(f"{path}: a dirty build receipt cannot identify one source revision")
     if expected_hash != runner_hash:
         raise ValueError(f"{path}: runner executable digest differs from the build receipt")
     return revision

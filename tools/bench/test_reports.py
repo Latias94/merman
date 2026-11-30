@@ -413,6 +413,7 @@ class FrozenStageReceiptsTest(unittest.TestCase):
         flags = self.clock_flags + self.memory_flags + self.clock_receipt + self.memory_receipt
         cases = (
             (self.memory, "git", "revision", "f" * 40, "different Git revisions"),
+            (self.clock, "git", "dirty", True, "dirty build receipt"),
             (self.clock, "executable", "sha256", "f" * 64, "digest differs"),
             (self.memory, "executable", "sha256", "f" * 64, "digest differs"),
         )

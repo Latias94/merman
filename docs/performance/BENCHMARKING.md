@@ -1042,9 +1042,9 @@ python3 tools/bench/bench.py stages --plan target/bench/plan.json --layouts dagr
 Record a build receipt alongside each frozen executable to report its source revision. The JSON
 object uses the native A/B build provenance fields `git.revision` (full Git commit ID) and
 `executable.sha256` (lowercase SHA-256 of the executable). Supply the clock runner and its receipt
-together. With `--with-memory`, supply the allocation runner and its receipt as well. The collector
-checks each executable's digest and requires both receipts to agree on the revision before launching
-either runner.
+together. With `--with-memory`, supply the allocation runner and its receipt as well. Use receipts
+from clean builds. The collector rejects a recorded dirty state, checks each executable's digest,
+and requires both receipts to agree on the revision before launching either runner.
 
 ```bash
 python3 tools/bench/bench.py stages --plan target/bench/plan.json --layouts dagre,elk,shoal \
