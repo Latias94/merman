@@ -1900,7 +1900,7 @@ def near_outline(point, outline, distance, work):
     return any(geo.distance_to_segment(point, a, b) <= distance for a, b, _ in outline.sides)
 
 
-def follows_painted_outline(path, outline, distance, work):
+def follows_painted_outline(path, outline, distance, work, *, marked=False):
     """Prove proximity to painted segments, using only the SVG's drawn polyline."""
     work.charge(len(outline))
     sides = tuple(pairwise(outline))
@@ -1921,7 +1921,18 @@ def follows_painted_outline(path, outline, distance, work):
         middle = geo.lerp(a, b, .5)
         return follows_segment(a, middle) and follows_segment(middle, b)
 
-    return all(follows_segment(a, b) for a, b in pairwise(path))
+    if not marked:
+        return all(follows_segment(a, b) for a, b in pairwise(path))
+    # A marked pass can contain a local indentation. Most of its drawn length
+    # must still follow the perimeter so an interior divider cannot qualify.
+    perimeter_length = interior_length = 0.0
+    for a, b in pairwise(path):
+        length = math.dist(a, b)
+        if follows_segment(a, b):
+            perimeter_length += length
+        else:
+            interior_length += length
+    return perimeter_length > interior_length
 
 
 def is_open_interior_stroke(path, outline, work):
@@ -1990,10 +2001,9 @@ def unbacked_outer_contours(paths, gaps, stroke_radius, work, *, explicit):
         gaps[index] <= ROUGH_OUTLINE_GAP, box_area(passes[index][0].box), candidates[index][1],
     ))
     perimeter = passes[principal][0].contours[0]
-    # A body-sized pass of a marked outline can stray inward along a side.
     return {index: contour for index, (contour, inset) in passes.items()
-            if explicit or index == principal or inset <= stroke_radius + geo.FLATNESS
-            or follows_painted_outline(contour.contours[0], perimeter, drift, work)}
+            if index == principal or inset <= stroke_radius + geo.FLATNESS
+            or follows_painted_outline(contour.contours[0], perimeter, drift, work, marked=explicit)}
 
 
 def unpainted_outline_gap(path, gap, fragments, drift, work):

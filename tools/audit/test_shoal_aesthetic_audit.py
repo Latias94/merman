@@ -814,6 +814,14 @@ class AuditTest(unittest.TestCase):
                 coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
                 self.assertEqual((coverage["evaluated"], coverage["skipped"]), (2, 1) if explicit else (1, 2))
 
+    def test_rough_marked_outline_skips_a_bent_interior_divider(self):
+        report = self.audit('<g class="node" data-look="handDrawn">'
+                            '<path class="merman-rough-outline" stroke="black" stroke-width="1" '
+                            'fill="none" d="M0 0 H100 V50 H0 Z M1 1 L99 20 L90 49"/></g>')
+        self.assertEqual(report["issues"], [])
+        coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+        self.assertEqual((coverage["evaluated"], coverage["skipped"]), (1, 1))
+
     def test_rough_unbacked_outline_fragments_cover_the_missing_seam(self):
         for seam, gaps in (
             ("M0 50 V0", []),
