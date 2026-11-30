@@ -3265,20 +3265,45 @@ fn opened_files_equal(
     right.rewind().map_err(|source| {
         TransactionError::operational("rewind comparison file", evidence, source)
     })?;
+    reader_contents_equal(left, right)
+        .map_err(|source| TransactionError::operational("read comparison file", evidence, source))
+}
+
+fn reader_contents_equal(left: &mut impl Read, right: &mut impl Read) -> std::io::Result<bool> {
     let mut left_buffer = [0u8; 64 * 1024];
     let mut right_buffer = [0u8; 64 * 1024];
+    // The pending ranges begin at the same logical stream offset.
+    let mut left_pending = 0..0;
+    let mut right_pending = 0..0;
     loop {
-        let left_read = left.read(&mut left_buffer).map_err(|source| {
-            TransactionError::operational("read comparison file", evidence, source)
-        })?;
-        let right_read = right.read(&mut right_buffer).map_err(|source| {
-            TransactionError::operational("read comparison file", evidence, source)
-        })?;
-        if left_read != right_read || left_buffer[..left_read] != right_buffer[..right_read] {
+        if left_pending.is_empty() {
+            left_pending = 0..read_comparison_chunk(left, &mut left_buffer)?;
+        }
+        if right_pending.is_empty() {
+            right_pending = 0..read_comparison_chunk(right, &mut right_buffer)?;
+        }
+
+        let shared = left_pending.len().min(right_pending.len());
+        if shared == 0 {
+            return Ok(left_pending.is_empty() && right_pending.is_empty());
+        }
+        let left_next = left_pending.start + shared;
+        let right_next = right_pending.start + shared;
+        if left_buffer[left_pending.start..left_next]
+            != right_buffer[right_pending.start..right_next]
+        {
             return Ok(false);
         }
-        if left_read == 0 {
-            return Ok(true);
+        left_pending.start = left_next;
+        right_pending.start = right_next;
+    }
+}
+
+fn read_comparison_chunk(reader: &mut impl Read, buffer: &mut [u8]) -> std::io::Result<usize> {
+    loop {
+        match reader.read(buffer) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => return result,
         }
     }
 }

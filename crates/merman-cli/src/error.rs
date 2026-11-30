@@ -57,6 +57,8 @@ enum ErrorCategory {
     Content,
     Usage,
     Operational,
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    Interrupted,
 }
 
 #[cfg(feature = "ascii")]
@@ -64,7 +66,7 @@ impl ErrorCategory {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Success => "success",
-            Self::Content => "content",
+            Self::Content | Self::Interrupted => "content",
             Self::Usage => "usage",
             Self::Operational => "operational",
         }
@@ -573,7 +575,7 @@ impl CliError {
     pub(crate) fn ascii_error_report(&self) -> AsciiErrorReport {
         let mut code = match self.category() {
             ErrorCategory::Success => "merman.cli.success",
-            ErrorCategory::Content => "merman.cli.content_error",
+            ErrorCategory::Content | ErrorCategory::Interrupted => "merman.cli.content_error",
             ErrorCategory::Usage => "merman.cli.invalid_request",
             ErrorCategory::Operational => "merman.cli.operational_error",
         }
@@ -755,6 +757,8 @@ impl CliError {
             ErrorCategory::Content => ExitCode::from(1),
             ErrorCategory::Usage => ExitCode::from(2),
             ErrorCategory::Operational => ExitCode::from(3),
+            #[cfg(any(feature = "svg", feature = "ascii"))]
+            ErrorCategory::Interrupted => ExitCode::from(crate::operation::SIGINT_EXIT_CODE),
         }
     }
 
@@ -806,6 +810,12 @@ impl CliError {
             Self::AsciiReportRequiresPlain => ErrorCategory::Usage,
             #[cfg(any(test, feature = "svg", feature = "ascii"))]
             Self::Resource(_) => ErrorCategory::Content,
+            #[cfg(any(feature = "svg", feature = "ascii"))]
+            Self::Render(merman::RenderError::Cancelled(cancelled))
+                if cancelled.reason == merman::CancelReason::Requested =>
+            {
+                ErrorCategory::Interrupted
+            }
             #[cfg(any(feature = "svg", feature = "ascii"))]
             Self::Render(_) => ErrorCategory::Content,
             #[cfg(feature = "svg")]
@@ -903,6 +913,29 @@ mod tests {
         assert!(message.contains("simplify the diagram"), "{message}");
         assert!(!message.contains("--resource-limit"), "{message}");
         assert!(!message.contains("--resource-profile"), "{message}");
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[test]
+    fn requested_cancellation_has_the_sigint_exit_status() {
+        let requested =
+            CliError::from(merman::RenderError::Cancelled(merman::OperationCancelled {
+                reason: merman::CancelReason::Requested,
+                phase: merman::OperationPhase::Export,
+            }));
+        let timed_out =
+            CliError::from(merman::RenderError::Cancelled(merman::OperationCancelled {
+                reason: merman::CancelReason::DeadlineExceeded,
+                phase: merman::OperationPhase::Admission,
+            }));
+        assert_eq!(requested.exit_code(), ExitCode::from(130));
+        assert_eq!(timed_out.exit_code(), ExitCode::from(1));
+        #[cfg(feature = "ascii")]
+        {
+            let report = requested.ascii_error_report();
+            assert_eq!(report.error.category, "content");
+            assert_eq!(report.error.code, "merman.cli.content_error");
+        }
     }
 
     #[cfg(any(feature = "svg", feature = "ascii"))]

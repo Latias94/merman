@@ -54,8 +54,10 @@ set edit:completion:arg-completer[merman-cli] = {|@words|
             cand check 'Check the managed Rustdoc fragment bundle without writing'
         }
         &'merman-cli;rustdoc;build'= {
+            cand -c 'Rustdoc fragment configuration file'
             cand --config 'Rustdoc fragment configuration file'
             cand --operation-timeout-ms 'Cancel the complete command operation after this many milliseconds'
+            cand -q 'Suppress non-error progress output'
             cand --quiet 'Suppress non-error progress output'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
@@ -63,8 +65,10 @@ set edit:completion:arg-completer[merman-cli] = {|@words|
             cand --version 'Print version'
         }
         &'merman-cli;rustdoc;check'= {
+            cand -c 'Rustdoc fragment configuration file'
             cand --config 'Rustdoc fragment configuration file'
             cand --operation-timeout-ms 'Cancel the complete command operation after this many milliseconds'
+            cand -q 'Suppress non-error progress output'
             cand --quiet 'Suppress non-error progress output'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'

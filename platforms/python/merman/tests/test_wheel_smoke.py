@@ -1,11 +1,11 @@
-"""Exercise the installed-wheel geometry assertion without loading a native library."""
+"""Exercise Python wheel and SDK behavior without loading a native library."""
 
 import importlib.util
 from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -43,6 +43,107 @@ class WheelSmokeGeometryTests(unittest.TestCase):
         ):
             with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
                 smoke.assert_math_svg(invalid)
+
+
+class EngineShimTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        class GeneratedEngine:
+            def __init__(self):
+                self.close = Mock()
+                self.execute = Mock()
+
+        class BindingError(Exception):
+            pass
+
+        path = (
+            Path(__file__).resolve().parents[4]
+            / "crates/merman-uniffi/python/package_init.py"
+        )
+        shim_spec = importlib.util.spec_from_file_location(
+            "_merman_sdk_test", path, submodule_search_locations=[]
+        )
+        cls.sdk = importlib.util.module_from_spec(shim_spec)
+        cls.bindings = Mock(
+            MermanEngine=GeneratedEngine,
+            MermanError=types.SimpleNamespace(Binding=BindingError),
+            MermanOperationRequestV4=types.SimpleNamespace,
+        )
+        modules = {
+            f"{shim_spec.name}.{name}": Mock()
+            for name in (
+                "_text_measurement_protocol",
+                "_runtime_catalog",
+                "_resource_options",
+            )
+        }
+        modules[f"{shim_spec.name}.merman_uniffi"] = cls.bindings
+        with patch.dict(sys.modules, modules):
+            shim_spec.loader.exec_module(cls.sdk)
+
+    def test_context_manager_returns_generated_engine_and_closes_on_exit(self):
+        self.assertIs(self.sdk.MermanEngine, self.bindings.MermanEngine)
+        engine = self.sdk.MermanEngine()
+
+        with engine as active:
+            self.assertIs(active, engine)
+            engine.close.assert_not_called()
+
+        engine.close.assert_called_once_with()
+
+    def test_context_manager_closes_and_propagates_body_error(self):
+        engine = self.sdk.MermanEngine()
+        error = ValueError("body failed")
+
+        with self.assertRaises(ValueError) as caught, engine:
+            raise error
+
+        self.assertIs(caught.exception, error)
+        engine.close.assert_called_once_with()
+
+    def test_context_manager_propagates_close_error_with_body_as_context(self):
+        engine = self.sdk.MermanEngine()
+        error_type = self.sdk.MermanError.Binding
+        close_error = error_type("engine is busy")
+        body_error = ValueError("body failed")
+        engine.close.side_effect = close_error
+
+        with self.assertRaises(error_type) as caught, engine:
+            raise body_error
+
+        self.assertIs(caught.exception, close_error)
+        self.assertIs(caught.exception.__context__, body_error)
+        engine.close.assert_called_once_with()
+
+    def test_render_svg_result_returns_the_single_execute_result(self):
+        engine = self.sdk.MermanEngine()
+        source = "flowchart LR\nA[Plan] --> B[Ship]"
+        options = '{"svg": {"diagram_id": "preview"}}'
+
+        result = engine.render_svg_result(source, options)
+        self.assertIs(result, engine.execute.return_value)
+        engine.execute.assert_called_once_with(
+            types.SimpleNamespace(
+                operation_id="svg", source=source, uri=None, options_json=options, control=None
+            )
+        )
+
+    def test_render_svg_result_propagates_execute_error_with_default_options(self):
+        engine = self.sdk.MermanEngine()
+        source = "flowchart LR\nA --> B"
+        error_type = self.sdk.MermanError.Binding
+        error = error_type("engine is closed")
+        engine.execute.side_effect = error
+
+        with self.assertRaises(error_type) as caught:
+            engine.render_svg_result(source)
+
+        self.assertIs(caught.exception, error)
+        engine.execute.assert_called_once_with(
+            types.SimpleNamespace(
+                operation_id="svg", source=source, uri=None, options_json=None, control=None
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -59,21 +59,24 @@ wheel does not relax resource admission.
 
 ## Reuse An Engine
 
-Construct `MermanEngine` directly when calls share baseline options:
+Construct `MermanEngine` directly when calls share baseline options. A `with` block closes the
+engine when it exits.
 
 ````python
-engine = merman.MermanEngine(
+with merman.MermanEngine(
     options_json='{"svg":{"pipeline":"readable"}}',
     services=None,
-)
-svg = engine.render_svg(source, '{"svg":{"diagram_id":"preview"}}')
-facts = engine.analyze_document_facts_json(
-    "```mermaid\n" + source + "\n```",
-    "file:///workspace/README.md",
-    None,
-)
-engine.close()
+) as engine:
+    result = engine.render_svg_result(source, '{"svg":{"diagram_id":"preview"}}')
+    svg = result.data.decode("utf-8")
+    facts = engine.analyze_document_facts_json(
+        "```mermaid\n" + source + "\n```",
+        "file:///workspace/README.md",
+        None,
+    )
 ````
+
+Use `render_svg()` for SVG text, or `render_svg_result()` for SVG bytes and operation metadata.
 
 `options_json` is optional and follows [Options JSON schema `4`](https://github.com/Latias94/merman/blob/main/docs/bindings/OPTIONS_JSON.md). Invalid options and engine failures raise typed `MermanError` variants. Reusable request options deeply merge over the construction baseline for one operation without mutating it. They cannot change the constructor-owned `runtime_policy`. `MermanError.Binding.kind` distinguishes `UNKNOWN_OPERATION` from `MISSING_CAPABILITY`; only the latter carries a non-null, descriptor-owned `capability_id`.
 

@@ -141,6 +141,8 @@ requests cooperative cancellation after Rust work starts; started work stops at 
 or transport-admission checkpoint and reports Merman's typed cancellation details. Per-operation
 `timeoutMs` values use a monotonic Rust deadline and must be integers from 0 through 4,294,967,295.
 `dispose()` waits for active work to settle and rejects new work once teardown begins.
+In JavaScript or TypeScript with explicit resource management,
+`await using engine = await createNodeEngine()` disposes the engine when its scope exits.
 
 Use `renderSvgSync()` only for an explicitly synchronous static-site build path. It refuses to run
 while asynchronous operations are active or queued.

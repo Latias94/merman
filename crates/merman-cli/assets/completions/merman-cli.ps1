@@ -60,8 +60,10 @@ Register-ArgumentCompleter -Native -CommandName 'merman-cli' -ScriptBlock {
             break
         }
         'merman-cli;rustdoc;build' {
+            [CompletionResult]::new('-c', '-c', [CompletionResultType]::ParameterName, 'Rustdoc fragment configuration file')
             [CompletionResult]::new('--config', '--config', [CompletionResultType]::ParameterName, 'Rustdoc fragment configuration file')
             [CompletionResult]::new('--operation-timeout-ms', '--operation-timeout-ms', [CompletionResultType]::ParameterName, 'Cancel the complete command operation after this many milliseconds')
+            [CompletionResult]::new('-q', '-q', [CompletionResultType]::ParameterName, 'Suppress non-error progress output')
             [CompletionResult]::new('--quiet', '--quiet', [CompletionResultType]::ParameterName, 'Suppress non-error progress output')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
@@ -70,8 +72,10 @@ Register-ArgumentCompleter -Native -CommandName 'merman-cli' -ScriptBlock {
             break
         }
         'merman-cli;rustdoc;check' {
+            [CompletionResult]::new('-c', '-c', [CompletionResultType]::ParameterName, 'Rustdoc fragment configuration file')
             [CompletionResult]::new('--config', '--config', [CompletionResultType]::ParameterName, 'Rustdoc fragment configuration file')
             [CompletionResult]::new('--operation-timeout-ms', '--operation-timeout-ms', [CompletionResultType]::ParameterName, 'Cancel the complete command operation after this many milliseconds')
+            [CompletionResult]::new('-q', '-q', [CompletionResultType]::ParameterName, 'Suppress non-error progress output')
             [CompletionResult]::new('--quiet', '--quiet', [CompletionResultType]::ParameterName, 'Suppress non-error progress output')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')

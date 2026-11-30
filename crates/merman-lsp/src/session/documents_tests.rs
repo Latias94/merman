@@ -5,7 +5,7 @@ use super::{
     AnalyzerOptionsPreparation, ConfigurationUpdateOutcome, DEFAULT_LSP_MAX_DOCUMENT_DIAGRAMS,
     DEFAULT_LSP_MAX_SOURCE_BYTES, DocumentDiagnosticState, DocumentSource, DocumentSyncLoss,
     DocumentUnavailableDiagnostic, PreparedDocumentContent, SessionState,
-    default_lsp_analysis_options,
+    apply_available_text_changes, apply_changes_to_base, default_lsp_analysis_options,
 };
 use merman_analysis::{
     AnalysisCancellationToken, AnalysisConfigChange, AnalysisRuleConfig, DiagnosticSeverity,
@@ -452,6 +452,90 @@ async fn change_contract_covers_stale_empty_invalid_and_later_full_replacement()
         recovered.document.retained_text().unwrap().as_ref(),
         "sequenceDiagram\nAlice->>Bob: Hello\n"
     );
+}
+
+#[test]
+fn single_ranged_edit_matches_rope_for_utf16_and_mixed_line_endings() {
+    let cancellation = AnalysisCancellationToken::new();
+    for (source, lines) in [
+        ("", 1),
+        ("a\r", 2),
+        ("a\r\n", 2),
+        ("a😀z\r\né\t\rb\n", 4),
+        ("\r\n\r\ra\u{b}\u{c}\u{85}\u{2028}\u{2029}\0b", 4),
+    ] {
+        let positions: Vec<_> = (0..=lines)
+            .flat_map(|line| [0, 1, 2, 3, 4, 9, u32::MAX].map(|column| Position::new(line, column)))
+            .collect();
+        for &start in &positions {
+            for &end in &positions {
+                let range = Range::new(start, end);
+                for replacement in ["", "λ🦀\r\n"] {
+                    let change = TextDocumentContentChangeEvent {
+                        range: Some(range),
+                        range_length: Some(0),
+                        text: replacement.to_owned(),
+                    };
+                    let expected = apply_changes_to_base(source, [change.clone()], &cancellation);
+                    let actual = apply_available_text_changes(source, vec![change], &cancellation);
+                    assert_eq!(actual, expected, "source {source:?}, range {range:?}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn single_ranged_edit_preserves_the_source_byte_limit() {
+    let session = super::LanguageSession::with_cancellation(AnalysisCancellationToken::new());
+    let uri = diagram_uri("single-ranged-edit-source-limit");
+    let source = "flowchart TD\r\nA[🦀]-->B\r\n";
+    let exact = "flowchart TD\r\nA[🦀é]-->B\r\n";
+    assert!(
+        session
+            .update_configuration(
+                default_lsp_analysis_options().with_max_source_bytes(Some(exact.len())),
+            )
+            .await
+            .accepted()
+    );
+    assert!(
+        session
+            .open_document(uri.clone(), 1, source.to_owned(), DocumentKind::Diagram)
+            .await
+    );
+
+    for (version, column, text) in [(2, 4, "é"), (3, 5, "x")] {
+        let position = Position::new(1, column);
+        assert_eq!(
+            session
+                .change_document(
+                    uri.clone(),
+                    version,
+                    vec![TextDocumentContentChangeEvent {
+                        range: Some(Range::new(position, position)),
+                        range_length: None,
+                        text: text.to_owned(),
+                    }],
+                )
+                .await,
+            Some(true)
+        );
+        let document = session.diagnostic_context(&uri).await.unwrap().document;
+        if version == 2 {
+            assert_eq!(document.retained_text().unwrap().as_ref(), exact);
+        } else {
+            assert!(document.retained_text().is_none());
+            assert!(matches!(
+                document.unavailable_diagnostic(),
+                Some(DocumentUnavailableDiagnostic::ResourceLimited {
+                    source_len,
+                    max_source_bytes,
+                    ..
+                }) if source_len == exact.len() + 1 && max_source_bytes == exact.len()
+            ));
+        }
+    }
 }
 
 #[test]

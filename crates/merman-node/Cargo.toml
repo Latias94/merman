@@ -11,6 +11,10 @@ description = "Native transport implementation and comparison harnesses for @mer
 name = "merman_node"
 crate-type = ["cdylib", "rlib"]
 
+[package.metadata.wasm-pack.profile.release]
+# Keep the default -O pipeline and limit combined function size during inlining.
+wasm-opt = ["-O", "--inline-max-combined-binary-size=65536"]
+
 [features]
 # Diagram selection is independent of output formats and optional layout engines.
 all-diagrams = [

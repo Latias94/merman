@@ -198,6 +198,51 @@ class ReleaseProjectionTests(unittest.TestCase):
             ],
         )
 
+    def test_exact_version_package_requires_a_local_workspace_dependency(self) -> None:
+        path = release_projection.ROOT_MANIFEST
+        root = (self.ROOT / path).read_text(encoding="utf-8")
+        name = "merman-render-flow"
+        entry = next(line for line in root.splitlines() if line.startswith(f"{name} = "))
+        local_path = f'path = "crates/{name}", '
+        version = release_projection.load_workspace_catalog(
+            release_projection.RepositoryView(self.ROOT)
+        ).authority.canonical
+        missing = (
+            "Cargo.toml [workspace.dependencies] is missing a local path projection "
+            f"for exact-version package {name}"
+        )
+        for replacement, error in (
+            ("", missing),
+            (f'{name} = "={version}"', missing),
+            (replace_once(entry, local_path, ""), missing),
+            (
+                replace_once(entry, local_path, f'package = "wrong-package", {local_path}'),
+                f"Cargo.toml workspace dependency {name} resolves to {name}, not wrong-package",
+            ),
+        ):
+            with self.subTest(replacement=replacement):
+                result = release_projection.verify_repository(
+                    self.ROOT, overrides={path: replace_once(root, entry, replacement)}
+                )
+                self.assertFalse(result.ok)
+                self.assertIn(error, result.errors)
+
+    def test_exact_version_package_must_be_publishable(self) -> None:
+        name = "merman-render-flow"
+        path = Path("crates") / name / "Cargo.toml"
+        manifest = (self.ROOT / path).read_text(encoding="utf-8")
+        header = f'name = "{name}"'
+        for publish in ("false", "[]"):
+            with self.subTest(publish=publish):
+                view = release_projection.RepositoryView(
+                    self.ROOT,
+                    {path: replace_once(manifest, header, f"{header}\npublish = {publish}")},
+                )
+                with self.assertRaisesRegex(
+                    release_projection.ReleaseProjectionError, "must be publishable"
+                ):
+                    release_projection.load_workspace_catalog(view)
+
     def test_no_argument_verifier_covers_the_complete_current_projection(self) -> None:
         result = release_projection.verify_repository(self.ROOT)
 

@@ -2,6 +2,7 @@ use indexmap::IndexMap;
 use merman_markup::{sanitize::sanitize_text, url::format_url};
 use merman_model::warnings::{DiagramWarningFact, FLOWCHART_UNKNOWN_STYLE_TARGET_WARNING_RULE_ID};
 use merman_model::{OperationControl, OperationControlResult, config::MermaidConfig};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use super::{
@@ -16,6 +17,8 @@ pub(super) struct FlowchartSemanticContext<'a, 'ast> {
     pub(super) nodes: &'a mut Vec<Node>,
     pub(super) node_index: HashMap<&'ast str, usize>,
     pub(super) edges: &'a mut Vec<Edge>,
+    pub(super) first_edge_indices: HashMap<Cow<'ast, str>, usize>,
+    pub(super) active_edge_count: usize,
     pub(super) subgraphs: &'a mut Vec<FlowSubGraph>,
     pub(super) subgraph_declaration_owners: &'a [usize],
     pub(super) subgraph_vertex_styles: &'a mut FlowchartSubgraphStyles,
@@ -53,8 +56,6 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             }
             vertex_css.insert(subgraph.id.clone(), None);
         }
-        let mut seen_edge_indices: HashMap<String, usize> = HashMap::new();
-        let mut next_built_edge_index = 0usize;
         let mut next_built_subgraph_index = 0usize;
         for (visited, event) in ast.walk().enumerate() {
             if visited.is_multiple_of(128) {
@@ -80,7 +81,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             match stmt {
                 Stmt::Subgraph(_) | Stmt::AccessibilityValue(_) => {}
                 Stmt::Style(s) => {
-                    if seen_edge_indices.contains_key(&s.target) {
+                    if self.active_edge_index(&s.target).is_some() {
                         continue;
                     }
                     self.vertex_calls.push(s.target.clone());
@@ -133,7 +134,6 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                             &c.class_name,
                             &active_subgraphs,
                             &seen_vertex_ids,
-                            &seen_edge_indices,
                         )?;
                     }
                 }
@@ -154,7 +154,6 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                             "clickable",
                             &active_subgraphs,
                             &seen_vertex_ids,
-                            &seen_edge_indices,
                         )?;
 
                         let id = id.as_str();
@@ -189,10 +188,10 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                                     self.edge_defaults.interpolate = Some(algo.clone())
                                 }
                                 LinkStylePos::Index(i) => {
-                                    if *i >= next_built_edge_index {
+                                    if *i >= self.active_edge_count {
                                         return Ok(Err(format!(
                                             "The index {i} for linkStyle is out of bounds. Valid indices for linkStyle are between 0 and {}. (Help: Ensure that the index is within the range of existing edges.)",
-                                            next_built_edge_index.saturating_sub(1)
+                                            self.active_edge_count.saturating_sub(1)
                                         )));
                                     }
                                     self.edges[*i].interpolate = Some(algo.clone());
@@ -211,10 +210,10 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                                     self.edge_defaults.style = ls.styles.clone()
                                 }
                                 LinkStylePos::Index(i) => {
-                                    if *i >= next_built_edge_index {
+                                    if *i >= self.active_edge_count {
                                         return Ok(Err(format!(
                                             "The index {i} for linkStyle is out of bounds. Valid indices for linkStyle are between 0 and {}. (Help: Ensure that the index is within the range of existing edges.)",
-                                            next_built_edge_index.saturating_sub(1)
+                                            self.active_edge_count.saturating_sub(1)
                                         )));
                                     }
                                     self.edges[*i].style = ls.styles.clone();
@@ -233,16 +232,14 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                 }
                 Stmt::ShapeData { target, data, .. } => {
                     // The grammar first adds the bare vertex, then applies its metadata.
-                    if !seen_edge_indices.contains_key(target) {
+                    if self.active_edge_index(target).is_none() {
                         self.vertex_calls.push(target.clone());
                         seen_vertex_ids.insert(target.as_str());
                         if let Some(style) = vertex_css.get_mut(target) {
                             style.get_or_insert_default();
                         }
                     }
-                    if let Err(error) =
-                        self.apply_shape_data(target, data, &active_subgraphs, &seen_edge_indices)?
-                    {
+                    if let Err(error) = self.apply_shape_data(target, data, &active_subgraphs)? {
                         return Ok(Err(error));
                     }
                 }
@@ -256,7 +253,6 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                             &active_subgraphs,
                             &mut seen_vertex_ids,
                             &mut vertex_css,
-                            &seen_edge_indices,
                         )?
                     {
                         return Ok(Err(error));
@@ -268,16 +264,11 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                                 &active_subgraphs,
                                 &mut seen_vertex_ids,
                                 &mut vertex_css,
-                                &seen_edge_indices,
                             )?
                         {
                             return Ok(Err(error));
                         }
-                        if let Err(error) = self.activate_edges(
-                            segment.edge_count(),
-                            &mut next_built_edge_index,
-                            &mut seen_edge_indices,
-                        )? {
+                        if let Err(error) = self.activate_edges(segment.edge_count())? {
                             return Ok(Err(error));
                         }
                     }
@@ -288,7 +279,6 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                         &active_subgraphs,
                         &mut seen_vertex_ids,
                         &mut vertex_css,
-                        &seen_edge_indices,
                     )? {
                         return Ok(Err(error));
                     }
@@ -297,7 +287,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             }
         }
 
-        if next_built_edge_index != self.edges.len()
+        if self.active_edge_count != self.edges.len()
             || next_built_subgraph_index != self.subgraph_declaration_owners.len()
         {
             return Ok(Err(
@@ -327,14 +317,13 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
         active_subgraphs: &HashMap<String, usize>,
         seen_vertex_ids: &mut HashSet<&'ast str>,
         vertex_css: &mut HashMap<String, Option<FlowSubgraphVertexStyle>>,
-        seen_edge_indices: &HashMap<String, usize>,
     ) -> OperationControlResult<Result<()>> {
         let mut pending_shape_data: Option<(&'ast str, &ShapeData)> = None;
         for (index, node) in nodes.iter().enumerate() {
             if index % 128 == 0 {
                 self.control.checkpoint()?;
             }
-            if !seen_edge_indices.contains_key(&node.id) {
+            if self.active_edge_index(&node.id).is_none() {
                 self.vertex_calls.push(node.id.clone());
                 seen_vertex_ids.insert(node.id.as_str());
                 if let Some(style) = vertex_css.get_mut(&node.id) {
@@ -363,7 +352,6 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                         class_name,
                         active_subgraphs,
                         seen_vertex_ids,
-                        seen_edge_indices,
                     )?;
                 }
             }
@@ -371,8 +359,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             // Jison reduces `node shapeData & styledVertex` after adding styledVertex.
             // Keep only that pending metadata call, including when both IDs are the same.
             if let Some((target, data)) = pending_shape_data
-                && let Err(error) =
-                    self.apply_shape_data(target, data, active_subgraphs, seen_edge_indices)?
+                && let Err(error) = self.apply_shape_data(target, data, active_subgraphs)?
             {
                 return Ok(Err(error));
             }
@@ -382,8 +369,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                 .map(|data| (node.id.as_str(), data));
         }
         if let Some((target, data)) = pending_shape_data
-            && let Err(error) =
-                self.apply_shape_data(target, data, active_subgraphs, seen_edge_indices)?
+            && let Err(error) = self.apply_shape_data(target, data, active_subgraphs)?
         {
             return Ok(Err(error));
         }
@@ -395,7 +381,6 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
         target: &'ast str,
         data: &ShapeData,
         active_subgraphs: &HashMap<String, usize>,
-        seen_edge_indices: &HashMap<String, usize>,
     ) -> OperationControlResult<Result<()>> {
         let document = match Self::shape_data_document(self.shape_data_documents, &data.yaml) {
             Ok(document) => document,
@@ -415,7 +400,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             }
             return Ok(Ok(()));
         }
-        if let Some(&edge_index) = seen_edge_indices.get(target) {
+        if let Some(edge_index) = self.active_edge_index(target) {
             // FlowDB's addVertex updates only the first edge with this raw ID.
             self.apply_shape_data_to_edge(edge_index, value)?;
             return Ok(Ok(()));
@@ -442,7 +427,6 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
         class_name: &str,
         active_subgraphs: &HashMap<String, usize>,
         seen_vertex_ids: &HashSet<&str>,
-        seen_edge_indices: &HashMap<String, usize>,
     ) -> OperationControlResult<()> {
         self.control.checkpoint()?;
         if let Some(&idx) = active_subgraphs.get(target) {
@@ -453,7 +437,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
         {
             self.nodes[idx].classes.push(class_name.to_string());
         }
-        if let Some(&edge_index) = seen_edge_indices.get(target)
+        if let Some(edge_index) = self.active_edge_index(target)
             && let Some(edge) = self.edges.get_mut(edge_index)
         {
             edge.classes.push(class_name.to_string());
@@ -461,13 +445,16 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
         Ok(())
     }
 
-    fn activate_edges(
-        &mut self,
-        count: usize,
-        next_edge_index: &mut usize,
-        seen_edge_indices: &mut HashMap<String, usize>,
-    ) -> OperationControlResult<Result<()>> {
-        let Some(edge_end) = next_edge_index.checked_add(count) else {
+    fn active_edge_index(&self, id: &str) -> Option<usize> {
+        // FlowDB finds the first matching raw ID among the edges added so far.
+        self.first_edge_indices
+            .get(id)
+            .copied()
+            .filter(|&index| index < self.active_edge_count)
+    }
+
+    fn activate_edges(&mut self, count: usize) -> OperationControlResult<Result<()>> {
+        let Some(edge_end) = self.active_edge_count.checked_add(count) else {
             return Ok(Err("flowchart edge replay index overflow".to_string()));
         };
         if edge_end > self.edges.len() {
@@ -475,7 +462,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                 "flowchart edge replay diverged from the built model".to_string()
             ));
         }
-        for (index, edge_index) in (*next_edge_index..edge_end).enumerate() {
+        for (index, edge_index) in (self.active_edge_count..edge_end).enumerate() {
             if index % 128 == 0 {
                 self.control.checkpoint()?;
             }
@@ -483,14 +470,8 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             self.edges[edge_index]
                 .interpolate
                 .clone_from(&self.edge_defaults.interpolate);
-            if let Some(id) = self.edges[edge_index].id.as_deref() {
-                // FlowDB's addVertex and setClass both find the first matching raw ID.
-                seen_edge_indices
-                    .entry(id.to_string())
-                    .or_insert(edge_index);
-            }
         }
-        *next_edge_index = edge_end;
+        self.active_edge_count = edge_end;
         Ok(Ok(()))
     }
 
@@ -637,6 +618,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replay_edge_ids_follow_the_active_prefix_and_keep_the_first_slot() {
+        let input = concat!(
+            "flowchart TD\n",
+            "L_A_B_C_0[Before]\n",
+            "style L_A_B_C_0 fill:red\n",
+            "class L_A_B_C_0 early\n",
+            "linkStyle default interpolate basis\n",
+            "A_B --> C\n",
+            "L_A_B_C_0@{ animate: true }\n",
+            "style L_A_B_C_0 fill:blue\n",
+            "class L_A_B_C_0 middle\n",
+            "linkStyle default interpolate linear\n",
+            "A --> B_C\n",
+            "linkStyle 1 stroke:green\n",
+            "class L_A_B_C_0 after\n",
+            "X L_A_B_C_0@--> Y\n",
+            "U L_P_Q_0@--> V\n",
+            "P --> Q\n",
+            "L_P_Q_0@{ animate: true }\n",
+            "class L_P_Q_0 namedOwner\n",
+        );
+        let model = parse_ast(input)
+            .into_model(
+                "flowchart-v2",
+                &MermaidConfig::empty_object(),
+                None,
+                None,
+                &OperationControl::new(),
+            )
+            .unwrap()
+            .unwrap();
+
+        let node = model
+            .nodes
+            .iter()
+            .find(|node| node.id == "L_A_B_C_0")
+            .unwrap();
+        assert_eq!(node.styles, ["fill:red"]);
+        assert_eq!(node.classes, ["early", "middle", "after"]);
+
+        let [first, duplicate, fallback, named, generated] = model.edges.as_slice() else {
+            panic!("expected five edges");
+        };
+        assert_eq!(first.id, "L_A_B_C_0");
+        assert_eq!(first.classes, ["middle", "after"]);
+        assert_eq!(first.animate, Some(true));
+        assert_eq!(first.interpolate.as_deref(), Some("basis"));
+        assert_eq!(duplicate.id, first.id);
+        assert!(duplicate.classes.is_empty());
+        assert_eq!(duplicate.animate, None);
+        assert_eq!(duplicate.interpolate.as_deref(), Some("linear"));
+        assert_eq!(duplicate.style, ["stroke:green", "fill:none"]);
+        assert_eq!(fallback.id, "L_X_Y_0");
+        assert!(!fallback.is_user_defined_id);
+        assert_eq!(named.id, "L_P_Q_0");
+        assert!(named.is_user_defined_id);
+        assert_eq!(named.animate, Some(true));
+        assert_eq!(named.classes, ["namedOwner"]);
+        assert_eq!(generated.id, named.id);
+        assert!(!generated.is_user_defined_id);
+        assert_eq!(generated.animate, None);
+        assert!(generated.classes.is_empty());
+    }
+
+    #[test]
     fn class_and_click_lists_and_inline_classes_cancel_during_target_projection() {
         let ids = (0..256)
             .map(|index| format!("n{index}"))
@@ -664,6 +710,7 @@ mod tests {
                 mut nodes,
                 node_index,
                 mut edges,
+                first_edge_indices,
                 ..
             } = build;
             let mut subgraphs = Vec::new();
@@ -683,6 +730,8 @@ mod tests {
                 nodes: &mut nodes,
                 node_index,
                 edges: &mut edges,
+                first_edge_indices,
+                active_edge_count: 0,
                 subgraphs: &mut subgraphs,
                 subgraph_declaration_owners: &[],
                 subgraph_vertex_styles: &mut subgraph_vertex_styles,

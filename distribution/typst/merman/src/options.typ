@@ -113,7 +113,7 @@
   if font == none {
     none
   } else if type(font) == array {
-    font.map(font-descriptor-name)
+    if font.len() == 0 { none } else { font.map(font-descriptor-name) }
   } else {
     (font-descriptor-name(font),)
   }
@@ -353,7 +353,6 @@
     direct_layout: none,
     direct_options: direct-options,
     direct_container_width: none,
-    profile_layout: none,
     profile_layout_container_width: none,
     profile_options: profile-options,
   )
@@ -490,7 +489,6 @@
       direct_layout: layout,
       direct_options: none,
       direct_container_width: container-width,
-      profile_layout: profile-layout,
       profile_layout_container_width: profile-layout-container-width,
       profile_options: none,
     )
@@ -502,12 +500,7 @@
     config
   } else {
     let binding-options = config.binding_options
-    let layout = build-layout-options(
-      none,
-      width,
-      none,
-      base-layout: config.profile_layout,
-    )
+    let layout = (: ..binding-options.layout, container_width: width)
     (: ..config, binding_options: (: ..binding-options, layout: layout))
   }
 }

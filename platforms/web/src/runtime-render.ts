@@ -21,6 +21,8 @@ import type {
   ThemeResolveOptions,
 } from "./public-types.js";
 
+const disposeSymbol = typeof Symbol.dispose === "symbol" ? Symbol.dispose : undefined;
+
 /** Parse once; each method starts a fresh output operation in the creating runtime. */
 export function prepareSource(source: string, options?: SvgBindingOptions | string): BrowserPreparedSource {
   const state = currentRuntimeState();
@@ -31,6 +33,7 @@ export function prepareSource(source: string, options?: SvgBindingOptions | stri
 }
 
 class BrowserPreparedSourceImpl implements BrowserPreparedSource {
+  declare [Symbol.dispose]: () => void;
   private native: WasmPreparedSourceBinding | null;
   private activeCalls = 0;
   private pendingFree: WasmPreparedSourceBinding | null = null;
@@ -87,6 +90,14 @@ class BrowserPreparedSourceImpl implements BrowserPreparedSource {
       }
     }
   }
+}
+
+if (disposeSymbol !== undefined) {
+  Object.defineProperty(
+    BrowserPreparedSourceImpl.prototype,
+    disposeSymbol,
+    Object.getOwnPropertyDescriptor(BrowserPreparedSourceImpl.prototype, "dispose")!,
+  );
 }
 
 export function renderSvg(source: string, options?: SvgBindingOptions | string): string {
@@ -216,7 +227,7 @@ export function createBrowserTextMeasurementSession(ownerDocument?: Document): B
     }
   };
 
-  return {
+  const session = {
     measure,
     dispose() {
       if (disposed) {
@@ -229,6 +240,10 @@ export function createBrowserTextMeasurementSession(ownerDocument?: Document): B
       }
     },
   };
+  if (disposeSymbol !== undefined) {
+    Object.defineProperty(session, disposeSymbol, Object.getOwnPropertyDescriptor(session, "dispose")!);
+  }
+  return session as BrowserTextMeasurementSession;
 }
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
@@ -514,11 +529,13 @@ function svgWrappedMetrics(
     throw new Error("Invalid SVG text measurement line height.");
   }
   const maxWidth = normalizeMeasureMaxWidth(request);
-  const breakLongWords = request.wrap_mode === "svg-like";
+  const splitGraphemes = request.wrap_mode === "svg-like" && maxWidth !== null
+    ? createGraphemeSplitter()
+    : null;
   const lines = splitExplicitLines(request.text).flatMap((line) =>
     maxWidth === null
       ? [line]
-      : wrapSvgLine(probes, request, line, maxWidth, breakLongWords)
+      : wrapSvgLine(probes, request, line, maxWidth, splitGraphemes)
   );
 
   applySvgTextStyle(probes.wrappedText, request);
@@ -578,11 +595,20 @@ function splitExplicitLines(text: string): string[] {
   return lines.length === 0 ? [""] : lines;
 }
 
-function splitTextToGraphemes(text: string): string[] {
-  if (typeof Intl.Segmenter === "function") {
-    return [...new Intl.Segmenter().segment(text)].map(({ segment }) => segment);
-  }
-  return Array.from(text);
+function createGraphemeSplitter(): (text: string) => string[] {
+  let segmenterConstructor: typeof Intl.Segmenter | undefined;
+  let segmenter: Intl.Segmenter | undefined;
+  return (text) => {
+    const Segmenter = Intl.Segmenter;
+    if (typeof Segmenter !== "function") {
+      return Array.from(text);
+    }
+    if (!segmenter || segmenterConstructor !== Segmenter) {
+      segmenter = new Segmenter();
+      segmenterConstructor = Segmenter;
+    }
+    return [...segmenter.segment(text)].map(({ segment }) => segment);
+  };
 }
 
 function wrapSvgLine(
@@ -590,7 +616,7 @@ function wrapSvgLine(
   request: HostTextMeasureRequest,
   line: string,
   maxWidth: number,
-  breakLongWords: boolean
+  splitGraphemes: ((text: string) => string[]) | null
 ): string[] {
   const words = line.trim().split(/\s+/u).filter(Boolean);
   if (words.length === 0) {
@@ -609,13 +635,13 @@ function wrapSvgLine(
       lines.push(current);
       current = "";
     }
-    if (!breakLongWords || svgTextWidth(probes, request, word) <= maxWidth) {
+    if (!splitGraphemes || svgTextWidth(probes, request, word) <= maxWidth) {
       current = word;
       continue;
     }
 
     let segment = "";
-    for (const character of splitTextToGraphemes(word)) {
+    for (const character of splitGraphemes(word)) {
       const candidateSegment = `${segment}${character}`;
       if (segment && svgTextWidth(probes, request, candidateSegment) > maxWidth) {
         lines.push(segment);

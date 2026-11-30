@@ -118,9 +118,9 @@ pub(crate) struct ThemeExportArgs {
 #[cfg(feature = "svg")]
 #[derive(Debug, ClapArgs)]
 pub(crate) struct ThemeCheckArgs {
-    /// Theme document JSON file. Use `-` for stdin.
+    /// Theme document JSON file. Omit it when piping stdin, or use `-` to read stdin explicitly.
     #[arg(value_name = "FILE", value_hint = ValueHint::FilePath)]
-    pub(crate) input: PathBuf,
+    pub(crate) input: Option<PathBuf>,
 
     /// Check this appearance. Defaults to the document's default appearance.
     #[arg(long, value_parser = appearance_value_parser())]
@@ -159,6 +159,7 @@ pub(crate) enum RustdocCommand {
 pub(crate) struct RustdocCommandArgs {
     /// Rustdoc fragment configuration file.
     #[arg(
+        short,
         long,
         value_name = "PATH",
         value_hint = ValueHint::FilePath,
@@ -167,7 +168,7 @@ pub(crate) struct RustdocCommandArgs {
     pub(crate) config: PathBuf,
 
     /// Suppress non-error progress output.
-    #[arg(long)]
+    #[arg(short, long)]
     pub(crate) quiet: bool,
 
     #[command(flatten)]
@@ -1090,6 +1091,7 @@ pub(crate) struct MmdcParseCliArgs {
     #[arg(
         short = 'c',
         long = "configFile",
+        alias = "config-file",
         value_hint = ValueHint::FilePath,
         help_heading = "mmdc-compatible export",
         hide_short_help = true
@@ -1155,6 +1157,7 @@ pub(crate) struct MmdcRenderCliArgs {
     #[arg(
         short = 'I',
         long = "svgId",
+        alias = "svg-id",
         help_heading = "mmdc-compatible export",
         hide_short_help = true
     )]
@@ -1609,6 +1612,7 @@ pub(crate) struct MmdcIconCliArgs {
     /// Iconify package names.
     #[arg(
         long = "iconPacks",
+        alias = "icon-packs",
         num_args = 1..,
         help_heading = "Icon packs",
         hide_short_help = true
@@ -1618,6 +1622,7 @@ pub(crate) struct MmdcIconCliArgs {
     /// Iconify prefix#url definitions.
     #[arg(
         long = "iconPacksNamesAndUrls",
+        alias = "icon-packs-names-and-urls",
         num_args = 1..,
         help_heading = "Icon packs",
         hide_short_help = true

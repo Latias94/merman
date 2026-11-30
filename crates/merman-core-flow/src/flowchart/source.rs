@@ -211,6 +211,7 @@ fn build_flowchart_source(
         mut nodes,
         node_index,
         mut edges,
+        first_edge_indices,
         ..
     } = build;
 
@@ -237,6 +238,8 @@ fn build_flowchart_source(
             nodes: &mut nodes,
             node_index,
             edges: &mut edges,
+            first_edge_indices,
+            active_edge_count: 0,
             subgraphs: &mut builder.subgraphs,
             subgraph_declaration_owners: &builder.declaration_owners,
             subgraph_vertex_styles: &mut subgraph_vertex_styles,

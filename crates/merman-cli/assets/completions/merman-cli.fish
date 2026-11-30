@@ -49,14 +49,14 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and not _
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and not __fish_seen_subcommand_from build check" -s V -l version -d 'Print version'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and not __fish_seen_subcommand_from build check" -f -a "build" -d 'Build the complete managed Rustdoc fragment bundle'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and not __fish_seen_subcommand_from build check" -f -a "check" -d 'Check the managed Rustdoc fragment bundle without writing'
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -l config -d 'Rustdoc fragment configuration file' -r -F
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -s c -l config -d 'Rustdoc fragment configuration file' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -l quiet -d 'Suppress non-error progress output'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -s q -l quiet -d 'Suppress non-error progress output'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -s V -l version -d 'Print version'
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -l config -d 'Rustdoc fragment configuration file' -r -F
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -s c -l config -d 'Rustdoc fragment configuration file' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -l quiet -d 'Suppress non-error progress output'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -s q -l quiet -d 'Suppress non-error progress output'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -s V -l version -d 'Print version'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and not __fish_seen_subcommand_from list export check" -s h -l help -d 'Print help'

@@ -65,6 +65,33 @@ impl FrontmatterFields {
         for (namespace, value) in routed_frontmatter_values(|key| self.fields.get(key)) {
             config.set_value(namespace, clone_value_nonrecursive(value));
         }
+        self.merge_explicit_config(config)
+    }
+
+    /// Moves routed values into the projected config when the caller can discard the original fields.
+    pub fn take_config_values(&mut self) -> MermaidConfig {
+        let mut config = MermaidConfig::empty_object();
+        let routes = frontmatter_config_routes();
+        for (index, &(key, namespace)) in routes.iter().enumerate() {
+            let Some(value) = self.fields.get_mut(key) else {
+                continue;
+            };
+            // A field can be routed again, or supply the final explicit config merge.
+            let projected = if key == "config"
+                || routes[index + 1..]
+                    .iter()
+                    .any(|&(later_key, _)| later_key == key)
+            {
+                clone_value_nonrecursive(value)
+            } else {
+                std::mem::take(value)
+            };
+            config.set_value(namespace, projected);
+        }
+        self.merge_explicit_config(config)
+    }
+
+    fn merge_explicit_config(&self, mut config: MermaidConfig) -> MermaidConfig {
         if let Some(value) = self.config() {
             config.deep_merge(value);
         }
@@ -484,6 +511,7 @@ mod tests {
             "flowchart: {keep: canonical, items: [a, {z: 1}]}\n",
             "flowchart-elk: {elkOnly: true}\n",
             "flowchart-v2: {v2Only: true}\n",
+            "agentflow: {keep: repeated route}\n",
             "config:\n",
             "  flowchart: {items: [a, {z: 1}, b], curve: linear}\n",
             "  fontFamily: Test Font\n",
@@ -491,14 +519,16 @@ mod tests {
             "displayMode: root\n",
             "---\n",
         );
-        let fields = decode_frontmatter_controlled(input, &OperationControl::new())
+        let mut fields = decode_frontmatter_controlled(input, &OperationControl::new())
             .unwrap()
             .unwrap()
             .result
             .unwrap();
+        let borrowed = fields.project_config_values();
         assert_eq!(
-            fields.project_config_values().as_value(),
+            borrowed.as_value(),
             &json!({
+                "agentflow": {"keep": "repeated route"},
                 "flowchart": {"keep": "canonical", "items": ["a", {"z": 1}, {"z": 1}, "b"], "curve": "linear"},
                 "fontFamily": "Test Font",
                 "gantt": {"displayMode": "configured"},
@@ -506,6 +536,16 @@ mod tests {
         );
         assert_eq!(fields.display_mode.as_deref(), Some("root"));
         assert_eq!(fields.fields["flowchart"]["items"], json!(["a", {"z": 1}]));
+        let original = fields.fields["flowchart"]["keep"]
+            .as_str()
+            .unwrap()
+            .as_ptr();
+        let taken = fields.take_config_values();
+        assert_eq!(
+            serde_json::to_vec(taken.as_value()).unwrap(),
+            serde_json::to_vec(borrowed.as_value()).unwrap(),
+        );
+        assert_eq!(taken.get_str("flowchart.keep").unwrap().as_ptr(), original);
     }
 
     #[cfg(feature = "yaml-editor")]

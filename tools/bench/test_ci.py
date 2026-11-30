@@ -149,6 +149,90 @@ class LayoutCalibrationProcessContractsTest(unittest.TestCase):
         self.assertFalse(result["timed_out"])
         self.assertEqual(result["stderr"].strip(), "failed")
 
+    def test_windows_peak_commit_query_reports_the_win32_error(self) -> None:
+        if sys.platform != "win32":
+            self.skipTest("Windows only")
+        import ctypes
+
+        job = calibration.WindowsJob()
+        self.addCleanup(job.close)
+        with (
+            mock.patch.object(job, "query", return_value=False),
+            mock.patch.object(ctypes, "get_last_error", return_value=5),
+        ):
+            with self.assertRaisesRegex(OSError, "QueryInformationJobObject") as failure:
+                job.peak_commit_bytes()
+        self.assertEqual(failure.exception.winerror, 5)
+
+    def test_windows_job_close_releases_the_handle_once(self) -> None:
+        job = calibration.WindowsJob.__new__(calibration.WindowsJob)
+        job.handle = 42
+        job.kernel = mock.Mock()
+
+        job.close()
+        job.close()
+
+        job.kernel.CloseHandle.assert_called_once_with(42)
+        self.assertIsNone(job.handle)
+
+    def test_windows_peak_commit_failure_keeps_logs_and_primary_outcome(self) -> None:
+        if sys.platform != "win32":
+            self.skipTest("Windows only")
+        target = (
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            "Path(sys.argv[2]).write_text('{}', encoding='utf-8')\n"
+            "print('child stdout', flush=True)\n"
+            "print('child stderr', file=sys.stderr, flush=True)\n"
+        )
+        cases = [
+            ("success", "", 10, "failed to read peak_job_commit_bytes"),
+            ("exit", "sys.exit(7)\n", 10, "failed with exit 7: child stderr"),
+            ("timeout", "time.sleep(60)\n", 1, "exceeded the 1-second timeout"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            out_dir = Path(directory)
+            for name, ending, timeout, expected in cases:
+                with self.subTest(name=name):
+                    with (
+                        mock.patch.object(
+                            calibration.WindowsJob, "peak_commit_bytes",
+                            side_effect=OSError("peak query failed"),
+                        ),
+                        self.assertRaisesRegex(RuntimeError, expected) as failure,
+                    ):
+                        calibration.run_one(
+                            name=name, binary=Path(sys._base_executable),
+                            common_arguments=["-c", target + ending], arguments=[],
+                            out_dir=out_dir, timeout_seconds=timeout,
+                        )
+                    stdout = (out_dir / f"{name}.stdout.txt").read_text(encoding="utf-8")
+                    stderr = (out_dir / f"{name}.time.txt").read_text(encoding="utf-8")
+                    if name != "timeout":
+                        self.assertEqual(stdout.strip(), "child stdout")
+                        self.assertEqual(stderr.strip(), "child stderr")
+                    if name == "success":
+                        self.assertIsInstance(failure.exception.__cause__, OSError)
+
+    def test_windows_helper_cleanup_preserves_the_assignment_error(self) -> None:
+        job = mock.Mock()
+        job.assign.side_effect = OSError("assignment failed")
+        process = mock.Mock()
+        process.poll.return_value = None
+        process.communicate.side_effect = subprocess.TimeoutExpired("Windows helper", 0.1)
+        with (
+            mock.patch.object(calibration, "WindowsJob", return_value=job),
+            mock.patch.object(subprocess, "Popen", return_value=process),
+            self.assertRaisesRegex(OSError, "assignment failed") as failure,
+        ):
+            calibration.run_windows_managed_process(
+                ["target"], cwd=calibration.ROOT, timeout_seconds=5,
+                termination_grace_seconds=0.1,
+            )
+        job.close.assert_called_once_with()
+        process.kill.assert_called_once_with()
+        self.assertIn("cleanup failed", failure.exception.__notes__[0])
+
     def test_windows_launch_gate_prevents_execution_when_job_assignment_fails(self) -> None:
         if sys.platform != "win32":
             self.skipTest("Windows only")

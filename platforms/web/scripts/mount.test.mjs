@@ -96,7 +96,9 @@ test("unchanged parse inputs reuse the snapshot; failures retain the last publis
   mounted.update("first", { prepareOptions: { site_config: { fontFamily: "serif" } } });
   assert.equal(instances.filter(value => value.source === "first").length, 2);
   assert.notEqual(mounted.result, first);
-  mounted.destroy(); mounted.destroy();
+  assert.equal(mounted.dispose, mounted.destroy);
+  assert.equal(mounted[Symbol.dispose], mounted.destroy);
+  mounted.dispose(); mounted.destroy(); mounted[Symbol.dispose]();
   assert.equal(mounted.status, "destroyed"); assert.ok(target.children.length);
   assert.throws(() => mounted.refresh(), /destroyed/);
   assert.ok(instances.every(value => value.freeCalls === 1));
@@ -124,7 +126,7 @@ test("measurement reentry invalidates old output and remount/destroy suppress st
   assert.equal(target.children[0].outerHTML, '<svg><text>first</text></svg>');
   realm.flush();
   assert.equal(mounted.source, "new"); assert.equal(callbacks.length, 1);
-  mounted.update("destroyed", { textMeasurement: () => mounted.destroy(), onRender: () => assert.fail("destroyed callback") });
+  mounted.update("destroyed", { textMeasurement: () => mounted[Symbol.dispose](), onRender: () => assert.fail("destroyed callback") });
   assert.equal(mounted.status, "destroyed"); realm.flush();
   assert.match(target.children[0].outerHTML, /new/);
   assert.ok(instances.every(value => value.freeCalls === 1));

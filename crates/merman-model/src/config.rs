@@ -13,6 +13,7 @@ use crate::resources::ModelComplexity;
 use crate::{OperationControl, OperationControlResult};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
+use std::collections::{BTreeMap, btree_map};
 use std::fmt;
 use std::iter::Peekable;
 use std::ops::ControlFlow;
@@ -54,8 +55,17 @@ enum ConfigStorage {
 /// Full JSON is a compatibility projection and is cached only after a consumer asks for it.
 struct SectionOverrides {
     base: Arc<ConfigValue>,
-    changed: ManagedJson,
+    changed: BTreeMap<String, Arc<SectionOverride>>,
+    // Only the insertion-ordered serde_json backend needs the relative order of added keys.
+    added_in_insertion_order: Vec<String>,
     flattened: OnceLock<ManagedJson>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SectionOverride {
+    value: ManagedJson,
+    #[cfg(feature = "presentation-data")]
+    construction_complexity: OnceLock<ModelComplexity>,
 }
 
 impl Clone for SectionOverrides {
@@ -63,6 +73,7 @@ impl Clone for SectionOverrides {
         Self {
             base: Arc::clone(&self.base),
             changed: self.changed.clone(),
+            added_in_insertion_order: self.added_in_insertion_order.clone(),
             flattened: OnceLock::new(),
         }
     }
@@ -78,49 +89,53 @@ impl SectionOverrides {
             .expect("config base is an object")
     }
 
-    fn changed_object(&self) -> &Map<String, Value> {
+    fn get(&self, key: &str) -> Option<&Value> {
         self.changed
-            .as_value()
-            .as_object()
-            .expect("changed sections form an object")
-    }
-
-    fn edited_object(&mut self) -> &mut Map<String, Value> {
-        self.flattened.take();
-        self.changed
-            .as_value_mut()
-            .as_object_mut()
-            .expect("changed sections form an object")
+            .get(key)
+            .map(|section| section.value.as_value())
+            .or_else(|| self.base_object().get(key))
     }
 
     fn insert(&mut self, key: &str, value: Value) {
-        if let Some(old) = self.edited_object().insert(key.to_owned(), value) {
-            drop_value_nonrecursive(old);
+        self.flattened.take();
+        let value = Arc::new(SectionOverride {
+            value: ManagedJson::from_value(value),
+            #[cfg(feature = "presentation-data")]
+            construction_complexity: OnceLock::new(),
+        });
+        if let Some(slot) = self.changed.get_mut(key) {
+            *slot = value;
+        } else {
+            if json_map_preserves_insertion_order() && !self.base_object().contains_key(key) {
+                self.added_in_insertion_order.push(key.to_owned());
+            }
+            self.changed.insert(key.to_owned(), value);
         }
     }
 
     fn edit(&mut self, key: &str, default: impl FnOnce() -> Value) -> &mut Value {
-        if !self.changed_object().contains_key(key) {
+        if !self.changed.contains_key(key) {
             let value = self
                 .base_object()
                 .get(key)
                 .map_or_else(default, clone_value_nonrecursive);
             self.insert(key, value);
         }
-        self.edited_object()
-            .get_mut(key)
-            .expect("editable config section")
+        self.flattened.take();
+        let section = self.changed.get_mut(key).expect("editable config section");
+        let section = Arc::make_mut(section);
+        #[cfg(feature = "presentation-data")]
+        section.construction_complexity.take();
+        section.value.as_value_mut()
     }
 
     fn entries(&self) -> SectionEntries<'_> {
-        let base = self.base_object();
-        let changed = self.changed_object();
         SectionEntries {
-            base,
-            changed,
-            base_entries: base.iter().peekable(),
-            changed_entries: changed.iter().peekable(),
-            insertion_order: json_map_preserves_insertion_order(),
+            changed: &self.changed,
+            base_entries: self.base_object().iter().peekable(),
+            changed_entries: self.changed.iter().peekable(),
+            added_in_insertion_order: json_map_preserves_insertion_order()
+                .then(|| self.added_in_insertion_order.iter()),
         }
     }
 
@@ -147,38 +162,85 @@ fn json_map_preserves_insertion_order() -> bool {
 
 #[derive(Clone)]
 pub(crate) struct SectionEntries<'a> {
-    base: &'a Map<String, Value>,
-    changed: &'a Map<String, Value>,
+    changed: &'a BTreeMap<String, Arc<SectionOverride>>,
     base_entries: Peekable<serde_json::map::Iter<'a>>,
-    changed_entries: Peekable<serde_json::map::Iter<'a>>,
-    insertion_order: bool,
+    changed_entries: Peekable<btree_map::Iter<'a, String, Arc<SectionOverride>>>,
+    added_in_insertion_order: Option<std::slice::Iter<'a, String>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SectionValue<'a> {
+    Base(&'a Value),
+    Override(&'a SectionOverride),
+}
+
+impl<'a> SectionValue<'a> {
+    pub(crate) fn as_value(self) -> &'a Value {
+        match self {
+            Self::Base(value) => value,
+            Self::Override(section) => section.value.as_value(),
+        }
+    }
+
+    #[cfg(feature = "presentation-data")]
+    pub(crate) fn construction_complexity(self) -> Option<&'a OnceLock<ModelComplexity>> {
+        match self {
+            Self::Base(_) => None,
+            Self::Override(section) => Some(&section.construction_complexity),
+        }
+    }
+}
+
+impl<'a> SectionEntries<'a> {
+    pub(crate) fn next_section(&mut self) -> Option<(&'a String, SectionValue<'a>)> {
+        if let Some(added) = &mut self.added_in_insertion_order {
+            if let Some((key, original)) = self.base_entries.next() {
+                let value = self
+                    .changed
+                    .get(key)
+                    .map_or(SectionValue::Base(original), |section| {
+                        SectionValue::Override(section)
+                    });
+                return Some((key, value));
+            }
+            return added
+                .next()
+                .map(|key| (key, SectionValue::Override(&self.changed[key])));
+        }
+
+        match (self.base_entries.peek(), self.changed_entries.peek()) {
+            (Some((base, _)), Some((changed, _))) => match base.cmp(changed) {
+                Ordering::Less => {
+                    return self
+                        .base_entries
+                        .next()
+                        .map(|(key, value)| (key, SectionValue::Base(value)));
+                }
+                Ordering::Equal => {
+                    let _ = self.base_entries.next();
+                }
+                Ordering::Greater => {}
+            },
+            (Some(_), None) => {
+                return self
+                    .base_entries
+                    .next()
+                    .map(|(key, value)| (key, SectionValue::Base(value)));
+            }
+            (None, _) => {}
+        }
+        self.changed_entries
+            .next()
+            .map(|(key, section)| (key, SectionValue::Override(section)))
+    }
 }
 
 impl<'a> Iterator for SectionEntries<'a> {
     type Item = (&'a String, &'a Value);
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.insertion_order {
-            if let Some((key, original)) = self.base_entries.next() {
-                return Some((key, self.changed.get(key).unwrap_or(original)));
-            }
-            return self
-                .changed_entries
-                .find(|(key, _)| !self.base.contains_key(key.as_str()));
-        }
-
-        match (self.base_entries.peek(), self.changed_entries.peek()) {
-            (Some((base, _)), Some((changed, _))) => match base.cmp(changed) {
-                Ordering::Less => self.base_entries.next(),
-                Ordering::Equal => {
-                    let _ = self.base_entries.next();
-                    self.changed_entries.next()
-                }
-                Ordering::Greater => self.changed_entries.next(),
-            },
-            (Some(_), None) => self.base_entries.next(),
-            (None, _) => self.changed_entries.next(),
-        }
+        self.next_section()
+            .map(|(key, value)| (key, value.as_value()))
     }
 }
 
@@ -266,10 +328,7 @@ impl MermaidConfig {
     pub fn get(&self, key: &str) -> Option<&Value> {
         match &self.value.storage {
             ConfigStorage::Json(json) => json.as_value().get(key),
-            ConfigStorage::Sections(sections) => sections
-                .changed_object()
-                .get(key)
-                .or_else(|| sections.base_object().get(key)),
+            ConfigStorage::Sections(sections) => sections.get(key),
         }
     }
 
@@ -298,13 +357,13 @@ impl MermaidConfig {
         let ConfigStorage::Sections(sections) = &self.value.storage else {
             return None;
         };
-        let entries = sections.entries();
-        let additions = entries
+        let base = sections.base_object();
+        let additions = sections
             .changed
             .keys()
-            .filter(|key| !entries.base.contains_key(key.as_str()))
+            .filter(|key| !base.contains_key(key.as_str()))
             .count();
-        Some((entries.base.len() + additions, entries))
+        Some((base.len() + additions, sections.entries()))
     }
 
     #[cfg(feature = "presentation-data")]
@@ -383,7 +442,7 @@ impl MermaidConfig {
                 matches!(json.as_value(), Value::Object(map) if map.is_empty())
             }
             ConfigStorage::Sections(sections) => {
-                sections.base_object().is_empty() && sections.changed_object().is_empty()
+                sections.base_object().is_empty() && sections.changed.is_empty()
             }
         }
     }
@@ -532,7 +591,8 @@ impl MermaidConfig {
             self.value = Arc::new(ConfigValue {
                 storage: ConfigStorage::Sections(SectionOverrides {
                     base: Arc::clone(&self.value),
-                    changed: ManagedJson::from_value(Value::Object(Map::new())),
+                    changed: BTreeMap::new(),
+                    added_in_insertion_order: Vec::new(),
                     flattened: OnceLock::new(),
                 }),
                 #[cfg(feature = "presentation-data")]
@@ -1114,6 +1174,35 @@ mod tests {
             panic!("expected a section fork");
         };
         assert!(sections.flattened.get().is_none());
+    }
+
+    #[test]
+    fn section_forks_keep_existing_overrides_shared_until_they_are_edited() {
+        let base = MermaidConfig::from_value(json!({"flowchart": {"diagramPadding": 8}}));
+        let initial_updates = json!({"themeVariables": {"titleColor": "green"}, "extra": 1});
+        let request_updates = json!({"flowchart": {"diagramPadding": 32}, "other": 2});
+        let mut flat = base.clone();
+        let mut shared = base.clone().with_shared_sections();
+        flat.deep_merge(&initial_updates);
+        shared.deep_merge(&initial_updates);
+        let mut request = shared.clone();
+        let original_theme = shared.get("themeVariables").unwrap();
+        flat.deep_merge(&request_updates);
+        request.deep_merge(&request_updates);
+        assert!(std::ptr::eq(
+            request.get("themeVariables").unwrap(),
+            original_theme
+        ));
+        assert_eq!(request.get("flowchart").unwrap()["diagramPadding"], 32);
+        assert_eq!(shared.get("flowchart").unwrap()["diagramPadding"], 8);
+
+        request.set_value("themeVariables.titleColor", json!("blue"));
+        flat.set_value("themeVariables.titleColor", json!("blue"));
+        assert_eq!(original_theme["titleColor"], "green");
+        assert_eq!(
+            serde_json::to_vec(request.as_value()).unwrap(),
+            serde_json::to_vec(flat.as_value()).unwrap()
+        );
     }
 
     #[test]
