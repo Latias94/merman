@@ -1,5 +1,6 @@
 use super::postprocess::PostprocessWork;
 use crate::Result;
+use crate::mermaid_style::is_safe_css_interpolation_value;
 use crate::resources::OperationWorkMeter;
 use crate::svg_output::{BoundedSvgOutput, SvgOutput};
 use crate::svg_scan::{
@@ -39,7 +40,9 @@ pub fn set_root_background_color<'a>(
     } else {
         Cow::Borrowed(background_color)
     };
-    if !merman_markup::style::is_safe_css_declaration_value(&structural_value) {
+    if !merman_markup::style::is_safe_css_declaration_value(&structural_value)
+        || !is_safe_css_interpolation_value(background_color)
+    {
         return Err(crate::Error::svg_postprocess(
             "root-background",
             "background color must be a single CSS declaration value",
@@ -155,6 +158,15 @@ mod tests {
         let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
         let svg = Cow::Borrowed("<svg/>");
         assert!(set_root_background_color(svg, "red; color: green", &work).is_err());
+    }
+
+    #[test]
+    fn root_background_rejects_incomplete_css_components() {
+        for color in ["rgb(1 2 3", "rgb(calc(1) 2 3", "\"blue", "rgb([1) 2 3)"] {
+            let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+            assert!(set_root_background_color(Cow::Borrowed("<svg/>"), color, &work).is_err());
+            assert_eq!(work.projected_svg_bytes(), 0);
+        }
     }
 
     #[test]

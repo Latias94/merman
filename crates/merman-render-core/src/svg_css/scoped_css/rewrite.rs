@@ -1,4 +1,5 @@
 use super::PostprocessWork;
+use crate::mermaid_style::css_token_has_explicit_end;
 use crate::resources::OperationWorkError;
 use crate::svg_output::{SvgOutput, XmlTextOutput};
 use crate::{Error, Result};
@@ -149,15 +150,28 @@ impl<'a> ScopedCssCadence<'a> {
     }
 }
 
-fn consume_css_component_values<'i>(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CssComponents {
+    Values,
+    Selector,
+    Declarations,
+}
+
+fn consume_css_components<'i>(
     input: &mut Parser<'i>,
     source: &'i str,
     expected_close: Option<u8>,
+    components: CssComponents,
     depth: u8,
     cadence: &mut ScopedCssCadence<'_>,
 ) -> std::result::Result<(), ParseError<Error>> {
+    let selector_list = components == CssComponents::Selector && expected_close.is_none();
+    let mut declaration_start = true;
+    let mut has_selector_compound = false;
+    let mut follows_combinator = false;
     loop {
         cadence.step()?;
+        let token_start = input.position();
         let token = match input.next_including_whitespace_and_comments() {
             Ok(token) => token.clone(),
             Err(error) if matches!(error.kind, BasicParseErrorKind::EndOfInput) => {
@@ -173,40 +187,127 @@ fn consume_css_component_values<'i>(
                         "invalid scoped CSS: unclosed block or function",
                     )));
                 }
+                if selector_list && (!has_selector_compound || follows_combinator) {
+                    return Err(invalid_scoped_css(
+                        "empty selector or missing selector after combinator",
+                    ));
+                }
                 return Ok(());
             }
             Err(error) => return Err(error.into()),
         };
 
+        if !css_token_has_explicit_end(&token, input.slice_from(token_start)) {
+            return Err(invalid_scoped_css("unclosed token or unfinished escape"));
+        }
+        if token.is_parse_error()
+            || (components == CssComponents::Selector
+                && matches!(
+                    token,
+                    Token::Semicolon
+                        | Token::AtKeyword(_)
+                        | Token::CurlyBracketBlock
+                        | Token::CDO
+                        | Token::CDC
+                ))
+            || (selector_list && matches!(token, Token::ParenthesisBlock))
+        {
+            return Err(invalid_scoped_css("invalid token"));
+        }
+        if components == CssComponents::Selector
+            && matches!(token, Token::Delim('&'))
+            && source
+                .as_bytes()
+                .get(input.position().byte_index())
+                .is_some_and(|&next| {
+                    next.is_ascii_alphanumeric() || matches!(next, b'-' | b'_' | b'\\' | 0x80..)
+                })
+        {
+            // Expanding the anchor must keep the root ID in a separate token.
+            return Err(invalid_scoped_css(
+                "identifier immediately after the root anchor",
+            ));
+        }
+        if components == CssComponents::Declarations
+            && (matches!(token, Token::CurlyBracketBlock)
+                || (declaration_start && matches!(token, Token::AtKeyword(_))))
+        {
+            return Err(invalid_scoped_css("nested rule in a declaration list"));
+        }
+        if declaration_start
+            && matches!(&token, Token::AtKeyword(name) if name.eq_ignore_ascii_case("scope"))
+        {
+            return Err(invalid_scoped_css("unsupported @scope rule"));
+        }
+        match token {
+            Token::WhiteSpace(_) | Token::Comment(_) => continue,
+            Token::Semicolon | Token::CurlyBracketBlock => declaration_start = true,
+            _ => declaration_start = false,
+        }
+
+        if selector_list {
+            match token {
+                Token::Comma => {
+                    if !has_selector_compound || follows_combinator {
+                        return Err(invalid_scoped_css(
+                            "empty selector or missing selector after combinator",
+                        ));
+                    }
+                    has_selector_compound = false;
+                }
+                Token::Delim('|') => {
+                    // A column relationship does not establish ancestry in the SVG tree.
+                    return Err(invalid_scoped_css(
+                        "unsupported column or namespace selector",
+                    ));
+                }
+                Token::Delim(combinator @ ('+' | '~' | '>')) => {
+                    if follows_combinator || (!has_selector_compound && combinator != '>') {
+                        return Err(invalid_scoped_css(
+                            "invalid leading or repeated selector combinator",
+                        ));
+                    }
+                    follows_combinator = true;
+                }
+                _ => {
+                    has_selector_compound = true;
+                    follows_combinator = false;
+                }
+            }
+        }
+
         let expected_close = match token {
             Token::Function(_) | Token::ParenthesisBlock => Some(b')'),
             Token::SquareBracketBlock => Some(b']'),
             Token::CurlyBracketBlock => Some(b'}'),
-            Token::BadUrl(_)
-            | Token::BadString(_)
-            | Token::CloseParenthesis
-            | Token::CloseSquareBracket
-            | Token::CloseCurlyBracket => {
-                return Err(ParseError::custom(Error::svg_postprocess(
-                    "scoped-css",
-                    "invalid scoped CSS token",
-                )));
-            }
             _ => None,
         };
         if let Some(expected_close) = expected_close {
             let nested_depth = descend_scoped_css(depth)?;
+            let nested_components = if components == CssComponents::Selector {
+                CssComponents::Selector
+            } else {
+                CssComponents::Values
+            };
             input.parse_nested_block(|nested| {
-                consume_css_component_values(
+                consume_css_components(
                     nested,
                     source,
                     Some(expected_close),
+                    nested_components,
                     nested_depth,
                     cadence,
                 )
             })?;
         }
     }
+}
+
+fn invalid_scoped_css(message: &str) -> ParseError<Error> {
+    ParseError::custom(Error::svg_postprocess(
+        "scoped-css",
+        format!("invalid scoped CSS: {message}"),
+    ))
 }
 
 fn descend_scoped_css(depth: u8) -> std::result::Result<u8, ParseError<Error>> {
@@ -270,22 +371,26 @@ impl<'i, 'execution, W: fmt::Write> AtRuleParser<'i>
         name: CowRcStr<'i>,
         input: &mut Parser<'i>,
     ) -> std::result::Result<Self::Prelude, ParseError<Self::Error>> {
-        consume_css_component_values(input, self.source, None, self.depth, self.cadence)?;
+        if name.eq_ignore_ascii_case("scope") {
+            return Err(invalid_scoped_css("unsupported @scope rule"));
+        }
+        consume_css_components(
+            input,
+            self.source,
+            None,
+            CssComponents::Values,
+            self.depth,
+            self.cadence,
+        )?;
         let kind = if ["keyframes", "-webkit-keyframes"]
             .iter()
             .any(|keyword| name.eq_ignore_ascii_case(keyword))
         {
             ScopedAtRuleKind::Keyframes
-        } else if [
-            "media",
-            "supports",
-            "layer",
-            "scope",
-            "container",
-            "starting-style",
-        ]
-        .iter()
-        .any(|keyword| name.eq_ignore_ascii_case(keyword))
+        } else if ["media", "supports", "layer", "container", "starting-style"]
+            .iter()
+            .any(|keyword| name.eq_ignore_ascii_case(keyword))
+            || (self.scope.is_none() && name.eq_ignore_ascii_case("document"))
         {
             ScopedAtRuleKind::Group
         } else if ["import", "namespace", "charset"]
@@ -308,20 +413,23 @@ impl<'i, 'execution, W: fmt::Write> AtRuleParser<'i>
         prelude: Self::Prelude,
         start: &ParserState,
     ) -> std::result::Result<Self::AtRule, ()> {
-        if self.scope.is_none() {
-            return Ok(prelude
-                .name
-                .eq_ignore_ascii_case("import")
-                .then(|| start.position()));
-        }
         match prelude.kind {
-            ScopedAtRuleKind::Forbidden => return Ok(None),
+            ScopedAtRuleKind::Forbidden => {
+                return Ok(
+                    (self.scope.is_none() && prelude.name.eq_ignore_ascii_case("import"))
+                        .then(|| start.position()),
+                );
+            }
             ScopedAtRuleKind::Group if prelude.name.eq_ignore_ascii_case("layer") => {}
-            ScopedAtRuleKind::Unsupported => {}
-            ScopedAtRuleKind::Group | ScopedAtRuleKind::Keyframes => return Err(()),
+            _ => return Err(()),
         }
-        let header = &self.source[start.position().byte_index()..prelude.end.byte_index()];
-        write!(self.output, "{header};").map_err(|_| ())?;
+        if self.source.as_bytes().get(prelude.end.byte_index()) != Some(&b';') {
+            return Err(());
+        }
+        if self.scope.is_some() {
+            let header = &self.source[start.position().byte_index()..prelude.end.byte_index()];
+            write!(self.output, "{header};").map_err(|_| ())?;
+        }
         Ok(None)
     }
 
@@ -333,7 +441,18 @@ impl<'i, 'execution, W: fmt::Write> AtRuleParser<'i>
     ) -> std::result::Result<Self::AtRule, ParseError<Self::Error>> {
         let Some(scope) = self.scope else {
             let depth = descend_scoped_css(self.depth)?;
-            consume_css_component_values(input, self.source, None, depth, self.cadence)?;
+            if prelude.kind == ScopedAtRuleKind::Group {
+                write_scoped_rule_list(input, self.source, None, self.output, depth, self.cadence)?;
+            } else {
+                consume_css_components(
+                    input,
+                    self.source,
+                    None,
+                    CssComponents::Values,
+                    depth,
+                    self.cadence,
+                )?;
+            }
             require_source_close(input, self.source, b'}')?;
             return Ok(prelude
                 .name
@@ -344,14 +463,28 @@ impl<'i, 'execution, W: fmt::Write> AtRuleParser<'i>
         let header = &self.source[start.position().byte_index()..prelude.end.byte_index()];
         match prelude.kind {
             ScopedAtRuleKind::Forbidden | ScopedAtRuleKind::Unsupported => {
-                consume_css_component_values(input, self.source, None, self.depth, self.cadence)?;
+                consume_css_components(
+                    input,
+                    self.source,
+                    None,
+                    CssComponents::Values,
+                    self.depth,
+                    self.cadence,
+                )?;
                 require_source_close(input, self.source, b'}')?;
             }
             ScopedAtRuleKind::Keyframes => {
                 write_css(self.output, header)?;
                 write_css(self.output, "{")?;
                 let body_start = input.position();
-                consume_css_component_values(input, self.source, None, self.depth, self.cadence)?;
+                consume_css_components(
+                    input,
+                    self.source,
+                    None,
+                    CssComponents::Values,
+                    self.depth,
+                    self.cadence,
+                )?;
                 write_css(self.output, input.slice_from(body_start))?;
                 require_source_close(input, self.source, b'}')?;
                 write_css(self.output, "}")?;
@@ -388,7 +521,14 @@ impl<'i, 'execution, W: fmt::Write> QualifiedRuleParser<'i>
         input: &mut Parser<'i>,
     ) -> std::result::Result<Self::Prelude, ParseError<Self::Error>> {
         let start = input.position();
-        consume_css_component_values(input, self.source, None, self.depth, self.cadence)?;
+        consume_css_components(
+            input,
+            self.source,
+            None,
+            CssComponents::Selector,
+            self.depth,
+            self.cadence,
+        )?;
         Ok(input.slice_from(start))
     }
 
@@ -404,17 +544,22 @@ impl<'i, 'execution, W: fmt::Write> QualifiedRuleParser<'i>
         } else {
             self.depth
         };
-        consume_css_component_values(input, self.source, None, depth, self.cadence)?;
+        consume_css_components(
+            input,
+            self.source,
+            None,
+            CssComponents::Declarations,
+            depth,
+            self.cadence,
+        )?;
+        require_source_close(input, self.source, b'}')?;
         if let Some(scope) = self.scope {
             let body = input.slice_from(body_start);
             write_selector_list(selector, body, scope, self.output, self.depth, self.cadence)
                 .map_err(ParseError::custom)?;
             write_css(self.output, " {")?;
             write_css(self.output, body)?;
-            require_source_close(input, self.source, b'}')?;
             write_css(self.output, "}")?;
-        } else {
-            require_source_close(input, self.source, b'}')?;
         }
         Ok(None)
     }
@@ -444,12 +589,59 @@ fn write_scoped_rule_list<'i, W: fmt::Write>(
         depth,
         cadence,
     };
-    // Unscoped rules are retained verbatim. The parser returns a start position only for
-    // an import, and its current position is just past that rule's delimiter.
+    // The outer unscoped list copies the source, except for imports. Recursion into
+    // its groups validates their contents without emitting a second copy.
+    let retain_unscoped = scope.is_none() && depth == 0;
     let mut retained_start = input.position();
     let mut rules = StyleSheetParser::new(input, &mut parser);
-    while let Some(rule) = rules.next() {
-        if let Some(import_start) = rule.map_err(|(error, _, _)| error)? {
+    loop {
+        // The stylesheet iterator skips comments between rules, including EOF recovery.
+        let has_rule = loop {
+            rules.parser.cadence.step()?;
+            let start = rules.input.state();
+            let token = match rules.input.next_including_whitespace_and_comments() {
+                Ok(token) => token.clone(),
+                Err(error) if matches!(error.kind, BasicParseErrorKind::EndOfInput) => break false,
+                Err(error) => return Err(error.into()),
+            };
+            match token {
+                Token::WhiteSpace(_) | Token::CDO | Token::CDC => {}
+                Token::Comment(_) => {
+                    if !css_token_has_explicit_end(&token, rules.input.slice_from(start.position()))
+                    {
+                        return Err(invalid_scoped_css("unclosed comment"));
+                    }
+                }
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("charset") => {
+                    let statement = rules.input.parse_until_before(
+                        Delimiter::Semicolon | Delimiter::CurlyBracketBlock,
+                        |prelude| {
+                            consume_css_components(
+                                prelude,
+                                source,
+                                None,
+                                CssComponents::Values,
+                                depth,
+                                rules.parser.cadence,
+                            )
+                        },
+                    );
+                    statement?;
+                    rules.input.expect_semicolon()?;
+                }
+                _ => {
+                    rules.input.reset(&start);
+                    break true;
+                }
+            }
+        };
+        if !has_rule {
+            break;
+        }
+        let Some(rule) = rules.next() else { break };
+        if let Some(import_start) = rule.map_err(|(error, _, _)| error)?
+            && retain_unscoped
+        {
             write_css(
                 rules.parser.output,
                 rules.input.slice(retained_start..import_start),
@@ -457,7 +649,7 @@ fn write_scoped_rule_list<'i, W: fmt::Write>(
             retained_start = rules.input.position();
         }
     }
-    if scope.is_none() {
+    if retain_unscoped {
         write_css(rules.parser.output, rules.input.slice_from(retained_start))?;
     }
     Ok(())
@@ -493,15 +685,14 @@ fn write_selector_list<W: fmt::Write>(
 ) -> Result<()> {
     let mut safe_root_declarations = None;
     let mut input = Parser::new(selector);
-    let mut part_start = 0usize;
+    let mut part = 0..0;
     loop {
         cadence.step().map_err(map_scoped_css_parse_error)?;
-        let token_start = input.position().byte_index();
         let token = match input.next_including_whitespace_and_comments() {
             Ok(token) => token.clone(),
             Err(error) if matches!(error.kind, BasicParseErrorKind::EndOfInput) => {
                 write_selector_part(
-                    &selector[part_start..],
+                    &selector[part],
                     body,
                     scope,
                     &mut safe_root_declarations,
@@ -515,9 +706,15 @@ fn write_selector_list<W: fmt::Write>(
         };
         let token_end = input.position().byte_index();
         match token {
+            Token::WhiteSpace(_) => {
+                if part.is_empty() {
+                    part = token_end..token_end;
+                }
+                continue;
+            }
             Token::Comma => {
                 write_selector_part(
-                    &selector[part_start..token_start],
+                    &selector[part],
                     body,
                     scope,
                     &mut safe_root_declarations,
@@ -526,16 +723,18 @@ fn write_selector_list<W: fmt::Write>(
                     cadence,
                 )?;
                 output.write_str(", ").map_err(scoped_css_write_error)?;
-                part_start = token_end;
+                part = token_end..token_end;
+                continue;
             }
             Token::Function(_) | Token::ParenthesisBlock => {
                 let nested_depth = descend_scoped_css(depth).map_err(map_scoped_css_parse_error)?;
                 input
                     .parse_nested_block(|nested| {
-                        consume_css_component_values(
+                        consume_css_components(
                             nested,
                             selector,
                             Some(b')'),
+                            CssComponents::Selector,
                             nested_depth,
                             cadence,
                         )
@@ -546,42 +745,21 @@ fn write_selector_list<W: fmt::Write>(
                 let nested_depth = descend_scoped_css(depth).map_err(map_scoped_css_parse_error)?;
                 input
                     .parse_nested_block(|nested| {
-                        consume_css_component_values(
+                        consume_css_components(
                             nested,
                             selector,
                             Some(b']'),
+                            CssComponents::Selector,
                             nested_depth,
                             cadence,
                         )
                     })
                     .map_err(map_scoped_css_parse_error)?;
-            }
-            Token::CurlyBracketBlock => {
-                let nested_depth = descend_scoped_css(depth).map_err(map_scoped_css_parse_error)?;
-                input
-                    .parse_nested_block(|nested| {
-                        consume_css_component_values(
-                            nested,
-                            selector,
-                            Some(b'}'),
-                            nested_depth,
-                            cadence,
-                        )
-                    })
-                    .map_err(map_scoped_css_parse_error)?;
-            }
-            Token::BadUrl(_)
-            | Token::BadString(_)
-            | Token::CloseParenthesis
-            | Token::CloseSquareBracket
-            | Token::CloseCurlyBracket => {
-                return Err(Error::svg_postprocess(
-                    "scoped-css",
-                    "invalid scoped CSS selector token",
-                ));
             }
             _ => {}
         }
+        // Whitespace inside an escape belongs to the token, including at the end of a selector.
+        part.end = input.position().byte_index();
     }
 }
 
@@ -594,13 +772,6 @@ fn write_selector_part<W: fmt::Write>(
     depth: u8,
     cadence: &mut ScopedCssCadence<'_>,
 ) -> Result<()> {
-    let selector = trim_css_whitespace(selector, cadence)?;
-    if selector.is_empty() {
-        return Err(Error::svg_postprocess(
-            "scoped-css",
-            "invalid scoped CSS: empty selector",
-        ));
-    }
     if matches!(selector, ":root" | "svg") {
         output.write_str(scope).map_err(scoped_css_write_error)?;
         return Ok(());
@@ -627,7 +798,7 @@ fn write_selector_part<W: fmt::Write>(
     } else {
         false
     };
-    if !selector_is_already_namespaced(selector, scope, safe_root_declarations, cadence)? {
+    if !selector_is_already_namespaced(selector, scope, safe_root_declarations, depth, cadence)? {
         output.write_str(scope).map_err(scoped_css_write_error)?;
         output.write_char(' ').map_err(scoped_css_write_error)?;
     }
@@ -638,22 +809,69 @@ fn selector_is_already_namespaced(
     selector: &str,
     scope: &str,
     safe_root_declarations: bool,
+    depth: u8,
     cadence: &mut ScopedCssCadence<'_>,
 ) -> Result<bool> {
     if selector == "&" || selector == scope {
         return Ok(safe_root_declarations);
     }
-    if let Some(suffix) = selector.strip_prefix(scope) {
-        return is_safe_root_suffix(suffix, false, cadence);
-    }
-
     let mut input = Parser::new(selector);
     cadence.step().map_err(map_scoped_css_parse_error)?;
-    if !matches!(input.next(), Ok(Token::Delim('&'))) {
-        return Ok(false);
+    let suffix = match input.next() {
+        Ok(Token::IDHash(selector_id)) => {
+            let mut root = Parser::new(scope);
+            if !matches!(root.next(), Ok(Token::IDHash(root_id)) if root_id == selector_id) {
+                return Ok(false);
+            }
+            &selector[input.position().byte_index()..]
+        }
+        Ok(Token::Delim('&')) => &selector[input.position().byte_index()..],
+        _ => return Ok(false),
+    };
+    if suffix.is_empty() {
+        return Ok(safe_root_declarations);
     }
-    let suffix = &selector[input.position().byte_index()..];
-    is_safe_root_suffix(suffix, false, cadence)
+    if suffix_is_descendant(suffix, depth, cadence)? {
+        return Ok(true);
+    }
+    is_safe_root_suffix(suffix, cadence)
+}
+
+fn suffix_is_descendant(
+    suffix: &str,
+    depth: u8,
+    cadence: &mut ScopedCssCadence<'_>,
+) -> Result<bool> {
+    let mut input = Parser::new(suffix);
+    let mut whitespace = false;
+    loop {
+        cadence.tick()?;
+        let close = match input.next_including_whitespace_and_comments() {
+            Ok(Token::WhiteSpace(_)) => {
+                whitespace = true;
+                continue;
+            }
+            Ok(Token::Comment(_)) => continue,
+            Ok(Token::Delim('>')) => return Ok(true),
+            Ok(Token::Delim('+' | '~' | '|')) | Err(_) => return Ok(false),
+            Ok(_) if whitespace => return Ok(true),
+            Ok(Token::Function(_) | Token::ParenthesisBlock) => b')',
+            Ok(Token::SquareBracketBlock) => b']',
+            Ok(_) => continue,
+        };
+        input
+            .parse_nested_block(|nested| {
+                consume_css_components(
+                    nested,
+                    suffix,
+                    Some(close),
+                    CssComponents::Selector,
+                    descend_scoped_css(depth)?,
+                    cadence,
+                )
+            })
+            .map_err(map_scoped_css_parse_error)?;
+    }
 }
 
 fn safe_root_selector_suffix<'a>(
@@ -664,33 +882,16 @@ fn safe_root_selector_suffix<'a>(
     let Some(suffix) = selector.strip_prefix(root) else {
         return Ok(None);
     };
-    if !is_safe_root_suffix(suffix, true, cadence)? {
+    if !is_safe_root_suffix(suffix, cadence)? {
         return Ok(None);
     }
     Ok(Some(suffix))
 }
 
-fn is_safe_root_suffix(
-    suffix: &str,
-    require_attribute_qualifier: bool,
-    cadence: &mut ScopedCssCadence<'_>,
-) -> Result<bool> {
+fn is_safe_root_suffix(suffix: &str, cadence: &mut ScopedCssCadence<'_>) -> Result<bool> {
     cadence.tick()?;
     if suffix.is_empty() {
         return Ok(true);
-    }
-    if suffix.starts_with('>') {
-        return Ok(!require_attribute_qualifier);
-    }
-    let Some(first) = suffix.chars().next() else {
-        return Ok(false);
-    };
-    if is_css_whitespace(first) {
-        if require_attribute_qualifier {
-            return Ok(false);
-        }
-        let descendant = suffix.trim_start_matches(is_css_whitespace);
-        return Ok(!descendant.is_empty() && !starts_with_sibling_or_comment(descendant));
     }
     if !suffix.starts_with('[') {
         return Ok(false);
@@ -763,30 +964,6 @@ fn is_css_whitespace(character: char) -> bool {
     matches!(character, ' ' | '\n' | '\r' | '\t' | '\u{000C}')
 }
 
-fn trim_css_whitespace<'a>(value: &'a str, cadence: &mut ScopedCssCadence<'_>) -> Result<&'a str> {
-    let mut start = value.len();
-    for (index, character) in value.char_indices() {
-        cadence.tick()?;
-        if !is_css_whitespace(character) {
-            start = index;
-            break;
-        }
-    }
-    if start == value.len() {
-        cadence.checkpoint()?;
-        return Ok(&value[value.len()..]);
-    }
-    let mut end = value.len();
-    for (index, character) in value[start..].char_indices().rev() {
-        cadence.tick()?;
-        if !is_css_whitespace(character) {
-            end = start + index + character.len_utf8();
-            break;
-        }
-    }
-    Ok(&value[start..end])
-}
-
 fn write_expanded_selector<W: fmt::Write>(
     selector: &str,
     scope: &str,
@@ -833,24 +1010,6 @@ fn write_expanded_selector_parser<'i, W: fmt::Write>(
                 })?;
                 write_css(output, "]")?;
             }
-            Token::CurlyBracketBlock => {
-                write_css(output, input.slice(token_start..token_end))?;
-                let nested_depth = descend_scoped_css(depth)?;
-                input.parse_nested_block(|nested| {
-                    write_expanded_selector_parser(nested, scope, output, nested_depth, cadence)
-                })?;
-                write_css(output, "}")?;
-            }
-            Token::BadUrl(_)
-            | Token::BadString(_)
-            | Token::CloseParenthesis
-            | Token::CloseSquareBracket
-            | Token::CloseCurlyBracket => {
-                return Err(ParseError::custom(Error::svg_postprocess(
-                    "scoped-css",
-                    "invalid scoped CSS selector token",
-                )));
-            }
             _ => write_css(output, input.slice(token_start..token_end))?,
         }
     }
@@ -874,7 +1033,14 @@ fn has_only_safe_root_declarations(
             cadence.step()?;
             let property = declaration.expect_ident_cloned()?;
             declaration.expect_colon()?;
-            consume_css_component_values(declaration, body, None, depth, cadence)?;
+            consume_css_components(
+                declaration,
+                body,
+                None,
+                CssComponents::Values,
+                depth,
+                cadence,
+            )?;
             Ok(matches!(
                 property.as_ref(),
                 "font-family" | "font-size" | "fill"

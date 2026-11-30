@@ -1,7 +1,9 @@
 use merman_model::families::packet::{PacketBitsPerRowError, validate_packet_bits_per_row};
+use merman_model::text::is_xml_1_0_char;
 use merman_render_core::config::{
-    ConfigLookup, config_bool, config_css_number_or_string, config_f64,
+    ConfigLookup, config_bool, config_f64, json_css_number_or_string,
 };
+use merman_render_core::mermaid_style::is_safe_css_interpolation_value;
 use serde_json::Value;
 use std::borrow::Cow;
 
@@ -116,10 +118,19 @@ impl<'a> PacketConfigView<'a> {
     }
 
     pub(super) fn style_value(&self, key: &str) -> Option<String> {
-        let mut value = config_css_number_or_string(self.packet_theme, &[key])?;
+        let raw = self.packet_theme.get(key)?;
+        if raw
+            .as_str()
+            .is_some_and(|value| !value.chars().all(is_xml_1_0_char))
+        {
+            return None;
+        }
+        let mut value = json_css_number_or_string(raw)?;
         // Preserve the declaration parser's second delimiter normalization after JSON projection.
         value.truncate(value.trim_end_matches(';').trim_end().len());
-        merman_markup::style::is_safe_css_declaration_value(&value).then_some(value)
+        (merman_markup::style::is_safe_css_declaration_value(&value)
+            && is_safe_css_interpolation_value(&value))
+        .then_some(value)
     }
 }
 
@@ -310,5 +321,30 @@ mod tests {
             let settings = PacketConfigView::new(&config).style_settings();
             assert_eq!(settings.label_color, expected, "value={value}");
         }
+    }
+
+    #[test]
+    fn packet_style_values_require_complete_css_and_xml_characters() {
+        for value in [
+            "rgb(1 2 3",
+            "rgb(calc(1)",
+            "\"red",
+            "\u{b}red",
+            "red\u{c}",
+            "r\u{ffff}ed",
+        ] {
+            let config = json!({"themeVariables": {"packet": {"labelColor": value}}});
+            assert_eq!(
+                PacketConfigView::new(&config).style_value("labelColor"),
+                None,
+                "{value:?}"
+            );
+        }
+        let color = "rgb(1 2 3) !important";
+        let config = json!({"themeVariables": {"packet": {"labelColor": color}}});
+        assert_eq!(
+            PacketConfigView::new(&config).style_settings().label_color,
+            color
+        );
     }
 }

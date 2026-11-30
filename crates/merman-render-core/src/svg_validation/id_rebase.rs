@@ -574,10 +574,7 @@ fn rewrite_attribute_to<W: fmt::Write>(
                 write_rebased(output, value)?;
             }
         }
-        "href" if value.starts_with('#') => {
-            write_rebased(output, "#")?;
-            write_rebased_reference(prefix, &value[1..], output, cadence)?;
-        }
+        "href" => write_rebased_href(value, prefix, output, cadence)?,
         name if is_svg_idref_attribute(name) => {
             for (index, id) in value.split_ascii_whitespace().enumerate() {
                 cadence.tick()?;
@@ -591,6 +588,23 @@ fn rewrite_attribute_to<W: fmt::Write>(
         _ => write_rebased(output, value)?,
     }
     Ok(())
+}
+
+fn write_rebased_href<W: fmt::Write>(
+    value: &str,
+    prefix: &str,
+    output: &mut W,
+    cadence: &mut RebaseCadence<'_>,
+) -> Result<()> {
+    let after_padding = value.trim_ascii_start();
+    let reference = after_padding.trim_ascii_end();
+    let Some(id) = reference.strip_prefix('#') else {
+        return write_rebased(output, value);
+    };
+    write_rebased(output, &value[..value.len() - after_padding.len()])?;
+    write_rebased(output, "#")?;
+    write_rebased_reference(prefix, id, output, cadence)?;
+    write_rebased(output, &after_padding[reference.len()..])
 }
 
 fn write_rebased_reference<W: fmt::Write>(
@@ -801,11 +815,11 @@ fn rewrite_parser<W: fmt::Write>(
         match token {
             Token::AtKeyword(name) => {
                 let name = name.to_ascii_lowercase();
-                group_at_rule = matches!(
+                group_at_rule = (matches!(
                     name.as_str(),
                     "container" | "document" | "layer" | "media" | "scope" | "supports"
-                )
-                .then_some(name);
+                ) || (rewrite_hashes && name == "starting-style"))
+                    .then_some(name);
                 write_rebased(output, input.slice(start..end))?;
             }
             Token::IDHash(id) | Token::Hash(id)
@@ -975,7 +989,7 @@ fn rewrite_attribute_selector_to<W: fmt::Write>(
                     let mut escaped = CssStringWriter::new(output);
                     rewrite_selector_attribute_value_to(
                         attribute_name.as_deref(),
-                        operator.expect("guarded above"),
+                        operator.take().expect("guarded above"),
                         &value,
                         prefix,
                         &mut escaped,
@@ -989,7 +1003,7 @@ fn rewrite_attribute_selector_to<W: fmt::Write>(
             Token::Ident(value) if operator.is_some() => {
                 serialize_selector_attribute_ident_to(
                     attribute_name.as_deref(),
-                    operator.expect("guarded above"),
+                    operator.take().expect("guarded above"),
                     &value,
                     prefix,
                     output,
@@ -1002,7 +1016,7 @@ fn rewrite_attribute_selector_to<W: fmt::Write>(
                 })?;
                 serialize_selector_attribute_id_hash_to(
                     attribute_name.as_deref(),
-                    operator.expect("guarded above"),
+                    operator.take().expect("guarded above"),
                     &value,
                     prefix,
                     output,
@@ -1107,9 +1121,8 @@ fn rewrite_selector_attribute_value_to<W: fmt::Write>(
     match attribute_name {
         Some("id") if operator.preserves_id_value() => write_rebased(output, value)?,
         Some("id") => write_rebased_reference(prefix, value, output, cadence)?,
-        Some("href" | "xlink:href") if value.starts_with('#') => {
-            write_rebased(output, "#")?;
-            write_rebased_reference(prefix, &value[1..], output, cadence)?;
+        Some("href" | "xlink:href") => {
+            write_rebased_href(value, prefix, output, cadence)?;
         }
         Some(name) if is_svg_idref_attribute(name) => {
             for (index, id) in value.split_ascii_whitespace().enumerate() {
@@ -1327,6 +1340,33 @@ mod tests {
             rebase(below_limit),
             Err(Error::ResourceLimitExceeded(_))
         ));
+    }
+
+    #[test]
+    fn rebases_fragment_padding_and_preserves_selector_match_flags() {
+        let source = concat!(
+            r#"<svg><style>@starting-style { [id="sample" i] { opacity: 0 } }"#,
+            r#"[href=" #sample " s] { opacity: 0.5 }</style>"#,
+            r#"<g id="sample"/><use href=" #sample "/></svg>"#,
+        );
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let output = SvgIdRebase::new("scope")
+            .apply(Cow::Borrowed(source), SvgValidation::new(&meter))
+            .unwrap();
+        let document = roxmltree::Document::parse(&output).unwrap();
+        let style = document
+            .descendants()
+            .find(|node| node.has_tag_name("style"))
+            .and_then(|node| node.text())
+            .unwrap();
+        assert!(style.contains(r#"[id="scope-sample" i]"#), "{style}");
+        let href = document
+            .descendants()
+            .find(|node| node.has_tag_name("use"))
+            .and_then(|node| node.attribute("href"))
+            .unwrap();
+        assert_eq!(href, " #scope-sample ");
+        assert!(style.contains(&format!(r#"[href="{href}" s]"#)), "{style}");
     }
 
     #[test]
