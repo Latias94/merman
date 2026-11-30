@@ -12,6 +12,8 @@ merman-cli theme check studio.theme.json --json
 merman-cli render diagram.mmd --theme studio.theme.json -o diagram.svg
 ```
 
+`--theme` accepts an existing regular file with any extension. A bare preset or Mermaid theme ID takes precedence over a file with the same name. Pass `-` to read a theme document from standard input.
+
 A document can extend a preset and override only the values it needs. This example changes the accent and shape radius for both appearances.
 
 ```json

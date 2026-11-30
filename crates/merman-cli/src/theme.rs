@@ -49,13 +49,16 @@ impl ThemeInput {
                 return Ok(Self::Mermaid(theme));
             }
         }
+        if value.is_file() {
+            return Ok(Self::Document(ResolvedInput::File(value)));
+        }
         let presets = BuiltinPreset::ALL
             .iter()
             .map(|preset| preset.as_str())
             .collect::<Vec<_>>()
             .join(", ");
         Err(format!(
-            "expected a .json file, '-' for stdin, a Merman preset ({presets}), or a Mermaid theme ({})",
+            "expected a Theme v2 JSON file, '-' for stdin, a Merman preset ({presets}), or a Mermaid theme ({})",
             merman::supported_themes().join(", ")
         ))
     }
