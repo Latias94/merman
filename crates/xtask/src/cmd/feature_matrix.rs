@@ -1611,6 +1611,61 @@ fn display_feature_set(features: &BTreeSet<String>) -> String {
     )
 }
 
+fn isolated_consumer_manifest(
+    source: &str,
+    fixture_dir: &std::path::Path,
+) -> Result<String, XtaskError> {
+    let parsed = toml::de::DeTable::parse(source)
+        .map_err(|error| matrix_error(format!("invalid isolated consumer manifest: {error}")))?;
+    let mut rewrites = Vec::new();
+    for section in ["dependencies", "dev-dependencies"] {
+        let Some(dependencies) = parsed
+            .get_ref()
+            .get(section)
+            .and_then(|value| value.get_ref().as_table())
+        else {
+            continue;
+        };
+        for (name, dependency) in dependencies {
+            let Some(path) = dependency.get_ref().get("path") else {
+                continue;
+            };
+            let relative = path.get_ref().as_str().ok_or_else(|| {
+                matrix_error(format!(
+                    "isolated consumer {section}.{name}.path must be a string"
+                ))
+            })?;
+            if std::path::Path::new(relative).is_absolute() {
+                continue;
+            }
+            let absolute = std::path::absolute(fixture_dir.join(relative)).map_err(|error| {
+                matrix_error(format!(
+                    "cannot resolve isolated consumer {section}.{name}.path: {error}"
+                ))
+            })?;
+            let absolute = absolute.to_str().ok_or_else(|| {
+                matrix_error(format!(
+                    "isolated consumer {section}.{name}.path is not UTF-8"
+                ))
+            })?;
+            // TOML basic strings accept JSON string escapes. Escape DEL as well.
+            let encoded = serde_json::to_string(absolute)
+                .map_err(|error| {
+                    matrix_error(format!("cannot encode isolated consumer path: {error}"))
+                })?
+                .replace('\x7f', "\\u007f");
+            rewrites.push((path.span(), encoded));
+        }
+    }
+    // Apply source spans from the end so each earlier offset stays valid.
+    rewrites.sort_unstable_by_key(|(span, _)| std::cmp::Reverse(span.start));
+    let mut staged = source.to_owned();
+    for (span, path) in rewrites {
+        staged.replace_range(span, &path);
+    }
+    Ok(staged)
+}
+
 fn run_isolated_diagram_consumers(root: &std::path::Path, strict: bool) -> Result<(), XtaskError> {
     let target_root = super::target_root();
     let all = merman::model::family::diagram_family_selectors()
@@ -1621,28 +1676,27 @@ fn run_isolated_diagram_consumers(root: &std::path::Path, strict: bool) -> Resul
         .collect::<Vec<_>>()
         .join(",");
     let source_fixture = root.join("crates/xtask/tests/fixtures/diagram-features");
-    let fixture_parent = source_fixture.parent().ok_or_else(|| {
-        matrix_error("isolated diagram consumer fixture has no parent directory".to_owned())
-    })?;
     let fixture = tempfile::Builder::new()
         .prefix("diagram-features-")
-        .tempdir_in(fixture_parent)
+        .tempdir()
         .map_err(|error| {
             matrix_error(format!("cannot create isolated diagram consumer: {error}"))
         })?;
-    std::fs::copy(
-        source_fixture.join("Cargo.toml"),
-        fixture.path().join("Cargo.toml"),
-    )
-    .and_then(|_| std::fs::create_dir_all(fixture.path().join("src")))
-    .and_then(|_| {
-        std::fs::copy(
-            source_fixture.join("src/main.rs"),
-            fixture.path().join("src/main.rs"),
-        )
-    })
-    .map_err(|error| matrix_error(format!("cannot stage isolated diagram consumer: {error}")))?;
     let manifest = fixture.path().join("Cargo.toml");
+    let source_manifest = crate::util::read_text(&source_fixture.join("Cargo.toml"))?;
+    let staged_manifest = isolated_consumer_manifest(&source_manifest, &source_fixture)?;
+    std::fs::write(&manifest, staged_manifest)
+        .and_then(|_| std::fs::create_dir_all(fixture.path().join("src")))
+        .and_then(|_| {
+            std::fs::copy(
+                source_fixture.join("src/main.rs"),
+                fixture.path().join("src/main.rs"),
+            )
+        })
+        .map_err(|error| {
+            matrix_error(format!("cannot stage isolated diagram consumer: {error}"))
+        })?;
+    // Seed Cargo's version preferences. The isolated package needs its own lock entry.
     std::fs::copy(root.join("Cargo.lock"), fixture.path().join("Cargo.lock")).map_err(|error| {
         matrix_error(format!(
             "cannot seed isolated consumer dependency lock: {error}"
@@ -1897,7 +1951,7 @@ fn run_isolated_diagram_consumers(root: &std::path::Path, strict: bool) -> Resul
             "omitted Sequence payload must fail with an unresolved import: {diagnostics}"
         )));
     }
-    run_isolated_layout_consumers(root, &manifest, strict)
+    run_isolated_layout_consumers(root, &source_fixture, &manifest, strict)
 }
 
 const ANALYSIS_CONSUMER: &str =
@@ -1908,15 +1962,7 @@ const ASCII_CONSUMER: &str = include_str!("../../tests/fixtures/diagram-features
 const SVG_LAYOUT_CONSUMER: &str =
     include_str!("../../tests/fixtures/diagram-features/layout/svg.rs");
 
-fn run_isolated_layout_consumers(
-    root: &std::path::Path,
-    manifest: &std::path::Path,
-    strict: bool,
-) -> Result<(), XtaskError> {
-    // Reuse the staged workspace and lock with only the final consumer's facade dependency.
-    std::fs::write(
-        manifest,
-        r#"[package]
+const LAYOUT_CONSUMER_MANIFEST: &str = r#"[package]
 name = "diagram-feature-consumer"
 version = "0.0.0"
 edition = "2024"
@@ -1926,9 +1972,18 @@ publish = false
 
 [dependencies]
 merman = { path = "../../../../merman", default-features = false }
-"#,
-    )
-    .map_err(|error| matrix_error(format!("cannot stage layout consumer manifest: {error}")))?;
+"#;
+
+fn run_isolated_layout_consumers(
+    root: &std::path::Path,
+    source_fixture: &std::path::Path,
+    manifest: &std::path::Path,
+    strict: bool,
+) -> Result<(), XtaskError> {
+    // The first tree resolves the reduced manifest before the existing locked run.
+    let staged_manifest = isolated_consumer_manifest(LAYOUT_CONSUMER_MANIFEST, source_fixture)?;
+    std::fs::write(manifest, staged_manifest)
+        .map_err(|error| matrix_error(format!("cannot stage layout consumer manifest: {error}")))?;
 
     let mut probes = vec![
         (
@@ -2141,6 +2196,84 @@ mod tests {
     use crate::cmd::artifact_profiles::CargoDependency;
     use std::path::PathBuf;
     use std::sync::OnceLock;
+
+    #[test]
+    fn isolated_consumer_manifests_rebase_their_own_dependencies() {
+        let fixture_dir =
+            super::super::workspace_root().join("crates/xtask/tests/fixtures/diagram-features");
+        for source in [
+            include_str!("../../tests/fixtures/diagram-features/Cargo.toml"),
+            LAYOUT_CONSUMER_MANIFEST,
+        ] {
+            let original: toml::Table = toml::from_str(source).unwrap();
+            let staged = isolated_consumer_manifest(source, &fixture_dir).unwrap();
+            let mut projected: toml::Table = toml::from_str(&staged).unwrap();
+            for section in ["dependencies", "dev-dependencies"] {
+                let Some(dependencies) = original.get(section).and_then(toml::Value::as_table)
+                else {
+                    continue;
+                };
+                for (name, dependency) in dependencies {
+                    let Some(relative) = dependency.get("path").and_then(toml::Value::as_str)
+                    else {
+                        continue;
+                    };
+                    let path = projected
+                        .get_mut(section)
+                        .unwrap()
+                        .get_mut(name.as_str())
+                        .unwrap()
+                        .get_mut("path")
+                        .unwrap();
+                    let absolute = std::path::Path::new(path.as_str().unwrap());
+                    assert!(absolute.is_absolute(), "{section}.{name}: {absolute:?}");
+                    assert_eq!(
+                        absolute.canonicalize().unwrap(),
+                        fixture_dir.join(relative).canonicalize().unwrap(),
+                    );
+                    *path = toml::Value::String(relative.to_owned());
+                }
+            }
+            assert_eq!(original, projected);
+        }
+    }
+
+    #[test]
+    fn isolated_consumer_manifest_quotes_paths_and_preserves_other_values() {
+        let fixture_dir = std::env::temp_dir().join("fixture with spaces and 'quotes'");
+        let source = r#"
+[dependencies]
+registry = "1"
+local = { path = '../local crate', optional = true }
+
+[dev-dependencies.test-support]
+path = "../test\u007fsupport" # preserve this comment
+default-features = false
+
+[package.metadata]
+path = '../local crate'
+"#;
+        let staged = isolated_consumer_manifest(source, &fixture_dir).unwrap();
+        let parsed: toml::Table = toml::from_str(&staged).unwrap();
+        for (field, relative) in [
+            (&parsed["dependencies"]["local"]["path"], "../local crate"),
+            (
+                &parsed["dev-dependencies"]["test-support"]["path"],
+                "../test\x7fsupport",
+            ),
+        ] {
+            assert_eq!(
+                std::path::Path::new(field.as_str().unwrap()),
+                std::path::absolute(fixture_dir.join(relative)).unwrap(),
+            );
+        }
+        assert_eq!(parsed["dependencies"]["registry"].as_str(), Some("1"));
+        assert_eq!(
+            parsed["package"]["metadata"]["path"].as_str(),
+            Some("../local crate")
+        );
+        assert!(staged.contains("# preserve this comment"));
+    }
 
     const CLI_RELEASE_FEATURES: &[&str] = &[
         "all-diagrams",

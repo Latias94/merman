@@ -1,4 +1,5 @@
 import * as assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
@@ -8,9 +9,9 @@ import {
   displayExportBasename,
   exportFilters,
   exportPresetForFormat,
-  pngClipboardArgs,
   pngClipboardAvailable,
   pngClipboardCommand,
+  pngClipboardLaunch,
 } from "../export-options.js";
 
 describe("export options", () => {
@@ -64,25 +65,69 @@ describe("export options", () => {
     assert.equal(pngClipboardAvailable("freebsd", undefined), false);
   });
 
-  it("builds platform clipboard command arguments", () => {
-    assert.deepEqual(pngClipboardArgs("linux", "/tmp/chart.png"), [
-      "--type",
-      "image/png",
-    ]);
-    const darwinArgs = pngClipboardArgs("darwin", "/tmp/chart.png");
-    assert.ok(darwinArgs[1]?.includes("PNGf"));
-    assert.ok(pngClipboardArgs("win32", "C:\\chart.png").join(" ").includes("SetImage"));
+  it("uses PNG stdin arguments for the Linux clipboard", () => {
+    assert.deepEqual(pngClipboardLaunch("linux", "/tmp/clipboard.png"), {
+      args: ["--type", "image/png"],
+    });
   });
 
-  it("passes Windows clipboard paths as arguments instead of PowerShell source", () => {
-    const dangerousPath = "C:\\tmp\\diagram$(Write-Output injected)'`().png";
-    const args = pngClipboardArgs("win32", dangerousPath);
-    const script = args[3] ?? "";
+  it("passes the macOS clipboard path through AppleScript argv", () => {
+    const imagePath = "/private/tmp/Merman's chart (draft)/clipboard.png";
+    const otherPath = "/private/tmp/Team Notes/clipboard.png";
+    const { args, env } = pngClipboardLaunch("darwin", imagePath);
+    const script = args[1] ?? "";
 
-    assert.equal(args.at(-1), dangerousPath);
-    assert.match(script, /param\(\[string\]\$imagePath\)/);
-    assert.doesNotMatch(script, /\$args\b/);
-    assert.doesNotMatch(script, /\$\(Write-Output injected\)/);
-    assert.doesNotMatch(script, /diagram/);
+    assert.deepEqual(args, ["-e", script, imagePath]);
+    assert.match(script, /^on run argv\b/);
+    assert.match(script, /item 1 of argv/);
+    assert.match(script, /«class PNGf»/);
+    assert.ok(!script.includes(imagePath));
+    assert.deepEqual(pngClipboardLaunch("darwin", otherPath).args, ["-e", script, otherPath]);
+    assert.equal(env, undefined);
+  });
+
+  it("passes the Windows clipboard path through a child environment in STA mode", () => {
+    const imagePath = "C:\\Temp\\Merman's chart (draft)\\clipboard.png";
+    const otherPath = "C:\\Temp\\Team Notes\\clipboard.png";
+    const parentPath = process.env.MERMAN_PNG_CLIPBOARD_PATH;
+    const { args, env } = pngClipboardLaunch("win32", imagePath);
+    const otherLaunch = pngClipboardLaunch("win32", otherPath);
+    const script = args.at(-1) ?? "";
+
+    assert.deepEqual(args, ["-NoProfile", "-NonInteractive", "-STA", "-Command", script]);
+    assert.deepEqual(otherLaunch.args, args);
+    assert.match(script, /FromFile\(\$env:MERMAN_PNG_CLIPBOARD_PATH\)/);
+    assert.match(script, /\[Windows\.Forms\.Clipboard\]::SetImage\(\$img\)/);
+    assert.ok(args.every((arg) => !arg.includes(imagePath)));
+    assert.equal(env?.MERMAN_PNG_CLIPBOARD_PATH, imagePath);
+    assert.equal(otherLaunch.env?.MERMAN_PNG_CLIPBOARD_PATH, otherPath);
+    assert.ok(process.env.MERMAN_PNG_CLIPBOARD_PATH === parentPath);
+  });
+
+  it("registers the analysis resource limits as restricted workspace overrides", () => {
+    const manifestPath = path.resolve(__dirname, "../../package.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      capabilities: {
+        untrustedWorkspaces: { supported: string; restrictedConfigurations: string[] };
+      };
+      contributes: {
+        configuration: Array<{
+          properties: Record<string, { scope: string; restricted?: boolean }>;
+        }>;
+      };
+    };
+    const { supported, restrictedConfigurations } = manifest.capabilities.untrustedWorkspaces;
+
+    assert.equal(supported, "limited");
+    for (const key of [
+      "merman.analysis.resources.limits.max_document_diagrams",
+      "merman.analysis.resources.limits.max_source_bytes",
+    ]) {
+      assert.ok(restrictedConfigurations.includes(key), key);
+      const group = manifest.contributes.configuration.find(({ properties }) => key in properties);
+      const setting = group?.properties[key];
+      assert.equal(setting?.scope, "window", key);
+      assert.notEqual(setting?.restricted, false, key);
+    }
   });
 });

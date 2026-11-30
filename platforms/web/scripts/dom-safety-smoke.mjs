@@ -126,6 +126,9 @@ const navigableAdmission = assertNavigableSvgForDom(
 const navigableRoot = {
   ownerDocument: localDocument,
   outerHTML: '<svg><a href="https://example.com/ticket/MC-1">ticket</a></svg>',
+  querySelector() {
+    return null;
+  },
   querySelectorAll() {
     return [externalAnchor];
   },
@@ -161,12 +164,16 @@ assert.throws(
   /external resource references/,
 );
 
-function mockRoot(svg, ownerDocument, anchors = []) {
+function mockRoot(svg, ownerDocument, styleChild = null) {
   return {
     ownerDocument,
     outerHTML: svg,
+    querySelector(selector) {
+      assert.equal(selector, "style *");
+      return styleChild;
+    },
     querySelectorAll() {
-      return anchors;
+      return [];
     },
   };
 }
@@ -464,6 +471,22 @@ assert.doesNotThrow(() =>
   assertSelfContainedSvgForDom('<svg><style>text { fill: url(/* local */ #fill); }</style><text>ok</text></svg>'),
 );
 assert.doesNotThrow(() => assertSelfContainedSvgForDom("<svg><style/></svg>"));
+for (const assertSvg of [assertSelfContainedSvgForDom, assertNavigableSvgForDom]) {
+  for (const css of ["/* a < b */", 'text { content: "a < b"; }', "<g/>", "<![CDATA[text{fill:red}]]>"]) {
+    assert.throws(() => assertSvg(`<svg><style>${css}</style></svg>`), /style must contain text only/);
+  }
+  assert.doesNotThrow(() => assertSvg('<svg><style>text { content: "a &lt; b"; }</style></svg>'));
+  assert.doesNotThrow(() => assertSvg(String.raw`<svg><style>text { content: "a \3c b"; }</style></svg>`));
+}
+const textStyleSvg = "<svg><style>text{fill:red}</style></svg>";
+assert.throws(
+  () => prepareSelfContainedSvgForDomMount(
+    assertSelfContainedSvgForDom(textStyleSvg),
+    mockRoot(textStyleSvg, localDocument, {}),
+    localDocument,
+  ),
+  /style must contain text only/,
+);
 assert.doesNotThrow(() =>
   assertSelfContainedSvgForDom(
     "<svg><style>/*\u0130*/ text { fill: red; }</StYlE><text>ok</text></svg>",
@@ -750,7 +773,7 @@ assert.throws(
     assertSelfContainedSvgForDom(
       '<svg><style>text { fill: red; }<style>@import "https://example.com/a.css";</svg>',
     ),
-  /malformed SVG output/,
+  /style must contain text only/,
 );
 assert.throws(
   () =>

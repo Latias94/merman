@@ -1,5 +1,6 @@
-#import "@preview/merman:0.7.0": mermaid, mermaid-svg
+#import "@preview/merman:0.7.0": mermaid, mermaid-result, mermaid-svg
 #import "../../src/options.typ": config-with-context-width, context-text-style, mermaid-profile, render-config
+#import "../../src/render.typ": render-svg-result-with-config, with-document-render-config
 #import "../../src/units.typ": context-width-css-px, typst-length-to-css-px
 
 #set page(width: 12cm, margin: 10mm)
@@ -29,13 +30,30 @@
   container_width: 96,
   container_height: 222,
 ))
+#let height-only = (container_height: 222)
+#assert.eq(
+  config-with-context-width(render-config(layout: height-only), 96).binding_options.layout,
+  (container_width: 96, container_height: 222),
+)
+#let explicit-layout = (container_width: 444, container_height: 222)
+#assert.eq(
+  config-with-context-width(render-config(layout: explicit-layout), 96).binding_options.layout,
+  explicit-layout,
+)
+#let opaque = (version: 4, layout: height-only)
+#for config in (
+  render-config(options: opaque, typography: (font: "")),
+  render-config(profile: mermaid-profile(options: opaque), typography: (font: "")),
+) {
+  assert.eq(config-with-context-width(config, 96).binding_options, opaque)
+}
 #let inferred-style = context-text-style(("Arial", "sans-serif"), 12pt)
 #let preset-config = render-config(theme: "studio", appearance: "dark", context-text-style: inferred-style)
 #assert.eq(preset-config.binding_options.theme, (
   document: (
     schema_version: 2,
     extends: "studio",
-    typography: (sans: ("Arial", "sans-serif"), body_family: "sans", base_size_px: 16),
+    typography: (sans: ("Arial", "sans-serif"), base_size_px: 16),
   ),
   appearance: "dark",
 ))
@@ -48,9 +66,17 @@
 #assert.eq(themed-config.binding_options.theme.typography, (
   title_weight: 700,
   sans: ("Direct Sans", "sans-serif"),
-  body_family: "sans",
   base_size_px: 18,
 ))
+#let inherited-theme = (
+  schema_version: 2,
+  extends: "monograph",
+  typography: (body_family: "mono", serif: ("Georgia", "serif"), title_weight: 700),
+)
+#assert.eq(
+  render-config(theme: inherited-theme, typography: (font: "Courier New")).binding_options.theme.typography,
+  (body_family: "mono", serif: ("Georgia", "serif"), title_weight: 700, mono: ("Courier New", "monospace")),
+)
 #let large-text-config = render-config(theme: explicit-theme, context-text-style: context-text-style("Arial", 30pt))
 #assert.eq(large-text-config.binding_options.theme.typography.base_size_px, 24)
 #assert.eq(large-text-config.binding_options.theme.typography.sans, ("Arial", "sans-serif"))
@@ -61,6 +87,15 @@
   fontFamily: "Arial, sans-serif",
   themeVariables: (fontFamily: "Arial, sans-serif", fontSize: "16px"),
 ))
+#let classic-stack = ("Source Serif 4", "Comma, \"Quotes\"", "SeRiF")
+#let classic-family = "\"Source Serif 4\", 'Comma, \"Quotes\"', SeRiF"
+#let escaped-classic = render-config(typography: (font: classic-stack)).binding_options.site_config
+#assert.eq(escaped-classic.fontFamily, classic-family)
+#assert.eq(escaped-classic.themeVariables.fontFamily, classic-family)
+#assert.eq(
+  render-config(typography: (font: "Both 'and \"\\Line\nBreak")).binding_options.site_config.fontFamily,
+  "\"Both 'and \\\"\\\\Line\\a Break\"",
+)
 #assert.eq(render-config(theme: "studio", typography: (font: ())).binding_options.theme, "studio")
 #let profile-layout-width-config = config-with-context-width(
   render-config(profile: mermaid-profile(layout: (container_width: 333))),
@@ -106,6 +141,37 @@
 #let source = "flowchart LR
   A[Document font] --> B[Context render]
 "
+
+#block(width: 72pt)[
+  #with-document-render-config(
+    config => {
+      assert.eq(config.binding_options.layout, (container_width: 96, container_height: 222))
+      let result = render-svg-result-with-config(source, config)
+      assert(result.ok, message: repr(result))
+    },
+    layout: height-only,
+  )
+]
+
+#let quoted-svg = mermaid-svg(source, theme: "forest", pipeline: "readable", typography: (font: classic-stack))
+#assert(quoted-svg.contains("font-family:\"Source Serif 4\",'Comma, \"Quotes\"',SeRiF"))
+
+#for (preset, role, fallback) in (("monograph", "serif", "serif"), ("blueprint", "mono", "monospace")) {
+  let config = render-config(theme: preset, pipeline: "readable", context-text-style: context-text-style("Document Font", 12pt))
+  let patch = config.binding_options.theme.typography
+  assert.eq(patch.at(role), ("Document Font", fallback))
+  assert(not "body_family" in patch)
+  let result = render-svg-result-with-config(source, config)
+  assert(result.ok, message: repr(result))
+  assert(result.svg.contains("\"Document Font\", " + fallback))
+}
+
+#let null-typography = mermaid-result(
+  source,
+  theme: (schema_version: 2, extends: "studio", typography: none),
+  typography: (font: "Arial"),
+)
+#assert(not null-typography.ok and null-typography.message.contains("typography"))
 
 #let explicit-svg = mermaid-svg(source, id: "context-explicit", pipeline: "readable")
 #assert(explicit-svg.contains("context-explicit"), message: "explicit render should use direct options")

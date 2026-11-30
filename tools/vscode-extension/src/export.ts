@@ -7,8 +7,8 @@ import {
   EXPORT_PRESETS,
   exportPresetForFormat,
   pngClipboardAvailable,
-  pngClipboardArgs,
   pngClipboardCommand,
+  pngClipboardLaunch,
   type ExportPreset,
 } from "./export-options.js";
 import { exportRenderedDiagram, renderSafeRaster, renderSafeSvg } from "./export-workflow.js";
@@ -144,7 +144,8 @@ async function copyPng(
     return;
   }
 
-  if (!pngClipboardAvailable(process.platform, vscode.env.remoteName)) {
+  const platform = process.platform;
+  if (!pngClipboardAvailable(platform, vscode.env.remoteName)) {
     const message = vscode.env.remoteName
       ? "PNG clipboard copy is not available from remote extension hosts. Choose a file to save the PNG instead."
       : "PNG clipboard copy is not available on this platform. Choose a file to save the PNG instead.";
@@ -155,13 +156,13 @@ async function copyPng(
     return;
   }
 
-  const command = pngClipboardCommand(process.platform);
+  const command = pngClipboardCommand(platform);
   if (!command) {
     throw new Error("PNG clipboard command availability changed unexpectedly");
   }
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "merman-vscode-"));
-  const tempPath = path.join(tempDir, `${source.input.exportBaseName}.png`);
+  const tempPath = path.join(tempDir, "clipboard.png");
   try {
     const settings = await configuredRenderSettings(context, source.document.uri);
     await renderSafeRaster({
@@ -173,9 +174,9 @@ async function copyPng(
       outputPath: tempPath,
       signalLabel: "copy-png",
     });
-    const stdin =
-      process.platform === "linux" ? await fs.readFile(tempPath) : undefined;
-    await runClipboardCommand(command, pngClipboardArgs(process.platform, tempPath), stdin);
+    const stdin = platform === "linux" ? await fs.readFile(tempPath) : undefined;
+    const { args, env } = pngClipboardLaunch(platform, tempPath);
+    await runClipboardCommand(command, args, stdin, { env });
     void vscode.window.showInformationMessage("Copied Mermaid PNG to clipboard.");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

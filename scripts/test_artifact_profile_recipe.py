@@ -796,6 +796,7 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
                 python=sys.executable,
                 run_smoke=True,
                 expected_target=None,
+                check_generated=False,
             )
 
             with (
@@ -806,6 +807,9 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
                 ),
                 mock.patch.object(wheel_builder, "REPO_ROOT", root),
                 mock.patch.object(wheel_builder, "parse_args", return_value=args),
+                mock.patch.object(
+                    wheel_builder, "verify_python_support_templates"
+                ) as verify_templates,
                 mock.patch.object(
                     wheel_builder,
                     "load_artifact_profile",
@@ -850,6 +854,7 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
             ):
                 self.assertEqual(wheel_builder.main(), 0)
 
+        verify_templates.assert_called_once_with(source)
         generator_command = run.call_args_list[1].args[0]
         wheel_command = run.call_args_list[2].args[0]
         build_command = run.call_args_list[0].args[0]
@@ -870,10 +875,25 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
         self.assertIn(str(staged), wheel_command)
         self.assertNotIn(str(source), wheel_command)
         self.assertEqual(
-            run.call_args_list[-1].args[0],
+            run.call_args_list[-2].args[0],
             [str(venv_python), "-I", "wheel_smoke.py"],
         )
-        self.assertNotEqual(run.call_args_list[-1].kwargs["cwd"], source)
+        self.assertEqual(
+            run.call_args_list[-1].args[0],
+            [
+                str(venv_python),
+                "-I",
+                "-B",
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                str(root / "platforms/python/merman/tests"),
+            ],
+        )
+        smoke_cwd = run.call_args_list[-2].kwargs["cwd"]
+        self.assertNotEqual(smoke_cwd, source)
+        self.assertEqual(run.call_args_list[-1].kwargs["cwd"], smoke_cwd)
 
     def test_zigbuild_uses_the_same_exact_recipe_projection(self) -> None:
         recipe = load_artifact_profile("flutter-desktop-native")

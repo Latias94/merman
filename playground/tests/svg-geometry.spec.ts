@@ -222,12 +222,13 @@ test("preview preserves safe HTML-compatible SVG through inert DOM parsing", asy
       '<svg width="120" height="40"><text>no namespace</text></svg>',
       '<svg xmlns="http://www.w3.org/2000/svg"><text>A & B</text></svg>',
       [
-        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">',
-        '<foreignObject width="120" height="40">',
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40" viewbox="0 0 120 40">',
+        '<foreignobject width="120" height="40">',
         '<div><p>HTML label</p></div>',
-        '</foreignObject></svg>',
+        '</foreignobject></svg>',
       ].join(""),
       '<SVG width="120" height="40"><RECT width="120" height="40" /></SVG>',
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:text>qualified SVG</s:text></s:svg>',
     ];
 
     return cases.map((svg) => {
@@ -272,6 +273,7 @@ test("preview preserves safe HTML-compatible SVG through inert DOM parsing", asy
             ? null
             : htmlLabel.getBoundingClientRect().width > 0 &&
               htmlLabel.getBoundingClientRect().height > 0,
+        viewBox: remounted?.getAttribute("viewBox") ?? null,
         rectangleIsSvg:
           rectangle === null ? null : rectangle instanceof SVGRectElement,
         text: remounted?.textContent ?? null,
@@ -292,6 +294,7 @@ test("preview preserves safe HTML-compatible SVG through inert DOM parsing", asy
       remountedIsSvg: true,
       htmlLabelIsHtml: null,
       htmlLabelHasLayout: null,
+      viewBox: null,
       rectangleIsSvg: null,
       text: "no namespace",
     },
@@ -304,6 +307,7 @@ test("preview preserves safe HTML-compatible SVG through inert DOM parsing", asy
       remountedIsSvg: true,
       htmlLabelIsHtml: null,
       htmlLabelHasLayout: null,
+      viewBox: null,
       rectangleIsSvg: null,
       text: "A & B",
     },
@@ -316,6 +320,7 @@ test("preview preserves safe HTML-compatible SVG through inert DOM parsing", asy
       remountedIsSvg: true,
       htmlLabelIsHtml: true,
       htmlLabelHasLayout: true,
+      viewBox: "0 0 120 40",
       rectangleIsSvg: null,
       text: "HTML label",
     },
@@ -328,8 +333,22 @@ test("preview preserves safe HTML-compatible SVG through inert DOM parsing", asy
       remountedIsSvg: true,
       htmlLabelIsHtml: null,
       htmlLabelHasLayout: null,
+      viewBox: null,
       rectangleIsSvg: true,
       text: "",
+    },
+    {
+      prepared: true,
+      firstIsSvg: true,
+      firstUsedPreparedNode: true,
+      firstStayedMounted: true,
+      parallelIsSvg: true,
+      remountedIsSvg: true,
+      htmlLabelIsHtml: null,
+      htmlLabelHasLayout: null,
+      viewBox: null,
+      rectangleIsSvg: null,
+      text: "qualified SVG",
     },
   ]);
 });

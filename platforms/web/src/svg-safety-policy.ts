@@ -498,12 +498,20 @@ class SvgSafetyScanner {
       }
 
       if (elementName === "style" && !tag.selfClosing) {
-        const styleEnd = findClosingStyle(this.source, tag.end);
-        if (styleEnd === null) {
+        const styleEnd = this.source.indexOf("<", tag.end);
+        if (styleEnd < 0) {
           throw this.error("malformed SVG output.");
         }
-        const styleText = this.source.slice(tag.end, styleEnd);
-        this.assertSafeCss(styleText);
+        // Check the XML boundary before CSS normalization can discard source text.
+        const closingPrefix = "</style";
+        const afterName = this.source[styleEnd + closingPrefix.length] ?? "";
+        if (
+          !matchesAsciiCaseInsensitive(this.source, styleEnd, closingPrefix) ||
+          (afterName !== ">" && !isWhitespace(afterName))
+        ) {
+          throw this.error("SVG style must contain text only.");
+        }
+        this.assertSafeCss(this.source.slice(tag.end, styleEnd));
         this.cursor = styleEnd;
       }
     }
@@ -2074,17 +2082,6 @@ function localName(name: string): string {
   const lower = name.toLowerCase();
   const separator = lower.lastIndexOf(":");
   return separator >= 0 ? lower.slice(separator + 1) : lower;
-}
-
-function findClosingStyle(source: string, start: number): number | null {
-  let index = source.indexOf("<", start);
-  while (index >= 0) {
-    if (matchesAsciiCaseInsensitive(source, index, "</style")) {
-      return index;
-    }
-    index = source.indexOf("<", index + 1);
-  }
-  return null;
 }
 
 function matchesAsciiCaseInsensitive(

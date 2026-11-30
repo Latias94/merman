@@ -64,7 +64,10 @@ export function prepareSvgForResponsivePreview(
   assertNavigableInlineSvgArtifact(artifact);
   const Parser = ownerDocument.defaultView?.DOMParser ?? globalThis.DOMParser;
   if (!Parser) return null;
-  const parsed = parseSvgRootForHtmlMount(new Parser(), artifact.svg);
+  const parser = new Parser();
+  // Keep the HTML namespace and case adjustments used by responsive previews.
+  // XML also handles SVG roots with an explicit namespace prefix.
+  const parsed = parseSvgRootAsHtml(parser, artifact.svg) ?? parseSvgRootAsXml(parser, artifact.svg);
   if (!parsed) return null;
   const root = ownerDocument.importNode(parsed.root, true) as Element;
 
@@ -144,21 +147,16 @@ export function prepareSvgForRasterExport(
 
 function parseSvgRoot(svg: string): ParsedSvgRoot | null {
   const parser = new DOMParser();
+  return parseSvgRootAsXml(parser, svg) ?? parseSvgRootAsHtml(parser, svg);
+}
+
+function parseSvgRootAsXml(parser: DOMParser, svg: string): ParsedSvgRoot | null {
   const xml = parser.parseFromString(svg, "image/svg+xml");
   const xmlRoot = xml.documentElement;
-
   if (isSvgRoot(xmlRoot) && !xml.querySelector("parsererror")) {
     return { root: xmlRoot };
   }
-
-  return parseSvgRootAsHtml(parser, svg);
-}
-
-function parseSvgRootForHtmlMount(
-  parser: DOMParser,
-  svg: string
-): ParsedSvgRoot | null {
-  return parseSvgRootAsHtml(parser, svg);
+  return null;
 }
 
 function parseSvgRootAsHtml(

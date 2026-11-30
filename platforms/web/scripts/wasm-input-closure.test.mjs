@@ -165,7 +165,7 @@ describe("WASM artifact Cargo closure", () => {
       true,
     );
     assert.equal(
-      paths.has("crates/merman-render/src/svg/parity/c4/c4_database_d_11_16_0.txt"),
+      paths.has("crates/merman-render-graph/src/c4/c4_database_d_11_16_0.txt"),
       true,
     );
     assert.equal(
