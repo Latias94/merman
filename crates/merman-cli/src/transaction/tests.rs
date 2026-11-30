@@ -1,6 +1,81 @@
 use super::*;
+use std::io::{self, ErrorKind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering as AtomicOrdering};
+
+struct ScriptedReader<'a> {
+    remaining: &'a [u8],
+    steps: std::slice::Iter<'a, Result<usize, ErrorKind>>,
+    eof_reads: usize,
+}
+
+impl<'a> ScriptedReader<'a> {
+    fn new(data: &'a [u8], steps: &'a [Result<usize, ErrorKind>]) -> Self {
+        Self {
+            remaining: data,
+            steps: steps.iter(),
+            eof_reads: 0,
+        }
+    }
+}
+
+impl Read for ScriptedReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let limit = self
+            .steps
+            .next()
+            .copied()
+            .unwrap_or(Ok(buffer.len()))
+            .map_err(io::Error::from)?;
+        let available = buffer.len().min(limit);
+        let count = self.remaining.read(&mut buffer[..available])?;
+        if count == 0 {
+            self.eof_reads += 1;
+        }
+        Ok(count)
+    }
+}
+
+#[test]
+fn reader_comparison_retries_interrupted_reads_at_different_chunk_boundaries() {
+    let bytes = b"abcdefgh";
+    let interrupted = Err(ErrorKind::Interrupted);
+    let left_steps = [interrupted, Ok(3), Ok(4), interrupted, Ok(1), interrupted];
+    let right_steps = [Ok(1), interrupted, Ok(5), Ok(2), interrupted];
+    let mut left = ScriptedReader::new(bytes, &left_steps);
+    let mut right = ScriptedReader::new(bytes, &right_steps);
+
+    assert!(reader_contents_equal(&mut left, &mut right).unwrap());
+    assert_eq!((left.eof_reads, right.eof_reads), (1, 1));
+    assert!(left.steps.as_slice().is_empty() && right.steps.as_slice().is_empty());
+}
+
+#[test]
+fn reader_comparison_rejects_different_bytes_or_unpaired_eof() {
+    let bytes = b"abcdefgh";
+    for other in [b"abcdefgX".as_slice(), b"abcdefg", b"abcdefghi"] {
+        let mut left = ScriptedReader::new(bytes, &[Ok(3), Ok(4)]);
+        let mut right = ScriptedReader::new(other, &[Ok(5), Ok(1)]);
+        assert!(!reader_contents_equal(&mut left, &mut right).unwrap());
+    }
+}
+
+#[test]
+fn reader_comparison_propagates_a_hard_error_with_pending_bytes() {
+    let mut left = ScriptedReader::new(b"ab", &[Ok(2)]);
+    let mut right = ScriptedReader::new(
+        b"ab",
+        &[
+            Ok(1),
+            Err(ErrorKind::Interrupted),
+            Err(ErrorKind::PermissionDenied),
+        ],
+    );
+
+    let error = reader_contents_equal(&mut left, &mut right).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    assert_eq!(left.eof_reads, 0);
+}
 
 #[derive(Clone)]
 struct Targets {
