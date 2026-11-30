@@ -183,45 +183,6 @@ fn candidates(
     let mut tight = wrapped;
     tight.spacing.node *= 0.5;
     tight.spacing.rank *= 0.75;
-    let tight_early_turn = WidthTrial {
-        options: Options {
-            group_policy: crate::GroupPolicy {
-                inherit_crossed_direction: false,
-                ..tight.group_policy
-            },
-            ..tight
-        },
-        turned: true,
-        ..original
-    };
-    let try_tight_early_turn = |turned: &Rc<Graph>,
-                                best: &mut WidthSolution,
-                                expanded: &mut Expanded,
-                                work: &mut Work<'_>| {
-        try_narrower(
-            best,
-            solve(
-                Some(turned),
-                &tight_early_turn.options,
-                None,
-                expanded,
-                work,
-            ),
-            tight_early_turn,
-        )?;
-        if fold_wide_ranks && best.drawing.width() > max_width {
-            try_fold(
-                best,
-                turned,
-                tight_early_turn,
-                expanded,
-                max_width,
-                detail,
-                work,
-            )?;
-        }
-        Ok::<(), LayoutError>(())
-    };
     let can_turn = allow_turn
         && max_width < turn_breakpoint
         && matches!(graph.direction, Direction::Right | Direction::Left);
@@ -275,9 +236,6 @@ fn candidates(
                         )?;
                     }
                     if best.drawing.width() < floor {
-                        if best.drawing.width() > max_width {
-                            try_tight_early_turn(&turned, &mut best, expanded, work)?;
-                        }
                         return Ok(best);
                     }
                     early_turned = Some((turned, best));
@@ -385,8 +343,19 @@ fn candidates(
         if candidate.drawing.width() < best.drawing.width() {
             best = candidate;
         }
-        if best.drawing.width() > max_width {
-            try_tight_early_turn(&turned, &mut best, expanded, work)?;
+        tight.group_policy.inherit_crossed_direction = false;
+        let trial = WidthTrial {
+            options: tight,
+            turned: true,
+            ..original
+        };
+        try_narrower(
+            &mut best,
+            solve(Some(&turned), &tight, None, expanded, work),
+            trial,
+        )?;
+        if fold_wide_ranks && best.drawing.width() > max_width {
+            try_fold(&mut best, &turned, trial, expanded, max_width, detail, work)?;
         }
         return Ok(best);
     }
