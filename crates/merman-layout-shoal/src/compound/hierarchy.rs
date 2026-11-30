@@ -95,6 +95,7 @@ impl LaneMembership {
 #[derive(Debug, Default)]
 pub(super) struct Level {
     pub(super) direction: Direction,
+    pub(super) shape_direction: Direction,
     pub(super) items: Vec<Endpoint>,
     pub(super) legs: Vec<Leg>,
     pub(super) ports: Vec<usize>,
@@ -782,14 +783,23 @@ pub(super) fn build(
         work.visit(1)?;
         crossed[tree.parent[group]] += crossed[group];
     }
-    hierarchy.levels[graph.groups.len()].direction = graph.direction;
+    let root = &mut hierarchy.levels[graph.groups.len()];
+    root.direction = graph.direction;
+    root.shape_direction = graph.direction;
     for &group in &hierarchy.order[1..] {
         work.visit(1)?;
         let inherited = hierarchy.levels[tree.parent[group]].direction;
-        hierarchy.levels[group].direction = if crossed[group] != 0 {
+        let spec = &graph.groups[group];
+        let level = &mut hierarchy.levels[group];
+        level.direction = if crossed[group] != 0 {
             inherited
         } else {
-            graph.groups[group].direction.unwrap_or(inherited)
+            spec.direction.unwrap_or(inherited)
+        };
+        level.shape_direction = if spec.flow_relative_children_follow_parent {
+            inherited
+        } else {
+            level.direction
         };
     }
     work.finish()?;

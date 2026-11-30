@@ -26,8 +26,15 @@ mod kernel_bench;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ScopeHints<'a> {
     pub(crate) split_incoming_ports: &'a [usize],
-    pub(crate) width_turn_group_directions: &'a [(u32, shoal::Direction)],
+    pub(crate) width_turn_groups: &'a [GroupDirectionHint],
     pub(crate) adaptive_centered_titles: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct GroupDirectionHint {
+    pub(crate) ordinal: u32,
+    pub(crate) width_turn_direction: shoal::Direction,
+    pub(crate) flow_relative_children_follow_parent: bool,
 }
 
 #[allow(
@@ -65,20 +72,19 @@ pub(crate) fn solve(
             node.split_incoming_ports = true;
         }
     }
-    if !hints.width_turn_group_directions.is_empty() {
-        work.charge_adapter(hints.width_turn_group_directions.len())?;
-        for &(index, direction) in hints.width_turn_group_directions {
+    if !hints.width_turn_groups.is_empty() {
+        work.charge_adapter(hints.width_turn_groups.len())?;
+        for hint in hints.width_turn_groups {
             work.charge_adapter(0)?;
-            let group =
-                graph
-                    .groups
-                    .get_mut(index as usize)
-                    .ok_or_else(|| crate::Error::InvalidModel {
-                        message:
-                            "Shoal width-turn direction does not match a measured group occurrence"
-                                .into(),
-                    })?;
-            group.width_turn_direction = Some(direction);
+            let group = graph.groups.get_mut(hint.ordinal as usize).ok_or_else(|| {
+                crate::Error::InvalidModel {
+                    message:
+                        "Shoal width-turn direction does not match a measured group occurrence"
+                            .into(),
+                }
+            })?;
+            group.width_turn_direction = Some(hint.width_turn_direction);
+            group.flow_relative_children_follow_parent = hint.flow_relative_children_follow_parent;
         }
     }
     let solved = crate::layout_work::measure_layout_solve!(shoal::layout_geometry_with_control(
