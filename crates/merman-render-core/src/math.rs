@@ -227,7 +227,7 @@ fn normalized_math_text(text: &str) -> Cow<'_, str> {
 fn ratex_formula_row_has_only_formulas<'a>(
     mut fragments: impl Iterator<Item = DelimitedMathFragment<'a>>,
 ) -> bool {
-    // The flex row discards collapsible ASCII whitespace at formula boundaries.
+    // The browser flex row collapses ASCII spaces while preserving Unicode separators as prose.
     fragments.all(|fragment| {
         crate::text::trim_html_collapsible_ascii_whitespace(fragment.leading_text).is_empty()
     })

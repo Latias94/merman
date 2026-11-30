@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { deflateSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
 
 import {
   auditMountedSvg,
+  auditPngScreenshotPixels,
   classifyRootViewportContainment,
+  decodePngAlphaChannel,
   exactRootViewportResidualEvidenceIsEligible,
   rootViewportAuditFingerprintFacts,
   type PaintAuditIndeterminateReason,
@@ -27,6 +30,90 @@ test("committed root viewport receipts match the active oracle contract", () => 
     "utf8",
   );
   expect(() => parseRootViewportResidualCatalog(catalog)).not.toThrow();
+});
+
+test("in-Node PNG alpha decoder handles all five scanline filters and strip order", () => {
+  const width = 10;
+  const height = 8;
+  const rgba = Buffer.alloc(width * height * 4, 0);
+  const setPixel = (x: number, y: number, alpha: number) => {
+    const offset = (y * width + x) * 4;
+    rgba[offset] = (x * 23) & 0xff;
+    rgba[offset + 1] = (y * 41) & 0xff;
+    rgba[offset + 2] = ((x + y) * 17) & 0xff;
+    rgba[offset + 3] = alpha;
+  };
+  setPixel(4, 3, 255);
+  setPixel(0, 0, 128);
+  setPixel(8, 3, 64);
+  setPixel(5, 7, 255);
+
+  const stride = width * 4;
+  const filtered = Buffer.alloc(height * (1 + stride));
+  const paeth = (a: number, b: number, c: number) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  for (let y = 0; y < height; y += 1) {
+    const filter = y % 5;
+    const rowStart = y * (1 + stride);
+    filtered[rowStart] = filter;
+    for (let i = 0; i < stride; i += 1) {
+      const cur = rgba[y * stride + i];
+      const a = i >= 4 ? rgba[y * stride + i - 4] : 0;
+      const b = y > 0 ? rgba[(y - 1) * stride + i] : 0;
+      const c = y > 0 && i >= 4 ? rgba[(y - 1) * stride + i - 4] : 0;
+      let encoded = cur;
+      if (filter === 1) encoded = (cur - a) & 0xff;
+      else if (filter === 2) encoded = (cur - b) & 0xff;
+      else if (filter === 3) encoded = (cur - ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) encoded = (cur - paeth(a, b, c)) & 0xff;
+      filtered[rowStart + 1 + i] = encoded;
+    }
+  }
+  const makeChunk = (type: string, data: Buffer) => {
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, 4, "ascii");
+    data.copy(out, 8);
+    let crc = 0xffffffff;
+    for (let i = 4; i < 8 + data.length; i += 1) {
+      crc ^= out[i];
+      for (let bit = 0; bit < 8; bit += 1) {
+        crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+      }
+    }
+    out.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 8 + data.length);
+    return out;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    makeChunk("IHDR", ihdr),
+    makeChunk("IDAT", deflateSync(filtered)),
+    makeChunk("IEND", Buffer.alloc(0)),
+  ]);
+
+  const decoded = decodePngAlphaChannel(png);
+  expect(decoded).not.toBeNull();
+  expect(decoded?.width).toBe(width);
+  expect(decoded?.height).toBe(height);
+  const audit = auditPngScreenshotPixels(png, { left: 2, top: 2, right: 8, bottom: 6 });
+  expect(audit).not.toBeNull();
+  expect(audit?.pixelKeys).toEqual(["-2,-2", "6,1", "3,5"]);
+  expect(audit?.edges.map((edge) => [edge.edge, edge.paintedPixelCount, edge.reachesAuditBoundary])).toEqual([
+    ["top", 1, true],
+    ["right", 1, false],
+    ["bottom", 1, true],
+    ["left", 1, true],
+  ]);
 });
 
 test("exact root viewport residuals bind SVGs and live audit evidence", () => {

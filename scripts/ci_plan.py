@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan CI owners and aggregate their same-run results."""
+"""Plan CI owners and sub-lanes, and aggregate same-run gate results."""
 
 from __future__ import annotations
 
@@ -34,12 +34,34 @@ OWNER_NAMES = (
     "workflow",
 )
 
-_ALL_OWNERS = frozenset(OWNER_NAMES)
-_CORE_OWNERS = frozenset({"core", "hygiene"})
-_GIT_OBJECT_ID = re.compile(r"[0-9a-f]{40}")
-_NULL_GIT_OBJECT_ID = "0" * 40
+LANE_NAMES = (
+    "feature_matrix",
+    "github_action",
+    "host_matrix",
+    "parser_diff",
+    "shoal_stress",
+    "theme_contracts",
+)
 
-# The Pages workflow contract checks these against pages-deploy.yml's push paths.
+FUZZ_TARGET_GROUPS = (
+    "ffi",
+    "parse",
+    "render",
+    "svg",
+    "tree-sitter",
+)
+
+PLAN_SCHEMA_VERSION = 3
+
+_ALL_OWNERS = frozenset(OWNER_NAMES)
+_ALL_LANES = frozenset(LANE_NAMES)
+_ALL_FUZZ_GROUPS = frozenset(FUZZ_TARGET_GROUPS)
+_CORE_OWNERS = frozenset({"core", "hygiene"})
+_CORE_LANES = frozenset({"feature_matrix", "host_matrix", "shoal_stress", "theme_contracts"})
+_LIVE_PUSH_OWNERS = _ALL_OWNERS - {"arch"}
+_ZERO_OID = "0" * 40
+_GIT_OBJECT_ID = re.compile(r"[0-9a-f]{40}")
+
 _PAGES_DEPLOY_WORKFLOWS = frozenset({
     ".github/workflows/pages-deploy.yml",
     ".github/workflows/pages.yml",
@@ -66,31 +88,220 @@ _PAGES_DEPLOY_DIRECTORIES = (
 _PAGES_DEPLOY_LICENSE_PREFIX = "LICENSE-"
 _PAGES_DEPLOY_PATH_LIMIT = 300
 
-_SVG_PARITY_CRATE_PREFIXES = (
-    "crates/dugong/",
-    "crates/dugong-graphlib/",
-    "crates/manatee/",
-    "crates/merman-core/",
-    "crates/merman-core-flow/",
-    "crates/merman-core-graph/",
-    "crates/merman-core-preprocess/",
-    "crates/merman-core-sequence/",
-    "crates/merman-core-structured/",
-    "crates/merman-model/",
-    "crates/merman-markup/",
-    "crates/merman-elk-layered/",
-    "crates/merman-fixture-render-context/",
-    "crates/merman-layout-elk/",
-    "crates/merman-render/",
-    "crates/merman-render-charts/",
-    "crates/merman-render-core/",
-    "crates/merman-render-flow/",
-    "crates/merman-render-graph/",
-    "crates/merman-render-sequence/",
-    "crates/merman-render-structured/",
-    "crates/merman-theme-contract/",
-    "crates/roughr/",
+
+@dataclass(frozen=True)
+class _CrateSpec:
+    prefix: str
+    owners: frozenset[str]
+    svg_parity: bool = False
+    lanes: frozenset[str] = frozenset()
+    fuzz_groups: frozenset[str] = frozenset()
+
+
+_CORE_PARSER_CRATE = {
+    "owners": frozenset({"core", "fuzz", "hygiene"}),
+    "svg_parity": True,
+    "lanes": frozenset({"parser_diff"}),
+    "fuzz_groups": frozenset({"ffi", "parse", "render"}),
+}
+_RENDER_CRATE = {
+    "owners": frozenset({"core", "fuzz", "hygiene"}),
+    "svg_parity": True,
+    "lanes": frozenset({"shoal_stress"}),
+    "fuzz_groups": frozenset({"ffi", "render", "svg"}),
+}
+
+_CRATE_SPECS: tuple[_CrateSpec, ...] = (
+    _CrateSpec("crates/merman-android-jni/", frozenset({"core", "hygiene", "platform"})),
+    _CrateSpec(
+        "crates/merman-ascii-test-contracts/",
+        frozenset({"core", "hygiene", "node", "npm", "platform", "python", "web"}),
+        lanes=frozenset({"feature_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/merman-bindings-core/",
+        frozenset({"core", "hygiene", "node", "npm", "platform", "python", "web"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/merman-cli/",
+        frozenset({"cli", "core", "hygiene"}),
+        lanes=frozenset({"feature_matrix", "host_matrix", "shoal_stress"}),
+    ),
+    _CrateSpec(
+        "crates/merman-doc/",
+        frozenset({"cli", "core", "hygiene"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/merman-export/",
+        frozenset({"cli", "core", "hygiene"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/merman-ffi/",
+        frozenset({"core", "fuzz", "hygiene", "platform"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+        fuzz_groups=frozenset({"ffi"}),
+    ),
+    _CrateSpec(
+        "crates/merman-node/",
+        frozenset({"core", "hygiene", "node", "npm", "security"}),
+    ),
+    _CrateSpec("crates/merman-typst-plugin/", frozenset({"core", "hygiene", "typst"})),
+    _CrateSpec(
+        "crates/merman-uniffi/",
+        frozenset({"core", "hygiene", "platform", "python"}),
+        lanes=frozenset({"feature_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/merman-wasi/",
+        frozenset({"core", "hygiene", "platform", "security"}),
+    ),
+    _CrateSpec(
+        "crates/merman-wasm/",
+        frozenset({"core", "hygiene", "npm", "web"}),
+        lanes=frozenset({"feature_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/merman-analysis/",
+        frozenset({"core", "hygiene", "npm", "vscode", "web"}),
+    ),
+    _CrateSpec(
+        "crates/merman-editor-core/",
+        frozenset({"core", "hygiene", "npm", "vscode", "web"}),
+    ),
+    _CrateSpec(
+        "crates/merman-lsp/",
+        frozenset({"core", "hygiene", "npm", "vscode", "web"}),
+    ),
+    _CrateSpec(
+        "crates/merman/",
+        frozenset({"core", "fuzz", "hygiene"}),
+        lanes=frozenset({"feature_matrix", "host_matrix", "shoal_stress"}),
+        fuzz_groups=frozenset({"ffi", "parse", "render"}),
+    ),
+    _CrateSpec("crates/dugong/", _CORE_OWNERS, svg_parity=True),
+    _CrateSpec("crates/dugong-graphlib/", _CORE_OWNERS, svg_parity=True),
+    _CrateSpec("crates/manatee/", _CORE_OWNERS, svg_parity=True),
+    _CrateSpec("crates/merman-ascii/", _CORE_OWNERS, lanes=frozenset({"feature_matrix"})),
+    _CrateSpec("crates/merman-core/", **_CORE_PARSER_CRATE),
+    _CrateSpec("crates/merman-core-flow/", **_CORE_PARSER_CRATE),
+    _CrateSpec("crates/merman-core-graph/", **_CORE_PARSER_CRATE),
+    _CrateSpec("crates/merman-core-preprocess/", **_CORE_PARSER_CRATE),
+    _CrateSpec("crates/merman-core-sequence/", **_CORE_PARSER_CRATE),
+    _CrateSpec("crates/merman-core-structured/", **_CORE_PARSER_CRATE),
+    _CrateSpec("crates/merman-model/", **_CORE_PARSER_CRATE),
+    _CrateSpec(
+        "crates/merman-markup/",
+        frozenset({"core", "fuzz", "hygiene"}),
+        svg_parity=True,
+        lanes=frozenset({"parser_diff"}),
+        fuzz_groups=frozenset({"ffi", "parse", "render", "svg"}),
+    ),
+    _CrateSpec("crates/merman-elk-layered/", _CORE_OWNERS, svg_parity=True),
+    _CrateSpec("crates/merman-fixture-render-context/", _CORE_OWNERS, svg_parity=True),
+    _CrateSpec(
+        "crates/merman-layout-elk/",
+        _CORE_OWNERS,
+        svg_parity=True,
+        lanes=frozenset({"host_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/merman-layout-shoal/",
+        _CORE_OWNERS,
+        lanes=frozenset({"shoal_stress"}),
+    ),
+    _CrateSpec("crates/merman-render/", **_RENDER_CRATE),
+    _CrateSpec("crates/merman-render-charts/", **_RENDER_CRATE),
+    _CrateSpec("crates/merman-render-core/", **_RENDER_CRATE),
+    _CrateSpec("crates/merman-render-flow/", **_RENDER_CRATE),
+    _CrateSpec("crates/merman-render-graph/", **_RENDER_CRATE),
+    _CrateSpec("crates/merman-render-sequence/", **_RENDER_CRATE),
+    _CrateSpec("crates/merman-render-structured/", **_RENDER_CRATE),
+    _CrateSpec("crates/merman-unicode-linebreak/", _CORE_OWNERS, svg_parity=True),
+    _CrateSpec(
+        "crates/merman-theme-contract/",
+        _CORE_OWNERS,
+        svg_parity=True,
+        lanes=frozenset({"theme_contracts"}),
+    ),
+    _CrateSpec(
+        "crates/merman-rustdoc/",
+        _CORE_OWNERS,
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec("crates/roughr/", _CORE_OWNERS, svg_parity=True),
+    _CrateSpec(
+        "crates/xtask/src/cmd/typst_",
+        frozenset({"core", "hygiene", "typst"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/xtask/src/cmd/editor_",
+        frozenset({"core", "hygiene", "npm", "vscode", "web"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/xtask/src/cmd/playground_",
+        frozenset({"core", "hygiene", "npm", "vscode", "web"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/xtask/src/cmd/native_abi.rs",
+        frozenset({"core", "hygiene", "platform"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/xtask/",
+        _CORE_OWNERS,
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
+        "vendor/krilla/",
+        frozenset({"cli", "core", "hygiene"}),
+        lanes=frozenset({"host_matrix"}),
+    ),
+    _CrateSpec(
+        "vendor/krilla-svg/",
+        frozenset({"cli", "core", "hygiene"}),
+        lanes=frozenset({"host_matrix"}),
+    ),
+    _CrateSpec(
+        "vendor/resvg/",
+        frozenset({"cli", "core", "hygiene"}),
+        lanes=frozenset({"host_matrix"}),
+    ),
+    _CrateSpec(
+        "vendor/usvg/",
+        frozenset({"cli", "core", "hygiene"}),
+        lanes=frozenset({"host_matrix"}),
+    ),
 )
+
+_CRATE_EXACT_OWNER_RULES: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "crates/merman/Cargo.toml": (
+        frozenset({"core", "fuzz", "hygiene", "performance"}),
+        frozenset({"feature_matrix", "host_matrix", "shoal_stress", "theme_contracts"}),
+    ),
+    "crates/xtask/Cargo.toml": (
+        frozenset({"core", "hygiene", "typst"}),
+        frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    "crates/xtask/src/cmd/profile_budget.rs": (
+        frozenset({"core", "hygiene", "typst"}),
+        frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    "crates/xtask/src/cmd/wasm_size_matrix.rs": (
+        frozenset({"core", "hygiene", "typst", "web"}),
+        frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    "crates/xtask/src/cmd/wasm_module_surface.rs": (
+        frozenset({"core", "hygiene", "typst"}),
+        frozenset({"feature_matrix", "host_matrix"}),
+    ),
+}
+
 _SVG_PARITY_PREFIXES = (
     "crates/xtask/src/cmd/compare/",
     "crates/xtask/src/cmd/upstream_svg_provenance/",
@@ -135,253 +346,226 @@ _SVG_PARITY_EXCLUDED_FIXTURE_PREFIXES = (
     "fixtures/_verification/shoal-stress/",
     "fixtures/bindings/",
 )
-_CRATE_OWNER_RULES = (
-    ("crates/merman-android-jni/", {"core", "hygiene", "platform"}),
-    (
-        "crates/merman-ascii-test-contracts/",
-        {"core", "hygiene", "node", "npm", "platform", "python", "web"},
-    ),
-    (
-        "crates/merman-bindings-core/",
-        {"core", "hygiene", "node", "npm", "platform", "python", "web"},
-    ),
-    ("crates/merman-cli/", {"cli", "core", "hygiene"}),
-    ("crates/merman-doc/", {"cli", "core", "hygiene"}),
-    ("crates/merman-export/", {"cli", "core", "hygiene"}),
-    ("crates/merman-ffi/", {"core", "fuzz", "hygiene", "platform"}),
-    ("crates/merman-node/", {"core", "hygiene", "node", "npm", "security"}),
-    ("crates/merman-typst-plugin/", {"core", "hygiene", "typst"}),
-    ("crates/merman-uniffi/", {"core", "hygiene", "platform", "python"}),
-    ("crates/merman-wasi/", {"core", "fuzz", "hygiene", "platform", "security"}),
-    ("crates/merman-wasm/", {"core", "hygiene", "npm", "web"}),
-    (
-        "crates/merman-analysis/",
-        {"core", "hygiene", "npm", "vscode", "web"},
-    ),
-    (
-        "crates/merman-editor-core/",
-        {"core", "hygiene", "npm", "vscode", "web"},
-    ),
-    ("crates/merman-lsp/", {"core", "hygiene", "npm", "vscode", "web"}),
-    ("crates/merman/", {"core", "fuzz", "hygiene"}),
-    ("crates/dugong/", _CORE_OWNERS),
-    ("crates/dugong-graphlib/", _CORE_OWNERS),
-    ("crates/manatee/", _CORE_OWNERS),
-    ("crates/merman-ascii/", _CORE_OWNERS),
-    ("crates/merman-core/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-core-flow/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-core-graph/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-core-preprocess/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-core-sequence/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-core-structured/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-model/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-markup/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-elk-layered/", _CORE_OWNERS),
-    ("crates/merman-fixture-render-context/", _CORE_OWNERS),
-    ("crates/merman-layout-elk/", _CORE_OWNERS),
-    ("crates/merman-layout-shoal/", _CORE_OWNERS),
-    ("crates/merman-render/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-render-charts/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-render-core/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-render-flow/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-render-graph/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-render-sequence/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-render-structured/", {"core", "fuzz", "hygiene"}),
-    ("crates/merman-theme-contract/", _CORE_OWNERS),
-    ("crates/merman-rustdoc/", _CORE_OWNERS),
-    ("crates/roughr/", _CORE_OWNERS),
-    ("crates/xtask/src/cmd/typst_", {"core", "hygiene", "typst"}),
-    (
-        "crates/xtask/src/cmd/editor_",
-        {"core", "hygiene", "npm", "vscode", "web"},
-    ),
-    (
-        "crates/xtask/src/cmd/playground_",
-        {"core", "hygiene", "npm", "vscode", "web"},
-    ),
-    ("crates/xtask/src/cmd/native_abi.rs", {"core", "hygiene", "platform"}),
-    ("crates/xtask/", _CORE_OWNERS),
+_PARSER_DIFF_EXACT_PATHS = frozenset(
+    {
+        "crates/xtask/src/cmd/parser_differential.rs",
+        "tools/mermaid-cli/parser-oracle.mjs",
+        "tools/mermaid-cli/parser-oracle.test.mjs",
+    }
 )
-_CRATE_EXACT_OWNER_RULES = {
-    "crates/xtask/Cargo.toml": frozenset({"core", "hygiene", "typst"}),
-    "crates/xtask/src/cmd/profile_budget.rs": frozenset({"core", "hygiene", "typst"}),
-    "crates/xtask/src/cmd/wasm_size_matrix.rs": frozenset({"core", "hygiene", "typst", "web"}),
-    "crates/xtask/src/cmd/wasm_module_surface.rs": frozenset({"core", "hygiene", "typst"}),
+_THEME_CONTRACT_PREFIXES = (
+    "crates/merman/src/theme",
+    "crates/merman/tests/native_theme",
+    "crates/merman/tests/prepared_source",
+    "crates/merman/tests/render_operation",
+    "crates/merman-render-core/src/theme",
+    "crates/merman-render-core/src/svg_css/",
+    "crates/merman-render/src/theme",
+)
+
+_WORKFLOW_OWNER_RULES: dict[str, tuple[frozenset[str], frozenset[str], frozenset[str]]] = {
+    ".github/workflows/arch-package.yml": (
+        frozenset({"arch", "hygiene", "workflow"}),
+        frozenset(),
+        frozenset(),
+    ),
+    ".github/workflows/cli-distribution.yml": (
+        frozenset({"cli", "hygiene", "workflow"}),
+        frozenset({"github_action"}),
+        frozenset(),
+    ),
+    ".github/workflows/fuzz.yml": (
+        frozenset({"fuzz", "hygiene", "workflow"}),
+        frozenset(),
+        _ALL_FUZZ_GROUPS,
+    ),
+    ".github/workflows/npm-audit.yml": (
+        frozenset({"hygiene", "npm", "workflow"}),
+        frozenset(),
+        frozenset(),
+    ),
+    ".github/workflows/pages.yml": (
+        frozenset({"hygiene", "web", "workflow"}),
+        frozenset(),
+        frozenset(),
+    ),
+    ".github/workflows/pages-deploy.yml": (
+        frozenset({"hygiene", "web", "workflow"}),
+        frozenset(),
+        frozenset(),
+    ),
+    ".github/workflows/performance.yml": (
+        frozenset({"hygiene", "performance", "workflow"}),
+        frozenset(),
+        frozenset(),
+    ),
+    ".github/workflows/security-audit.yml": (
+        frozenset({"hygiene", "security", "workflow"}),
+        frozenset(),
+        frozenset(),
+    ),
+    ".github/workflows/tree-sitter-mermaid.yml": (
+        frozenset({"grammar", "hygiene", "workflow"}),
+        frozenset(),
+        frozenset(),
+    ),
+    ".github/workflows/vscode-extension.yml": (
+        frozenset({"cli", "hygiene", "vscode", "workflow"}),
+        frozenset(),
+        frozenset(),
+    ),
 }
-_SCRIPT_EXACT_OWNER_RULES = {
-    "platforms/node/scripts/install-root-package.py": frozenset({"hygiene", "node", "npm"}),
-    "scripts/test_build_python_uniffi_wheel.py": frozenset({"hygiene", "python"}),
-    "scripts/test_release_workflow_security.py": frozenset({"hygiene", "workflow"}),
-    "scripts/release_preflight_evidence.py": frozenset({"hygiene", "workflow"}),
-    "scripts/test_release_preflight_evidence.py": frozenset({"hygiene", "workflow"}),
-    "scripts/verify_v2_presets.py": _CORE_OWNERS,
-    "scripts/linux_binary_compatibility.py": frozenset({"cli", "hygiene"}),
-    "scripts/test_linux_binary_compatibility.py": frozenset({"cli", "hygiene"}),
 
-    "scripts/audit_plan.py": frozenset({"hygiene", "npm", "security"}),
-    "scripts/artifact_profile_recipe.py": frozenset(
-        {
-            "cli",
-            "core",
-            "hygiene",
-            "platform",
-            "python",
-            "security",
-            "typst",
-            "vscode",
-        }
-    ),
-    "scripts/generate-rust-license-report.py": frozenset(
-        {"hygiene", "security"}
-    ),
-    "scripts/cargo_lock_identity.py": frozenset({"hygiene", "security", "web"}),
-    "scripts/strict_json.py": frozenset({"hygiene", "security", "web"}),
-    "scripts/test_audit_plan.py": frozenset({"hygiene", "npm", "security"}),
-    "scripts/test_build_android.py": frozenset({"hygiene", "platform"}),
-    "scripts/test_publish.py": frozenset({"hygiene"}),
-    "scripts/test_verify_prerelease_compatibility.py": frozenset(
-        {"core", "hygiene"}
-    ),
-    "scripts/verify_artifact_dependency_closures.py": frozenset(
-        {"hygiene", "security", "typst"}
-    ),
-    "scripts/verify_prerelease_compatibility.py": frozenset({"core", "hygiene"}),
-    "scripts/check_path_lengths.py": frozenset({"hygiene"}),
-    "scripts/test_check_path_lengths.py": frozenset({"hygiene"}),
-    "scripts/verify_release_changelog.py": frozenset({"hygiene"}),
-    # Hygiene discovers these tests for release-only helpers.
-    "scripts/test_renderer_fork_consumer.py": frozenset({"hygiene"}),
-    "scripts/test_verify_release_recovery.py": frozenset({"hygiene"}),
+_HYGIENE_ONLY_EXACT_PATHS = frozenset(
+    {
+        ".editorconfig",
+        ".gitattributes",
+        ".gitignore",
+        ".github/CODEOWNERS",
+        ".github/pull_request_template.md",
+        "AGENTS.md",
+        "CONTEXT.md",
+        "tools/publish.py",
+    }
+)
+_HYGIENE_ONLY_PREFIXES = (
+    ".agents/",
+    ".github/ISSUE_TEMPLATE/",
+    "distribution/crates-io/",
+    "tools/debug/",
+)
 
-    "scripts/ascii_capability_contract.py": frozenset({"cli", "hygiene"}),
-    "scripts/test_verify_lsp_release_archive.py": frozenset({"cli", "hygiene"}),
-    # The shared native runtime workflow checks CLI assets when cli is selected.
-    "scripts/verify_cli_assets.py": frozenset({"cli", "hygiene"}),
-    "scripts/verify_cli_installation.py": frozenset({"cli", "hygiene"}),
-    "scripts/verify_cli_process_matrix.py": frozenset({"cli", "hygiene"}),
-    "scripts/verify_cli_release_archive.py": frozenset({"cli", "hygiene"}),
-    "scripts/verify_cli_system_resources.py": frozenset({"cli", "hygiene"}),
-    "scripts/verify_homebrew_install.py": frozenset({"cli", "hygiene"}),
-    "scripts/verify_lsp_release_archive.py": frozenset({"cli", "hygiene"}),
-
-    "scripts/reconcile_pub_package.py": frozenset({"hygiene", "platform"}),
-    "scripts/test_ci_workflow_android_emulator.py": frozenset({"hygiene", "platform"}),
-    "scripts/test_reconcile_pub_package.py": frozenset({"hygiene", "platform"}),
-    "scripts/verify-platform-bindings.py": frozenset({"hygiene", "platform"}),
-    "scripts/verify_flutter_pub_package.py": frozenset({"hygiene", "platform"}),
-    "scripts/reconcile_pypi_wheels.py": frozenset({"hygiene", "python"}),
-    "scripts/test_reconcile_pypi_wheels.py": frozenset({"hygiene", "python"}),
-
-    # Package and license checks load these through their surface workflows.
-    "scripts/generate-npm-license-report.mjs": frozenset({"hygiene", "vscode", "web"}),
-    "scripts/npm-command.mjs": frozenset({"hygiene", "node", "vscode", "web"}),
-    "scripts/npm-license-report.test.mjs": frozenset({"hygiene", "vscode", "web"}),
-    "scripts/test_npm_package_group.py": frozenset({"hygiene", "npm"}),
-    "scripts/test_pages_workflow.py": frozenset({"hygiene", "web"}),
-    "scripts/test_fuzz_config.py": frozenset({"fuzz", "hygiene"}),
+_SCRIPT_EXACT_OWNER_RULES: dict[str, tuple[frozenset[str], frozenset[str], frozenset[str]]] = {
+    "platforms/node/scripts/install-root-package.py": (
+        frozenset({"hygiene", "node", "npm"}),
+        frozenset(),
+        frozenset(),
+    ),
+    "scripts/test_build_python_uniffi_wheel.py": (frozenset({"hygiene", "python"}), frozenset(), frozenset()),
+    "scripts/test_ci_plan.py": (frozenset({"hygiene", "workflow"}), frozenset(), frozenset()),
+    "scripts/test_ci_workflows.py": (frozenset({"hygiene", "workflow"}), frozenset(), frozenset()),
+    "scripts/test_release_workflow_security.py": (frozenset({"hygiene", "workflow"}), frozenset(), frozenset()),
+    "scripts/release_preflight_evidence.py": (frozenset({"hygiene", "workflow"}), frozenset(), frozenset()),
+    "scripts/test_release_preflight_evidence.py": (frozenset({"hygiene", "workflow"}), frozenset(), frozenset()),
+    "scripts/verify_v2_presets.py": (_CORE_OWNERS, frozenset({"theme_contracts"}), frozenset()),
+    "scripts/linux_binary_compatibility.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/test_linux_binary_compatibility.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/audit_plan.py": (frozenset({"hygiene", "npm", "security"}), frozenset(), frozenset()),
+    "scripts/artifact_profile_recipe.py": (
+        frozenset({"cli", "core", "hygiene", "platform", "python", "security", "typst", "vscode"}),
+        frozenset({"feature_matrix", "host_matrix"}),
+        frozenset(),
+    ),
+    "scripts/generate-rust-license-report.py": (frozenset({"hygiene", "security"}), frozenset(), frozenset()),
+    "scripts/cargo_lock_identity.py": (frozenset({"hygiene", "security", "web"}), frozenset(), frozenset()),
+    "scripts/strict_json.py": (frozenset({"hygiene", "security", "web"}), frozenset(), frozenset()),
+    "scripts/test_audit_plan.py": (frozenset({"hygiene", "npm", "security"}), frozenset(), frozenset()),
+    "scripts/test_build_android.py": (frozenset({"hygiene", "platform"}), frozenset(), frozenset()),
+    "scripts/test_publish.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
+    "scripts/collect_release_facts.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
+    "scripts/renderer_fork_consumer.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
+    "scripts/test_renderer_fork_consumer.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
+    "scripts/verify-release-recovery.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
+    "scripts/test_verify_release_recovery.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
+    "scripts/test_verify_prerelease_compatibility.py": (_CORE_OWNERS, frozenset(), frozenset()),
+    "scripts/verify_artifact_dependency_closures.py": (
+        frozenset({"hygiene", "security", "typst"}),
+        frozenset(),
+        frozenset(),
+    ),
+    "scripts/verify_prerelease_compatibility.py": (_CORE_OWNERS, frozenset(), frozenset()),
+    "scripts/check_path_lengths.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
+    "scripts/test_check_path_lengths.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
+    "scripts/verify_release_changelog.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
+    "scripts/ascii_capability_contract.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/test_verify_lsp_release_archive.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/verify_cli_assets.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/verify_cli_installation.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/verify_cli_process_matrix.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/verify_cli_release_archive.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/verify_cli_system_resources.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/verify_homebrew_install.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/verify_lsp_release_archive.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/reconcile_pub_package.py": (frozenset({"hygiene", "platform"}), frozenset(), frozenset()),
+    "scripts/test_ci_workflow_android_emulator.py": (frozenset({"hygiene", "platform"}), frozenset(), frozenset()),
+    "scripts/test_reconcile_pub_package.py": (frozenset({"hygiene", "platform"}), frozenset(), frozenset()),
+    "scripts/verify-platform-bindings.py": (frozenset({"hygiene", "platform"}), frozenset(), frozenset()),
+    "scripts/verify_flutter_pub_package.py": (frozenset({"hygiene", "platform"}), frozenset(), frozenset()),
+    "scripts/reconcile_pypi_wheels.py": (frozenset({"hygiene", "python"}), frozenset(), frozenset()),
+    "scripts/test_reconcile_pypi_wheels.py": (frozenset({"hygiene", "python"}), frozenset(), frozenset()),
+    "scripts/generate-npm-license-report.mjs": (frozenset({"hygiene", "vscode", "web"}), frozenset(), frozenset()),
+    "scripts/npm-command.mjs": (frozenset({"hygiene", "node", "vscode", "web"}), frozenset(), frozenset()),
+    "scripts/npm-license-report.test.mjs": (frozenset({"hygiene", "vscode", "web"}), frozenset(), frozenset()),
+    "scripts/test_npm_package_group.py": (frozenset({"hygiene", "npm"}), frozenset(), frozenset()),
+    "scripts/test_pages_workflow.py": (frozenset({"hygiene", "web"}), frozenset(), frozenset()),
+    "scripts/test_fuzz_config.py": (frozenset({"fuzz", "hygiene"}), frozenset(), _ALL_FUZZ_GROUPS),
 }
+
 _SCRIPT_PREFIX_OWNER_RULES = (
-    ("scripts/android_", {"hygiene", "platform"}),
-    ("scripts/test_android_", {"hygiene", "platform"}),
-    ("scripts/apple_", {"hygiene", "platform"}),
-    ("scripts/test_apple_", {"hygiene", "platform"}),
-    ("scripts/native_static_", {"hygiene", "platform", "security"}),
-    ("scripts/test_native_static_", {"hygiene", "platform", "security"}),
-    ("scripts/sdk_", {"core", "hygiene", "platform", "security"}),
-    ("scripts/test_sdk_", {"core", "hygiene", "platform", "security"}),
-    ("scripts/build-python-", {"hygiene", "python"}),
-    ("scripts/python_", {"hygiene", "python"}),
-    ("scripts/test_python_", {"hygiene", "python"}),
-    ("scripts/build-apple-", {"hygiene", "platform"}),
-    ("scripts/flutter_", {"hygiene", "platform"}),
-    ("scripts/native_symbol_", {"hygiene", "platform"}),
-    ("scripts/test_flutter_", {"hygiene", "platform"}),
-    ("scripts/test_native_symbol_", {"hygiene", "platform"}),
-    ("scripts/test_verify_platform_", {"hygiene", "platform"}),
-    ("scripts/test_verify_flutter_", {"hygiene", "platform"}),
-    ("scripts/node_", {"hygiene", "node", "npm"}),
-    ("scripts/test_node_", {"hygiene", "node", "npm"}),
-    ("scripts/npm_", {"hygiene", "npm"}),
-    ("scripts/test_web_", {"hygiene", "npm", "web"}),
-    ("scripts/web_", {"hygiene", "npm", "web"}),
-    ("scripts/check-svg-", {"hygiene", "npm", "vscode", "web"}),
-    ("scripts/generate-svg-", {"hygiene", "npm", "vscode", "web"}),
-    ("scripts/svg-", {"hygiene", "npm", "vscode", "web"}),
-    ("scripts/cli_", {"cli", "hygiene"}),
-    ("scripts/generate_cli_", {"cli", "hygiene"}),
-    ("scripts/test_cli_", {"cli", "hygiene"}),
-    ("scripts/test_generate_cli_", {"cli", "hygiene"}),
-    ("scripts/test_nix_", {"cli", "hygiene"}),
-    ("scripts/test_verify_cli_", {"cli", "hygiene"}),
-    ("scripts/test_verify_homebrew_", {"cli", "hygiene"}),
-    ("scripts/verify_rustsec_", {"hygiene", "security"}),
-    ("scripts/test_verify_rustsec_", {"hygiene", "security"}),
+    ("scripts/android_", frozenset({"hygiene", "platform"})),
+    ("scripts/test_android_", frozenset({"hygiene", "platform"})),
+    ("scripts/apple_", frozenset({"hygiene", "platform"})),
+    ("scripts/test_apple_", frozenset({"hygiene", "platform"})),
+    ("scripts/native_static_", frozenset({"hygiene", "platform", "security"})),
+    ("scripts/test_native_static_", frozenset({"hygiene", "platform", "security"})),
+    ("scripts/sdk_", frozenset({"core", "hygiene", "platform", "security"})),
+    ("scripts/test_sdk_", frozenset({"core", "hygiene", "platform", "security"})),
+    ("scripts/build-python-", frozenset({"hygiene", "python"})),
+    ("scripts/python_", frozenset({"hygiene", "python"})),
+    ("scripts/test_python_", frozenset({"hygiene", "python"})),
+    ("scripts/build-apple-", frozenset({"hygiene", "platform"})),
+    ("scripts/flutter_", frozenset({"hygiene", "platform"})),
+    ("scripts/native_symbol_", frozenset({"hygiene", "platform"})),
+    ("scripts/test_flutter_", frozenset({"hygiene", "platform"})),
+    ("scripts/test_native_symbol_", frozenset({"hygiene", "platform"})),
+    ("scripts/test_verify_platform_", frozenset({"hygiene", "platform"})),
+    ("scripts/test_verify_flutter_", frozenset({"hygiene", "platform"})),
+    ("scripts/node_", frozenset({"hygiene", "node", "npm"})),
+    ("scripts/test_node_", frozenset({"hygiene", "node", "npm"})),
+    ("scripts/npm_", frozenset({"hygiene", "npm"})),
+    ("scripts/test_web_", frozenset({"hygiene", "npm", "web"})),
+    ("scripts/web_", frozenset({"hygiene", "npm", "web"})),
+    ("scripts/check-svg-", frozenset({"hygiene", "npm", "vscode", "web"})),
+    ("scripts/generate-svg-", frozenset({"hygiene", "npm", "vscode", "web"})),
+    ("scripts/svg-", frozenset({"hygiene", "npm", "vscode", "web"})),
+    ("scripts/cli_", frozenset({"cli", "hygiene"})),
+    ("scripts/generate_cli_", frozenset({"cli", "hygiene"})),
+    ("scripts/test_cli_", frozenset({"cli", "hygiene"})),
+    ("scripts/test_generate_cli_", frozenset({"cli", "hygiene"})),
+    ("scripts/test_nix_", frozenset({"cli", "hygiene"})),
+    ("scripts/test_verify_cli_", frozenset({"cli", "hygiene"})),
+    ("scripts/test_verify_homebrew_", frozenset({"cli", "hygiene"})),
+    ("scripts/verify_rustsec_", frozenset({"hygiene", "security"})),
+    ("scripts/test_verify_rustsec_", frozenset({"hygiene", "security"})),
 )
+
 _GENERATED_CONTRACT_PREFIX_RULES = (
-    (
-        "platforms/web/src/generated/",
-        {"core", "hygiene", "npm", "web"},
-    ),
-    (
-        "platforms/node/src/generated/",
-        {"core", "hygiene", "node", "npm", "security"},
-    ),
-    (
-        "platforms/flutter/lib/src/generated/",
-        {"core", "hygiene", "platform"},
-    ),
-    (
-        "platforms/apple/Sources/Merman/Generated/",
-        {"core", "hygiene", "platform"},
-    ),
+    ("platforms/web/src/generated/", frozenset({"core", "hygiene", "npm", "web"})),
+    ("platforms/node/src/generated/", frozenset({"core", "hygiene", "node", "npm", "security"})),
+    ("platforms/flutter/lib/src/generated/", frozenset({"core", "hygiene", "platform"})),
+    ("platforms/apple/Sources/Merman/Generated/", frozenset({"core", "hygiene", "platform"})),
 )
 _GENERATED_CONTRACT_EXACT_RULES = {
-    "platforms/android/src/main/kotlin/io/merman/MermanBindingContract.kt": {
-        "core",
-        "hygiene",
-        "platform",
-    },
-    "platforms/android/src/main/kotlin/io/merman/MermanResourceOptions.kt": {
-        "core",
-        "hygiene",
-        "platform",
-    },
-    "platforms/android/src/main/kotlin/io/merman/MermanTextMeasurementOperation.kt": {
-        "core",
-        "hygiene",
-        "platform",
-    },
-    "platforms/android/src/main/kotlin/io/merman/MermanTextMeasurementResultKind.kt": {
-        "core",
-        "hygiene",
-        "platform",
-    },
-    "platforms/android/src/main/kotlin/io/merman/MermanTextMeasurementVocabulary.kt": {
-        "core",
-        "hygiene",
-        "platform",
-    },
+    "platforms/android/src/main/kotlin/io/merman/MermanBindingContract.kt": frozenset(
+        {"core", "hygiene", "platform"}
+    ),
+    "platforms/android/src/main/kotlin/io/merman/MermanResourceOptions.kt": frozenset(
+        {"core", "hygiene", "platform"}
+    ),
+    "platforms/android/src/main/kotlin/io/merman/MermanTextMeasurementOperation.kt": frozenset(
+        {"core", "hygiene", "platform"}
+    ),
+    "platforms/android/src/main/kotlin/io/merman/MermanTextMeasurementResultKind.kt": frozenset(
+        {"core", "hygiene", "platform"}
+    ),
+    "platforms/android/src/main/kotlin/io/merman/MermanTextMeasurementVocabulary.kt": frozenset(
+        {"core", "hygiene", "platform"}
+    ),
 }
 _PLAYGROUND_EXAMPLE_CATALOG_OWNERS = frozenset({"core", "hygiene", "npm", "web"})
 _PLAYGROUND_EXAMPLE_CATALOG_INPUT_PREFIX = "playground/examples/"
 _PLAYGROUND_EXAMPLE_CATALOG_OUTPUT = "playground/src/generated/examples.ts"
-_PACKAGE_DOCUMENT_OWNER_RULES = (
-    ("distribution/sdk/", {"core", "hygiene", "platform", "security"}),
-    ("distribution/arch/", {"arch", "hygiene"}),
-    ("distribution/container/", {"cli", "hygiene"}),
-    ("distribution/github-action/", {"cli", "hygiene"}),
-    ("distribution/cli/", {"cli", "hygiene"}),
-    ("distribution/tree-sitter-mermaid/", {"grammar", "hygiene"}),
-    ("distribution/typst/", {"hygiene", "typst"}),
-    ("platforms/android/", {"hygiene", "platform"}),
-    ("platforms/apple/", {"hygiene", "platform"}),
-    ("platforms/flutter/", {"hygiene", "platform"}),
-    ("platforms/node/", {"hygiene", "node"}),
-    ("platforms/python/", {"hygiene", "python"}),
-    ("platforms/wasi/", {"core", "hygiene", "platform", "security"}),
-    ("platforms/web/", {"hygiene", "web"}),
-    ("tools/vscode-extension/", {"hygiene", "vscode"}),
-)
+
 _HYGIENE_SCRIPT_PREFIXES = (
     "scripts/artifact_",
     "scripts/capability_",
@@ -412,19 +596,20 @@ _NONCANONICAL_SCRIPT_SUFFIXES = (
     ".tmp",
     "~",
 )
-# Additional outputs checked by generate-rust-license-report.py. The root and
-# per-target Python reports are covered by the existing legal path rules.
-_RUST_LICENSE_REPORT_PATHS = frozenset({
-    "platforms/android/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
-    "platforms/apple/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
-    "platforms/flutter/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
-    "platforms/python/merman/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
-    "platforms/web/legal/rust-cargo-dependencies/web-analysis.json",
-    "platforms/web/legal/rust-cargo-dependencies/web-ascii.json",
-    "platforms/web/legal/rust-cargo-dependencies/web-editor.json",
-    "platforms/web/legal/rust-cargo-dependencies/web-full.json",
-    "platforms/web/legal/rust-cargo-dependencies/web-render.json",
-})
+# Additional outputs checked by generate-rust-license-report.py.
+_RUST_LICENSE_REPORT_PATHS = frozenset(
+    {
+        "platforms/android/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
+        "platforms/apple/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
+        "platforms/flutter/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
+        "platforms/python/merman/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
+        "platforms/web/legal/rust-cargo-dependencies/web-analysis.json",
+        "platforms/web/legal/rust-cargo-dependencies/web-ascii.json",
+        "platforms/web/legal/rust-cargo-dependencies/web-editor.json",
+        "platforms/web/legal/rust-cargo-dependencies/web-full.json",
+        "platforms/web/legal/rust-cargo-dependencies/web-render.json",
+    }
+)
 _STATUS_PATH_COUNTS = {
     "A": 1,
     "B": 1,
@@ -446,6 +631,16 @@ class GateError(ValueError):
 class Change:
     status: str
     paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _PathDecision:
+    owners: frozenset[str]
+    reason: str
+    broad: bool = False
+    svg_parity: bool = False
+    lanes: frozenset[str] = frozenset()
+    fuzz_groups: frozenset[str] = frozenset()
 
 
 def parse_name_status_z(raw: bytes) -> list[Change]:
@@ -478,12 +673,21 @@ def parse_name_status_z(raw: bytes) -> list[Change]:
     return changes
 
 
-def plan_changes(changes: Sequence[Change], *, base: str, head: str) -> dict[str, Any]:
-    """Return a deterministic owner plan for parsed repository changes."""
+def plan_changes(
+    changes: Sequence[Change],
+    *,
+    base: str,
+    head: str,
+    merge_group: bool = False,
+) -> dict[str, Any]:
+    """Return a deterministic owner and sub-lane plan for parsed repository changes."""
 
     owners = {name: False for name in OWNER_NAMES}
     reasons: dict[str, list[str]] = {name: [] for name in OWNER_NAMES}
+    lanes = {name: False for name in LANE_NAMES}
+    fuzz_groups: set[str] = set()
     svg_parity = False
+
     if not changes:
         return _plan_document(
             base=base,
@@ -492,6 +696,9 @@ def plan_changes(changes: Sequence[Change], *, base: str, head: str) -> dict[str
             owners=owners,
             reasons=reasons,
             svg_parity=False,
+            lanes=lanes,
+            fuzz_targets=[],
+            merge_group=merge_group,
             fallback=False,
             fallback_reason=None,
             empty=True,
@@ -500,29 +707,47 @@ def plan_changes(changes: Sequence[Change], *, base: str, head: str) -> dict[str
     fallback_reason: str | None = None
     for change in changes:
         for path in change.paths:
-            selected, reason, broad = _classify_path(path)
-            if broad:
-                fallback_reason = reason
+            decision = _classify_path(path)
+            if decision.broad:
+                fallback_reason = decision.reason
                 break
-            for owner in selected:
+            for owner in decision.owners:
                 owners[owner] = True
-                reasons[owner].append(reason)
+                reasons[owner].append(decision.reason)
+            for lane in decision.lanes:
+                lanes[lane] = True
+            fuzz_groups.update(decision.fuzz_groups)
+            if decision.svg_parity:
+                svg_parity = True
+
             audit_owner = _dependency_audit_owner(path)
-            if audit_owner is not None and audit_owner not in selected:
+            if audit_owner is not None and audit_owner not in decision.owners:
                 owners[audit_owner] = True
                 reasons[audit_owner].append(f"dependency audit input changed: {path}")
+
             if _requires_svg_parity(path):
                 selector_reason = f"SVG parity input changed: {path}"
                 svg_parity = True
                 owners["core"] = True
                 reasons["core"].append(selector_reason)
+                if _requires_parser_diff(path):
+                    lanes["parser_diff"] = True
         if fallback_reason is not None:
             break
 
     if fallback_reason is not None:
         owners = {name: True for name in OWNER_NAMES}
         reasons = {name: [fallback_reason] for name in OWNER_NAMES}
+        lanes = {name: True for name in LANE_NAMES}
+        fuzz_groups = set(_ALL_FUZZ_GROUPS)
         svg_parity = True
+    else:
+        if merge_group and owners["core"]:
+            lanes["host_matrix"] = True
+            lanes["feature_matrix"] = True
+            lanes["theme_contracts"] = True
+        if owners["fuzz"] and not fuzz_groups:
+            fuzz_groups = set(_ALL_FUZZ_GROUPS)
 
     return _plan_document(
         base=base,
@@ -531,15 +756,18 @@ def plan_changes(changes: Sequence[Change], *, base: str, head: str) -> dict[str
         owners=owners,
         reasons=reasons,
         svg_parity=svg_parity,
+        lanes=lanes,
+        fuzz_targets=sorted(fuzz_groups) if owners["fuzz"] else [],
+        merge_group=merge_group,
         fallback=fallback_reason is not None,
         fallback_reason=fallback_reason,
         empty=False,
     )
 
 
-def _repository_changes(
-    repository: Path, base: str, head: str, *, detect_renames: bool = True
-) -> list[Change]:
+def _git_diff_changes(
+    repository: Path, base: str, head: str, *, detect_renames: bool = True,
+) -> tuple[list[Change] | None, str | None]:
     diff_options = (
         ["--find-renames"] if detect_renames else ["--no-renames", "--ignore-submodules=none"]
     )
@@ -559,97 +787,93 @@ def _repository_changes(
     try:
         completed = subprocess.run(command, check=False, capture_output=True)
     except OSError as exc:
-        raise ValueError(f"git diff failed to start: {exc}") from exc
+        return None, f"git diff failed to start: {exc}"
     if completed.returncode != 0:
         diagnostic = completed.stderr.decode("utf-8", "replace").strip()
         detail = f": {diagnostic}" if diagnostic else ""
-        raise ValueError(f"git diff failed with exit {completed.returncode}{detail}")
+        return None, f"git diff failed with exit {completed.returncode}{detail}"
     try:
-        return parse_name_status_z(completed.stdout)
+        return parse_name_status_z(completed.stdout), None
     except ValueError as exc:
-        raise ValueError(f"git diff output was malformed: {exc}") from exc
+        return None, f"git diff output was malformed: {exc}"
 
 
-def plan_repository_diff(repository: Path, base: str, head: str) -> dict[str, Any]:
+def plan_repository_diff(
+    repository: Path,
+    base: str,
+    head: str,
+    *,
+    merge_group: bool = False,
+) -> dict[str, Any]:
     """Resolve an exact Git diff, selecting every owner when Git cannot prove it."""
 
-    try:
-        changes = _repository_changes(repository, base, head)
-    except ValueError as exc:
-        return _fallback_plan(base, head, str(exc))
-    return plan_changes(changes, base=base, head=head)
+    changes, error = _git_diff_changes(repository, base, head)
+    if error is not None or changes is None:
+        return _fallback_plan(base, head, error or "git diff failed", merge_group=merge_group)
+    return plan_changes(changes, base=base, head=head, merge_group=merge_group)
 
 
-def plan_all(*, base: str, head: str, reason: str) -> dict[str, Any]:
-    """Select every owner for a full lifecycle."""
-
-    if not reason.strip():
-        raise ValueError("full-plan reason must not be empty")
-    return _plan_document(
-        base=base,
-        head=head,
-        changes=[],
-        owners={name: True for name in OWNER_NAMES},
-        reasons={name: [reason] for name in OWNER_NAMES},
-        svg_parity=True,
-        fallback=False,
-        fallback_reason=None,
-        empty=False,
-    )
-
-
-def plan_selected(
+def plan_push_full(
+    repository: Path,
     *,
     base: str,
     head: str,
-    selected: Iterable[str],
     reason: str,
-    svg_parity: bool = False,
+    event_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Select explicit owners for a non-PR lifecycle such as a host safety-net run."""
+    """Select the full live post-merge sweep, gating stale release-snapshot checks by diff.
 
-    selected_owners = frozenset(selected)
-    unknown = selected_owners - _ALL_OWNERS
-    if unknown:
-        raise ValueError(f"unknown explicit CI owners: {sorted(unknown)}")
-    if not selected_owners:
-        raise ValueError("explicit CI owner selection must not be empty")
+    All live code owners and lanes run unless Pages covers Web for this exact push.
+    The two external published-release
+    checks (`arch` -> v0.9.0 AUR tarball, `github_action` -> v0.9.0 download smoke) only run
+    when their packaging/workflow files changed, or fail closed if the push diff is unavailable.
+    """
+
     if not reason.strip():
-        raise ValueError("explicit CI owner reason must not be empty")
-    if svg_parity and "core" not in selected_owners:
-        raise ValueError("SVG parity selection requires the core owner")
+        raise ValueError("push full-plan reason must not be empty")
+
+    base = base if _GIT_OBJECT_ID.fullmatch(base) else _ZERO_OID
+    head = head if _GIT_OBJECT_ID.fullmatch(head) else _ZERO_OID
+    include_arch = False
+    include_github_action = False
+    if base == _ZERO_OID:
+        include_arch = True
+        include_github_action = True
+    else:
+        changes, error = _git_diff_changes(repository, base, head)
+        if error is not None or changes is None:
+            include_arch = True
+            include_github_action = True
+        else:
+            diff_plan = plan_changes(changes, base=base, head=head)
+            include_arch = diff_plan["owners"]["arch"]
+            include_github_action = diff_plan["lanes"]["github_action"]
+
+    owners = {name: (name in _LIVE_PUSH_OWNERS or (name == "arch" and include_arch)) for name in OWNER_NAMES}
+    if event_path is not None and _pages_deploy_covers_push(repository, base, head, event_path):
+        owners["web"] = False
+    lanes = {
+        name: (True if name != "github_action" else include_github_action)
+        for name in LANE_NAMES
+    }
     return _plan_document(
         base=base,
         head=head,
         changes=[],
-        owners={name: name in selected_owners for name in OWNER_NAMES},
-        reasons={name: [reason] if name in selected_owners else [] for name in OWNER_NAMES},
-        svg_parity=svg_parity,
+        owners=owners,
+        reasons={name: [reason] if owners[name] else [] for name in OWNER_NAMES},
+        svg_parity=True,
+        lanes=lanes,
+        fuzz_targets=list(FUZZ_TARGET_GROUPS),
+        merge_group=False,
         fallback=False,
         fallback_reason=None,
         empty=False,
     )
 
 
-def plan_push(repository: Path, base: str, head: str, *, event_path: Path) -> dict[str, Any]:
-    """Keep full push coverage unless the same source qualifies for Pages deployment."""
-
-    # Unknown revisions use the null ID in the full plan and cannot qualify for Pages.
-    base = base if _GIT_OBJECT_ID.fullmatch(base) else _NULL_GIT_OBJECT_ID
-    head = head if _GIT_OBJECT_ID.fullmatch(head) else _NULL_GIT_OBJECT_ID
-    if _pages_deploy_covers_push(repository, base, head, event_path):
-        return plan_selected(
-            base=base,
-            head=head,
-            selected=_ALL_OWNERS - {"web"},
-            reason="main push with Web verification in the Pages deployment workflow",
-            svg_parity=True,
-        )
-    return plan_all(base=base, head=head, reason="main push full lifecycle")
-
-
 def _pages_deploy_covers_push(repository: Path, base: str, head: str, event_path: Path) -> bool:
-    if base == head or _NULL_GIT_OBJECT_ID in (base, head):
+    if base == head or _ZERO_OID in (base, head):
         return False
     try:
         event = json.loads(event_path.read_text(encoding="utf-8"))
@@ -676,14 +900,13 @@ def _pages_deploy_covers_push(repository: Path, base: str, head: str, event_path
         subprocess.run(
             [*git, "merge-base", "--is-ancestor", base, head], check=True, capture_output=True,
         )
-        changes = _repository_changes(repository, base, head, detect_renames=False)
-    except (OSError, subprocess.CalledProcessError, ValueError):
+    except (OSError, subprocess.CalledProcessError):
         return False
-    return _pages_deploy_matches(changes)
+    changes, error = _git_diff_changes(repository, base, head, detect_renames=False)
+    return error is None and changes is not None and _pages_deploy_matches(changes)
 
 
 def _pages_deploy_matches(changes: Sequence[Change]) -> bool:
-    # GitHub considers only the first 300 paths. Count both sides of any move.
     if len(changes) > _PAGES_DEPLOY_PATH_LIMIT:
         return False
     matching: set[str] = set()
@@ -702,11 +925,76 @@ def _pages_deploy_matches(changes: Sequence[Change]) -> bool:
             matching.add(change.status)
         else:
             other.add(change.status)
-    # Either name of a potential rename must match, unless another change proves the trigger.
     return (
         bool(matching & {"M", "T"})
         or ("A" in matching and "D" not in other)
         or ("D" in matching and "A" not in other)
+    )
+
+
+def plan_all(*, base: str, head: str, reason: str) -> dict[str, Any]:
+    """Select every owner and lane for an explicit full lifecycle."""
+
+    if not reason.strip():
+        raise ValueError("full-plan reason must not be empty")
+    return _plan_document(
+        base=base,
+        head=head,
+        changes=[],
+        owners={name: True for name in OWNER_NAMES},
+        reasons={name: [reason] for name in OWNER_NAMES},
+        svg_parity=True,
+        lanes={name: True for name in LANE_NAMES},
+        fuzz_targets=list(FUZZ_TARGET_GROUPS),
+        merge_group=False,
+        fallback=False,
+        fallback_reason=None,
+        empty=False,
+    )
+
+
+def plan_selected(
+    *,
+    base: str,
+    head: str,
+    selected: Iterable[str],
+    reason: str,
+    svg_parity: bool = False,
+) -> dict[str, Any]:
+    """Select explicit owners for a non-PR lifecycle such as a host safety-net run."""
+
+    selected_owners = frozenset(selected)
+    unknown = selected_owners - _ALL_OWNERS
+    if unknown:
+        raise ValueError(f"unknown explicit CI owners: {sorted(unknown)}")
+    if not selected_owners:
+        raise ValueError("explicit CI owner selection must not be empty")
+    if not reason.strip():
+        raise ValueError("explicit CI owner reason must not be empty")
+    if svg_parity and "core" not in selected_owners:
+        raise ValueError("SVG parity selection requires the core owner")
+    core_selected = "core" in selected_owners
+    lanes = {
+        "feature_matrix": core_selected,
+        "github_action": "cli" in selected_owners,
+        "host_matrix": core_selected,
+        "parser_diff": svg_parity,
+        "shoal_stress": core_selected,
+        "theme_contracts": core_selected,
+    }
+    return _plan_document(
+        base=base,
+        head=head,
+        changes=[],
+        owners={name: name in selected_owners for name in OWNER_NAMES},
+        reasons={name: [reason] if name in selected_owners else [] for name in OWNER_NAMES},
+        svg_parity=svg_parity,
+        lanes=lanes,
+        fuzz_targets=list(FUZZ_TARGET_GROUPS) if "fuzz" in selected_owners else [],
+        merge_group=False,
+        fallback=False,
+        fallback_reason=None,
+        empty=False,
     )
 
 
@@ -793,16 +1081,40 @@ def _decode_and_validate_path(raw: bytes) -> str:
     return path
 
 
+def _is_non_runtime_crate_markdown(path: str) -> bool:
+    if not path.endswith(".md"):
+        return False
+    if path.startswith(("crates/merman/docs/rustdoc-src/", "crates/merman/docs/generated/")):
+        return False
+    if posixpath.basename(path) == "THIRD_PARTY_NOTICES.md":
+        return False
+    return path.startswith(("crates/", "vendor/"))
+
+
 def _requires_svg_parity(path: str) -> bool:
+    if _is_non_runtime_crate_markdown(path):
+        return False
     if path in _SVG_PARITY_EXACT_PATHS:
         return True
     if path.startswith("crates/") and "/benches/" in path:
         return False
-    if path.startswith(_SVG_PARITY_CRATE_PREFIXES + _SVG_PARITY_PREFIXES):
+    if path.startswith(_SVG_PARITY_PREFIXES):
         return True
+    for spec in _CRATE_SPECS:
+        if spec.svg_parity and path.startswith(spec.prefix):
+            return True
     return path.startswith("fixtures/") and not path.startswith(
         _SVG_PARITY_EXCLUDED_FIXTURE_PREFIXES
     )
+
+
+def _requires_parser_diff(path: str) -> bool:
+    if path in _PARSER_DIFF_EXACT_PATHS or path.startswith("tools/upstreams/"):
+        return True
+    for spec in _CRATE_SPECS:
+        if "parser_diff" in spec.lanes and path.startswith(spec.prefix):
+            return True
+    return False
 
 
 def _dependency_audit_owner(path: str) -> str | None:
@@ -816,142 +1128,211 @@ def _dependency_audit_owner(path: str) -> str | None:
     return None
 
 
-def _classify_path(path: str) -> tuple[frozenset[str], str, bool]:
-    workflow_paths = (
-        ".github/workflows/",
-        ".github/actions/",
-    )
-    if path.startswith(workflow_paths) or path in {
-        ".github/actionlint.yaml",
-        ".github/dependabot.yml",
-        ".github/zizmor.yml",
-        "scripts/ci_plan.py",
-        "scripts/test_ci_plan.py",
-    }:
-        return _ALL_OWNERS, f"workflow or classifier changed: {path}", True
-
-    if path in {"Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "dist-workspace.toml"}:
-        return _ALL_OWNERS, f"shared Rust authority changed: {path}", True
+def _classify_path(path: str) -> _PathDecision:
     filename = posixpath.basename(path)
-    if filename in {"README.md", "CHANGELOG.md"}:
-        for prefix, selected in _PACKAGE_DOCUMENT_OWNER_RULES:
-            if path.startswith(prefix):
-                return (
-                    frozenset(selected),
-                    f"package documentation changed: {path}",
-                    False,
-                )
-        return (
-            frozenset({"hygiene"}),
-            f"package documentation changed: {path}",
-            False,
+
+    # Tier 1: True orchestrator/shared-authority fallback triggers.
+    if path in {
+        ".github/workflows/ci.yml",
+        "scripts/ci_plan.py",
+        "Cargo.lock",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+    }:
+        return _PathDecision(_ALL_OWNERS, f"shared CI or Rust authority changed: {path}", broad=True)
+    if path.startswith(("capabilities/", "contracts/abi/")):
+        return _PathDecision(_ALL_OWNERS, f"shared contract schema changed: {path}", broad=True)
+
+    # Tier 2: Scoped GitHub metadata & single-owner workflow rules.
+    if path in {".github/actionlint.yaml", ".github/dependabot.yml", ".github/zizmor.yml"}:
+        return _PathDecision(frozenset({"hygiene", "workflow"}), f"workflow lint config changed: {path}")
+    if path.startswith(".github/workflows/"):
+        if rule := _WORKFLOW_OWNER_RULES.get(path):
+            owners, lanes, fuzz_groups = rule
+            return _PathDecision(
+                owners,
+                f"surface workflow changed: {path}",
+                lanes=lanes,
+                fuzz_groups=fuzz_groups,
+            )
+        if path.endswith(".yml"):
+            return _PathDecision(frozenset({"hygiene", "workflow"}), f"auxiliary workflow changed: {path}")
+        return _PathDecision(_ALL_OWNERS, f"unclassified workflow path changed: {path}", broad=True)
+
+    # Tier 3: Explicit non-runtime hygiene-only bucket.
+    if (
+        path in _HYGIENE_ONLY_EXACT_PATHS
+        or path.startswith(_HYGIENE_ONLY_PREFIXES)
+        or filename in {".gitignore", ".dockerignore", "README.md", "CHANGELOG.md"}
+        or _is_non_runtime_crate_markdown(path)
+    ):
+        return _PathDecision(frozenset({"hygiene"}), f"non-runtime metadata or documentation changed: {path}")
+
+    # Tier 4: Scoped single-surface top-level configs & legal policy.
+    if path == "Package.swift":
+        return _PathDecision(frozenset({"hygiene", "platform"}), f"Swift package manifest changed: {path}")
+    if path == "dist-workspace.toml":
+        return _PathDecision(frozenset({"cli", "hygiene"}), f"CLI distribution config changed: {path}")
+    if path.startswith("THIRD_PARTY_LICENSES/") or path in {
+        "LICENSE-APACHE",
+        "LICENSE-MIT",
+        "THIRD_PARTY_NOTICES.md",
+        "about.toml",
+        "deny.toml",
+    }:
+        return _PathDecision(
+            frozenset({"hygiene", "security"}),
+            f"legal or dependency policy changed: {path}",
         )
+
+    # Tier 5: Tree-sitter Mermaid & distribution surfaces.
     if path in {
         "distribution/tree-sitter-mermaid/tree-sitter-mermaid.wasm",
         "distribution/tree-sitter-mermaid/queries/portable/highlights.scm",
     }:
-        return (
+        return _PathDecision(
             frozenset({"grammar", "hygiene", "web"}),
             f"Browser Tree-sitter asset changed: {path}",
-            False,
         )
-
     if path.startswith("distribution/tree-sitter-mermaid/"):
         owners = {"grammar", "hygiene"}
-        if path == "distribution/tree-sitter-mermaid/Cargo.toml" or path.startswith(
-            (
-                "distribution/tree-sitter-mermaid/bindings/rust/",
-                "distribution/tree-sitter-mermaid/fuzz/corpus/",
-                "distribution/tree-sitter-mermaid/grammar/",
-                "distribution/tree-sitter-mermaid/src/",
+        fuzz_groups: set[str] = set()
+        if (
+            path == "distribution/tree-sitter-mermaid/Cargo.toml"
+            or path == "distribution/tree-sitter-mermaid/grammar.js"
+            or path.startswith(
+                (
+                    "distribution/tree-sitter-mermaid/bindings/rust/",
+                    "distribution/tree-sitter-mermaid/fuzz/corpus/",
+                    "distribution/tree-sitter-mermaid/grammar/",
+                    "distribution/tree-sitter-mermaid/src/",
+                )
             )
-        ) or path == "distribution/tree-sitter-mermaid/grammar.js":
+        ):
             owners.add("fuzz")
+            fuzz_groups.add("tree-sitter")
         if filename in {"package.json", "package-lock.json"}:
             owners.update({"npm", "security"})
         elif (
             filename == "Cargo.toml"
             or path.endswith("/LICENSE")
             or "/THIRD_PARTY_LICENSES/" in path
-            or path.endswith("/THIRD_PARTY_NOTICES.md")
             or path.startswith("distribution/tree-sitter-mermaid/metadata/provenance")
         ):
             owners.add("security")
-        return frozenset(owners), f"Tree-sitter Mermaid owner changed: {path}", False
-
+        return _PathDecision(
+            frozenset(owners),
+            f"Tree-sitter Mermaid owner changed: {path}",
+            fuzz_groups=frozenset(fuzz_groups),
+        )
     if path.startswith("distribution/arch/"):
-        return frozenset({"arch", "hygiene"}), f"Arch package changed: {path}", False
+        return _PathDecision(frozenset({"arch", "hygiene"}), f"Arch package changed: {path}")
     if path.startswith("distribution/sdk/"):
-        return (
+        return _PathDecision(
             frozenset({"core", "hygiene", "platform", "security"}),
             f"headless SDK distribution changed: {path}",
-            False,
+            lanes=frozenset({"host_matrix"}),
         )
-    if path.startswith(("distribution/container/", "distribution/github-action/")):
-        return frozenset({"cli", "hygiene"}), f"CLI distribution changed: {path}", False
+    if path.startswith("distribution/container/"):
+        return _PathDecision(frozenset({"cli", "hygiene"}), f"CLI container changed: {path}")
+    if path.startswith("distribution/github-action/"):
+        return _PathDecision(
+            frozenset({"cli", "hygiene"}),
+            f"CLI GitHub Action changed: {path}",
+            lanes=frozenset({"github_action"}),
+        )
     if path.startswith("distribution/typst/merman/"):
-        return frozenset({"hygiene", "typst"}), f"Typst package changed: {path}", False
+        return _PathDecision(frozenset({"hygiene", "typst"}), f"Typst package changed: {path}")
 
-    if path.startswith("capabilities/"):
-        return _ALL_OWNERS, f"shared capability schema changed: {path}", True
     if path == "schemas/theme-v2.schema.json":
-        return _CORE_OWNERS | {"web"}, f"native theme schema changed: {path}", False
-    if path == "crates/merman/Cargo.toml":
-        return (
-            frozenset({"core", "fuzz", "hygiene", "performance"}),
-            f"benchmark manifest changed: {path}",
-            False,
+        return _PathDecision(
+            _CORE_OWNERS | {"web"},
+            f"native theme schema changed: {path}",
+            lanes=frozenset({"theme_contracts"}),
         )
-    if path.startswith("crates/"):
-        if selected := _CRATE_EXACT_OWNER_RULES.get(path):
-            return selected, f"Rust tool consumer changed: {path}", False
-        for prefix, selected in _CRATE_OWNER_RULES:
-            if path.startswith(prefix):
-                owners = set(selected)
+
+    # Tier 6: Workspace crates (`crates/*` and `vendor/*`).
+    if path.startswith(("crates/", "vendor/")):
+        if exact := _CRATE_EXACT_OWNER_RULES.get(path):
+            owners, lanes = exact
+            fuzz_groups = frozenset({"ffi", "parse", "render"}) if "fuzz" in owners else frozenset()
+            return _PathDecision(
+                owners,
+                f"Rust crate authority changed: {path}",
+                lanes=lanes,
+                fuzz_groups=fuzz_groups,
+            )
+        for spec in _CRATE_SPECS:
+            if path.startswith(spec.prefix):
+                owners = set(spec.owners)
+                lanes = set(spec.lanes)
                 if "/benches/" in path:
                     owners.add("performance")
-                return frozenset(owners), f"Rust crate owner changed: {path}", False
-        return _ALL_OWNERS, f"unclassified Rust crate changed: {path}", True
+                if filename == "Cargo.toml" and "core" in owners:
+                    lanes.add("feature_matrix")
+                if path.startswith(_THEME_CONTRACT_PREFIXES):
+                    lanes.add("theme_contracts")
+                return _PathDecision(
+                    frozenset(owners),
+                    f"Rust crate owner changed: {path}",
+                    svg_parity=spec.svg_parity and "/benches/" not in path,
+                    lanes=frozenset(lanes),
+                    fuzz_groups=spec.fuzz_groups,
+                )
+        return _PathDecision(_ALL_OWNERS, f"unclassified Rust crate changed: {path}", broad=True)
+
+    # Tier 7: Fixtures, upstream tooling, and scripts.
     if path.startswith("fixtures/bindings/"):
-        return (
+        return _PathDecision(
             frozenset({"core", "hygiene", "node", "npm", "platform", "python", "web"}),
             f"binding fixture owner changed: {path}",
-            False,
+        )
+    if path.startswith("fixtures/_verification/shoal-stress/"):
+        return _PathDecision(
+            _CORE_OWNERS,
+            f"Shoal stress fixture changed: {path}",
+            lanes=frozenset({"shoal_stress"}),
         )
     if path.startswith("fixtures/"):
-        return _CORE_OWNERS, f"renderer fixture owner changed: {path}", False
+        return _PathDecision(_CORE_OWNERS, f"renderer fixture owner changed: {path}")
     if path.startswith("tools/upstreams/"):
-        return (
+        return _PathDecision(
             _ALL_OWNERS,
             f"upstream runtime authority changed: {path}",
-            False,
+            svg_parity=True,
+            lanes=_ALL_LANES,
+            fuzz_groups=_ALL_FUZZ_GROUPS,
         )
-    if selected := _SCRIPT_EXACT_OWNER_RULES.get(path):
-        return selected, f"owner script changed: {path}", False
+    if path.startswith("tools/mermaid-cli/"):
+        return _PathDecision(
+            frozenset({"core", "hygiene", "npm", "performance"}),
+            f"Mermaid reference CLI tool changed: {path}",
+            svg_parity=True,
+            lanes=frozenset({"parser_diff"}),
+        )
+    if exact_script := _SCRIPT_EXACT_OWNER_RULES.get(path):
+        owners, lanes, fuzz_groups = exact_script
+        return _PathDecision(
+            owners,
+            f"owner script changed: {path}",
+            lanes=lanes,
+            fuzz_groups=fuzz_groups,
+        )
     if path.startswith("scripts/"):
         if path.endswith(_NONCANONICAL_SCRIPT_SUFFIXES):
-            return _ALL_OWNERS, f"noncanonical repository script changed: {path}", True
+            return _PathDecision(_ALL_OWNERS, f"noncanonical repository script changed: {path}", broad=True)
         for prefix, selected in _SCRIPT_PREFIX_OWNER_RULES:
             if path.startswith(prefix):
-                return frozenset(selected), f"owner script changed: {path}", False
+                return _PathDecision(selected, f"owner script changed: {path}")
         if path.startswith(_HYGIENE_SCRIPT_PREFIXES):
-            return frozenset({"hygiene"}), f"repository hygiene script changed: {path}", False
-        return _ALL_OWNERS, f"unclassified repository script changed: {path}", True
+            return _PathDecision(frozenset({"hygiene"}), f"repository hygiene script changed: {path}")
+        return _PathDecision(_ALL_OWNERS, f"unclassified repository script changed: {path}", broad=True)
 
+    # Tier 8: Documentation, web/playground, bindings, fuzz, nix.
     if path == "docs/release/THIRD_PARTY_COMPONENTS.json":
-        return (
+        return _PathDecision(
             frozenset({"grammar", "hygiene", "security"}),
             f"Tree-sitter Mermaid legal authority changed: {path}",
-            False,
-        )
-
-    if path.startswith(
-        "playground/editor-artifact-receipt-v"
-    ) and path.endswith(".json"):
-        return (
-            frozenset({"hygiene", "web"}),
-            f"Web editor artifact receipt changed: {path}",
-            False,
         )
     if path.startswith("docs/"):
         owners = {"hygiene"}
@@ -961,120 +1342,99 @@ def _classify_path(path: str) -> tuple[frozenset[str], str, bool]:
             owners.add("security")
         elif path == "docs/release/WASM_SIZE_BUDGETS.json":
             owners.add("typst")
-        return frozenset(owners), f"documentation owner changed: {path}", False
+        return _PathDecision(frozenset(owners), f"documentation owner changed: {path}")
 
     if path in {
         "platforms/web/src/svg-safety-policy.ts",
         "tools/vscode-extension/src/preview-svg-safety-policy.ts",
     }:
-        return (
+        return _PathDecision(
             frozenset({"hygiene", "npm", "vscode", "web"}),
             f"shared SVG safety policy changed: {path}",
-            False,
         )
     if path == _PLAYGROUND_EXAMPLE_CATALOG_OUTPUT or path.startswith(
         _PLAYGROUND_EXAMPLE_CATALOG_INPUT_PREFIX
     ):
-        return (
+        return _PathDecision(
             _PLAYGROUND_EXAMPLE_CATALOG_OWNERS,
             f"Playground example catalog authority changed: {path}",
-            False,
         )
     if path in {
         "playground/src/generated/ascii-capabilities.ts",
         "playground/src/generated/mermaid-reference.ts",
     }:
-        return (
+        return _PathDecision(
             frozenset({"core", "hygiene", "npm", "web"}),
             f"generated Playground authority changed: {path}",
-            False,
         )
     if path in _GENERATED_CONTRACT_EXACT_RULES:
-        return (
-            frozenset(_GENERATED_CONTRACT_EXACT_RULES[path]),
+        return _PathDecision(
+            _GENERATED_CONTRACT_EXACT_RULES[path],
             f"generated binding contract changed: {path}",
-            False,
         )
     for prefix, configured_owners in _GENERATED_CONTRACT_PREFIX_RULES:
         if path.startswith(prefix):
-            return (
-                frozenset(configured_owners),
-                f"generated binding contract changed: {path}",
-                False,
-            )
+            return _PathDecision(configured_owners, f"generated binding contract changed: {path}")
     if path.startswith(("platforms/web/", "playground/")):
-        return frozenset({"hygiene", "npm", "web"}), f"web owner changed: {path}", False
-    if path.startswith(("platforms/node/", "packages/node")):
-        return (
+        return _PathDecision(frozenset({"hygiene", "npm", "web"}), f"web owner changed: {path}")
+    if path.startswith("platforms/node/"):
+        return _PathDecision(
             frozenset({"core", "hygiene", "node", "npm", "security"}),
             f"Node owner changed: {path}",
-            False,
         )
     if path.startswith("contracts/editor-language/"):
-        return (
+        return _PathDecision(
             frozenset({"hygiene", "npm", "vscode", "web"}),
             f"shared editor language authority changed: {path}",
-            False,
         )
     if path.startswith("tools/vscode-extension/"):
-        return frozenset({"hygiene", "npm", "vscode"}), f"VS Code owner changed: {path}", False
+        return _PathDecision(frozenset({"hygiene", "npm", "vscode"}), f"VS Code owner changed: {path}")
     if path.startswith("tools/audit/"):
-        return _CORE_OWNERS, f"Shoal SVG audit tool changed: {path}", False
+        return _PathDecision(
+            _CORE_OWNERS,
+            f"Shoal SVG audit tool changed: {path}",
+            lanes=frozenset({"shoal_stress"}),
+        )
     if path.startswith("tools/bench/"):
-        return (
+        return _PathDecision(
             frozenset({"core", "hygiene", "performance"}),
             f"performance owner changed: {path}",
-            False,
         )
     if path.startswith("platforms/python/"):
         owners = {"hygiene", "python"}
         if filename in {"Cargo.lock", "Cargo.toml"} or "/legal/" in path:
             owners.add("security")
-        return frozenset(owners), f"Python owner changed: {path}", False
+        return _PathDecision(frozenset(owners), f"Python owner changed: {path}")
     if path.startswith("platforms/wasi/"):
-        return (
+        return _PathDecision(
             frozenset({"core", "hygiene", "platform", "security"}),
             f"WASI SDK owner changed: {path}",
-            False,
         )
     if path.startswith(("platforms/android/", "platforms/apple/", "platforms/flutter/", "platforms/ios/")):
-        return frozenset({"hygiene", "platform"}), f"native platform owner changed: {path}", False
+        return _PathDecision(frozenset({"hygiene", "platform"}), f"native platform owner changed: {path}")
     if path.startswith("fuzz/"):
-        return (
+        return _PathDecision(
             frozenset({"core", "fuzz", "hygiene", "security"}),
             f"fuzz owner changed: {path}",
-            False,
+            fuzz_groups=_ALL_FUZZ_GROUPS,
         )
     if path.startswith(("nix/", "distribution/cli/")) or path in {
         "default.nix",
         "flake.lock",
         "flake.nix",
     }:
-        return frozenset({"cli", "hygiene"}), f"CLI package owner changed: {path}", False
-    if path.startswith("contracts/abi/") or path == "Package.swift":
-        return _ALL_OWNERS, f"shared package surface changed: {path}", True
-    if path.startswith(("tools/mermaid-cli/", "tools/debug/", "tools/preview/")):
-        return _ALL_OWNERS, f"shared tool changed: {path}", True
+        return _PathDecision(frozenset({"cli", "hygiene"}), f"CLI package owner changed: {path}")
 
-    if path in {"CONTEXT.md", "AGENTS.md", ".agents"}:
-        return frozenset({"hygiene"}), f"repository documentation changed: {path}", False
-    if path.startswith(".agents/"):
-        return frozenset({"hygiene"}), f"agent documentation changed: {path}", False
-    if path.startswith("assets/"):
-        return frozenset({"hygiene", "web"}), f"user-facing asset changed: {path}", False
-    if path.startswith("THIRD_PARTY_LICENSES/") or path in {
-        "LICENSE-APACHE",
-        "LICENSE-MIT",
-        "THIRD_PARTY_NOTICES.md",
-        "about.toml",
-        "deny.toml",
-    }:
-        return _ALL_OWNERS, f"shared legal or dependency policy changed: {path}", True
-
-    return _ALL_OWNERS, f"unclassified path changed: {path}", True
+    return _PathDecision(_ALL_OWNERS, f"unclassified path changed: {path}", broad=True)
 
 
-def _fallback_plan(base: str, head: str, reason: str) -> dict[str, Any]:
+def _fallback_plan(
+    base: str,
+    head: str,
+    reason: str,
+    *,
+    merge_group: bool = False,
+) -> dict[str, Any]:
     return _plan_document(
         base=base,
         head=head,
@@ -1082,6 +1442,9 @@ def _fallback_plan(base: str, head: str, reason: str) -> dict[str, Any]:
         owners={name: True for name in OWNER_NAMES},
         reasons={name: [reason] for name in OWNER_NAMES},
         svg_parity=True,
+        lanes={name: True for name in LANE_NAMES},
+        fuzz_targets=list(FUZZ_TARGET_GROUPS),
+        merge_group=merge_group,
         fallback=True,
         fallback_reason=reason,
         empty=False,
@@ -1096,21 +1459,27 @@ def _plan_document(
     owners: dict[str, bool],
     reasons: dict[str, list[str]],
     svg_parity: bool,
+    lanes: dict[str, bool],
+    fuzz_targets: list[str],
+    merge_group: bool,
     fallback: bool,
     fallback_reason: str | None,
     empty: bool,
 ) -> dict[str, Any]:
     return {
-        "schema_version": 2,
+        "schema_version": PLAN_SCHEMA_VERSION,
         "base": base,
         "head": head,
         "empty": empty,
         "fallback": fallback,
         "fallback_reason": fallback_reason,
+        "merge_group": merge_group,
         "changes": changes,
         "owners": owners,
         "reasons": {name: sorted(set(reasons[name])) for name in OWNER_NAMES},
         "svg_parity": svg_parity,
+        "lanes": {name: lanes[name] for name in LANE_NAMES},
+        "fuzz_targets": sorted(set(fuzz_targets)),
     }
 
 
@@ -1123,7 +1492,10 @@ def _validate_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
         "empty",
         "fallback",
         "fallback_reason",
+        "fuzz_targets",
         "head",
+        "lanes",
+        "merge_group",
         "owners",
         "reasons",
         "schema_version",
@@ -1132,12 +1504,12 @@ def _validate_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
     if (
         set(plan) != required_keys
         or type(plan.get("schema_version")) is not int
-        or plan["schema_version"] != 2
+        or plan["schema_version"] != PLAN_SCHEMA_VERSION
     ):
         raise GateError("planner output has an invalid schema")
     for field in ("base", "head"):
         revision = plan[field]
-        if not isinstance(revision, str) or _GIT_OBJECT_ID.fullmatch(revision) is None:
+        if not isinstance(revision, str) or re.fullmatch(r"[0-9a-f]{40}", revision) is None:
             raise GateError(f"planner {field} must be a full Git object ID")
 
     changes = plan["changes"]
@@ -1190,12 +1562,44 @@ def _validate_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
             raise GateError(f"planner owner {owner} has invalid reasons")
         if owners[owner] and not reasons[owner]:
             raise GateError(f"selected planner owner {owner} has no reason")
+
     svg_parity = plan["svg_parity"]
     if not isinstance(svg_parity, bool):
         raise GateError("planner SVG parity selector must be boolean")
     if svg_parity and not owners["core"]:
         raise GateError("selected SVG parity requires the core owner")
-    if not isinstance(plan["empty"], bool) or not isinstance(plan["fallback"], bool):
+
+    lanes = plan["lanes"]
+    if not isinstance(lanes, Mapping) or set(lanes) != _ALL_LANES:
+        raise GateError("planner output has an incomplete lane map")
+    for lane in LANE_NAMES:
+        if not isinstance(lanes[lane], bool):
+            raise GateError(f"planner lane {lane} is not boolean")
+    if lanes["parser_diff"] and not svg_parity:
+        raise GateError("selected parser_diff lane requires svg_parity")
+    for lane in _CORE_LANES:
+        if lanes[lane] and not owners["core"]:
+            raise GateError(f"selected {lane} lane requires the core owner")
+    if lanes["github_action"] and not owners["cli"]:
+        raise GateError("selected github_action lane requires the cli owner")
+
+    fuzz_targets = plan["fuzz_targets"]
+    if not isinstance(fuzz_targets, list) or not all(
+        isinstance(group, str) and group in _ALL_FUZZ_GROUPS for group in fuzz_targets
+    ):
+        raise GateError("planner fuzz_targets must list valid fuzz target groups")
+    if fuzz_targets != sorted(set(fuzz_targets)):
+        raise GateError("planner fuzz_targets must be sorted and unique")
+    if owners["fuzz"] and not fuzz_targets:
+        raise GateError("selected fuzz owner must include at least one fuzz target group")
+    if not owners["fuzz"] and fuzz_targets:
+        raise GateError("unselected fuzz owner cannot include fuzz target groups")
+
+    if (
+        not isinstance(plan["empty"], bool)
+        or not isinstance(plan["fallback"], bool)
+        or not isinstance(plan["merge_group"], bool)
+    ):
         raise GateError("planner flags must be boolean")
     fallback_reason = plan["fallback_reason"]
     if plan["fallback"]:
@@ -1203,14 +1607,14 @@ def _validate_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
             raise GateError("fallback planner output must include a reason")
         if not all(owners.values()):
             raise GateError("fallback planner output must select every owner")
+        if not svg_parity or not all(lanes.values()) or fuzz_targets != list(FUZZ_TARGET_GROUPS):
+            raise GateError("fallback planner output must select every lane and fuzz group")
         if any(fallback_reason not in reasons[owner] for owner in OWNER_NAMES):
             raise GateError("fallback planner reason must explain every selected owner")
     elif fallback_reason is not None:
         raise GateError("non-fallback planner output cannot include a fallback reason")
-    if plan["empty"] and any(owners.values()):
-        raise GateError("an empty plan cannot select owner jobs")
-    if plan["empty"] and svg_parity:
-        raise GateError("an empty plan cannot select SVG parity")
+    if plan["empty"] and (any(owners.values()) or svg_parity or any(lanes.values()) or fuzz_targets):
+        raise GateError("an empty plan cannot select owners, lanes, or fuzz targets")
     if plan["empty"] and changes:
         raise GateError("an empty plan cannot include changes")
     if plan["empty"] and plan["fallback"]:
@@ -1225,12 +1629,16 @@ def _validate_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
             ],
             base=plan["base"],
             head=plan["head"],
+            merge_group=plan["merge_group"],
         )
         for field in (
             "changes",
             "empty",
             "fallback",
             "fallback_reason",
+            "fuzz_targets",
+            "lanes",
+            "merge_group",
             "owners",
             "reasons",
             "svg_parity",
@@ -1244,10 +1652,20 @@ def _compact_json(document: Any) -> str:
     return json.dumps(document, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
 
 
+def _format_fuzz_targets_output(fuzz_targets: Sequence[str]) -> str:
+    if not fuzz_targets:
+        return ""
+    if set(fuzz_targets) == _ALL_FUZZ_GROUPS:
+        return "all"
+    return ",".join(fuzz_targets)
+
+
 def _write_github_outputs(path: Path, plan: Mapping[str, Any]) -> None:
     lines = [f"owners={_compact_json(plan['owners'])}"]
     lines.extend(f"{owner}={str(plan['owners'][owner]).lower()}" for owner in OWNER_NAMES)
     lines.append(f"svg_parity={str(plan['svg_parity']).lower()}")
+    lines.extend(f"{lane}={str(plan['lanes'][lane]).lower()}" for lane in LANE_NAMES)
+    lines.append(f"fuzz_targets={_format_fuzz_targets_output(plan['fuzz_targets'])}")
     with path.open("a", encoding="utf-8", newline="\n") as output:
         output.write("\n".join(lines) + "\n")
 
@@ -1263,12 +1681,22 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    plan_parser = subparsers.add_parser("plan", help="select CI owners")
+    plan_parser = subparsers.add_parser("plan", help="select CI owners and sub-lanes")
     plan_parser.add_argument("--base", required=True)
     plan_parser.add_argument("--head", required=True)
     plan_parser.add_argument("--repository", type=Path, default=Path.cwd())
-    plan_parser.add_argument("--push-event", type=Path, help="GitHub push event payload")
     plan_parser.add_argument("--select-all", action="store_true")
+    plan_parser.add_argument("--push-event", type=Path, help="GitHub push event payload for --push-full")
+    plan_parser.add_argument(
+        "--push-full",
+        action="store_true",
+        help="select all live code owners and lanes for main push while gating external release-snapshot checks by diff",
+    )
+    plan_parser.add_argument(
+        "--merge-group",
+        action="store_true",
+        help="enable full core host/feature/theme lanes whenever core is selected in a merge queue",
+    )
     plan_parser.add_argument(
         "--select-svg-parity",
         action="store_true",
@@ -1293,16 +1721,24 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Iterable[str] | None = None) -> int:
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
     if args.command == "plan":
-        if args.select_all and args.select_owner:
-            raise SystemExit("--select-all and --select-owner are mutually exclusive")
+        explicit_modes = sum(
+            [bool(args.select_all), bool(args.push_full), bool(args.select_owner)]
+        )
+        if explicit_modes > 1:
+            raise SystemExit("--select-all, --push-full, and --select-owner are mutually exclusive")
         if args.select_svg_parity and not (args.select_all or args.select_owner):
-            raise SystemExit("--select-svg-parity requires an explicit owner lifecycle")
-        if args.push_event is not None:
-            if args.select_all or args.select_owner:
-                raise SystemExit("--push-event is mutually exclusive with explicit owner selection")
-            plan = plan_push(args.repository, args.base, args.head, event_path=args.push_event)
-        elif args.select_all:
+            raise SystemExit("--select-svg-parity requires --select-all or --select-owner")
+        if args.merge_group and explicit_modes > 0:
+            raise SystemExit("--merge-group applies only to diff-based planning")
+        if args.push_event is not None and not args.push_full:
+            raise SystemExit("--push-event requires --push-full")
+        if args.select_all:
             plan = plan_all(base=args.base, head=args.head, reason=args.reason)
+        elif args.push_full:
+            plan = plan_push_full(
+                args.repository, base=args.base, head=args.head, reason=args.reason,
+                event_path=args.push_event,
+            )
         elif args.select_owner:
             plan = plan_selected(
                 base=args.base,
@@ -1312,7 +1748,9 @@ def main(argv: Iterable[str] | None = None) -> int:
                 svg_parity=args.select_svg_parity,
             )
         else:
-            plan = plan_repository_diff(args.repository, args.base, args.head)
+            plan = plan_repository_diff(
+                args.repository, args.base, args.head, merge_group=args.merge_group
+            )
         try:
             plan = _validate_plan(plan)
         except GateError as exc:

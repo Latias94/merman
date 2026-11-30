@@ -20,37 +20,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  cargo-audit:
-    name: cargo-audit
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.0
-
-      - name: Install cargo-audit
-        uses: taiki-e/install-action@v2.90.6
-        with:
-          tool: cargo-audit@0.22.2
-
-      - name: Audit tracked Cargo locks
-        run: python3 scripts/audit_plan.py --run cargo
-
   cargo-dependency-policy:
-    name: cargo-deny dependency policy
+    name: cargo-audit and cargo-deny policy
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Install Rust toolchain
+        id: rust-toolchain
         uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          cache-targets: false
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2.90.6
@@ -84,3 +70,14 @@ jobs:
 
       - name: Verify checked-in Rust dependency notices
         run: python3 scripts/generate-rust-license-report.py --check
+
+      - name: Install cargo-audit
+        id: install-cargo-audit
+        if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}
+        uses: taiki-e/install-action@v2.90.6
+        with:
+          tool: cargo-audit@0.22.2
+
+      - name: Audit every tracked Cargo lockfile
+        if: ${{ !cancelled() && steps.install-cargo-audit.outcome == 'success' }}
+        run: python3 scripts/audit_plan.py --run cargo

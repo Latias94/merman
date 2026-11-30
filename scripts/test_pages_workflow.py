@@ -90,6 +90,10 @@ class PagesWorkflowTests(unittest.TestCase):
         tools = workflow_job(text, "size-tool")
         for job in (web, tools):
             self.assertNotIn("needs:", job)
+            self.assertIn("cache-targets: false", job)
+            self.assertIn("mozilla-actions/sccache-action@", job)
+            self.assertIn('SCCACHE_GHA_ENABLED: "true"', job)
+            self.assertIn("RUSTC_WRAPPER: sccache", job)
         self.assertIn("shared-key: pages-web-wasm", web)
         self.assertIn("shared-key: pages-web-size-tool", tools)
         self.assertIn("CARGO_INCREMENTAL: '0'", tools)
@@ -130,13 +134,18 @@ class PagesWorkflowTests(unittest.TestCase):
 
     def test_web_build_and_playground_provenance_use_the_same_wasm_pack(self) -> None:
         text = PAGES.read_text(encoding="utf-8")
+        installer_refs = []
         for job in ("web-package", "build"):
             with self.subTest(job=job):
                 steps = workflow_job(text, job).split("\n      - name: ")
                 install = next(step for step in steps if step.startswith("Install wasm-pack\n"))
-                self.assertRegex(install, r"uses: taiki-e/install-action@[0-9a-f]{40}")
+                installer = next(line.strip() for line in install.splitlines() if "uses: " in line)
+                ref = installer.split(" #", 1)[0]
+                self.assertRegex(ref, r"^uses: taiki-e/install-action@[0-9a-f]{40}$")
+                installer_refs.append(ref)
                 self.assertIn("tool: wasm-pack@0.15.1", install)
-                self.assertNotIn("cargo install wasm-pack", install)
+        self.assertEqual(len(set(installer_refs)), 1)
+        self.assertNotIn("cargo install wasm-pack", text)
 
     def test_playground_assembles_shoal_after_qualifying_standard_packages(self) -> None:
         text = PAGES.read_text(encoding="utf-8")
@@ -169,6 +178,15 @@ class PagesWorkflowTests(unittest.TestCase):
             browser.index("npm ci --prefix platforms/web"),
             browser.index("npm run test:browser:chromium:desktop:built"),
         )
+
+    def test_playwright_browser_cache_is_ci_only_and_keyed_by_the_browser_lock(self) -> None:
+        browser = workflow_job(PAGES.read_text(encoding="utf-8"), "build")
+        cache_name = "- name: Cache Playwright browsers (CI)\n"
+        cache = browser.split(cache_name, 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("if: inputs.ci_only == true", cache)
+        self.assertIn("path: ~/.cache/ms-playwright", cache)
+        self.assertIn("hashFiles('playground/tests/package-lock.json')", cache)
+        self.assertLess(browser.index(cache_name), browser.index("- name: Install playground browsers"))
 
     def test_partial_reruns_download_the_successful_producers_artifact_ids(self) -> None:
         text = PAGES.read_text(encoding="utf-8")

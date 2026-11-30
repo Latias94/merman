@@ -24,6 +24,10 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+    env:
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -38,6 +42,12 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: pages-web-wasm
+          cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Setup Node
         uses: actions/setup-node@v7.1.0
@@ -86,6 +96,8 @@ jobs:
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_RELEASE_DEBUG: '0'
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -98,6 +110,12 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: pages-web-size-tool
+          cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Build optimized size tool
         if: github.event_name == 'pull_request' || inputs.ci_only == true
@@ -223,6 +241,13 @@ jobs:
 
       - name: Verify playground dependency boundaries
         run: npm run verify:dependencies --prefix playground
+
+      - name: Cache Playwright browsers (CI)
+        if: inputs.ci_only == true
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-all-${{ runner.os }}-${{ hashFiles('playground/tests/package-lock.json') }}
 
       - name: Install playground browsers
         run: npm run install:browsers --prefix playground/tests

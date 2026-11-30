@@ -184,6 +184,47 @@ class NativeSdkRecipeTests(unittest.TestCase):
             ]
         )
 
+    def test_android_targets_subset_forwards_only_selected_slices_and_rejects_unknown(self) -> None:
+        with (
+            mock.patch.object(
+                verify_platform_bindings,
+                "android_jni_libs_ready",
+                return_value=False,
+            ),
+            mock.patch.object(verify_platform_bindings, "run") as run,
+        ):
+            verify_platform_bindings.ensure_android_native_slices(
+                "/opt/android-ndk",
+                ["x86_64-linux-android"],
+            )
+
+        command = run.call_args.args[0]
+        targets_index = command.index("--targets")
+        self.assertEqual(command[targets_index + 1 :], ["x86_64-linux-android"])
+
+        with (
+            mock.patch.object(
+                verify_platform_bindings,
+                "ensure_android_native_slices",
+            ) as ensure_slices,
+            mock.patch.object(
+                verify_platform_bindings,
+                "resolve_gradle_command",
+                return_value="gradle",
+            ),
+            mock.patch.object(verify_platform_bindings, "run"),
+        ):
+            verify_platform_bindings.run_android_instrumentation_smoke(
+                None,
+                "/opt/android-ndk",
+                ["x86_64-linux-android"],
+            )
+
+        ensure_slices.assert_called_once_with("/opt/android-ndk", ["x86_64-linux-android"])
+
+        with self.assertRaisesRegex(RuntimeError, "does not declare Android target"):
+            verify_platform_bindings.resolve_android_targets(["armv7-linux-androideabi"])
+
 
 class GeneratedBindingFreshnessTests(unittest.TestCase):
     def test_flutter_binding_must_be_tracked_before_freshness_comparison(

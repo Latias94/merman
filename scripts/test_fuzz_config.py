@@ -96,10 +96,14 @@ class FuzzConfigTests(unittest.TestCase):
         self.assertIn("ci_only:", call)
         self.assertIn("type: boolean", call)
         self.assertIn("default: false", call)
+        self.assertIn("targets:", call)
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        self.assertIn("ci_only: true", workflow_job(ci, "fuzz-owner"))
+        fuzz_caller = workflow_job(ci, "fuzz-owner")
+        self.assertIn("ci_only: true", fuzz_caller)
+        self.assertIn("targets: ${{ needs.ci-plan.outputs.fuzz_targets }}", fuzz_caller)
         step = workflow_named_step("Select bounded target and budget")
         self.assertIn("FUZZ_EVENT_NAME: ${{ inputs.ci_only && 'workflow_call' || github.event_name }}", step)
+        self.assertIn("CALL_TARGETS: ${{ inputs.targets }}", step)
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires a native POSIX shell")
     def test_plan_shell_preserves_ci_schedule_and_manual_budgets(self) -> None:
@@ -108,29 +112,51 @@ class FuzzConfigTests(unittest.TestCase):
         job = workflow_job(FUZZ_WORKFLOW.read_text(encoding="utf-8"), "resolve-fuzz-plan")
         script = textwrap.dedent(job.split("        run: |\n", 1)[1])
         cases = (
-            ("workflow_call", "", "", "regression", set(fuzz_bins())),
-            ("schedule", "", "", "scheduled", set(fuzz_bins())),
-            ("workflow_dispatch", "all", "extended", "extended", set(fuzz_bins())),
-            ("workflow_dispatch", "all", "long", "long", set(fuzz_bins())),
+            ("workflow_call", "", "", "", "regression", set(fuzz_bins())),
+            ("workflow_call", "all", "", "", "regression", set(fuzz_bins())),
+            ("workflow_call", "ffi,render,svg", "", "", "regression", {"ffi_api", "render_mermaid", "svg_pipeline"}),
+            ("workflow_call", "tree-sitter", "", "", "regression", {"tree_sitter_mermaid_parse", "tree_sitter_mermaid_edits", "tree_sitter_mermaid_scanner"}),
+            (
+                "workflow_call", "ffi,tree-sitter,ffi_api,tree_sitter_mermaid_parse", "", "", "regression",
+                {"ffi_api", "tree_sitter_mermaid_parse", "tree_sitter_mermaid_edits", "tree_sitter_mermaid_scanner"},
+            ),
+            ("workflow_call", "ffi", "", "", "regression", {"ffi_api"}),
+            ("schedule", "", "", "", "scheduled", set(fuzz_bins())),
+            ("workflow_dispatch", "", "all", "extended", "extended", set(fuzz_bins())),
+            ("workflow_dispatch", "", "all", "long", "long", set(fuzz_bins())),
             *(
-                ("workflow_dispatch", target, "smoke", "smoke", {target})
+                ("workflow_dispatch", "", target, "smoke", "smoke", {target})
                 for target in fuzz_bins()
             ),
         )
-        for event, target, preset, profile, targets in cases:
-            with self.subTest(event=event, target=target, preset=preset), tempfile.TemporaryDirectory() as temporary:
+        for event, call_targets, target, preset, profile, targets in cases:
+            with self.subTest(event=event, call_targets=call_targets, target=target, preset=preset), tempfile.TemporaryDirectory() as temporary:
                 output = Path(temporary) / "outputs"
-                env = {**os.environ, "FUZZ_EVENT_NAME": event, "DISPATCH_TARGET": target,
-                       "DISPATCH_PRESET": preset, "GITHUB_OUTPUT": str(output)}
+                env = {**os.environ, "FUZZ_EVENT_NAME": event, "CALL_TARGETS": call_targets,
+                       "DISPATCH_TARGET": target, "DISPATCH_PRESET": preset, "GITHUB_OUTPUT": str(output)}
                 result = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env,
                                         capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 values = dict(line.split("=", 1) for line in output.read_text().splitlines())
                 self.assertEqual(values["profile"], profile)
                 rows = json.loads(values["matrix"])["include"]
-                self.assertEqual({row["target"] for row in rows}, targets)
-                for row in rows:
-                    self.assertEqual(row, workflow_fuzz_targets()[row["target"]])
+                expected_catalog = workflow_fuzz_targets()
+                if profile == "regression":
+                    grouped = {"merman": [], "tree-sitter": []}
+                    for name, entry in expected_catalog.items():
+                        if name in targets:
+                            label = "tree-sitter" if name.startswith("tree_sitter_mermaid_") else "merman"
+                            grouped[label].append(entry)
+                    self.assertEqual(rows, [
+                        {"label": label, "items": items} for label, items in grouped.items() if items
+                    ])
+                else:
+                    self.assertEqual({row["target"] for row in rows}, targets)
+                    for row in rows:
+                        expected = expected_catalog[row["target"]]
+                        for key, value in expected.items():
+                            self.assertEqual(row[key], value)
+                        self.assertEqual(row["items"], [expected])
 
     def test_workflow_installs_declared_nightly_with_rustup(self) -> None:
         install_step = workflow_named_step("Install Rust nightly")
@@ -193,7 +219,7 @@ class FuzzConfigTests(unittest.TestCase):
         )
         self.assertIn('case "$DISPATCH_PRESET" in', run)
         self.assertIn("smoke|extended|long)", run)
-        self.assertIn('case "$selected_targets" in', run)
+        self.assertIn('case "$group" in', run)
 
     def test_budget_and_result_classification_keep_harness_panics_distinct(self) -> None:
         text = FUZZ_WORKFLOW.read_text(encoding="utf-8")
@@ -264,12 +290,14 @@ class FuzzConfigTests(unittest.TestCase):
         })
 
     def test_matrix_checks_and_sanitizer_runs_use_the_same_recipe(self) -> None:
-        check = workflow_named_step("Check fuzz workspace lockfile")
-        self.assertIn('--manifest-path fuzz/Cargo.toml', check)
-        self.assertIn("--locked", check)
-        self.assertIn('--bin "${{ matrix.target }}"', check)
+        from scripts.test_release_workflow_security import workflow_job
+
+        libfuzzer = workflow_job(FUZZ_WORKFLOW.read_text(encoding="utf-8"), "libfuzzer")
+        self.assertNotIn("dtolnay/rust-toolchain", libfuzzer)
+        self.assertIn("Swatinem/rust-cache@", libfuzzer)
+        self.assertIn("cache-targets: false", libfuzzer)
+        self.assertIn("mozilla-actions/sccache-action@", libfuzzer)
         for name in (
-            "Check fuzz workspace lockfile",
             "Build libFuzzer harness",
             "Run committed regression inputs",
             "Run bounded randomized libFuzzer discovery",
@@ -277,9 +305,8 @@ class FuzzConfigTests(unittest.TestCase):
             with self.subTest(step=name):
                 step = workflow_named_step(name)
                 self.assertIn("--no-default-features", step)
-                self.assertIn('--features "${{ matrix.features }}"', step)
-                if name != "Check fuzz workspace lockfile":
-                    self.assertIn("--sanitizer address", step)
+                self.assertIn("--features ", step)
+                self.assertIn("--sanitizer address", step)
 
     def test_complete_locked_coverage_has_one_independent_owner(self) -> None:
         from scripts.test_release_workflow_security import workflow_job
@@ -298,17 +325,25 @@ class FuzzConfigTests(unittest.TestCase):
         self.assertNotIn("max-parallel: 1", harness)
         self.assertIn("fail-fast: false", harness)
 
-    def test_sanitizer_matrix_installs_a_pinned_cargo_fuzz_binary(self) -> None:
+    def test_sanitizer_matrix_installs_a_pinned_cargo_fuzz_binary_without_an_executable_cache(self) -> None:
+        from scripts.test_release_workflow_security import workflow_job
+
         workflow = FUZZ_WORKFLOW.read_text(encoding="utf-8")
+        libfuzzer = workflow_job(workflow, "libfuzzer")
         step = workflow_named_step("Install cargo-fuzz")
+        self.assertIn("cache-bin: false", libfuzzer)
+        self.assertNotIn("path: ~/.cargo/bin/cargo-fuzz", libfuzzer)
+        self.assertNotIn("if:", step)
         self.assertRegex(workflow, r"(?m)^  CARGO_FUZZ_LINUX_X64_SHA256: [0-9a-f]{64}$")
+        self.assertIn("set -euo pipefail", step)
         self.assertIn('x86_64-unknown-linux-musl.tar.gz"', step)
         self.assertIn("--proto '=https' --tlsv1.2", step)
         self.assertIn("https://github.com/rust-fuzz/cargo-fuzz/releases/download/", step)
-        self.assertLess(step.index('"$CARGO_FUZZ_LINUX_X64_SHA256"'), step.index("tar -xOzf"))
+        self.assertIn('"$CARGO_FUZZ_LINUX_X64_SHA256" "$archive" | sha256sum --check', step)
+        self.assertLess(step.index("sha256sum --check"), step.index("tar -xOzf"))
         self.assertLess(step.index("sha256sum --check"), step.index("cargo fuzz --version"))
         self.assertLess(step.index("sha256sum --check"), step.index('>> "$GITHUB_PATH"'))
-        self.assertNotIn("cargo install cargo-fuzz", workflow)
+        self.assertNotIn("install cargo-fuzz", workflow)
 
     def test_tree_sitter_parse_lane_uses_all_family_seeds(self) -> None:
         targets = workflow_fuzz_targets()

@@ -257,10 +257,66 @@ class InstalledPackageFlowTests(unittest.TestCase):
         report, _ = apple_qualify.qualify_package(repo_root=apple_qualify.REPO_ROOT,
             package_dir=self.package, work_dir=self.root / "installed", version="0.9.3", simulator=True)
         self.assertEqual(report["simulator_runtime"], "passed")
+        self.assertEqual(report["device_build"], "passed")
         builds = [command for command, _ in self.calls if command[:2] == ["swift", "build"]]
         self.assertTrue(any("arm64-apple-ios14.0" in command for command in builds))
         self.assertTrue(any("arm64-apple-ios14.0-simulator" in command for command in builds))
         self.assertTrue(any(command[2:4] == ["spawn", "task-simulator"] for command, _ in self.calls))
+
+    def test_swift_build_jobs_defaults_unthrottled_and_honors_env_override(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MERMAN_APPLE_SWIFT_JOBS", None)
+            apple_qualify.compile_consumer(self.package, self.source, self.root / "default-jobs")
+        default_build = [command for command, _ in self.calls if command[:2] == ["swift", "build"]][0]
+        self.assertNotIn("--jobs", default_build)
+
+        self.calls.clear()
+        with mock.patch.dict(os.environ, {"MERMAN_APPLE_SWIFT_JOBS": "4"}):
+            apple_qualify.compile_consumer(self.package, self.source, self.root / "custom-jobs")
+        custom_build = [command for command, _ in self.calls if command[:2] == ["swift", "build"]][0]
+        self.assertEqual(custom_build[custom_build.index("--jobs") + 1], "4")
+
+        for invalid in ("0", "-2", "many"):
+            with self.subTest(invalid=invalid), mock.patch.dict(os.environ, {"MERMAN_APPLE_SWIFT_JOBS": invalid}):
+                with self.assertRaisesRegex(ValueError, "MERMAN_APPLE_SWIFT_JOBS"):
+                    apple_qualify.compile_consumer(self.package, self.source, self.root / f"invalid-{invalid}")
+
+    def test_skip_device_build_runs_macos_and_simulator_and_rejects_remote_or_compare(self):
+        report, _ = apple_qualify.qualify_package(
+            repo_root=apple_qualify.REPO_ROOT,
+            package_dir=self.package,
+            work_dir=self.root / "smoke-qualify",
+            version="0.9.3",
+            simulator=True,
+            skip_device_build=True,
+        )
+        self.assertEqual(report["device_build"], "skipped-pr-smoke")
+        self.assertEqual(report["simulator_runtime"], "passed")
+        builds = [command for command, _ in self.calls if command[:2] == ["swift", "build"]]
+        self.assertFalse(any("arm64-apple-ios14.0" in command for command in builds))
+        self.assertTrue(any("arm64-apple-ios14.0-simulator" in command for command in builds))
+        self.assertTrue(any(command[2:4] == ["spawn", "task-simulator"] for command, _ in self.calls))
+
+        self.remote_fixture()
+        self.calls.clear()
+        for extra in (
+            ["--compare-original"],
+            ["--remote-package-url", self.remote_url, "--remote-package-revision", self.remote_revision],
+        ):
+            work = self.root / f"reject-skip-{len(extra)}"
+            argv = [
+                "apple_qualify.py",
+                "--package-archive", str(self.remote_archive()),
+                "--work-dir", str(work),
+                "--version", "0.9.3",
+                "--skip-device-build",
+                *extra,
+            ]
+            with self.subTest(extra=extra), mock.patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    apple_qualify.main()
+            self.assertFalse(work.exists())
+        self.assertEqual(self.calls, [])
 
     def test_simulator_timeout_attempts_bounded_owned_cleanup(self):
         for failure in ("bootstatus", "spawn"):

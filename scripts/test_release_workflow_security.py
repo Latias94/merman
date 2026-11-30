@@ -528,7 +528,7 @@ class WorkflowSecurityBoundaries(unittest.TestCase):
         self.assertNotIn("needs: [validate-inputs, editor-language-contract]", package)
         self.assertIn("verify-editor-language-contract", workflow_job(read(WORKFLOW_ROOT / "vscode-extension.yml"), "editor-language-contract"))
         for job in (package, workflow_job(read(WORKFLOW_ROOT / "release-preflight.yml"), "vscode-extension-dry-run")):
-            self.assertIn("os: ubuntu-22.04\n            target: linux-x64", job)
+            self.assertRegex(job, r"os[\"']?:\s*[\"']?ubuntu-22\.04[\"']?[, \n]+[\"']?target[\"']?:\s*[\"']?linux-x64")
             self.assertIn('python-version: "3.15.2"', job)
             self.assertIn("ref: ${{ github.workflow_sha }}", job)
             self.assertIn("sparse-checkout: scripts/linux_binary_compatibility.py", job)
@@ -831,7 +831,7 @@ jobs:
 
     def test_grammar_wasm_jobs_install_the_provenance_pinned_wasi_sdk(self) -> None:
         for workflow, job in (
-            ("tree-sitter-mermaid.yml", "wasm"),
+            ("tree-sitter-mermaid.yml", "linux"),
             ("release-tree-sitter-mermaid.yml", "verify"),
         ):
             with self.subTest(workflow=workflow):

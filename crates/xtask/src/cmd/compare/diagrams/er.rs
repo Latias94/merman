@@ -4,7 +4,7 @@ use crate::XtaskError;
 use crate::cmd::compare::{
     CompareFixtureResult, CompareHarnessOptions, CompareRequest, CompareRunFailure,
     CompareRunOptions, CompareRunResult, DiagramVerificationFact, ObservedRenderOperations,
-    render_semantic_svg, run_svg_compare, svg_request, write_compare_result_section,
+    render_semantic_svg, run_svg_compare_parallel, svg_request, write_compare_result_section,
     write_verification_policy_metadata,
 };
 use regex::Regex;
@@ -95,6 +95,7 @@ fn run_er_compare(fact: DiagramVerificationFact, request: ErCompareRequest) -> C
     let layout_opts = svg_compare_layout_opts();
     let environment = merman::SvgEnvironment::deterministic();
     let observed_operations = ObservedRenderOperations::from_environment(&environment);
+    let expected_operations = ObservedRenderOperations::from_environment(&environment);
     let renderer = merman::Renderer::new()
         .with_presentation_engine(engine)
         .with_parse_options(fact.parse_policy.options());
@@ -105,7 +106,7 @@ fn run_er_compare(fact: DiagramVerificationFact, request: ErCompareRequest) -> C
         observed_operations,
     };
 
-    run_svg_compare(
+    run_svg_compare_parallel(
         CompareHarnessOptions::new(CompareRunOptions {
             diagram: fact.diagram,
             out_path: request.common.out_path.clone(),
@@ -142,7 +143,7 @@ fn run_er_compare(fact: DiagramVerificationFact, request: ErCompareRequest) -> C
             let _ = writeln!(report);
         },
         |_, _, _| None,
-        |state, input| {
+        |input| {
             #[derive(Default)]
             struct SvgSig {
                 marker_ids: std::collections::BTreeSet<String>,
@@ -217,9 +218,8 @@ fn run_er_compare(fact: DiagramVerificationFact, request: ErCompareRequest) -> C
                     ));
                 }
             };
-            let render_evidence = state
-                .observed_operations
-                .observe(input.stem, rendered.evidence())?;
+            let render_evidence =
+                expected_operations.verify_evidence(input.stem, rendered.evidence())?;
             let local_svg = crate::cmd::apply_upstream_svg_capture_background("er", rendered.svg());
 
             let upstream_sig = sig_for_svg(input.upstream_svg, &re_marker_id, &re_marker_ref);
@@ -255,22 +255,30 @@ fn run_er_compare(fact: DiagramVerificationFact, request: ErCompareRequest) -> C
                 ));
             }
 
-            state.rows.push(ErCompareRow {
+            let row = ErCompareRow {
                 stem: input.stem.to_string(),
                 marker_ok,
                 upstream_view_box: extract_view_box(input.upstream_svg),
                 local_view_box: extract_view_box(&local_svg),
                 upstream_max_width: extract_max_width(input.upstream_svg),
                 local_max_width: extract_max_width(&local_svg),
-            });
+            };
 
-            Ok(CompareFixtureResult::Rendered {
-                render_evidence,
-                local_svg,
-                compare_dom: true,
-                issues,
-                notes: Vec::new(),
-            })
+            Ok((
+                CompareFixtureResult::Rendered {
+                    render_evidence,
+                    local_svg,
+                    compare_dom: true,
+                    issues,
+                    notes: Vec::new(),
+                },
+                row,
+            ))
+        },
+        |_, _, _| (None, ()),
+        |state, row, _| {
+            state.observed_operations.mark_observed();
+            state.rows.push(row);
         },
         |_, _, _| {},
         |state, report, paths, options, failures, _notes| {

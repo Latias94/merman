@@ -52,6 +52,10 @@ impl RootCoverageSummary {
         self.exact_root_gated += 1;
     }
 
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.exact_root_gated += other.exact_root_gated;
+    }
+
     pub(crate) fn write_report(&self, report: &mut String) {
         let _ = writeln!(
             report,
