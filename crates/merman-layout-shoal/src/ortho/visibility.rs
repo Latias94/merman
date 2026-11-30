@@ -7,7 +7,7 @@ pub(super) use grid::{Grid, GridQuery, Node};
 use super::{OrthoSegment, project, zero};
 use crate::geom::{Bvh, BvhEntry};
 use crate::model::{Axis, Point, Rect};
-use crate::work::{LayoutError, LayoutResult, Work, reserved};
+use crate::work::{LayoutError, LayoutResult, Work, WorkError, reserved};
 use std::ops::ControlFlow::{Break, Continue};
 
 impl Bounds {
@@ -47,27 +47,52 @@ impl Bounds {
 /// A static balanced box index for repeated visibility and channel queries.
 pub(super) struct Obstacles {
     rects: Bvh<Bounds>,
+    guides: Option<Vec<Bounds>>,
     margin: f64,
 }
 
 impl Obstacles {
-    pub(super) fn new(obstacles: &[Rect], margin: f64, work: &mut Work<'_>) -> LayoutResult<Self> {
-        work.charge(obstacles.len())?;
-        let mut rects = reserved(obstacles.len())?;
-        for &r in obstacles {
-            work.visit(1)?;
-            let r = Bounds::new(r)?.pad(margin);
-            if !r.finite() {
-                return Err(LayoutError::InvalidInput(
-                    "orthogonal obstacle halo overflow",
-                ));
-            }
-            if r.has_area() {
-                rects.push(r);
-            }
-        }
+    pub(super) fn new(
+        guides: &[Rect],
+        blockers: &[Rect],
+        margin: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        let count = guides
+            .len()
+            .checked_add(blockers.len())
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(count)?;
+        let mut rects = reserved(count)?;
+        let append =
+            |rects: &mut Vec<_>, walls: &[Rect], work: &mut Work<'_>| -> LayoutResult<()> {
+                for &r in walls {
+                    work.visit(1)?;
+                    let r = Bounds::new(r)?.pad(margin);
+                    if !r.finite() {
+                        return Err(LayoutError::InvalidInput(
+                            "orthogonal obstacle halo overflow",
+                        ));
+                    }
+                    if r.has_area() {
+                        rects.push(r);
+                    }
+                }
+                Ok(())
+            };
+        append(&mut rects, guides, work)?;
+        let only_guides = if blockers.is_empty() {
+            None
+        } else {
+            work.charge(rects.len())?;
+            let mut only_guides = reserved(rects.len())?;
+            only_guides.extend_from_slice(&rects);
+            Some(only_guides)
+        };
+        append(&mut rects, blockers, work)?;
         Ok(Self {
             rects: Bvh::from_bounds(rects, work)?,
+            guides: only_guides,
             margin,
         })
     }
@@ -211,8 +236,22 @@ impl Obstacles {
         Ok(result.is_continue().then_some(run.span))
     }
 
-    pub(super) fn corridors(&self, work: &mut Work<'_>) -> LayoutResult<Vec<OrthoSegment>> {
-        sweep::corridors(self.rects.items(), work)
+    pub(super) fn has_blockers(&self) -> bool {
+        self.guides.is_some()
+    }
+
+    pub(super) fn corridors(
+        &self,
+        all_faces: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<OrthoSegment>> {
+        let walls = self.rects.items();
+        let guides = if all_faces {
+            walls
+        } else {
+            self.guides.as_deref().unwrap_or(walls)
+        };
+        sweep::corridors(guides, walls, work)
     }
 }
 

@@ -80,6 +80,30 @@ pub fn route_separated_spans(
     obstacles: &[Rect],
     bounds: Option<Rect>,
     edge_sep: f64,
+    tracks: (f64, &[&[RoutePoint]]),
+    spans: &[OrthogonalSpan],
+    routing: RoutingStyle,
+    control: &mut impl WorkControl,
+) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
+    route_separated_spans_with_blockers(
+        (obstacles, &[]),
+        bounds,
+        edge_sep,
+        tracks,
+        spans,
+        routing,
+        control,
+    )
+}
+
+/// Routes spans with guides and clearance-only obstacles. Both kinds block
+/// visibility. Begin with runs seeded by guides. If no route exists in those
+/// runs, also consider corners of clearance-only obstacles.
+#[doc(hidden)]
+pub fn route_separated_spans_with_blockers(
+    (guides, blockers): (&[Rect], &[Rect]),
+    bounds: Option<Rect>,
+    edge_sep: f64,
     (parallel_spacing, tracks): (f64, &[&[RoutePoint]]),
     spans: &[OrthogonalSpan],
     routing: RoutingStyle,
@@ -92,8 +116,13 @@ pub fn route_separated_spans(
     }
     work.charge(spans.len())?;
     let mut routes = reserved(spans.len())?;
-    let mut router =
-        OrthoRouter::new(obstacles, edge_sep, DEFAULT_MAX_ORTHO_GRID_NODES, &mut work)?;
+    let mut router = OrthoRouter::with_blockers(
+        guides,
+        blockers,
+        edge_sep,
+        DEFAULT_MAX_ORTHO_GRID_NODES,
+        &mut work,
+    )?;
     if !parallel_spacing.is_finite() || parallel_spacing < 0.0 {
         return Err(LayoutError::InvalidInput("invalid parallel route spacing"));
     }
@@ -178,10 +207,15 @@ pub(crate) struct OrthoRouter {
     obstacles: Obstacles,
     exterior_pad: f64,
     max_ortho_grid_nodes: usize,
-    corridors: Option<Vec<OrthoSegment>>,
-    grid: Grid,
+    visibility: [Visibility; 2],
     search: Search,
     trails: Trails,
+}
+
+#[derive(Default)]
+struct Visibility {
+    corridors: Option<Vec<OrthoSegment>>,
+    grid: Grid,
 }
 
 impl OrthoRouter {
@@ -193,6 +227,16 @@ impl OrthoRouter {
         max_ortho_grid_nodes: usize,
         work: &mut Work<'_>,
     ) -> LayoutResult<Self> {
+        Self::with_blockers(obstacles, &[], edge_sep, max_ortho_grid_nodes, work)
+    }
+
+    fn with_blockers(
+        guides: &[Rect],
+        blockers: &[Rect],
+        edge_sep: f64,
+        max_ortho_grid_nodes: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
         work.check()?;
         if !edge_sep.is_finite() || edge_sep < 0.0 {
             return Err(LayoutError::InvalidInput(
@@ -200,14 +244,13 @@ impl OrthoRouter {
             ));
         }
         let margin = edge_sep * 0.5;
-        let obstacles = Obstacles::new(obstacles, margin, work)?;
+        let obstacles = Obstacles::new(guides, blockers, margin, work)?;
         work.finish()?;
         Ok(Self {
             obstacles,
             exterior_pad: margin.max(1.0),
             max_ortho_grid_nodes,
-            corridors: None,
-            grid: Grid::default(),
+            visibility: Default::default(),
             search: Search::default(),
             trails: Trails::default(),
         })
@@ -306,35 +349,42 @@ impl OrthoRouter {
         {
             return Ok(Some(path.emit(request)?));
         }
-        if self.corridors.is_none() {
-            self.corridors = Some(self.obstacles.corridors(work)?);
-        }
         let mut rays = [start_rays[0]; 12];
         rays[..4].copy_from_slice(&[start_rays[0], start_rays[1], end_rays[0], end_rays[1]]);
         let ray_count = self.offset_rays(&mut rays, [start, end], bounds, work)?;
-        let terminals = self.grid.build(
-            self.corridors.as_deref().unwrap_or_default(),
-            &self.obstacles,
-            GridQuery {
+        let all_faces = quick.is_none() && self.obstacles.has_blockers();
+        for (index, view) in self.visibility[..1 + usize::from(all_faces)]
+            .iter_mut()
+            .enumerate()
+        {
+            if view.corridors.is_none() {
+                view.corridors = Some(self.obstacles.corridors(index != 0, work)?);
+            }
+            let query = GridQuery {
                 bounds,
                 guarded: explicit.is_some(),
                 anchors: [start, end],
                 rays: &mut rays[..ray_count],
                 cap,
-            },
-            work,
-        )?;
-        if let Some(terminals) = terminals
-            && let Some(path) = self.search.route(
-                (&self.grid, terminals),
-                request,
-                &goal,
-                &self.trails,
-                quick.as_ref(),
+            };
+            let terminals = view.grid.build(
+                view.corridors.as_deref().unwrap_or_default(),
+                &self.obstacles,
+                query,
                 work,
-            )?
-        {
-            return Ok(Some(path));
+            )?;
+            if let Some(terminals) = terminals
+                && let Some(path) = self.search.route(
+                    (&view.grid, terminals),
+                    request,
+                    &goal,
+                    &self.trails,
+                    quick.as_ref(),
+                    work,
+                )?
+            {
+                return Ok(Some(path));
+            }
         }
         quick.map(|path| path.emit(request)).transpose()
     }

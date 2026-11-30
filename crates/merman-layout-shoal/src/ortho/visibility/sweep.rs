@@ -18,18 +18,22 @@ struct Seed {
     outward: usize,
 }
 
-pub(super) fn corridors(rects: &[Bounds], work: &mut Work<'_>) -> LayoutResult<Vec<OrthoSegment>> {
+pub(super) fn corridors(
+    guides: &[Bounds],
+    rects: &[Bounds],
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<OrthoSegment>> {
     let mut lines = Vec::new();
     let mut known = HashSet::new();
     let mut midlines = [Vec::new(), Vec::new()];
-    let count = rects
+    let count = guides
         .len()
         .checked_mul(6)
         .ok_or(WorkError::ArithmeticOverflow)?;
     let mut seeds = reserved(count)?;
     for axis in [Axis::Horizontal, Axis::Vertical] {
         seeds.clear();
-        for &r in rects {
+        for &r in guides {
             work.visit(1)?;
             let (along, fixed) = r.project(axis);
             for (outward, along) in along.into_iter().enumerate() {

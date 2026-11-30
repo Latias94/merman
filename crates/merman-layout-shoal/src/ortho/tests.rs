@@ -122,7 +122,7 @@ fn vertex_cap_declines_search_and_leaves_the_router_available() {
     let blocked = request((0.0, 0.0), (30.0, 0.0));
     let mut capped = OrthoRouter::new(&wall, 4.0, 4, &mut work).unwrap();
     assert_eq!(draw(&mut capped, blocked), None);
-    assert_eq!(capped.grid.nodes.len(), 4);
+    assert_eq!(capped.visibility[0].grid.nodes.len(), 4);
     let direct = request((0.0, 14.0), (30.0, 14.0));
     assert_eq!(
         draw(&mut capped, direct),
@@ -149,12 +149,12 @@ fn vertex_cap_preserves_a_quick_route_with_trail_cost() {
     };
     let direct = vec![req.start, req.end];
     assert_eq!(draw(&mut router, req).as_ref(), Some(&direct));
-    assert!(router.grid.nodes.is_empty());
+    assert!(router.visibility[0].grid.nodes.is_empty());
 
     router.record_route(&direct, &mut work).unwrap();
     let path = draw(&mut router, req);
     // The left frame edge intersects the top, center, and bottom runs.
-    assert_eq!(router.grid.nodes.len(), cap);
+    assert_eq!(router.visibility[0].grid.nodes.len(), cap);
     assert_eq!(path, Some(direct));
 }
 
@@ -165,7 +165,7 @@ fn out_of_bounds_obstacles_do_not_add_vertices_to_a_guarded_span() {
     let mut work = Work::new(&mut control);
     let mut local = OrthoRouter::new(&walls, 4.0, DEFAULT_MAX_ORTHO_GRID_NODES, &mut work).unwrap();
     let path = draw(&mut local, req).unwrap();
-    let cap = local.grid.nodes.len();
+    let cap = local.visibility[0].grid.nodes.len();
     let mut scene = walls.to_vec();
     scene.extend((0..128).map(|i| {
         let p = f64::from(i) * 9.0 + 300.0;
@@ -173,14 +173,14 @@ fn out_of_bounds_obstacles_do_not_add_vertices_to_a_guarded_span() {
     }));
     let mut router = OrthoRouter::new(&scene, 4.0, cap, &mut work).unwrap();
     assert_eq!(draw(&mut router, req), Some(path));
-    assert_eq!(router.grid.nodes.len(), cap);
+    assert_eq!(router.visibility[0].grid.nodes.len(), cap);
 }
 
 #[test]
 fn scoped_events_keep_touching_rays_and_disjoint_runs_in_sweep_order() {
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
-    let obstacles = Obstacles::new(&[], 0.0, &mut work).unwrap();
+    let obstacles = Obstacles::new(&[], &[], 0.0, &mut work).unwrap();
     let h = |fixed, min, max| OrthoSegment {
         axis: Axis::Horizontal,
         fixed,
@@ -630,4 +630,47 @@ fn fixed_polyline_spans_take_a_clear_diagonal_and_keep_blocked_detours() {
         &[blocker],
         2.0,
     );
+}
+#[test]
+fn clearance_only_obstacle_clips_rays_without_seeding_its_faces() {
+    let guides = [rect(-1.0, 0.0, 2.0, 10.0)];
+    let blockers = [rect(5.0, 9.0, 1.0, 2.0)];
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let obstacles = Obstacles::new(&guides, &blockers, 0.0, &mut work).unwrap();
+    let corridors = obstacles.corridors(false, &mut work).unwrap();
+    assert!(
+        corridors
+            .iter()
+            .any(|r| { r.axis == Axis::Horizontal && r.fixed == 10.0 && r.max == 5.0 })
+    );
+    assert!(
+        !corridors
+            .iter()
+            .any(|r| { r.axis == Axis::Horizontal && (r.fixed == 9.0 || r.fixed == 11.0) })
+    );
+    assert!(
+        !obstacles
+            .diagonal_is_clear(
+                Point { x: 4.0, y: 9.0 },
+                Point { x: 7.0, y: 11.0 },
+                &mut work
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_blocker_only_maze_can_add_its_corners_when_no_guided_route_exists() {
+    let walls = [rect(4.0, 0.0, 2.0, 7.0), rect(12.0, 3.0, 2.0, 7.0)];
+    let mut control = NoopWorkControl;
+    let mut router =
+        OrthoRouter::with_blockers(&[], &walls, 1.0, 4_096, &mut Work::new(&mut control)).unwrap();
+    let request = OrthoRequest {
+        bounds: Some(rect(0.0, 0.0, 20.0, 10.0)),
+        ..request((1.0, 5.0), (19.0, 5.0))
+    };
+    let path = draw(&mut router, request).unwrap();
+    assert_clear(&path, request, &walls, 0.5);
+    assert!(router.visibility[1].corridors.is_some());
 }

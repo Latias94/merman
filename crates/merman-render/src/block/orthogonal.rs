@@ -14,7 +14,8 @@ use crate::svg::BaseEdgeMarkerKind;
 use kurbo::{Line, Point, Rect, Vec2};
 use merman_layout_shoal::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use merman_layout_shoal::{
-    Axis, OrthogonalSpan, Rect as Obstacle, RoutePoint, Side, Spacing, route_separated_spans,
+    Axis, OrthogonalSpan, Rect as Obstacle, RoutePoint, Side, Spacing,
+    route_separated_spans_with_blockers,
 };
 use merman_model::families::block::{BlockDiagramRenderModel, BlockEdge};
 use merman_render_core::graph_layout::{Endpoint, Marker};
@@ -1405,7 +1406,7 @@ fn solve_batch(
         if requests.is_empty() {
             break;
         }
-        let obstacles = span_obstacles(walls, &markers, node_outset, work)?;
+        let [guides, blockers] = span_obstacles(walls, &markers, node_outset, work)?;
         let spans: Vec<_> = requests.iter().flat_map(Request::spans).collect();
         work.charge_adapter(solved.len())?;
         let tracks: Vec<_> = solved
@@ -1416,8 +1417,8 @@ fn solve_batch(
             .filter(|route| !prefer_node_clearance || !route.reserved_shaft)
             .map(|route| route.points.as_slice())
             .collect();
-        let mut paths = route_separated_spans(
-            &obstacles,
+        let mut paths = route_separated_spans_with_blockers(
+            (&guides, &blockers),
             frame,
             edge_sep,
             (pitch, &tracks),
@@ -1460,7 +1461,7 @@ fn span_obstacles(
     markers: &[Wall],
     node_outset: f64,
     work: &mut OperationLayoutWorkControl,
-) -> Result<Vec<Obstacle>> {
+) -> Result<[Vec<Obstacle>; 2]> {
     let count = work.checked_add(walls.len(), markers.len())?;
     work.charge_adapter(work.checked_add(count, walls.len())?)?;
     let bounds_of = |r: Obstacle| rect_bounds(Rect::new(r.x, r.y, r.x + r.width, r.y + r.height));
@@ -1471,8 +1472,8 @@ fn span_obstacles(
             _ => None,
         })
         .collect();
-    let mut seen = HashSet::with_capacity(count);
-    let mut obstacles = Vec::with_capacity(count);
+    let mut seen: HashMap<_, usize> = HashMap::with_capacity(count);
+    let mut obstacles: Vec<(Obstacle, bool)> = Vec::with_capacity(count);
     for &wall in walls.iter().chain(markers) {
         let obstacle = wall.obstacle(node_outset);
         let bounds = bounds_of(obstacle);
@@ -1488,9 +1489,16 @@ fn span_obstacles(
         {
             continue;
         }
-        if seen.insert([obstacle.x, obstacle.y, obstacle.width, obstacle.height].map(f64::to_bits))
-        {
-            obstacles.push(obstacle);
+        let guide = !matches!(wall.owner, ObstacleOwner::Marker(..));
+        let key = [obstacle.x, obstacle.y, obstacle.width, obstacle.height].map(f64::to_bits);
+        match seen.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                obstacles[*entry.get()].1 |= guide;
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(obstacles.len());
+                obstacles.push((obstacle, guide));
+            }
         }
     }
     if node_outset > 0.0 {
@@ -1500,7 +1508,7 @@ fn span_obstacles(
         let index = Bvh::build_controlled(
             obstacles
                 .iter()
-                .copied()
+                .map(|&(obstacle, _)| obstacle)
                 .filter(|obstacle| obstacle.width > 0.0 && obstacle.height > 0.0)
                 .map(bounds_of)
                 .collect(),
@@ -1516,7 +1524,7 @@ fn span_obstacles(
         };
         let mut kept = 0;
         for index_in_input in 0..obstacles.len() {
-            let obstacle = obstacles[index_in_input];
+            let (obstacle, guide) = obstacles[index_in_input];
             let bounds = bounds_of(obstacle);
             let covered = index.visit(|entry| -> Result<_> {
                 work.charge_adapter(1)?;
@@ -1529,13 +1537,18 @@ fn span_obstacles(
                 })
             })?;
             if covered.is_continue() {
-                obstacles[kept] = obstacle;
+                obstacles[kept] = (obstacle, guide);
                 kept += 1;
             }
         }
         obstacles.truncate(kept);
     }
-    Ok(obstacles)
+    work.charge_adapter(obstacles.len())?;
+    let mut separated = [Vec::new(), Vec::new()];
+    for (obstacle, guide) in obstacles {
+        separated[usize::from(!guide)].push(obstacle);
+    }
+    Ok(separated)
 }
 
 pub(super) fn prepare(

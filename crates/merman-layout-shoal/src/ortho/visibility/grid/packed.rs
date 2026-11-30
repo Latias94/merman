@@ -446,7 +446,7 @@ mod tests {
     fn packed_intersections_keep_sweep_order_and_neighbors_after_ray_merges() {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
-        let walls = Obstacles::new(&[], 0.0, &mut work).unwrap();
+        let walls = Obstacles::new(&[], &[], 0.0, &mut work).unwrap();
         let bounds = Bounds {
             x: [-4.0, 150.0],
             y: [-4.0, 150.0],
@@ -535,7 +535,7 @@ mod tests {
         }
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
-        let walls = Obstacles::new(&[], 0.0, &mut work).unwrap();
+        let walls = Obstacles::new(&[], &[], 0.0, &mut work).unwrap();
         let bounds = Bounds {
             x: [0.0, 63.0],
             y: [0.0, 63.0],
