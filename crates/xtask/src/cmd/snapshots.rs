@@ -599,7 +599,8 @@ fn verify_generated_artifact_check(
 
 #[cfg(feature = "render-parity")]
 fn verify_python_support_artifacts() -> Result<Option<String>, XtaskError> {
-    let output = std::process::Command::new("python3")
+    let python = super::PYTHON_COMMAND;
+    let output = std::process::Command::new(python)
         .args([
             "-B",
             "scripts/build-python-uniffi-wheel.py",
@@ -607,7 +608,7 @@ fn verify_python_support_artifacts() -> Result<Option<String>, XtaskError> {
         ])
         .current_dir(super::workspace_root())
         .output()
-        .map_err(|error| XtaskError::VerifyFailed(format!("cannot run python3: {error}")))?;
+        .map_err(|error| XtaskError::VerifyFailed(format!("cannot run {python}: {error}")))?;
     Ok((!output.status.success()).then(|| {
         format!(
             "Python support module check failed with {}: {}",

@@ -74,7 +74,7 @@ pub(crate) fn verify(args: Vec<String>) -> Result<(), XtaskError> {
         );
         println!();
         println!("Default gates:");
-        println!("  cargo fmt --check");
+        println!("  cargo fmt --all --check (per-package checks on Windows)");
         println!(
             "  cargo nextest run --workspace --features dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity"
         );
@@ -206,7 +206,7 @@ pub(crate) fn verify(args: Vec<String>) -> Result<(), XtaskError> {
                 None,
             ),
         ] {
-            let mut legal_cmd = Command::new("python3");
+            let mut legal_cmd = Command::new(cmd::PYTHON_COMMAND);
             legal_cmd.arg(script).current_dir(&workspace_root);
             if let Some(argument) = argument {
                 legal_cmd.arg(argument);
@@ -333,8 +333,10 @@ fn run_format_checks(
     #[cfg(not(windows))]
     {
         let mut command = Command::new("cargo");
-        command.args(["fmt", "--check"]).current_dir(workspace_root);
-        run_checked("cargo fmt --check", &mut command)
+        command
+            .args(["fmt", "--all", "--check"])
+            .current_dir(workspace_root);
+        run_checked("cargo fmt --all --check", &mut command)
     }
 }
 

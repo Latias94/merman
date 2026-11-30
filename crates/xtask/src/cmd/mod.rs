@@ -56,6 +56,9 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::fs;
 use std::path::Path;
 
+#[cfg(feature = "render-parity")]
+const PYTHON_COMMAND: &str = if cfg!(windows) { "python" } else { "python3" };
+
 pub(crate) use crate::generated::mermaid_reference::*;
 pub(crate) use admission::*;
 pub(crate) use artifact_profiles::*;
