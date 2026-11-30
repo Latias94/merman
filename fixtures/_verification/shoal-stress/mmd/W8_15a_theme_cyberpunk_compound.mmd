@@ -1,0 +1,12 @@
+---
+config:
+  layout: shoal
+---
+flowchart LR
+  subgraph Core["Neural Core"]
+    A([Ingress]) -->|auth| B{Decision}
+    B -->|ok| C[(Vector DB)]
+    B -->|err| D[/Dead Letter/]
+  end
+  C --> E((Sink))
+  D -.->|retry| A

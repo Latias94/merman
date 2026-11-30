@@ -1,0 +1,11 @@
+---
+config:
+  layout: shoal
+---
+flowchart TB
+  subgraph VPC["Cloud VPC"]
+    A[Gateway] -->|gRPC| B{Router}
+    B -->|ok| C[(Ledger)]
+    B -->|fail| D[Retry]
+  end
+  D -.->|backoff| A

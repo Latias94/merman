@@ -1,0 +1,13 @@
+---
+config:
+  layout: shoal
+---
+flowchart TB
+  subgraph S1["Service A"]
+    A1 --> A2 --> A3
+  end
+  subgraph S2["Service B"]
+    B1 --> B2
+  end
+  A2 --> B1
+  B2 --> A3

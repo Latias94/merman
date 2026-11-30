@@ -1,0 +1,23 @@
+---
+config:
+  layout: shoal
+---
+erDiagram
+  direction RL
+  "用户表 User" ||--o{ "订单 Order" : "下单 places"
+  "订单 Order" }|--|| "支付 Payment" : "结算 settles"
+  "订单 Order" }o..o| "优惠券 Coupon" : "可选折扣 optional"
+  "用户表 User" |o--|{ "地址 Address" : "收货地址 ships_to"
+  "用户表 User" |o..o{ "用户表 User" : "推荐 refers"
+  "订单 Order" ||--|| EmptyAudit : "tracks"
+  "用户表 User" {
+    uuid id PK "主键"
+    string email UK "唯一邮箱"
+    uuid org_id FK "所属组织"
+  }
+  "订单 Order" {
+    uuid id PK
+    decimal total
+  }
+  EmptyAudit {
+  }

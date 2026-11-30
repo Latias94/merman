@@ -106,6 +106,11 @@ def inverse_vector(matrix, point):
     return (d * x - c * y) / determinant, (a * y - b * x) / determinant
 
 
+def inverse_transform(matrix):
+    return (*inverse_vector(matrix, (1, 0)), *inverse_vector(matrix, (0, 1)),
+            *inverse_vector(matrix, (-matrix[4], -matrix[5])))
+
+
 def view_box_transform(box, width, height, preserve):
     """Map viewBox coordinates into a viewport at (0, 0)."""
     x, y, w, h = box
@@ -394,6 +399,160 @@ def segment_gap(a, b, c, d):
                distance_to_segment(c, a, b), distance_to_segment(d, a, b))
 
 
+def disk_interval(point, a, b, radius):
+    """Parameters of a nonzero segment inside a disk, before clamping to [0, 1]."""
+    direction, offset = difference(b, a), difference(point, a)
+    length = math.hypot(*direction)
+    perpendicular = abs(cross(direction, offset)) / length
+    if perpendicular > radius:
+        return None
+    middle = dot(direction, offset) / length ** 2
+    reach = math.sqrt((radius - perpendicular) * (radius + perpendicular)) / length
+    return middle - reach, middle + reach
+
+
+def linear_band(start, end, low, high):
+    if start == end:
+        return (0, 1) if low <= start <= high else None
+    return tuple(sorted(((low - start) / (end - start), (high - start) / (end - start))))
+
+
+def capsule_intervals(a, b, c, d, radius):
+    """Intervals on ab covered by the radius-neighborhood of cd."""
+    direction = difference(d, c)
+    length = math.hypot(*direction)
+    u, v = difference(a, c), difference(b, c)
+    along = linear_band(dot(direction, u) / length, dot(direction, v) / length, 0, length)
+    across = linear_band(cross(direction, u) / length, cross(direction, v) / length, -radius, radius)
+    if along and across:
+        yield max(along[0], across[0]), min(along[1], across[1])
+    for center in (c, d):
+        if interval := disk_interval(center, a, b, radius):
+            yield interval
+
+
+def path_segments(paths):
+    return [(a, b, bounds((a, b))) for path in paths for a, b in pairwise(path) if a != b]
+
+
+def covered_intervals(a, b, box, target, radius, work):
+    intervals = []
+    work.charge(len(target))
+    for c, d, other in target:
+        if not boxes_touch(box, other, radius):
+            continue
+        if max(distance_to_segment(a, c, d), distance_to_segment(b, c, d)) <= radius:
+            return [(0.0, 1.0)]  # A capsule is convex.
+        intervals.extend((max(0, low), min(1, high)) for low, high in capsule_intervals(a, b, c, d, radius)
+                         if low <= high and low <= 1 and high >= 0)
+    merged = []
+    epsilon = EPSILON / max(1, math.dist(a, b))
+    for low, high in sorted(intervals):
+        if merged and low <= merged[-1][1] + epsilon:
+            merged[-1] = merged[-1][0], max(merged[-1][1], high)
+        else:
+            merged.append((low, high))
+    return merged
+
+
+def directed_path_gap(source, target, radius, work):
+    """Return a distance witness if any segment leaves the target's radius-neighborhood."""
+    for a, b, box in source:
+        covered = 0.0
+        epsilon = EPSILON / max(1, math.dist(a, b))
+        for low, high in (*covered_intervals(a, b, box, target, radius, work), (1, 1)):
+            if low > covered + epsilon:
+                point = lerp(a, b, (covered + low) / 2)
+                work.charge(len(target))
+                return min(distance_to_segment(point, c, d) for c, d, _ in target), point
+            covered = high
+    return None
+
+
+def chains_near_segments(paths, segments, radius, work):
+    result = []
+    for path in paths:
+        current = None
+        for a, b, box in path_segments((path,)):
+            for low, high in covered_intervals(a, b, box, segments, radius, work):
+                start, end = lerp(a, b, low), lerp(a, b, high)
+                if math.dist(start, end) <= EPSILON:
+                    continue
+                if current is None or math.dist(current[-1], start) > EPSILON:
+                    current = [start, end]
+                    result.append(current)
+                else:
+                    current.append(end)
+            if current is not None and math.dist(current[-1], b) > EPSILON:
+                current = None
+    return result
+
+
+def paths_follow_order(first, second, radius, work):
+    """Decide whether two polylines can be traversed together within radius."""
+    if max(math.dist(first[0], second[0]), math.dist(first[-1], second[-1])) > radius:
+        return False
+    previous = [None] * (len(second) - 1)
+    for i, (a, b) in enumerate(pairwise(first)):
+        bottom = 0.0 if i == 0 else None
+        for j, (c, d) in enumerate(pairwise(second)):
+            work.charge()
+            left = 0.0 if i == j == 0 else previous[j]
+            right = top = None
+            if left is not None or bottom is not None:
+                # Free space within a pair of segments is convex. From the
+                # opposite boundary, only increasing parameters are reachable.
+                if interval := disk_interval(b, c, d, radius):
+                    low = max(0, interval[0], 0 if bottom is not None else left)
+                    if low <= min(1, interval[1]) + EPSILON:
+                        right = low
+                if interval := disk_interval(d, a, b, radius):
+                    low = max(0, interval[0], 0 if left is not None else bottom)
+                    if low <= min(1, interval[1]) + EPSILON:
+                        top = low
+            previous[j], bottom = right, top
+    return previous[-1] is not None or bottom is not None
+
+
+def crossing_rays(path, index, point):
+    a, b = path[index:index + 2]
+    if math.dist(point, a) <= EPSILON:
+        if index == 0:
+            return ()
+        a = path[index - 1]
+    elif math.dist(point, b) <= EPSILON:
+        if index + 2 == len(path):
+            return ()
+        b = path[index + 2]
+    return difference(a, point), difference(b, point)
+
+
+def interior_crossing(first, second, work, *, angular_tolerance=EPSILON):
+    """Report an intersection only if the incident arms alternate around it."""
+    first, second = [path for path in first if len(path) >= 2], [path for path in second if len(path) >= 2]
+    for path in first:
+        box = bounds(path)
+        for other in second:
+            work.charge()
+            if not boxes_touch(box, bounds(other)):
+                continue
+            for i, (a, b) in enumerate(pairwise(path)):
+                ab = bounds((a, b))
+                for j, (c, d) in enumerate(pairwise(other)):
+                    work.charge()
+                    if not boxes_touch(ab, bounds((c, d))) or (hit := line_intersection(a, b, c, d)) is None:
+                        continue
+                    point = lerp(a, b, hit[0])
+                    left, right = crossing_rays(path, i, point), crossing_rays(other, j, point)
+                    if not left or not right:
+                        continue
+                    rays = sorted((math.atan2(y, x), label) for label, arms in enumerate((left, right)) for x, y in arms)
+                    if all(i != j and (b - a) % math.tau > angular_tolerance
+                           for (a, i), (b, j) in pairwise((*rays, rays[0]))):
+                        return point
+    return None
+
+
 class Fill:
     """One SVG fill with one winding rule, including implicitly closed subpaths."""
 
@@ -528,6 +687,15 @@ def signed_outline_distance(point, fill, work):
     return (-nearest if fill.contains(point, work, boundary=False) else nearest), normal, foot
 
 
+def stroke_strip(a, b, matrix, radius):
+    """Corners of an affine-transformed, butt-ended straight stroke."""
+    dx, dy = inverse_vector(matrix, difference(b, a))
+    span = math.hypot(dx, dy)
+    x, y = vector(matrix, (-dy * radius / span, dx * radius / span))
+    return ((a[0] + x, a[1] + y), (b[0] + x, b[1] + y),
+            (b[0] - x, b[1] - y), (a[0] - x, a[1] - y))
+
+
 def stroke_strip_distance(point, a, b, matrix, radius):
     """Distance to the affine image of one butt-ended stroke segment."""
     x, y = inverse_vector(matrix, difference(b, a))
@@ -645,3 +813,23 @@ def visible_chains(paths, clips, work, *, boundary=True):
             if chain is not None and math.dist(chain[-1], end) > EPSILON:
                 chain = None
     return visible
+
+
+def clipped_fill_points(fill, clips, work):
+    """Vertices and intersections on the boundaries of a visible fill."""
+    regions = ((fill,), *clips)
+    boundary_regions = regions if len(fill.contours) > 1 else clips
+    for contour in fill.contours:
+        for path in visible_chains(((*contour, contour[0]),), boundary_regions, work):
+            yield from path
+    if not clips or fill.box is None:
+        return
+    # An intersection can lie wholly inside the subject and inherit all its
+    # extrema from the clip boundaries.
+    for region in clips:
+        for mask in region:
+            work.charge()
+            if mask.box and boxes_touch(fill.box, mask.box):
+                for contour in mask.contours:
+                    for path in visible_chains(((*contour, contour[0]),), regions, work):
+                        yield from path

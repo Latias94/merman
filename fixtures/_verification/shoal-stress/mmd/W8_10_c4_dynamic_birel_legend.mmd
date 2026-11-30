@@ -1,0 +1,18 @@
+---
+config:
+  layout: shoal
+---
+C4Dynamic
+  title Payment Authorization Flow
+  Person(user, "Customer", "Uses mobile checkout app on iOS and Android")
+  Container_Boundary(b1, "Checkout Platform") {
+    Container(spa, "Mobile App", "Swift / Kotlin", "Captures card details and biometric confirmation")
+    Container(api, "Checkout API", "Rust / Axum", "Validates cart totals, idempotency keys, and fraud rules")
+    ContainerDb(db, "Ledger DB", "PostgreSQL 16", "Stores immutable double-entry postings")
+  }
+  System_Ext(psp, "Stripe Gateway", "External PCI-DSS payment processor")
+  Rel(user, spa, "1. Taps Pay", "Touch")
+  Rel(spa, api, "2. POST /authorize", "HTTPS/JSON")
+  BiRel(api, psp, "3. Authorize & Webhook", "mTLS/HTTPS")
+  Rel(api, db, "4. Persist hold", "SQL/TLS")
+  Rel_Back(spa, api, "5. 200 OK Receipt", "JSON")

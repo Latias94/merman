@@ -41,6 +41,16 @@ def node_rect(name, x, y, width, height, attributes=""):
             f'width="{width}" height="{height}" {attributes}/></g>')
 
 
+def html_text(x, y, width, height, attributes=""):
+    return (f'<foreignObject x="{x}" y="{y}" width="{width}" height="{height}" {attributes}>'
+            '<div xmlns="http://www.w3.org/1999/xhtml">caption</div></foreignObject>')
+
+
+def route_points(*points):
+    encoded = base64.b64encode(json.dumps([{"x": x, "y": y} for x, y in points]).encode()).decode()
+    return f'data-points="{encoded}"'
+
+
 def arrow_marker(attributes="", drawing='<path d="M0 0 L10 5 L0 10 Z"/>'):
     return f'<defs><marker id="arrow" {attributes}>{drawing}</marker></defs>'
 
@@ -67,6 +77,292 @@ class AuditTest(unittest.TestCase):
 
     def codes(self, body, attributes=""):
         return {issue["code"] for issue in self.audit(body, attributes)["issues"]}
+
+    def test_a17_measures_node_title_and_edge_colors_from_the_cascade(self):
+        body = ('<style>:root{--Paper:#fff;--shadow:rgb(133 133 133);background:var(--Paper);}'
+                '#diagram .cluster-label text{fill:hsl(0 0% 68%);}</style>'
+                '<g class="node" data-id="node"><rect width="90" height="40" fill="var(--Paper)"/>'
+                '<text x="10" y="24" fill="var(--shadow)">Node</text></g>'
+                '<g data-et="cluster" data-id="group"><rect x="120" width="100" height="60" fill="white"/>'
+                '<g class="cluster-label" id="title"><text x="135" y="28">Title</text></g></g>'
+                '<path class="flowchart-link" data-id="pale-edge" stroke="rgba(255, 255, 255, 90%)" '
+                'fill="none" d="M15 85 H190"/>')
+        report = self.audit(body, 'id="diagram" viewBox="0 0 240 110"')
+        issues = [(issue["code"], issue["severity"], issue["elements"]) for issue in report["issues"]
+                  if issue["rule"] == "A17"]
+        self.assertEqual(issues, [("EDGE_CONTRAST", "error", ["pale-edge"]),
+                                  ("NODE_TEXT_CONTRAST", "warning", ["node"]),
+                                  ("TITLE_CONTRAST", "error", ["title"])])
+        self.assertTrue(all(entry["evaluated"] == 1 for entry in report["coverage"]["A17"]["checks"].values()))
+
+    def test_a17_composites_xhtml_text_background_and_keeps_unknown_canvas_unmeasured(self):
+        label = ('<foreignObject x="10" y="10" width="60" height="20">'
+                 '<div xmlns="http://www.w3.org/1999/xhtml" '
+                 'style="background-color:rgba(255,255,255,.8);color:#eee;">Words</div></foreignObject>')
+        node = '<g class="node" data-id="n"><rect width="100" height="42" fill="navy"/>' + label + '</g>'
+        report = self.audit(node + edge("ambient", "M10 80 H90"), 'viewBox="0 0 100 100"')
+        self.assertTrue(any(issue["code"] == "NODE_TEXT_CONTRAST" for issue in report["issues"]))
+        checks = report["coverage"]["A17"]["checks"]
+        self.assertEqual(checks["node_text_contrast"]["evaluated"], 1)
+        self.assertEqual(checks["edge_contrast"]["status"], "unmeasured")
+
+    def test_a17_luminance_accounts_for_the_blue_channel(self):
+        self.assertAlmostEqual(aesthetic.contrast((0, 0, 1), (0, 0, 0)), 2.444)
+        self.assertAlmostEqual(aesthetic.contrast((1, 1, 1), (0, 0, 0)), 21)
+
+    def test_a17_uses_shoal_sketch_surface_and_html_title_selectors(self):
+        styles = ('<style>#diagram .nodeLabel{color:#e5ecf6;}'
+                  '#diagram .usecase-element .usecase-sketch-shape{fill:#18202c;}'
+                  '#diagram .cluster-label .nodeLabel{color:#e0e0e0;}'
+                  '#diagram .system-boundary-title span{color:#60a5fa;}</style>')
+        node = ('<g class="node usecase-element" data-id="node">'
+                '<g class="basic label-container usecase-sketch-shape">'
+                '<path d="M0 0 H100 V45 H0 Z" stroke="none"/></g>'
+                '<foreignObject x="12" y="10" width="70" height="25">'
+                '<span xmlns="http://www.w3.org/1999/xhtml" class="nodeLabel">Node</span>'
+                '</foreignObject></g>')
+        title = ('<g class="cluster" data-et="cluster" data-id="group">'
+                 '<rect x="120" width="100" height="60" fill="#141b25"/>'
+                 '<g class="cluster-label system-boundary-title">'
+                 '<foreignObject x="130" y="10" width="70" height="25">'
+                 '<span xmlns="http://www.w3.org/1999/xhtml" class="nodeLabel">Title</span>'
+                 '</foreignObject></g></g>')
+        report = self.audit(styles + node + title, 'id="diagram" viewBox="0 0 240 80"')
+        self.assertFalse([issue for issue in report["issues"] if issue["rule"] == "A17"])
+        checks = report["coverage"]["A17"]["checks"]
+        self.assertEqual(checks["node_text_contrast"]["evaluated"], 1)
+        self.assertEqual(checks["title_contrast"]["evaluated"], 1)
+
+    def test_text_corners_use_the_transformed_node_outline(self):
+        for x, expected in ((8, False), (13, True)):
+            with self.subTest(x=x):
+                report = self.audit('<g class="node" data-id="arc" transform="translate(45 45) rotate(30) scale(2)">'
+                                    '<rect x="-20" y="-20" width="40" height="40" style="rx:20px"/>'
+                                    f'<g class="label" transform="translate({x} {x})">'
+                                    + html_text(0, 0, 4, 4) + '</g></g>', 'viewBox="-50 -50 200 200"')
+                issues = [i for i in report["issues"] if i["code"] == "TEXT_OVERFLOWS_NODE"]
+                self.assertEqual(bool(issues), expected)
+                if expected:
+                    self.assertAlmostEqual(issues[0]["measurements"]["overflow"], 8.083, delta=.08)
+                self.assertEqual(report["coverage"]["A16"]["checks"]["text_overflow"]["evaluated"], 1)
+
+    def test_viewbox_checks_nodes_and_all_text_but_external_text_can_leave_its_node(self):
+        diagram = ('<g class="node" data-id="host"><rect width="20" height="20"/>'
+                   '<g class="label label-outside">' + html_text(34, 10, 10, 5) + '</g></g>'
+                   + node_rect("clipped-node", 45, 22, 8, 8)
+                   + node_rect("tolerance", 45, 12, 6.5, 8)
+                   + '<g class="edgeLabel" data-id="caption" transform="translate(47 2)">'
+                   + html_text(0, 0, 6, 6) + '</g>'
+                   + '<defs>' + node_rect("definition", 90, 0, 10, 10) + '</defs>'
+                   + '<g visibility="hidden">' + html_text(90, 0, 10, 10) + '</g>')
+        report = self.audit(diagram, 'viewBox="0 0 50 50"')
+        self.assertEqual(report["visible_shafts"], 0)
+        self.assertEqual([(i["code"], i["elements"], i["measurements"]["overflow"])
+                          for i in report["issues"] if i["rule"] == "A16"],
+                         [("VIEWBOX_CLIP", ["caption"], 3.0), ("VIEWBOX_CLIP", ["clipped-node"], 3.0)])
+        self.assertNotIn("NO_VISIBLE_SHAFTS", {i["code"] for i in report["issues"]})
+
+    def test_viewbox_uses_emitted_positioned_svg_text_rows_and_records_unresolved_layout(self):
+        node = ('<g class="node" data-id="words" transform="translate(8 8)"><rect width="80" height="40"/>'
+                '<g class="label"><text text-anchor="middle"><tspan x="40" y="0" dy="1em">'
+                '<tspan font-weight="bold">Short</tspan><tspan> line</tspan></tspan>'
+                '<tspan x="40" y="1em" dy="1em">Second line</tspan></text></g></g>')
+        outside = ('<text id="cut" x="102" y="40" textLength="22" lengthAdjust="spacingAndGlyphs">wide</text>'
+                   '<text id="unknown" x="102 110" y="40">xy</text>')
+        report = self.audit('<style>#diagram{font-size:10px}</style>' + node + outside,
+                            'id="diagram" viewBox="0 0 100 70"')
+        issues = [i for i in report["issues"] if i["rule"] == "A16"]
+        self.assertEqual([(i["code"], i["elements"]) for i in issues], [("VIEWBOX_CLIP", ["cut"])])
+        self.assertGreater(issues[0]["measurements"]["overflow"], 10)
+        checks = report["coverage"]["A16"]["checks"]
+        self.assertEqual(checks["text_overflow"]["evaluated"], 2)
+        self.assertEqual((checks["viewbox_clip"]["evaluated"], checks["viewbox_clip"]["skipped"]), (4, 1))
+
+    def test_text_and_node_viewbox_clearance_respects_inner_clips(self):
+        body = ('<g class="node" data-id="clipped" clip-path="url(#cl)"><rect x="5" y="5" width="80" height="80"/>'
+                + html_text(10, 10, 70, 70) + '</g>')
+        # The clip lies wholly inside both polygons, so none of their own edges survives.
+        report = self.audit(clip("M20 20 H40 V40 H20 Z") + body, 'viewBox="0 0 50 50"')
+        self.assertEqual(report["counts"]["by_rule"]["A16"], 0)
+        self.assertEqual(report["coverage"]["A16"]["checks"]["viewbox_clip"]["evaluated"], 2)
+        report = self.audit(clip("M20 20 H65 V40 H20 Z") + body, 'viewBox="0 0 50 50"')
+        self.assertEqual([i["measurements"]["overflow"] for i in report["issues"] if i["code"] == "VIEWBOX_CLIP"],
+                         [15.0, 15.0])
+
+    def test_viewbox_measures_proven_stroke_reach_in_viewbox_coordinates(self):
+        ring = '<circle data-et="node" id="ring" cx="90" cy="50" r="9" fill="none" stroke="black" stroke-width="8"/>'
+        rect = node_rect("rect", 81, 40, 18, 20, 'stroke="black" stroke-width="8"')
+        diagram = ring + rect + html_text(18, 20, 4, 4)
+        for transform in ("", 'transform="translate(300 70) rotate(23) scale(2 1)"'):
+            report = self.audit(diagram, f'viewBox="0 0 100 100" {transform}')
+            clips = [i for i in report["issues"] if i["code"] == "VIEWBOX_CLIP"]
+            self.assertEqual([i["elements"] for i in clips], [["rect"], ["ring"]])
+            for issue in clips:
+                self.assertAlmostEqual(issue["measurements"]["minimum_overflow"], 3, delta=.09)
+
+    def test_rough_receipt_recovers_ordered_tracks_and_detours_through_known_clips(self):
+        nodes = node_rect("a", -20, -8, 20, 16) + node_rect("b", 30, -8, 20, 16)
+        route = route_points((0, 0), (0, 85), (30, 85), (30, 0))
+        pass_ = "M0 0 V85 M0 85 H30 M30 85 V4"
+        attrs = f'{route} data-source="a" data-target="b" clip-path="url(#cl)"'
+        diagram = (clip("M-10 -5 H70 V100 H-10 Z M10 80 H18 V90 H10 Z") + nodes
+                   + edge("rough", pass_ + " " + pass_, attrs)
+                   + edge("parallel", "M3 18 V70"))
+        report = self.audit(f'<g transform="translate(30 5)">{diagram}</g>')
+        self.assertIn("EXCESSIVE_DETOUR", {i["code"] for i in report["issues"]})
+        self.assertIn("PARALLEL_TRACKS", {i["code"] for i in report["issues"]})
+        self.assertEqual(report["coverage"]["A04"]["checks"]["backtrack"]["evaluated"], 2)
+        self.assertEqual(report["coverage"]["A18"]["checks"]["rough_route_drift"]["evaluated"], 1)
+
+    def test_rough_receipt_detects_missing_middle_stray_ink_and_forged_order(self):
+        straight = route_points((0, 0), (100, 0))
+        for path, receipt in (("M0 0 H20 M80 0 H100", straight),
+                              ("M0 0 H100 M50 0 V12 H70", straight),
+                              ("M0 0 H100 M0 0 H100", route_points((0, 0), (50, 0), (50, 12), (100, 0)))):
+            with self.subTest(path=path, receipt=receipt):
+                report = self.audit(edge("rough", path, receipt))
+                drift = [i for i in report["issues"] if i["code"] == "ROUGH_ROUTE_DRIFT"]
+                self.assertEqual(len(drift), 1)
+                self.assertGreater(drift[0]["measurements"]["minimum_drift"], 6)
+                self.assertEqual(report["coverage"]["A04"]["checks"]["backtrack"]["evaluated"], 0)
+        paint = edge("rough", "M0 0 H100 M0 0 H100", route_points((0, 0), (80, 0), (20, 0), (100, 0)))
+        report = self.audit(paint)
+        self.assertFalse({"ROUGH_ROUTE_DRIFT", "BACKTRACK"} & {i["code"] for i in report["issues"]})
+        self.assertEqual(report["coverage"]["A04"]["checks"]["backtrack"]["evaluated"], 0)
+        self.assertEqual(report["coverage"]["A18"]["checks"]["rough_route_order"]["skipped"], 1)
+
+    def test_sketch_marker_trim_requires_paint_at_the_receipt_contact(self):
+        receipt = route_points((0, 20), (80, 20), (100, 20))
+        drawing = "M0 20 H85 M0 20 H85"
+        marker = ('<defs><marker id="pin" orient="auto" refY="5" markerWidth="25" markerHeight="10" '
+                  'markerUnits="userSpaceOnUse"><path d="M0 5 H15" fill="none" stroke="black"/></marker></defs>')
+        for carrier in ('marker-end="url(#pin)"', 'id="shaft"', ''):
+            with self.subTest(carrier=carrier):
+                separate = (f'<path d={quoteattr(drawing)} fill="none" stroke="none" aria-hidden="true" '
+                            'data-merman-marker-for="shaft" marker-end="url(#pin)"/>') if carrier == 'id="shaft"' else ''
+                report = self.audit(marker + edge("rough", drawing, f"{receipt} {carrier}") + separate)
+                self.assertEqual("ROUGH_ROUTE_DRIFT" in {i["code"] for i in report["issues"]}, not carrier)
+                self.assertEqual(report["coverage"]["A18"]["checks"]["rough_route_order"]["evaluated"], int(bool(carrier)))
+
+    def test_marker_setback_does_not_create_drift_in_the_other_direction(self):
+        receipt = route_points((0, 20), (100, 20))
+        marker = ('<defs><marker id="pin" orient="auto" refX="15" refY="5" markerWidth="25" markerHeight="10" '
+                  'markerUnits="userSpaceOnUse"><path d="M0 5 H15" fill="none" stroke="black"/></marker></defs>')
+        for defs, setback, mark in (("", 5.9, ""), (marker, 15, 'marker-start="url(#pin)"')):
+            for offset, drift in ((2, False), (8, True)):
+                with self.subTest(setback=setback, offset=offset):
+                    # The second pass reaches the original start of the receipt.
+                    shaft = edge("rough", f"M{setback} 20 H100 M0 {20 + offset} H100", f"{receipt} {mark}")
+                    report = self.audit(defs + shaft)
+                    issues = [issue for issue in report["issues"] if issue["code"] == "ROUGH_ROUTE_DRIFT"]
+                    self.assertEqual(bool(issues), drift)
+                    self.assertEqual(report["coverage"]["A18"]["checks"]["rough_route_drift"]["evaluated"], 1)
+                    if drift:
+                        self.assertEqual(issues[0]["measurements"]["direction"], "shaft_to_receipt")
+
+    def test_canonical_sketch_drifts_from_the_painted_centerline_not_its_control_polygon(self):
+        receipt = route_points((10, 10), (100, 10), (100, 100))
+        rounded = "M10 10 H62 Q100 10 100 48 V100"
+        recorded = f"{receipt} {aesthetic.ROUGH_CENTERLINE}={quoteattr(rounded)}"
+        for paint, expected in ((f"{rounded} {rounded}", False),
+                                (f"{rounded} M10 30 H100 V100", True)):
+            with self.subTest(paint=paint):
+                report = self.audit(edge("rough", paint, recorded))
+                self.assertEqual("ROUGH_ROUTE_DRIFT" in {i["code"] for i in report["issues"]}, expected)
+                self.assertEqual(report["coverage"]["A18"]["checks"]["rough_route_drift"]["evaluated"], 1)
+
+    def test_sketch_receipt_scope_excludes_only_an_evidenced_architecture_junction_wire(self):
+        node = '<g class="architecture-junction" data-id="bus"><rect x="-4" y="-4" width="8" height="8"/></g>'
+        target = node_rect("sink", 100, -4, 8, 8)
+        receipt = route_points((30, 0), (100, 0))
+        for link, owner, expected in (("M0 0 H30", "bus", False), ("M0 1 H30", "bus", True),
+                                      ("M0 0 H30", "elsewhere", True)):
+            with self.subTest(link=link, owner=owner):
+                shaft = edge("route", f"M30 0 H100 {link}", f'{receipt} data-source="{owner}" data-target="sink"')
+                report = self.audit(node + target + shaft, 'aria-roledescription="architecture"')
+                self.assertEqual("ROUGH_ROUTE_DRIFT" in {i["code"] for i in report["issues"]}, expected)
+
+    def test_circular_label_clearance_distinguishes_spans_from_holes(self):
+        circle = 'M20 0 A20 20 0 1 1 -20 0 A20 20 0 1 1 20 0 Z '
+        inner = 'M10 0 A10 10 0 1 1 -10 0 A10 10 0 1 1 10 0 Z'
+        text = html_text(-4, -3, 8, 6)
+        for rule, overflow in (("nonzero", False), ("evenodd", True)):
+            body = (f'<g class="node"><path fill-rule="{rule}" d={quoteattr(circle + inner)}/>'
+                    + text + '</g>')
+            report = self.audit(body, 'viewBox="-30 -30 60 60"')
+            self.assertEqual(report["coverage"]["A16"]["checks"]["text_overflow"]["status"], "measured")
+            self.assertEqual("TEXT_OVERFLOWS_NODE" in {i["code"] for i in report["issues"]}, overflow)
+
+    def test_verified_rough_route_detects_backtrack_but_a_clip_can_hide_the_turn(self):
+        route = route_points((0, 0), (70, 0), (20, 0))
+        paint = "M0 0 H70 M0 0 H70 M70 0 H20 M70 0 H20"
+        for defs, attrs, found in (("", "", True), (clip("M-5 -10 H60 V10 H-5 Z"), 'clip-path="url(#cl)"', False)):
+            with self.subTest(clipped=bool(defs)):
+                report = self.audit(defs + edge("rough", paint, f"{route} {attrs}"))
+                self.assertEqual("BACKTRACK" in {i["code"] for i in report["issues"]}, found)
+                self.assertEqual(report["coverage"]["A04"]["checks"]["backtrack"]["evaluated"], 1)
+
+    def test_sibling_crossing_uses_unordered_owners_and_excludes_touches_and_clipped_crossings(self):
+        nodes = node_rect("a", -10, 0, 10, 50) + node_rect("b", 100, 0, 10, 50) + node_rect("c", 125, 0, 10, 50)
+        first = edge("alpha", "M0 10 L100 40", 'data-source="a" data-target="b"')
+        for path, ends, extra, defs, expected in (
+            ("M100 10 L50 25 L0 40", "b a", "", "", True),
+            ("M100 10 L50 25 L0 10", "b a", "", "", False),
+            ("M100 45 L50 25 L0 25", "b a", "", "", False),
+            ("M125 10 L0 40", "c a", "", "", False),
+            ("M100 10 L0 40", "b a", 'clip-path="url(#cl)"', clip(FRAME + "M40 0 H60 V55 H40 Z"), False),
+        ):
+            with self.subTest(path=path, ends=ends, clipped=bool(defs)):
+                source, target = ends.split()
+                second = edge("beta", path, f'data-source="{source}" data-target="{target}" {extra}')
+                report = self.audit(nodes + defs + first + second)
+                found = [i for i in report["issues"] if i["code"] == "REDUNDANT_SIBLING_CROSSING"]
+                self.assertEqual(bool(found), expected)
+                if expected:
+                    self.assertEqual(found[0]["elements"], ["alpha", "beta"])
+                    self.assertEqual(found[0]["measurements"]["point"], [50, 25])
+
+    def test_linear_edges_and_painted_lollipop_circles_contribute_to_full_node_clearance(self):
+        lollipop = '<circle class="lollipop" id="port" cx="50" cy="14" r="10" fill="none" stroke="black"/>'
+        definition = '<defs><circle class="lollipop" id="unused" cx="50" cy="12" r="10"/></defs>'
+        shaft = ('<line data-et="edge" data-id="line" x2="100" y1="1" y2="1" stroke="black"/>'
+                 '<polyline class="edge" id="poly" points="0,-10 50,-10 100,-10" fill="none" stroke="black"/>')
+        report = self.audit(definition + f'<g transform="translate(17 20)">{lollipop + shaft}</g>')
+        self.assertEqual(report["visible_shafts"], 2)
+        issues = [i for i in report["issues"] if i["code"] == "NODE_CLEARANCE"]
+        self.assertEqual([(i["elements"], i["measurements"]["gap"]) for i in issues], [(["line", "port"], 3.0)])
+        self.assertEqual(report["coverage"]["A05"]["checks"]["node_clearance"]["evaluated"], 2)
+        owned = shaft.replace('data-id="line"', 'data-id="line" data-target="port"')
+        self.assertNotIn("NODE_CLEARANCE", self.codes(lollipop + owned))
+
+    def test_lollipop_marker_circle_clearance_only_when_instantiated_by_its_owner(self):
+        marker = ('<defs><marker class="lollipop" id="lo" markerUnits="userSpaceOnUse" '
+                  'markerWidth="20" markerHeight="20" refX="10" refY="10" orient="auto">'
+                  '<circle cx="10" cy="10" r="10" fill="none" stroke="black"/></marker></defs>')
+        near = edge("near", "M0 33 H100")
+        for reference, expected in (("", []), ('marker-end="url(#lo)"', [(["near", "host marker-end"], 3.0)])):
+            host = edge("host", "M0 20 H40", reference)
+            report = self.audit(marker + host + near)
+            issues = [i for i in report["issues"] if i["code"] == "NODE_CLEARANCE"]
+            self.assertEqual([(i["elements"], i["measurements"]["gap"]) for i in issues], expected)
+
+    def test_sibling_crossing_resolves_linear_dash_phase(self):
+        nodes = node_rect("a", -10, 0, 10, 50) + node_rect("b", 100, 0, 10, 50)
+        first = edge("alpha", "M0 10 L100 40", 'data-source="a" data-target="b"')
+        for offset, expected in ((0, False), (50, True)):
+            second = edge("beta", "M100 10 L0 40", f'data-source="b" data-target="a" stroke-dasharray="10 90" '
+                          f'stroke-dashoffset="{offset}"')
+            self.assertEqual("REDUNDANT_SIBLING_CROSSING" in self.codes(nodes + first + second), expected)
+
+    def test_full_node_clearance_cannot_satisfy_a_missing_declared_witness(self):
+        diagram = node_rect("other", 40, 20, 20, 20) + edge("route", "M0 0 H100")
+        path = self.write(diagram)
+        root, _ = aesthetic.read_svg(path)
+        witness = {"node_clearance": {"edge": "route", "node": "missing", "minimum": 4}}
+        report = aesthetic.audit_tree(path, root, witnesses=witness)
+        self.assertEqual(report["coverage"]["A05"]["checks"]["node_clearance"]["evaluated"], 1)
+        self.assertEqual(report["coverage"]["A05"]["checks"]["node_clearance_witness"]["skipped"], 1)
+        self.assertIn("INSUFFICIENT_COVERAGE", {i["code"] for i in report["issues"]})
 
     def test_route_length_requires_both_detour_thresholds_and_distinct_owners(self):
         for distance, height, found in ((80, 80, False), (20, 70, False), (20, 71, True), (80, 90, True)):
@@ -1179,7 +1475,7 @@ class AuditTest(unittest.TestCase):
         report = self.audit(shadow.replace('fill-opacity=".2"', 'fill-opacity="0"') + node)
         self.assertEqual(report["coverage"]["A09"]["status"], "unmeasured")
 
-    def test_shadow_does_not_require_state_pseudostates_and_usecase_actors(self):
+    def test_shadow_does_not_require_state_pseudostates_actors_or_junctions(self):
         main = ('<g class="node statediagram-state" id="first"><rect width="30" height="20"/>'
                 '<g class="label"><text>Named state</text></g></g>')
         shadow = ('<g data-merman-theme-depth="node" transform="translate(3 2)">'
@@ -1193,6 +1489,12 @@ class AuditTest(unittest.TestCase):
                  '<g class="usecase-actor-glyph"><circle r="10"/></g></g>')
         self.assertNotIn("MISSING_NODE_SHADOW", self.codes(shadow + main + actor,
                                                          'aria-roledescription="usecase"'))
+        architecture = ('<g class="architecture-service" data-id="service"><rect width="30" height="20"/></g>'
+                        '<g class="architecture-junction" data-id="hub" transform="translate(100 0)">'
+                        '<rect width="8" height="8"/></g>')
+        report = self.audit(shadow + architecture, 'aria-roledescription="architecture"')
+        self.assertNotIn("MISSING_NODE_SHADOW", {issue["code"] for issue in report["issues"]})
+        self.assertEqual(report["coverage"]["A09"]["checks"]["node_shadow"]["evaluated"], 1)
 
     def test_unmeasured_is_not_reported_as_clean_coverage(self):
         native_text = '<g class="edgeLabel"><text x="40" y="20">plain text</text></g>'

@@ -26,7 +26,9 @@ fonts.
 
 The manifest owns the case IDs, inputs, theme and viewport arguments, budget witnesses, and visual
 sample. It includes the `S41`–`S98` stress cases and selected `S101`–`S118` cases, the `R1`–`R5`
-reproductions with their variants, and the `P01`, `P09`, `P10`, and `c4_8b_64c` budget witnesses.
+reproductions with their variants, the `W8_01`–`W8_16` geometry and paint witnesses, and the `P01`,
+`P09`, `P09b`, `P10`, and `c4_8b_64c` budget witnesses. `P09b` is a six-container Flowchart,
+not a Swimlane-family input. It protects the separation of opposing tracks at compound seams.
 Cases with byte-identical source share a file and keep their own options. The three custom theme
 documents live in the corpus beside the diagrams.
 [Corpus manifest](../../fixtures/_verification/shoal-stress/manifest.json)
@@ -103,12 +105,15 @@ paint group. Coverage records unresolved ownership and unsupported geometry per 
 | A13 | `EXCESSIVE_DETOUR` requires a non-loop shaft over three times its endpoint Manhattan distance and more than 140 units longer, or two reversals on one axis with a demonstrably shorter, clear rectilinear shortcut. `EDGE_THROUGH_OWN_NODE` requires more than 3 continuous units inside a source or target outline after discounting up to 4 units of adjoining terminal contact. |
 | A14 | `CLUSTER_REENTRY` requires a crossing count other than one for a shaft with one member endpoint. `CLUSTER_ESCAPE` requires at least two crossings and an excursion more than 4 units outside the frame when both endpoints are members. `FOREIGN_CLUSTER_CROSSING` requires penetration more than 6 units into a frame that contains neither endpoint. |
 | A15 | `ARROW_FLOATING` requires a tip gap greater than `max(3.5, 1.5 × shaft stroke width)`. `ARROW_BURIED` requires penetration greater than `max(4, 0.45 × arrow length)`. `ARROW_MISALIGNED` warns when a tip in contact range points more than 65 degrees from the expected normal. |
+| A16 | `TEXT_OVERFLOWS_NODE` requires a text-box corner more than 2.5 units outside its internal label's node contour. `VIEWBOX_CLIP` requires a node or text extent more than 1.5 units outside the root `viewBox`. |
+| A17 | `NODE_TEXT_CONTRAST` errors below 3:1 and warns below 4.5:1. `TITLE_CONTRAST` errors below 3:1. `EDGE_CONTRAST` errors below 2:1. |
+| A18 | `ROUGH_ROUTE_DRIFT` gives a distance witness for a bidirectional Hausdorff distance over 6 units. `REDUNDANT_SIBLING_CROSSING` requires an interior crossing between edges with the same unordered pair of terminal owners. |
 
-A13 uses the emitted shaft centerline for route length. A reversal needs at least 8 units on each
-participating axial run. The shortcut needs clearance from measured nodes, frames, captions, and
-neighboring shafts. The penetration check applies the known clips and requires evidence of
-continuous ink through the reported run. Compound sketch paths, ambiguous ownership, and
-inconclusive dash placement leave coverage gaps.
+A13 uses the emitted shaft centerline or an A18-verified route for length and reversals. A reversal
+needs at least 8 units on each participating axial run. The shortcut needs clearance from measured
+nodes, frames, captions, and neighboring shafts. The penetration check applies the known clips and
+requires evidence of continuous ink through the reported run. Unverified compound paths, ambiguous
+ownership, and inconclusive dash placement leave coverage gaps.
 
 A14 counts changes of side across the transformed contour. Tangencies and travel along the border
 do not add a crossing. Depth is the distance to the nearest point on the boundary, measured on the
@@ -123,6 +128,40 @@ painted terminal outline, including resolved stroke reach. A marker approaching 
 from a known member uses the inside face. Marks without a directional tip, clipped tips,
 ambiguous corner normals, and threshold decisions that depend on unresolved paint or curve
 sampling are recorded as skipped observations.
+
+A16 compares `foreignObject` layout boxes with transformed node contours and the root `viewBox`.
+It applies supported clips and respects exterior captions such as icon, image, and actor labels.
+Exterior captions still undergo the viewport check. Node extents account for verifiable stroke
+reach. A box finding measures layout geometry. Inspect browser layout to confirm visible HTML glyph
+bounds, especially when text wraps or the box is wider than its contents. Native SVG text uses an
+estimated box derived from its anchor, baseline, font size, and line positions. When present,
+`textLength` supplies the advance. Findings based on native SVG text estimates are warnings and
+carry the estimated minimum. If the estimate spans the threshold, the observation is skipped.
+Unsupported positioning, nested SVG viewports, paint effects, and missing outlines can also leave
+coverage gaps.
+
+A17 resolves literal CSS colors, supported renderer selectors, and custom properties in the SVG
+cascade. It composites foreground alpha with the underlying painted surfaces and calculates
+WCAG contrast using the three sRGB channels. Transparent hosts and unresolved paint can leave
+coverage gaps. Author-selected colors are measured with the same thresholds.
+
+A18 compares the transformed pre-sketch shaft in `data-merman-centerline` with the drawn compound
+shaft in both directions. The attribute reflects rounding and terminal setbacks applied before
+sketching. For SVGs with only `data-points`, a placed marker can account for missing shaft ink
+along a collinear terminal setback. The auditor omits separately emitted Architecture wires that
+join a declared junction center to the exterior shaft. The drift measurement gives a lower bound
+at the reported point. The layout receipt supplies the route grammar for A01, A04, and A13 when
+its order is corroborated by the painted passes, through the pre-sketch shaft when present. For
+visible track and turn checks, the auditor applies known clips and requires proximity to a
+surviving part of the drawn shaft. The sibling crossing check uses the drawn centerlines and
+requires the two incident arms from each shaft to alternate around the intersection. Curved dashes
+and sketch passes without a corroborated continuous stroke may leave sibling crossings unmeasured.
+
+A05 checks every measurable non-endpoint node for a 4-unit centerline-to-contour clearance,
+including a directly painted lollipop circle or a supported circle in a referenced lollipop marker.
+The audit reads shafts emitted as `path`, `line`, or `polyline`. It records missing contours,
+ambiguous terminal contacts, and unresolved dash placement beside a node. The declared S90 clearance
+witness has its own coverage observation, `node_clearance_witness`.
 
 For a single SVG, run the audit tool directly. [Audit CLI](../../tools/audit/shoal_aesthetic_audit.py)
 
@@ -148,9 +187,8 @@ The SVG audit reads painted shafts, outlines, label plates, and clips. It infers
 from unique contour contacts and uses manifest witnesses for geometry that depends on authored
 topology. `S90` checks the clearance beside the Queue and `S91` checks the painted orthogonal
 route across nested boundaries. `S68` and `S90` exercise the constrained work ceiling with
-composite boundaries, shaped ports, and repeated caption placement. SVG text without an emitted
-footprint requires a browser or a renderer test to verify its bounds. The report records that
-limitation, along with unsupported paint and ambiguous contacts.
+composite boundaries, shaped ports, and repeated caption placement. A browser or renderer test can
+verify the glyph bounds of native SVG text and labels with unresolved layout.
 
 ```sh
 cargo nextest run --locked -p merman-layout-shoal

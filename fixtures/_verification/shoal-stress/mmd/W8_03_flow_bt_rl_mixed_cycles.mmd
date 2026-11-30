@@ -1,0 +1,22 @@
+---
+config:
+  layout: shoal
+---
+flowchart RL
+  subgraph G1["Ingress (TB)"]
+    direction TB
+    A[Client] --> B{Route}
+    B -->|fast| C[Cache]
+    B -->|miss| D[API]
+    D -->|warm| C
+  end
+  subgraph G2["Core (BT)"]
+    direction BT
+    E[Worker] --> F[Queue]
+    F --> G[Dispatcher]
+    G -->|retry| E
+  end
+  C --> E
+  D --> G
+  G -->|callback| A
+  E -->|audit| B

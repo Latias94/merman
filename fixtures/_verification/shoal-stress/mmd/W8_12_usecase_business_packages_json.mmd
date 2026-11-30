@@ -1,0 +1,19 @@
+---
+config:
+  layout: shoal
+---
+usecase-beta
+  direction LR
+  actor Cust("VIP Customer")@{business:true}
+  actor Ops("Platform Ops")
+  systemBoundary Order("Order Management")@{type:package}
+    UC1("Create Order")@{business:true}
+    UC2("Approve Refund")
+    UC3("Audit Trail")
+  end
+  Cust --> UC1
+  Ops --> UC2
+  UC1 ..> : include UC3
+  UC2 ..> : extend UC1
+  json Ledger@{"currency":"USD","mode":"audit"}
+  Ledger -- UC3

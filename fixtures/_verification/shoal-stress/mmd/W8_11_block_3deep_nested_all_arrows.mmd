@@ -1,0 +1,29 @@
+---
+config:
+  layout: shoal
+---
+block-beta
+  columns 4
+  block:L1["Region"]:3
+    columns 3
+    block:L2["Zone A"]:2
+      columns 2
+      block:L3["Pod"]:2
+        A(("Start")) B{"Check"}
+      end
+      C[/"Queue"/] space
+    end
+    D[("DB")]
+  end
+  E["External"]
+  blockArrowId1<["Up"]>(up)
+  blockArrowId2<["Down"]>(down)
+  blockArrowId3<["X-Both"]>(x)
+  blockArrowId4<["Y-Both"]>(y)
+  A --> B
+  B --> C
+  C --> D
+  L3 --> E
+  D --> E
+  B -- "retry" --> B
+  D -- "snap" --> D
