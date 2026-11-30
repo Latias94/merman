@@ -136,9 +136,20 @@ class FuzzConfigTests(unittest.TestCase):
                 values = dict(line.split("=", 1) for line in output.read_text().splitlines())
                 self.assertEqual(values["profile"], profile)
                 rows = json.loads(values["matrix"])["include"]
-                self.assertEqual({row["target"] for row in rows}, targets)
-                for row in rows:
-                    self.assertEqual(row, workflow_fuzz_targets()[row["target"]])
+                expected_catalog = workflow_fuzz_targets()
+                if profile == "regression":
+                    self.assertLessEqual(len(rows), 2)
+                    items = [item for row in rows for item in row["items"]]
+                    self.assertEqual({item["target"] for item in items}, targets)
+                    for item in items:
+                        self.assertEqual(item, expected_catalog[item["target"]])
+                else:
+                    self.assertEqual({row["target"] for row in rows}, targets)
+                    for row in rows:
+                        expected = expected_catalog[row["target"]]
+                        for key, value in expected.items():
+                            self.assertEqual(row[key], value)
+                        self.assertEqual(row["items"], [expected])
 
     def test_workflow_installs_declared_nightly_with_rustup(self) -> None:
         install_step = workflow_named_step("Install Rust nightly")
@@ -272,12 +283,13 @@ class FuzzConfigTests(unittest.TestCase):
         })
 
     def test_matrix_checks_and_sanitizer_runs_use_the_same_recipe(self) -> None:
-        check = workflow_named_step("Check fuzz workspace lockfile")
-        self.assertIn('--manifest-path fuzz/Cargo.toml', check)
-        self.assertIn("--locked", check)
-        self.assertIn('--bin "${{ matrix.target }}"', check)
+        from scripts.test_release_workflow_security import workflow_job
+
+        libfuzzer = workflow_job(FUZZ_WORKFLOW.read_text(encoding="utf-8"), "libfuzzer")
+        self.assertNotIn("dtolnay/rust-toolchain", libfuzzer)
+        self.assertIn("path: ~/.cargo/bin/cargo-fuzz", libfuzzer)
+        self.assertIn("mozilla-actions/sccache-action@", libfuzzer)
         for name in (
-            "Check fuzz workspace lockfile",
             "Build libFuzzer harness",
             "Run committed regression inputs",
             "Run bounded randomized libFuzzer discovery",
@@ -285,9 +297,8 @@ class FuzzConfigTests(unittest.TestCase):
             with self.subTest(step=name):
                 step = workflow_named_step(name)
                 self.assertIn("--no-default-features", step)
-                self.assertIn('--features "${{ matrix.features }}"', step)
-                if name != "Check fuzz workspace lockfile":
-                    self.assertIn("--sanitizer address", step)
+                self.assertIn("--features ", step)
+                self.assertIn("--sanitizer address", step)
 
     def test_complete_locked_coverage_has_one_independent_owner(self) -> None:
         from scripts.test_release_workflow_security import workflow_job

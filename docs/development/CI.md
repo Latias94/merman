@@ -81,14 +81,16 @@ The core, native Node, and SVG/browser owners publish separate same-run results 
   The optimized size tool builds independently. Size reporting and Playground qualification
   use the uploaded artifacts and run in parallel.
 - A shared native runtime workflow builds each non-Linux complete CLI once when both CLI
-  and VS Code are selected. The same platform job checks the analysis profile, builds LSP and
-  the complete CLI, then packages and tests VSIX. CLI-only runs retain their three-host profile
-  checks; VS Code-only runs retain all four packages without the additional analysis build;
-- GNU archives and containers retain their independent paths; the `setup-action` check is gated
-  on the `github_action` sub-lane because it verifies the published release installer action.
-  Arch has its own source-build owner validating the published release snapshot, selected on
-  Arch-input diffs, weekly schedules, and `all_owners=true`. VS Code package builds run alongside
-  the editor contract;
+  and VS Code are selected. On pull requests and merge-queue runs, it packages and smokes
+  `linux-x64` (`ubuntu-22.04`) while Windows `build-test` validates PowerShell CLI completions;
+  `main` pushes, standalone dispatches, and release preflight run all four desktop platforms and
+  the three non-Linux CLI analysis/complete profiles;
+- GNU archives and containers run `x86_64-unknown-linux-gnu` on pull requests and both `x86_64`
+  and `aarch64` (plus `cli-analysis`) on `main` pushes and release preflight. The `setup-action`
+  check is gated on the `github_action` sub-lane because it verifies the published release
+  installer action. Arch has its own source-build owner validating the published release snapshot,
+  selected on Arch-input diffs, weekly schedules, and `all_owners=true`. VS Code package builds
+  run alongside the editor contract;
 - Central CI passes its immutable source SHA directly into the runtime workflow. Standalone
   dispatch still validates its protected branch or release tag and resolves it to a SHA before
   consumers build it. Both selected owners require the shared workflow's successful result.
@@ -103,8 +105,10 @@ a runtime target has been met.
 The feature, theme, and Shoal stress jobs require the `core` selector together with their
 respective sub-lanes (`feature_matrix`, `theme_contracts`, `shoal_stress`) and contribute
 required results to `pr-gate` whenever selected. Their Cargo recipes select features for each
-check. Rust caches retain registry data with `cache-targets: false`; these jobs do not transfer
-compiled targets or reuse results from a different source revision.
+check. Ordinary CI jobs retain `Swatinem/rust-cache` with `cache-targets: false` for crates.io
+registry caching and use `sccache` (backed by GitHub Actions Cache) for content-addressed
+per-crate compilation reuse across runs and sibling jobs; release and preflight workflows stay
+hermetic without `sccache`.
 
 On macOS safety-net runs, the full workspace suite completes before
 `cargo clean --workspace --profile dev` reclaims its workspace artifacts. The subsequent
@@ -453,10 +457,11 @@ than immediate merge feedback.
 
 `cargo-fuzz` uses a pinned Rust nightly toolchain because sanitizer-backed fuzz instrumentation
 requires it. The workspace and release artifacts continue to use the pinned stable Rust toolchain.
-Pull requests build and replay the planner-selected fuzz target groups (`parse`, `render`, `svg`,
-`ffi`, `tree-sitter`, or `all`) across every committed seed, corpus entry, and crash
-regression without mutation. Only scheduled and manually dispatched fuzz runs perform randomized
-discovery.
+Pull requests and `main` pushes batch the planner-selected fuzz target groups (`parse`, `render`,
+`svg`, `ffi`, `tree-sitter`, or `all`) onto at most two regression runners (`merman` and
+`tree-sitter`) sharing `fuzz/target` and `sccache`, replaying every committed seed, corpus entry,
+and crash regression without mutation. Scheduled and manually dispatched fuzz runs preserve
+per-target parallel runners for randomized discovery.
 
 Performance contract jobs use the pull request's merge revision so the checked-out Cargo features
 match the workflow's build recipes even when the contributor branch predates a feature change.

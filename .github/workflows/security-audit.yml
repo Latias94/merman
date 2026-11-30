@@ -20,27 +20,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  audit-plan:
-    name: discover tracked audit locks
+  cargo-dependency-policy:
+    name: cargo-audit and cargo-deny policy
     runs-on: ubuntu-26.04
-    outputs:
-      cargo: ${{ steps.plan.outputs.cargo }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Build tracked lockfile matrices
-        id: plan
-        run: python3 scripts/audit_plan.py --github-output "$GITHUB_OUTPUT"
-
-  cargo-audit:
-    name: cargo-audit (${{ matrix.lockfile }})
-    needs: audit-plan
-    runs-on: ubuntu-26.04
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.audit-plan.outputs.cargo) }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -48,27 +31,16 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          cache-targets: false
 
       - name: Install cargo-audit
         uses: taiki-e/install-action@v2.90.6
         with:
           tool: cargo-audit@0.22.2
-
-      - name: Audit Rust dependencies
-        env:
-          AUDIT_LOCKFILE: ${{ matrix.lockfile }}
-        run: cargo audit --file "$AUDIT_LOCKFILE"
-
-  cargo-dependency-policy:
-    name: cargo-deny dependency policy
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2.90.6
@@ -79,6 +51,26 @@ jobs:
         uses: taiki-e/install-action@v2.90.6
         with:
           tool: cargo-about@0.9.3
+
+      - name: Audit every tracked Cargo lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          plan_file="$RUNNER_TEMP/audit-plan.out"
+          python3 scripts/audit_plan.py --github-output "$plan_file"
+          while IFS= read -r lockfile; do
+            echo "==> cargo audit --file $lockfile"
+            cargo audit --file "$lockfile"
+          done < <(
+            python3 - "$plan_file" <<'PY'
+          import json, sys
+          from pathlib import Path
+          for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+              if line.startswith("cargo="):
+                  for item in json.loads(line.split("=", 1)[1])["include"]:
+                      print(item["lockfile"])
+          PY
+          )
 
       - name: Verify dependency advisories, bans, licenses, and sources
         run: cargo deny --locked check advisories bans licenses sources

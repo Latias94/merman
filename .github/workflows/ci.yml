@@ -256,6 +256,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -275,6 +277,11 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Install CLI build dependencies and asset validators
         timeout-minutes: 10
@@ -308,6 +315,13 @@ jobs:
       - name: Install Nix
         uses: DeterminateSystems/determinate-nix-action@v3.24.3
 
+      - name: Cache Nix store
+        uses: nix-community/cache-nix-action@v7.0.2
+        with:
+          primary-key: nix-cli-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'default.nix', 'flake.nix') }}
+          restore-prefixes-first-match: nix-cli-${{ runner.os }}-
+          gc-max-store-size: 2G
+
       - name: Build reusable Nix derivation
         run: |
           nix-build --no-out-link default.nix \
@@ -332,6 +346,7 @@ jobs:
     uses: ./.github/workflows/cli-distribution.yml
     with:
       run_setup_action: ${{ needs.ci-plan.outputs.github_action == 'true' }}
+      all_targets: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
 
   arch-package:
     name: arch-package
@@ -348,6 +363,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.ci-plan.outputs.host_matrix == 'true' && '{"include":[{"os":"ubuntu-26.04","parity":true},{"os":"macos-15","parity":false},{"os":"windows-2025-vs2026","parity":false}]}' || '{"include":[{"os":"ubuntu-26.04","parity":true}]}') }}
@@ -422,6 +439,15 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
+
+      - name: Validate PowerShell CLI completion (Windows)
+        if: runner.os == 'Windows'
+        run: python3 scripts/verify_cli_assets.py --require powershell
 
       - name: Install Linux font build dependencies and test fonts
         if: runner.os == 'Linux'
@@ -568,6 +594,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -585,6 +613,11 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Install Linux font dependencies and test fonts
         timeout-minutes: 10
@@ -649,6 +682,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -679,6 +714,11 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Install Linux font dependencies and test fonts
         timeout-minutes: 10
@@ -820,6 +860,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -837,6 +879,11 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Install Linux font dependencies and test fonts
         timeout-minutes: 10
@@ -864,6 +911,9 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -873,6 +923,10 @@ jobs:
         with:
           key: svg-parity
           cache-targets: false
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
       - name: Install Linux font build dependencies
         run: |
           sudo apt-get update --error-on=any
@@ -1017,6 +1071,12 @@ jobs:
         with:
           cache-targets: false
 
+      - name: Setup sccache for Node-WASM
+        if: matrix.candidate == 'node-wasm'
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
+
       - name: Install pinned wasm-pack for real Node candidates
         if: matrix.candidate == 'node-wasm'
         uses: taiki-e/install-action@v2.90.6
@@ -1045,6 +1105,10 @@ jobs:
 
       - name: Build and probe the real Node-WASM candidate
         if: matrix.candidate == 'node-wasm'
+        env:
+          CARGO_INCREMENTAL: "0"
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTC_WRAPPER: sccache
         run: node platforms/node/scripts/build-candidate.mjs --candidate node-wasm
 
       - name: Assemble and install-smoke the Node-WASM npm package
@@ -1114,6 +1178,9 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
       TYPST_CLI_VERSION: "0.15.1"
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1129,6 +1196,11 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Install wasm-tools
         uses: taiki-e/install-action@v2.90.6
@@ -1320,6 +1392,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1336,6 +1410,11 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2.23.0
@@ -1438,6 +1517,12 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.python == 'true' }}
     runs-on: ubuntu-26.04
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1456,6 +1541,13 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
+        with:
+          cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Build and smoke Python UniFFI wheel
         run: python scripts/build-python-uniffi-wheel.py --run-smoke
@@ -1465,6 +1557,12 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.platform == 'true' }}
     runs-on: ubuntu-26.04
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1475,6 +1573,13 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
+        with:
+          cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Build merman C ABI library
         run: python3 scripts/artifact_profile_recipe.py c-abi-native --build --locked
@@ -1623,6 +1728,7 @@ jobs:
       source_sha: ${{ github.sha }}
       check_cli_profiles: ${{ needs.ci-plan.outputs.cli == 'true' }}
       package_vscode: ${{ needs.ci-plan.outputs.vscode == 'true' }}
+      all_platforms: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
 
   performance-contracts:
     name: performance-contracts
