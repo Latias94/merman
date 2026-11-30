@@ -1637,10 +1637,14 @@ pub fn render_c4_diagram_svg_typed(
                 #[cfg(feature = "layout-shoal")]
                 let title_ink = shoal
                     .and_then(|shoal| shoal.routes.boundary_titles.get(index)?.as_ref())
-                    .map(|title| title.bounds);
+                    .map(|title| {
+                        let ink = title.bounds;
+                        Box2D::new(Point2D::new(ink.x0, ink.y0), Point2D::new(ink.x1, ink.y1))
+                    });
                 #[cfg(not(feature = "layout-shoal"))]
-                let title_ink: Option<kurbo::Rect> = None;
-                let title_left = title_ink.map_or(b.x, |ink| ink.center().x - b.width / 2.0);
+                let title_ink: Option<Box2D<f64>> = None;
+                let title_left =
+                    title_ink.map_or(b.x, |ink| 0.5 * (ink.min.x + ink.max.x) - b.width / 2.0);
                 let boundary_fonts = typography_theme.boundary_fonts();
                 let sections = [
                     (Some(&b.label), &boundary_fonts.name, "bold"),
@@ -1661,10 +1665,7 @@ pub fn render_c4_diagram_svg_typed(
                     && let Some(fill) =
                         cluster_theme.transparent_title_background(&b.alias, font_color)
                     && let Some(plate) = if let Some(ink) = title_ink {
-                        Some(Box2D::new(
-                            Point2D::new(ink.x0, ink.y0),
-                            Point2D::new(ink.x1, ink.y1),
-                        ))
+                        Some(ink)
                     } else {
                         c4_boundary_title_background_bounds(
                             &sections,
