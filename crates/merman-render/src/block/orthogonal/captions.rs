@@ -1,6 +1,6 @@
 use super::{
     EdgePlacement, LabelPass, LayoutLabel, OperationLayoutWorkControl, Point, Rect, Result,
-    RoutePoint, Wall, intersects, knot_point, label_box,
+    RoutePoint, Wall, WallSearch, containment, intersects, knot_point, label_box,
 };
 use crate::model::LayoutEdge;
 use kurbo::Vec2;
@@ -13,7 +13,7 @@ pub(super) fn seat_on_route(
     occurrence: usize,
     walls: &[Wall],
     shafts: &[(usize, Rect)],
-    margin: f64,
+    (margin, frame): (f64, Option<Rect>),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<LayoutLabel>> {
     let mut best = None;
@@ -60,14 +60,30 @@ pub(super) fn seat_on_route(
             let hi = length - lo;
             // Include the original projected position for stable placement and the
             // interior of the clear run for labels whose old seat is already occupied.
-            for offset in [nearest.clamp(lo, hi), lo.midpoint(hi), lo, hi] {
+            let offsets = [nearest.clamp(lo, hi), lo.midpoint(hi), lo, hi];
+            for (i, &offset) in offsets.iter().enumerate() {
+                work.charge_adapter(1)?;
+                if offsets[..i].contains(&offset) {
+                    continue;
+                }
                 let center = origin + axis * offset + normal * (side * outside);
+                let side_distance = side.abs();
+                let displacement = (center - original).hypot2();
+                // A candidate can only acquire a foreign-shaft penalty. Its best score
+                // is known before testing any of the walls or shafts.
+                let best_possible = (false, side_distance, displacement);
+                if best.as_ref().is_some_and(|(old, _)| best_possible >= *old) {
+                    continue;
+                }
                 let proposed = LayoutLabel {
                     x: center.x,
                     y: center.y,
-                    ..label.clone()
+                    ..*label
                 };
                 let area = label_box(&proposed).inflate(margin, margin);
+                if frame.is_some_and(|frame| !containment::encloses(frame, area)) {
+                    continue;
+                }
                 work.charge_adapter(walls.len())?;
                 if !walls.iter().any(|wall| {
                     wall.owner != ObstacleOwner::EdgeLabel(occurrence)
@@ -79,7 +95,7 @@ pub(super) fn seat_on_route(
                     let covers_foreign = shafts
                         .iter()
                         .any(|(owner, shaft)| *owner != occurrence && intersects(area, *shaft));
-                    let score = (covers_foreign, side.abs(), (center - original).hypot2());
+                    let score = (covers_foreign, side_distance, displacement);
                     if best.as_ref().is_none_or(|(old, _)| score < *old) {
                         best = Some((score, proposed));
                     }
@@ -130,7 +146,7 @@ pub(super) fn seat(
         }
         let centers = [Point::new(start.x, start.y), Point::new(end.x, end.y)];
         for pass in LabelPass::candidates(label, centers, margin) {
-            if pass.clear(walls, placement.occurrence, margin, work)? {
+            if pass.clear(WallSearch::scan(walls), placement.occurrence, margin, work)? {
                 return Ok(None);
             }
         }

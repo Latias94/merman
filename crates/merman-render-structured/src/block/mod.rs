@@ -1272,8 +1272,10 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
             )
         })
         .collect::<Vec<_>>();
-    set_block_sizes(root, &mut records, padding);
-    layout_blocks(root, &mut records, padding)?;
+    if !ELASTIC {
+        set_block_sizes(root, &mut records, padding);
+        layout_blocks(root, &mut records, padding)?;
+    }
 
     let resolve_geometry = |node: &LayoutNode| {
         let source = shape_sources
@@ -1333,12 +1335,13 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
             work_meter.charge(1)?;
             measured.extend(measure_edge(edge));
         }
-        elastic::expand(
+        elastic::place(
             root,
             &mut records,
             &model.edges,
             &measured,
             elastic::Spacing::new(
+                padding,
                 edge_spacing,
                 typography.css_binding(),
                 shape_settings.native_radii,

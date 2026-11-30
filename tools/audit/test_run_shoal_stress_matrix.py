@@ -93,7 +93,8 @@ class StressMatrixTests(unittest.TestCase):
         repros = {"R1", "R1b", "R1c", "R1d", "R2", "R2b", "R3", "R4c", "R5"}
         self.assertEqual(cases.keys(), stress_cases | repros | {"c4_8b_64c"})
         self.assertEqual(
-            set(manifest["constrained"]), {"S43", "S64", "S65b", "S71", "S88", "S96", "c4_8b_64c"}
+            set(manifest["constrained"]),
+            {"S43", "S64", "S65b", "S68", "S71", "S88", "S90", "S96", "c4_8b_64c"},
         )
         self.assertTrue(all((matrix.CORPUS / case["input"]).is_file() for case in cases.values()))
         for first, second in (("S46", "S84"), ("S49a", "S49b"), ("R2", "R2b")):
@@ -135,8 +136,8 @@ class StressMatrixTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertEqual(set(report["summary"]["svg"]), {"deterministic"})
         self.assertEqual(report["summary"]["svg"]["deterministic"]["completed"], 71)
-        self.assertEqual(report["summary"]["constrained"], {"attempted": 7, "rendered": 7})
-        self.assertEqual(len(report["results"]), 78)
+        self.assertEqual(report["summary"]["constrained"], {"attempted": 9, "rendered": 9})
+        self.assertEqual(len(report["results"]), 80)
         for row in report["results"]:
             self.assertEqual(row["font_measurement"], "deterministic")
             self.assertNotIn("--font-system", row["command"])

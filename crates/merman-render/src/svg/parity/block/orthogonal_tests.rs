@@ -140,10 +140,47 @@ fn paths_cross(path: &BezPath, other: &BezPath) -> bool {
 }
 
 #[test]
+fn shoal_composite_reserves_a_title_band_above_its_children() {
+    for preset in [None, Some((BuiltinPreset::Studio, Appearance::Light))] {
+        let source = concat!(
+            "---\nconfig: {layout: shoal, htmlLabels: true}\n---\n",
+            "block\ncolumns 1\nblock:zone[\"Authorization and deployment<br/>Overview\"]\n",
+            "columns 2\nA B\nend\n",
+            "A -- \"approval\" --> B\n",
+        );
+        let (_, svg) = render_with_preset(source, preset);
+        let doc = Document::parse(&svg).unwrap();
+        let zone = node(&doc, "zone");
+        let label = zone
+            .children()
+            .find(|node| node.attribute("class") == Some("label"))
+            .unwrap();
+        let foreign = label
+            .children()
+            .find(|node| node.has_tag_name("foreignObject"))
+            .unwrap();
+        let title = Rect::from_origin_size(
+            translate(zone) + translate(label).to_vec2(),
+            (number(foreign, "width"), number(foreign, "height")),
+        );
+        let shell = svg_rect(&doc, "zone");
+        assert!(shell.x0 < title.x0 && title.x1 < shell.x1);
+        assert!(shell.y0 < title.y0);
+        for child in ["A", "B"] {
+            let body = svg_rect(&doc, child);
+            assert!(title.y1 < body.y0 && body.y1 < shell.y1);
+            assert!(shell.x0 < body.x0 && body.x1 < shell.x1);
+        }
+        assert!(!hits(&painted_path(edge(&doc, "-A-B")), title));
+    }
+}
+
+#[test]
 fn enabled_block_grid_routes_around_a_drawn_box_through_its_composite_shell() {
     let source =
         "block\n  columns 3\n  block:zone:2\n    columns 3\n    A space X\n  end\n  B\n  A --> B\n";
-    let (placed, legacy) = render(source, false);
+    let (_, legacy) = render(source, false);
+    let (placed, _) = render(source.strip_suffix("  A --> B\n").unwrap(), true);
     let (routed, svg) = render(source, true);
     for field in ["nodes", "shapeGeometries", "bounds"] {
         assert_eq!(placed[field], routed[field], "fixed grid {field}");
@@ -155,7 +192,8 @@ fn enabled_block_grid_routes_around_a_drawn_box_through_its_composite_shell() {
     let blocker = svg_rect(&doc, "X");
     let shell = svg_rect(&doc, "zone");
     let old = BezPath::from_svg(edge(&legacy, "-A-B").attribute("d").unwrap()).unwrap();
-    assert!(old.segments().any(|s| blocker.contains(s.eval(0.5))));
+    let old_blocker = svg_rect(&legacy, "X");
+    assert!(old.segments().any(|s| old_blocker.contains(s.eval(0.5))));
     let arrow = edge(&doc, "-A-B");
     let path = painted_path(arrow);
     assert!(!hits(&path, blocker.inflate(0.5, 0.5)));
@@ -449,7 +487,7 @@ block
 "#;
     let (_, svg) = render_with_studio(source, Some(Appearance::Light));
     let doc = Document::parse(&svg).unwrap();
-    let bottom = svg_rect(&doc, "Compute").y1;
+    let compute = svg_rect(&doc, "Compute");
     let mut radii = Vec::new();
     let paths = ["-Compute-OLTP", "-Compute-OLAP", "-Compute-Archive"].map(|id| {
         let d = edge(&doc, id).attribute("d").unwrap();
@@ -464,9 +502,27 @@ block
     let ports = paths
         .each_ref()
         .map(|path| path.segments().next().unwrap().start());
-    assert!(ports.iter().all(|port| (port.y - bottom).abs() < 1e-6));
-    assert!(ports.windows(2).all(|pair| pair[1].x - pair[0].x >= 8.0));
+    assert!(
+        ports.iter().all(|port| {
+            (port.y - compute.y1).abs() < 1e-6 || (port.x - compute.x0).abs() < 1e-6
+        })
+    );
+    let bottom_ports: Vec<_> = ports
+        .iter()
+        .filter(|port| (port.y - compute.y1).abs() < 1e-6)
+        .collect();
+    assert!(bottom_ports.len() >= 2);
+    assert!(
+        bottom_ports
+            .windows(2)
+            .all(|pair| pair[1].x - pair[0].x >= 8.0)
+    );
     for (index, path) in paths.iter().enumerate() {
+        assert!(
+            ports[..index]
+                .iter()
+                .all(|&other| (ports[index] - other).hypot() >= 8.0)
+        );
         assert!(paths[..index].iter().all(|other| !paths_cross(path, other)));
     }
     assert!(

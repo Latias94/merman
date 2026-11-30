@@ -73,6 +73,6 @@
     "c4_8b_64c": {"input": "mmd/c4_8b_64c.mmd", "args": []}
   },
   "size_continuity": [{"before": "S80a", "after": "S80b", "count_before": 48, "count_after": 49, "max_change": 0.25}],
-  "constrained": ["S43", "S64", "S65b", "S71", "S88", "S96", "c4_8b_64c"],
+  "constrained": ["S43", "S64", "S65b", "S68", "S71", "S88", "S90", "S96", "c4_8b_64c"],
   "png_2x": ["S42", "S48", "S61", "S68", "S81", "S87", "S88", "S90", "S91", "S92", "S95", "S97", "S98", "R1d"]
 }

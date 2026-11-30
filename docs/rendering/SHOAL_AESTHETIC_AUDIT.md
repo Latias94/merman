@@ -36,7 +36,7 @@ and keep their own options. The three custom theme documents live in the corpus 
 | --- | --- |
 | `svg/deterministic/` | SVGs laid out with explicit deterministic measurement |
 | `svg/native/` | SVGs laid out with native measurement and system fonts enabled |
-| `constrained/` | Both font modes for `S64`, `S88`, and `c4_8b_64c` under the default constrained profile |
+| `constrained/` | Both font modes for manifest-selected cases under the default constrained profile |
 | `png-2x/` | Optional native PNG visual sample rendered directly from Mermaid at `--scale 2` |
 | `report.json` | Renderer identity, exact commands, per-row diagnostics and artifact metadata, and audit findings and coverage |
 
@@ -83,9 +83,10 @@ Keep raw reports and images in the run directory when sharing or comparing a bas
 The SVG audit reads painted shafts, outlines, label plates, and clips. It infers endpoint ownership
 from unique contour contacts and uses manifest witnesses for geometry that depends on authored
 topology. `S90` checks the clearance beside the Queue and `S91` checks the painted orthogonal
-route across nested boundaries. SVG text without an emitted footprint requires a browser or a
-renderer test to verify its bounds. The report records that limitation, along with unsupported
-paint and ambiguous contacts.
+route across nested boundaries. `S68` and `S90` exercise the constrained work ceiling with
+composite boundaries, shaped ports, and repeated caption placement. SVG text without an emitted
+footprint requires a browser or a renderer test to verify its bounds. The report records that
+limitation, along with unsupported paint and ambiguous contacts.
 
 ```sh
 cargo nextest run --locked -p merman-layout-shoal

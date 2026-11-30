@@ -298,6 +298,43 @@ impl BlockShapeGeometry {
             _ => 0.0,
         }
     }
+
+    #[doc(hidden)]
+    pub fn label_offset(
+        &self,
+        block_type: &str,
+        label_height: f64,
+        shoal_padding: Option<f64>,
+    ) -> LayoutPoint {
+        match (&self.boundary, shoal_padding) {
+            (
+                BlockShapeBoundary::Rectangle {
+                    kind: BlockRectangleKind::Composite,
+                    height,
+                    ..
+                },
+                Some(padding),
+            ) if label_height > 0.0 => LayoutPoint {
+                x: 0.0,
+                y: -height / 2.0 + composite_title_inset(padding) + label_height / 2.0,
+            },
+            (BlockShapeBoundary::Polygon { translation, .. }, Some(_))
+                if block_type == "block_arrow" =>
+            {
+                // Shoal arrows have their polygon origin at the center of the label-bearing shaft.
+                translation.clone()
+            }
+            _ => LayoutPoint {
+                x: self.label_offset_x(block_type),
+                y: 0.0,
+            },
+        }
+    }
+}
+
+pub(super) fn composite_title_inset(padding: f64) -> f64 {
+    // Leave room for the title and stroke even in a zero-padding grid.
+    padding.max(4.0)
 }
 
 fn polygon_face_coordinate(
@@ -526,6 +563,7 @@ fn intrinsic_boundary_for(inputs: BlockShapeInputs<'_>) -> Option<BlockShapeBoun
         "lean_left" => lean_boundary("lean_left", label_width, label_height, padding),
         "trapezoid" => lean_boundary("trapezoid", label_width, label_height, padding),
         "inv_trapezoid" => inverted_trapezoid_boundary(label_width, label_height, padding),
+        "block_arrow" if shape_settings.shoal => shoal_arrow_boundary(inputs, 0.0),
         "block_arrow" => {
             let width = natural_block_arrow_width.max(1.0);
             let points =
@@ -557,13 +595,16 @@ fn rendered_boundary_for(
     inputs: BlockShapeInputs<'_>,
     allocation: BlockShapeAllocation,
 ) -> Option<BlockShapeBoundary> {
+    if inputs.shape_settings.shoal && inputs.block_type == "block_arrow" {
+        let min_width = if allocation.width_in_columns > 1.0 {
+            allocation.width.max(0.0)
+        } else {
+            0.0
+        };
+        return Some(shoal_arrow_boundary(inputs, min_width));
+    }
     let intrinsic = intrinsic_boundary_for(inputs)?;
-    // Shoal packs the measured outline. Stretching a slanted or circular shape to the
-    // common slot can make it wider than the space the grid has reserved for it.
-    if !allocation.is_slot()
-        || (inputs.shape_settings.shoal
-            && !matches!(intrinsic, BlockShapeBoundary::Rectangle { .. }))
-    {
+    if !allocation.is_slot() {
         return Some(intrinsic);
     }
 
@@ -576,13 +617,27 @@ fn rendered_boundary_for(
         shape_settings,
     } = inputs;
     let slot_width = allocation.width.max(0.0);
-    let slot_height = allocation.height.max(0.0);
-    let intrinsic_width = boundary_size(&intrinsic).0;
-    let intrinsic_height = boundary_size(&intrinsic).1;
+    let (intrinsic_width, intrinsic_height) = boundary_size(&intrinsic);
+    // The slants, notch, and stadium ends depend on their measured height. Use the
+    // allocated width with that height so the positioned formulas preserve those features.
+    let slot_height = if shape_settings.shoal
+        && matches!(
+            block_type,
+            "hexagon"
+                | "rect_left_inv_arrow"
+                | "lean_right"
+                | "lean_left"
+                | "trapezoid"
+                | "inv_trapezoid"
+        ) {
+        intrinsic_height
+    } else {
+        allocation.height.max(0.0)
+    };
 
     Some(match block_type {
         // drawRect() uses max(label-derived dimensions, node.width/node.height) in the positioned
-        // pass.  This is the only ordinary shape where both dimensions are directly slot-aware.
+        // pass.
         "composite" => BlockShapeBoundary::Rectangle {
             width: slot_width.max(1.0),
             height: slot_height.max(1.0),
@@ -605,9 +660,14 @@ fn rendered_boundary_for(
             },
             kind: BlockRectangleKind::Basic,
         },
+        "stadium" if shape_settings.shoal => BlockShapeBoundary::Stadium {
+            width: slot_width.max(intrinsic_width),
+            height: intrinsic_height,
+        },
         // circle.ts intentionally ignores node.width/node.height when computing the circle.  A
         // wider common grid slot only changes the label wrapping width, not the outline radius.
         "circle" | "stadium" | "diamond" => intrinsic,
+        "doublecircle" if shape_settings.shoal => intrinsic,
         "doublecircle" => {
             let outer_radius = (slot_width / 2.0 + padding).max(1.0);
             let inner_radius = (outer_radius - 5.0).max(0.0);
@@ -616,6 +676,20 @@ fn rendered_boundary_for(
                 inner_radius,
                 inner_width_attribute: inner_radius * 2.0,
                 inner_height_attribute: inner_radius * 2.0,
+            }
+        }
+        "cylinder" if shape_settings.shoal => {
+            let width = slot_width.max(intrinsic_width);
+            let height = slot_height.max(intrinsic_height);
+            let radius_x = width / 2.0;
+            // A wider cap must leave room for the measured label inside the allotted height.
+            let radius_y = (radius_x / (2.5 + width / 50.0))
+                .min((height - label_height - padding).max(0.0) / 3.0);
+            BlockShapeBoundary::Cylinder {
+                width,
+                body_height: height - 2.0 * radius_y,
+                radius_x,
+                radius_y,
             }
         }
         "cylinder" => {
@@ -669,6 +743,143 @@ fn rendered_boundary_for(
             kind: BlockRectangleKind::Basic,
         },
     })
+}
+
+#[derive(Default)]
+struct BlockArrowHeads {
+    left: bool,
+    right: bool,
+    up: bool,
+    down: bool,
+}
+
+impl BlockArrowHeads {
+    fn from_directions(directions: &[String]) -> Self {
+        let mut heads = Self::default();
+        for direction in directions {
+            match direction.trim() {
+                "left" => heads.left = true,
+                "right" => heads.right = true,
+                "up" => heads.up = true,
+                "down" => heads.down = true,
+                "x" => {
+                    heads.left = true;
+                    heads.right = true;
+                }
+                "y" => {
+                    heads.up = true;
+                    heads.down = true;
+                }
+                _ => {}
+            }
+        }
+        heads
+    }
+}
+
+fn shoal_arrow_boundary(inputs: BlockShapeInputs<'_>, min_width: f64) -> BlockShapeBoundary {
+    // Pele's single-axis heads overhang the shaft. Mixed directions use shallower points on
+    // the sides of a rectangular shaft, so one head never cuts into another head or the label.
+    const OVERHANG: f64 = 7.0;
+    const MAX_DEPTH: f64 = 20.0;
+    const SIDE_HEAD_DEPTH: f64 = 12.0;
+    const SIDE_HEAD_HALF_WIDTH: f64 = 10.0;
+
+    let heads = BlockArrowHeads::from_directions(inputs.directions);
+    let horizontal = heads.left || heads.right;
+    let vertical = heads.up || heads.down;
+    let horizontal_only = horizontal && !vertical;
+    let vertical_only = vertical && !horizontal;
+    let padding = inputs.padding.max(0.0);
+    let (shaft_width, shaft_height) = if horizontal_only {
+        (
+            (inputs.label_width + 1.5 * padding).max(16.0),
+            (inputs.label_height + padding).max(14.0),
+        )
+    } else if vertical_only {
+        (
+            (inputs.label_width + 2.0 * padding).max(14.0),
+            (inputs.label_height + padding).max(16.0),
+        )
+    } else {
+        (
+            (inputs.label_width + 2.0 * padding).max(24.0),
+            (inputs.label_height + padding).max(24.0),
+        )
+    };
+    let head_width = if horizontal_only {
+        (shaft_height / 2.0 + OVERHANG).min(MAX_DEPTH)
+    } else {
+        SIDE_HEAD_DEPTH
+    };
+    let head_height = if vertical_only {
+        (shaft_width / 2.0 + OVERHANG).min(MAX_DEPTH)
+    } else {
+        SIDE_HEAD_DEPTH
+    };
+    let [left, right] = [heads.left, heads.right].map(|head| if head { head_width } else { 0.0 });
+    let [up, down] = [heads.up, heads.down].map(|head| if head { head_height } else { 0.0 });
+    let lateral_overhang = if vertical_only { OVERHANG } else { 0.0 };
+    let x = shaft_width.max(min_width - left - right - 2.0 * lateral_overhang) / 2.0;
+    let y = shaft_height / 2.0;
+    let shoulder_x = if vertical_only {
+        x + OVERHANG
+    } else {
+        x.min(SIDE_HEAD_HALF_WIDTH)
+    };
+    let shoulder_y = if horizontal_only {
+        y + OVERHANG
+    } else {
+        y.min(SIDE_HEAD_HALF_WIDTH)
+    };
+
+    let head_count = [heads.left, heads.right, heads.up, heads.down]
+        .into_iter()
+        .filter(|head| *head)
+        .count();
+    let mut points = Vec::with_capacity(4 + 3 * head_count);
+    let point = |x, y| LayoutPoint { x, y };
+    points.push(point(-x, -y));
+    if heads.up {
+        points.extend([
+            point(-shoulder_x, -y),
+            point(0.0, -y - up),
+            point(shoulder_x, -y),
+        ]);
+    }
+    points.push(point(x, -y));
+    if heads.right {
+        points.extend([
+            point(x, -shoulder_y),
+            point(x + right, 0.0),
+            point(x, shoulder_y),
+        ]);
+    }
+    points.push(point(x, y));
+    if heads.down {
+        points.extend([
+            point(shoulder_x, y),
+            point(0.0, y + down),
+            point(-shoulder_x, y),
+        ]);
+    }
+    points.push(point(-x, y));
+    if heads.left {
+        points.extend([
+            point(-x, shoulder_y),
+            point(-x - left, 0.0),
+            point(-x, -shoulder_y),
+        ]);
+    }
+    // Keep the outer extents centered in the grid. The translation also locates the
+    // shaft center for label painting and routing obstacles.
+    polygon_with_translation(
+        points,
+        LayoutPoint {
+            x: (left - right) / 2.0,
+            y: (up - down) / 2.0,
+        },
+    )
 }
 
 // Kept as a small compatibility seam for geometry unit tests and callers that still want to
@@ -1690,6 +1901,130 @@ mod tests {
             .is_none(),
             "space is allocation-only and must not fabricate a visible boundary"
         );
+    }
+
+    fn geometry_in_slot(
+        block_type: &str,
+        directions: &[String],
+        span: f64,
+        settings: BlockShapeSettings,
+    ) -> BlockShapeGeometry {
+        BlockShapeGeometry::from_layout_node(
+            &LayoutNode {
+                id: "node".to_string(),
+                x: 0.0,
+                y: 0.0,
+                width: 240.0,
+                height: 180.0,
+                is_cluster: false,
+                label_width: Some(64.0),
+                label_height: Some(24.0),
+            },
+            block_type,
+            directions,
+            8.0,
+            span,
+            settings,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn shoal_block_shapes_use_fixed_width_only_and_full_allocation() {
+        let settings = BlockShapeSettings::resolve(&serde_json::json!({"layout": "shoal"}), None);
+        for (block_type, expected) in [
+            ("circle", (72.0, 72.0)),
+            ("doublecircle", (80.0, 80.0)),
+            ("diamond", (104.0, 104.0)),
+            ("stadium", (240.0, 32.0)),
+            ("hexagon", (240.0, 32.0)),
+            ("rect_left_inv_arrow", (240.0, 32.0)),
+            ("lean_right", (240.0, 32.0)),
+            ("lean_left", (240.0, 32.0)),
+            ("trapezoid", (240.0, 32.0)),
+            ("inv_trapezoid", (240.0, 40.0)),
+            ("square", (240.0, 180.0)),
+            ("round", (240.0, 180.0)),
+            ("composite", (240.0, 180.0)),
+            ("subroutine", (240.0, 180.0)),
+            ("cylinder", (240.0, 180.0)),
+        ] {
+            let geometry = geometry_in_slot(block_type, &[], 2.0, settings);
+            let (width, height) = boundary_size(&geometry.boundary);
+            assert!(
+                (width - expected.0).abs() < 1e-9 && (height - expected.1).abs() < 1e-9,
+                "{block_type}: expected {expected:?}, got {width}×{height}"
+            );
+        }
+
+        let hexagon = geometry_in_slot("hexagon", &[], 2.0, settings);
+        assert_eq!(hexagon.face_contact(Side::Right, 0.0).unwrap().x, 120.0);
+        assert_eq!(hexagon.face_contact(Side::Right, -16.0).unwrap().x, 112.0);
+    }
+
+    #[test]
+    fn shoal_block_arrow_span_widens_without_stretching_its_height() {
+        let settings = BlockShapeSettings::resolve(&serde_json::json!({"layout": "shoal"}), None);
+        for (direction, intrinsic, label_offset) in [
+            ("right", (96.0, 46.0), (-10.0, 0.0)),
+            ("up", (94.0, 52.0), (0.0, 10.0)),
+        ] {
+            let directions = [direction.to_string()];
+            assert_eq!(
+                natural_shape_size("block_arrow", &directions, 64.0, 24.0, 8.0, true, settings),
+                Some(intrinsic)
+            );
+            let single = geometry_in_slot("block_arrow", &directions, 1.0, settings);
+            let wide = geometry_in_slot("block_arrow", &directions, 3.0, settings);
+            assert_eq!(boundary_size(&single.boundary), intrinsic);
+            assert_eq!(boundary_size(&wide.boundary), (240.0, intrinsic.1));
+            for geometry in [single, wide] {
+                let offset = geometry.label_offset("block_arrow", 24.0, Some(8.0));
+                assert_eq!((offset.x, offset.y), label_offset);
+            }
+        }
+    }
+
+    #[test]
+    fn shoal_block_arrow_exposes_a_routing_contact_for_each_head() {
+        let settings = BlockShapeSettings::resolve(&serde_json::json!({"layout": "shoal"}), None);
+        let directions = ["right".to_string(), "up".to_string()];
+        let geometry = geometry_in_slot("block_arrow", &directions, 3.0, settings);
+        assert_eq!(geometry.rendered_extents(), (-120.0, -22.0, 120.0, 22.0));
+        let offset = geometry.label_offset("block_arrow", 24.0, Some(8.0));
+        assert_eq!((offset.x, offset.y), (-6.0, 6.0));
+        assert_eq!(geometry.face_contact(Side::Right, 6.0).unwrap().x, 120.0);
+        assert_eq!(geometry.face_contact(Side::Top, -6.0).unwrap().y, -22.0);
+        assert_eq!(geometry.face_contact(Side::Right, 22.0).unwrap().x, 108.0);
+
+        let directions = ["x".to_string(), " y ".to_string(), "up".to_string()];
+        let geometry = geometry_in_slot("block_arrow", &directions, 1.0, settings);
+        assert_eq!(geometry.rendered_extents(), (-52.0, -28.0, 52.0, 28.0));
+        let offset = geometry.label_offset("block_arrow", 24.0, Some(8.0));
+        assert_eq!((offset.x, offset.y), (0.0, 0.0));
+        for (side, expected) in [
+            (Side::Left, (-52.0, 0.0)),
+            (Side::Right, (52.0, 0.0)),
+            (Side::Top, (0.0, -28.0)),
+            (Side::Bottom, (0.0, 28.0)),
+        ] {
+            let point = geometry.face_contact(side, 0.0).unwrap();
+            assert_eq!((point.x, point.y), expected);
+        }
+    }
+
+    #[test]
+    fn mermaid_block_arrows_keep_the_positioned_polygon() {
+        let directions = ["right".to_string(), "up".to_string()];
+        for layout in ["dagre", "elk"] {
+            let settings =
+                BlockShapeSettings::resolve(&serde_json::json!({"layout": layout}), None);
+            let geometry = geometry_in_slot("block_arrow", &directions, 3.0, settings);
+            assert_eq!(geometry.rendered_extents(), (-120.0, -20.0, 120.0, 20.0));
+            assert_eq!(geometry.face_contact(Side::Top, 0.0).unwrap().y, -10.0);
+            let offset = geometry.label_offset("block_arrow", 24.0, None);
+            assert_eq!((offset.x, offset.y), (0.0, 0.0));
+        }
     }
 
     #[test]
