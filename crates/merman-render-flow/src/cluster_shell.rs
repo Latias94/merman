@@ -256,10 +256,11 @@ fn write_agentflow_shell(
                     write_backing_style(out, &fill_style);
                 }
             }
-            let border_style = rough
-                .paletted
-                .then(|| rough_border_style(paint.style))
-                .unwrap_or_default();
+            let border_style = if rough.paletted {
+                rough_border_style(paint.style)
+            } else {
+                String::new()
+            };
             out.push_str("<path");
             rough.write_palette_class(out, ROUGH_CONTAINER_OUTLINE_CLASS);
             let _ = write!(
