@@ -625,7 +625,16 @@ impl std::ops::Deref for SvgExecution<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(
+        all(feature = "diagram-state", feature = "layout-elk"),
+        all(
+            feature = "diagram-requirement",
+            any(feature = "layout-dagre", feature = "layout-shoal")
+        ),
+    )
+))]
 pub(crate) fn with_test_svg_execution<T>(
     family_id: crate::DiagramFamilyId,
     request: &SvgRenderOptions,

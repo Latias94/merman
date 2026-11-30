@@ -162,7 +162,14 @@ impl RenderEnvironment {
         self
     }
 
-    #[cfg(test)]
+    #[cfg(all(
+        test,
+        any(
+            feature = "all-diagrams",
+            feature = "diagram-mindmap",
+            all(feature = "diagram-usecase", feature = "layout-dagre"),
+        )
+    ))]
     pub(crate) fn with_math_renderer(
         mut self,
         renderer: Arc<dyn MathRenderer + Send + Sync>,

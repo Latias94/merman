@@ -1,7 +1,7 @@
 //! Project facade layout contracts into the Flow node inventory.
 
 use merman_render_flow::node_inventory::FlowchartNodeLayoutView;
-#[cfg(test)]
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
 pub(super) use merman_render_flow::node_inventory::FlowchartPreparedNodes;
 
 use crate::model::FlowchartLayout;
