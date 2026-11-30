@@ -61,18 +61,14 @@ pub(crate) fn resolve_semantic_appearance(
             continue;
         };
         let value = value.as_ref();
-        let section_has_key = effective
-            .as_value()
-            .get(section)
-            .and_then(|section| section.get(key))
-            .is_some();
-        if effective.as_value().get(key) != Some(value) {
+        let section_has_key = effective.get_path(&[section, key]).is_some();
+        if effective.get(key) != Some(value) {
             effective.set_value(
                 key,
                 crate::json_value::clone_value_nonrecursive_with_control(value, control)?,
             );
         }
-        if section_has_key && effective.as_value()[section].get(key) != Some(value) {
+        if section_has_key && effective.get_path(&[section, key]) != Some(value) {
             effective.set_value(
                 &format!("{section}.{key}"),
                 crate::json_value::clone_value_nonrecursive_with_control(value, control)?,
@@ -83,24 +79,20 @@ pub(crate) fn resolve_semantic_appearance(
 }
 
 fn read_appearance<'a>(layer: &'a MermaidConfig, section: &str, key: &str) -> Option<&'a Value> {
-    let root = layer.as_value();
-    [
-        root.get(section).and_then(|section| section.get(key)),
-        root.get(key),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|value| match key {
-        "theme" => value
-            .as_str()
-            .is_some_and(|name| name == "null" || MermaidThemeId::NAMES.contains(&name)),
-        "look" => value
-            .as_str()
-            .is_some_and(|look| matches!(look, "classic" | "handDrawn" | "neo")),
-        // Unknown names and non-string values remain the layout registry's responsibility.
-        "layout" => true,
-        _ => false,
-    })
+    [layer.get_path(&[section, key]), layer.get(key)]
+        .into_iter()
+        .flatten()
+        .find(|value| match key {
+            "theme" => value
+                .as_str()
+                .is_some_and(|name| name == "null" || MermaidThemeId::NAMES.contains(&name)),
+            "look" => value
+                .as_str()
+                .is_some_and(|look| matches!(look, "classic" | "handDrawn" | "neo")),
+            // Unknown names and non-string values remain the layout registry's responsibility.
+            "layout" => true,
+            _ => false,
+        })
 }
 
 /// Reports whether a source-authored config selects a Mermaid theme for this diagram type.

@@ -25,8 +25,7 @@ impl ArchitectureTypographyThemePlan {
     ) -> Self {
         use merman_render_core::number_format::{canonical_number, canonicalize_number};
 
-        let config_value = config.as_value();
-        let configured_size = configured_theme_font_size_css_or_root_number_px(config_value);
+        let configured_size = configured_theme_font_size_css_or_root_number_px(config);
         let native_size = native.and_then(|(theme, _)| {
             let explicit_size = authored(config, &["themeVariables.fontSize"])
                 .is_some_and(|size| css_font_size_value_override(size).is_some())
@@ -59,7 +58,7 @@ impl ArchitectureTypographyThemePlan {
             |(_, style)| style.layout_text.font_family.clone().unwrap_or_default(),
         );
         let mut css_binding =
-            ArchitectureCssBinding::resolve(config_value, &font_family_css, font_size_css);
+            ArchitectureCssBinding::resolve(config, &font_family_css, font_size_css);
         if let Some((theme, style)) = native {
             css_binding.apply_native(theme, style, config);
         }

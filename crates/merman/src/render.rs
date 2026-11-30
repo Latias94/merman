@@ -1383,8 +1383,9 @@ impl PresentationArtifact {
                 Some(selection)
                     if !selection.prefer_source(&metadata.config, &metadata.diagram_type) =>
                 {
-                    merman_render::theme::NativeRenderConfig::prepare(
+                    merman_render::theme::NativeRenderConfig::prepare_for_family(
                         &metadata.effective_config,
+                        self.family_id(),
                         self.control(),
                     )?
                 }

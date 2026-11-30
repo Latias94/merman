@@ -1,3 +1,4 @@
+use merman_model::presentation::PresentationConfig;
 use merman_render_core::config::{config_css_number_or_string, config_f64};
 use merman_render_core::svg_css::PreparedCommonCss;
 
@@ -36,7 +37,7 @@ impl ArchitectureCssBinding {
         &mut self,
         theme: &merman_theme_contract::v2::FamilyTheme,
         native: &super::ArchitectureNativeStyle,
-        config: &merman_model::presentation::PresentationConfig,
+        config: &PresentationConfig,
     ) {
         use super::native_theme::authored;
 
@@ -68,75 +69,31 @@ impl ArchitectureCssBinding {
         }
     }
 
-    pub(super) fn edge_color_source(config: &serde_json::Value) -> (&'static str, Option<&str>) {
-        if let Some(color) = config
-            .pointer("/themeVariables/archEdgeColor")
-            .and_then(serde_json::Value::as_str)
-        {
-            ("themeVariables.archEdgeColor", Some(color))
-        } else {
-            (
-                "themeVariables.lineColor",
-                config
-                    .pointer("/themeVariables/lineColor")
-                    .and_then(serde_json::Value::as_str),
-            )
-        }
-    }
-
-    pub(super) fn arrow_color_source(config: &serde_json::Value) -> (&'static str, Option<&str>) {
-        if let Some(color) = config
-            .pointer("/themeVariables/archEdgeArrowColor")
-            .and_then(serde_json::Value::as_str)
-        {
-            ("themeVariables.archEdgeArrowColor", Some(color))
-        } else {
-            Self::edge_color_source(config)
-        }
-    }
-
-    pub(super) fn group_border_color_source(
-        config: &serde_json::Value,
-    ) -> (&'static str, Option<&str>) {
-        if let Some(color) = config
-            .pointer("/themeVariables/archGroupBorderColor")
-            .and_then(serde_json::Value::as_str)
-        {
-            ("themeVariables.archGroupBorderColor", Some(color))
-        } else {
-            (
-                "themeVariables.primaryBorderColor",
-                config
-                    .pointer("/themeVariables/primaryBorderColor")
-                    .and_then(serde_json::Value::as_str),
-            )
-        }
-    }
-
     pub(super) fn resolve(
-        config: &serde_json::Value,
+        config: &PresentationConfig,
         font_family: &str,
         font_size_css: String,
     ) -> Self {
-        let edge_color = Self::edge_color_source(config)
-            .1
-            .unwrap_or("#333333")
-            .to_owned();
+        let edge_color = config
+            .get_str("themeVariables.archEdgeColor")
+            .or_else(|| config.get_str("themeVariables.lineColor"))
+            .unwrap_or("#333333");
         Self {
             common: PreparedCommonCss::with_resolved_typography(
                 config,
                 font_family.to_owned(),
                 font_size_css,
             ),
-            arrow_color: Self::arrow_color_source(config)
-                .1
-                .unwrap_or("#333333")
+            arrow_color: config
+                .get_str("themeVariables.archEdgeArrowColor")
+                .unwrap_or(edge_color)
                 .to_owned(),
-            edge_color,
+            edge_color: edge_color.to_owned(),
             edge_width: config_css_number_or_string(config, &["themeVariables", "archEdgeWidth"])
                 .unwrap_or_else(|| "3".to_owned()),
-            group_border_color: Self::group_border_color_source(config)
-                .1
+            group_border_color: config
+                .get_str("themeVariables.archGroupBorderColor")
+                .or_else(|| config.get_str("themeVariables.primaryBorderColor"))
                 .unwrap_or("hsl(240, 60%, 86.2745098039%)")
                 .to_owned(),
             group_border_width: config_css_number_or_string(
@@ -153,10 +110,7 @@ impl ArchitectureCssBinding {
             arch_font_size_px: config_f64(config, &["architecture", "fontSize"])
                 .unwrap_or(16.0)
                 .max(1.0),
-            use_max_width: config
-                .pointer("/architecture/useMaxWidth")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(true),
+            use_max_width: config.get_bool("architecture.useMaxWidth").unwrap_or(true),
         }
     }
 }

@@ -109,6 +109,193 @@ fn frozen_roundtrip_preserves_exact_paths_and_shared_storage() {
 }
 
 #[test]
+fn native_theme_mask_matches_legacy_json_and_exact_ownership() {
+    const THEME_KEYS: [&str; 6] = [
+        "theme",
+        "themeVariables",
+        "darkMode",
+        "fontFamily",
+        "fontSize",
+        "fontWeight",
+    ];
+    let control = OperationControl::new();
+    for (root_owner, literal_empty_key) in [(false, false), (true, false), (true, true)] {
+        let mut values = serde_json::from_str::<Value>(
+            r#"{"secure":["theme"],"theme":null,"themeVariables":{"color":"red"},"look":"classic","fontFamily":"null","darkMode":false,"flowchart":{"theme":"nested"},"fontWeight":600,"fontSize":"12px","securityLevel":"strict","themeCSS":"trusted","theme.literal":true}"#,
+        )
+        .unwrap();
+        if literal_empty_key {
+            values[""] = Value::Null;
+        }
+        let mut paths = BTreeSet::from([
+            Arc::from("absent.path"),
+            Arc::from("flowchart.theme"),
+            Arc::from("theme.literal"),
+            Arc::from("themeVariables.color"),
+            Arc::from("fontFamily"),
+            Arc::from("fontSize.missing"),
+        ]);
+        if root_owner {
+            paths.insert(Arc::from(""));
+        }
+        let source = frozen(
+            FrozenPresentationConfigParts::new(MermaidConfig::from_value(values))
+                .with_explicit_config_paths(Arc::new(paths)),
+        )
+        .unwrap();
+
+        let masked = source
+            .without_native_theme_keys_controlled(&control)
+            .unwrap()
+            .unwrap();
+        let eager = source
+            .without_root_keys_controlled(&THEME_KEYS, &control)
+            .unwrap()
+            .unwrap();
+        for key in THEME_KEYS {
+            assert!(source.get(key).is_some());
+            assert!(masked.get(key).is_none());
+        }
+        assert_eq!(masked.get_str("flowchart.theme"), Some("nested"));
+        assert_eq!(masked.get_str("look"), Some("classic"));
+        assert_eq!(masked.get_str("securityLevel"), Some("strict"));
+        assert_eq!(masked.get_str("themeCSS"), Some("trusted"));
+        assert_eq!(masked.get("secure"), source.get("secure"));
+        assert_eq!(masked.get("theme.literal"), Some(&Value::Bool(true)));
+        assert_eq!(
+            masked.explicit_config_owns_path("theme.literal"),
+            root_owner
+        );
+        assert_eq!(
+            masked.explicit_config_owns_path("fontFamily"),
+            literal_empty_key
+        );
+        assert!(masked.explicit_config_owns_path("absent.path"));
+        assert_eq!(masked, eager);
+        assert_eq!(
+            serde_json::to_vec(masked.as_value()).unwrap(),
+            serde_json::to_vec(eager.as_value()).unwrap()
+        );
+    }
+}
+
+#[test]
+fn native_theme_mask_handles_no_op_nulls_and_layout_cancellation() {
+    let control = OperationControl::new();
+    for values in [
+        Value::Null,
+        json!([{"theme": "dark"}]),
+        json!({}),
+        json!({"flowchart": {"theme": "dark"}, "themeCSS": "trusted"}),
+    ] {
+        assert!(
+            authored(values)
+                .without_native_theme_keys_controlled(&control)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    let source = frozen(
+        FrozenPresentationConfigParts::new(MermaidConfig::from_value(json!({
+            "theme": null,
+            "fontFamily": "null",
+        })))
+        .with_explicit_config_paths(Arc::new(BTreeSet::from([
+            Arc::from("theme"),
+            Arc::from("fontFamily"),
+            Arc::from("fontWeight.removed"),
+        ]))),
+    )
+    .unwrap();
+    assert!(source.explicit_config_owns_path("fontWeight"));
+    let masked = source
+        .without_native_theme_keys_controlled(&control)
+        .unwrap()
+        .unwrap();
+    assert!(masked.is_empty_object());
+    assert_eq!(masked.explicit_config_paths().len(), 0);
+    assert!(
+        masked
+            .without_native_theme_keys_controlled(&control)
+            .unwrap()
+            .is_none()
+    );
+
+    for successful_checkpoints in [0, 2] {
+        let cancelled = OperationControl::new().for_phase(crate::OperationPhase::Layout);
+        cancelled.cancel_after_checkpoints(successful_checkpoints);
+        let error = source
+            .without_native_theme_keys_controlled(&cancelled)
+            .unwrap_err();
+        assert_eq!(error.phase, crate::OperationPhase::Layout);
+        assert_eq!(error.reason, crate::CancelReason::Requested);
+    }
+}
+
+#[test]
+fn native_theme_mask_shares_unchanged_paths_and_validates_only_visible_values() {
+    let base = MermaidConfig::from_value(json!({
+        "themeVariables": {"palette": [[["x".repeat(4096)]]]},
+        "flowchart": {"row": [{"text": "雪"}]},
+        "keep": false,
+    }));
+    let mut layered = base.clone().with_shared_sections();
+    layered.set_value("flowchart.padding", json!(12));
+    layered.set_value("custom", json!([0, 1]));
+    layered.set_value("darkMode", json!(true));
+    let paths = Arc::new(BTreeSet::from([Arc::from("flowchart.row")]));
+    let source = frozen(
+        FrozenPresentationConfigParts::new(layered).with_explicit_config_paths(Arc::clone(&paths)),
+    )
+    .unwrap();
+    let control = OperationControl::new();
+    let masked = source
+        .without_native_theme_keys_controlled(&control)
+        .unwrap()
+        .unwrap();
+    let eager = source
+        .without_root_keys_controlled(&["themeVariables", "darkMode"], &control)
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(masked.shared_explicit_config_paths(), &paths));
+    assert!(source.as_config().construction_complexity().get().is_some());
+    assert!(masked.as_config().construction_complexity().get().is_none());
+
+    let freeze = |config: &PresentationConfig, policy: &InputResourcePolicy| {
+        PresentationConfig::try_from_frozen_parts_controlled(
+            config.frozen_parts(),
+            policy,
+            &control,
+        )
+        .unwrap()
+    };
+    let policy = InputResourcePolicy::default();
+    let admitted = freeze(&masked, &policy).unwrap();
+    assert!(admitted.as_config().shares_storage_with(masked.as_config()));
+    assert!(Arc::ptr_eq(admitted.shared_explicit_config_paths(), &paths));
+    assert!(std::ptr::eq(
+        admitted.get("flowchart").unwrap(),
+        source.get("flowchart").unwrap()
+    ));
+    for (limit, exact) in [
+        (InputResourceLimitId::MaxModelItems, 11),
+        (InputResourceLimitId::MaxModelTextBytes, 49),
+        (InputResourceLimitId::MaxModelNestingDepth, 3),
+    ] {
+        let fitting = policy.with_limit(limit, exact).unwrap();
+        assert!(freeze(&masked, &fitting).is_ok());
+        assert!(freeze(&eager, &fitting).is_ok());
+        assert!(freeze(&source, &fitting).is_err());
+        let tight = policy.with_limit(limit, exact - 1).unwrap();
+        assert_eq!(
+            freeze(&masked, &tight).unwrap_err(),
+            freeze(&eager, &tight).unwrap_err()
+        );
+    }
+}
+
+#[test]
 fn exact_dotted_path_ownership_keeps_empty_segments_and_unicode_boundaries() {
     let paths = [
         "", "a", "a.", "a.b", "a..b", "a-b", "a/b", "a.b.c", "ab", "é.葉", "é",

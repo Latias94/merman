@@ -482,9 +482,6 @@ fn prepare_architecture_family<'parsed>(
     if backend == GraphLayoutBackend::Shoal {
         let (prepared, geometry) =
             ArchitecturePreparedArtifact::prepare_canonical(config, native, |theme| {
-                // Keep config materialization before Shoal admission in the combined build.
-                #[cfg(feature = "layout-cytoscape")]
-                let _ = config.as_value();
                 crate::architecture::layout_architecture_shoal(model, config, theme, execution)
             })?;
         return Ok(BuiltinFamilyArtifact::Architecture(Box::new(

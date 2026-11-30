@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::config::values_equal_controlled;
+use crate::config::NATIVE_THEME_ROOT_KEYS;
 use crate::resources::InputResourcePolicy;
 use crate::{MermaidConfig, OperationControl, OperationControlResult};
 
@@ -54,11 +54,7 @@ pub struct PresentationConfig {
 
 impl PartialEq for PresentationConfig {
     fn eq(&self, other: &Self) -> bool {
-        self.authored_paths == other.authored_paths
-            && matches!(
-                values_equal_controlled(self.as_value(), other.as_value(), None),
-                Ok(true)
-            )
+        self.authored_paths == other.authored_paths && self.values == other.values
     }
 }
 
@@ -71,6 +67,9 @@ impl Default for PresentationConfig {
 }
 
 impl PresentationConfig {
+    #[doc(hidden)]
+    pub const NATIVE_THEME_ROOT_KEYS: [&str; 6] = NATIVE_THEME_ROOT_KEYS;
+
     pub fn empty_object() -> Self {
         Self {
             values: MermaidConfig::empty_object(),
@@ -188,23 +187,57 @@ impl PresentationConfig {
         let Some(values) = self.values.without_root_keys_controlled(keys, control)? else {
             return Ok(None);
         };
+        let authored_paths = self.retained_authored_paths(&values, keys, control)?;
+        Ok(Some(Self {
+            values,
+            authored_paths,
+        }))
+    }
+
+    /// Borrows the retained root sections for native theme rendering.
+    /// Returns `None` when none of the six native theme keys is present.
+    #[doc(hidden)]
+    pub fn without_native_theme_keys_controlled(
+        &self,
+        control: &OperationControl,
+    ) -> OperationControlResult<Option<Self>> {
+        let Some(values) = self.values.without_native_theme_keys_controlled(control)? else {
+            return Ok(None);
+        };
+        let authored_paths = if NATIVE_THEME_ROOT_KEYS
+            .iter()
+            .any(|key| self.explicit_config_owns_path(key))
+        {
+            self.retained_authored_paths(&values, &NATIVE_THEME_ROOT_KEYS, control)?
+        } else {
+            Arc::clone(&self.authored_paths)
+        };
+        control.checkpoint()?;
+        Ok(Some(Self {
+            values,
+            authored_paths,
+        }))
+    }
+
+    fn retained_authored_paths(
+        &self,
+        values: &MermaidConfig,
+        keys: &[&str],
+        control: &OperationControl,
+    ) -> OperationControlResult<Arc<BTreeSet<Arc<str>>>> {
         let mut authored_paths = BTreeSet::new();
         for path in self.authored_paths.iter() {
             control.checkpoint()?;
             if path.is_empty() {
-                let object = values.as_value().as_object().expect("retained root object");
-                for key in object.keys() {
+                for key in values.object_keys() {
                     control.checkpoint()?;
-                    authored_paths.insert(Arc::from(key.as_str()));
+                    authored_paths.insert(Arc::from(key));
                 }
             } else if !keys.contains(&path.split_once('.').map_or(path, |(root, _)| root)) {
                 authored_paths.insert(Arc::clone(path));
             }
         }
-        Ok(Some(Self {
-            values,
-            authored_paths: Arc::new(authored_paths),
-        }))
+        Ok(Arc::new(authored_paths))
     }
 
     /// Alias for [`Self::explicit_config_owns_path`] during the renderer migration.

@@ -54,12 +54,7 @@ impl ArchitectureNativeStyle {
         let authored_ink = authored(config, &["themeVariables.textColor"]);
         let size = config
             .explicit_config_owns_path("architecture.fontSize")
-            .then(|| {
-                merman_render_core::config::config_f64(
-                    config.as_value(),
-                    &["architecture", "fontSize"],
-                )
-            })
+            .then(|| merman_render_core::config::config_f64(config, &["architecture", "fontSize"]))
             .flatten()
             .filter(|size| size.is_finite())
             .map_or(typography.base_size_px, |size| size.max(1.0));

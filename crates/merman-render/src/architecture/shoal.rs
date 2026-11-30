@@ -286,7 +286,7 @@ fn translate_bounds(rect: Rect) -> Bounds {
 }
 
 fn spacing(config: &PresentationConfig, key: &str, default: f64) -> f64 {
-    config_f64(config.as_value(), &["architecture", key])
+    config_f64(config, &["architecture", key])
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(default)
 }
