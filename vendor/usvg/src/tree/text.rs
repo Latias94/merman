@@ -569,6 +569,7 @@ pub struct TextChunk {
     pub(crate) x: Option<f32>,
     pub(crate) y: Option<f32>,
     pub(crate) anchor: TextAnchor,
+    #[cfg(feature = "writer")]
     pub(crate) right_to_left: bool,
     pub(crate) spans: Vec<TextSpan>,
     pub(crate) text_flow: TextFlow,
