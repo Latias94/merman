@@ -1,0 +1,313 @@
+//! Paint extents from the shape fragment just written by the Shoal node renderer.
+
+use kurbo::{BezPath, Cap, Join, Rect, Shape, Stroke, StrokeOpts, Vec2};
+use merman_model::OperationPhase;
+use merman_render_core::{
+    Bounds, Result,
+    mermaid_style::visit_parsed_style_declarations,
+    svg_bounds::svg_path_bounds_from_d,
+    svg_scan::{
+        SvgTagScanner, end_tag_name, extract_exact_quoted_attr as attr, is_non_rendering_container,
+        start_tag_name,
+    },
+    theme_svg::NEO_SHADOW_OFFSET_PX,
+};
+
+use crate::svg::types::FlowchartRenderCtx;
+
+pub(in crate::svg) fn collects_node_paint(ctx: &FlowchartRenderCtx<'_>) -> bool {
+    matches!(ctx.diagram_type, "flowchart" | "flowchart-v2")
+        && ctx.layout.route_contract.is_canonical_axis()
+        && (ctx.compatibility.look.is_neo() || ctx.compatibility.look.is_hand_drawn())
+}
+
+pub(in crate::svg) struct NodePaintBounds {
+    bounds: Option<Rect>,
+    css_shadow_offset: f64,
+    stroke_width: f64,
+    small_shadow: String,
+    shadow: String,
+    frames: Vec<PaintFrame>,
+}
+
+impl NodePaintBounds {
+    pub(in crate::svg) fn new(ctx: &FlowchartRenderCtx<'_>) -> Self {
+        let scope = ctx.document_ids().scope();
+        Self {
+            bounds: None,
+            css_shadow_offset: match ctx.compatibility.drop_shadow.as_str() {
+                "url(#drop-shadow)" => NEO_SHADOW_OFFSET_PX,
+                "url(#drop-shadow-small)" => 2.0,
+                _ => 0.0,
+            },
+            stroke_width: number(&ctx.compatibility.stroke_width)
+                .unwrap_or(f64::from(ctx.node_stroke_width)),
+            small_shadow: format!("url(#{})", scope.drop_shadow_small()),
+            shadow: format!("url(#{})", scope.drop_shadow()),
+            frames: Vec::new(),
+        }
+    }
+
+    pub(in crate::svg) fn include(&mut self, bounds: Rect) {
+        include(&mut self.bounds, bounds);
+    }
+
+    pub(in crate::svg) fn finish(self) -> Option<Bounds> {
+        self.bounds.map(|bounds| Bounds {
+            min_x: bounds.x0,
+            min_y: bounds.y0,
+            max_x: bounds.x1,
+            max_y: bounds.y1,
+        })
+    }
+
+    pub(in crate::svg) fn include_node(
+        &mut self,
+        ctx: &FlowchartRenderCtx<'_>,
+        svg: &str,
+        root: Vec2,
+    ) -> Result<()> {
+        let work = ctx.work_meter;
+        // The fragment is already admitted by the SVG sink. Meter the local scan and the
+        // separate bounds evaluation of each contour that can contribute paint.
+        work.charge_emit_work(svg.len().div_ceil(32))?;
+        let mut checkpoint = || work.checkpoint(OperationPhase::Emit);
+        let mut tags = SvgTagScanner::new(svg);
+        self.frames.push(PaintFrame {
+            translate: root,
+            ..PaintFrame::default()
+        });
+        while let Some(tag) = tags.next_with_checkpoints(&mut checkpoint)? {
+            let raw = tag.raw();
+            let Some(name) = start_tag_name(raw) else {
+                if matches!(end_tag_name(raw), Some("g" | "a")) && self.frames.len() > 1 {
+                    let frame = self.frames.pop().unwrap();
+                    if let Some(bounds) = frame.bounds {
+                        include(
+                            &mut self.frames.last_mut().unwrap().bounds,
+                            with_shadow(bounds, frame.shadow_offset),
+                        );
+                    }
+                }
+                continue;
+            };
+            let class = attr(raw, "class").unwrap_or_default();
+            let has_class = |class_name| class.split_ascii_whitespace().any(|c| c == class_name);
+            if is_non_rendering_container(name)
+                || matches!(name, "text" | "foreignObject" | "svg")
+                || (has_class("label") && attr(raw, "data-et") != Some("node"))
+                || attr(raw, "visibility") == Some("hidden")
+                || attr(raw, "opacity") == Some("0")
+            {
+                // Labels are already measured and definition geometry does not paint here.
+                let _ = tags.matching_end_with_checkpoints(tag, &mut checkpoint)?;
+                continue;
+            }
+            if attr(raw, "clip-path").is_some_and(|clip| clip.contains("-rough-fill-")) {
+                // The backing contour already bounds the clipped hatch.
+                continue;
+            }
+
+            let parent = *self.frames.last().unwrap();
+            let styled_node = parent.styled_node || has_class("node");
+            let neo_node =
+                parent.neo_node || (has_class("node") && attr(raw, "data-look") == Some("neo"));
+            let translate = parent.translate + translation(attr(raw, "transform"));
+            let default_shadow = if parent.neo_node
+                && (has_class("outer-path") || matches!(name, "rect" | "circle" | "polygon"))
+            {
+                self.css_shadow_offset
+            } else {
+                0.0
+            };
+            let mut shadow_offset = attr(raw, "filter")
+                .filter(|_| default_shadow == 0.0)
+                .map_or(default_shadow, |value| self.filter_offset(value));
+            let mut stroke_width = if parent.styled_node && !matches!(name, "line" | "polyline") {
+                self.stroke_width
+            } else if attr(raw, "stroke").is_some_and(|stroke| stroke != "none") {
+                attr(raw, "stroke-width").and_then(number).unwrap_or(1.0)
+            } else {
+                0.0
+            };
+            let mut stroke = true;
+            let mut join = Join::Miter;
+            let mut miter_limit = 4.0;
+            if let Some(style) = attr(raw, "style") {
+                visit_parsed_style_declarations(style, |declaration| {
+                    let value = declaration.value();
+                    match declaration.property() {
+                        "filter" => shadow_offset = self.filter_offset(value),
+                        "stroke" => stroke = !value.eq_ignore_ascii_case("none"),
+                        "stroke-width" => {
+                            if let Some(width) = number(value) {
+                                stroke_width = width;
+                            }
+                        }
+                        "stroke-linejoin" => {
+                            join = match value {
+                                "round" => Join::Round,
+                                "bevel" => Join::Bevel,
+                                _ => Join::Miter,
+                            };
+                        }
+                        "stroke-miterlimit" => {
+                            if let Some(limit) = number(value).filter(|limit| *limit >= 1.0) {
+                                miter_limit = limit;
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+            }
+            if matches!(name, "g" | "a") {
+                if !tag.is_self_closing() {
+                    self.frames.push(PaintFrame {
+                        translate,
+                        styled_node,
+                        neo_node,
+                        shadow_offset,
+                        bounds: None,
+                    });
+                }
+                continue;
+            }
+            let width = if stroke { stroke_width.max(0.0) } else { 0.0 };
+            let pen = Stroke::new(width)
+                .with_join(join)
+                .with_miter_limit(miter_limit);
+            if let Some(bounds) = shape_bounds(ctx, name, raw, &pen)? {
+                include(
+                    &mut self.frames.last_mut().unwrap().bounds,
+                    with_shadow(bounds + translate, shadow_offset),
+                );
+            }
+        }
+        if let Some(bounds) = self.frames.pop().and_then(|frame| frame.bounds) {
+            self.include(bounds);
+        }
+        self.frames.clear();
+        Ok(())
+    }
+
+    fn filter_offset(&self, filter: &str) -> f64 {
+        if filter == self.shadow {
+            NEO_SHADOW_OFFSET_PX
+        } else if filter == self.small_shadow {
+            2.0
+        } else {
+            0.0
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct PaintFrame {
+    translate: Vec2,
+    styled_node: bool,
+    neo_node: bool,
+    shadow_offset: f64,
+    bounds: Option<Rect>,
+}
+
+fn shape_bounds(
+    ctx: &FlowchartRenderCtx<'_>,
+    name: &str,
+    tag: &str,
+    pen: &Stroke,
+) -> Result<Option<Rect>> {
+    let coord = |name| attr(tag, name).and_then(number).unwrap_or_default();
+    let half_stroke = pen.width / 2.0;
+    let bounds = match name {
+        "rect" => {
+            let (x, y) = (coord("x"), coord("y"));
+            Rect::new(x, y, x + coord("width"), y + coord("height"))
+        }
+        "circle" | "ellipse" => {
+            let (cx, cy) = (coord("cx"), coord("cy"));
+            let (rx, ry) = if name == "circle" {
+                (coord("r"), coord("r"))
+            } else {
+                (coord("rx"), coord("ry"))
+            };
+            Rect::new(cx - rx, cy - ry, cx + rx, cy + ry)
+        }
+        "line" => Rect::from_points((coord("x1"), coord("y1")), (coord("x2"), coord("y2"))),
+        "path" => {
+            let Some(d) = attr(tag, "d") else {
+                return Ok(None);
+            };
+            ctx.work_meter.charge_emit_work(d.len().div_ceil(8))?;
+            let Some(path) = svg_path_bounds_from_d(d) else {
+                return Ok(None);
+            };
+            Rect::new(path.min_x, path.min_y, path.max_x, path.max_y)
+        }
+        "polygon" | "polyline" => {
+            let Some(points) = attr(tag, "points") else {
+                return Ok(None);
+            };
+            ctx.work_meter.charge_emit_work(points.len().div_ceil(8))?;
+            let mut points = svgtypes::PointsParser::from(points);
+            let Some(first) = points.next() else {
+                return Ok(None);
+            };
+            let mut path = BezPath::new();
+            path.move_to(first);
+            for point in points {
+                path.line_to(point);
+            }
+            if name == "polygon" {
+                path.close_path();
+            }
+            let bounds = path.bounding_box();
+            // Acute Neo polygon tips have miter joins that extend beyond the stroke radius.
+            if pen.width > 0.0 && path.elements().len() > 1 {
+                let outline = kurbo::stroke(
+                    path.elements().iter().copied(),
+                    &pen.clone().with_caps(Cap::Butt),
+                    &StrokeOpts::default(),
+                    0.01,
+                );
+                return Ok(Some(bounds.union(outline.bounding_box())));
+            }
+            bounds
+        }
+        _ => return Ok(None),
+    };
+    Ok((bounds.width() > 0.0 || bounds.height() > 0.0)
+        .then(|| bounds.inflate(half_stroke, half_stroke)))
+}
+
+fn number(value: &str) -> Option<f64> {
+    value
+        .trim()
+        .trim_end_matches("px")
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
+fn translation(value: Option<&str>) -> Vec2 {
+    let Some(coords) = value
+        .and_then(|value| value.strip_prefix("translate("))
+        .and_then(|value| value.strip_suffix(')'))
+    else {
+        return Vec2::ZERO;
+    };
+    let mut coords = coords.split([',', ' ']).filter_map(number);
+    Vec2::new(
+        coords.next().unwrap_or_default(),
+        coords.next().unwrap_or_default(),
+    )
+}
+
+fn with_shadow(bounds: Rect, offset: f64) -> Rect {
+    bounds.union(bounds + Vec2::new(offset, offset))
+}
+
+fn include(bounds: &mut Option<Rect>, rect: Rect) {
+    if rect.is_finite() {
+        *bounds = Some(bounds.map_or(rect, |bounds| bounds.union(rect)));
+    }
+}

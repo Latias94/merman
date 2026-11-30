@@ -1,3 +1,4 @@
+use super::render::node::paint_bounds::{NodePaintBounds, collects_node_paint};
 use crate::document::{FlowchartSvgDocumentRequest, prepare_flowchart_svg_document};
 use crate::graph::FlowchartGraphTimings;
 use crate::stylesheet::FlowchartStylesheetRequest;
@@ -182,7 +183,8 @@ pub fn render_parity(
                 || diagram_type == "swimlane"
                     && (ctx.layout.route_contract.is_layered()
                         || ctx.layout.route_contract.layout_fallback().is_some());
-            let document = document.write(
+            let collect_node_paint = collects_node_paint(ctx);
+            let document = document.write_with_node_paint(
                 services.work_meter,
                 FlowchartStylesheetRequest {
                     diagram_id,
@@ -198,6 +200,7 @@ pub fn render_parity(
                     swimlane: swimlane_styles,
                     allow_deferred_palette: services.defer_palette_stylesheet,
                 },
+                collect_node_paint,
                 |out| {
                     edge_fills.write_clips(out, ctx)?;
                     let label_cutouts =
@@ -227,9 +230,13 @@ pub fn render_parity(
                         edge_labels: &mut edge_labels,
                         step_badges: &step_badges,
                         depth_filters: Default::default(),
+                        node_paint: collect_node_paint.then(|| NodePaintBounds::new(ctx)),
                     };
                     paint.write_graph(out, &mut graph_timings)?;
-                    Ok(ctx.steps.emitted())
+                    Ok((
+                        ctx.steps.emitted(),
+                        paint.node_paint.and_then(NodePaintBounds::finish),
+                    ))
                 },
             )?;
 

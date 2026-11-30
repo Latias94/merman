@@ -79,15 +79,29 @@ pub(in crate::svg) fn render_flowchart_node_depth(
     origin_x: f64,
     origin_y: f64,
     filters: &mut merman_render_core::theme_svg::elevation::DepthFilters,
-) -> merman_render_core::Result<()> {
+    collect_paint: bool,
+) -> merman_render_core::Result<Option<kurbo::Rect>> {
     let Some(native) = ctx.native else {
-        return Ok(());
+        return Ok(None);
     };
+    let mut bounds = None;
     if let Some(node) = ctx.layout_nodes_by_id.get(node_id)
         && let Some(silhouette) = native_silhouette(ctx, node)
         && let Some(id) = ctx.document_ids().node(node_id)
     {
         let center = (node.x + ctx.tx - origin_x, node.y + ctx.ty - origin_y);
+        if collect_paint {
+            use kurbo::Shape;
+
+            ctx.work_meter
+                .charge_emit_work(silhouette.elements().len())?;
+            bounds = Some(
+                merman_render_core::theme_svg::elevation::bounds(
+                    &native.elevation,
+                    silhouette.bounding_box(),
+                ) + kurbo::Vec2::new(center.0, center.1),
+            );
+        }
         if ctx.layout.route_contract.is_canonical_axis() {
             ctx.work_meter.charge(silhouette.elements().len())?;
             let _ =
@@ -103,5 +117,6 @@ pub(in crate::svg) fn render_flowchart_node_depth(
             )?;
         }
     }
-    out.checkpoint()
+    out.checkpoint()?;
+    Ok(bounds)
 }

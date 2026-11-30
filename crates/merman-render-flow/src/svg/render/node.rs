@@ -13,6 +13,7 @@ mod depth;
 pub(in crate::svg) mod geom;
 pub(in crate::svg) mod helpers;
 mod label;
+pub(in crate::svg) mod paint_bounds;
 pub(in crate::svg) use depth::{native_silhouette, render_flowchart_node_depth};
 pub(in crate::svg) use merman_render_core::rough_svg::paths as roughjs;
 pub(in crate::svg) mod shapes;
