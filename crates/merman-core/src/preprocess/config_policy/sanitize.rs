@@ -1,6 +1,7 @@
 //! Admission checks for values authored through Mermaid directives.
 
 use crate::{OperationControl, OperationControlResult};
+use merman_model::family::FAMILY_CATALOG;
 use merman_model::text::is_ecmascript_whitespace;
 use serde_json::Value;
 
@@ -28,6 +29,34 @@ pub(in crate::preprocess) fn sanitize_directive_controlled(
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     sanitize_directive_path(value, Vec::new(), control)
+}
+
+pub(super) fn sanitize_frontmatter_config_keys(
+    config: &mut Value,
+    control: &OperationControl,
+) -> OperationControlResult<()> {
+    let Some(config) = config.as_object_mut() else {
+        return Ok(());
+    };
+    let mut rejected = Vec::new();
+    for (index, key) in config.keys().enumerate() {
+        if index.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        let admitted = is_source_config_key(&[], key)
+            || FAMILY_CATALOG
+                .iter()
+                .any(|family| family.config.is_some_and(|config| config.namespace == key));
+        if is_suspicious_directive_key(key) || !admitted {
+            rejected.push(key.clone());
+        }
+    }
+    for key in rejected {
+        if let Some(old) = config.remove(&key) {
+            crate::json_value::drop_value_nonrecursive(old);
+        }
+    }
+    Ok(())
 }
 
 pub(in crate::preprocess) fn sanitize_grid_config_controlled(
@@ -79,8 +108,7 @@ fn sanitize_directive_path(
                     .iter()
                     .filter(|(key, value)| {
                         is_suspicious_directive_key(key)
-                            || (!crate::generated::is_default_config_key(key)
-                                && !is_mermaid_12_4_layout_key(&path, key))
+                            || !is_source_config_key(&path, key)
                             || value.is_null()
                     })
                     .map(|(key, _)| key)
@@ -142,6 +170,10 @@ fn sanitize_directive_path(
 
 fn is_grid_section(path: &[DirectiveValuePathSegment]) -> bool {
     matches!(path, [DirectiveValuePathSegment::Key(key)] if key == "grid")
+}
+
+fn is_source_config_key(path: &[DirectiveValuePathSegment], key: &str) -> bool {
+    crate::generated::is_default_config_key(key) || is_mermaid_12_4_layout_key(path, key)
 }
 
 fn is_mermaid_12_4_layout_key(path: &[DirectiveValuePathSegment], key: &str) -> bool {

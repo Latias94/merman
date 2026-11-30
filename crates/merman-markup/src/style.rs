@@ -62,6 +62,7 @@ pub fn is_safe_typography_declaration(s: &str) -> bool {
 
 fn is_safe_css_property_name(key: &str) -> bool {
     !key.is_empty()
+        && !key.eq_ignore_ascii_case("-moz-binding")
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
@@ -77,13 +78,27 @@ pub fn is_safe_css_declaration_value(value: &str) -> bool {
     }
 
     let lower = value.to_ascii_lowercase();
-    if lower.contains("url(") || lower.contains("expression(") {
+    if [
+        "url(",
+        "src(",
+        "image(",
+        "image-set(",
+        "-webkit-image-set(",
+        "cross-fade(",
+        "-webkit-cross-fade(",
+        "expression(",
+    ]
+    .iter()
+    .any(|function| lower.contains(function))
+        || value.contains("/*")
+        || value.contains("*/")
+    {
         return false;
     }
 
     value
         .chars()
-        .all(|ch| !ch.is_control() && !matches!(ch, '<' | '>' | '{' | '}' | ';' | '@'))
+        .all(|ch| !ch.is_control() && !matches!(ch, '<' | '>' | '{' | '}' | ';' | '@' | '\\'))
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use crate::generated::dompurify_defaults;
 use merman_model::config::MermaidConfig;
+use merman_model::text::is_xml_1_0_char;
 use merman_model::{OperationCancelled, OperationControl, OperationControlResult};
 mod fragment;
 use std::collections::HashSet;
@@ -391,6 +392,9 @@ fn is_dompurify_allowed_uri(value: &str) -> bool {
 /// literal DOM value, not an encoded colon.
 #[doc(hidden)]
 pub fn dompurify_normalize_dom_uri_attribute(value: &str) -> Option<String> {
+    if !value.chars().all(is_xml_1_0_char) {
+        return None;
+    }
     let value = dompurify_normalize_dom_attribute_value("href", value);
     let value_no_ws = remove_dompurify_attr_whitespace(value);
     (is_dompurify_allowed_uri(value_no_ws.as_ref()) || value.is_empty()).then(|| value.to_string())
@@ -513,6 +517,35 @@ fn dompurify_config_object(
     config
         .get("dompurifyConfig")
         .and_then(serde_json::Value::as_object)
+}
+
+fn charge_dompurify_config<S: SanitizeOutputSink>(
+    config: &MermaidConfig,
+    sink: &S,
+) -> Result<(), SanitizeFailure<S::Error>> {
+    let Some(explicit) = dompurify_config_object(config) else {
+        return Ok(());
+    };
+    sink.charge_parse_work(explicit.len())
+        .map_err(SanitizeFailure::Output)?;
+    for values in explicit.values().filter_map(serde_json::Value::as_array) {
+        sink.charge_parse_work(values.len())
+            .map_err(SanitizeFailure::Output)?;
+        let mut string_work = 0usize;
+        for (index, value) in values.iter().enumerate() {
+            if index.is_multiple_of(64) {
+                sink.checkpoint().map_err(SanitizeFailure::Output)?;
+            }
+            if let Some(value) = value.as_str() {
+                string_work = string_work.saturating_add(value.len().div_ceil(256));
+            }
+        }
+        if string_work != 0 {
+            sink.charge_parse_work(string_work)
+                .map_err(SanitizeFailure::Output)?;
+        }
+    }
+    Ok(())
 }
 
 fn dompurify_extract_string_list(
@@ -868,10 +901,15 @@ fn sanitize_more<S: SanitizeOutputSink>(
     text: &str,
     config: &MermaidConfig,
     sink: &S,
+    require_svg_markup_admission: bool,
 ) -> Result<String, SanitizeFailure<S::Error>> {
     let html_labels_enabled = effective_html_labels(config);
     if !html_labels_enabled {
-        return owned_output(text, sink);
+        return if require_svg_markup_admission {
+            try_remove_script(text, sink)
+        } else {
+            owned_output(text, sink)
+        };
     }
 
     let level = config.get_str("securityLevel");
@@ -887,8 +925,17 @@ fn sanitize_more<S: SanitizeOutputSink>(
 }
 
 pub fn sanitize_text(text: &str, config: &MermaidConfig) -> String {
-    sanitize_label::<_, true>(text, config, &STRING_SINK, fragment::Output::Html)
-        .unwrap_or_default()
+    sanitize_label::<_, true>(text, config, &STRING_SINK, LabelOutput::Html).unwrap_or_default()
+}
+
+/// Sanitizes a text label while observing the caller's cancellation state.
+#[doc(hidden)]
+pub fn sanitize_text_controlled(
+    text: &str,
+    config: &MermaidConfig,
+    control: &OperationControl,
+) -> OperationControlResult<String> {
+    sanitize_label_controlled(text, config, control, LabelOutput::Html)
 }
 
 /// Serializes an HTML fragment as XHTML without applying a second sanitization policy.
@@ -910,8 +957,7 @@ pub fn html_fragment_to_xhtml(text: &str) -> Option<String> {
 /// Prepares sanitized HTML for direct embedding beneath an XHTML parent in SVG.
 #[doc(hidden)]
 pub fn sanitize_xhtml(text: &str, config: &MermaidConfig) -> String {
-    sanitize_label::<_, true>(text, config, &STRING_SINK, fragment::Output::Xhtml)
-        .unwrap_or_default()
+    sanitize_label::<_, true>(text, config, &STRING_SINK, LabelOutput::Xhtml).unwrap_or_default()
 }
 
 /// Uses the same string projection and parsing bound as [`sanitize_xhtml`].
@@ -923,10 +969,19 @@ pub fn sanitize_xhtml_controlled(
     config: &MermaidConfig,
     control: &OperationControl,
 ) -> OperationControlResult<String> {
+    sanitize_label_controlled(text, config, control, LabelOutput::Xhtml)
+}
+
+fn sanitize_label_controlled(
+    text: &str,
+    config: &MermaidConfig,
+    control: &OperationControl,
+    output: LabelOutput,
+) -> OperationControlResult<String> {
     let sink = StringOutputSink {
         control: Some(control),
     };
-    match sanitize_label::<_, true>(text, config, &sink, fragment::Output::Xhtml) {
+    match sanitize_label::<_, true>(text, config, &sink, output) {
         Err(SanitizeFailure::Output(StringOutputError::Cancelled(error))) => Err(error),
         projection => {
             control.checkpoint()?;
@@ -948,7 +1003,7 @@ pub fn sanitize_xhtml_in_svg_context_with_sink<S: SanitizeOutputSink>(
     config: &MermaidConfig,
     sink: &S,
 ) -> Result<String, SanitizeFailure<S::Error>> {
-    let text = sanitize_text_with_sink(text, config, sink)?;
+    let text = sanitize_label::<_, false>(text, config, sink, LabelOutput::HtmlForSvg)?;
     fragment::xhtml_from_sanitized_svg_fragment(&text, sink)
 }
 
@@ -959,7 +1014,7 @@ pub fn sanitize_xhtml_with_sink<S: SanitizeOutputSink>(
     config: &MermaidConfig,
     sink: &S,
 ) -> Result<String, SanitizeFailure<S::Error>> {
-    sanitize_label::<_, false>(text, config, sink, fragment::Output::Xhtml)
+    sanitize_label::<_, false>(text, config, sink, LabelOutput::Xhtml)
 }
 
 /// Runs the shape-helper sanitization stage on serialized FlowDB labels.
@@ -969,19 +1024,18 @@ pub fn sanitize_xhtml_with_sink<S: SanitizeOutputSink>(
 /// those strings here would decode entity-authored dollar signs into unintended math delimiters.
 #[doc(hidden)]
 pub fn sanitize_text_as_html_fragment(text: &str, config: &MermaidConfig) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
+    sanitize_label::<_, true>(text, config, &STRING_SINK, LabelOutput::ShapeHelperHtml)
+        .unwrap_or_default()
+}
 
-    let sink = STRING_SINK;
-    let Ok(text) = sanitize_more(text, config, &sink) else {
-        return String::new();
-    };
-    if !text.contains('<') {
-        return text;
-    }
-    let cfg = dompurify_effective_config(config, true);
-    dompurify_like_sanitize_html(&text, &cfg, &sink).unwrap_or_default()
+/// Runs the same shape-helper stage with the caller's cancellation control.
+#[doc(hidden)]
+pub fn sanitize_text_as_html_fragment_controlled(
+    text: &str,
+    config: &MermaidConfig,
+    control: &OperationControl,
+) -> OperationControlResult<String> {
+    sanitize_label_controlled(text, config, control, LabelOutput::ShapeHelperHtml)
 }
 
 /// Sanitizes text through a caller-owned output sink.
@@ -996,30 +1050,47 @@ pub fn sanitize_text_with_sink<S: SanitizeOutputSink>(
     config: &MermaidConfig,
     sink: &S,
 ) -> Result<String, SanitizeFailure<S::Error>> {
-    sanitize_label::<_, false>(text, config, sink, fragment::Output::Html)
+    sanitize_label::<_, false>(text, config, sink, LabelOutput::Html)
+}
+
+#[derive(Clone, Copy)]
+enum LabelOutput {
+    Html,
+    HtmlForSvg,
+    ShapeHelperHtml,
+    Xhtml,
 }
 
 fn sanitize_label<S: SanitizeOutputSink, const EXTENDED_PARAGRAPHS: bool>(
     text: &str,
     config: &MermaidConfig,
     sink: &S,
-    output: fragment::Output,
+    output: LabelOutput,
 ) -> Result<String, SanitizeFailure<S::Error>> {
-    let xhtml = matches!(output, fragment::Output::Xhtml);
+    let xhtml = matches!(output, LabelOutput::Xhtml);
     if xhtml {
         sink.checkpoint().map_err(SanitizeFailure::Output)?;
     } else if text.is_empty() {
         return Ok(String::new());
     }
+    if xhtml || text.as_bytes().contains(&b'<') {
+        charge_dompurify_config(config, sink)?;
+    }
     // Only the string wrappers opt into the extended grammar. A caller-owned sink can
     // observe parser work, storage admission, and checkpoints for these paragraphs.
-    if is_unformatted_paragraph(text, EXTENDED_PARAGRAPHS)
+    if !matches!(output, LabelOutput::ShapeHelperHtml)
+        && is_unformatted_paragraph(text, EXTENDED_PARAGRAPHS)
         && sanitizer_preserves_unformatted_paragraph(config)
     {
         return owned_output(text, sink);
     }
 
-    let text = sanitize_more(text, config, sink)?;
+    let text = sanitize_more(
+        text,
+        config,
+        sink,
+        matches!(output, LabelOutput::HtmlForSvg | LabelOutput::Xhtml),
+    )?;
     if !xhtml && !text.contains('<') {
         return Ok(text);
     }
@@ -1028,7 +1099,11 @@ fn sanitize_label<S: SanitizeOutputSink, const EXTENDED_PARAGRAPHS: bool>(
         &text,
         &dompurify_effective_config(config, true),
         sink,
-        output,
+        if xhtml {
+            fragment::Output::Xhtml
+        } else {
+            fragment::Output::Html
+        },
     )
 }
 
@@ -1438,8 +1513,12 @@ mod tests {
             "flowchart": { "htmlLabels": true }
         }));
         assert_eq!(
-            sanitize_more(r#"<b a=1>ok</b>"#, &root_false, &STRING_SINK).unwrap(),
+            sanitize_more(r#"<b a=1>ok</b>"#, &root_false, &STRING_SINK, false).unwrap(),
             r#"<b a=1>ok</b>"#
+        );
+        assert_eq!(
+            sanitize_more(r#"<b a=1>ok</b>"#, &root_false, &STRING_SINK, true).unwrap(),
+            "<b>ok</b>"
         );
 
         let root_true = MermaidConfig::from_value(json!({
@@ -1448,7 +1527,7 @@ mod tests {
             "flowchart": { "htmlLabels": false }
         }));
         assert_eq!(
-            sanitize_more(r#"<b a=1>ok</b>"#, &root_true, &STRING_SINK).unwrap(),
+            sanitize_more(r#"<b a=1>ok</b>"#, &root_true, &STRING_SINK, false).unwrap(),
             r#"<b>ok</b>"#
         );
 
@@ -1457,9 +1536,34 @@ mod tests {
             "flowchart": { "htmlLabels": false }
         }));
         assert_eq!(
-            sanitize_more(r#"<b a=1>ok</b>"#, &deprecated_false, &STRING_SINK,).unwrap(),
+            sanitize_more(r#"<b a=1>ok</b>"#, &deprecated_false, &STRING_SINK, false).unwrap(),
             r#"<b a=1>ok</b>"#
         );
+    }
+
+    #[test]
+    fn xhtml_admission_applies_both_policies_when_html_labels_are_disabled() {
+        let config = MermaidConfig::from_value(json!({
+            "htmlLabels": false,
+            "dompurifyConfig": { "ADD_ATTR": ["custom"], "FORBID_ATTR": ["title"] }
+        }));
+        let text = r#"<b custom="cosmetic" title="optional">label</b>"#;
+        assert_eq!(sanitize_xhtml(text, &config), "<b>label</b>");
+        assert_eq!(sanitize_xhtml_in_svg_context(text, &config), "<b>label</b>");
+        assert_eq!(
+            sanitize_text(text, &config),
+            r#"<b custom="cosmetic">label</b>"#
+        );
+    }
+
+    #[test]
+    fn invalid_xml_scalars_are_rejected_before_attribute_admission() {
+        for scalar in ['\u{1}', '\u{fffe}', '\u{ffff}'] {
+            let attribute = format!("label{scalar}text");
+            assert_eq!(dompurify_normalize_dom_uri_attribute(&attribute), None);
+            let text = format!(r#"<b title="{attribute}">label</b>"#);
+            assert_eq!(sanitize_xhtml(&text, &cfg_strict()), "<b>label</b>");
+        }
     }
 
     #[test]
@@ -1905,6 +2009,32 @@ mod tests {
         assert_eq!(
             sanitize_text_as_html_fragment(r#"<span title="a > b">x > y</span>"#, &cfg),
             r#"<span title="a > b">x &gt; y</span>"#
+        );
+    }
+
+    #[test]
+    fn controlled_html_fragment_preserves_shape_label_projection() {
+        let config = MermaidConfig::from_value(json!({
+            "htmlLabels": false,
+            "dompurifyConfig": { "FORBID_ATTR": ["title"] }
+        }));
+        let control = OperationControl::new();
+        for (input, expected) in [
+            ("", ""),
+            ("Price &#36;5", "Price &#36;5"),
+            (r#"<b title="note">A > B</b>"#, "<b>A &gt; B</b>"),
+        ] {
+            assert_eq!(sanitize_text_as_html_fragment(input, &config), expected);
+            assert_eq!(
+                sanitize_text_as_html_fragment_controlled(input, &config, &control).unwrap(),
+                expected
+            );
+        }
+        control.cancel();
+        let cancelled = control.checkpoint().unwrap_err();
+        assert_eq!(
+            sanitize_text_as_html_fragment_controlled("<b>Label</b>", &config, &control),
+            Err(cancelled)
         );
     }
 

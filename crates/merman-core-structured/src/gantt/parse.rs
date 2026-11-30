@@ -1424,7 +1424,7 @@ fn parse_gantt_statement(
                 );
             }
             if let Some(href) = click.href {
-                db.set_link(click.ids.text, href.text);
+                db.set_link(click.ids.text, href.text, control)?;
             }
             return Ok(Ok(()));
         }

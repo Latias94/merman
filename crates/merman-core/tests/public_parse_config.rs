@@ -43,6 +43,24 @@ fn public_parse_config_contains_only_admitted_source_overrides() {
 }
 
 #[test]
+fn frontmatter_admits_ordinary_config_and_reserves_sanitizer_policy() {
+    let engine = MermaidEngine::new();
+    let parsed = engine
+        .parse_diagram_for_render_model_sync(
+            "---\nconfig:\n  dompurifyConfig: {FORBID_TAGS: [strong]}\n  extraOption: ignored\n  flowchart: {htmlLabels: false}\n---\nflowchart TD\nA-->B",
+            ParseOptions::strict(),
+        )
+        .unwrap()
+        .unwrap();
+    let metadata = parsed.metadata();
+    assert_eq!(
+        metadata.config.as_value(),
+        &json!({"flowchart": {"htmlLabels": false}})
+    );
+    assert!(metadata.effective_config.get("dompurifyConfig").is_none());
+}
+
+#[test]
 fn init_namespaces_match_selected_mermaid_single_and_multiple_directives() {
     let engine = MermaidEngine::new();
     for (directives, expected) in [

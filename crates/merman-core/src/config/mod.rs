@@ -72,6 +72,7 @@ pub(crate) const HARDENED_SECURE_KEYS: &[&str] = &[
     "suppressErrorRendering",
     "maxEdges",
     "themeCSS",
+    "dompurifyConfig",
 ];
 
 pub(crate) fn apply_hardened_site_policy(config: &mut MermaidConfig) {
