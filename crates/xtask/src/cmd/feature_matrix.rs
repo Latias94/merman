@@ -1889,13 +1889,14 @@ fn run_isolated_diagram_consumers(root: &std::path::Path, strict: bool) -> Resul
         command
             .args(["run", "--quiet", "--manifest-path"])
             .arg(&manifest)
-            .args(["--no-default-features", "--jobs", "2"])
+            .arg("--no-default-features")
             .env("CARGO_TARGET_DIR", &target_root)
             .env("MERMAN_EXPECTED_FAMILIES", families)
             .env("MERMAN_EXPECTED_MODEL_FAMILIES", models)
             .env("MERMAN_EXPECTED_RENDER_FAMILIES", render)
             .env("MERMAN_EXPECTED_ASCII_FAMILIES", ascii)
             .current_dir(root);
+        apply_isolated_consumer_jobs(&mut command);
         if !features.is_empty() {
             command.args(["--features", features]);
         }
@@ -1909,37 +1910,43 @@ fn run_isolated_diagram_consumers(root: &std::path::Path, strict: bool) -> Resul
         }
     }
     // Test targets activate the broad dev dependency; normal runs above must stay narrow.
-    let status = Command::new("cargo")
+    let mut union_test = Command::new("cargo");
+    union_test
         .args(["test", "--quiet", "--manifest-path"])
         .arg(&manifest)
         .args([
-            "--no-default-features", "--features",
+            "--no-default-features",
+            "--features",
             "source,ascii,data-flowchart,data-gantt,merman-core/diagram-flowchart,merman-ascii/diagram-gantt",
-            "--jobs", "2",
         ])
         .env("CARGO_TARGET_DIR", &target_root)
         .env("MERMAN_EXPECTED_FAMILIES", "flowchart")
         .env("MERMAN_EXPECTED_ASCII_FAMILIES", "gantt")
-        .current_dir(root)
-        .status()
-        .map_err(|error| matrix_error(format!("cannot run model dev-feature union consumer: {error}")))?;
+        .current_dir(root);
+    apply_isolated_consumer_jobs(&mut union_test);
+    let status = union_test.status().map_err(|error| {
+        matrix_error(format!(
+            "cannot run model dev-feature union consumer: {error}"
+        ))
+    })?;
     if !status.success() {
         return Err(matrix_error(format!(
             "model dev-feature union consumer failed with {status}"
         )));
     }
-    let omitted = Command::new("cargo")
+    let mut omitted_cmd = Command::new("cargo");
+    omitted_cmd
         .args(["check", "--quiet", "--manifest-path"])
         .arg(&manifest)
         .args([
             "--no-default-features",
             "--features",
             "omitted-sequence,data-flowchart,data-gantt",
-            "--jobs",
-            "2",
         ])
         .env("CARGO_TARGET_DIR", &target_root)
-        .current_dir(root)
+        .current_dir(root);
+    apply_isolated_consumer_jobs(&mut omitted_cmd);
+    let omitted = omitted_cmd
         .output()
         .map_err(|error| matrix_error(format!("cannot check omitted Sequence payload: {error}")))?;
     let diagnostics = String::from_utf8_lossy(&omitted.stderr);
@@ -2090,8 +2097,11 @@ fn run_isolated_layout_consumers(
                 )));
             }
         }
-        let status = cargo("run")
-            .args(["--locked", "--jobs", "2", "--"])
+        let mut run_cmd = cargo("run");
+        run_cmd.arg("--locked");
+        apply_isolated_consumer_jobs(&mut run_cmd);
+        let status = run_cmd
+            .arg("--")
             .args(args)
             .status()
             .map_err(|error| matrix_error(format!("cannot run {recipe}: {error}")))?;
@@ -2106,6 +2116,15 @@ fn run_isolated_layout_consumers(
         );
     }
     Ok(())
+}
+
+fn apply_isolated_consumer_jobs(command: &mut Command) {
+    if let Ok(raw) = std::env::var("MERMAN_FEATURE_MATRIX_JOBS") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            command.args(["--jobs", trimmed]);
+        }
+    }
 }
 
 fn run_build_case(root: &std::path::Path, case: &BuildCase) -> Result<(), XtaskError> {

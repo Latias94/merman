@@ -456,7 +456,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
             ),
             (
                 "build-test",
-                "Install Linux font build dependencies",
+                "Install Linux font build dependencies and test fonts",
                 "cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --cargo-quiet",
             ),
             (
@@ -491,6 +491,32 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
                 self.assertLess(job.index(f"- name: {setup_name}"), job.index(command))
                 if owner == "build-test":
                     self.assertIn("if: runner.os == 'Linux'", setup)
+                    self.assertTrue({"fonts-dejavu-core", "fonts-noto-cjk"}.issubset(packages))
+
+    def test_wave2_build_test_feature_svg_and_node_optimizations(self) -> None:
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        build_test = workflow_job(workflow, "build-test")
+        feature = workflow_job(workflow, "feature-contracts")
+        svg = workflow_job(workflow, "svg-parity")
+        node = workflow_job(workflow, "node-contracts")
+
+        self.assertNotIn("aarch64-linux-android", build_test)
+        self.assertNotIn("wasm32-unknown-unknown", build_test)
+        self.assertNotIn("aarch64-linux-android", feature)
+        self.assertIn("rustup target add wasm32-unknown-unknown", feature)
+        self.assertNotIn("docker image prune", build_test)
+        self.assertNotIn("docker image prune", feature)
+
+        self.assertIn("cargo build --locked --release -p xtask --features render-parity", svg)
+        self.assertIn("target/release/xtask verify-mermaid-reference", svg)
+        self.assertIn("target/release/xtask compare-all-svgs", svg)
+        self.assertNotIn("cargo run --locked --release -p xtask", svg)
+        self.assertIn("path: ~/.cache/ms-playwright", svg)
+
+        self.assertIn("tool: wasm-pack@0.15.1", node)
+        self.assertNotIn("cargo install wasm-pack", node)
+        self.assertIn("-v \"$HOME/.cargo/registry:/usr/local/cargo/registry\"", node)
+        self.assertIn("-v \"$HOME/.cargo/git:/usr/local/cargo/git\"", node)
 
 
 if __name__ == "__main__":

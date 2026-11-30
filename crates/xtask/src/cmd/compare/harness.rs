@@ -13,6 +13,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::ops::AddAssign;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const ACCEPTED_BROWSER_TEXT_LAYOUT_RESIDUAL_PREFIX: &str =
     "accepted exact browser text layout residual";
@@ -256,8 +258,8 @@ impl ObservedRenderOperations {
         }
     }
 
-    pub(crate) fn observe(
-        &mut self,
+    pub(crate) fn verify_evidence(
+        &self,
         fixture: &str,
         evidence: &merman::RenderEvidence,
     ) -> Result<ObservedRenderEvidence, String> {
@@ -269,11 +271,24 @@ impl ObservedRenderOperations {
                 self.expected
             ));
         }
-        self.observed = true;
         Ok(ObservedRenderEvidence {
             execution_path: observed.render_path,
             measurement_routes: observed.measurement_routes.len(),
         })
+    }
+
+    pub(crate) fn mark_observed(&mut self) {
+        self.observed = true;
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        fixture: &str,
+        evidence: &merman::RenderEvidence,
+    ) -> Result<ObservedRenderEvidence, String> {
+        let observed = self.verify_evidence(fixture, evidence)?;
+        self.mark_observed();
+        Ok(observed)
     }
 
     pub(crate) fn write_report(&self, report: &mut String) {
@@ -814,13 +829,14 @@ pub(crate) fn run_canonical_svg_compare(
     let root_report_limit = request
         .root_report_limit
         .unwrap_or(super::DEFAULT_ROOT_DELTA_REPORT_LIMIT);
+    let expected_operations = ObservedRenderOperations::from_environment(&environment);
     let mut state = CanonicalCompareState {
         root_deltas: Vec::new(),
         root_coverage: super::RootCoverageSummary::default(),
         observed_operations,
     };
 
-    run_svg_compare_with_parsed_dom(
+    run_svg_compare_parallel(
         CompareHarnessOptions::new(CompareRunOptions {
             diagram: fact.diagram,
             out_path: request.out_path.clone(),
@@ -863,7 +879,7 @@ pub(crate) fn run_canonical_svg_compare(
                 crate::cmd::upstream_svg_compare_skip_reason(fact.diagram, stem).map(str::to_string)
             }
         },
-        |state, input| {
+        |input| {
             let fixture_renderer = match input.site_config.clone() {
                 Some(site_config) => renderer
                     .clone()
@@ -886,10 +902,13 @@ pub(crate) fn run_canonical_svg_compare(
                     svg_request(environment.clone(), layout_options.clone(), None),
                 )?;
             if requires_math {
-                return Ok(CompareFixtureResult::Skipped {
-                    reason: "external host math backend injection is disabled; use the browser qualification lane"
-                        .to_string(),
-                });
+                return Ok((
+                    CompareFixtureResult::Skipped {
+                        reason: "external host math backend injection is disabled; use the browser qualification lane"
+                            .to_string(),
+                    },
+                    (super::RootCoverageSummary::default(), Vec::new()),
+                ));
             }
 
             let diagram_id = match fact.diagram_id_policy {
@@ -926,17 +945,18 @@ pub(crate) fn run_canonical_svg_compare(
                     input.fixture_path.display()
                 )
             })?;
-            let render_evidence = state
-                .observed_operations
-                .observe(input.stem, rendered.evidence())?;
+            let render_evidence =
+                expected_operations.verify_evidence(input.stem, rendered.evidence())?;
             let local_svg =
                 crate::cmd::apply_upstream_svg_capture_background(fact.diagram, rendered.svg());
 
             let mut issues = Vec::new();
+            let mut root_coverage = super::RootCoverageSummary::default();
+            let mut root_deltas = Vec::new();
             if !request.check_dom
                 && let Err(error) = super::record_fixture_root_evidence(
-                    &mut state.root_coverage,
-                    &mut state.root_deltas,
+                    &mut root_coverage,
+                    &mut root_deltas,
                     input.stem,
                     input.upstream_svg,
                     &local_svg,
@@ -949,7 +969,7 @@ pub(crate) fn run_canonical_svg_compare(
                 issues.push(format!("[root-report] {error}"));
             }
 
-            Ok(match fact.compare_policy {
+            let outcome = match fact.compare_policy {
                 FixtureComparePolicy::Dom => CompareFixtureResult::Rendered {
                     render_evidence,
                     local_svg,
@@ -973,12 +993,15 @@ pub(crate) fn run_canonical_svg_compare(
                         fact.diagram
                     ));
                 }
-            })
+            };
+            Ok((outcome, (root_coverage, root_deltas)))
         },
-        |state, stem, upstream_document, local_document| {
-            super::record_fixture_root_evidence_from_dom(
-                &mut state.root_coverage,
-                &mut state.root_deltas,
+        |stem, upstream_document, local_document| {
+            let mut root_coverage = super::RootCoverageSummary::default();
+            let mut root_deltas = Vec::new();
+            let issue = super::record_fixture_root_evidence_from_dom(
+                &mut root_coverage,
+                &mut root_deltas,
                 stem,
                 upstream_document,
                 local_document,
@@ -994,7 +1017,17 @@ pub(crate) fn run_canonical_svg_compare(
                 } else {
                     format!("[root-report] {error}")
                 }
-            })
+            });
+            (issue, (root_coverage, root_deltas))
+        },
+        |state, (render_coverage, render_deltas), dom_payload| {
+            state.observed_operations.mark_observed();
+            state.root_coverage.merge(render_coverage);
+            state.root_deltas.extend(render_deltas);
+            if let Some((dom_coverage, dom_deltas)) = dom_payload {
+                state.root_coverage.merge(dom_coverage);
+                state.root_deltas.extend(dom_deltas);
+            }
         },
         |_, report, fixture| {
             if fact.report_policy == FixtureReportPolicy::StatusLines {
@@ -1108,6 +1141,7 @@ fn write_fixture_status_line(report: &mut String, fixture: &CompareFixtureReport
     );
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_svg_compare<S, Header, Skip, Render, FixtureReport, Report>(
     harness: CompareHarnessOptions<'_>,
@@ -1138,6 +1172,7 @@ where
     )
 }
 
+#[cfg(test)]
 fn ignore_parsed_dom<S>(
     _state: &mut S,
     _stem: &str,
@@ -1147,6 +1182,465 @@ fn ignore_parsed_dom<S>(
     None
 }
 
+struct ParallelRenderedFixture<R, D> {
+    stem: String,
+    mmd_path: PathBuf,
+    upstream_path: PathBuf,
+    local_out_path: PathBuf,
+    render_evidence: ObservedRenderEvidence,
+    comparison: FixtureComparisonEvidence,
+    failures: Vec<String>,
+    notes: Vec<String>,
+    render_payload: R,
+    dom_payload: Option<D>,
+}
+
+enum ParallelFixtureSlotOutcome<R, D> {
+    Skipped { reason: String },
+    PreRenderFailed { message: String },
+    Rendered(Box<ParallelRenderedFixture<R, D>>),
+}
+
+const COMPARE_WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+fn compare_worker_count(task_count: usize) -> usize {
+    if task_count <= 1 {
+        return 1;
+    }
+    let configured = std::env::var("MERMAN_COMPARE_JOBS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|&jobs| jobs > 0);
+    let default_jobs = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1);
+    configured.unwrap_or(default_jobs).max(1).min(task_count)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_svg_compare_parallel<
+    S,
+    R,
+    D,
+    Header,
+    Skip,
+    Render,
+    InspectDom,
+    Fold,
+    FixtureReport,
+    Report,
+>(
+    harness: CompareHarnessOptions<'_>,
+    state: &mut S,
+    mut write_header: Header,
+    mut skip_fixture: Skip,
+    render_fixture: Render,
+    inspect_dom: InspectDom,
+    mut fold_fixture: Fold,
+    mut write_fixture_report: FixtureReport,
+    mut write_report: Report,
+) -> CompareRunResult
+where
+    R: Send + Sync,
+    D: Send + Sync,
+    Header: FnMut(&mut S, &mut String, &CompareRunPaths, &CompareRunOptions<'_>),
+    Skip: FnMut(&mut S, &str, &CompareRunPaths) -> Option<String>,
+    Render: Fn(&CompareFixtureInput<'_>) -> Result<(CompareFixtureResult, R), String> + Sync,
+    InspectDom: for<'upstream, 'local> Fn(
+            &str,
+            &svgdom::ParsedSvgDom<'upstream>,
+            &svgdom::ParsedSvgDom<'local>,
+        ) -> (Option<String>, D)
+        + Sync,
+    Fold: FnMut(&mut S, R, Option<D>),
+    FixtureReport: FnMut(&mut S, &mut String, &CompareFixtureReportInput<'_>),
+    Report:
+        FnMut(&mut S, &mut String, &CompareRunPaths, &CompareRunOptions<'_>, &[String], &[String]),
+{
+    let CompareHarnessOptions {
+        mut run,
+        fixtures_root,
+        upstream_root,
+    } = harness;
+    let compare_paths = crate::cmd::compare_diagram_paths_with_roots(
+        run.diagram,
+        run.out_path.take(),
+        fixtures_root,
+        upstream_root,
+    );
+    let fixtures_dir = compare_paths.fixtures_dir.clone();
+    let upstream_dir = compare_paths.upstream_dir.clone();
+    let validate_pinned_upstream = is_pinned_upstream_dir(run.diagram, &upstream_dir);
+    let out_svg_dir = compare_paths.out_svg_dir.clone();
+    let _upstream_family_lock = super::acquire_upstream_svg_family_lock_for_compare(
+        &upstream_dir,
+        validate_pinned_upstream,
+    )
+    .map_err(CompareRunFailure::without_evidence)?;
+    let mmd_files = crate::cmd::list_mmd_fixtures_in_dir(&fixtures_dir, run.filter, true);
+    if mmd_files.is_empty() {
+        return Err(CompareRunFailure::without_evidence(
+            XtaskError::SvgCompareFailed(format!(
+                "no .mmd fixtures matched under {}",
+                fixtures_dir.display()
+            )),
+        ));
+    }
+    let mut evidence = CompareEvidence {
+        selected_fixtures: mmd_files.len(),
+        semantic_label_expected_fixture_comparisons: if run.check_dom {
+            super::registered_semantic_label_fixtures(run.diagram)
+                .iter()
+                .filter(|stem| run.filter.is_none_or(|filter| stem.contains(filter)))
+                .count()
+        } else {
+            0
+        },
+        ..CompareEvidence::default()
+    };
+    let provenance = if validate_pinned_upstream {
+        Some(
+            crate::cmd::load_upstream_svg_provenance(
+                run.diagram,
+                &fixtures_dir,
+                &upstream_dir,
+                run.filter.is_none(),
+            )
+            .map_err(|error| CompareRunFailure::with_evidence(evidence.clone(), error))?,
+        )
+    } else {
+        None
+    };
+
+    fs::create_dir_all(&out_svg_dir)
+        .map_err(|source| XtaskError::WriteFile {
+            path: out_svg_dir.display().to_string(),
+            source,
+        })
+        .map_err(|error| CompareRunFailure::with_evidence(evidence.clone(), error))?;
+
+    let mut report = String::new();
+    write_header(state, &mut report, &compare_paths, &run);
+
+    enum PreplannedFixture {
+        InvalidFilename(PathBuf),
+        Skipped { stem: String, reason: String },
+        Active { stem: String, mmd_path: PathBuf },
+    }
+
+    let mut planned = Vec::with_capacity(mmd_files.len());
+    let mut active_indices = Vec::new();
+    for mmd_path in mmd_files {
+        let Some(stem) = mmd_path.file_stem().and_then(|s| s.to_str()) else {
+            planned.push(PreplannedFixture::InvalidFilename(mmd_path));
+            continue;
+        };
+        if let Some(reason) = skip_fixture(state, stem, &compare_paths) {
+            planned.push(PreplannedFixture::Skipped {
+                stem: stem.to_string(),
+                reason,
+            });
+            continue;
+        }
+        active_indices.push(planned.len());
+        planned.push(PreplannedFixture::Active {
+            stem: stem.to_string(),
+            mmd_path,
+        });
+    }
+
+    let slots: Vec<OnceLock<Result<ParallelFixtureSlotOutcome<R, D>, XtaskError>>> =
+        (0..planned.len()).map(|_| OnceLock::new()).collect();
+    let evaluate_active =
+        |plan_index: usize| -> Result<ParallelFixtureSlotOutcome<R, D>, XtaskError> {
+            let PreplannedFixture::Active { stem, mmd_path } = &planned[plan_index] else {
+                unreachable!("active index must point to Active fixture");
+            };
+            let upstream_path = upstream_dir.join(format!("{stem}.svg"));
+            if let Some(provenance) = &provenance
+                && let Err(err) = provenance.validate_fixture(mmd_path, &upstream_path)
+            {
+                return Ok(ParallelFixtureSlotOutcome::PreRenderFailed { message: err });
+            }
+            let upstream_svg = match fs::read_to_string(&upstream_path) {
+                Ok(v) => v,
+                Err(err) => {
+                    return Ok(ParallelFixtureSlotOutcome::PreRenderFailed {
+                        message: format!(
+                            "missing upstream svg for {stem}: {} ({err})",
+                            upstream_path.display()
+                        ),
+                    });
+                }
+            };
+            let text = match fs::read_to_string(mmd_path) {
+                Ok(v) => v,
+                Err(err) => {
+                    return Ok(ParallelFixtureSlotOutcome::PreRenderFailed {
+                        message: format!("failed to read {}: {err}", mmd_path.display()),
+                    });
+                }
+            };
+            let site_config = match &provenance {
+                Some(provenance) => match provenance.fixture_site_config(mmd_path) {
+                    Ok(site_config) => site_config,
+                    Err(error) => {
+                        return Ok(ParallelFixtureSlotOutcome::PreRenderFailed { message: error });
+                    }
+                },
+                None => crate::cmd::fixture_site_config_for_path(mmd_path),
+            };
+            let local_out_path = out_svg_dir.join(format!("{stem}.svg"));
+            let input = CompareFixtureInput {
+                stem,
+                fixture_path: mmd_path,
+                upstream_svg: &upstream_svg,
+                text: &text,
+                site_config,
+            };
+            let (outcome, render_payload) = match render_fixture(&input) {
+                Ok(v) => v,
+                Err(err) => {
+                    return Ok(ParallelFixtureSlotOutcome::PreRenderFailed { message: err });
+                }
+            };
+            let mut fixture_failures = Vec::new();
+            let mut fixture_notes_out = Vec::new();
+            let mut dom_payload = None;
+            let (render_evidence, comparison) = match outcome {
+                CompareFixtureResult::Skipped { reason } => {
+                    return Ok(ParallelFixtureSlotOutcome::Skipped { reason });
+                }
+                CompareFixtureResult::Rendered {
+                    render_evidence,
+                    local_svg,
+                    compare_dom,
+                    issues,
+                    notes: fixture_notes,
+                } => {
+                    let comparison = write_rendered_fixture_with_parsed_dom(
+                        &local_out_path,
+                        &local_svg,
+                        &text,
+                        &mut fixture_failures,
+                        &mut fixture_notes_out,
+                        issues,
+                        fixture_notes,
+                        false,
+                        run.check_dom,
+                        compare_dom,
+                        run.diagram,
+                        stem,
+                        &upstream_svg,
+                        &upstream_path,
+                        &run.dom_plan,
+                        run.dom_decimals,
+                        run.upstream_dom_drift_policy,
+                        |upstream_document, local_document| {
+                            let (issue, payload) =
+                                inspect_dom(stem, upstream_document, local_document);
+                            dom_payload = Some(payload);
+                            issue
+                        },
+                    )?;
+                    (render_evidence, comparison)
+                }
+                CompareFixtureResult::RenderedWithPolicy {
+                    render_evidence,
+                    local_svg,
+                    compare_dom,
+                    compare_svg_when_dom_disabled,
+                    issues,
+                    notes: fixture_notes,
+                } => {
+                    let comparison = write_rendered_fixture_with_parsed_dom(
+                        &local_out_path,
+                        &local_svg,
+                        &text,
+                        &mut fixture_failures,
+                        &mut fixture_notes_out,
+                        issues,
+                        fixture_notes,
+                        compare_svg_when_dom_disabled,
+                        run.check_dom,
+                        compare_dom,
+                        run.diagram,
+                        stem,
+                        &upstream_svg,
+                        &upstream_path,
+                        &run.dom_plan,
+                        run.dom_decimals,
+                        run.upstream_dom_drift_policy,
+                        |upstream_document, local_document| {
+                            let (issue, payload) =
+                                inspect_dom(stem, upstream_document, local_document);
+                            dom_payload = Some(payload);
+                            issue
+                        },
+                    )?;
+                    (render_evidence, comparison)
+                }
+            };
+            Ok(ParallelFixtureSlotOutcome::Rendered(Box::new(
+                ParallelRenderedFixture {
+                    stem: stem.clone(),
+                    mmd_path: mmd_path.clone(),
+                    upstream_path,
+                    local_out_path,
+                    render_evidence,
+                    comparison,
+                    failures: fixture_failures,
+                    notes: fixture_notes_out,
+                    render_payload,
+                    dom_payload,
+                },
+            )))
+        };
+
+    let worker_count = compare_worker_count(active_indices.len());
+    if worker_count == 1 {
+        for &plan_index in &active_indices {
+            let _ = slots[plan_index].set(evaluate_active(plan_index));
+        }
+    } else {
+        let next = AtomicUsize::new(0);
+        let run_worker = || {
+            loop {
+                let work_index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&plan_index) = active_indices.get(work_index) else {
+                    break;
+                };
+                let _ = slots[plan_index].set(evaluate_active(plan_index));
+            }
+        };
+        std::thread::scope(|scope| {
+            let mut spawned = 0usize;
+            for worker_id in 0..(worker_count - 1) {
+                let builder = std::thread::Builder::new()
+                    .name(format!("xtask-compare-{worker_id}"))
+                    .stack_size(COMPARE_WORKER_STACK_BYTES);
+                if builder.spawn_scoped(scope, run_worker).is_ok() {
+                    spawned += 1;
+                }
+            }
+            let _ = spawned;
+            run_worker();
+        });
+    }
+
+    let mut failures: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    for (item, slot) in planned.into_iter().zip(slots) {
+        match item {
+            PreplannedFixture::InvalidFilename(mmd_path) => {
+                failures.push(format!("invalid fixture filename {}", mmd_path.display()));
+            }
+            PreplannedFixture::Skipped { stem, reason } => {
+                evidence.skipped_fixtures += 1;
+                notes.push(format!("skipped {stem}: {reason}"));
+            }
+            PreplannedFixture::Active { stem, .. } => {
+                let outcome = slot
+                    .into_inner()
+                    .expect("active fixture slot must be populated")
+                    .map_err(|error| CompareRunFailure::with_evidence(evidence.clone(), error))?;
+                match outcome {
+                    ParallelFixtureSlotOutcome::Skipped { reason } => {
+                        evidence.skipped_fixtures += 1;
+                        notes.push(format!("skipped {stem}: {reason}"));
+                    }
+                    ParallelFixtureSlotOutcome::PreRenderFailed { message } => {
+                        failures.push(message);
+                    }
+                    ParallelFixtureSlotOutcome::Rendered(rendered) => {
+                        let ParallelRenderedFixture {
+                            stem,
+                            mmd_path,
+                            upstream_path,
+                            local_out_path,
+                            render_evidence,
+                            comparison,
+                            failures: fixture_failures,
+                            notes: fixture_notes,
+                            render_payload,
+                            dom_payload,
+                        } = *rendered;
+                        evidence.record_render(render_evidence);
+                        evidence.record_comparison(comparison);
+                        fold_fixture(state, render_payload, dom_payload);
+                        let failed = !fixture_failures.is_empty();
+                        failures.extend(fixture_failures);
+                        notes.extend(fixture_notes);
+                        write_fixture_report(
+                            state,
+                            &mut report,
+                            &CompareFixtureReportInput {
+                                stem: &stem,
+                                fixture_path: &mmd_path,
+                                upstream_path: &upstream_path,
+                                local_out_path: &local_out_path,
+                                failed,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    failures.extend(evidence.gate_failures(run.diagram, run.check_dom));
+    // Candidate collection is diagnostic even when no registered label fixture was selected.
+    if std::env::var_os("MERMAN_EMIT_LABEL_RESIDUAL_CANDIDATES").is_some() {
+        failures.push(
+            "semantic label residual candidate collection is review_required and cannot admit a comparison"
+                .to_string(),
+        );
+    }
+    evidence.write_report(&mut report);
+    write_report(state, &mut report, &compare_paths, &run, &failures, &notes);
+    let accepted_browser_text_layout_residuals =
+        evidence.accepted_browser_text_layout_residual_comparisons();
+    if evidence.accepted_parser_diagnostic_residuals > 0 {
+        println!(
+            "accepted {} exact parser-diagnostic residual comparisons for {}; not DOM parity (report={})",
+            evidence.accepted_parser_diagnostic_residuals,
+            run.diagram,
+            compare_paths.out_path.display()
+        );
+    }
+    if accepted_browser_text_layout_residuals > 0 {
+        println!(
+            "accepted {accepted_browser_text_layout_residuals} exact browser-text-layout residual comparisons for {} (report={})",
+            run.diagram,
+            compare_paths.out_path.display()
+        );
+    }
+
+    if let Some(parent) = compare_paths.out_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|source| XtaskError::WriteFile {
+                path: parent.display().to_string(),
+                source,
+            })
+            .map_err(|error| CompareRunFailure::with_evidence(evidence.clone(), error))?;
+    }
+    fs::write(&compare_paths.out_path, report)
+        .map_err(|source| XtaskError::WriteFile {
+            path: compare_paths.out_path.display().to_string(),
+            source,
+        })
+        .map_err(|error| CompareRunFailure::with_evidence(evidence.clone(), error))?;
+    if failures.is_empty() {
+        Ok(evidence)
+    } else {
+        Err(CompareRunFailure::with_evidence(
+            evidence,
+            XtaskError::SvgCompareFailed(failures.join("\n")),
+        ))
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_svg_compare_with_parsed_dom<
     S,

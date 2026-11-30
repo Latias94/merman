@@ -402,10 +402,6 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Install parity Rust targets
-        if: matrix.parity
-        run: rustup target add aarch64-linux-android wasm32-unknown-unknown
-
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2.90.6
         with:
@@ -416,13 +412,10 @@ jobs:
         shell: bash
         run: |
           df -h
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android \
-            /opt/ghc \
-            /usr/local/.ghcup \
-            "$AGENT_TOOLSDIRECTORY/CodeQL"
-          sudo docker image prune --all --force || true
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc /usr/local/.ghcup "$AGENT_TOOLSDIRECTORY/CodeQL" &
+          wait
           df -h
 
       - name: Rust cache
@@ -430,13 +423,13 @@ jobs:
         with:
           cache-targets: false
 
-      - name: Install Linux font build dependencies
+      - name: Install Linux font build dependencies and test fonts
         if: runner.os == 'Linux'
         timeout-minutes: 10
         shell: bash
         run: |
           sudo apt-get update --error-on=any
-          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev pkg-config
+          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev pkg-config fonts-dejavu-core fonts-noto-cjk
 
       - name: Verify pinned Mermaid reference before runtime install
         if: matrix.parity
@@ -472,14 +465,6 @@ jobs:
         if: matrix.parity
         run: |
           cargo run --locked -p xtask --features render-parity -- verify-generated
-
-      - name: Install native export test fonts (Linux)
-        if: runner.os == 'Linux'
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          sudo apt-get update --error-on=any
-          sudo apt-get install --no-install-recommends --yes fonts-dejavu-core fonts-noto-cjk
 
       - name: Test full workspace (Linux and safety-net lifecycles)
         if: runner.os == 'Linux' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -673,7 +658,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Install feature contract Rust targets
-        run: rustup target add aarch64-linux-android wasm32-unknown-unknown
+        run: rustup target add wasm32-unknown-unknown
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2.90.6
@@ -684,13 +669,10 @@ jobs:
         shell: bash
         run: |
           df -h
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android \
-            /opt/ghc \
-            /usr/local/.ghcup \
-            "$AGENT_TOOLSDIRECTORY/CodeQL"
-          sudo docker image prune --all --force || true
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc /usr/local/.ghcup "$AGENT_TOOLSDIRECTORY/CodeQL" &
+          wait
           df -h
 
       - name: Rust cache
@@ -904,8 +886,10 @@ jobs:
             tools/mermaid-cli/package-lock.json
       - name: Install pinned npm
         run: npm install --global --ignore-scripts --registry=https://registry.npmjs.org/ npm@12.2.2
+      - name: Build xtask comparator and parity tools
+        run: cargo build --locked --release -p xtask --features render-parity
       - name: Verify pinned Mermaid reference before runtime install
-        run: cargo run --locked --release -p xtask -- verify-mermaid-reference
+        run: target/release/xtask verify-mermaid-reference
       - name: Install pinned Mermaid runtime for math fixtures
         working-directory: tools/mermaid-cli
         env:
@@ -961,11 +945,16 @@ jobs:
         if: needs.ci-plan.outputs.parser_diff == 'true'
         env:
           PUPPETEER_CACHE_DIR: ${{ runner.temp }}/merman-puppeteer
-        run: cargo run --locked --release -p xtask -- parser-differential --cases 256
+        run: target/release/xtask parser-differential --cases 256
       - name: SVG DOM comparison suite
-        run: cargo run --locked --release -p xtask --features render-parity -- compare-all-svgs --check-dom --dom-modes structure,parity,parity-root --dom-decimals 3 --diagnostic-browser-text-layout --report-root
+        run: target/release/xtask compare-all-svgs --check-dom --dom-modes structure,parity,parity-root --dom-decimals 3 --diagnostic-browser-text-layout --report-root
       - name: Install root viewport oracle dependencies
         run: npm ci --prefix playground/tests
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('playground/tests/package-lock.json') }}
       - name: Install Chromium for root viewport oracle
         run: npm run install:browser:chromium --prefix playground/tests
       - name: Audit rendered SVG root viewports in Chromium
@@ -1030,7 +1019,21 @@ jobs:
 
       - name: Install pinned wasm-pack for real Node candidates
         if: matrix.candidate == 'node-wasm'
-        run: cargo install wasm-pack --version 0.15.1 --locked
+        uses: taiki-e/install-action@v2.90.6
+        with:
+          tool: wasm-pack@0.15.1
+
+      - name: Cache Cargo registry for Node N-API container
+        if: matrix.candidate == 'napi'
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: node-napi-cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            node-napi-cargo-registry-${{ runner.os }}-
 
       - name: Install pinned wasm-opt for Node WASM
         if: matrix.candidate == 'node-wasm'
@@ -1069,6 +1072,7 @@ jobs:
         if: matrix.candidate == 'napi'
         run: |
           set -euo pipefail
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git" "$HOME/.npm"
           docker build \
             --platform linux/amd64 \
             --file platforms/node/Dockerfile.gnu \
@@ -1077,6 +1081,9 @@ jobs:
           docker run --rm \
             --platform linux/amd64 \
             -e CARGO_INCREMENTAL=0 \
+            -v "$HOME/.cargo/registry:/usr/local/cargo/registry" \
+            -v "$HOME/.cargo/git:/usr/local/cargo/git" \
+            -v "$HOME/.npm:/root/.npm" \
             -v "$GITHUB_WORKSPACE:/work" \
             -w /work \
             merman-node-gnu:ci \

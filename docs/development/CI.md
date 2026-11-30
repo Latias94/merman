@@ -258,8 +258,9 @@ ASCII-only implementation changes select `core` and leave the Mermaid reference 
 Chromium oracle unselected. Main pushes, scheduled runs, manual runs, and fail-broad planner
 results always select SVG parity as a safety net.
 
-When selected, the Linux parity lane performs one Mermaid source parse and one local SVG render per
-fixture. Within
+When selected, the Linux parity lane builds `xtask` once with `--release --features render-parity`
+and performs one Mermaid source parse and one local SVG render per fixture across parallel worker
+threads (preserving deterministic sorted report and evidence reduction). Within
 the multi-policy DOM comparator, each upstream/local SVG is normalized and XML-parsed once,
 descendant signatures are cached by the normalization profile that actually affects them, and the
 blocking `structure`, `parity`, and `parity-root` policies are evaluated. `parity` and `parity-root`
@@ -268,10 +269,12 @@ document. Specialist diagnostics may independently inspect XML, but they do not 
 parse or local SVG render. Failures retain their mode attribution, and the `parity-root` evaluation
 still emits the root-delta report at the existing
 `target/compare/<diagram>_report_parity_root.md` path. The lane
-then mounts the real `target/compare/<diagram>/*.svg` files from that comparison in Chromium and
+then mounts the real `target/compare/<diagram>/*.svg` files from that comparison across parallel
+Chromium pages (decoding transparent PNG alpha strips directly in Node.js while preserving
+deterministic sorted output) and
 checks that painted content stays inside each root viewport. It reuses that job's Node environment
 and generated SVGs, installs only the locked
-`playground/tests` dependencies and Chromium, and preserves the outer SVG's own width, height, and
+`playground/tests` dependencies and cached Chromium, and preserves the outer SVG's own width, height, and
 max-width while mounting it in a fixed-width host. A local paint failure triggers the same paint
 audit for its upstream SVG. This browser gate runs only after the same job's blocking DOM,
 semantic-label, and exact browser-text receipt checks, so fixture identity and the admitted SVG
