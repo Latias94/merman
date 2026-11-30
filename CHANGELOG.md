@@ -80,20 +80,20 @@ Same-host Windows 11 x64 (`Intel i9-13900KF`, Rust `1.100.0`, 12 alternating fre
 | 500-node chain (`chain-500`) | `17.75 ms` | `12.39 ms` | `12.92 ms` | `8.99 ms` | **`5.86 ms`** |
 | 500 nodes, fan-out (`fan-out-500`) | `18.25 ms` | `12.43 ms` | Budget limit | `17.32 ms` | **`6.82 ms`** |
 
-Every completed Dagre and ELK workload produced **byte-identical SVG** between `0.11.0` and `main`; ELK on `scc-100` and `fan-out-500` previously hit the `14,100,000` interactive layout work-unit limit in `0.11.0` and now completes within the unchanged limit. Default renders on Sequence (`0.094 -> 0.077 ms`) and Class (`0.226 -> 0.206 ms`, byte-identical) also improved on the same host. In separate Apple M4 Pro memory and stress checks ([2026-11-24 benchmark](docs/performance/2026-11-24-shoal.md#shoal-v3-follow-up)), Shoal allocated `774 KiB` cumulative heap on the nested Flowchart versus `1,460 KiB` for ELK and `2,828 KiB` for Dagre, and completed **15/36** `constrained` statement-order stress variants versus **4/36** for Dagre and **0/36** for ELK.
+Every completed Dagre and ELK workload produced **byte-identical SVG** between `0.11.0` and `main`; ELK on `scc-100` and `fan-out-500` previously hit the `14,100,000` interactive layout work-unit limit in `0.11.0` and now completes within the unchanged limit. Default renders on Sequence (`0.094 -> 0.077 ms`) and Class (`0.226 -> 0.206 ms`, byte-identical) also improved on the same host. In separate Apple M4 Pro memory and stress checks ([2026-11-24 benchmark](docs/performance/2026-11-24-shoal.md#coverage-and-heap-use)), Shoal allocated `774 KiB` cumulative heap on the nested Flowchart versus `1,460 KiB` for ELK and `2,828 KiB` for Dagre, and completed **15/36** `constrained` statement-order stress variants versus **4/36** for Dagre and **0/36** for ELK.
 
 #### 2. Comparing with Mermaid v13 and Pele
 
-Same-host Apple M4 Pro Flowchart SVG medians — Merman native Rust Shoal ([2026-11-26 report](docs/performance/2026-11-26-shoal-v4.md)) alongside Node reference workers for Pele `1.13.0` and Mermaid `13.0.0-alpha.3` ([2026-11-24 report](docs/performance/2026-11-24-shoal.md#shoal-v3-follow-up)):
+The Apple M4 Pro Flowchart SVG medians below come from the same benchmark report. Merman ran in native Rust, and the reference workers ran Pele `1.13.0` and Mermaid `13.0.0-alpha.3` in Node. [2026-11-24 report](docs/performance/2026-11-24-shoal.md#coverage-and-heap-use)
 
 | Flowchart | Merman Shoal (native Rust) | Pele `1.13.0` (Node) | Mermaid `v13` (Node) |
 | --- | ---: | ---: | ---: |
-| Two nodes | `0.089 ms` | `0.155 ms` | `0.245 ms` |
-| 12 nodes in 6 nested groups | `0.409 ms` | `0.930 ms` | `1.171 ms` |
-| 75 nodes with cycles | `1.129 ms` | `2.095 ms` | `2.620 ms` |
-| 100 nodes with cycles | `1.482 ms` | `1.833 ms` | `2.860 ms` |
-| 500-node chain | `3.233 ms` | `3.507 ms` | `4.126 ms` |
-| 500 nodes, fan-out | `3.839 ms` | `4.010 ms` | `5.918 ms` |
+| Two nodes | `0.086 ms` | `0.167 ms` | `0.245 ms` |
+| 12 nodes in 6 nested groups | `0.426 ms` | `1.004 ms` | `1.171 ms` |
+| 75 nodes with cycles | `1.303 ms` | `2.169 ms` | `2.620 ms` |
+| 100 nodes with cycles | `1.736 ms` | `2.739 ms` | `2.860 ms` |
+| 500-node chain | `3.773 ms` | `3.531 ms` | `4.126 ms` |
+| 500 nodes, fan-out | `5.832 ms` | `3.894 ms` | `5.918 ms` |
 
 - **Node cold start (`init -> first SVG`) & memory** (Windows x64, released `0.11.0`, [full report](docs/performance/reports/2026-11-23-windows-x64.md#node-startup-and-peak-memory)): Merman N-API reached first SVG in `40.79 ms` vs. Mermaid v13's `280.75 ms` and Pele's `44.10 ms`, with lower worker peak RSS on cyclic `scc-75` (`68.53 MiB` vs. Pele `87.22 MiB` and Mermaid v13 `94.73 MiB`).
 - *Scope note:* The table above compares native Rust execution against Node workers on the same host; in warm Node-to-Node short-batch runs on `0.11.0`, Pele and Mermaid v13 remain faster on several scenarios — documented transparently in the [Windows x64 report](docs/performance/reports/2026-11-23-windows-x64.md).

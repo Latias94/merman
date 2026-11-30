@@ -320,7 +320,7 @@ requirementDiagram
 #[test]
 fn requirement_shoal_budgets_the_exterior_relationship_caption() {
     let source = include_str!(
-        "../../../fixtures/_verification/shoal-stress/mmd/W8_13_req_all6types_all7rels_fit420.mmd"
+        "../../../fixtures/_verification/shoal-stress/mmd/G13_req_all6types_all7rels_fit420.mmd"
     );
     for html in [true, false] {
         let (layout, svg) = render(source, html, LayoutAdaptation::FitWidth);

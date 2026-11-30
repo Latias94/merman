@@ -26,7 +26,7 @@ fonts.
 
 The manifest owns the case IDs, inputs, theme and viewport arguments, budget witnesses, and visual
 sample. It includes the `S41`–`S98` stress cases and selected `S101`–`S118` cases, the `R1`–`R5`
-reproductions with their variants, the `W8_01`–`W8_16` geometry and paint witnesses, and the `P01`,
+reproductions with their variants, the `G01`–`G16` geometry and paint witnesses, and the `P01`,
 `P09`, `P09b`, `P10`, and `c4_8b_64c` budget witnesses. `P09b` is a six-container Flowchart,
 not a Swimlane-family input. It protects the separation of opposing tracks at compound seams.
 Cases with byte-identical source share a file and keep their own options. The three custom theme

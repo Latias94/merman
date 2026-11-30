@@ -95,11 +95,11 @@ class StressMatrixTests(unittest.TestCase):
             "S111", "S112", "S114", "S115", "S116", "S117", "S118",
         }
         repros = {"R1", "R1b", "R1c", "R1d", "R2", "R2b", "R3", "R4c", "R5"}
-        wave_eight = {f"W8_{number:02}" for number in range(1, 15)} | {
-            "W8_15a", "W8_15b", "W8_15c", "W8_16_base", "W8_16_edit",
+        geometry_witnesses = {f"G{number:02}" for number in range(1, 15)} | {
+            "G15a", "G15b", "G15c", "G16_base", "G16_edit",
         }
         budgets = {"P01", "P09", "P09b", "P10", "c4_8b_64c"}
-        self.assertEqual(cases.keys(), stress_cases | repros | wave_eight | budgets)
+        self.assertEqual(cases.keys(), stress_cases | repros | geometry_witnesses | budgets)
         self.assertEqual(
             set(manifest["constrained"]),
             {"S43", "S64", "S65b", "S68", "S71", "S88", "S90", "S96", "S105"} | budgets,
@@ -115,7 +115,7 @@ class StressMatrixTests(unittest.TestCase):
         }
         self.assertEqual(hard_widths, {
             "S41": "420", "S42": "480", "S44": "420", "S92": "420", "S106": "500", "S117": "420",
-            "W8_05": "420", "W8_13": "420",
+            "G05": "420", "G13": "420",
         })
 
     def test_corpus_requires_stadium_coverage_for_all_witnesses(self):
