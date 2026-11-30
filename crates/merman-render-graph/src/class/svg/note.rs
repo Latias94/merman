@@ -124,16 +124,14 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
     let note_shape_style = format!("fill:{note_fill} !important;stroke:{note_stroke} !important");
     let (note_fill_d, note_stroke_d) = if hand_drawn {
         class_rough_hachure_rect_paths(
-            left,
-            top,
-            w,
-            h,
+            [left, top, w, h],
             note_fill,
             note_stroke,
             1.3,
             "0 0",
             ctx.emit.work_meter,
             &rough_seed,
+            ctx.rough_backing,
             ctx.uses_canonical_routes,
         )
         .unwrap_or_else(|| {

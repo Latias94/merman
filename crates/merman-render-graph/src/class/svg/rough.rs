@@ -1,5 +1,9 @@
 use super::*;
+use merman_render_core::number_format::canonicalize_number;
+use merman_render_core::rough_svg::paths::constrain_hachure_fill_to_rect;
 use merman_render_core::rough_svg::{controlled, ops_to_svg_path_d, parse_hex_color_to_srgba};
+
+const CLASS_HATCH_STROKE_WIDTH: f32 = 1.5;
 
 pub(super) fn write_class_rough_backing(
     out: &mut impl SvgOutput,
@@ -38,13 +42,13 @@ pub(super) fn write_class_rough_hatch(
     let Some(stroke) = backing_stroke else {
         let _ = write!(
             out,
-            r#"<path d="{}" stroke="{}" stroke-width="1.5" fill="none" stroke-dasharray="0 0"/>"#,
+            r#"<path d="{}" stroke="{}" stroke-width="{CLASS_HATCH_STROKE_WIDTH}" fill="none" stroke-dasharray="0 0"/>"#,
             escape_attr_display(d),
             escape_attr_display(fill),
         );
         return;
     };
-    if d.is_empty() || fill.eq_ignore_ascii_case("none") {
+    if d.is_empty() || fill.trim().eq_ignore_ascii_case("none") {
         return;
     }
     let alpha = ThemeColor::parse(fill).map_or(1.0, |color| color.channel(ColorChannel::Alpha));
@@ -66,7 +70,7 @@ pub(super) fn write_class_rough_hatch(
     if hatch_opacity > 0.0 {
         let _ = write!(
             out,
-            r#"<path d="{}" stroke="{}" stroke-opacity="{}" stroke-width="1.5" fill="none" stroke-dasharray="0 0"/>"#,
+            r#"<path d="{}" stroke="{}" stroke-opacity="{}" stroke-width="{CLASS_HATCH_STROKE_WIDTH}" fill="none" stroke-dasharray="0 0"/>"#,
             escape_attr_display(d),
             escape_attr_display(stroke),
             fmt(hatch_opacity),
@@ -100,33 +104,43 @@ pub(super) fn class_rough_seed(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn class_rough_hachure_rect_paths(
-    left: f64,
-    top: f64,
-    width: f64,
-    height: f64,
+    rect: [f64; 4],
     fill: &str,
     stroke: &str,
     stroke_width: f32,
     stroke_dasharray: &str,
     work_meter: &merman_render_core::resources::OperationWorkMeter,
     randomness: &roughr::core::RoughRandomness,
+    backed: bool,
     compact: bool,
 ) -> Option<(String, String)> {
+    let [left, top, width, height] = rect;
+    let hatch_bounds = backed.then(|| {
+        let [left, top, right, bottom] =
+            [left, top, left + width, top + height].map(canonicalize_number);
+        // Match the serialized backing and leave a quarter pixel for coordinate rounding.
+        let inset = f64::from(CLASS_HATCH_STROKE_WIDTH) / 2.0 + 0.25;
+        kurbo::Rect::new(left, top, right, bottom).inset(-inset)
+    });
     #[cfg(feature = "layout-shoal")]
     if compact {
         use merman_render_core::rough_svg::paths::{
             RoughGeometryTarget, RoughHachure, prepare_hachure_rect,
         };
-        return prepare_hachure_rect(
+        let paths = prepare_hachure_rect(
             RoughGeometryTarget::Svg,
-            [left, top, width, height],
+            rect,
             stroke_width,
             stroke_dasharray,
-            RoughHachure::backed(1.5, 2.8, 0.7),
+            RoughHachure::backed(CLASS_HATCH_STROKE_WIDTH, 2.8, 0.7),
             work_meter,
             randomness,
-        )?
-        .into_compact_svg_paths(work_meter);
+        )?;
+        return if let Some(bounds) = hatch_bounds {
+            paths.into_compact_svg_paths_with_hatch_bounds(bounds, work_meter)
+        } else {
+            paths.into_compact_svg_paths(work_meter)
+        };
     }
     #[cfg(not(feature = "layout-shoal"))]
     let _ = compact;
@@ -141,7 +155,7 @@ pub(super) fn class_rough_hachure_rect_paths(
         .fill(fill)
         .fill_style(roughr::core::FillStyle::Hachure)
         // Mermaid userNodeOverrides sets fill weight and hachure gap independently of outline width.
-        .fill_weight(1.5)
+        .fill_weight(CLASS_HATCH_STROKE_WIDTH)
         .hachure_gap(1.5)
         .stroke(stroke)
         .stroke_width(stroke_width)
@@ -169,14 +183,16 @@ pub(super) fn class_rough_hachure_rect_paths(
     let mut fill_d = None;
     let mut stroke_d = None;
 
-    for set in drawable.sets {
-        let d = ops_to_svg_path_d(&set);
+    for mut set in drawable.sets {
         match set.op_set_type {
             roughr::core::OpSetType::FillPath | roughr::core::OpSetType::FillSketch => {
-                fill_d = Some(d);
+                if let Some(bounds) = hatch_bounds {
+                    constrain_hachure_fill_to_rect(&mut set, bounds, work_meter).ok()?;
+                }
+                fill_d = Some(ops_to_svg_path_d(&set));
             }
             roughr::core::OpSetType::Path => {
-                stroke_d = Some(d);
+                stroke_d = Some(ops_to_svg_path_d(&set));
             }
         }
     }
@@ -398,16 +414,14 @@ mod control_tests {
                 );
                 let result = match primitive {
                     0 => class_rough_hachure_rect_paths(
-                        0.0,
-                        0.0,
-                        4096.0,
-                        4096.0,
+                        [0.0, 0.0, 4096.0, 4096.0],
                         "#fff",
                         "#000",
                         1.3,
                         "0 0",
                         &meter,
                         &randomness,
+                        false,
                         false,
                     )
                     .map(|_| ()),

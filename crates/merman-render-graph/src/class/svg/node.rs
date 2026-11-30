@@ -370,16 +370,14 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
 
     let (fill_d, stroke_d) = if hand_drawn {
         class_rough_hachure_rect_paths(
-            left,
-            top,
-            w,
-            h,
+            [left, top, w, h],
             ctx.node_fill,
             ctx.node_stroke,
             ctx.node_stroke_width.parse::<f32>().unwrap_or(1.3),
             ctx.node_stroke_dasharray,
             ctx.work_meter,
             &rough_seed,
+            backed_hand_drawn,
             ctx.compact_rough,
         )
         .unwrap_or_else(|| {
