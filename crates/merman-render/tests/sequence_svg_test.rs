@@ -2547,18 +2547,29 @@ fn sequence_hidden_middle_actor_preserves_source_message_adjacency() {
 
 #[test]
 fn sequence_single_actor_notes_reserve_space_against_the_visible_neighbor() {
-    for (note, peer, peer_is_left) in [
-        ("left of B", "A", true),
-        ("right of A", "B", false),
-        ("over B", "A", true),
-        ("over A", "B", false),
+    let long_note = "W".repeat(96);
+    let long_note = long_note.as_str();
+    for (note, peer, peer_is_left, wrap, text) in [
+        ("left of B", "A", true, false, long_note),
+        ("right of A", "B", false, false, long_note),
+        ("over B", "A", true, false, long_note),
+        ("over A", "B", false, false, long_note),
+        ("left of B", "A", true, true, ""),
+        ("right of A", "B", false, true, ""),
+        #[cfg(feature = "math")]
+        (
+            "right of A",
+            "B",
+            false,
+            true,
+            "$$x$$ wide wide wide wide wide wide wide",
+        ),
     ] {
         let source = format!(
-            "---\nconfig: {{sequence: {{hideUnusedParticipants: true, wrap: false}}}}\n---\n\
-             sequenceDiagram\nparticipant A as First visible actor with a wide title\n\
-             participant Idle\nparticipant B as Second visible actor with a wide title\n\
-             A->>B: hi\nNote {note}: {}\n",
-            "W".repeat(96),
+            "---\nconfig: {{sequence: {{hideUnusedParticipants: true, wrap: {wrap}, actorMargin: 50}}}}\n---\n\
+             sequenceDiagram\nparticipant A as nowrap: First visible actor with a wide title\n\
+             participant Idle\nparticipant B as nowrap: Second visible actor with a wide title\n\
+             A->>B: hi\nNote {note}: {text}\n",
         );
         let layout = layout_sequence_from_text(&source);
         let rect = layout
@@ -2576,10 +2587,9 @@ fn sequence_single_actor_notes_reserve_space_against_the_visible_neighbor() {
         } else {
             (peer.x - peer.width / 2.0) - (rect.x + rect.width / 2.0)
         };
-        assert!(
-            clearance > 0.0,
-            "Note {note} overlaps the visible actor by {} px",
-            -clearance
+        assert_eq!(
+            clearance, 25.0,
+            "Note {note}: {text:?} must leave half an actor margin"
         );
         assert!(!layout.nodes.iter().any(|node| node.id.ends_with("-Idle")));
     }
