@@ -23,6 +23,7 @@ jobs:
   cargo-audit:
     name: cargo-audit
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -42,6 +43,7 @@ jobs:
   cargo-dependency-policy:
     name: cargo-deny dependency policy
     runs-on: ubuntu-26.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
         with:

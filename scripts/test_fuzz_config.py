@@ -303,8 +303,10 @@ class FuzzConfigTests(unittest.TestCase):
         step = workflow_named_step("Install cargo-fuzz")
         self.assertRegex(workflow, r"(?m)^  CARGO_FUZZ_LINUX_X64_SHA256: [0-9a-f]{64}$")
         self.assertIn('x86_64-unknown-linux-musl.tar.gz"', step)
+        self.assertIn("--proto '=https' --tlsv1.2", step)
         self.assertIn("https://github.com/rust-fuzz/cargo-fuzz/releases/download/", step)
         self.assertLess(step.index('"$CARGO_FUZZ_LINUX_X64_SHA256"'), step.index("tar -xOzf"))
+        self.assertLess(step.index("sha256sum --check"), step.index("cargo fuzz --version"))
         self.assertLess(step.index("sha256sum --check"), step.index('>> "$GITHUB_PATH"'))
         self.assertNotIn("cargo install cargo-fuzz", workflow)
 
