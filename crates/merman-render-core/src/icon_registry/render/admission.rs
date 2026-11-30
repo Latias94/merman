@@ -1,15 +1,38 @@
 //! Admission for the assembled icon SVG, during its existing terminal XML walk.
 
+mod css;
+
+use super::super::xml::{is_idref_list_attribute, is_url_value_attribute, scoped_id_prefix};
+use super::super::{IconIdScope, ParsedIconBody};
 use crate::{
-    Error, Result, svg_safety::inline_raster_url, svg_xml::SvgXmlVisitor,
+    Error, Result,
+    svg_safety::inline_raster_url,
+    svg_xml::{SvgXmlVisitor, visit_well_formed_svg_with_controls},
     xml_namespace::XLINK_NAMESPACE,
 };
-use cssparser::{ParseError, Parser, Token};
 use data_url::forgiving_base64::DecodeError;
 use quick_xml::name::ResolveResult;
 use std::borrow::Cow;
 
-pub(super) struct IconSvgAdmission;
+pub(super) fn validate_icon_svg(
+    svg: &str,
+    body: &ParsedIconBody,
+    scope: IconIdScope,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+    check_structure: &mut dyn FnMut(usize, usize) -> Result<()>,
+) -> Result<()> {
+    // Each declaration is both an element and an ID edit. The precharged edit work also
+    // bounds this temporary table, which stays empty for icons without an ID plan.
+    let mut visitor = IconSvgAdmission {
+        ids: LocalIds::new(scope, body.element_count().min(body.edit_count()))?,
+    };
+    visit_well_formed_svg_with_controls(svg, checkpoint, check_structure, &mut visitor)?;
+    visitor.ids.validate_references()
+}
+
+struct IconSvgAdmission {
+    ids: LocalIds,
+}
 
 impl SvgXmlVisitor for IconSvgAdmission {
     type Attributes<'xml> = (&'xml str, Option<&'static str>);
@@ -41,19 +64,28 @@ impl SvgXmlVisitor for IconSvgAdmission {
         }
         // Match local names across namespaces while admitting only SVG and XLink hrefs.
         *violation = match name {
-            "href" if !admit_href(element, namespace, &value, checkpoint)? => {
-                Some("icon SVG references a resource outside its image or fragment policy")
-            }
+            "id" if matches!(namespace, ResolveResult::Unbound) => (!self.ids.declare(&value))
+                .then_some("icon SVG contains an unscoped or duplicate id"),
+            "href" => (!admit_href(element, namespace, &value, &mut self.ids, checkpoint)?)
+                .then_some("icon SVG references a resource outside its image or fragment policy"),
             "action" | "attributionsrc" | "base" | "cite" | "data" | "formaction" | "ping"
             | "poster" | "src" | "srcset" | "target" => {
                 Some("icon SVG contains an unsupported resource or navigation attribute")
             }
-            "background" | "background-image" | "clip-path" | "color-profile" | "cursor"
-            | "fill" | "filter" | "marker" | "marker-end" | "marker-mid" | "marker-start"
-            | "mask" | "stroke" | "style"
-                if !admit_css_value(&value, checkpoint)? =>
+            name if name == "style" || is_url_value_attribute(name) => {
+                (!css::admit(&value, name == "style", &mut self.ids, checkpoint)?)
+                    .then_some("icon SVG contains CSS outside its local paint policy")
+            }
+            name if matches!(namespace, ResolveResult::Unbound)
+                && is_idref_list_attribute(name) =>
             {
-                Some("icon SVG contains a CSS value outside its local paint policy")
+                for (index, target) in value.split_ascii_whitespace().enumerate() {
+                    if index.is_multiple_of(256) {
+                        checkpoint()?;
+                    }
+                    self.ids.reference(target);
+                }
+                None
             }
             name if name
                 .get(..2)
@@ -73,6 +105,99 @@ impl SvgXmlVisitor for IconSvgAdmission {
     fn element(&mut self, violation: Self::Element, _depth: usize) -> Result<()> {
         if let Some(message) = violation {
             return Err(Error::invalid_icon_output(message));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum IdState {
+    Unseen,
+    Referenced,
+    Declared,
+}
+
+struct LocalIds {
+    prefix: String,
+    states: Vec<IdState>,
+    pending: usize,
+    unscoped_reference: bool,
+}
+
+impl LocalIds {
+    fn new(scope: IconIdScope, max_ids: usize) -> Result<Self> {
+        let mut states = Vec::new();
+        states
+            .try_reserve_exact(max_ids)
+            .map_err(|_| Error::icon_processing("icon SVG ID validation allocation failed"))?;
+        states.resize(max_ids, IdState::Unseen);
+        Ok(Self {
+            prefix: if max_ids == 0 {
+                String::new()
+            } else {
+                scoped_id_prefix(scope)
+            },
+            states,
+            pending: 0,
+            unscoped_reference: false,
+        })
+    }
+
+    fn slot(&mut self, id: &str) -> Option<&mut IdState> {
+        if self.states.is_empty() {
+            return None;
+        }
+        let index = id.strip_prefix(self.prefix.as_str())?;
+        if index.starts_with('+') || (index.len() > 1 && index.starts_with('0')) {
+            return None;
+        }
+        self.states.get_mut(index.parse::<usize>().ok()?)
+    }
+
+    fn declare(&mut self, id: &str) -> bool {
+        let Some(state) = self.slot(id) else {
+            return false;
+        };
+        match std::mem::replace(state, IdState::Declared) {
+            IdState::Unseen => true,
+            IdState::Referenced => {
+                self.pending -= 1;
+                true
+            }
+            IdState::Declared => false,
+        }
+    }
+
+    fn reference(&mut self, target: &str) {
+        if let Some(state) = self.slot(target) {
+            if matches!(state, IdState::Unseen) {
+                *state = IdState::Referenced;
+                self.pending += 1;
+            }
+        } else {
+            self.unscoped_reference = true;
+        }
+    }
+
+    fn reference_fragment(&mut self, value: &str) -> bool {
+        let Some(target) = value
+            .trim_ascii()
+            .strip_prefix('#')
+            .filter(|id| !id.is_empty())
+        else {
+            return false;
+        };
+        self.reference(target);
+        true
+    }
+
+    fn validate_references(&self) -> Result<()> {
+        // Forward references can resolve anywhere in the sanitized icon. A declaration in
+        // the source or in the enclosing diagram cannot resolve a reference here.
+        if self.unscoped_reference || self.pending != 0 {
+            return Err(Error::invalid_icon_output(
+                "icon SVG contains a reference without a declaration in its local scope",
+            ));
         }
         Ok(())
     }
@@ -141,6 +266,7 @@ fn admit_href(
     element: &str,
     namespace: ResolveResult<'_>,
     value: &str,
+    ids: &mut LocalIds,
     checkpoint: &mut dyn FnMut() -> Result<()>,
 ) -> Result<bool> {
     if !matches!(namespace, ResolveResult::Unbound)
@@ -151,7 +277,7 @@ fn admit_href(
     if matches!(
         element,
         "feImage" | "filter" | "linearGradient" | "pattern" | "radialGradient" | "textPath" | "use"
-    ) && is_local_fragment(value)
+    ) && ids.reference_fragment(value)
     {
         return Ok(true);
     }
@@ -183,127 +309,10 @@ fn admit_href(
     }
 }
 
-fn is_local_fragment(value: &str) -> bool {
-    value
-        .trim_ascii()
-        .strip_prefix('#')
-        .is_some_and(|fragment| !fragment.is_empty())
-}
-
-fn admit_css_value(value: &str, checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<bool> {
-    checkpoint()?;
-    let admitted = admit_css_tokens(&mut Parser::new(value), 0, checkpoint)?;
-    checkpoint()?;
-    Ok(admitted)
-}
-
-fn admit_css_tokens(
-    input: &mut Parser<'_>,
-    depth: u8,
-    checkpoint: &mut dyn FnMut() -> Result<()>,
-) -> Result<bool> {
-    if depth > 64 {
-        return Ok(false);
-    }
-    let mut tokens = 0;
-    while let Ok(token) = input.next_including_whitespace().cloned() {
-        if tokens % 256 == 0 {
-            checkpoint()?;
-        }
-        tokens += 1;
-        match token {
-            Token::UnquotedUrl(url) => {
-                if !is_local_fragment(&url) {
-                    return Ok(false);
-                }
-            }
-            Token::Function(name) if name.eq_ignore_ascii_case("url") => {
-                let local = input.parse_nested_block(|nested| {
-                    let value = nested.expect_string_cloned()?;
-                    nested.expect_exhausted()?;
-                    Ok::<_, ParseError<()>>(is_local_fragment(&value))
-                });
-                if !matches!(local, Ok(true)) {
-                    return Ok(false);
-                }
-            }
-            Token::Function(name) if !is_icon_paint_function(&name) => return Ok(false),
-            Token::Function(_) | Token::ParenthesisBlock => {
-                let nested = input.parse_nested_block(|nested| {
-                    Ok::<_, ParseError<()>>(admit_css_tokens(nested, depth + 1, checkpoint))
-                });
-                if !nested.unwrap_or(Ok(false))? {
-                    return Ok(false);
-                }
-            }
-            Token::AtKeyword(_) | Token::CurlyBracketBlock | Token::SquareBracketBlock => {
-                return Ok(false);
-            }
-            token if token.is_parse_error() => return Ok(false),
-            _ => {}
-        }
-    }
-    Ok(true)
-}
-
-fn is_icon_paint_function(name: &str) -> bool {
-    // Functions for SVG colors, arithmetic, geometry, and filters. Resource-bearing values
-    // are handled above, including when nested in an otherwise admitted function.
-    [
-        "blur",
-        "brightness",
-        "calc",
-        "circle",
-        "clamp",
-        "color",
-        "color-mix",
-        "contrast",
-        "drop-shadow",
-        "ellipse",
-        "grayscale",
-        "hsl",
-        "hsla",
-        "hue-rotate",
-        "hwb",
-        "inset",
-        "invert",
-        "lab",
-        "lch",
-        "light-dark",
-        "matrix",
-        "matrix3d",
-        "max",
-        "min",
-        "oklab",
-        "oklch",
-        "opacity",
-        "path",
-        "polygon",
-        "rgb",
-        "rgba",
-        "rotate",
-        "rotatex",
-        "rotatey",
-        "rotatez",
-        "saturate",
-        "scale",
-        "scalex",
-        "scaley",
-        "sepia",
-        "skew",
-        "skewx",
-        "skewy",
-        "translate",
-        "translatex",
-        "translatey",
-    ]
-    .iter()
-    .any(|function| name.eq_ignore_ascii_case(function))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icon_registry::icon_id_scope_for_test;
     use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
     use crate::svg_xml::visit_well_formed_svg_with_controls;
     use merman_model::{OperationControl, OperationPhase};
@@ -322,7 +331,9 @@ mod tests {
                     &svg,
                     &mut || Ok(()),
                     &mut |_, _| Ok(()),
-                    &mut IconSvgAdmission
+                    &mut IconSvgAdmission {
+                        ids: LocalIds::new(icon_id_scope_for_test("icon-scope"), 0).unwrap(),
+                    },
                 ),
                 Err(Error::InvalidIconOutput { .. })
             ));
@@ -337,11 +348,16 @@ mod tests {
             RenderResourcePolicy::unbounded_for_trusted_input(),
             control,
         );
-        let result = admit_css_value("stroke-width:calc(1 + 2)", &mut || {
-            meter
-                .checkpoint(OperationPhase::Postprocess)
-                .map_err(Into::into)
-        });
+        let result = css::admit(
+            "stroke-width:calc(1 + 2)",
+            true,
+            &mut LocalIds::new(icon_id_scope_for_test("icon-scope"), 0).unwrap(),
+            &mut || {
+                meter
+                    .checkpoint(OperationPhase::Postprocess)
+                    .map_err(Into::into)
+            },
+        );
         let Err(Error::Cancelled(error)) = result else {
             panic!("icon paint admission must return the operation terminal");
         };
