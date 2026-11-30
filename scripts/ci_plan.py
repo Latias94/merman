@@ -240,6 +240,7 @@ _SCRIPT_EXACT_OWNER_RULES = {
     "scripts/test_reconcile_pypi_wheels.py": frozenset({"hygiene", "python"}),
 
     # Package and license checks load these through their surface workflows.
+    "scripts/generate-npm-license-report.mjs": frozenset({"hygiene", "vscode", "web"}),
     "scripts/npm-command.mjs": frozenset({"hygiene", "node", "vscode", "web"}),
     "scripts/npm-license-report.test.mjs": frozenset({"hygiene", "vscode", "web"}),
     "scripts/test_npm_package_group.py": frozenset({"hygiene", "npm"}),
@@ -352,7 +353,6 @@ _HYGIENE_SCRIPT_PREFIXES = (
     "scripts/artifact_",
     "scripts/capability_",
     "scripts/crates_io_",
-    "scripts/generate-npm-license-",
     "scripts/generate-rust-license-",
     "scripts/release-",
     "scripts/release_",
@@ -736,6 +736,8 @@ def _classify_path(path: str) -> tuple[frozenset[str], str, bool]:
         )
     if path.startswith(("distribution/container/", "distribution/github-action/")):
         return frozenset({"cli", "hygiene"}), f"CLI distribution changed: {path}", False
+    if path.startswith("distribution/typst/merman/"):
+        return frozenset({"hygiene", "typst"}), f"Typst package changed: {path}", False
 
     if path.startswith("capabilities/"):
         return _ALL_OWNERS, f"shared capability schema changed: {path}", True
@@ -896,7 +898,7 @@ def _classify_path(path: str) -> tuple[frozenset[str], str, bool]:
         "flake.nix",
     }:
         return frozenset({"cli", "hygiene"}), f"CLI package owner changed: {path}", False
-    if path.startswith(("contracts/abi/", "distribution/typst/")) or path == "Package.swift":
+    if path.startswith("contracts/abi/") or path == "Package.swift":
         return _ALL_OWNERS, f"shared package surface changed: {path}", True
     if path.startswith(("tools/mermaid-cli/", "tools/debug/", "tools/preview/")):
         return _ALL_OWNERS, f"shared tool changed: {path}", True

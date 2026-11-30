@@ -518,6 +518,7 @@ class PlannerTests(unittest.TestCase):
             "scripts/verify_flutter_pub_package.py": {"hygiene", "platform"},
             "scripts/reconcile_pypi_wheels.py": {"hygiene", "python"},
             "scripts/test_reconcile_pypi_wheels.py": {"hygiene", "python"},
+            "scripts/generate-npm-license-report.mjs": {"hygiene", "vscode", "web"},
             "scripts/npm-command.mjs": {"hygiene", "node", "vscode", "web"},
             "scripts/npm-license-report.test.mjs": {"hygiene", "vscode", "web"},
             "scripts/test_npm_package_group.py": {"hygiene", "npm"},
@@ -596,6 +597,29 @@ class PlannerTests(unittest.TestCase):
                 self.assertEqual(actual, selected)
                 if path.startswith(("fixtures/_verification/shoal-stress/", "tools/audit/")):
                     self.assertFalse(plan["svg_parity"])
+
+    def test_typst_package_inputs_select_typst_and_hygiene(self) -> None:
+        for relative in (
+            "lib.typ",
+            "typst.toml",
+            "src/options.typ",
+            "examples/document-context.typ",
+            "tests/context/test.typ",
+            "THIRD_PARTY_NOTICES.md",
+        ):
+            path = f"distribution/typst/merman/{relative}"
+            with self.subTest(path=path):
+                plan = plan_changes(
+                    parse_name_status_z(f"M\0{path}\0".encode()),
+                    base="a" * 40,
+                    head="b" * 40,
+                )
+                self.assertFalse(plan["fallback"])
+                self.assertFalse(plan["svg_parity"])
+                self.assertEqual(
+                    {name for name, enabled in plan["owners"].items() if enabled},
+                    {"hygiene", "typst"},
+                )
 
     def test_tree_sitter_grammar_mechanics_use_the_focused_owner(self) -> None:
         for path in (
@@ -779,7 +803,7 @@ class PlannerTests(unittest.TestCase):
             ".github/workflows/ci.yml",
             "capabilities/feature-surface-v1.json",
             "contracts/abi/merman-v4.json",
-            "distribution/typst/merman/lib.typ",
+            "distribution/typst/unclassified.txt",
             "scripts/ci_plan.py",
             "scripts/test_ci_plan.py",
             "scripts/collect_release_facts.py",
@@ -789,6 +813,7 @@ class PlannerTests(unittest.TestCase):
             "scripts/test_verify_release_recovery.py",
             "scripts/new_unclassified_owner.py",
             "scripts/verify_cli_new_tool.py",
+            "scripts/generate-npm-license-unclassified.mjs",
             "scripts/npm-license-report.test.mjs.backup",
             "scripts/audit_plan.py.backup",
             "scripts/build-python-uniffi-wheel.py.backup",
