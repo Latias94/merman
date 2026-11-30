@@ -11,6 +11,8 @@ use merman_model::{
     families::er::{ErDiagramModel, ErEntity, ErRelationship, ErSubgraph},
     presentation::PresentationConfig,
 };
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::route_paint::CanonicalPaintScratch;
 use merman_render_core::{
     Bounds, Error, LayoutCluster, LayoutEdge, LayoutPoint, Result,
     html::html_label_overflow_attr,
@@ -19,7 +21,7 @@ use merman_render_core::{
     root_svg,
     svg_css::SvgId,
     svg_edge_parity::{curve, edge_label_geometry, edge_path, line_hops, svg_path_length_from_d},
-    svg_output::{BoundedSvgOutput, SvgOutput},
+    svg_output::{BoundedSvgOutput, SvgOutput, cutout},
     text::{
         self, TextMeasurer, inline_html::SvgTextEntityMode,
         literal_label::flowchart_non_markdown_svg_source_word_lines, svg_label as label,
@@ -30,8 +32,6 @@ use merman_render_core::{
     },
     xml::{escape_attr, escape_attr_display, escape_xml},
 };
-#[cfg(feature = "layout-shoal")]
-use merman_render_core::{route_paint::CanonicalPaintScratch, svg_output::cutout};
 use merman_theme_contract::v2::{Color, EdgeStyle};
 use roughr::core::RoughRandomness;
 
@@ -39,10 +39,12 @@ use super::{
     ErBoxLabel, ErConfigView, ErCssBinding, ErEntityThemePlan, ErMarkerDefs, ErNativeStyle,
     ErPreparedLabels, ErPreparedRelationshipLabel, ErRoutePlan, ErSvgGeometry, ErSvgLayoutView,
     ErSvgRouteKind, ErSwimlanePaintLayout, er_color_indices, er_redux_color_id,
-    er_rel_idx_from_edge_id, er_unified_marker_id, geometry::er_relationship_dom_id,
-    markers::write_er_marker_definitions_with_inset,
+    er_rel_idx_from_edge_id, er_unified_marker_id,
+    geometry::er_relationship_dom_id,
+    markers::{CardinalityPaint, write_er_marker_definitions_with_inset},
     stylesheet::write_er_stylesheet_with_cluster_titles,
 };
+use relationship_ink::{CASING_OUTSET, RelationshipInk, Shaft};
 
 #[cfg(feature = "layout-grid")]
 mod grid;
@@ -50,6 +52,7 @@ mod grid;
 mod hand_drawn;
 #[cfg(feature = "layout-layered")]
 mod layered;
+mod relationship_ink;
 mod swimlane;
 mod zero_markers;
 
@@ -222,6 +225,7 @@ fn render_er_subgraph_cluster(
     dom_id: &str,
     subgraph: &ErSubgraph,
     context: ErSubgraphRenderContext<'_>,
+    relationship_ink: Option<&mut RelationshipInk<'_>>,
 ) -> Result<()> {
     let source_style = context
         .theme
@@ -247,6 +251,16 @@ fn render_er_subgraph_cluster(
     let height = cluster.height.max(1.0);
     let left = cluster.x - width / 2.0 + context.translate_x;
     let top = cluster.y - height / 2.0 + context.translate_y;
+    if let Some(ink) = relationship_ink {
+        let fill = source_style
+            .fill()
+            .unwrap_or(&context.theme.css_binding().cluster_bkg);
+        ink.add_surface(
+            kurbo::Rect::new(left, top, left + width, top + height),
+            fill,
+            Some(source_style),
+        )?;
+    }
     let title_width = cluster.title_label.width.max(0.0);
     let title_height = cluster.title_label.height.max(0.0);
     let title_x = cluster.title_label.x + context.translate_x;
@@ -399,6 +413,7 @@ fn render_er_subgraph_clusters(
     model: &ErDiagramModel,
     swimlane: Option<&ErSwimlanePaintLayout>,
     context: ErSubgraphRenderContext<'_>,
+    mut relationship_ink: Option<&mut RelationshipInk<'_>>,
 ) -> Result<()> {
     let mut subgraphs = std::collections::HashMap::new();
     for group in &model.subgraphs {
@@ -413,13 +428,28 @@ fn render_er_subgraph_clusters(
     for (cluster, dom_id) in clusters.iter().zip(dom_ids) {
         let subgraph = subgraphs.get(cluster.id.as_str()).copied();
         if let (Some(lane), Some(paint)) = (lanes.get(cluster.id.as_str()), swimlane) {
-            swimlane::render_cluster(out, cluster, dom_id, lane, paint, subgraph, context)?;
+            swimlane::render_cluster(
+                out,
+                cluster,
+                dom_id,
+                (lane, paint),
+                subgraph,
+                context,
+                relationship_ink.as_deref_mut(),
+            )?;
             continue;
         }
         let Some(subgraph) = subgraph else {
             continue;
         };
-        render_er_subgraph_cluster(out, cluster, dom_id, subgraph, context)?;
+        render_er_subgraph_cluster(
+            out,
+            cluster,
+            dom_id,
+            subgraph,
+            context,
+            relationship_ink.as_deref_mut(),
+        )?;
     }
     Ok(())
 }
@@ -821,6 +851,22 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
     )?;
     let nodes = geometry.nodes();
     let edges = geometry.edges();
+    let marker_paint = CardinalityPaint::new(binding, uses_canonical_routes);
+    let mut relationship_ink = if (uses_canonical_routes || native.is_some())
+        && options.include_edges
+        && !clusters.is_empty()
+        && !edges.is_empty()
+        && marker_paint.shaft_width > 0.0
+    {
+        RelationshipInk::new(
+            binding,
+            effective_config,
+            options.canvas_background,
+            options.work_meter,
+        )
+    } else {
+        None
+    };
     #[cfg(feature = "layout-layered")]
     if let Some(routes) = layered
         && routes.edges.len() != edges.len()
@@ -933,6 +979,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
     let defer_paint_bounds = uses_canonical_routes
         || is_grid_layout
         || is_layered_layout
+        || relationship_ink.is_some()
         || (uses_measured_title && diagram_title.is_some());
     let root_document = if defer_paint_bounds {
         root_viewport.begin_document(
@@ -1033,6 +1080,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             model,
             swimlane,
             subgraph_context,
+            relationship_ink.as_mut(),
         )?;
         out.push_str("</g>");
     }
@@ -1116,6 +1164,14 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
     };
     out.checkpoint()?;
     if options.include_edges {
+        let mut relationship_ink = relationship_ink.filter(|ink| {
+            ink.may_adapt(kurbo::Rect::new(
+                content_bounds.min_x,
+                content_bounds.min_y,
+                content_bounds.max_x,
+                content_bounds.max_y,
+            ))
+        });
         #[cfg(feature = "layout-shoal")]
         let caption_cutouts =
             if automatic_caption.is_some() || cutout_labels || !title_cutouts.is_empty() {
@@ -1179,6 +1235,9 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             let (original_d, shifted) = 'path: {
                 #[cfg(feature = "layout-shoal")]
                 if let Some(paint) = canonical_routes {
+                    if relationship_ink.is_some() && !hand_drawn && !sketch {
+                        paint_scratch.route.record_segments();
+                    }
                     let randomness = (hand_drawn || sketch).then(|| {
                         merman_render_core::rough_svg::element_randomness(
                             hand_drawn_seed,
@@ -1276,6 +1335,40 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 .take_rough_centerline()
                 .filter(|_| hopped_d.is_none());
             let d = hopped_d.unwrap_or(&original_d);
+            let shaft = if relationship_ink.is_some() {
+                #[cfg(feature = "layout-shoal")]
+                let segments = if hopped_d.is_none() {
+                    paint_scratch.route.segments()
+                } else {
+                    &[]
+                };
+                #[cfg(not(feature = "layout-shoal"))]
+                let segments = &[];
+                Shaft::prepare(d, segments, options.work_meter)?
+            } else {
+                None
+            };
+            let shaft_ink = match (&mut relationship_ink, &shaft) {
+                (Some(ink), Some(shaft)) => ink.shaft_paint(shaft, marker_paint.shaft_width)?,
+                _ => None,
+            };
+            let shaft_stroke = shaft_ink
+                .map(|(color, _)| color)
+                .filter(|&color| color != binding.line_color);
+            let shaft_outline = shaft_ink.and_then(|(_, outline)| outline);
+            let casing_outset = shaft_outline.map_or(0.0, |_| CASING_OUTSET);
+            if let Some(shaft) = shaft.as_ref().filter(|_| shaft_outline.is_some()) {
+                let outset = marker_paint.shaft_width / 2.0 + casing_outset;
+                let painted = shaft.bounds.inflate(outset, outset);
+                content_bounds.min_x = content_bounds.min_x.min(painted.x0);
+                content_bounds.min_y = content_bounds.min_y.min(painted.y0);
+                content_bounds.max_x = content_bounds.max_x.max(painted.x1);
+                content_bounds.max_y = content_bounds.max_y.max(painted.y1);
+            }
+            let markers = [e.start_marker.as_deref(), e.end_marker.as_deref()];
+            let marker_bounds = [0, 1].map(|index| {
+                marker_paint.bounds(markers[index]?, shaft.as_ref()?.axes[index]?, CASING_OUTSET)
+            });
             if is_grid_layout || is_layered_layout {
                 options.work_meter.charge_emit_work(d.len())?;
                 if let Some(bounds) = merman_render_core::svg_bounds::svg_path_bounds_from_d(d) {
@@ -1287,18 +1380,22 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             }
 
             let mut edge_style = String::new();
-            if data_look == "neo"
-                && !sketch
-                && let Some(length) = svg_path_length_from_d(&original_d)
-            {
-                edge_path::write_neo_edge_mask(
-                    &mut edge_style,
-                    length,
-                    None,
-                    None,
-                    is_dashed,
-                    false,
-                );
+            if data_look == "neo" && !sketch {
+                let length = if let Some(shaft) = shaft.as_ref().filter(|_| hopped_d.is_none()) {
+                    shaft.svg_length(options.work_meter)?
+                } else {
+                    svg_path_length_from_d(&original_d)
+                };
+                if let Some(length) = length {
+                    edge_path::write_neo_edge_mask(
+                        &mut edge_style,
+                        length,
+                        None,
+                        None,
+                        is_dashed,
+                        false,
+                    );
+                }
             }
             if !uses_canonical_routes {
                 edge_style.push_str(if is_elk_layout {
@@ -1330,45 +1427,97 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             let (caption_cutout, separate_caption_markers) = if let (Some(bounds), Some(captions)) =
                 (canonical_paint_bounds, &caption_cutouts)
             {
-                let holes = captions.shaft_holes(
-                    d,
-                    bounds,
-                    native.map_or(0.5, |style| style.connector_width / 2.0),
-                    kurbo::Vec2::ZERO,
-                    options.work_meter,
-                )?;
+                let outset =
+                    native.map_or(0.5, |style| style.connector_width / 2.0) + casing_outset;
+                let bounds = bounds.inflate(casing_outset, casing_outset);
+                let holes = if let Some(shaft) = &shaft {
+                    captions.segment_holes(shaft.segments(), outset, options.work_meter)?
+                } else {
+                    captions.shaft_holes(
+                        d,
+                        bounds,
+                        outset,
+                        kurbo::Vec2::ZERO,
+                        options.work_meter,
+                    )?
+                };
                 if holes.is_empty() {
                     (None, false)
                 } else {
                     let id = format!("{diagram_id}_er-edge-label-{edge_index}");
                     cutout::write_defs(&mut out, &id, bounds, 1.0, &holes, options.work_meter)?;
-                    let separate = super::markers::er_markers_overlap_cutouts(
-                        d,
-                        [e.start_marker.as_deref(), e.end_marker.as_deref()],
-                        data_look == "neo",
-                        &holes,
-                        options.work_meter,
-                    )?;
+                    let separate = if shaft.is_some() {
+                        options
+                            .work_meter
+                            .charge_emit_work(holes.len().saturating_mul(2))?;
+                        marker_bounds
+                            .iter()
+                            .flatten()
+                            .any(|bounds| holes.iter().any(|hole| hole.overlaps(*bounds)))
+                    } else {
+                        super::markers::er_markers_overlap_cutouts(
+                            d,
+                            markers,
+                            data_look == "neo",
+                            &holes,
+                            options.work_meter,
+                        )?
+                    };
                     (Some(id), separate)
                 }
             } else {
                 (None, false)
             };
+            #[cfg(not(feature = "layout-shoal"))]
+            let caption_cutout: Option<String> = None;
+            let mut marker_ids =
+                markers.map(|marker| marker.map(|marker| er_unified_marker_id(diagram_id, marker)));
+            if let Some(ink) = &mut relationship_ink {
+                for ((id, marker), bounds) in marker_ids.iter_mut().zip(markers).zip(marker_bounds)
+                {
+                    if let (Some(marker), Some(bounds)) = (marker, bounds)
+                        && let Some(adapted) =
+                            ink.marker_id(&mut out, diagram_id, marker, bounds, marker_paint)?
+                    {
+                        *id = Some(adapted);
+                    }
+                }
+            }
             let marker_cutout_id;
             let marker_cutout = if marker_background == "none" {
                 marker_cutout_id = format!("{diagram_id}_er-marker-hole-{edge_index}");
                 zero_markers::open_cutout(
                     &mut out,
                     &marker_cutout_id,
-                    d,
+                    (d, shaft.as_ref()),
                     e,
-                    binding,
-                    uses_canonical_routes,
+                    marker_paint,
                     options.work_meter,
                 )?
             } else {
                 zero_markers::MarkerCutout::default()
             };
+
+            if let Some(outline) = shaft_outline {
+                options
+                    .work_meter
+                    .charge_emit_work(d.len().div_ceil(16) + edge_style.len().div_ceil(16))?;
+                let _ = write!(
+                    &mut out,
+                    r#"<path class="merman-er-edge-casing {pattern_class}" aria-hidden="true" pointer-events="none" d="{}" fill="none" stroke="{outline}" stroke-width="{}" stroke-linejoin="round""#,
+                    escape_attr(d),
+                    fmt(marker_paint.shaft_width + 2.0 * casing_outset),
+                );
+                if !edge_style.is_empty() {
+                    let _ = write!(&mut out, r#" style="{}""#, escape_attr(&edge_style));
+                }
+                marker_cutout.write_mask_reference(&mut out);
+                if let Some(id) = &caption_cutout {
+                    cutout::write_reference(&mut out, id);
+                }
+                out.push_str("/>");
+                out.checkpoint()?;
+            }
 
             // The standard Base64 alphabet is safe in a quoted XML attribute.
             let _ = write!(
@@ -1378,8 +1527,12 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 escape_attr(&edge_svg_id),
                 escape_attr(&line_classes),
             );
-            if !uses_canonical_routes || !edge_style.is_empty() {
-                let _ = write!(&mut out, r#" style="{}""#, escape_attr(&edge_style));
+            if !uses_canonical_routes || !edge_style.is_empty() || shaft_stroke.is_some() {
+                let _ = write!(&mut out, r#" style="{}"#, escape_attr(&edge_style));
+                if let Some(stroke) = shaft_stroke {
+                    let _ = write!(&mut out, ";stroke:{};", escape_attr(stroke));
+                }
+                out.push('"');
             }
             let _ = write!(
                 &mut out,
@@ -1397,18 +1550,10 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 )
             );
             marker_cutout.write_mask_reference(&mut out);
-            #[cfg(feature = "layout-shoal")]
-            if let Some(id) = caption_cutout {
+            if let Some(id) = &caption_cutout {
                 cutout::write_reference(&mut out, id);
             }
-            let start_marker_id = e
-                .start_marker
-                .as_deref()
-                .map(|marker| er_unified_marker_id(diagram_id, marker));
-            let end_marker_id = e
-                .end_marker
-                .as_deref()
-                .map(|marker| er_unified_marker_id(diagram_id, marker));
+            let [start_marker_id, end_marker_id] = marker_ids;
             #[cfg(feature = "layout-shoal")]
             if separate_caption_markers {
                 out.push_str(" />");

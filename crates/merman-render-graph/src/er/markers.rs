@@ -5,6 +5,9 @@ use merman_render_core::{
     Result, number_format::canonical_number as fmt, route_types::Marker, svg_css::SvgId,
     svg_edge_parity::edge_path::outward_marker_contact, svg_output::SvgOutput, xml::escape_attr,
 };
+use merman_theme_contract::v2::Color;
+
+use super::ErCssBinding;
 
 struct Cardinality {
     card: &'static str,
@@ -68,21 +71,25 @@ impl MarkerGlyph {
         out: &mut impl SvgOutput,
         background: &str,
         stroke_width: Option<&str>,
+        stroke: Option<&str>,
+        neo: bool,
         inset_prongs: bool,
     ) {
+        let stroke_attr = stroke.map_or_else(String::new, |color| {
+            format!(r#" stroke="{}""#, escape_attr(color))
+        });
         if let Some((classic_x, neo_x)) = self.circle_x {
+            let x = fmt(if neo { neo_x } else { classic_x });
             if let Some(stroke_width) = stroke_width {
                 let _ = write!(
                     out,
-                    r#"<circle fill="{background}" cx="{}" cy="{}" stroke-width="{stroke_width}" r="{CIRCLE_RADIUS}"/>"#,
-                    fmt(neo_x),
+                    r#"<circle fill="{background}" cx="{x}" cy="{}" stroke-width="{stroke_width}" r="{CIRCLE_RADIUS}"{stroke_attr}/>"#,
                     self.ref_y,
                 );
             } else {
                 let _ = write!(
                     out,
-                    r#"<circle fill="{background}" cx="{}" cy="{}" r="{CIRCLE_RADIUS}"/>"#,
-                    fmt(classic_x),
+                    r#"<circle fill="{background}" cx="{x}" cy="{}" r="{CIRCLE_RADIUS}"{stroke_attr}/>"#,
                     self.ref_y,
                 );
             }
@@ -96,6 +103,7 @@ impl MarkerGlyph {
         if let Some(stroke_width) = stroke_width {
             let _ = write!(out, r#" stroke-width="{stroke_width}""#);
         }
+        out.push_str(&stroke_attr);
         out.push_str("/>");
     }
 
@@ -119,16 +127,15 @@ impl MarkerGlyph {
         })
     }
 
-    #[cfg(feature = "layout-shoal")]
-    fn paint_bounds(&self, neo: bool, reference: Point, forward: Vec2) -> Rect {
+    fn paint_bounds(&self, neo: bool, reference: Point, forward: Vec2, scale: f64) -> Rect {
         let across = Vec2::new(-forward.y, forward.x);
         let footprint = self.footprint(neo);
         let mut bounds = Rect::from_points(reference, reference);
         for x in [footprint.x0, footprint.x1] {
             for y in [footprint.y0, footprint.y1] {
                 let point = reference
-                    + forward * (x - f64::from(self.ref_x))
-                    + across * (y - f64::from(self.ref_y));
+                    + forward * ((x - f64::from(self.ref_x)) * scale)
+                    + across * ((y - f64::from(self.ref_y)) * scale);
                 bounds = bounds.union_pt(point);
             }
         }
@@ -368,12 +375,127 @@ pub fn er_marker_paint_bounds(
         reference - shoulder
     }
     .normalize();
-    Some(glyph.paint_bounds(neo, reference, forward))
+    Some(glyph.paint_bounds(neo, reference, forward, 1.0))
 }
 
-pub(super) fn marker_axis(segment: PathSeg) -> Option<(Point, Vec2)> {
-    let (reference, outward) = outward_marker_contact(segment, true)?;
-    (outward.hypot2() > 0.0).then(|| (reference, -outward.normalize()))
+type MarkerAxis = (Point, Vec2);
+pub(super) type MarkerAxes = [Option<MarkerAxis>; 2];
+
+pub(super) fn marker_axes(segments: impl IntoIterator<Item = PathSeg>) -> MarkerAxes {
+    let mut axes = [None; 2];
+    for segment in segments {
+        if axes[0].is_none() {
+            axes[0] = marker_axis(segment, true);
+        }
+        if let Some(axis) = marker_axis(segment, false) {
+            axes[1] = Some(axis);
+        }
+    }
+    axes
+}
+
+fn marker_axis(segment: PathSeg, start: bool) -> Option<MarkerAxis> {
+    let (reference, outward) = outward_marker_contact(segment, start)?;
+    let forward = if start { -outward } else { outward };
+    (forward.hypot2() > 0.0).then(|| (reference, forward.normalize()))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CardinalityPaint {
+    pub(super) canonical: bool,
+    pub(super) neo: bool,
+    pub(super) shaft_width: f64,
+}
+
+impl CardinalityPaint {
+    pub(super) fn new(binding: &ErCssBinding, canonical: bool) -> Self {
+        let neo = binding.render_settings.diagram_look == "neo";
+        let shaft_width = binding.native.as_ref().map_or_else(
+            || {
+                if neo {
+                    binding.neo_marker_stroke_width
+                } else {
+                    1.0
+                }
+            },
+            |style| style.connector_width,
+        );
+        Self {
+            canonical,
+            neo,
+            shaft_width,
+        }
+    }
+
+    pub(super) fn scale(self) -> f64 {
+        if self.canonical || self.neo {
+            1.0
+        } else {
+            self.shaft_width
+        }
+    }
+
+    pub(super) fn marker_stroke_width(self) -> f64 {
+        if self.neo { self.shaft_width } else { 1.0 }
+    }
+
+    pub(super) fn bounds(
+        self,
+        marker: &str,
+        (reference, forward): MarkerAxis,
+        outset: f64,
+    ) -> Option<Rect> {
+        let (card, start) = marker_suffix(marker.trim())?;
+        let glyph = cardinality(card)?.glyph(start, self.canonical);
+        // The marker viewport clips both the glyph and its casing.
+        let viewport = glyph.paint_bounds(true, reference, forward, self.scale());
+        Some(if self.neo {
+            viewport
+        } else {
+            glyph
+                .paint_bounds(false, reference, forward, self.scale())
+                .inflate(outset, outset)
+                .intersect(viewport)
+        })
+    }
+
+    pub(super) fn write_ink(
+        self,
+        out: &mut impl SvgOutput,
+        marker: &str,
+        id: &str,
+        (color, outline): (&str, Option<Color>),
+        outset: f64,
+    ) -> Result<()> {
+        let (card, start) = marker_suffix(marker.trim()).expect("sampled cardinality marker");
+        let entry = cardinality(card).expect("sampled cardinality glyph");
+        let glyph = entry.glyph(start, self.canonical);
+        write_marker_start(out, id, entry.name, glyph, self.neo || self.canonical);
+        if let Some(outline) = outline {
+            let width = fmt(self.marker_stroke_width() + 2.0 * outset / self.scale()).to_string();
+            glyph.write_content(
+                out,
+                "none",
+                Some(&width),
+                Some(&outline.to_string()),
+                self.neo,
+                self.canonical,
+            );
+        }
+        let width = self
+            .neo
+            .then(|| fmt(self.marker_stroke_width()).to_string());
+        glyph.write_content(
+            out,
+            "none",
+            width.as_deref(),
+            Some(color),
+            self.neo,
+            self.canonical,
+        );
+        out.push_str("</marker></defs>\n");
+        out.checkpoint()
+    }
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -397,19 +519,19 @@ pub(super) fn er_markers_overlap_cutouts(
         return Ok(false);
     };
     let overlaps = |glyph: &MarkerGlyph, (reference, forward)| {
-        let bounds = glyph.paint_bounds(neo, reference, forward);
+        let bounds = glyph.paint_bounds(neo, reference, forward, 1.0);
         holes.iter().any(|hole| hole.overlaps(bounds))
     };
     let [start, end] = glyphs;
     Ok(start.is_some_and(|glyph| {
         path.segments()
-            .find_map(marker_axis)
+            .find_map(|segment| marker_axis(segment, true))
             .is_some_and(|axis| overlaps(glyph, axis))
     }) || end.is_some_and(|glyph| {
         path.segments()
-            .filter_map(|segment| marker_axis(segment.reverse()))
+            .filter_map(|segment| marker_axis(segment, false))
             .last()
-            .is_some_and(|(reference, backward)| overlaps(glyph, (reference, -backward)))
+            .is_some_and(|axis| overlaps(glyph, axis))
     }))
 }
 
@@ -453,7 +575,7 @@ pub(super) fn write_er_marker_definitions_with_inset(
         ] {
             let id = format!("{diagram_id}_er-mdParent{end}");
             write_marker_start(out, &id, "mdParent", &glyph, false);
-            glyph.write_content(out, "none", None, false);
+            glyph.write_content(out, "none", None, None, false, false);
             out.push_str("</marker></defs>\n");
             out.checkpoint()?;
         }
@@ -471,6 +593,8 @@ pub(super) fn write_er_marker_definitions_with_inset(
                 out,
                 &background,
                 neo.then_some(neo_width.as_str()),
+                None,
+                neo,
                 inset_crow_foot_prongs,
             );
             out.push_str("</marker></defs>\n");

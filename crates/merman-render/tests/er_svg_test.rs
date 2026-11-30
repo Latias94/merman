@@ -72,6 +72,128 @@ fn render_er_svg_from_text_with_session(
         .to_owned()
 }
 
+#[test]
+fn er_cross_container_relationship_ink_follows_the_lane_and_runtime_canvas() {
+    use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"paper","form":{"edge_label_bg":"transparent"}}"#,
+            None,
+        )
+        .unwrap();
+    let preferred = theme.family("er").roles.stroke_connector.first_color();
+    let dark = Color::parse("#0F172A").unwrap();
+    let light = Color::parse("#F8FAFC").unwrap();
+    assert!(preferred.contrast(dark) < 3.0);
+    assert!(preferred.contrast(light) >= 3.0);
+
+    let render = |layout, canvas, explicit| {
+        let source = format!(
+            "---\nconfig: {{layout: {layout}, look: neo, htmlLabels: false}}\n---\nerDiagram\n\
+             direction LR\nsubgraph Light [Open lane]\nA\nend\nsubgraph Dark [Dark lane]\nB\nend\n\
+             A |o--o{{ B : crosses\nstyle Light fill:none\nstyle Dark fill:{dark}\n"
+        );
+        let environment = RenderEnvironment::deterministic().with_trusted_theme_css(true);
+        let session = environment
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap()
+            .with_canvas_background(canvas);
+        let mut engine = MermaidEngine::new();
+        if explicit {
+            engine = engine.with_site_config(
+                merman_core::presentation::SourcePresentationConfig::from_value(json!({
+                    "themeCSS": ".relationshipLine { stroke: #AB1234; }",
+                })),
+            );
+        }
+        render_er_svg_from_text_with_session(&source, &SvgRenderOptions::default(), engine, session)
+    };
+
+    for layout in ["swimlane", "shoal"] {
+        if layout == "shoal" && !cfg!(feature = "layout-shoal") {
+            continue;
+        }
+        let explicit = render(layout, light, true);
+        assert!(explicit.contains("stroke: #AB1234"));
+        let explicit = roxmltree::Document::parse(&explicit).unwrap();
+        let shaft = |doc: &roxmltree::Document<'_>| {
+            doc.descendants()
+                .find(|node| node.attribute("data-edge") == Some("true"))
+                .unwrap()
+                .id()
+        };
+        let before = explicit.get_node(shaft(&explicit)).unwrap();
+        assert!(er_inline_style_property(before.attribute("style").unwrap(), "stroke").is_none());
+
+        for canvas in [light, dark] {
+            let svg = render(layout, canvas, false);
+            let doc = roxmltree::Document::parse(&svg).unwrap();
+            let edge = doc.get_node(shaft(&doc)).unwrap();
+            for attr in ["d", "data-points", "clip-path", "mask"] {
+                assert_eq!(
+                    edge.attribute(attr),
+                    before.attribute(attr),
+                    "{layout}/{attr}"
+                );
+            }
+            assert_eq!(edge.attribute("clip-path").is_some(), layout == "shoal");
+            assert_eq!(
+                er_inline_style_property(edge.attribute("style").unwrap(), "stroke-dasharray"),
+                er_inline_style_property(before.attribute("style").unwrap(), "stroke-dasharray"),
+            );
+            let ink = er_inline_style_property(edge.attribute("style").unwrap(), "stroke")
+                .map_or(preferred, |stroke| Color::parse(stroke).unwrap());
+            let casing = edge.prev_sibling_element().filter(|node| {
+                node.attribute("class")
+                    .is_some_and(|class| class.starts_with("merman-er-edge-casing "))
+            });
+            if let Some(casing) = casing {
+                for attr in ["d", "clip-path", "mask"] {
+                    assert_eq!(casing.attribute(attr), edge.attribute(attr));
+                }
+            }
+            let casing = casing.map_or(ink, |path| {
+                Color::parse(path.attribute("stroke").unwrap()).unwrap()
+            });
+            for backdrop in [canvas, dark] {
+                assert!(ink.contrast(backdrop).max(casing.contrast(backdrop)) >= 3.0);
+            }
+
+            assert!(
+                edge.attribute("mask").is_some()
+                    || edge.ancestors().any(|node| {
+                        node.attribute("clip-path")
+                            .is_some_and(|clip| clip.contains("_er-marker-hole-"))
+                    })
+            );
+            for (attr, backdrop) in [("marker-start", canvas), ("marker-end", dark)] {
+                let id = edge
+                    .attribute(attr)
+                    .unwrap()
+                    .trim_start_matches("url(#")
+                    .trim_end_matches(')');
+                let marker = doc
+                    .descendants()
+                    .find(|node| node.attribute("id") == Some(id))
+                    .unwrap();
+                let original = before.attribute(attr).unwrap();
+                assert_eq!(edge.attribute(attr) == Some(original), backdrop == light);
+                let circles = marker.children().filter(|node| node.has_tag_name("circle"));
+                let mut contrast: f64 = 0.0;
+                for circle in circles {
+                    assert_eq!(circle.attribute("fill"), Some("none"));
+                    let ink = circle
+                        .attribute("stroke")
+                        .map_or(preferred, |stroke| Color::parse(stroke).unwrap());
+                    contrast = contrast.max(ink.contrast(backdrop));
+                }
+                assert!(contrast >= 3.0, "{layout}/{attr}/{backdrop}");
+            }
+        }
+    }
+}
+
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn native_theme_v2_er_owns_global_paints_and_keeps_local_styles() {
