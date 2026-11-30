@@ -1,4 +1,5 @@
 use crate::svg_security::{MermaidSvgUriRepresentation, admit_mermaid_svg_uri_attribute};
+use crate::xml::is_xml_1_0_char;
 use cssparser::{Delimiter, Parser};
 use std::borrow::Cow;
 use std::convert::Infallible;
@@ -160,6 +161,17 @@ fn sanitized_attr_replacement<E>(
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<AttrReplacement, E> {
     checkpoint()?;
+    if !value.chars().all(is_xml_1_0_char) {
+        return Ok(
+            if local_name(name).eq_ignore_ascii_case("href")
+                && !is_anchor_navigation_attribute(element_name, name)
+            {
+                AttrReplacement::Replace(format!(" {name}=\"\""))
+            } else {
+                AttrReplacement::Drop
+            },
+        );
+    }
     if is_namespace_declaration(name) {
         return Ok(AttrReplacement::Unchanged);
     }
@@ -179,7 +191,13 @@ fn sanitized_attr_replacement<E>(
         return Ok(AttrReplacement::Unchanged);
     }
 
-    if should_drop_attribute_with_checkpoints(element_name, name, value, checkpoint)? {
+    if should_drop_attribute_with_checkpoints(
+        element_name,
+        name,
+        value,
+        MermaidSvgUriRepresentation::SerializedSvg,
+        checkpoint,
+    )? {
         if local_name(name) == "href" {
             return Ok(AttrReplacement::Replace(format!(" {name}=\"\"")));
         }
@@ -204,7 +222,11 @@ fn sanitized_attr_replacement<E>(
     }
 
     if local_name(name).eq_ignore_ascii_case("style") {
-        let sanitized = sanitize_style_attribute(value, checkpoint)?;
+        let decoded = merman_model::text::decode_html_entities_to_unicode(value);
+        if !decoded.chars().all(is_xml_1_0_char) {
+            return Ok(AttrReplacement::Drop);
+        }
+        let sanitized = sanitize_style_attribute(&decoded, checkpoint)?;
         if sanitized.trim().is_empty() {
             return Ok(AttrReplacement::Drop);
         }
@@ -219,19 +241,11 @@ fn sanitized_attr_replacement<E>(
     Ok(AttrReplacement::Unchanged)
 }
 
-fn should_drop_attribute(element_name: &str, name: &str, value: &str) -> bool {
-    infallible(should_drop_attribute_with_checkpoints(
-        element_name,
-        name,
-        value,
-        &mut || Ok::<(), Infallible>(()),
-    ))
-}
-
 fn should_drop_attribute_with_checkpoints<E>(
     element_name: &str,
     name: &str,
     value: &str,
+    representation: MermaidSvgUriRepresentation,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<bool, E> {
     if is_namespace_declaration(name) {
@@ -243,6 +257,16 @@ fn should_drop_attribute_with_checkpoints<E>(
         return Ok(false);
     }
 
+    let value = match representation {
+        MermaidSvgUriRepresentation::DomValue => Cow::Borrowed(value),
+        MermaidSvgUriRepresentation::SerializedSvg => {
+            merman_model::text::decode_html_entities_to_unicode(value)
+        }
+    };
+    let value = value.as_ref();
+    if !value.chars().all(is_xml_1_0_char) {
+        return Ok(true);
+    }
     if is_event_handler_attribute(name)
         || is_unsafe_url_attribute(element_name, name, value)
         || is_base_url_attribute(name)
@@ -297,15 +321,21 @@ pub fn parsed_attribute_violates_resvg_contract(
     name: &str,
     value: &str,
 ) -> bool {
+    if !value.chars().all(is_xml_1_0_char) {
+        return true;
+    }
     if is_anchor_navigation_attribute(element_name, name) {
         return admit_mermaid_svg_uri_attribute(value, MermaidSvgUriRepresentation::DomValue)
             .is_none_or(|normalized| normalized != value);
     }
 
-    // The scanner contract consumes serialized source. Re-serialize this parsed XML value before
-    // reusing it so character references are interpreted exactly once, not once per validation
-    // stage.
-    should_drop_attribute(element_name, name, &escape_xml_attr(value))
+    infallible(should_drop_attribute_with_checkpoints(
+        element_name,
+        name,
+        value,
+        MermaidSvgUriRepresentation::DomValue,
+        &mut || Ok::<(), Infallible>(()),
+    ))
 }
 
 fn is_event_handler_attribute(name: &str) -> bool {
@@ -329,17 +359,10 @@ fn is_unsafe_url_attribute(element_name: &str, name: &str, value: &str) -> bool 
     match attribute_name.as_str() {
         // An empty href still participates in usvg's link precedence, including when it
         // replaces a blocked value. Keep the original qualified name and its position.
-        "href"
-            if value.trim().is_empty()
-                || (value.contains('&')
-                    && merman_model::text::decode_html_entities_to_unicode(value)
-                        .trim()
-                        .is_empty()) =>
-        {
-            false
-        }
+        "href" if value.trim().is_empty() => false,
         "href" => match local_name(element_name).to_ascii_lowercase().as_str() {
-            "a" => is_unsafe_navigation_url_value(value),
+            "a" => admit_mermaid_svg_uri_attribute(value, MermaidSvgUriRepresentation::DomValue)
+                .is_none(),
             "image" => !is_safe_data_image_url(value),
             "feimage" => is_unsafe_render_resource_url_value(value),
             _ => !is_same_document_fragment(value),
@@ -372,27 +395,16 @@ fn is_url_function_attribute(name: &str) -> bool {
     )
 }
 
-fn is_unsafe_navigation_url_value(value: &str) -> bool {
-    admit_mermaid_svg_uri_attribute(value, MermaidSvgUriRepresentation::SerializedSvg).is_none()
-}
-
+/// Checks a URI already decoded by an XML or CSS parser.
 pub(super) fn is_unsafe_render_resource_url_value(value: &str) -> bool {
-    if is_same_document_fragment(value) {
-        return false;
-    }
-
-    !is_safe_data_image_url(value)
+    !is_same_document_fragment(value) && !is_safe_data_image_url(value)
 }
 
 fn is_same_document_fragment(value: &str) -> bool {
-    let value = normalize_url_attr_for_scheme_check(value);
-    is_same_document_fragment_normalized(&value)
-}
-
-fn is_same_document_fragment_normalized(value: &str) -> bool {
     value
+        .trim()
         .strip_prefix('#')
-        .is_some_and(|fragment| !fragment.is_empty())
+        .is_some_and(|fragment| !fragment.is_empty() && fragment.chars().all(is_xml_1_0_char))
 }
 
 fn css_value_violates_url_safety<E>(
@@ -400,25 +412,12 @@ fn css_value_violates_url_safety<E>(
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<bool, E> {
     checkpoint()?;
-    let decoded = merman_model::text::decode_html_entities_to_unicode(value);
-    checkpoint()?;
-    Ok(sanitize_css_value_with_checkpoints(decoded.as_ref(), checkpoint)?.is_none())
+    Ok(sanitize_css_value_with_checkpoints(value, checkpoint)?.is_none())
 }
 
-fn normalize_url_attr_for_scheme_check(value: &str) -> String {
-    let decoded = merman_model::text::decode_html_entities_to_unicode(value);
-    let mut out = String::with_capacity(decoded.len());
-    for ch in decoded.trim().chars() {
-        if !ch.is_whitespace() && !ch.is_control() {
-            out.extend(ch.to_lowercase());
-        }
-    }
-    out
-}
-
+/// Validates an inline raster URL after XML and CSS reference decoding.
 pub fn is_safe_data_image_url(value: &str) -> bool {
-    let decoded = merman_model::text::decode_html_entities_to_unicode(value);
-    super::raster_url::inline_raster_url(decoded.as_ref()).is_some_and(|url| {
+    super::raster_url::inline_raster_url(value).is_some_and(|url| {
         url.decode(|_| Ok::<(), std::convert::Infallible>(()))
             .is_ok()
     })
@@ -624,9 +623,7 @@ fn parse_css_declarations<E>(
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<Vec<(String, String)>, E> {
     checkpoint()?;
-    let decoded = merman_model::text::decode_html_entities_to_unicode(value);
-    checkpoint()?;
-    let mut parser = Parser::new(&decoded);
+    let mut parser = Parser::new(value);
     let mut declarations = Vec::new();
 
     while !parser.is_exhausted() {
@@ -651,6 +648,7 @@ fn parse_css_declarations<E>(
 
 fn is_invalid_style_property_value(property: &str, value: &str) -> bool {
     match property.trim().to_ascii_lowercase().as_str() {
+        "-moz-binding" => true,
         "fill" | "stroke" | "color" | "flood-color" | "lighting-color" | "stop-color" => {
             is_mermaid_missing_amount_hsl(value)
         }
@@ -810,6 +808,25 @@ fn is_finite_css_percentage(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{parsed_attribute_violates_resvg_contract, sanitize_element_attributes};
+
+    #[test]
+    fn resvg_checks_css_references_after_exactly_one_xml_decode() {
+        let source =
+            r##"<svg><path fill='url("#paint")'/><path fill='url("&amp;#35;paint")'/></svg>"##;
+        let output = sanitize_element_attributes(source);
+        let xml = roxmltree::Document::parse(&output).unwrap();
+        let mut paths = xml.descendants().filter(|node| node.has_tag_name("path"));
+        assert_eq!(
+            paths.next().unwrap().attribute("fill"),
+            Some("url(\"#paint\")")
+        );
+        assert!(paths.next().unwrap().attribute("fill").is_none());
+        assert!(parsed_attribute_violates_resvg_contract(
+            "path",
+            "fill",
+            "url(\"&#35;paint\")"
+        ));
+    }
 
     #[test]
     fn zero_font_size_attributes_and_inline_priority_keep_their_own_syntax() {

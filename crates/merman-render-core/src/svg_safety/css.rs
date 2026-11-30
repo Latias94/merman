@@ -1,6 +1,6 @@
 use cssparser::{
-    AtRuleParser, BasicParseErrorKind, CowRcStr, ParseError, Parser, ParserState,
-    QualifiedRuleParser, SourcePosition, StyleSheetParser, ToCss, Token,
+    AtRuleParser, BasicParseErrorKind, CowRcStr, Delimiter, ParseError, ParseErrorKind, Parser,
+    ParserState, QualifiedRuleParser, SourcePosition, StyleSheetParser, ToCss, Token,
 };
 use std::borrow::Cow;
 use std::fmt;
@@ -311,7 +311,7 @@ pub fn validate_resvg_css_declaration_list(css: &str) -> std::result::Result<(),
     let mut parser = Parser::new(css);
     let mut probe = || true;
     let mut control = CssParseControl::new(&mut probe);
-    rewrite_declaration_list(
+    rewrite_declaration_list::<false>(
         &mut parser,
         CssProcessingMode::Validate,
         CssNestingDepth::default(),
@@ -327,7 +327,7 @@ pub fn validate_resvg_css_declaration_list_with_checkpoints<E>(
 ) -> std::result::Result<(), CssValidationError<E>> {
     run_with_css_control(checkpoint, |control| {
         let mut parser = Parser::new(css);
-        rewrite_declaration_list(
+        rewrite_declaration_list::<false>(
             &mut parser,
             CssProcessingMode::Validate,
             CssNestingDepth::default(),
@@ -430,8 +430,10 @@ enum CssViolation {
     Cancelled,
     Degrees,
     EmptyDeclaration,
-    ExternalImageFunction,
+    ExternalBinding,
+    ExternalResourceFunction(String),
     MarkerReference,
+    NestedRule,
     NestingLimit,
     RootSelector,
     UnclosedBlock,
@@ -450,11 +452,17 @@ impl fmt::Display for CssViolation {
                 f.write_str("CSS angle units are not accepted by the resvg-safe contract")
             }
             Self::EmptyDeclaration => f.write_str("empty CSS declaration"),
-            Self::ExternalImageFunction => {
-                f.write_str("CSS image-set functions can reference external resources")
+            Self::ExternalBinding => {
+                f.write_str("CSS -moz-binding is not part of the resvg-safe contract")
+            }
+            Self::ExternalResourceFunction(name) => {
+                write!(f, "CSS {name}() is not part of the resvg-safe contract")
             }
             Self::MarkerReference => {
                 f.write_str("CSS marker references are not part of the resvg-safe contract")
+            }
+            Self::NestedRule => {
+                f.write_str("nested CSS rules are not part of the resvg-safe contract")
             }
             Self::NestingLimit => write!(
                 f,
@@ -565,7 +573,7 @@ impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'_, '_> {
 
         let body = match body {
             AtRuleBody::Declarations => {
-                rewrite_declaration_list(input, self.mode, depth, self.control)?
+                rewrite_declaration_list::<false>(input, self.mode, depth, self.control)?
             }
             AtRuleBody::RuleList => rewrite_rule_list(input, self.mode, depth, self.control)?,
         };
@@ -606,7 +614,14 @@ impl<'i> QualifiedRuleParser<'i> for ResvgCssRuleParser<'_, '_> {
             consume_component_values(input, depth, self.control)?;
             return Ok(String::new());
         };
-        let declarations = rewrite_declaration_list(input, self.mode, depth, self.control)?;
+        // Stop at the first top-level block in this declaration list. A selector and block
+        // must never be interpreted as part of a declaration or recovered as a nested rule.
+        let declarations = input.parse_until_before(Delimiter::CurlyBracketBlock, |body| {
+            rewrite_declaration_list::<true>(body, self.mode, depth, self.control)
+        })?;
+        if !input.is_exhausted() {
+            return Err(ParseError::custom(CssViolation::NestedRule));
+        }
         if self.mode == CssProcessingMode::Validate {
             return Ok(String::new());
         }
@@ -656,7 +671,7 @@ fn rewrite_rule_list(
     Ok(output)
 }
 
-fn rewrite_declaration_list(
+fn rewrite_declaration_list<const QUALIFIED_RULE: bool>(
     input: &mut Parser<'_>,
     mode: CssProcessingMode,
     depth: CssNestingDepth,
@@ -680,9 +695,19 @@ fn rewrite_declaration_list(
 
         let declaration = input.parse_until_after(cssparser::Delimiter::Semicolon, |declaration| {
             let prefix_start = declaration.position();
-            let property = declaration.expect_ident_cloned()?;
+            let property = match declaration.next()? {
+                Token::Ident(property) => property.clone(),
+                Token::AtKeyword(_) if QUALIFIED_RULE => {
+                    return Err(ParseError::custom(CssViolation::NestedRule));
+                }
+                _ => return Err(ParseError::unexpected_token()),
+            };
             declaration.expect_colon()?;
             let value_start = declaration.position();
+
+            if property.eq_ignore_ascii_case("-moz-binding") {
+                return Err(ParseError::custom(CssViolation::ExternalBinding));
+            }
 
             if is_animation_property(&property) {
                 consume_component_values(declaration, depth, control)?;
@@ -744,7 +769,14 @@ fn rewrite_declaration_list(
                 output.push((prefix, priority));
             }
             Ok(None) => {}
-            Err(error) if is_cancelled_parse_error(&error) => return Err(error),
+            Err(error)
+                if matches!(
+                    error.kind,
+                    ParseErrorKind::Custom(CssViolation::Cancelled | CssViolation::NestedRule)
+                ) =>
+            {
+                return Err(error);
+            }
             Err(error) if mode == CssProcessingMode::Validate => return Err(error),
             Err(_) => {}
         }
@@ -823,7 +855,9 @@ fn process_component_values<const EMIT: bool>(
             }
             Token::Function(name) => {
                 if matches_external_image_function(&name) {
-                    return Err(ParseError::custom(CssViolation::ExternalImageFunction));
+                    return Err(ParseError::custom(CssViolation::ExternalResourceFunction(
+                        name.to_string(),
+                    )));
                 }
                 let nested_depth = depth.descend()?;
                 if EMIT {
@@ -892,8 +926,19 @@ fn process_component_values<const EMIT: bool>(
     }
 }
 
+/// Matches decoded CSS functions outside the passive rendering contract.
 pub fn matches_external_image_function(name: &str) -> bool {
-    name.eq_ignore_ascii_case("image-set") || name.eq_ignore_ascii_case("-webkit-image-set")
+    [
+        "image-set",
+        "-webkit-image-set",
+        "image",
+        "src",
+        "cross-fade",
+        "-webkit-cross-fade",
+        "expression",
+    ]
+    .iter()
+    .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
 }
 
 fn ensure_source_closed_token(
@@ -1120,10 +1165,7 @@ fn parser_contains_root_selector(
 }
 
 fn is_cancelled_parse_error(error: &ParseError<CssViolation>) -> bool {
-    matches!(
-        &error.kind,
-        cssparser::ParseErrorKind::Custom(CssViolation::Cancelled)
-    )
+    matches!(&error.kind, ParseErrorKind::Custom(CssViolation::Cancelled))
 }
 
 fn format_parse_error(error: ParseError<CssViolation>) -> String {
@@ -1496,6 +1538,53 @@ mod tests {
 
         assert_eq!(out, ".bad{stroke:red}.also-bad{fill:blue}");
         assert!(validate_resvg_css_stylesheet(css).is_err());
+    }
+
+    #[test]
+    fn css_qualified_rule_blocks_reject_nested_items_and_keep_sibling_rules() {
+        for body in [
+            "fill:red;.inner{opacity:.5}",
+            "fill:red;/* comment */@unknown sample;",
+            "--sample:{blue};opacity:.5",
+        ] {
+            let css =
+                format!(".before{{fill:red}}@media all{{.outer{{{body}}}.after{{stroke:blue}}}}");
+            assert!(validate_resvg_css_stylesheet(&css).is_err(), "{body}");
+            assert_eq!(
+                sanitize_css(&css),
+                ".before{fill:red}@media all{.after{stroke:blue}}",
+                "{body}"
+            );
+        }
+
+        let css = r#"@media all{.label{--sample:@note;content:"{ @note }";fill:rgb(1,2,3)}}"#;
+        validate_resvg_css_stylesheet(css).unwrap();
+        assert_eq!(sanitize_css(css), css);
+    }
+
+    #[test]
+    fn css_passive_contract_checks_decoded_function_and_property_names() {
+        for value in [
+            r"Im\61ge()",
+            "src()",
+            "cross-fade()",
+            "-webkit-cross-fade()",
+            "expression()",
+        ] {
+            let css = format!(".label{{--sample:{value};fill:red}}");
+            assert_eq!(sanitize_css(&css), ".label{fill:red}", "{value}");
+            assert!(validate_resvg_css_stylesheet(&css).is_err(), "{value}");
+            assert!(validate_resvg_css_declaration_list(&format!("--sample:{value}")).is_err());
+        }
+
+        let declaration = r"-MoZ-\62 inding:none";
+        let css = format!(".label{{{declaration};fill:red}}");
+        assert_eq!(sanitize_css(&css), ".label{fill:red}");
+        assert!(validate_resvg_css_declaration_list(declaration).is_err());
+
+        let inert = r#".label{--sample:-moz-binding;content:"image()"}"#;
+        validate_resvg_css_stylesheet(inert).unwrap();
+        assert_eq!(sanitize_css(inert), inert);
     }
 
     #[test]

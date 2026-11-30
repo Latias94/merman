@@ -1,30 +1,25 @@
 use super::PostprocessWork;
+use crate::resources::OperationWorkError;
+use crate::svg_output::{SvgOutput, XmlTextOutput};
 use crate::{Error, Result};
 use cssparser::{
     AtRuleParser, BasicParseErrorKind, CowRcStr, Delimiter, ParseError, ParseErrorKind, Parser,
-    ParserState, QualifiedRuleParser, StyleSheetParser, Token,
+    ParserState, QualifiedRuleParser, SourcePosition, StyleSheetParser, Token,
 };
-use std::fmt;
+use merman_model::OperationPhase;
+use std::fmt::{self, Write as _};
+use std::ops::Range;
 
 const SCOPED_CSS_CHECKPOINT_BATCH: usize = 64;
 const SCOPED_CSS_NESTING_HARD_LIMIT: u8 = 64;
-const STYLE_END_ESCAPE_PATTERN: &[u8] = b"</style";
-const STYLE_END_ESCAPE_REPLACEMENT: &str = "\\3c /style";
+const SCOPED_CSS_CHECKPOINT_BYTES: usize = 2_048;
 
 pub(super) fn projected_css_bytes(
     css: &str,
     scope: Option<&str>,
     execution: PostprocessWork<'_>,
 ) -> Result<usize> {
-    let mut projected = ProjectedBytes::default();
-    {
-        let mut escaped = StyleEndEscaper::new(&mut projected);
-        write_scoped_css(css, scope, &mut escaped, execution)?;
-        escaped.finish().map_err(scoped_css_write_error)?;
-    }
-    projected
-        .finish()
-        .ok_or_else(|| execution.svg_byte_count_overflow())
+    serialize_css(css, scope, None, execution)
 }
 
 pub(super) fn materialize_css(
@@ -33,102 +28,94 @@ pub(super) fn materialize_css(
     output: &mut String,
     execution: PostprocessWork<'_>,
 ) -> Result<()> {
-    let mut escaped = StyleEndEscaper::new(output);
-    write_scoped_css(css, scope, &mut escaped, execution)?;
-    escaped.finish().map_err(scoped_css_write_error)
+    serialize_css(css, scope, Some(output), execution).map(|_| ())
 }
 
-#[derive(Default)]
-struct ProjectedBytes {
-    bytes: usize,
-    overflowed: bool,
-}
-
-impl ProjectedBytes {
-    fn finish(self) -> Option<usize> {
-        (!self.overflowed).then_some(self.bytes)
+fn serialize_css(
+    css: &str,
+    scope: Option<&str>,
+    output: Option<&mut String>,
+    execution: PostprocessWork<'_>,
+) -> Result<usize> {
+    let mut sink = CssTextSink {
+        output,
+        execution,
+        bytes: Some(0),
+        scanned_bytes: 0,
+        terminal: None,
+    };
+    let result = write_scoped_css(css, scope, &mut XmlTextOutput::new(&mut sink), execution);
+    if let Some(error) = sink.terminal {
+        return Err(error.into());
     }
+    result?;
+    sink.bytes
+        .ok_or_else(|| execution.svg_byte_count_overflow())
 }
 
-impl fmt::Write for ProjectedBytes {
+/// Counts or retains the same XML serialization without a temporary stylesheet allocation.
+struct CssTextSink<'work, 'output> {
+    output: Option<&'output mut String>,
+    execution: PostprocessWork<'work>,
+    bytes: Option<usize>,
+    scanned_bytes: usize,
+    terminal: Option<OperationWorkError>,
+}
+
+impl fmt::Write for CssTextSink<'_, '_> {
     fn write_str(&mut self, value: &str) -> fmt::Result {
-        if !self.overflowed {
-            match self.bytes.checked_add(value.len()) {
-                Some(bytes) => self.bytes = bytes,
-                None => self.overflowed = true,
-            }
+        self.bytes = self.bytes.and_then(|bytes| bytes.checked_add(value.len()));
+        if let Some(output) = &mut self.output {
+            output.push_str(value);
         }
         Ok(())
     }
 }
 
-struct StyleEndEscaper<'a, W> {
-    output: &'a mut W,
-    pending: [u8; STYLE_END_ESCAPE_PATTERN.len()],
-    pending_len: usize,
-}
+impl SvgOutput for CssTextSink<'_, '_> {
+    fn push_str(&mut self, value: &str) {
+        let _ = self.write_str(value);
+    }
 
-impl<'a, W: fmt::Write> StyleEndEscaper<'a, W> {
-    fn new(output: &'a mut W) -> Self {
-        Self {
-            output,
-            pending: [0; STYLE_END_ESCAPE_PATTERN.len()],
-            pending_len: 0,
+    fn push(&mut self, value: char) {
+        let _ = self.write_char(value);
+    }
+
+    fn len(&self) -> usize {
+        self.output
+            .as_deref()
+            .map_or_else(|| self.bytes.unwrap_or(usize::MAX), String::len)
+    }
+
+    fn as_str(&self) -> &str {
+        self.output.as_deref().map_or("", String::as_str)
+    }
+
+    fn replace_range(&mut self, _range: Range<usize>, _replacement: &str) -> Result<()> {
+        Err(Error::svg_postprocess(
+            "scoped-css",
+            "scoped CSS serialization only appends",
+        ))
+    }
+
+    fn checkpoint(&mut self) -> Result<()> {
+        match &self.terminal {
+            Some(error) => Err(error.clone().into()),
+            None => Ok(()),
         }
     }
 
-    fn finish(mut self) -> fmt::Result {
-        self.flush_pending()
-    }
-
-    fn flush_pending(&mut self) -> fmt::Result {
-        if self.pending_len != 0 {
-            let pending = std::str::from_utf8(&self.pending[..self.pending_len])
-                .expect("the style terminator prefix is ASCII");
-            self.output.write_str(pending)?;
-            self.pending_len = 0;
+    fn observe_scanned_work(&mut self, bytes: usize) -> Result<()> {
+        self.checkpoint()?;
+        self.scanned_bytes += bytes;
+        if self.scanned_bytes >= SCOPED_CSS_CHECKPOINT_BYTES {
+            self.scanned_bytes = 0;
+            if let Err(error) = self.execution.0.checkpoint(OperationPhase::Postprocess) {
+                self.terminal = Some(error.clone());
+                return Err(error.into());
+            }
         }
         Ok(())
-    }
-
-    fn write_chunk(&mut self, value: &str) -> fmt::Result {
-        let bytes = value.as_bytes();
-        let mut cursor = 0usize;
-        while cursor < bytes.len() {
-            if self.pending_len == 0 {
-                let Some(relative) = bytes[cursor..].iter().position(|byte| *byte == b'<') else {
-                    self.output.write_str(&value[cursor..])?;
-                    return Ok(());
-                };
-                let next = cursor + relative;
-                self.output.write_str(&value[cursor..next])?;
-                self.pending[0] = b'<';
-                self.pending_len = 1;
-                cursor = next + 1;
-                continue;
-            }
-
-            let byte = bytes[cursor];
-            if byte == STYLE_END_ESCAPE_PATTERN[self.pending_len] {
-                self.pending[self.pending_len] = byte;
-                self.pending_len += 1;
-                cursor += 1;
-                if self.pending_len == STYLE_END_ESCAPE_PATTERN.len() {
-                    self.output.write_str(STYLE_END_ESCAPE_REPLACEMENT)?;
-                    self.pending_len = 0;
-                }
-                continue;
-            }
-
-            self.flush_pending()?;
-        }
-        Ok(())
-    }
-}
-
-impl<W: fmt::Write> fmt::Write for StyleEndEscaper<'_, W> {
-    fn write_str(&mut self, value: &str) -> fmt::Result {
-        self.write_chunk(value)
     }
 }
 
@@ -242,18 +229,6 @@ fn write_scoped_css<W: fmt::Write>(
     output: &mut W,
     execution: PostprocessWork<'_>,
 ) -> Result<()> {
-    let Some(scope) = scope else {
-        let mut input = Parser::new(css);
-        let mut cadence = ScopedCssCadence::new(execution);
-        consume_css_component_values(&mut input, css, None, 0, &mut cadence)
-            .map_err(map_scoped_css_parse_error)?;
-        cadence.checkpoint()?;
-        execution.checkpoint()?;
-        output.write_str(css).map_err(scoped_css_write_error)?;
-        execution.checkpoint()?;
-        return Ok(());
-    };
-
     let mut input = Parser::new(css);
     let mut cadence = ScopedCssCadence::new(execution);
     write_scoped_rule_list(&mut input, css, scope, output, 0, &mut cadence)
@@ -271,13 +246,13 @@ enum ScopedAtRuleKind {
 
 struct ScopedAtRulePrelude<'i> {
     name: CowRcStr<'i>,
-    prelude: &'i str,
+    end: SourcePosition,
     kind: ScopedAtRuleKind,
 }
 
 struct ScopedCssRuleParser<'scope, 'source, 'output, 'cadence, 'execution, W> {
     source: &'source str,
-    scope: &'scope str,
+    scope: Option<&'scope str>,
     output: &'output mut W,
     depth: u8,
     cadence: &'cadence mut ScopedCssCadence<'execution>,
@@ -287,7 +262,7 @@ impl<'i, 'execution, W: fmt::Write> AtRuleParser<'i>
     for ScopedCssRuleParser<'_, 'i, '_, '_, 'execution, W>
 {
     type Prelude = ScopedAtRulePrelude<'i>;
-    type AtRule = ();
+    type AtRule = Option<SourcePosition>;
     type Error = Error;
 
     fn parse_prelude(
@@ -295,24 +270,35 @@ impl<'i, 'execution, W: fmt::Write> AtRuleParser<'i>
         name: CowRcStr<'i>,
         input: &mut Parser<'i>,
     ) -> std::result::Result<Self::Prelude, ParseError<Self::Error>> {
-        let start = input.position();
         consume_css_component_values(input, self.source, None, self.depth, self.cadence)?;
-        let normalized_name = name.to_ascii_lowercase();
-        let kind = if matches!(normalized_name.as_str(), "keyframes" | "-webkit-keyframes") {
+        let kind = if ["keyframes", "-webkit-keyframes"]
+            .iter()
+            .any(|keyword| name.eq_ignore_ascii_case(keyword))
+        {
             ScopedAtRuleKind::Keyframes
-        } else if matches!(
-            normalized_name.as_str(),
-            "media" | "supports" | "layer" | "scope" | "container" | "starting-style"
-        ) {
+        } else if [
+            "media",
+            "supports",
+            "layer",
+            "scope",
+            "container",
+            "starting-style",
+        ]
+        .iter()
+        .any(|keyword| name.eq_ignore_ascii_case(keyword))
+        {
             ScopedAtRuleKind::Group
-        } else if matches!(normalized_name.as_str(), "import" | "namespace" | "charset") {
+        } else if ["import", "namespace", "charset"]
+            .iter()
+            .any(|keyword| name.eq_ignore_ascii_case(keyword))
+        {
             ScopedAtRuleKind::Forbidden
         } else {
             ScopedAtRuleKind::Unsupported
         };
         Ok(ScopedAtRulePrelude {
             name,
-            prelude: input.slice_from(start),
+            end: input.position(),
             kind,
         })
     }
@@ -320,60 +306,73 @@ impl<'i, 'execution, W: fmt::Write> AtRuleParser<'i>
     fn rule_without_block(
         &mut self,
         prelude: Self::Prelude,
-        _start: &ParserState,
+        start: &ParserState,
     ) -> std::result::Result<Self::AtRule, ()> {
-        match prelude.kind {
-            ScopedAtRuleKind::Forbidden => Ok(()),
-            ScopedAtRuleKind::Group if prelude.name.eq_ignore_ascii_case("layer") => {
-                write!(self.output, "@{}{};", prelude.name, prelude.prelude).map_err(|_| ())
-            }
-            ScopedAtRuleKind::Unsupported => {
-                write!(self.output, "@{}{};", prelude.name, prelude.prelude).map_err(|_| ())
-            }
-            ScopedAtRuleKind::Group | ScopedAtRuleKind::Keyframes => Err(()),
+        if self.scope.is_none() {
+            return Ok(prelude
+                .name
+                .eq_ignore_ascii_case("import")
+                .then(|| start.position()));
         }
+        match prelude.kind {
+            ScopedAtRuleKind::Forbidden => return Ok(None),
+            ScopedAtRuleKind::Group if prelude.name.eq_ignore_ascii_case("layer") => {}
+            ScopedAtRuleKind::Unsupported => {}
+            ScopedAtRuleKind::Group | ScopedAtRuleKind::Keyframes => return Err(()),
+        }
+        let header = &self.source[start.position().byte_index()..prelude.end.byte_index()];
+        write!(self.output, "{header};").map_err(|_| ())?;
+        Ok(None)
     }
 
     fn parse_block(
         &mut self,
         prelude: Self::Prelude,
-        _start: &ParserState,
+        start: &ParserState,
         input: &mut Parser<'i>,
     ) -> std::result::Result<Self::AtRule, ParseError<Self::Error>> {
+        let Some(scope) = self.scope else {
+            let depth = descend_scoped_css(self.depth)?;
+            consume_css_component_values(input, self.source, None, depth, self.cadence)?;
+            require_source_close(input, self.source, b'}')?;
+            return Ok(prelude
+                .name
+                .eq_ignore_ascii_case("import")
+                .then(|| start.position()));
+        };
+        // Retain the original at-keyword spelling, including CSS escapes.
+        let header = &self.source[start.position().byte_index()..prelude.end.byte_index()];
         match prelude.kind {
             ScopedAtRuleKind::Forbidden | ScopedAtRuleKind::Unsupported => {
                 consume_css_component_values(input, self.source, None, self.depth, self.cadence)?;
-                require_source_close(input, self.source, b'}')
+                require_source_close(input, self.source, b'}')?;
             }
             ScopedAtRuleKind::Keyframes => {
-                write_css(self.output, "@")?;
-                write_css(self.output, &prelude.name)?;
-                write_css(self.output, prelude.prelude)?;
+                write_css(self.output, header)?;
                 write_css(self.output, "{")?;
                 let body_start = input.position();
                 consume_css_component_values(input, self.source, None, self.depth, self.cadence)?;
                 write_css(self.output, input.slice_from(body_start))?;
                 require_source_close(input, self.source, b'}')?;
-                write_css(self.output, "}")
+                write_css(self.output, "}")?;
             }
             ScopedAtRuleKind::Group => {
-                write_css(self.output, "@")?;
-                write_css(self.output, &prelude.name)?;
-                write_css(self.output, prelude.prelude)?;
+                write_css(self.output, header)?;
                 write_css(self.output, "{")?;
                 let nested_depth = descend_scoped_css(self.depth)?;
                 write_scoped_rule_list(
                     input,
                     self.source,
-                    self.scope,
+                    Some(scope),
                     self.output,
                     nested_depth,
                     self.cadence,
                 )?;
                 require_source_close(input, self.source, b'}')?;
-                write_css(self.output, "}")
+                write_css(self.output, "}")?;
             }
         }
+        Ok(None)
     }
 }
 
@@ -381,7 +380,7 @@ impl<'i, 'execution, W: fmt::Write> QualifiedRuleParser<'i>
     for ScopedCssRuleParser<'_, 'i, '_, '_, 'execution, W>
 {
     type Prelude = &'i str;
-    type QualifiedRule = ();
+    type QualifiedRule = Option<SourcePosition>;
     type Error = Error;
 
     fn parse_prelude(
@@ -400,28 +399,31 @@ impl<'i, 'execution, W: fmt::Write> QualifiedRuleParser<'i>
         input: &mut Parser<'i>,
     ) -> std::result::Result<Self::QualifiedRule, ParseError<Self::Error>> {
         let body_start = input.position();
-        consume_css_component_values(input, self.source, None, self.depth, self.cadence)?;
-        let body = input.slice_from(body_start);
-        write_selector_list(
-            selector,
-            body,
-            self.scope,
-            self.output,
-            self.depth,
-            self.cadence,
-        )
-        .map_err(ParseError::custom)?;
-        write_css(self.output, " {")?;
-        write_css(self.output, body)?;
-        require_source_close(input, self.source, b'}')?;
-        write_css(self.output, "}")
+        let depth = if self.scope.is_none() {
+            descend_scoped_css(self.depth)?
+        } else {
+            self.depth
+        };
+        consume_css_component_values(input, self.source, None, depth, self.cadence)?;
+        if let Some(scope) = self.scope {
+            let body = input.slice_from(body_start);
+            write_selector_list(selector, body, scope, self.output, self.depth, self.cadence)
+                .map_err(ParseError::custom)?;
+            write_css(self.output, " {")?;
+            write_css(self.output, body)?;
+            require_source_close(input, self.source, b'}')?;
+            write_css(self.output, "}")?;
+        } else {
+            require_source_close(input, self.source, b'}')?;
+        }
+        Ok(None)
     }
 }
 
 fn write_scoped_rule_list<'i, W: fmt::Write>(
     input: &mut Parser<'i>,
     source: &'i str,
-    scope: &str,
+    scope: Option<&str>,
     output: &mut W,
     depth: u8,
     cadence: &mut ScopedCssCadence<'_>,
@@ -442,8 +444,21 @@ fn write_scoped_rule_list<'i, W: fmt::Write>(
         depth,
         cadence,
     };
-    for rule in StyleSheetParser::new(input, &mut parser) {
-        rule.map_err(|(error, _, _)| error)?;
+    // Unscoped rules are retained verbatim. The parser returns a start position only for
+    // an import, and its current position is just past that rule's delimiter.
+    let mut retained_start = input.position();
+    let mut rules = StyleSheetParser::new(input, &mut parser);
+    while let Some(rule) = rules.next() {
+        if let Some(import_start) = rule.map_err(|(error, _, _)| error)? {
+            write_css(
+                rules.parser.output,
+                rules.input.slice(retained_start..import_start),
+            )?;
+            retained_start = rules.input.position();
+        }
+    }
+    if scope.is_none() {
+        write_css(rules.parser.output, rules.input.slice_from(retained_start))?;
     }
     Ok(())
 }

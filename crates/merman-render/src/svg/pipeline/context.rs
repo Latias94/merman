@@ -4,9 +4,11 @@ use crate::environment::{RenderSession, RoutedTextMeasurer, TextMeasurementPhase
 use crate::resources::{OperationWorkMeter, ResourceLimitExceeded, ResourceLimitPhase};
 use merman_model::OperationPhase;
 use merman_render_core::svg_scan::{
-    SvgTagScanner, checkpoint_loop, next_svg_quoted_attr_with_checkpoints, start_tag_name,
+    CssXmlLocation, SvgTagScanner, XmlCssSource, checkpoint_loop,
+    next_svg_quoted_attr_with_checkpoints, start_tag_name,
 };
 use merman_render_core::svg_validation::SvgValidation;
+use merman_render_core::svg_xml::SVG_NAMESPACE;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SvgPostprocessMetadata {
@@ -49,7 +51,7 @@ impl SvgPostprocessMetadata {
         checkpoint()?;
         let mut scanner = SvgTagScanner::new(svg);
         let mut tag_iteration = 0usize;
-        let root_tag = loop {
+        let (root_tag, root_prefix) = loop {
             let Some(tag) = scanner.next_with_checkpoints(checkpoint)? else {
                 return Ok(Self::default());
             };
@@ -58,12 +60,16 @@ impl SvgPostprocessMetadata {
             let Some(root_name) = start_tag_name(tag.raw()) else {
                 continue;
             };
-            if root_name != "svg" {
+            let (prefix, local_name) = root_name
+                .rsplit_once(':')
+                .map_or((None, root_name), |(prefix, name)| (Some(prefix), name));
+            if local_name != "svg" {
                 return Ok(Self::default());
             }
-            break tag.raw();
+            break (tag.raw(), prefix);
         };
 
+        let mut is_svg_namespace = root_prefix.is_none();
         let mut diagram_type = None;
         let mut svg_id = None;
         let mut cursor = 0usize;
@@ -74,19 +80,34 @@ impl SvgPostprocessMetadata {
             checkpoint_loop(attribute_iteration, checkpoint)?;
             attribute_iteration = attribute_iteration.saturating_add(1);
             let name = &root_tag[attribute.name_start..attribute.name_end];
-            if name.eq_ignore_ascii_case("aria-roledescription") && diagram_type.is_none() {
-                diagram_type = Some(copy_trimmed_with_checkpoints(
-                    &root_tag[attribute.value_start..attribute.value_end],
-                    checkpoint,
-                )?);
+            let value = &root_tag[attribute.value_start..attribute.value_end];
+            let is_root_binding = match root_prefix {
+                Some(prefix) => name.strip_prefix("xmlns:") == Some(prefix),
+                None => name == "xmlns",
+            };
+            if is_root_binding {
+                let binding = XmlCssSource::new(value, CssXmlLocation::Attribute, checkpoint)?;
+                is_svg_namespace = binding.is_some_and(|binding| {
+                    binding.logical() == SVG_NAMESPACE
+                        || (root_prefix.is_none() && binding.logical().is_empty())
+                });
+            } else if name.eq_ignore_ascii_case("aria-roledescription") && diagram_type.is_none() {
+                diagram_type = Some(value);
             } else if name.eq_ignore_ascii_case("id") && svg_id.is_none() {
-                svg_id = Some(copy_trimmed_with_checkpoints(
-                    &root_tag[attribute.value_start..attribute.value_end],
-                    checkpoint,
-                )?);
+                svg_id = Some(value);
             }
             cursor = attribute.full_end;
         }
+        if !is_svg_namespace {
+            checkpoint()?;
+            return Ok(Self::default());
+        }
+        let diagram_type = diagram_type
+            .map(|value| copy_trimmed_with_checkpoints(value, checkpoint))
+            .transpose()?;
+        let svg_id = svg_id
+            .map(|value| copy_trimmed_with_checkpoints(value, checkpoint))
+            .transpose()?;
         checkpoint()?;
 
         Ok(Self {
@@ -321,6 +342,8 @@ impl<'a> SvgPostprocessContext<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::environment::RenderEnvironment;
+    use crate::svg::pipeline::{ScopedCssPostprocessor, SvgPipeline};
 
     #[test]
     fn metadata_extracts_root_svg_id_and_diagram_type() {
@@ -331,6 +354,46 @@ mod tests {
         assert_eq!(metadata.svg_id(), Some("diagram-1"));
         assert_eq!(metadata.diagram_type(), Some("quadrantChart"));
         assert_eq!(metadata.family_id(), None);
+    }
+
+    #[test]
+    fn metadata_scopes_css_using_the_qualified_root_id() {
+        let root = concat!(
+            r#"<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns:t="http://www.w3.org/2000/svg" "#,
+            r#"id="7&amp;notes" aria-roledescription="quadrantChart">"#,
+        );
+        let svg = format!("{root}<t:style>.base{{fill:blue;}}</t:style><s:g/></s:svg>");
+        let metadata = SvgPostprocessMetadata::from_svg(&svg);
+        assert_eq!(metadata.svg_id(), Some("7&amp;notes"));
+        assert_eq!(metadata.diagram_type(), Some("quadrantChart"));
+        assert_eq!(metadata.family_id(), None);
+
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let output = SvgPipeline::parity()
+            .with_postprocessor(
+                ScopedCssPostprocessor::new(".node { fill: green; }").with_existing_style_merge(),
+            )
+            .process_to_string(&svg, &session)
+            .unwrap();
+        assert_eq!(
+            output,
+            format!(
+                r"{root}<t:style>.base{{fill:blue;}}#\37 \26 notes .node {{ fill: green; }}</t:style><s:g/></s:svg>"
+            ),
+        );
+    }
+
+    #[test]
+    fn metadata_ignores_svg_local_names_in_other_namespaces() {
+        for svg in [
+            r#"<figure:svg xmlns:figure="urn:notes" xmlns="http://www.w3.org/2000/svg" id="other" aria-roledescription="figure"/>"#,
+            r#"<svg xmlns="urn:notes" id="other" aria-roledescription="figure"/>"#,
+        ] {
+            assert_eq!(
+                SvgPostprocessMetadata::from_svg(svg),
+                SvgPostprocessMetadata::default()
+            );
+        }
     }
 
     #[test]
