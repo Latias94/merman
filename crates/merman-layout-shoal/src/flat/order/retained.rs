@@ -263,7 +263,7 @@ impl LevelOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EdgeSpec, NodeId, NodeSpec, NoopWorkControl, OrderHint, Size};
+    use crate::{EdgeSpec, NodeId, NodeSpec, NoopWorkControl, Size};
 
     fn scene() -> Graph {
         let nodes = (0..4)
@@ -275,10 +275,7 @@ mod tests {
                     },
                     seq,
                 );
-                node.internal_order_hint = Some(OrderHint {
-                    rank: 1,
-                    cross_key: f64::from(seq),
-                });
+                node.internal_cross_key = Some(f64::from(seq));
                 node
             })
             .collect();
@@ -443,11 +440,7 @@ mod tests {
         let mut work = Work::new(&mut control);
         let mut scratch = Expanded::default();
         let mut edited = graph.clone();
-        edited.nodes[1]
-            .internal_order_hint
-            .as_mut()
-            .unwrap()
-            .cross_key = 6.0;
+        edited.nodes[1].internal_cross_key = Some(6.0);
         let mut capped = options;
         capped.caps.max_dummies = 0;
         for (input, trial) in [(&edited, options), (&graph, capped)] {

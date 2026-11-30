@@ -381,7 +381,7 @@ fn prepare_component(
     expanded: &mut Expanded,
 ) -> LayoutResult<(acyclic::Orientation, u64)> {
     let orientation = expand_component(c, graph, options, work, expanded)?;
-    let crossings = order_component(expanded, c, &orientation, graph, options, work)?;
+    let crossings = order_component(expanded, c, &orientation, graph, options, None, work)?;
     Ok((orientation, crossings))
 }
 
@@ -391,6 +391,7 @@ fn order_component(
     orientation: &acyclic::Orientation,
     graph: &Graph,
     options: &Options,
+    caption_retry: Option<&mut Option<order::CaptionOrder>>,
     work: &mut Work<'_>,
 ) -> LayoutResult<u64> {
     expanded.exterior_lanes.clear();
@@ -404,7 +405,15 @@ fn order_component(
     } else {
         order::reduce(expanded, &c.nodes, options, work)?
     };
-    order_exterior(expanded, c, orientation, options, crossings, work)
+    order_exterior(
+        expanded,
+        c,
+        orientation,
+        options,
+        crossings,
+        caption_retry,
+        work,
+    )
 }
 
 fn order_exterior(
@@ -413,6 +422,7 @@ fn order_exterior(
     orientation: &acyclic::Orientation,
     options: &Options,
     crossings: u64,
+    caption_retry: Option<&mut Option<order::CaptionOrder>>,
     work: &mut Work<'_>,
 ) -> LayoutResult<u64> {
     if options.cycle_policy == crate::CyclePolicy::HybridAdaptive
@@ -420,7 +430,14 @@ fn order_exterior(
         && !c.pinned
         && !c.group_proxies
     {
-        return order::reserve_exterior_lanes(expanded, c, orientation, crossings, work);
+        return order::reserve_exterior_lanes(
+            expanded,
+            c,
+            orientation,
+            crossings,
+            caption_retry,
+            work,
+        );
     }
     Ok(crossings)
 }
@@ -865,6 +882,18 @@ fn solve_component(
         } else {
             &prepared.as_ref().unwrap().orientation
         };
+        let mut before_exterior = None;
+        let may_reuse_order = if restored_labels.is_empty()
+            && !g.inline_labels.is_empty()
+            && c.constraints.is_empty()
+        {
+            work.visit(c.nodes.len())?;
+            c.nodes
+                .iter()
+                .all(|node| node.effective_cross_key().is_none())
+        } else {
+            false
+        };
         let (crossings, order_choice) = if let Some(retained) = &prepared {
             (retained.crossings, retained.order_editor_choice)
         } else {
@@ -875,9 +904,17 @@ fn solve_component(
                 };
                 if let Some(seed) = seeded {
                     g.exterior_lanes.clear();
-                    order_exterior(g, c, orientation, &local, seed, work)
+                    order_exterior(g, c, orientation, &local, seed, None, work)
                 } else {
-                    order_component(g, c, orientation, graph, &local, work)
+                    order_component(
+                        g,
+                        c,
+                        orientation,
+                        graph,
+                        &local,
+                        may_reuse_order.then_some(&mut before_exterior),
+                        work,
+                    )
                 }
             })?
         };
@@ -958,21 +995,11 @@ fn solve_component(
                     if let label_place::Placement::Restore(gaps) = retry
                         && restored_labels.is_empty()
                     {
-                        // Only a partial tier restore can reuse the original strand order.
-                        // Exterior lane ordering has already moved its strands to the frame.
-                        if g.exterior_lanes.is_empty() && c.constraints.is_empty() {
-                            work.visit(c.nodes.len())?;
-                            if c.nodes
-                                .iter()
-                                .all(|node| node.effective_order_hint().is_none())
-                            {
-                                prior_order = order::CaptionOrder::capture(
-                                    g,
-                                    c.nodes.len(),
-                                    crossings,
-                                    work,
-                                )?;
-                            }
+                        if let Some(seed) = before_exterior {
+                            prior_order = Some(seed);
+                        } else if may_reuse_order && g.exterior_lanes.is_empty() {
+                            prior_order =
+                                order::CaptionOrder::capture(g, c.nodes.len(), crossings, work)?;
                         }
                         restored_labels = gaps;
                     } else {

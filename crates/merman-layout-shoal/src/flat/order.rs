@@ -11,7 +11,7 @@ pub(super) use retained::Prepared;
 use super::{Component, Csr, Expanded, Kind};
 use crate::scratch::{capacity_bytes, clear_reserve};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
-use crate::{GroupId, LayoutError, NodeSpec, Options, OrderHint, WorkError};
+use crate::{GroupId, LayoutError, NodeSpec, Options, WorkError};
 use groups::Groups;
 use std::cmp::Ordering;
 use std::ops::Range;
@@ -31,11 +31,11 @@ fn synthetic(node: &NodeSpec) -> bool {
     node.boundary.is_some() || node.group_proxy
 }
 
-fn stateless_hint(node: &NodeSpec) -> Option<OrderHint> {
+fn stateless_hint(node: &NodeSpec) -> Option<f64> {
     if node.editor_order_hint().is_some() {
-        node.internal_order_hint
+        node.internal_cross_key
     } else {
-        node.effective_order_hint()
+        node.effective_cross_key()
     }
 }
 
@@ -313,7 +313,7 @@ fn initial_order(
 
     let preference = |v: usize| {
         let node = &nodes[v];
-        stateless_hint(node).map_or(f64::from(node.seq), |hint| hint.cross_key)
+        stateless_hint(node).unwrap_or(f64::from(node.seq))
     };
     let compare = |a: usize, b: usize| {
         numeric_cmp(preference(a), preference(b)).then(nodes[a].seq.cmp(&nodes[b].seq))
@@ -681,7 +681,10 @@ struct Sweep {
     mean: Vec<f64>,
     moving: Vec<usize>,
     gap_crossings: Vec<Option<u64>>,
+    dirty_gaps: Vec<usize>,
+    total_crossings: u64,
     settled: Vec<u8>,
+    pair_keys: Vec<[Option<(u32, Ordering)>; 2]>,
 }
 
 #[derive(Default)]
@@ -748,14 +751,33 @@ impl Rules<'_> {
 }
 
 impl Sweep {
+    fn reset_crossings(&mut self, gaps: usize, work: &mut Work<'_>) -> LayoutResult<()> {
+        work.charge(gaps.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
+        clear_reserve(&mut self.gap_crossings, gaps)?;
+        clear_reserve(&mut self.dirty_gaps, gaps)?;
+        self.gap_crossings.resize(gaps, None);
+        self.dirty_gaps.extend(0..gaps);
+        self.total_crossings = 0;
+        Ok(())
+    }
+
+    fn reset_rows(&mut self, ranks: usize, work: &mut Work<'_>) -> LayoutResult<()> {
+        work.charge(ranks.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
+        clear_reserve(&mut self.settled, ranks)?;
+        clear_reserve(&mut self.pair_keys, ranks)?;
+        self.settled.resize(ranks, 0);
+        self.pair_keys.resize(ranks, [None; 2]);
+        Ok(())
+    }
+
     fn invalidate_crossings(&mut self, rank: usize) {
-        for count in self
-            .gap_crossings
-            .iter_mut()
-            .skip(rank.saturating_sub(1))
-            .take(1 + usize::from(rank > 0))
-        {
-            *count = None;
+        let first = rank.saturating_sub(1);
+        for gap in first..(rank + 1).min(self.gap_crossings.len()) {
+            if let Some(count) = self.gap_crossings[gap].take() {
+                self.total_crossings -= count;
+                // Each gap appears at most once until the next score.
+                self.dirty_gaps.push(gap);
+            }
         }
     }
 
@@ -764,9 +786,11 @@ impl Sweep {
         self.settled[rank] = 0;
         if rank > 0 {
             self.settled[rank - 1] &= 0b1100;
+            self.pair_keys[rank - 1][0] = None;
         }
         if rank + 1 < self.settled.len() {
             self.settled[rank + 1] &= 0b0011;
+            self.pair_keys[rank + 1][1] = None;
         }
     }
 
@@ -777,17 +801,29 @@ impl Sweep {
         tree: &mut Fenwick,
         work: &mut Work<'_>,
     ) -> LayoutResult<u64> {
-        let mut total = 0;
-        for (gap, count) in self.gap_crossings.iter_mut().enumerate() {
-            work.visit(1)?;
-            let exact = match *count {
-                Some(value) => value,
-                None => rank_crossings(gap + 1, order, ports, tree, work)?,
+        self.crossings_up_to(order, ports, tree, u64::MAX, work)
+    }
+
+    /// An unfinished score strictly above the incumbent loses regardless of its remaining
+    /// gaps. Keep those gaps pending so another sweep can reuse or complete the partial score.
+    fn crossings_up_to(
+        &mut self,
+        order: &Order,
+        ports: &Ports<'_>,
+        tree: &mut Fenwick,
+        incumbent: u64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<u64> {
+        while self.total_crossings <= incumbent {
+            let Some(gap) = self.dirty_gaps.pop() else {
+                break;
             };
-            *count = Some(exact);
-            total += exact;
+            work.visit(1)?;
+            let exact = rank_crossings(gap + 1, order, ports, tree, work)?;
+            self.gap_crossings[gap] = Some(exact);
+            self.total_crossings += exact;
         }
-        Ok(total)
+        Ok(self.total_crossings)
     }
 
     fn run<const LIMITED: bool>(
@@ -805,9 +841,7 @@ impl Sweep {
         let grouped = LIMITED && rules.groups.is_some();
         let bits = (if grouped { 0b11 } else { 1 << u8::from(right) }) << (2 * u8::from(down));
         if self.settled.len() != order.ranks() {
-            work.charge(order.ranks())?;
-            clear_reserve(&mut self.settled, order.ranks())?;
-            self.settled.resize(order.ranks(), 0);
+            self.reset_rows(order.ranks(), work)?;
         }
         let mut changed = false;
         for step in 1..order.ranks() {
@@ -817,10 +851,47 @@ impl Sweep {
             if self.settled[rank] & bits == bits {
                 continue;
             }
-            work.visit(row.len())?;
             if row.len() < 2 || LIMITED && rules.fixed(rank) {
                 continue;
             }
+            let side = usize::from(down);
+            if !grouped && let &[a, b] = &order.ids[row.clone()] {
+                if face.at(a).is_empty() || face.at(b).is_empty() {
+                    self.settled[rank] |= 0b11 << (2 * side);
+                    continue;
+                }
+                // Both tie directions use the same peer coordinates. A swap in this row
+                // reverses the comparison, while a swap in its neighbor invalidates it.
+                let primary = if let Some((first, key)) = self.pair_keys[rank][side] {
+                    if first == a { key } else { key.reverse() }
+                } else {
+                    let constraint = if LIMITED {
+                        (rules.lane(a as usize), rules.pin(a as usize))
+                            .cmp(&(rules.lane(b as usize), rules.pin(b as usize)))
+                    } else {
+                        Ordering::Equal
+                    };
+                    let key = if constraint.is_eq() {
+                        let a_mean = neighbor_mean(g, order, face, face.at(a), work)?;
+                        let b_mean = neighbor_mean(g, order, face, face.at(b), work)?;
+                        numeric_cmp(a_mean, b_mean)
+                    } else {
+                        constraint
+                    };
+                    self.pair_keys[rank][side] = Some((a, key));
+                    key
+                };
+                if primary.is_gt() || primary.is_eq() && right {
+                    work.visit(1)?;
+                    order.swap(row.start, ports);
+                    self.changed_rank(rank);
+                    changed = true;
+                }
+                let stable = if primary.is_eq() { 0b01 } else { 0b11 };
+                self.settled[rank] |= stable << (2 * side);
+                continue;
+            }
+            work.visit(row.len())?;
             self.moving.clear();
             for &v in &order.ids[row.clone()] {
                 let edges = face.at(v);
@@ -832,26 +903,7 @@ impl Sweep {
                     }
                     continue;
                 }
-                work.visit(edges.len())?;
-                let mut sum = 0.0;
-                let mut weights = 0.0;
-                for &e in edges {
-                    let u = face.peer[e] as usize;
-                    let mut x = order.place[u].pos as f64;
-                    let offset = face.peer_offset[e];
-                    // A nonnegative position is unchanged by either sign of zero.
-                    if offset != 0.0 && g.width[u] > 0.0 {
-                        x += offset / g.width[u];
-                    }
-                    let weight = f64::from(g.weight[e]);
-                    sum += weight * x;
-                    weights += weight;
-                }
-                let mean = sum / weights;
-                if !mean.is_finite() {
-                    return Err(WorkError::ArithmeticOverflow.into());
-                }
-                self.mean[v as usize] = mean;
+                self.mean[v as usize] = neighbor_mean(g, order, face, edges, work)?;
                 self.moving.push(v as usize);
             }
             if LIMITED && let Some(groups) = &mut rules.groups {
@@ -874,18 +926,19 @@ impl Sweep {
                 self.settled[rank] |= bits;
                 continue;
             }
-            work.sort(&mut self.moving, |&a, &b| {
+            let compare = |a, b| {
                 let constraint = if LIMITED {
                     (rules.lane(a), rules.pin(a)).cmp(&(rules.lane(b), rules.pin(b)))
                 } else {
                     Ordering::Equal
                 };
-                constraint
-                    .then_with(|| numeric_cmp(self.mean[a], self.mean[b]))
-                    .then_with(|| {
-                        let old = order.place[a].pos.cmp(&order.place[b].pos);
-                        if right { old.reverse() } else { old }
-                    })
+                constraint.then_with(|| numeric_cmp(self.mean[a], self.mean[b]))
+            };
+            work.sort(&mut self.moving, |&a, &b| {
+                compare(a, b).then_with(|| {
+                    let old = order.place[a].pos.cmp(&order.place[b].pos);
+                    if right { old.reverse() } else { old }
+                })
             })?;
             let slots = order.ids[row]
                 .iter_mut()
@@ -904,6 +957,35 @@ impl Sweep {
             }
         }
         Ok(changed)
+    }
+}
+
+fn neighbor_mean(
+    graph: &Expanded,
+    order: &Order,
+    face: &Face<'_>,
+    edges: &[usize],
+    work: &mut Work<'_>,
+) -> LayoutResult<f64> {
+    work.visit(edges.len())?;
+    let mut sum = 0.0;
+    let mut weights = 0.0;
+    for &edge in edges {
+        let peer = face.peer[edge] as usize;
+        let mut x = order.place[peer].pos as f64;
+        let offset = face.peer_offset[edge];
+        if offset != 0.0 && graph.width[peer] > 0.0 {
+            x += offset / graph.width[peer];
+        }
+        let weight = f64::from(graph.weight[edge]);
+        sum += weight * x;
+        weights += weight;
+    }
+    let mean = sum / weights;
+    if mean.is_finite() {
+        Ok(mean)
+    } else {
+        Err(WorkError::ArithmeticOverflow.into())
     }
 }
 
@@ -1139,7 +1221,9 @@ impl OrderScratch {
             + capacity_bytes(&self.sweep.mean)
             + capacity_bytes(&self.sweep.moving)
             + capacity_bytes(&self.sweep.gap_crossings)
+            + capacity_bytes(&self.sweep.dirty_gaps)
             + capacity_bytes(&self.sweep.settled)
+            + capacity_bytes(&self.sweep.pair_keys)
             + self
                 .neighbors
                 .iter()
@@ -1165,12 +1249,7 @@ fn search<const LIMITED: bool, const EDITOR: bool>(
         neighbors,
     } = scratch;
     let gaps = order.ranks().saturating_sub(1);
-    work.charge(gaps)?;
-    clear_reserve(&mut sweep.gap_crossings, gaps)?;
-    sweep.gap_crossings.resize(gaps, None);
-    work.charge(order.ranks())?;
-    clear_reserve(&mut sweep.settled, order.ranks())?;
-    sweep.settled.resize(order.ranks(), 0);
+    sweep.reset_crossings(gaps, work)?;
     let initial_count = sweep.crossings(order, ports, tree, work)?;
     if !EDITOR && initial_count == 0 {
         return Ok((std::mem::take(&mut order.ids), (0, 0)));
@@ -1196,14 +1275,13 @@ fn search<const LIMITED: bool, const EDITOR: bool>(
         &mut sweep.moving,
         g.layers.iter().map(Vec::len).max().unwrap_or(0),
     )?;
+    sweep.reset_rows(order.ranks(), work)?;
     let small = order.ids.len() <= options.caps.max_transpose_nodes;
     for attempt in 0..if small { 2 } else { 1 } {
         if attempt != 0 {
             order.restore(initial, ports, work)?;
-            work.visit(gaps)?;
-            work.visit(sweep.settled.len())?;
-            sweep.gap_crossings.fill(None);
-            sweep.settled.fill(0);
+            sweep.reset_crossings(gaps, work)?;
+            sweep.reset_rows(order.ranks(), work)?;
             work.charge(initial.len())?;
             best.copy_from_slice(initial);
         }
@@ -1214,7 +1292,7 @@ fn search<const LIMITED: bool, const EDITOR: bool>(
             let down = (i % 2) == attempt;
             let changed = sweep.run::<LIMITED>(g, order, ports, (down, i % 4 >= 2), rules, work)?;
             if changed {
-                count = sweep.crossings(order, ports, tree, work)?;
+                count = sweep.crossings_up_to(order, ports, tree, best_score.0, work)?;
             }
             stale = if count < best_score.0 { 0 } else { stale + 1 };
             // An unchanged order keeps its last count and cannot improve the best score again.
@@ -1416,7 +1494,7 @@ pub(super) fn constrained(
             let row = &g.layers[r];
             work.charge(row.len())?;
             if row.iter().all(|&v| {
-                g.kind[v as usize] == kind && c.nodes[v as usize].effective_order_hint().is_some()
+                g.kind[v as usize] == kind && c.nodes[v as usize].effective_cross_key().is_some()
             }) {
                 rules.fixed[side] = Some(r);
             }

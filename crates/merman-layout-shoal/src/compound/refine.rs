@@ -861,21 +861,25 @@ impl Centerlines {
         let Some(b_ends) = self.ray_ends(b, at, work)? else {
             return Ok(false);
         };
-        let angles = |ends: [Point; 2]| {
-            ends.map(|end| {
-                let dy = end.y - at.y;
-                (if dy == 0.0 { 0.0 } else { dy }).atan2(end.x - at.x)
+        let rays = |ends: [Point; 2]| {
+            ends.map(|end| Point {
+                x: end.x - at.x,
+                y: end.y - at.y,
             })
         };
-        let [start, end] = angles(a_ends);
-        let [one, two] = angles(b_ends);
+        let [mut start, mut end] = rays(a_ends);
+        let [one, two] = rays(b_ends);
+        let compare = crate::geom::compare_rays;
+        if compare(start, end).is_gt() {
+            std::mem::swap(&mut start, &mut end);
+        }
         if [one, two]
-            .iter()
-            .any(|&angle| angle == start || angle == end)
+            .into_iter()
+            .any(|ray| compare(ray, start).is_eq() || compare(ray, end).is_eq())
         {
             return Ok(false);
         }
-        let inside = |angle| start.min(end) < angle && angle < start.max(end);
+        let inside = |ray| compare(start, ray).is_lt() && compare(ray, end).is_lt();
         Ok(inside(one) != inside(two))
     }
 

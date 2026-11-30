@@ -7,8 +7,8 @@ use super::{
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Endpoint, Graph, LayoutError, MIN_MARKER_LEAD,
-    MarkerMetrics, NodeId, NodeSpec, Options, Point, PortSideHint, Rect, RoutePoint, RoutingStyle,
-    Side, Size, WorkError,
+    MarkerMetrics, NodeId, NodeSpec, Options, Point, PortSideHint, Rect, RoutePoint, Side, Size,
+    WorkError,
 };
 
 const PRECISION: LayoutError = LayoutError::InvalidInput("folded fan exceeds coordinate precision");
@@ -315,7 +315,6 @@ impl Fan {
         proxy: Rect,
         guide: &EdgeGeometry,
         drawing: &mut Drawing,
-        curved: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         if guide.reversed_for_ranking || guide.ports != (Side::Bottom, Side::Top) {
@@ -332,9 +331,8 @@ impl Fan {
         let draw_y = |y: f64| proxy.y + if incoming { y } else { proxy.height - y };
         let bus_x = proxy.x + self.lane;
         work.visit(self.members.len())?;
-        // Reserved caption shelves can use true right-angle knots. The painter rounds them
-        // with perpendicular endpoint tangents and keeps the shared stem continuous.
-        let curved = curved && self.members.iter().all(|seat| seat.leaf.caption.is_none());
+        // Give the painter real elbows with perpendicular tangents, including the
+        // shared trunk. An offset cubic at a chamfer can meet its straight arm at 90°.
         let shared_trunk = RoutePoint::gap_boundary(
             bus_x,
             draw_y(self.members.last().ok_or(PRECISION)?.shelf + self.lane),
@@ -343,7 +341,7 @@ impl Fan {
         let capacity = guide
             .points
             .len()
-            .checked_add(if curved { 7 } else { 8 })
+            .checked_add(8)
             .ok_or(WorkError::ArithmeticOverflow)?;
         for seat in &self.members {
             work.charge(capacity)?;
@@ -359,35 +357,21 @@ impl Fan {
             let tip_x = rect.center().x + seat.leaf.offset;
             let point = RoutePoint::new;
             let shoulder_x = (bus_x + self.lane).min(guide_x);
-            let shelf_x = if curved { shoulder_x } else { bus_x };
-            let release = if curved { self.lane } else { 0.0 };
             let branch_y = draw_y(seat.shelf + self.lane);
-            let branch_arm = if curved {
-                point(bus_x, branch_y, Axis::Vertical)
-            } else {
-                RoutePoint::gap_boundary(bus_x, branch_y, Axis::Vertical)
-            };
+            let branch_arm = RoutePoint::gap_boundary(bus_x, branch_y, Axis::Vertical);
             let mut branch = [
                 point(tip_x, tip_y, Axis::Vertical),
                 point(tip_x, draw_y(seat.shelf), Axis::Vertical),
-                point(shelf_x, draw_y(seat.shelf), Axis::Horizontal),
+                point(bus_x, draw_y(seat.shelf), Axis::Horizontal),
                 branch_arm,
                 shared_trunk,
                 point(bus_x, draw_y(self.exit_y), Axis::Vertical),
-                point(
-                    shoulder_x,
-                    draw_y(self.exit_y + release),
-                    if curved {
-                        Axis::Vertical
-                    } else {
-                        Axis::Horizontal
-                    },
-                ),
-                point(guide_x, draw_y(self.exit_y + release), Axis::Horizontal),
+                point(shoulder_x, draw_y(self.exit_y), Axis::Horizontal),
+                point(guide_x, draw_y(self.exit_y), Axis::Horizontal),
             ];
             // Give the common entrance and each departure their own curve limits so the
             // long shared leg cannot enlarge the turn onto a distant caption shelf.
-            let branch = if curved || branch_arm == shared_trunk {
+            let branch = if branch_arm == shared_trunk {
                 branch.copy_within(5.., 4);
                 &mut branch[..7]
             } else {
@@ -645,13 +629,7 @@ pub(super) fn fold(
                     fallbacks += fan.members.len();
                 }
                 let proxy = remap[fan.representative().vertex as usize];
-                fan.expand_route(
-                    guides.nodes[proxy.0 as usize],
-                    &geometry,
-                    &mut result,
-                    options.routing == RoutingStyle::Curved,
-                    work,
-                )?;
+                fan.expand_route(guides.nodes[proxy.0 as usize], &geometry, &mut result, work)?;
             }
         }
     }

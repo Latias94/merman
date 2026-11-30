@@ -23,7 +23,6 @@ use crate::{
 use hierarchy::Hierarchy;
 use solve::Frame;
 use std::cell::RefCell;
-use std::cmp::Ordering;
 use std::rc::Rc;
 
 struct Pass<'a> {
@@ -96,8 +95,9 @@ fn same_port_order(
         // read only the key's relative place there; geometry never reads its magnitude.
         let cmp = |a: usize, b: usize, pass: usize| {
             let (left, right) = (keys[a][pass], keys[b][pass]);
-            left.partial_cmp(&right)
-                .unwrap_or(Ordering::Equal)
+            let canonical_zero = |v: f64| if v == 0.0 { 0.0 } else { v };
+            canonical_zero(left)
+                .total_cmp(&canonical_zero(right))
                 .then(a.cmp(&b))
         };
         work.sort(&mut face, |&a, &b| cmp(a, b, 0))?;

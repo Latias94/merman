@@ -14,8 +14,7 @@ use crate::flat::{self, BoundaryRank, Expanded};
 use crate::work::{LayoutResult, Work, filled, reserved};
 use crate::{
     Axis, EdgeGeometry, EdgeSpec, Endpoint, Graph, GroupId, LayoutError, LayoutStats, NodeId,
-    NodeSpec, OrderHint, Point, PortSideHint, Rect, RoutePoint, Side, Size, TitlePosition,
-    WorkError,
+    NodeSpec, Point, PortSideHint, Rect, RoutePoint, Side, Size, TitlePosition, WorkError,
 };
 
 #[derive(Debug)]
@@ -331,10 +330,7 @@ fn measure(
         node.align_flow(level.shape_direction);
         node.order_hint = node.order_hint_in(level.direction);
         if let Some(cross_key) = ctx.items[super::item_index(ctx.graph, item)] {
-            node.internal_order_hint = Some(OrderHint {
-                rank: node.order_hint.map_or(0, |hint| hint.rank),
-                cross_key,
-            });
+            node.internal_cross_key = Some(cross_key);
         }
         graph.nodes.push(node);
     }
@@ -351,8 +347,7 @@ fn measure(
             } else {
                 BoundaryRank::End
             });
-            node.internal_order_hint =
-                ctx.ports[border].map(|cross_key| OrderHint { rank: 0, cross_key });
+            node.internal_cross_key = ctx.ports[border];
             graph.nodes.push(node);
             dummies.push(Some(NodeId(index)));
         } else {
@@ -471,7 +466,7 @@ pub(super) fn level(
     // Compound assembly discards per-level `routed_crossings` and scores the stitched drawing
     // once at the compound level, so sublevels only need geometry (while still honoring any
     // editor hints inside `flat::run_packed`).
-    let drawing = if let Some(orders) = ctx.leaf_order
+    let mut drawing = if let Some(orders) = ctx.leaf_order
         && id < ctx.graph.groups.len()
         && ctx.hierarchy.levels[id]
             .items
@@ -490,6 +485,33 @@ pub(super) fn level(
             work,
         )?
     };
+    if id == ctx.graph.groups.len()
+        && let crate::WidthPolicy::FitWidth {
+            max_width,
+            fold_wide_ranks: true,
+            ..
+        } = ctx.options.width_policy
+        && drawing.bounds.width > max_width
+    {
+        let folded = work.capture_editor_choice(|work| {
+            flat::fold(
+                &graph,
+                ctx.options,
+                expanded,
+                max_width,
+                crate::LayoutDetail::Geometry,
+                work,
+            )
+        });
+        match folded {
+            Ok((Some(folded), editor_choice)) if folded.bounds.width < drawing.bounds.width => {
+                drawing = folded;
+                work.editor_choice |= editor_choice;
+            }
+            Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
     let mut edges = drawing.edges.into_iter();
     for wire in &mut wires {
         work.visit(1)?;

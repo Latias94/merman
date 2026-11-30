@@ -697,8 +697,8 @@ impl Sweep<'_> {
 
 #[derive(Clone, Copy, Debug)]
 struct Constraint {
-    from: u32,
     to: u32,
+    next: u32,
     gap: f64,
 }
 
@@ -706,7 +706,7 @@ struct Constraint {
 struct Compaction {
     edges: Vec<Constraint>,
     degree: Vec<u32>,
-    outgoing: Csr,
+    outgoing: Vec<u32>,
     topo: Vec<u32>,
     xs: Vec<f64>,
 }
@@ -726,14 +726,19 @@ fn compact_into(
     result: &mut Vec<f64>,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
+    const NO_EDGE: u32 = u32::MAX;
     let n = g.rank.len();
-    work.charge(n.checked_mul(4).ok_or(WorkError::ArithmeticOverflow)?)?;
+    work.charge(n.checked_mul(3).ok_or(WorkError::ArithmeticOverflow)?)?;
     clear_reserve(edges, n)?;
     clear_reserve(degree, n)?;
     degree.resize(n, 0);
+    clear_reserve(outgoing, n)?;
+    outgoing.resize(n, NO_EDGE);
     let sign = if right { -1.0 } else { 1.0 };
-    for row in &g.layers {
-        for pair in row.windows(2) {
+    // Prepending in reverse maintains rank order in each adjacency list and avoids
+    // rebuilding an offset table over the same constraints after emitting them.
+    for row in g.layers.iter().rev() {
+        for pair in row.windows(2).rev() {
             work.visit(1)?;
             if !same_lane(lanes, pair[0], pair[1]) {
                 continue;
@@ -741,17 +746,16 @@ fn compact_into(
             let (l, r) = (pair[0] as usize, pair[1] as usize);
             let (a, b) = if right { (r, l) } else { (l, r) };
             let gap = finite(ext[l].1 + ext[r].0 + sign * (blocks.shift[a] - blocks.shift[b]))?;
+            let from = blocks.root[a] as usize;
             let to = blocks.root[b];
-            edges.push(Constraint {
-                from: blocks.root[a],
-                to,
-                gap,
-            });
+            let next = std::mem::replace(&mut outgoing[from], edges.len() as u32);
+            edges.push(Constraint { to, next, gap });
             degree[to as usize] += 1;
         }
     }
-    outgoing.rebuild(n, edges.iter().map(|e| e.from), work)?;
     clear_reserve(topo, n)?;
+    clear_reserve(xs, n)?;
+    xs.resize(n, f64::NEG_INFINITY);
     let mut roots = 0;
     for (i, &root) in blocks.root.iter().enumerate() {
         work.visit(1)?;
@@ -759,24 +763,25 @@ fn compact_into(
             roots += 1;
             if degree[i] == 0 {
                 topo.push(root);
+                xs[i] = 0.0;
             }
         }
     }
-    clear_reserve(xs, n)?;
-    xs.resize(n, 0.0);
     let mut next = 0;
     while next < topo.len() {
-        let v = topo[next];
+        let v = topo[next] as usize;
         work.visit(1)?;
-        for &e in outgoing.at(v) {
+        let mut edge = outgoing[v];
+        while edge != NO_EDGE {
             work.visit(1)?;
-            let edge = edges[e as usize];
-            let w = edge.to as usize;
-            xs[w] = xs[w].max(finite(xs[v as usize] + edge.gap)?);
+            let constraint = edges[edge as usize];
+            let w = constraint.to as usize;
+            xs[w] = xs[w].max(finite(xs[v] + constraint.gap)?);
             degree[w] -= 1;
             if degree[w] == 0 {
-                topo.push(edge.to);
+                topo.push(constraint.to);
             }
+            edge = constraint.next;
         }
         next += 1;
     }
@@ -787,14 +792,17 @@ fn compact_into(
     }
     for &v in topo.iter().rev() {
         work.visit(1)?;
+        let v = v as usize;
         let mut limit = f64::INFINITY;
-        for &e in outgoing.at(v) {
+        let mut edge = outgoing[v];
+        while edge != NO_EDGE {
             work.visit(1)?;
-            let edge = edges[e as usize];
-            limit = limit.min(finite(xs[edge.to as usize] - edge.gap)?);
+            let constraint = edges[edge as usize];
+            limit = limit.min(finite(xs[constraint.to as usize] - constraint.gap)?);
+            edge = constraint.next;
         }
         if limit.is_finite() {
-            xs[v as usize] = xs[v as usize].max(limit);
+            xs[v] = xs[v].max(limit);
         }
     }
     clear_reserve(result, n)?;
@@ -879,7 +887,7 @@ impl PositionScratch {
             + capacity_bytes(&self.blocks.shift)
             + capacity_bytes(&self.compaction.edges)
             + capacity_bytes(&self.compaction.degree)
-            + csr(&self.compaction.outgoing)
+            + capacity_bytes(&self.compaction.outgoing)
             + capacity_bytes(&self.compaction.topo)
             + capacity_bytes(&self.compaction.xs)
             + self.alternatives.iter().map(capacity_bytes).sum::<usize>()

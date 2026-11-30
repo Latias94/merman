@@ -272,24 +272,29 @@ fn aspect_measure(
     Ok((area, widest))
 }
 
+fn aspect_cross_limit(area: f64, target_ratio: f64, vertical: bool) -> f64 {
+    let [scale, ratio] = [area.sqrt(), target_ratio.sqrt()];
+    if vertical {
+        scale / ratio
+    } else {
+        scale * ratio
+    }
+}
+
 fn aspect_shelves(
     tiles: &[Tile],
     gap: f64,
     limit: f64,
     vertical: bool,
-    log_cross_ratio: f64,
+    root_ratio: f64,
     work: &mut Work<'_>,
 ) -> LayoutResult<Placement> {
     let wrap = shelves(tiles, gap, limit, vertical, work)?;
     let strip = shelves(tiles, gap, f64::INFINITY, vertical, work)?;
     let error = |s: Size| {
-        let (w, h) = if vertical {
-            (s.height, s.width)
-        } else {
-            (s.width, s.height)
-        };
+        let (w, h) = (s.width / root_ratio, s.height * root_ratio);
         if w > 0.0 && h > 0.0 {
-            ((w / h).ln() - log_cross_ratio).abs()
+            w.max(h) / w.min(h)
         } else {
             f64::INFINITY
         }
@@ -312,11 +317,15 @@ pub(super) fn assemble(
     let horizontal = matches!(graph.direction, Direction::Left | Direction::Right);
     let (positions, bounds) = match options.packing {
         PackingPolicy::Strip => shelves(&tiles, gap, f64::INFINITY, horizontal, work)?,
-        PackingPolicy::FitWidth { max_width } => shelves(&tiles, gap, max_width, false, work)?,
+        PackingPolicy::FitWidth { max_width } => skyline::fit_width(&tiles, gap, max_width, work)?,
         PackingPolicy::AspectTargeted { target_ratio } => {
             let (area, widest) = aspect_measure(&tiles, gap, horizontal, work)?;
-            let limit = (area * target_ratio).sqrt().max(widest);
-            aspect_shelves(&tiles, gap, limit, horizontal, target_ratio.ln(), work)?
+            let root = target_ratio.sqrt();
+            let limit = (area.sqrt() * root).max(widest);
+            // AspectTargeted is specified across the flow. Score the corresponding
+            // physical width-to-height ratio when the shelf runs vertically.
+            let physical = if horizontal { root.recip() } else { root };
+            aspect_shelves(&tiles, gap, limit, horizontal, physical, work)?
         }
         PackingPolicy::BalancedAspect { target_ratio } => {
             skyline::balanced(&tiles, gap, target_ratio, horizontal, work)?

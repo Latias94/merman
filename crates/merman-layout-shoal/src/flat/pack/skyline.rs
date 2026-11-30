@@ -1,4 +1,7 @@
-use super::{Placement, Tile, aspect_measure, aspect_shelves, reserve_zero_extent, shelves};
+use super::{
+    Placement, Tile, aspect_cross_limit, aspect_measure, aspect_shelves, reserve_zero_extent,
+    shelves,
+};
 use crate::work::{LayoutResult, Work, reserved};
 use crate::{Point, Size};
 use std::collections::VecDeque;
@@ -19,33 +22,22 @@ pub(super) fn balanced(
     }
 
     let (area, widest) = aspect_measure(tiles, gap, vertical, work)?;
-    let half_log_target = target_ratio.ln() * 0.5;
-    let half_log_cross = if vertical {
-        -half_log_target
-    } else {
-        half_log_target
-    };
-    let estimate = area.sqrt() * half_log_cross.exp();
-    let mut best = aspect_shelves(
-        tiles,
-        gap,
-        estimate.max(widest),
-        vertical,
-        2.0 * half_log_cross,
-        work,
-    )?;
+    let estimate = aspect_cross_limit(area, target_ratio, vertical);
+    let root_ratio = target_ratio.sqrt();
+    let mut best = aspect_shelves(tiles, gap, estimate.max(widest), vertical, root_ratio, work)?;
     if tiles.len() > MAX_SPAN_VISITS || !estimate.is_finite() {
         return Ok(best);
     }
 
     // Minimize the enclosing rectangle at the requested aspect, then the occupied area.
-    // Compare in log space to keep very large or small drawings representable.
     let score = |s: Size| {
-        let (w, h) = (s.width.ln(), s.height.ln());
-        if !w.is_finite() || !h.is_finite() {
+        if s.width <= 0.0 || s.height <= 0.0 {
             return (f64::INFINITY, f64::INFINITY);
         }
-        ((w - half_log_target).max(h + half_log_target), w + h)
+        (
+            (s.width / root_ratio).max(s.height * root_ratio),
+            s.width * s.height,
+        )
     };
     let mut best_score = score(best.1);
     let mut previous_limit = -1.0;
@@ -64,6 +56,23 @@ pub(super) fn balanced(
         }
     }
     Ok(best)
+}
+
+pub(super) fn fit_width(
+    tiles: &[Tile],
+    gap: f64,
+    limit: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<Placement> {
+    let rows = shelves(tiles, gap, limit, false, work)?;
+    if tiles.len() >= 3
+        && let Some(packed) = place(tiles, gap, limit, false, work)?
+        && packed.1.height < rows.1.height
+        && packed.1.width <= rows.1.width.max(limit)
+    {
+        return Ok(packed);
+    }
+    Ok(rows)
 }
 
 /// A span begins at the preceding end, with a final zero-depth span extending to infinity.

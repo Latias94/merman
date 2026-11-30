@@ -118,7 +118,7 @@ pub(crate) struct LanePlacement<'a> {
 // insets or coordinates are assigned. Compare them exactly before reusing an order.
 #[derive(PartialEq)]
 struct OrderInput {
-    nodes: Vec<(u32, Option<crate::OrderHint>, i8)>,
+    nodes: Vec<(u32, Option<f64>, i8)>,
     ranks: Vec<u32>,
     layer_count: usize,
     widths: Vec<f64>,
@@ -159,7 +159,7 @@ impl OrderInput {
         input.nodes.extend(
             c.nodes
                 .iter()
-                .map(|node| (node.seq, node.effective_order_hint(), node.pin)),
+                .map(|node| (node.seq, node.effective_cross_key(), node.pin)),
         );
         // Expansion inserts vertices in index order in each rank, including empty ranks.
         input.ranks.extend_from_slice(&g.rank);

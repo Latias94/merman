@@ -635,6 +635,21 @@ fn competing_boundary_ports_do_not_block_an_uncontested_alignment() {
 }
 
 #[test]
+fn inner_boundary_ports_keep_the_shell_pitch_when_almost_aligned() {
+    let mut case = Case::new(6, &[&[0, 1, 2], &[3, 4, 5]], &[&[0, 3], &[1, 4], &[2, 5]]);
+    case.g.kind[..3].fill(Kind::StartPort);
+    case.g.width[..3].fill(0.);
+    case.options.spacing.min_port_pitch = 8.;
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut scratch = GeometryScratch::default();
+    let mut geometry = case.geom(&[10., 20., 30., 20., 21., 90.], &mut scratch, &mut work);
+    align_ports(&mut geometry, &mut RowScratch::default(), &mut work).unwrap();
+    assert!(geometry.data.x[1] - geometry.data.x[0] >= 8.);
+    assert_eq!(geometry.data.x[2], 90.);
+}
+
+#[test]
 fn orthogonal_bare_ranks_do_not_spread_a_short_shift_into_multiple_jogs() {
     let mut case = Case::new(2, &[&[0], &[2], &[3], &[4], &[1]], &[&[0, 2, 3, 4, 1]]);
     case.options.routing = RoutingStyle::Orthogonal;
