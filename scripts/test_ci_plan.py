@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
-import textwrap
+import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -18,6 +18,8 @@ from unittest.mock import patch
 try:
     import scripts.ci_plan as ci_plan_module
     from scripts.ci_plan import (
+        FUZZ_TARGET_GROUPS,
+        LANE_NAMES,
         OWNER_NAMES,
         GateError,
         main,
@@ -27,12 +29,15 @@ try:
         parse_name_status_z,
         plan_all,
         plan_changes,
+        plan_push_full,
         plan_repository_diff,
         plan_selected,
     )
 except ModuleNotFoundError:
     import ci_plan as ci_plan_module
     from ci_plan import (
+        FUZZ_TARGET_GROUPS,
+        LANE_NAMES,
         OWNER_NAMES,
         GateError,
         main,
@@ -42,6 +47,7 @@ except ModuleNotFoundError:
         parse_name_status_z,
         plan_all,
         plan_changes,
+        plan_push_full,
         plan_repository_diff,
         plan_selected,
     )
@@ -125,8 +131,7 @@ class PlannerTests(unittest.TestCase):
 
     def test_sdk_paths_select_existing_native_security_and_workflow_owners(self) -> None:
         fixtures = {
-            "crates/merman-wasi/src/lib.rs": {"core", "fuzz", "hygiene", "platform", "security"},
-            "distribution/sdk/README.md": {"core", "hygiene", "platform", "security"},
+            "crates/merman-wasi/src/lib.rs": {"core", "hygiene", "platform", "security"},
             "distribution/sdk/cmake/merman-config.cmake": {"core", "hygiene", "platform", "security"},
             "scripts/sdk_archive.py": {"core", "hygiene", "platform", "security"},
             "scripts/test_sdk_archive.py": {"core", "hygiene", "platform", "security"},
@@ -143,7 +148,6 @@ class PlannerTests(unittest.TestCase):
             "scripts/release_preflight_evidence.py": {"hygiene", "workflow"},
             "scripts/test_release_preflight_evidence.py": {"hygiene", "workflow"},
             "platforms/wasi/smoke.py": {"core", "hygiene", "platform", "security"},
-            "platforms/wasi/README.md": {"core", "hygiene", "platform", "security"},
         }
         for path, expected in fixtures.items():
             with self.subTest(path=path):
@@ -153,12 +157,11 @@ class PlannerTests(unittest.TestCase):
                 self.assertEqual({name for name, enabled in plan["owners"].items() if enabled}, expected)
 
     def test_cli_distribution_changes_select_cli_without_unrelated_owners(self) -> None:
-        for path in (
-            "distribution/container/Dockerfile",
-            "distribution/github-action/install.mjs",
-            "distribution/github-action/README.md",
-            "scripts/linux_binary_compatibility.py",
-            "scripts/test_linux_binary_compatibility.py",
+        for path, expect_action in (
+            ("distribution/container/Dockerfile", False),
+            ("distribution/github-action/install.mjs", True),
+            ("scripts/linux_binary_compatibility.py", False),
+            ("scripts/test_linux_binary_compatibility.py", False),
         ):
             with self.subTest(path=path):
                 plan = plan_changes(
@@ -171,10 +174,11 @@ class PlannerTests(unittest.TestCase):
                     {name for name, enabled in plan["owners"].items() if enabled},
                     {"cli", "hygiene"},
                 )
+                self.assertEqual(plan["lanes"]["github_action"], expect_action)
                 self.assertFalse(plan["svg_parity"])
 
     def test_arch_packaging_has_a_separate_owner_from_cli_builds(self) -> None:
-        for path in ("distribution/arch/PKGBUILD", "distribution/arch/.SRCINFO", "distribution/arch/README.md"):
+        for path in ("distribution/arch/PKGBUILD", "distribution/arch/.SRCINFO"):
             with self.subTest(path=path):
                 plan = plan_changes(
                     parse_name_status_z(f"M\0{path}\0".encode()),
@@ -193,6 +197,8 @@ class PlannerTests(unittest.TestCase):
         self.assertFalse(plan["fallback"])
         self.assertEqual(plan["owners"], {name: False for name in OWNER_NAMES})
         self.assertFalse(plan["svg_parity"])
+        self.assertEqual(plan["lanes"], {name: False for name in LANE_NAMES})
+        self.assertEqual(plan["fuzz_targets"], [])
 
     def test_docs_only_change_selects_hygiene_without_expensive_owners(self) -> None:
         plan = plan_changes(
@@ -207,18 +213,33 @@ class PlannerTests(unittest.TestCase):
         self.assertFalse(plan["owners"]["web"])
         self.assertFalse(plan["svg_parity"])
 
-    def test_package_readmes_and_changelogs_select_their_surface_owners(self) -> None:
-        expected = {
-            "crates/merman-analysis/README.md": {"hygiene"},
-            "distribution/typst/merman/README.md": {"hygiene", "typst"},
-            "platforms/flutter/README.md": {"hygiene", "platform"},
-            "platforms/node/CHANGELOG.md": {"hygiene", "node"},
-            "platforms/python/merman/CHANGELOG.md": {"hygiene", "python"},
-            "platforms/web/packages/full/README.md": {"hygiene", "web"},
-            "distribution/tree-sitter-mermaid/README.md": {"grammar", "hygiene"},
-            "tools/vscode-extension/CHANGELOG.md": {"hygiene", "vscode"},
-        }
-        for path, expected_owners in expected.items():
+    def test_non_runtime_docs_and_metadata_route_only_to_hygiene(self) -> None:
+        for path in (
+            ".gitignore",
+            ".gitattributes",
+            ".github/CODEOWNERS",
+            ".github/pull_request_template.md",
+            ".github/ISSUE_TEMPLATE/bug_report.yml",
+            ".agents/skills/author-merman-changelog/SKILL.md",
+            "README.md",
+            "CHANGELOG.md",
+            "crates/merman-analysis/README.md",
+            "crates/merman-elk-layered/MERMAID_12_3_DELTA.md",
+            "distribution/arch/README.md",
+            "distribution/github-action/README.md",
+            "distribution/sdk/README.md",
+            "distribution/typst/merman/README.md",
+            "distribution/tree-sitter-mermaid/README.md",
+            "platforms/flutter/README.md",
+            "platforms/node/CHANGELOG.md",
+            "platforms/python/merman/CHANGELOG.md",
+            "platforms/python/merman/.gitignore",
+            "platforms/wasi/README.md",
+            "platforms/web/packages/full/README.md",
+            "tools/vscode-extension/CHANGELOG.md",
+            "tools/debug/eventmodeling_text_cascade.mjs",
+            "tools/publish.py",
+        ):
             with self.subTest(path=path):
                 plan = plan_changes(
                     parse_name_status_z(f"M\0{path}\0".encode()),
@@ -229,9 +250,10 @@ class PlannerTests(unittest.TestCase):
                 self.assertFalse(plan["fallback"])
                 self.assertEqual(
                     {name for name, enabled in plan["owners"].items() if enabled},
-                    expected_owners,
+                    {"hygiene"},
                 )
                 self.assertFalse(plan["svg_parity"])
+                self.assertEqual(plan["lanes"], {name: False for name in LANE_NAMES})
 
     def test_renderer_change_selects_core_and_fuzz_without_unrelated_owners(self) -> None:
         plan = plan_changes(
@@ -792,6 +814,7 @@ class PlannerTests(unittest.TestCase):
             },
             "playground/editor-artifact-receipt-v2.json": {
                 "hygiene",
+                "npm",
                 "web",
             },
             "platforms/web/src/generated/resource-contract.ts": {
@@ -859,12 +882,6 @@ class PlannerTests(unittest.TestCase):
             "contracts/abi/merman-v4.json",
             "distribution/typst/unclassified.txt",
             "scripts/ci_plan.py",
-            "scripts/test_ci_plan.py",
-            "scripts/collect_release_facts.py",
-            "scripts/renderer_fork_consumer.py",
-            "scripts/test_renderer_fork_consumer.py",
-            "scripts/verify-release-recovery.py",
-            "scripts/test_verify_release_recovery.py",
             "scripts/new_unclassified_owner.py",
             "scripts/verify_cli_new_tool.py",
             "scripts/generate-npm-license-unclassified.mjs",
@@ -887,6 +904,152 @@ class PlannerTests(unittest.TestCase):
                 self.assertTrue(plan["fallback"])
                 self.assertEqual(plan["owners"], {name: True for name in OWNER_NAMES})
                 self.assertTrue(plan["svg_parity"])
+                self.assertEqual(plan["lanes"], {name: True for name in LANE_NAMES})
+                self.assertEqual(plan["fuzz_targets"], list(FUZZ_TARGET_GROUPS))
+
+    def test_scoped_workflows_and_single_surface_configs_avoid_fallback(self) -> None:
+        cases = {
+            ".github/workflows/arch-package.yml": ({"arch", "hygiene", "workflow"}, set()),
+            ".github/workflows/cli-distribution.yml": ({"cli", "hygiene", "workflow"}, {"github_action"}),
+            ".github/workflows/fuzz.yml": ({"fuzz", "hygiene", "workflow"}, set()),
+            ".github/workflows/security-audit.yml": ({"hygiene", "security", "workflow"}, set()),
+            ".github/workflows/release-apple.yml": ({"hygiene", "workflow"}, set()),
+            ".github/actionlint.yaml": ({"hygiene", "workflow"}, set()),
+            "scripts/test_ci_plan.py": ({"hygiene", "workflow"}, set()),
+            "scripts/test_ci_workflows.py": ({"hygiene", "workflow"}, set()),
+            "Package.swift": ({"hygiene", "platform"}, set()),
+            "dist-workspace.toml": ({"cli", "hygiene"}, set()),
+            "deny.toml": ({"hygiene", "security"}, set()),
+            "LICENSE-MIT": ({"hygiene", "security"}, set()),
+            "tools/mermaid-cli/parser-oracle.mjs": ({"core", "hygiene", "npm", "performance"}, {"parser_diff"}),
+        }
+        for path, (expected_owners, expected_lanes) in cases.items():
+            with self.subTest(path=path):
+                plan = plan_changes(
+                    parse_name_status_z(f"M\0{path}\0".encode()),
+                    base="a" * 40,
+                    head="b" * 40,
+                )
+                self.assertFalse(plan["fallback"])
+                self.assertEqual(
+                    {name for name, enabled in plan["owners"].items() if enabled},
+                    expected_owners,
+                )
+                self.assertEqual(
+                    {name for name, enabled in plan["lanes"].items() if enabled},
+                    expected_lanes,
+                )
+
+    def test_every_workspace_member_has_an_explicit_non_fallback_rule(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        members = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
+        for member in members:
+            with self.subTest(member=member):
+                plan = plan_changes(
+                    parse_name_status_z(f"M\0{member}/src/lib.rs\0".encode()),
+                    base="a" * 40,
+                    head="b" * 40,
+                )
+                self.assertFalse(plan["fallback"], f"workspace member {member} fell back to all owners")
+                _validate_plan(plan)
+
+    def test_pr_sub_lanes_and_fuzz_target_groups_stay_tight(self) -> None:
+        # Pure-Rust render + Shoal PR (like PR #437): Linux build-test, shoal-stress, svg-parity (no parser_diff), 3 fuzz groups.
+        plan = plan_changes(
+            parse_name_status_z(
+                b"M\0crates/merman-render-core/src/math/prepared.rs\0"
+                b"M\0crates/merman-layout-shoal/src/flat/lanes.rs\0"
+            ),
+            base="a" * 40,
+            head="b" * 40,
+        )
+        self.assertEqual({k for k, v in plan["owners"].items() if v}, {"core", "fuzz", "hygiene"})
+        self.assertTrue(plan["svg_parity"])
+        self.assertEqual({k for k, v in plan["lanes"].items() if v}, {"shoal_stress"})
+        self.assertEqual(plan["fuzz_targets"], ["ffi", "render", "svg"])
+
+        # Same diff in merge_group enables host_matrix, feature_matrix, and theme_contracts.
+        mg = plan_changes(
+            parse_name_status_z(
+                b"M\0crates/merman-render-core/src/math/prepared.rs\0"
+                b"M\0crates/merman-layout-shoal/src/flat/lanes.rs\0"
+            ),
+            base="a" * 40,
+            head="b" * 40,
+            merge_group=True,
+        )
+        self.assertEqual(
+            {k for k, v in mg["lanes"].items() if v},
+            {"feature_matrix", "host_matrix", "shoal_stress", "theme_contracts"},
+        )
+        _validate_plan(mg)
+
+        # Parser change enables parser_diff and parse/render/ffi fuzz groups (not tree-sitter).
+        parser_plan = plan_changes(
+            parse_name_status_z(b"M\0crates/merman-core-flow/src/flowchart/source.rs\0"),
+            base="a" * 40,
+            head="b" * 40,
+        )
+        self.assertTrue(parser_plan["svg_parity"])
+        self.assertTrue(parser_plan["lanes"]["parser_diff"])
+        self.assertFalse(parser_plan["lanes"]["host_matrix"])
+        self.assertEqual(parser_plan["fuzz_targets"], ["ffi", "parse", "render"])
+
+        # Host-sensitive crate enables host_matrix.
+        vendor_plan = plan_changes(
+            parse_name_status_z(b"M\0vendor/krilla/src/graphics/image.rs\0"),
+            base="a" * 40,
+            head="b" * 40,
+        )
+        self.assertEqual({k for k, v in vendor_plan["owners"].items() if v}, {"cli", "core", "hygiene"})
+        self.assertTrue(vendor_plan["lanes"]["host_matrix"])
+
+    def test_push_full_keeps_all_live_owners_and_gates_external_release_snapshots_by_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            subprocess.run(["git", "-C", repo, "config", "user.name", "CI Test"], check=True)
+            subprocess.run(["git", "-C", repo, "config", "user.email", "ci@example.invalid"], check=True)
+            (repo / "docs").mkdir()
+            (repo / "docs/README.md").write_text("v1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", repo, "add", "."], check=True)
+            subprocess.run(["git", "-C", repo, "commit", "-qm", "c1"], check=True)
+            c1 = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+
+            (repo / "docs/README.md").write_text("v2\n", encoding="utf-8")
+            subprocess.run(["git", "-C", repo, "add", "."], check=True)
+            subprocess.run(["git", "-C", repo, "commit", "-qm", "c2"], check=True)
+            c2 = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+
+            plan = plan_push_full(repo, base=c1, head=c2, reason="main push full lifecycle")
+            _validate_plan(plan)
+            self.assertEqual(
+                {k for k, v in plan["owners"].items() if v},
+                set(OWNER_NAMES) - {"arch"},
+            )
+            self.assertFalse(plan["lanes"]["github_action"])
+            self.assertTrue(plan["lanes"]["host_matrix"])
+            self.assertEqual(plan["fuzz_targets"], list(FUZZ_TARGET_GROUPS))
+
+            # Touching arch + github-action enables both on push.
+            (repo / "distribution/arch").mkdir(parents=True)
+            (repo / "distribution/arch/PKGBUILD").write_text("pkgver=0.11.0\n", encoding="utf-8")
+            (repo / "distribution/github-action").mkdir(parents=True)
+            (repo / "distribution/github-action/install.mjs").write_text("// ok\n", encoding="utf-8")
+            subprocess.run(["git", "-C", repo, "add", "."], check=True)
+            subprocess.run(["git", "-C", repo, "commit", "-qm", "c3"], check=True)
+            c3 = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+
+            both = plan_push_full(repo, base=c2, head=c3, reason="main push full lifecycle")
+            _validate_plan(both)
+            self.assertTrue(both["owners"]["arch"])
+            self.assertTrue(both["lanes"]["github_action"])
+
+            # Zero base OID fails closed to including arch and github_action.
+            initial = plan_push_full(repo, base="0" * 40, head=c3, reason="initial push")
+            _validate_plan(initial)
+            self.assertTrue(initial["owners"]["arch"])
+            self.assertTrue(initial["lanes"]["github_action"])
 
     def test_rename_classifies_both_old_and_new_paths(self) -> None:
         plan = plan_changes(
@@ -1097,501 +1260,6 @@ class PlannerTests(unittest.TestCase):
             )
 
 
-class TreeSitterWindowsWorkflowTests(unittest.TestCase):
-    def test_development_file_setup_is_bounded_and_separate_from_compilation(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        root = Path(__file__).resolve().parents[1]
-        workflow = (root / ".github/workflows/tree-sitter-mermaid.yml").read_text(encoding="utf-8")
-        windows = workflow_job(workflow, "generation-windows")
-        setup = windows.split("- name: Prepare Windows Node.js development files\n", 1)[1].split(
-            "\n      - ", 1
-        )[0]
-        build = windows.split("- name: Verify Windows native binding\n", 1)[1]
-        for step in (setup, build):
-            self.assertIn(
-                "npm_package_config_node_gyp_devdir: ${{ runner.temp }}/tree-sitter-node-gyp",
-                step,
-            )
-        self.assertIn("timeout-minutes: 10", setup)
-        self.assertIn("shell: pwsh", setup)
-        self.assertIn("working-directory: distribution/tree-sitter-mermaid", setup)
-        self.assertIn("node node_modules/node-gyp/bin/node-gyp.js install --ensure", setup)
-        self.assertIn("$PSNativeCommandUseErrorActionPreference = $false", setup)
-        self.assertIn("$maxAttempts = 3", setup)
-        self.assertIn("$attempt -le $maxAttempts", setup)
-        self.assertIn("if ($exitCode -eq 0) { exit 0 }", setup)
-        self.assertIn("if ($attempt -eq $maxAttempts) { exit $exitCode }", setup)
-        self.assertIn("Start-Sleep -Seconds (5 * $attempt)", setup)
-        self.assertNotIn("rebuild", setup)
-        self.assertNotIn("build:node", setup)
-        self.assertNotIn("continue-on-error", windows)
-        self.assertLess(windows.index("Prepare Windows Node.js"), windows.index("Verify Windows native binding"))
-
-    def test_native_build_remains_single_attempt_and_uses_configured_python(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        root = Path(__file__).resolve().parents[1]
-        workflow = (root / ".github/workflows/tree-sitter-mermaid.yml").read_text(encoding="utf-8")
-        windows = workflow_job(workflow, "generation-windows")
-        python = windows.split("- name: Install Python\n", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("id: python", python)
-        self.assertIn('python-version: "3.15.2"', python)
-        build = windows.split("- name: Verify Windows native binding\n", 1)[1]
-        self.assertIn("NODE_GYP_FORCE_PYTHON: ${{ steps.python.outputs.python-path }}", build)
-        command = "npm run build:node --prefix distribution/tree-sitter-mermaid"
-        self.assertEqual(build.split("        run: ", 1)[1].strip(), command)
-        self.assertEqual(windows.count(command), 1)
-        for command in ("npm run check:generated", "npm run test:generation-script"):
-            self.assertIn(command, windows)
-
-
-class ParserSourceWorkflowTests(unittest.TestCase):
-    def test_selected_parser_checkout_consumes_validated_lock_outputs(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        root = Path(__file__).resolve().parents[1]
-        selected = json.loads(
-            (root / "tools/upstreams/REPOS.lock.json").read_text(encoding="utf-8")
-        )["repos"]["mermaid"]
-        cases = [
-            (selected["commit"], selected["path"], True),
-            ("a" * 40, "repo-ref/mermaid", True),
-            ("b" * 40, "repo-ref/selected/mermaid-99.0.1", True),
-            ("invalid-commit", "repo-ref/mermaid", False),
-        ]
-        cases.extend(("a" * 40, path, False) for path in (
-            None,
-            "",
-            "repo-ref",
-            "repo-ref/",
-            "other/mermaid",
-            "/repo-ref/mermaid",
-            "C:/repo-ref/mermaid",
-            "repo-ref/../outside",
-            "repo-ref/mermaid/../../outside",
-            "repo-ref/mermaid/..",
-            "repo-ref/./mermaid",
-            "repo-ref//mermaid",
-            "repo-ref/mermaid\npath=../outside",
-            "repo-ref/mermaid\rpath=../outside",
-            "repo-ref\\mermaid",
-            "repo-ref/mermaid\\..\\outside",
-        ))
-        for filename, owner in (("ci.yml", "svg-parity"), ("fuzz.yml", "parser-differential")):
-            job = workflow_job(
-                (root / ".github/workflows" / filename).read_text(encoding="utf-8"), owner,
-            )
-            producer = job.split("        id: parser-source\n", 1)[1].split("\n      - ", 1)[0]
-            self.assertIn("        shell: python\n", producer)
-            command = textwrap.dedent(producer.split("        run: |\n", 1)[1])
-            checkout_marker = "      - name: Checkout selected Mermaid parser source\n"
-            checkout = job.split(checkout_marker, 1)[1].split("\n      - ", 1)[0]
-            self.assertIn("        uses: actions/checkout@", checkout)
-            self.assertIn("          repository: mermaid-js/mermaid\n", checkout)
-            self.assertIn("          ref: ${{ steps.parser-source.outputs.commit }}\n", checkout)
-            self.assertIn("          path: ${{ steps.parser-source.outputs.path }}\n", checkout)
-            self.assertIn("          persist-credentials: false\n", checkout)
-            self.assertLess(job.index("        id: parser-source\n"), job.index(checkout_marker))
-            for commit, path, valid in cases:
-                with self.subTest(workflow=filename, commit=commit, path=path), tempfile.TemporaryDirectory() as temporary:
-                    temporary_root = Path(temporary)
-                    lock = temporary_root / "tools/upstreams/REPOS.lock.json"
-                    lock.parent.mkdir(parents=True)
-                    lock.write_text(
-                        json.dumps({"repos": {"mermaid": {"commit": commit, "path": path}}}),
-                        encoding="utf-8",
-                    )
-                    output = temporary_root / "output"
-                    result = subprocess.run(
-                        [sys.executable, "-c", command], cwd=temporary_root,
-                        env=dict(os.environ, GITHUB_OUTPUT=str(output)),
-                        capture_output=True, text=True,
-                    )
-                    if valid:
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(
-                            output.read_text(encoding="utf-8"), f"commit={commit}\npath={path}\n",
-                        )
-                    else:
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertFalse(output.exists())
-
-
-class WorkflowFontDependenciesTests(unittest.TestCase):
-    def test_offline_artifact_closure_owners_prefetch_locked_dependencies(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        root = Path(__file__).resolve().parents[1]
-        cases = (
-            ("ci.yml", "typst-package"),
-            ("ci.yml", "typst-package-compat"),
-            ("release-crates.yml", "typst-owner-preflight"),
-            ("release-preflight.yml", "versions-and-packages"),
-            ("security-audit.yml", "cargo-dependency-policy"),
-        )
-        # Metadata also loads packages outside its filtered platform's selected tree.
-        fetch = "run: cargo fetch --locked\n"
-        for filename, job_name in cases:
-            with self.subTest(workflow=filename, job=job_name):
-                workflow = (root / ".github/workflows" / filename).read_text(encoding="utf-8")
-                job = workflow_job(workflow, job_name)
-                self.assertIn(fetch, job)
-                self.assertLess(
-                    job.index(fetch), job.index("scripts/verify_artifact_dependency_closures.py")
-                )
-
-    def test_performance_paths_include_shared_model_markup_and_render_sources(self) -> None:
-        workflow = (
-            Path(__file__).resolve().parents[1] / ".github/workflows/performance.yml"
-        ).read_text(encoding="utf-8")
-        paths = workflow.split("    paths:\n", 1)[1].split("  schedule:", 1)[0]
-        for root in (
-            "merman-core-flow", "merman-core-graph", "merman-core-sequence", "merman-core-structured",
-            "merman-model", "merman-markup",
-            "merman-render-charts", "merman-render-core", "merman-render-flow",
-            "merman-render-graph", "merman-render-sequence", "merman-render-structured",
-        ):
-            self.assertIn(f'      - "crates/{root}/**"', paths)
-
-    def test_manual_full_owner_verification_is_explicit_and_opt_in(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        dispatch = ci.split("  workflow_dispatch:\n", 1)[1].split("\npermissions:", 1)[0]
-        self.assertIn("all_owners:", dispatch)
-        self.assertIn("type: boolean", dispatch)
-        self.assertIn("default: false", dispatch)
-        planner = workflow_job(ci, "ci-plan")
-        self.assertIn("ALL_OWNERS: ${{ inputs.all_owners || false }}", planner)
-        manual = planner.split("schedule|workflow_dispatch)", 1)[1].split(";;", 1)[0]
-        self.assertIn('if [[ "$EVENT_NAME" == workflow_dispatch && "$ALL_OWNERS" == true ]]; then', manual)
-        self.assertIn('--select-all --reason "manual full owner verification"', manual)
-        self.assertIn('else\n                extra=(--select-owner core --select-svg-parity', manual)
-        hygiene = workflow_job(ci, "hygiene")
-        source_check = hygiene.split("- name: Check whitespace (manual or scheduled source)", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'", source_check)
-        self.assertIn("git show --check --format= --no-renames HEAD", source_check)
-        diff_check = hygiene.split("- name: Check whitespace (pull request or merge queue)", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("github.event_name == 'pull_request' || github.event_name == 'merge_group'", diff_check)
-
-    def test_arch_uses_the_installation_contract_shipped_with_its_stable_source(self) -> None:
-        root = Path(__file__).resolve().parents[1]
-        arch = (root / ".github/workflows/arch-package.yml").read_text(encoding="utf-8")
-        self.assertIn("python src/merman-0.9.0/scripts/verify_cli_installation.py", arch)
-        self.assertIn("--contract-root src/merman-0.9.0", arch)
-        self.assertNotIn("python /workspace/scripts/verify_cli_installation.py", arch)
-        remove_exclusions = 'sed -i "/^[[:space:]]*NoExtract[[:space:]]*=/d" /etc/pacman.conf'
-        self.assertIn(remove_exclusions, arch)
-        self.assertLess(arch.index(remove_exclusions), arch.index("pacman -U"))
-        self.assertLess(arch.index("pacman -U"), arch.index("pacman -Ql merman-cli"))
-
-    def test_node_builds_and_svg_parity_have_independent_ci_owners(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        core = workflow_job(workflow, "build-test")
-        node = workflow_job(workflow, "node-contracts")
-        svg = workflow_job(workflow, "svg-parity")
-        gate = workflow_job(workflow, "pr-gate")
-        self.assertNotIn("build-candidate.mjs", core)
-        self.assertNotIn("compare-all-svgs", core)
-        self.assertNotIn("oracle:root-viewport", core)
-        self.assertIn("--candidate node-wasm", node)
-        self.assertIn("--candidate napi", node)
-        self.assertNotIn("github.event_name != 'push'", node)
-        self.assertIn("--dom-modes structure,parity,parity-root", svg)
-        self.assertIn("oracle:root-viewport", svg)
-        self.assertIn('PUPPETEER_SKIP_DOWNLOAD: "true"', svg)
-        self.assertLess(svg.index("verify-mermaid-reference"), svg.index("working-directory: tools/mermaid-cli"))
-        self.assertLess(svg.index("working-directory: tools/mermaid-cli"), svg.index("compare-all-svgs"))
-        self.assertIn("needs: ci-plan", svg)
-        self.assertIn('"svg-parity":{"owner":"core"', gate)
-        self.assertIn("needs.ci-plan.outputs.svg_parity == 'true'", gate)
-
-    def test_feature_and_theme_lanes_remain_required_core_results(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        core = workflow_job(ci, "build-test")
-        feature = workflow_job(ci, "feature-contracts")
-        theme = workflow_job(ci, "theme-contracts")
-        gate = workflow_job(ci, "pr-gate")
-        for name, job in (("feature-contracts", feature), ("theme-contracts", theme)):
-            with self.subTest(job=name):
-                self.assertIn("needs: ci-plan", job)
-                self.assertIn("if: ${{ needs.ci-plan.outputs.core == 'true' }}", job)
-                self.assertNotIn("needs: build-test", job)
-                self.assertNotIn("continue-on-error", job)
-                self.assertIn(f"      - {name}\n", gate)
-                self.assertIn(
-                    f'"{name}":{{"owner":"core","required":true,"result":"${{{{ needs.{name}.result }}}}"}}',
-                    gate,
-                )
-
-        # Generated checks retain their materialized DOMPurify/Node bootstrap.
-        self.assertIn("verify-generated", core)
-        self.assertNotIn("verify-feature-matrix", core)
-        self.assertIn("verify-feature-matrix", feature)
-        self.assertIn("aarch64-linux-android wasm32-unknown-unknown", feature)
-        self.assertIn("--test rustdoc_cli", core)
-        self.assertIn("Test Rustdoc family subsets", feature)
-        self.assertIn("Test representative ASCII public contracts", feature)
-        self.assertIn(
-            "--features diagram-flowchart,layout-dagre,png,platform-system-font-default --test native_fonts_contract",
-            core,
-        )
-        self.assertIn(
-            "--test platform_font_context ${{ runner.os == 'macOS' && '--lib --test fallback_shaping' || "
-            "runner.os == 'Windows' && '--lib' || '' }} --run-ignored only",
-            core,
-        )
-        fontconfig = core.split("- name: Test automatic Fontconfig fallback on Linux\n", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("if: runner.os == 'Linux'", fontconfig)
-        self.assertIn("diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract", fontconfig)
-        self.assertIn("test(=fontconfig_availability_controls_automatic_fallback)", fontconfig)
-        self.assertIn("--test linux_fontconfig", fontconfig)
-        self.assertIn("binary(linux_fontconfig)", fontconfig)
-        self.assertIn("verify_v2_presets.py --check-colors", theme)
-        self.assertIn("-p merman-theme-contract --test theme_v2", theme)
-        self.assertIn("Test native theme consumers", theme)
-        for job in (core, feature, theme):
-            self.assertNotIn("      RUSTFLAGS:", job)
-            self.assertNotIn("      CARGO_ENCODED_RUSTFLAGS:", job)
-
-        owners = {name: name == "core" for name in OWNER_NAMES}
-        jobs = {
-            name: {"owner": "core", "required": True, "result": "success"}
-            for name in ("build-test", "feature-contracts", "theme-contracts")
-        }
-        self.assertEqual(evaluate_gate(owners, jobs)["selected"], sorted(jobs))
-        for name in ("feature-contracts", "theme-contracts"):
-            for result in ("failure", "cancelled", "skipped", ""):
-                with self.subTest(job=name, result=result):
-                    jobs[name]["result"] = result
-                    with self.assertRaises(GateError):
-                        evaluate_gate(owners, jobs)
-                    jobs[name]["result"] = "success"
-        owners["core"] = False
-        for job in jobs.values():
-            job["result"] = "skipped"
-        summary = evaluate_gate(owners, jobs)
-        self.assertEqual(summary["selected"], [])
-        self.assertEqual(summary["skipped"], sorted(jobs))
-
-    def test_required_feature_job_builds_and_audits_the_complete_shoal_corpus(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        job = workflow_job(ci, "feature-contracts")
-        self.assertIn("runs-on: ubuntu-26.04", job)
-        steps = dict(step.split("\n", 1) for step in job.split("\n      - name: ")[1:])
-        build = steps["Build CLI for the Shoal stress corpus"]
-        self.assertEqual(build.split("run: >-\n", 1)[1].split(), [
-            "cargo", "build", "--locked", "-p", "merman-cli", "--bin", "merman-cli",
-            "--no-default-features", "--features", "all-diagrams,layout-shoal,native-fonts",
-        ])
-        self.assertNotIn("\n        if:", build)
-        audit = steps["Audit the Shoal stress corpus"]
-        self.assertIn("id: shoal-stress", audit)
-        self.assertEqual(audit.split("run: >-\n", 1)[1].split(), [
-            "python3", "-B", "tools/audit/run_shoal_stress_matrix.py",
-            "--cli", "target/debug/merman-cli", "--out-dir", "target/shoal-stress",
-            "--font-measurement", "deterministic",
-        ])
-        self.assertNotIn("\n        if:", audit)
-        upload = steps["Upload the Shoal stress report"]
-        self.assertIn("!cancelled() && (steps.shoal-stress.outcome == 'success' || steps.shoal-stress.outcome == 'failure')", upload)
-        self.assertIn("uses: actions/upload-artifact@", upload)
-        self.assertIn("path: target/shoal-stress/report.json", upload)
-        self.assertIn("if-no-files-found: error", upload)
-        self.assertLess(job.index(build), job.index(audit))
-        self.assertLess(job.index(audit), job.index(upload))
-
-    def test_parser_differential_has_bounded_reference_and_independent_discovery_owners(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        root = Path(__file__).resolve().parents[1]
-        ci = workflow_job((root / ".github/workflows/ci.yml").read_text(encoding="utf-8"), "svg-parity")
-        fuzz = (root / ".github/workflows/fuzz.yml").read_text(encoding="utf-8")
-        discovery = workflow_job(fuzz, "parser-differential")
-        libfuzzer = workflow_job(fuzz, "libfuzzer")
-        self.assertIn("parser-differential --cases 256", ci)
-        self.assertIn("browsers install chrome-headless-shell", ci)
-        self.assertLess(ci.index("browsers install chrome-headless-shell"), ci.index("parser-differential --cases 256"))
-        self.assertIn("parser-differential --cases 5000 --timeout-seconds 900", discovery)
-        self.assertIn("github.event_name == 'schedule'", discovery)
-        self.assertIn("target/parser-differential", discovery)
-        self.assertNotIn("parser-oracle.mjs", libfuzzer)
-        self.assertNotIn("browsers install", libfuzzer)
-
-    def test_distribution_checks_do_not_wait_for_unrelated_native_builds(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        root = Path(__file__).resolve().parents[1]
-        ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        caller = workflow_job(ci, "cli-distribution")
-        self.assertIn("needs: ci-plan", caller)
-        self.assertNotIn("native-runtime-owner", caller)
-        distribution = (root / ".github/workflows/cli-distribution.yml").read_text(encoding="utf-8")
-        self.assertNotIn("needs:", workflow_job(distribution, "setup-action"))
-        self.assertIn("needs: gnu-archives", workflow_job(distribution, "container"))
-        self.assertNotIn("arch-package", distribution)
-        self.assertIn("needs.ci-plan.outputs.arch == 'true'", workflow_job(ci, "arch-package"))
-        self.assertIn('"arch-package":{"owner":"arch","required":true', workflow_job(ci, "pr-gate"))
-        runtime = (root / ".github/workflows/vscode-extension.yml").read_text(encoding="utf-8")
-        native = workflow_job(runtime, "cli-profiles")
-        self.assertNotIn("unknown-linux-gnu", native)
-        gnu = workflow_job(distribution, "gnu-archives")
-        self.assertIn("os: ubuntu-22.04", gnu)
-        self.assertIn("os: ubuntu-22.04-arm", gnu)
-        self.assertIn("scripts/linux_binary_compatibility.py", gnu)
-        self.assertIn("--execute", gnu)
-        self.assertIn('tar -xJOf "target/distrib/merman-cli-$TARGET.tar.xz"', gnu)
-        self.assertIn('MERMAN_TEST_FONT_INVENTORY_CLI_BIN="$cli" cargo nextest run --locked', gnu)
-        self.assertLess(gnu.index("scripts/verify_cli_release_archive.py"),
-                        gnu.index("MERMAN_TEST_FONT_INVENTORY_CLI_BIN"))
-
-    def test_native_runtime_routes_preserve_each_selected_owner(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        runtime = workflow_job(ci, "native-runtime-owner")
-        self.assertIn("needs.ci-plan.outputs.cli == 'true' || needs.ci-plan.outputs.vscode == 'true'", runtime)
-        self.assertIn("source_sha: ${{ github.sha }}", runtime)
-        self.assertIn("check_cli_profiles: ${{ needs.ci-plan.outputs.cli == 'true' }}", runtime)
-        self.assertIn("package_vscode: ${{ needs.ci-plan.outputs.vscode == 'true' }}", runtime)
-        self.assertNotIn("  cli-artifact-profiles:", ci)
-        self.assertNotIn("  vscode-owner:", ci)
-        gate = workflow_job(ci, "pr-gate")
-        for owner in ("cli", "vscode"):
-            self.assertIn(
-                f'"native-runtime-{owner}":{{"owner":"{owner}","required":true,"result":"${{{{ needs.native-runtime-owner.result }}}}"}}',
-                gate,
-            )
-
-        for cli, vscode in ((False, False), (True, False), (False, True), (True, True)):
-            owners = {name: False for name in OWNER_NAMES}
-            owners.update(cli=cli, vscode=vscode)
-            selected = cli or vscode
-            jobs = {
-                f"native-runtime-{owner}": {"owner": owner, "required": True, "result": "success" if selected else "skipped"}
-                for owner in ("cli", "vscode")
-            }
-            with self.subTest(cli=cli, vscode=vscode):
-                result = evaluate_gate(owners, jobs)
-                self.assertEqual(result["selected"], [f"native-runtime-{owner}" for owner in ("cli", "vscode") if owners[owner]])
-                if selected:
-                    for failed_result in ("failure", "cancelled", "skipped", ""):
-                        for entry in jobs.values():
-                            entry["result"] = failed_result
-                        with self.assertRaises(GateError):
-                            evaluate_gate(owners, jobs)
-
-    def test_ordinary_host_runs_keep_focused_regressions_and_weekly_full_tests(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        job = workflow_job(ci, "build-test")
-        full = job.split("- name: Test full workspace", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("runner.os == 'Linux'", full)
-        self.assertIn("github.event_name == 'schedule'", full)
-        self.assertIn("github.event_name == 'workflow_dispatch'", full)
-        self.assertNotIn("github.event_name == 'push'", full)
-        self.assertIn("separate_children_layout_is_small_stack_safe_and_deterministic", job)
-        self.assertIn("--test header_smoke --test c_consumer_smoke", job)
-        self.assertIn("Test explicit native fonts on every host", job)
-        self.assertIn("candidate: [node-wasm, napi]", workflow_job(ci, "node-contracts"))
-
-    def test_macos_safety_net_reclaims_workspace_artifacts_before_feature_recipes(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        job = workflow_job(ci, "build-test")
-        reclaim_name = "Reclaim completed macOS workspace build artifacts"
-        reclaim = job.split(f"- name: {reclaim_name}\n", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn(
-            "if: runner.os == 'macOS' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')",
-            reclaim,
-        )
-        # Clean only completed workspace packages; retain dependency artifacts and
-        # leave ordinary host runs and other platforms' build reuse unchanged.
-        self.assertIn("cargo clean --workspace --profile dev", reclaim)
-        self.assertEqual(job.count("cargo clean"), 1)
-        self.assertLess(job.index("Test full workspace"), job.index(reclaim_name))
-        self.assertLess(job.index(reclaim_name), job.index("Test native theme rendering and export boundaries"))
-        self.assertLess(reclaim.index("du -sh target"), reclaim.index("cargo clean"))
-        self.assertLess(reclaim.index("cargo clean"), reclaim.rindex("du -sh target"))
-
-        report = job.split("- name: Report macOS build disk usage\n", 1)[1]
-        self.assertIn("if: always() && runner.os == 'macOS'", report)
-        self.assertIn("df -h .", report)
-        self.assertIn("du -sh target", report)
-        self.assertLess(job.index("Test release platform font CLI policy"), job.index("Report macOS build disk usage"))
-
-    def test_lean_core_compile_fail_contracts_have_a_feature_contract_owner(self) -> None:
-        from scripts.test_release_workflow_security import workflow_job
-
-        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        job = workflow_job(workflow, "feature-contracts")
-        self.assertIn("runs-on: ubuntu-26.04", job)
-        self.assertIn(
-            "cargo test --locked -p merman-core --no-default-features --features diagram-flowchart,diagram-sequence,diagram-state --doc",
-            job,
-        )
-
-    def test_linux_font_query_owners_install_dependencies_before_checks(self) -> None:
-        workflow = (
-            Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
-        ).read_text(encoding="utf-8")
-        for owner, next_owner, setup_name, command in (
-            (
-                "cli-contracts",
-                "nix-cli-package",
-                "Install CLI build dependencies and asset validators",
-                "cargo clippy --locked -p merman-cli --all-targets --all-features --no-deps -- -D warnings",
-            ),
-            (
-                "build-test",
-                "feature-contracts",
-                "Install Linux font build dependencies",
-                "cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --cargo-quiet",
-            ),
-            (
-                "feature-contracts",
-                "theme-contracts",
-                "Install Linux font dependencies and test fonts",
-                "cargo run --locked -p xtask -- verify-feature-matrix",
-            ),
-            (
-                "theme-contracts",
-                "svg-parity",
-                "Install Linux font dependencies and test fonts",
-                "cargo nextest run --locked -p merman \\",
-            ),
-        ):
-            with self.subTest(owner=owner):
-                job = workflow.split(f"\n  {owner}:\n", 1)[1].split(
-                    f"\n  {next_owner}:\n", 1
-                )[0]
-                setup = job.split(f"- name: {setup_name}\n", 1)[1].split(
-                    "\n      - ", 1
-                )[0]
-                installs = [
-                    line
-                    for line in setup.splitlines()
-                    if "sudo apt-get " in line and " install " in line
-                ]
-                self.assertEqual(len(installs), 1)
-                packages = installs[0].split("--yes ", 1)[1].split()
-                self.assertTrue({"libfontconfig1-dev", "pkg-config"}.issubset(packages))
-                self.assertIn("timeout-minutes: 10", setup)
-                self.assertIn("update --error-on=any", setup)
-                self.assertLess(job.index(f"- name: {setup_name}"), job.index(command))
-                if owner == "build-test":
-                    self.assertIn("if: runner.os == 'Linux'", setup)
-
-
 class GateTests(unittest.TestCase):
     def setUp(self) -> None:
         self.plan = plan_changes(
@@ -1635,7 +1303,14 @@ class GateTests(unittest.TestCase):
             {**self.plan, "owners": {"hygiene": True}},
             {**self.plan, "base": "not-a-sha"},
             {**self.plan, "schema_version": True},
-            {**self.plan, "schema_version": 1},
+            {**self.plan, "schema_version": 2},
+            {**self.plan, "lanes": {}},
+            {**self.plan, "lanes": {**self.plan["lanes"], "host_matrix": True}},
+            {**self.plan, "lanes": {**self.plan["lanes"], "parser_diff": True}},
+            {**self.plan, "lanes": {**self.plan["lanes"], "github_action": True}},
+            {**self.plan, "fuzz_targets": ["ffi"]},
+            {**self.plan, "fuzz_targets": ["unknown"]},
+            {**self.plan, "merge_group": "false"},
             {**self.plan, "changes": {}},
             {**self.plan, "changes": [{"status": "Z", "paths": ["docs/README.md"]}]},
             {**self.plan, "changes": [{"status": "R100", "paths": ["docs/README.md"]}]},

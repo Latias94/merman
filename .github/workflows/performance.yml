@@ -8,7 +8,6 @@ on:
       - reopened
       - ready_for_review
       - labeled
-      - unlabeled
     paths:
       - ".github/workflows/performance.yml"
       - "Cargo.toml"
@@ -29,6 +28,7 @@ on:
       - "crates/merman-elk-layered/**"
       - "crates/merman-export/**"
       - "crates/merman-layout-elk/**"
+      - "crates/merman-layout-shoal/**"
       - "crates/merman-model/**"
       - "crates/merman-markup/**"
       - "crates/merman-render/**"
@@ -122,6 +122,7 @@ concurrency:
 jobs:
   eligibility:
     name: perf-eligibility
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'perf') || contains(github.event.pull_request.labels.*.name, 'perf-frontmatter') }}
     runs-on: ubuntu-24.04
     outputs:
       contracts: ${{ steps.select.outputs.performance }}

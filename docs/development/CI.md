@@ -56,20 +56,26 @@ gate applies `-D warnings` to workspace-owned targets. See the separate
 The core, native Node, and SVG/browser owners publish separate same-run results to `pr-gate`:
 
 - `build-test` retains the Linux workspace suite, generated checks with their pinned
-  DOMPurify/Node inputs, and the three-host font/platform contracts. Its macOS host-font
+  DOMPurify/Node inputs, and the three-host font/platform contracts. On pull requests, Linux
+  always runs when `core` is selected, while macOS and Windows run when the `host_matrix`
+  sub-lane is selected (host-sensitive crates, toolchain/manifests, or fail-broad diffs), as well
+  as on merge-queue, `main` push, scheduled, and manual runs. Its macOS host-font
   run includes Core Text matching, snapshot identity and selection reuse, plus host-font
   shaping comparisons for right-to-left and Indic text.
   Linux exercises automatic CLI selection with both provider defaults, an empty Fontconfig
   configuration, and an unloadable Fontconfig library. The GNU archive and container jobs
   exercise raw SVG conversion on the archived CLI, including the empty and missing Fontconfig cases.
-- `feature-contracts` owns Linux representative feature builds, isolated consumers, compile-fail
-  examples, Rustdoc subsets/math, feature unification, runtime adapters, FFI and ASCII contracts,
-  and the CLI replay of the Shoal stress corpus;
+- `feature-contracts` (gated on `feature_matrix`) owns Linux representative feature builds,
+  isolated consumers, compile-fail examples, Rustdoc subsets/math, feature unification, runtime
+  adapters, and FFI and ASCII contracts;
+- `shoal-stress` (gated on `shoal_stress`) runs in parallel with `build-test` and
+  `feature-contracts` to execute the CLI replay of the Shoal stress corpus;
 - The exact CLI process matrix exercises Grid and Layered in separate defaults-off profiles. It
   verifies reported capabilities, diagram and site-config selection, SVG, and layout JSON;
-- `theme-contracts` verifies embedded Theme v2 preset colors and runs Rust theme, render-operation,
-  and prepared-source tests.
-- `svg-parity` owns the complete DOM comparison and Chromium containment oracle;
+- `theme-contracts` (gated on `theme_contracts`) verifies embedded Theme v2 preset colors and
+  runs Rust theme, render-operation, and prepared-source tests.
+- `svg-parity` owns the complete DOM comparison and Chromium containment oracle, with upstream
+  Mermaid parser-differential steps gated on `parser_diff`;
 - `node-contracts` runs Node-WASM and N-API as parallel matrix members on PRs and main;
 - Pages builds the standard Web package group and the Playground's Shoal WASM in one job.
   The optimized size tool builds independently. Size reporting and Playground qualification
@@ -78,8 +84,11 @@ The core, native Node, and SVG/browser owners publish separate same-run results 
   and VS Code are selected. The same platform job checks the analysis profile, builds LSP and
   the complete CLI, then packages and tests VSIX. CLI-only runs retain their three-host profile
   checks; VS Code-only runs retain all four packages without the additional analysis build;
-- GNU archives, containers and setup Action checks retain their independent paths. Arch has
-  its own source-build owner. VS Code package builds run alongside the editor contract;
+- GNU archives and containers retain their independent paths; the `setup-action` check is gated
+  on the `github_action` sub-lane because it verifies the published release installer action.
+  Arch has its own source-build owner validating the published release snapshot, selected on
+  Arch-input diffs, weekly schedules, and `all_owners=true`. VS Code package builds run alongside
+  the editor contract;
 - Central CI passes its immutable source SHA directly into the runtime workflow. Standalone
   dispatch still validates its protected branch or release tag and resolves it to a SHA before
   consumers build it. Both selected owners require the shared workflow's successful result.
@@ -91,10 +100,11 @@ blocking assertions; it changes their placement and dependencies. Runner queue t
 builds remain part of elapsed feedback time, so measured PR results are required before claiming
 a runtime target has been met.
 
-The feature and theme jobs use the `core` selector and contribute required results to `pr-gate`.
-Their Cargo recipes select features for each check. Rust caches retain registry data with
-`cache-targets: false`; these jobs do not transfer compiled targets or reuse results from a
-different source revision.
+The feature, theme, and Shoal stress jobs require the `core` selector together with their
+respective sub-lanes (`feature_matrix`, `theme_contracts`, `shoal_stress`) and contribute
+required results to `pr-gate` whenever selected. Their Cargo recipes select features for each
+check. Rust caches retain registry data with `cache-targets: false`; these jobs do not transfer
+compiled targets or reuse results from a different source revision.
 
 On macOS safety-net runs, the full workspace suite completes before
 `cargo clean --workspace --profile dev` reclaims its workspace artifacts. The subsequent
@@ -184,12 +194,16 @@ The hygiene job and `xtask verify-generated` compare the shipped Python support 
 their source templates without building a wheel. The Python wheel job runs the SDK tests against
 the newly installed wheel in the same isolated environment as the standalone smoke script.
 
-The central `CI` workflow is the pull-request and merge-queue orchestrator. Its planner compares the
-trusted base and head commits with a NUL-delimited Git name-status diff, selects owner jobs, and
-records the reasons in one validated JSON document. The detailed plan remains at the producer
-boundary; only fixed-size selectors cross into downstream jobs. Unknown paths,
-workflow or classifier changes, malformed diffs, and missing Git objects select every owner. A
-valid empty diff is the only case that runs no owner job.
+The central `CI` workflow is the pull-request and merge-queue orchestrator. Its Schema v3 planner
+compares the trusted base and head commits with a NUL-delimited Git name-status diff, selects
+owner jobs, bounded sub-lanes (`host_matrix`, `feature_matrix`, `theme_contracts`, `shoal_stress`,
+`parser_diff`, `github_action`), and fuzz target groups (`fuzz_targets`), and records the reasons
+in one validated JSON document. The detailed plan remains at the producer boundary; only fixed-size
+selectors cross into downstream jobs. Unknown paths, global-authority workflow or classifier
+changes, malformed diffs, and missing Git objects select every owner, every sub-lane, and all
+fuzz targets. Single-owner workflows and hygiene-only repository metadata/documentation paths stay
+scoped to their owners rather than failing broad. A valid empty diff is the only case that runs no
+owner job.
 
 Changes to `package.json` and `package-lock.json` also select the npm audit. Changes to
 `Cargo.toml`, `Cargo.lock`, or a canonical generated Rust license report select the Rust security
@@ -212,8 +226,12 @@ separate comment-writing job.
 
 Reusable owner workflows do not start independent pull-request runs. The central orchestrator calls
 them after classification, so one owner executes once and its result is available directly to
-`pr-gate`. Main pushes still select every owner. A weekly and manually dispatchable core safety-net
-run executes the full workspace on Linux, macOS, and Windows; routine pull requests and main pushes keep the full
+`pr-gate`. Merge-queue runs expand `core` changes to include `host_matrix`, `feature_matrix`, and
+`theme_contracts`. Main pushes run the full live-code safety net (`--push-full`: every live-code
+owner, SVG parity, every core sub-lane, and all fuzz targets), while diff-gating the two immutable
+release-snapshot checks (`arch` and `github_action`, failing closed on missing base revisions). A
+weekly and manually dispatchable core safety-net run executes the full workspace on Linux, macOS,
+and Windows alongside `arch` (weekly) and SVG parity; routine pull requests and main pushes keep the full
 Linux suite while host runners compile the workspace and run focused filesystem, process, FFI, and
 ELK stack-safety contracts. The historical KTD23 retirement authorization and its dedicated
 commands were removed with their witness. Current checks cover native preset colors, theme
@@ -356,7 +374,8 @@ compiled by a sibling package and verify that the macro requires its own layout 
 
 ### Shoal stress corpus
 
-The required Linux `feature-contracts` job builds `merman-cli` from the checked-out revision and
+The dedicated Linux `shoal-stress` job (selected alongside `core` via the `shoal_stress` sub-lane)
+builds `merman-cli` from the checked-out revision and
 renders the 89 manifest cases with deterministic font measurement. It also renders 12 cases
 under the constrained resource profile (`S43`, `S64`, `S65b`, `S68`, `S71`, `S88`, `S90`, `S96`,
 `S105`, `P01`, `P09`, and `c4_8b_64c`). A separate Block replay (`P10`) sets an explicit
@@ -431,7 +450,8 @@ than immediate merge feedback.
 
 `cargo-fuzz` uses a pinned Rust nightly toolchain because sanitizer-backed fuzz instrumentation
 requires it. The workspace and release artifacts continue to use the pinned stable Rust toolchain.
-Pull requests build every harness and replay every committed seed, corpus entry, and crash
+Pull requests build and replay the planner-selected fuzz target groups (`parse`, `render`, `svg`,
+`ffi`, `tree-sitter`, or `all`) across every committed seed, corpus entry, and crash
 regression without mutation. Only scheduled and manually dispatched fuzz runs perform randomized
 discovery.
 
@@ -448,8 +468,8 @@ the same base/head runner, receipt, artifact, summary, and outcome consumer.
 Central CI runs `python3 -m unittest discover -s tools/bench` and
 `node --test tools/bench/collectors/node_runner.test.mjs` when the classifier selects the performance
 owner. The standalone Performance workflow also runs these tests on scheduled and manual runs. Its
-standalone pull-request contracts require the performance selector or a `perf` or `perf-frontmatter`
-label. For those pull requests, it verifies the compiled ASCII benchmark list. It also verifies the
+standalone pull-request jobs require a `perf` or `perf-frontmatter` label before booting the
+eligibility runner. For those pull requests, it verifies the compiled ASCII benchmark list. It also verifies the
 broader native list and memory smoke contract on `perf` pull requests and on scheduled and manual
 runs. Actionlint owns workflow syntax and expressions, and zizmor owns workflow security checks.
 

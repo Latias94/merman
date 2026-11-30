@@ -34,6 +34,10 @@ on:
         description: Run committed regressions for the central CI caller
         type: boolean
         default: false
+      targets:
+        description: Comma-separated fuzz target groups (all, parse, render, svg, ffi, tree-sitter) or target names
+        type: string
+        default: all
 
 permissions:
   contents: read
@@ -63,12 +67,13 @@ jobs:
         shell: bash
         env:
           FUZZ_EVENT_NAME: ${{ inputs.ci_only && 'workflow_call' || github.event_name }}
+          CALL_TARGETS: ${{ inputs.targets }}
           DISPATCH_TARGET: ${{ inputs.target }}
           DISPATCH_PRESET: ${{ inputs.preset }}
         run: |
           case "$FUZZ_EVENT_NAME" in
             pull_request|push|merge_group|workflow_call)
-              selected_targets=all
+              selected_targets="${CALL_TARGETS:-all}"
               profile=regression
               ;;
             schedule)
@@ -101,14 +106,50 @@ jobs:
               ;;
           esac
 
-          case "$selected_targets" in
-            all) targets='parse_mermaid render_mermaid svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner' ;;
-            parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) targets="$selected_targets" ;;
-            *)
-              echo "unsupported resolved fuzz target" >&2
-              exit 1
-              ;;
-          esac
+          resolved_list=''
+          IFS=',' read -r -a requested_groups <<< "$selected_targets"
+          for group in "${requested_groups[@]}"; do
+            case "$group" in
+              all)
+                resolved_list="$resolved_list parse_mermaid render_mermaid svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner"
+                ;;
+              parse)
+                resolved_list="$resolved_list parse_mermaid"
+                ;;
+              render)
+                resolved_list="$resolved_list render_mermaid"
+                ;;
+              svg)
+                resolved_list="$resolved_list svg_pipeline"
+                ;;
+              ffi)
+                resolved_list="$resolved_list ffi_api"
+                ;;
+              tree-sitter)
+                resolved_list="$resolved_list tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner"
+                ;;
+              parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner)
+                resolved_list="$resolved_list $group"
+                ;;
+              *)
+                echo "unsupported resolved fuzz target: $group" >&2
+                exit 1
+                ;;
+            esac
+          done
+
+          targets=''
+          for candidate in parse_mermaid render_mermaid svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner; do
+            case " $resolved_list " in
+              *" $candidate "*)
+                targets="$targets $candidate"
+                ;;
+            esac
+          done
+          if [[ -z "$targets" ]]; then
+            echo "resolved fuzz target list is empty" >&2
+            exit 1
+          fi
 
           matrix='{"include":['
           separator=''
