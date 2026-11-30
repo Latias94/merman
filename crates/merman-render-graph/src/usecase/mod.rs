@@ -33,7 +33,6 @@ mod layered;
     feature = "layout-shoal"
 ))]
 pub mod layout;
-#[cfg(feature = "layout-shoal")]
 mod marker;
 mod measure;
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
@@ -156,6 +155,9 @@ pub struct UsecaseEdgePlan {
     pub id: String,
     pub source_style: String,
     _source_style_retained: Option<Arc<PreparedTextRetainedReservation>>,
+    /// Effective stroke width in diagram units, shared by the shaft and its markers.
+    stroke_width: f64,
+    solid_marker_stem: bool,
     #[cfg(feature = "layout-layered")]
     pub(crate) layered_marker_stroke: Option<String>,
     pub animated: bool,
@@ -173,6 +175,19 @@ pub struct UsecaseEdgePlan {
 }
 
 impl UsecaseEdgePlan {
+    /// Effective stroke width in diagram units.
+    pub fn stroke_width(&self) -> f64 {
+        self.stroke_width
+    }
+
+    fn marker_name(&self, start: bool) -> Option<&str> {
+        if start {
+            self.start_marker.as_deref()
+        } else {
+            self.end_marker.as_deref()
+        }
+    }
+
     pub fn dagre_self_loop_endpoint(&self) -> Option<&str> {
         self.self_loop_node
             .as_deref()

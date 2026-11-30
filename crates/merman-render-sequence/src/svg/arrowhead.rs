@@ -5,21 +5,19 @@ use merman_theme_contract::v2::MarkerStyle;
 
 pub(super) struct SequenceArrowhead {
     path: &'static str,
-    pub(super) has_fill: bool,
     #[cfg(feature = "native-compact")]
     pub(super) commands: &'static [ScenePathCommand],
 }
 
 macro_rules! arrowhead {
-    ([$start_x:literal, $start_y:literal] $(, [$x:literal, $y:literal])+; $end:literal $(=> $close:ident)?) => {
+    ([$start_x:literal, $start_y:literal] $(, [$x:literal, $y:literal])+; $end:literal) => {
         SequenceArrowhead {
             path: concat!("M ", $start_x, " ", $start_y, $(" L ", $x, " ", $y,)+ $end),
-            has_fill: !$end.is_empty(),
             #[cfg(feature = "native-compact")]
             commands: &[
                 ScenePathCommand::MoveTo([$start_x as f64, $start_y as f64]),
                 $(ScenePathCommand::LineTo([$x as f64, $y as f64]),)+
-                $(ScenePathCommand::$close,)?
+                ScenePathCommand::Close,
             ],
         }
     };
@@ -27,10 +25,10 @@ macro_rules! arrowhead {
 
 pub(super) const fn sequence_arrowhead(style: MarkerStyle) -> SequenceArrowhead {
     match style {
-        MarkerStyle::Classic => arrowhead!([-1, 0], [10, 5], [0, 10]; " z" => Close),
-        MarkerStyle::Stealth => arrowhead!([-1, 0], [10, 5], [-1, 10], [2, 5]; " Z" => Close),
-        MarkerStyle::Filled => arrowhead!([0, 0], [10, 5], [0, 10]; " Z" => Close),
-        MarkerStyle::Open => arrowhead!([0, 0], [10, 5], [0, 10]; ""),
+        // Native Open uses the shared canonical marker before reaching this writer.
+        MarkerStyle::Classic | MarkerStyle::Open => arrowhead!([-1, 0], [10, 5], [0, 10]; " z"),
+        MarkerStyle::Stealth => arrowhead!([-1, 0], [10, 5], [-1, 10], [2, 5]; " Z"),
+        MarkerStyle::Filled => arrowhead!([0, 0], [10, 5], [0, 10]; " Z"),
     }
 }
 
@@ -48,11 +46,6 @@ macro_rules! arrowhead_viewport {
             style: MarkerStyle,
         ) -> Result<()> {
             let arrowhead = sequence_arrowhead(style);
-            let attributes = if arrowhead.has_fill {
-                ""
-            } else {
-                r#" class="merman-sequence-open-arrow""#
-            };
             let _ = write!(
                 out,
                 concat!(
@@ -64,11 +57,10 @@ macro_rules! arrowhead_viewport {
                     $width,
                     r#"" markerHeight=""#,
                     $height,
-                    r#"" orient="auto-start-reverse"><path d="{}"{}/></marker></defs>"#,
+                    r#"" orient="auto-start-reverse"><path d="{}"/></marker></defs>"#,
                 ),
                 escape_attr_display(id),
-                arrowhead.path,
-                attributes
+                arrowhead.path
             );
             out.checkpoint()
         }

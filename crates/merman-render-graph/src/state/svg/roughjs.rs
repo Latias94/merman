@@ -2,7 +2,7 @@
 
 use merman_model::OperationPhase;
 use merman_render_core::resources::OperationWorkMeter;
-use roughr::core::{OpSet, OpType, RoughRandomness};
+use roughr::core::{OpSet, RoughRandomness};
 #[cfg(feature = "layout-shoal")]
 use roughr::core::{Options, OptionsBuilder};
 use roughr::{PathParser, PathSegment};
@@ -10,7 +10,8 @@ use std::borrow::Cow;
 
 use merman_render_core::rough_svg::{
     RoughRectSpec, closed_path_d_from_points, element_randomness, mermaid_arc_points,
-    ops_to_svg_path_d, roughjs_circle_operations, roughjs_rect_operations,
+    ops_to_svg_path_d, paths::join_rough_segments, roughjs_circle_operations,
+    roughjs_rect_operations,
 };
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::rough_svg::{
@@ -177,7 +178,7 @@ impl StateRoughGeometry<'_> {
                     &mut options,
                     control,
                 )?;
-                join_solid_fill(&mut fill);
+                join_rough_segments(&mut fill);
                 options.disable_multi_stroke = Some(false);
                 let stroke = roughr::renderer::svg_normalized_segments_with_control::<f64>(
                     &segments,
@@ -202,13 +203,6 @@ fn shoal_hand_drawn_options(randomness: &RoughRandomness) -> Option<Options> {
         .bowing(1.0)
         .build()
         .ok()
-}
-
-fn join_solid_fill(opset: &mut OpSet<f64>) {
-    let mut first = true;
-    opset
-        .ops
-        .retain(|op| std::mem::take(&mut first) || op.op != OpType::Move);
 }
 
 pub(super) fn normalized_rounded_rect_radius(w: f64, h: f64, radius: f64) -> f64 {
@@ -393,7 +387,7 @@ fn mermaid_rough_operations_for_svg_path(
 
         let mut opset =
             roughr::renderer::svg_normalized_segments::<f64>(&normalized_segments, &mut options);
-        join_solid_fill(&mut opset);
+        join_rough_segments(&mut opset);
         opset
     } else {
         let distance = (1.0 + base_roughness as f64) / 2.0;

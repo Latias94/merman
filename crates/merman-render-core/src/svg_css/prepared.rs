@@ -275,6 +275,61 @@ impl PreparedCommonCss {
         self.neo.drop_shadow.contains(super::id::DROP_SHADOW_URL)
     }
 
+    /// Neo shadow extensions in left, top, right, bottom order.
+    pub fn neo_shadow_outsets(&self) -> [f64; 4] {
+        use cssparser::{ParseError, Parser, Token};
+
+        let mut parser = Parser::new(&self.neo.drop_shadow);
+        let mut outsets = [0.0; 4];
+        while let Ok(filter) = parser.next() {
+            let (dx, dy, blur) = match filter {
+                Token::UnquotedUrl(url) if url.as_ref() == "#drop-shadow" => (4.0, 4.0, 0.0),
+                Token::Function(name) if name.eq_ignore_ascii_case("drop-shadow") => {
+                    let shadow = parser.parse_nested_block(|body| {
+                        let mut lengths = [0.0; 3];
+                        let mut count = 0;
+                        while let Ok(token) = body.next() {
+                            let length = match token {
+                                Token::Dimension { unit, value, .. }
+                                    if unit.eq_ignore_ascii_case("px") =>
+                                {
+                                    f64::from(*value)
+                                }
+                                Token::Number { value: 0.0, .. } => 0.0,
+                                Token::Ident(_)
+                                | Token::Hash(_)
+                                | Token::IDHash(_)
+                                | Token::Function(_) => continue,
+                                _ => return Err(ParseError::<()>::custom(())),
+                            };
+                            if count == lengths.len() || !length.is_finite() {
+                                return Err(ParseError::custom(()));
+                            }
+                            lengths[count] = length;
+                            count += 1;
+                        }
+                        match lengths {
+                            [dx, dy, blur] if count >= 2 && blur >= 0.0 => Ok((dx, dy, blur)),
+                            _ => Err(ParseError::custom(())),
+                        }
+                    });
+                    let Ok(shadow) = shadow else { continue };
+                    shadow
+                }
+                _ => continue,
+            };
+            let blur = 3.0 * blur;
+            for (outset, extension) in
+                outsets
+                    .iter_mut()
+                    .zip([blur - dx, blur - dy, blur + dx, blur + dy])
+            {
+                *outset += extension.max(0.0);
+            }
+        }
+        outsets
+    }
+
     pub fn with_text_color(mut self, text_color: &str) -> Self {
         self.text_color = text_color.to_owned();
         self

@@ -138,11 +138,19 @@ fn check_terminal(edge: Node<'_, '_>, contact: Point, start: bool, marked: bool)
     let tip = if let Some(marker) = marker {
         let marker = resolve_marker(edge, marker);
         assert_eq!(marker.attribute("markerUnits"), Some("userSpaceOnUse"));
+        let marker_tip_x = if marker.attribute("orient") == Some("auto-start-reverse") {
+            10.0
+        } else {
+            marker_tip_x
+        };
+        let scale = marker
+            .attribute("viewBox")
+            .map_or(1.0, |_| number(marker, "markerWidth") / 10.0);
         let stroke_outset = marker
-            .first_element_child()
+            .last_element_child()
             .filter(|path| path.attribute("stroke-linejoin") == Some("round"))
             .map_or(0.0, |path| number(path, "stroke-width") / 2.0);
-        end + normal * ((number(marker, "refX") - marker_tip_x).abs() + stroke_outset)
+        end + normal * ((number(marker, "refX") - marker_tip_x).abs() + stroke_outset) * scale
     } else {
         end
     };
@@ -248,7 +256,7 @@ C4Deployment
                 .attribute(name)
         });
         resolve_marker(shaft, reference.unwrap())
-            .first_element_child()
+            .last_element_child()
             .unwrap()
     }
     let roles = &theme.family("c4").roles;
@@ -869,8 +877,18 @@ BiRel(a, b, "Requests", "TLS")
         .unwrap()
         .first_element_child()
         .unwrap();
-    assert_eq!(marker_path.attribute("d"), Some("M 0 0 L 10 5 L 0 10"));
+    assert_eq!(marker_path.attribute("d"), Some("M1 1L10 5L1 9"));
     assert_eq!(marker_path.attribute("fill"), Some("none"));
+    assert_eq!(marker_path.attribute("stroke-linejoin"), Some("round"));
+    assert_eq!(marker_path.attribute("stroke-linecap"), Some("round"));
+    assert_eq!(
+        marker_path.parent().unwrap().attribute("overflow"),
+        Some("visible")
+    );
+    let width = number(marker_path, "stroke-width")
+        * number(marker_path.parent().unwrap(), "markerWidth")
+        / 10.0;
+    assert!((width - number(edge, "stroke-width")).abs() < 1e-6);
 }
 
 #[test]

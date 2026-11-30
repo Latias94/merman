@@ -633,8 +633,20 @@ impl FlowchartEdgeStylePlan {
         &self,
         key: FlowchartEdgeKey,
         edge: &FlowEdge,
+        style: merman_theme_contract::v2::MarkerStyle,
     ) -> Result<FlowchartPointMarkerWidth> {
         let occurrence = self.occurrence(key)?;
+        if style != merman_theme_contract::v2::MarkerStyle::Classic {
+            let width = if occurrence.stroke_width.is_some() {
+                self.stroke_outset_for(key)?
+                    .map(|outset| (2.0 * outset) as f32)
+            } else {
+                occurrence.artifact.source_stroke_width_value
+            };
+            return Ok(width
+                .map(FlowchartPointMarkerWidth::themed)
+                .unwrap_or_default());
+        }
         let width = if edge.stroke_kind == merman_model::families::flowchart::FlowEdgeStroke::Thick
             && occurrence.stroke_width.is_some()
         {

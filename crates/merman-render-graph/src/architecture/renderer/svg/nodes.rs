@@ -1,27 +1,29 @@
 use merman_model::families::architecture::{
     ArchitectureDiagramModel, ArchitectureNodeKind, ArchitectureNodeModel,
 };
-use merman_render_core::Bounds;
 use merman_render_core::icon_registry::{IconIdScope, IconIdScopePrefix};
 use merman_render_core::text::TextMeasurer;
+use merman_render_core::theme_svg::viewport::ViewportSolver;
 use merman_render_core::xml::escape_attr_display;
+use merman_render_core::{Bounds, Result};
 
-use super::super::labels::{architecture_svg_text_terminal_bounds, wrap_svg_words_to_lines};
+use super::super::labels::{
+    architecture_svg_text_terminal_bounds, svg_service_title_bounds, wrap_svg_words_to_lines,
+};
 #[cfg(feature = "layout-shoal")]
 use super::ArchitectureCanonicalSvg;
 use super::ArchitectureEmitCheckpoints;
-use super::geometry::{GroupRect, extend_bounds};
+use super::geometry::{GroupRect, bounds_from_rect, extend_bounds, translate_bounds};
 use super::icons::{
     ArchitectureNodeResources, arch_icon_needs_id_scope, write_arch_icon_svg,
     write_arch_icon_svg_with_registry,
 };
-#[cfg(feature = "layout-shoal")]
-use super::labels::write_architecture_centered_text;
-use super::labels::{write_architecture_service_title, write_svg_text_lines_with_widths};
+use super::labels::{write_architecture_centered_text, write_svg_text_lines_with_widths};
 use super::settings::ArchitectureRenderSettings;
+use super::viewport::ArchitectureViewport;
 use super::{SvgDiagramId, SvgOutput, escape_attr_into, fmt};
 
-pub(super) struct ArchitectureNodeRenderContext<'a, O: SvgOutput> {
+pub(super) struct ArchitectureNodeRenderContext<'a, 'work, O: SvgOutput> {
     pub(super) out: &'a mut O,
     pub(super) diagram_id: SvgDiagramId<'a>,
     pub(super) model: &'a ArchitectureDiagramModel,
@@ -41,7 +43,7 @@ pub(super) struct ArchitectureNodeRenderContext<'a, O: SvgOutput> {
     pub(super) icon_scope_root: Option<IconIdScopePrefix>,
     pub(super) service_icon_scope_prefix: Option<IconIdScopePrefix>,
     pub(super) group_icon_scope_prefix: Option<IconIdScopePrefix>,
-    pub(super) content_bounds: &'a mut Option<Bounds>,
+    pub(super) viewport: &'a mut ArchitectureViewport<'work>,
     pub(super) checkpoints: ArchitectureEmitCheckpoints<'a>,
 }
 
@@ -101,7 +103,7 @@ fn write_diagram_node_id(out: &mut impl SvgOutput, diagram_id: SvgDiagramId<'_>,
 }
 
 pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
-    ctx: &mut ArchitectureNodeRenderContext<'_, O>,
+    ctx: &mut ArchitectureNodeRenderContext<'_, '_, O>,
 ) -> merman_render_core::Result<()> {
     let checkpoints = ctx.checkpoints;
     checkpoints.checkpoint()?;
@@ -114,6 +116,7 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
     let text_measurer = ctx.text_measurer;
     let resources = &ctx.resources;
     let work_meter = resources.work_meter;
+    let viewport = &mut *ctx.viewport;
     let icon_scope_root = &mut ctx.icon_scope_root;
     let service_icon_scope_prefix = &mut ctx.service_icon_scope_prefix;
     if model.nodes.is_empty() {
@@ -144,6 +147,8 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
             }
             out.push('>');
 
+            let service_rect =
+                || bounds_from_rect(x, y, settings.icon_size_px, settings.icon_size_px);
             if let Some(native) = native {
                 let _ = write!(
                     out,
@@ -154,6 +159,7 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
                     size = fmt(settings.icon_size_px),
                     radius = fmt(native.radius),
                 );
+                viewport.include(service_rect(), native.stroke_width / 2.0)?;
                 checkpoints.checkpoint()?;
             } else if let Some(fill) = ctx.neo_node_fill {
                 // Keep registered icons and text outside the common Neo shape selectors.
@@ -163,37 +169,59 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
                     escape_attr_display(fill),
                     size = fmt(settings.icon_size_px),
                 );
+                if let ArchitectureViewport::Painted(viewport) = viewport {
+                    // The common Neo rect selector supplies a stroke with the SVG default width.
+                    include_surface(viewport, service_rect(), 0.5, settings.neo_shadow_outsets)?;
+                }
             }
 
             let has_icon_text = architecture_service_has_icon_text(svc);
-            let legacy_title = |out: &mut O| {
+            let legacy_title = |out: &mut O,
+                                viewport: &mut ArchitectureViewport<'_>|
+             -> Result<()> {
                 if let Some(title) = svc
                     .title
                     .as_deref()
                     .map(str::trim)
                     .filter(|title| !title.is_empty())
                 {
-                    // Mermaid uses `width = iconSize * 1.5` for service titles.
-                    write_architecture_service_title(
-                        out,
-                        title,
-                        settings.icon_size_px,
-                        settings.icon_size_px * 1.5,
-                        text_measurer,
-                        &settings.text_style,
-                    );
+                    let painted = if let ArchitectureViewport::Painted(painted) = viewport {
+                        work_meter.charge_emit_work(title.len())?;
+                        Some(painted)
+                    } else {
+                        None
+                    };
+                    let style = &settings.text_style;
+                    let size = settings.icon_size_px;
+                    let lines = wrap_svg_words_to_lines(title, size * 1.5, text_measurer, style);
+                    write_architecture_centered_text(out, &lines, settings.half_icon, size);
+                    if let Some(painted) = painted
+                        && let Some(bounds) = svg_service_title_bounds(&lines, text_measurer, style)
+                    {
+                        painted.include(
+                            translate_bounds(bounds, x + settings.half_icon, y + size),
+                            0.0,
+                        )?;
+                    }
                 }
+                Ok(())
             };
             #[cfg(feature = "layout-shoal")]
             if let Some(geometry) = ctx.shoal {
-                if let Some((lines, anchor)) = geometry.service_title(_node_index) {
-                    write_architecture_centered_text(out, lines, anchor.x - x, anchor.y - y);
+                if let Some(title) = geometry.service_title(_node_index) {
+                    write_architecture_centered_text(
+                        out,
+                        title.lines,
+                        title.anchor.x - x,
+                        title.anchor.y - y,
+                    );
+                    viewport.include(title.bounds, 0.0)?;
                 }
             } else {
-                legacy_title(out);
+                legacy_title(out, viewport)?;
             }
             #[cfg(not(feature = "layout-shoal"))]
-            legacy_title(out);
+            legacy_title(out, viewport)?;
 
             out.push_str("<g>");
             match (svc.icon.as_deref(), svc.icon_text.as_deref()) {
@@ -288,18 +316,39 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
                     out.push_str("</div></div></foreignObject></g>");
                 }
                 (None, _) if native.is_none() && ctx.neo_node_fill.is_none() => {
+                    const CORNER: f64 = 5.0;
+                    let size = settings.icon_size_px;
+                    let inner = size - CORNER;
                     out.push_str(r#"<path class="node-bkg" id=""#);
                     write_diagram_node_id(out, diagram_id, &svc.id);
                     checkpoints.checkpoint()?;
                     out.push('"');
                     let _ = write!(
                         out,
-                        r#" d="M0,{s} V5 Q0,0 5,0 H{inner_s} Q{s},0 {s},5 V{s} Z"/>"#,
-                        s = fmt(settings.icon_size_px),
-                        inner_s = fmt(settings.icon_size_px - 5.0)
+                        r#" d="M0,{s} V{corner} Q0,0 {corner},0 H{inner_s} Q{s},0 {s},{corner} V{s} Z"/>"#,
+                        s = fmt(size),
+                        corner = fmt(CORNER),
+                        inner_s = fmt(inner),
                     );
+                    if let ArchitectureViewport::Painted(viewport) = viewport {
+                        viewport.include(
+                            Bounds {
+                                min_x: x + inner.min(0.0),
+                                min_y: y,
+                                max_x: x + size.max(CORNER),
+                                max_y: y + size.max(CORNER),
+                            },
+                            settings.group_stroke_outset,
+                        )?;
+                    }
                 }
                 _ => {}
+            }
+            if (svc.icon.is_some() || has_icon_text)
+                && let ArchitectureViewport::Painted(viewport) = viewport
+            {
+                // Both the nested icon SVG and the author's foreignObject have this viewport.
+                viewport.include(service_rect(), 0.0)?;
             }
             out.push_str("</g>");
 
@@ -362,6 +411,7 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
                         height = fmt(height),
                         radius = fmt(diameter / 2.0),
                     );
+                    viewport.include(bounds_from_rect(x, y, width, height), 0.0)?;
                 }
                 out.checkpoint()?;
                 continue;
@@ -377,6 +427,20 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
     }
     out.checkpoint()?;
     Ok(())
+}
+
+fn include_surface(
+    viewport: &mut ViewportSolver<'_>,
+    bounds: Bounds,
+    stroke_outset: f64,
+    [left, top, right, bottom]: [f64; 4],
+) -> Result<()> {
+    let mut bounds = bounds;
+    bounds.min_x -= left;
+    bounds.min_y -= top;
+    bounds.max_x += right;
+    bounds.max_y += bottom;
+    viewport.include(bounds, stroke_outset)
 }
 
 #[derive(Clone, Copy)]
@@ -446,23 +510,34 @@ fn push_architecture_group_surface(
     out.checkpoint()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn push_architecture_group_surfaces(
     out: &mut impl SvgOutput,
     diagram_id: SvgDiagramId<'_>,
     group_rects: &[GroupRect<'_>],
     style: GroupSurfaceStyle<'_>,
     #[cfg(feature = "layout-shoal")] shoal: bool,
+    viewport: &mut ViewportSolver<'_>,
+    settings: &ArchitectureRenderSettings,
     checkpoints: ArchitectureEmitCheckpoints<'_>,
 ) -> merman_render_core::Result<()> {
     checkpoints.checkpoint()?;
     if group_rects.is_empty() {
         return Ok(());
     }
+    checkpoints.work_meter.charge_emit_work(group_rects.len())?;
     out.push_str(r#"<g class="architecture-group-surfaces">"#);
     out.checkpoint()?;
     let mut pending: rustc_hash::FxHashMap<_, _> =
         group_rects.iter().map(|group| (group.id, *group)).collect();
     let mut ancestors = Vec::new();
+    let shadow_outsets = [0.0; 4];
+    #[cfg(feature = "layout-shoal")]
+    let shadow_outsets = if matches!(style, GroupSurfaceStyle::Neo { .. }) {
+        settings.neo_shadow_outsets
+    } else {
+        shadow_outsets
+    };
     for group in group_rects {
         let mut next = Some(group.id);
         while let Some(group) = next.and_then(|id| pending.remove(id)) {
@@ -479,6 +554,12 @@ pub(super) fn push_architecture_group_surfaces(
                 #[cfg(feature = "layout-shoal")]
                 shoal,
             )?;
+            include_surface(
+                viewport,
+                bounds_from_rect(group.x, group.y, group.w.max(1.0), group.h.max(1.0)),
+                settings.group_stroke_outset,
+                shadow_outsets,
+            )?;
         }
     }
     out.push_str("</g>");
@@ -486,7 +567,7 @@ pub(super) fn push_architecture_group_surfaces(
 }
 
 pub(super) fn push_architecture_groups<'a, O: SvgOutput>(
-    ctx: &mut ArchitectureNodeRenderContext<'a, O>,
+    ctx: &mut ArchitectureNodeRenderContext<'a, '_, O>,
     group_rects: &[GroupRect<'a>],
     emit_surfaces: bool,
 ) -> merman_render_core::Result<()> {
@@ -495,7 +576,7 @@ pub(super) fn push_architecture_groups<'a, O: SvgOutput>(
     let out = &mut *ctx.out;
     let settings = ctx.settings;
     let text_measurer = ctx.text_measurer;
-    let content_bounds = &mut *ctx.content_bounds;
+    let viewport = &mut *ctx.viewport;
     let resources = &ctx.resources;
     let icon_scope_root = &mut ctx.icon_scope_root;
     let group_icon_scope_prefix = &mut ctx.group_icon_scope_prefix;
@@ -544,6 +625,9 @@ pub(super) fn push_architecture_groups<'a, O: SvgOutput>(
             });
             #[cfg(not(feature = "layout-shoal"))]
             let icon_at = Some(legacy_icon_at);
+            let icon_at = icon_at.filter(|_| {
+                group_icon_size_px > 0.0 || matches!(viewport, ArchitectureViewport::Classic(_))
+            });
             if let Some((icon, (icon_x, icon_y))) = icon.zip(icon_at) {
                 let _ = write!(
                     out,
@@ -572,6 +656,12 @@ pub(super) fn push_architecture_groups<'a, O: SvgOutput>(
                     write_arch_icon_svg(out, icon, group_icon_size_px, None, ctx.icon_ink)?;
                 }
                 out.push_str("</g></g>");
+                if let ArchitectureViewport::Painted(viewport) = viewport {
+                    viewport.include(
+                        bounds_from_rect(icon_x, icon_y, group_icon_size_px, group_icon_size_px),
+                        0.0,
+                    )?;
+                }
                 shifted_x1 += group_icon_size_px;
                 // Mermaid uses `architecture.fontSize` for this alignment tweak (not the global SVG
                 // font size used for label rendering).
@@ -590,6 +680,9 @@ pub(super) fn push_architecture_groups<'a, O: SvgOutput>(
             let title_plan = if let Some(title) = placed_title {
                 title
             } else if let Some(title) = grp.title.map(str::trim).filter(|title| !title.is_empty()) {
+                if matches!(viewport, ArchitectureViewport::Painted(_)) {
+                    resources.work_meter.charge_emit_work(title.len())?;
+                }
                 legacy_lines =
                     wrap_svg_words_to_lines(title, w, text_measurer, &settings.text_style);
                 let title_x = shifted_x1 + settings.half_icon + 4.0;
@@ -606,18 +699,23 @@ pub(super) fn push_architecture_groups<'a, O: SvgOutput>(
                 None
             };
             if let Some((lines, title_x, title_y, terminal_bounds)) = title_plan {
-                // Group titles are SVG `<text>` (no explicit bbox geometry), so our SVG bbox pass
-                // cannot "see" their extents. Measure the emitted outer tspan DOM primitive so
-                // `setupGraphViewbox(svg.getBBox() + padding)` matches upstream in parity-root.
                 if terminal_bounds.max_x > terminal_bounds.min_x {
-                    // Keep Y extents within the group rect; we only need this to expand X.
-                    let title_bounds = Bounds {
-                        min_x: terminal_bounds.min_x,
-                        min_y: y,
-                        max_x: terminal_bounds.max_x,
-                        max_y: y + h,
-                    };
-                    extend_bounds(content_bounds, title_bounds);
+                    match viewport {
+                        ArchitectureViewport::Classic(content) => {
+                            // Preserve Mermaid's compound height while accounting for title width.
+                            extend_bounds(
+                                content,
+                                Bounds {
+                                    min_y: y,
+                                    max_y: y + h,
+                                    ..terminal_bounds
+                                },
+                            );
+                        }
+                        ArchitectureViewport::Painted(viewport) => {
+                            viewport.include(terminal_bounds, 0.0)?;
+                        }
+                    }
                 }
                 let _ = write!(
                     out,
@@ -673,6 +771,12 @@ mod tests {
         ];
         let mut svg = String::new();
         with_test_svg_id("architecture", |diagram_id, work_meter| {
+            let config = merman_model::presentation::PresentationConfig::empty_object();
+            let typography =
+                crate::architecture::renderer::ArchitectureTypographyThemePlan::resolve(
+                    &config, None,
+                );
+            let mut viewport = ViewportSolver::new(work_meter);
             push_architecture_group_surfaces(
                 &mut svg,
                 diagram_id,
@@ -683,6 +787,8 @@ mod tests {
                 },
                 #[cfg(feature = "layout-shoal")]
                 false,
+                &mut viewport,
+                &ArchitectureRenderSettings::from_prepared(&typography, None),
                 ArchitectureEmitCheckpoints::new(work_meter),
             )
             .unwrap();

@@ -6,11 +6,11 @@ use merman_render_core::{
     svg_output::cutout,
     theme_svg::edge_label_background::{TransparentCanvasCaption, literal_fill},
 };
+use merman_theme_contract::v2::Color;
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::EdgeLabelBackground;
-use merman_theme_contract::v2::{Color, MarkerStyle};
 
-use super::{BlockCssThemeBinding, BlockNativeStyle};
+use super::{BlockCssThemeBinding, BlockEdgeMarkerTheme, BlockNativeStyle};
 
 /// Final Block typography shared by layout measurement and SVG CSS.
 #[derive(Debug)]
@@ -25,10 +25,12 @@ pub struct BlockTypographyThemePlan {
 
 impl BlockTypographyThemePlan {
     #[doc(hidden)]
-    pub fn shoal_marker_style(&self) -> MarkerStyle {
+    pub fn edge_marker_theme(&self) -> BlockEdgeMarkerTheme {
         self.native
             .as_ref()
-            .map_or(MarkerStyle::Classic, |style| style.form.marker_style)
+            .map_or(BlockEdgeMarkerTheme::CLASSIC, |style| {
+                BlockEdgeMarkerTheme::native(style.form)
+            })
     }
 
     pub(crate) fn resolve(config: &PresentationConfig) -> merman_render_core::Result<Self> {

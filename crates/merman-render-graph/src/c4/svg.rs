@@ -9,7 +9,7 @@ use merman_model::{
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::text::svg_text_vertical_extents_px;
 use merman_render_core::{
-    Bounds, Error, Result, entities,
+    Bounds, Error, LayoutPoint, Result, entities,
     number_format::{canonical_number as fmt, canonical_number_with_nonfinite},
     resources::OperationWorkMeter,
     root_svg::{self, RootViewportContext},
@@ -28,7 +28,7 @@ use merman_render_core::{
 };
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::EdgeLabelBackground;
-use merman_theme_contract::v2::{Color, EdgeStyle, MarkerStyle};
+use merman_theme_contract::v2::{Color, EdgeStyle};
 
 use super::{
     C4_ELEMENT_TYPES, C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP, C4ConfigView,
@@ -419,28 +419,17 @@ struct RelationInk<'a> {
     outline: Option<Color>,
 }
 
-fn write_native_c4_relation_arrows(
+fn write_classic_c4_relation_arrows_with_ink(
     out: &mut impl SvgOutput,
     diagram_id: SvgId<'_>,
     [arrowhead, arrowend]: [&str; 2],
-    style: MarkerStyle,
     [start_ink, end_ink]: [RelationInk<'_>; 2],
     is_shoal: bool,
 ) -> Result<()> {
-    let (head, end) = match style {
-        MarkerStyle::Stealth => (
-            "M 0 0 L 10 5 L 0 10 L 3 5 Z",
-            "M 10 0 L 0 5 L 10 10 L 7 5 Z",
-        ),
-        MarkerStyle::Open => ("M 0 0 L 10 5 L 0 10", "M 10 0 L 0 5 L 10 10"),
-        MarkerStyle::Classic | MarkerStyle::Filled => {
-            ("M 0 0 L 10 5 L 0 10 z", "M 10 0 L 0 5 L 10 10 z")
-        }
-    };
     out.push_str("<defs>");
     for (id, refs, path, ink) in [
-        (arrowhead, ["9", "9.5"], head, end_ink),
-        (arrowend, ["1", "0.5"], end, start_ink),
+        (arrowhead, ["9", "9.5"], "M 0 0 L 10 5 L 0 10 z", end_ink),
+        (arrowend, ["1", "0.5"], "M 10 0 L 0 5 L 10 10 z", start_ink),
     ] {
         let stroke_color = ink.color;
         let stroke = stroke_color.trim();
@@ -456,44 +445,31 @@ fn write_native_c4_relation_arrows(
         } else {
             (refs[0], "", "")
         };
-        let fill = if style == MarkerStyle::Open {
-            "none"
-        } else {
-            stroke_color
-        };
+        let outline = ink.outline.map(|color| color.to_string());
         let _ = write!(
             out,
-            r#"<marker id="{}" refX="{ref_x}" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"{marker_geometry}>"#,
+            r#"<marker id="{}" refX="{ref_x}" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"{marker_geometry}><path d="{path}" fill="{}" stroke="{}"{stroke_geometry}/></marker>"#,
             escape_attr_display(scoped_svg_id(diagram_id, id)),
+            escape_attr_display(stroke_color),
+            escape_attr_display(outline.as_deref().unwrap_or(stroke_color)),
         );
-        if let Some(outline) = ink.outline {
-            if style == MarkerStyle::Open {
-                // Open tips have no fill. Nest the theme ink inside the existing outline.
-                let _ = write!(
-                    out,
-                    r#"<path d="{path}" fill="none" stroke="{outline}"{stroke_geometry}/><path d="{path}" fill="none" stroke="{}" stroke-linejoin="round" stroke-width="0.5"/>"#,
-                    escape_attr_display(stroke_color),
-                );
-            } else {
-                let _ = write!(
-                    out,
-                    r#"<path d="{path}" fill="{}" stroke="{outline}"{stroke_geometry}/>"#,
-                    escape_attr_display(fill),
-                );
-            }
-        } else {
-            let _ = write!(
-                out,
-                r#"<path d="{path}" fill="{}" stroke="{}"{stroke_geometry}/>"#,
-                escape_attr_display(fill),
-                escape_attr_display(stroke_color),
-            );
-        }
-        out.push_str("</marker>");
         out.checkpoint()?;
     }
     out.push_str("</defs>");
     out.checkpoint()
+}
+
+fn inset_relation_terminal(at: &LayoutPoint, toward: [f64; 2], inset: f64) -> LayoutPoint {
+    let [dx, dy] = [toward[0] - at.x, toward[1] - at.y];
+    let length = dx.hypot(dy);
+    if inset <= 0.0 || !length.is_finite() || length == 0.0 {
+        return at.clone();
+    }
+    let fraction = (inset / length).min(0.5);
+    LayoutPoint {
+        x: dx.mul_add(fraction, at.x),
+        y: dy.mul_add(fraction, at.y),
+    }
 }
 
 fn write_c4_relation_defs(
@@ -1816,11 +1792,14 @@ pub fn render_c4_diagram_svg_typed(
             captions::CaptionIndex::new(holes, context.work_meter)
         })
         .transpose()?;
-    write_c4_relation_defs(
-        &mut out,
-        diagram_id,
-        classic_shoal.then_some(relationship_line),
-    )?;
+    let canonical_marker = native.and_then(C4NativeStyle::relation_marker);
+    if canonical_marker.is_none() {
+        write_c4_relation_defs(
+            &mut out,
+            diagram_id,
+            classic_shoal.then_some(relationship_line),
+        )?;
+    }
 
     out.push_str("<g>");
     out.checkpoint()?;
@@ -1831,6 +1810,13 @@ pub fn render_c4_diagram_svg_typed(
         CLASSIC_SHAFT_OUTLINE_WIDTH,
         C4NativeStyle::routed_shaft_outline_width,
     );
+    #[cfg(feature = "layout-shoal")]
+    let marker_casing = canonical_marker.and_then(|marker| marker.casing(outline_width));
+    #[cfg(feature = "layout-shoal")]
+    let marker_reach = marker_casing.map_or(12.0, |casing| {
+        let marker = casing.routing();
+        marker.depth.hypot(marker.width / 2.0)
+    });
     for (idx, rel) in layout.rels.iter().enumerate() {
         let (text_color, stroke_color) =
             text_paint
@@ -1868,14 +1854,26 @@ pub fn render_c4_diagram_svg_typed(
         #[cfg(feature = "layout-shoal")]
         let surfaces = relation_surfaces.as_ref().zip(canonical);
         #[cfg(feature = "layout-shoal")]
-        let (shaft_ink, marker_inks) = match surfaces {
-            Some((surfaces, route)) if text_paint.uses_default_line(idx) => surfaces
-                .shaft_and_markers(
-                    route,
-                    shaft_ink,
-                    outline_width / 2.0,
-                    [marker_start, marker_end],
-                )?,
+        let samples_shaft = surfaces.is_some() && text_paint.uses_default_line(idx);
+        #[cfg(feature = "layout-shoal")]
+        let shaft_geometry = canonical
+            .filter(|_| {
+                samples_shaft
+                    || caption_index
+                        .as_ref()
+                        .is_some_and(|index| !index.is_empty())
+            })
+            .map(|route| routed::parse_shaft(&route.path, context.work_meter))
+            .transpose()?;
+        #[cfg(feature = "layout-shoal")]
+        let (shaft_ink, marker_inks) = match surfaces.zip(shaft_geometry.as_ref()) {
+            Some(((surfaces, _), geometry)) if samples_shaft => surfaces.shaft_and_markers(
+                geometry,
+                shaft_ink,
+                outline_width / 2.0,
+                [marker_start, marker_end],
+                marker_casing,
+            )?,
             _ => (shaft_ink, marker_inks),
         };
         #[cfg(feature = "layout-shoal")]
@@ -1903,18 +1901,28 @@ pub fn render_c4_diagram_svg_typed(
         let [arrowhead, arrowend] = indexed.as_ref().map_or(["arrowhead", "arrowend"], |ids| {
             ids.each_ref().map(String::as_str)
         });
-        let marker_style = native.map(|theme| theme.marker_style).or_else(|| {
-            marker_inks
-                .iter()
-                .any(|ink| ink.outline.is_some())
-                .then_some(MarkerStyle::Classic)
-        });
-        if let Some(style) = marker_style {
-            write_native_c4_relation_arrows(
+        let markers = [
+            marker_start.then_some(arrowend),
+            marker_end.then_some(arrowhead),
+        ];
+        if let Some(glyph) = canonical_marker {
+            out.push_str("<defs>");
+            for (id, ink) in markers.into_iter().zip(marker_inks) {
+                let Some(id) = id else { continue };
+                let id = scoped_svg_id(diagram_id, id);
+                #[cfg(feature = "layout-shoal")]
+                if let Some((casing, outline)) = marker_casing.zip(ink.outline) {
+                    casing.write_definition(&mut out, id, ink.color, &outline.to_string())?;
+                    continue;
+                }
+                glyph.write_definition(&mut out, id, ink.color)?;
+            }
+            out.push_str("</defs>");
+        } else if native.is_some() || marker_inks.iter().any(|ink| ink.outline.is_some()) {
+            write_classic_c4_relation_arrows_with_ink(
                 &mut out,
                 diagram_id,
                 [arrowhead, arrowend],
-                style,
                 marker_inks,
                 is_shoal,
             )?;
@@ -1926,10 +1934,6 @@ pub fn render_c4_diagram_svg_typed(
                 marker_inks.map(|ink| Some(ink.color)),
             )?;
         }
-        let markers = [
-            marker_start.then_some(arrowend),
-            marker_end.then_some(arrowhead),
-        ];
         // Mermaid's compatibility layer appends relation shafts and text directly.
         let metadata_end = if (is_shoal || native.is_some())
             && let Some(source) = model.rels.get(idx)
@@ -1952,12 +1956,13 @@ pub fn render_c4_diagram_svg_typed(
         if let Some((route, captions)) = canonical.zip(caption_index.as_ref()) {
             routed::write_shaft(
                 &mut out,
-                route,
+                (route, shaft_geometry.as_ref()),
                 routed::ShaftPaint {
                     stroke: stroke_color,
                     width: connector_width,
                     outline: shaft_ink.outline.map(|outline| (outline, outline_width)),
                     markers,
+                    marker_reach,
                     centerline: shoal
                         .and_then(|shoal| shoal.rough_centerlines.get(idx)?.as_deref()),
                 },
@@ -1968,40 +1973,63 @@ pub fn render_c4_diagram_svg_typed(
             )?;
         }
         if straight {
+            let (start, end) = (&rel.start_point, &rel.end_point);
+            let trim = canonical_marker.map_or(0.0, |marker| marker.routing().trim);
+            let a = inset_relation_terminal(
+                start,
+                [end.x, end.y],
+                if marker_start { trim } else { 0.0 },
+            );
+            let b = inset_relation_terminal(
+                end,
+                [start.x, start.y],
+                if marker_end { trim } else { 0.0 },
+            );
             let _ = write!(
                 &mut out,
                 r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke-width="{}" stroke="{}""#,
-                fmt(rel.start_point.x),
-                fmt(rel.start_point.y),
-                fmt(rel.end_point.x),
-                fmt(rel.end_point.y),
+                fmt(a.x),
+                fmt(a.y),
+                fmt(b.x),
+                fmt(b.y),
                 fmt(connector_width),
                 escape_attr(stroke_color)
             );
             out.checkpoint()?;
         } else if !is_shoal {
-            let cx = rel.start_point.x + (rel.end_point.x - rel.start_point.x) / 2.0
-                - (rel.end_point.x - rel.start_point.x) / 4.0;
-            let cy = rel.start_point.y + (rel.end_point.y - rel.start_point.y) / 2.0;
+            let (start, end) = (&rel.start_point, &rel.end_point);
+            let cx = start.x + (end.x - start.x) / 2.0 - (end.x - start.x) / 4.0;
+            let cy = start.y + (end.y - start.y) / 2.0;
+            let trim = canonical_marker.map_or(0.0, |marker| marker.routing().trim);
+            let trim = [marker_start, marker_end].map(|marked| if marked { trim } else { 0.0 });
             let d = if edge_style == Some(EdgeStyle::Orthogonal) {
-                let mid_x = (rel.start_point.x + rel.end_point.x) / 2.0;
+                let mid_x = (start.x + end.x) / 2.0;
+                let (a, b) = if start.x == end.x {
+                    ([end.x, end.y], [start.x, start.y])
+                } else {
+                    ([mid_x, start.y], [mid_x, end.y])
+                };
+                let a = inset_relation_terminal(start, a, trim[0]);
+                let b = inset_relation_terminal(end, b, trim[1]);
                 format!(
                     "M{} {} H{} V{} H{}",
-                    fmt(rel.start_point.x),
-                    fmt(rel.start_point.y),
+                    fmt(a.x),
+                    fmt(a.y),
                     fmt(mid_x),
-                    fmt(rel.end_point.y),
-                    fmt(rel.end_point.x)
+                    fmt(b.y),
+                    fmt(b.x)
                 )
             } else {
+                let a = inset_relation_terminal(start, [cx, cy], trim[0]);
+                let b = inset_relation_terminal(end, [cx, cy], trim[1]);
                 format!(
                     "M{} {} Q{} {} {} {}",
-                    fmt(rel.start_point.x),
-                    fmt(rel.start_point.y),
+                    fmt(a.x),
+                    fmt(a.y),
                     fmt(cx),
                     fmt(cy),
-                    fmt(rel.end_point.x),
-                    fmt(rel.end_point.y)
+                    fmt(b.x),
+                    fmt(b.y)
                 )
             };
             let _ = write!(

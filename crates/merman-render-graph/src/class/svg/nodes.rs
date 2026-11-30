@@ -25,8 +25,9 @@ use crate::class::model::{
 };
 use merman_render_core::svg_output::timing::RenderTiming;
 #[cfg(feature = "layout-shoal")]
-use merman_render_core::theme_svg::edge_label_background::{
-    adaptive_text_ink, literal_fill, literal_opacity, text_ink_style,
+use merman_render_core::theme_svg::{
+    contrast::divider_ink,
+    edge_label_background::{adaptive_text_ink, literal_fill, literal_opacity, text_ink_style},
 };
 use merman_render_core::{Error, Result};
 use rustc_hash::FxHashMap;
@@ -627,6 +628,7 @@ fn render_class_split_edges_for_namespace<O: SvgOutput>(
         #[cfg(feature = "layout-shoal")]
         title_cutouts: edge_ctx.title_cutouts,
         diagram_marker_class: edge_ctx.diagram_marker_class,
+        used_markers: edge_ctx.used_markers,
         diagram_id: edge_ctx.diagram_id,
         content_tx: if in_namespace_root {
             // The recursive Class root's x origin already folds in Dagre's fixed graph margin.
@@ -799,21 +801,27 @@ fn render_class_node_id<O: SvgOutput>(
     let paint_heading =
         native.is_some() && !binding.has_fill_override() && settings.look != "handDrawn";
     #[cfg(feature = "layout-shoal")]
-    let adaptive_ink = (ctx.uses_canonical_routes
+    let authored_surface = (ctx.uses_canonical_routes
         && binding.has_fill_override()
-        && binding.svg_label_style.is_empty()
         && binding.opacity_style.is_empty()
         && binding
             .fill_opacity
             .as_deref()
             .is_none_or(|opacity| literal_opacity(opacity) == Some(1.0)))
-    .then(|| {
-        adaptive_text_ink(
-            literal_fill(node_fill)?,
-            literal_fill(&defaults.class_text)?,
-        )
-    })
-    .flatten();
+    .then_some(node_fill);
+    #[cfg(feature = "layout-shoal")]
+    let adaptive_ink = authored_surface
+        .filter(|_| binding.svg_label_style.is_empty())
+        .and_then(|fill| {
+            adaptive_text_ink(literal_fill(fill)?, literal_fill(&defaults.class_text)?)
+        });
+    #[cfg(feature = "layout-shoal")]
+    let guide_paint = divider_ink(
+        guide_stroke,
+        authored_surface.filter(|_| !binding.has_stroke_override()),
+    );
+    #[cfg(feature = "layout-shoal")]
+    let guide_stroke = guide_paint.as_ref();
     // Neo's bounding-box gradient cannot paint a horizontal divider with zero height.
     let use_neo_line_class = settings.look == "neo"
         && (ctx.uses_canonical_routes || !defaults.look_defs.uses_gradient());

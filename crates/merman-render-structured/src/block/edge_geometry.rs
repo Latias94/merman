@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
-use merman_model::families::block::BlockEdge;
+use merman_model::families::block::{BlockEdge, BlockEdgeThickness};
 use merman_render_core::{
-    Bounds, LayoutEdge, LayoutPoint, route_types::Marker,
-    svg_edge_parity::markers::BaseEdgeMarkerKind,
+    Bounds, LayoutEdge, LayoutPoint, number_format::canonicalize_number, route_types::Marker,
+    svg_edge_parity::markers::BaseEdgeMarkerKind, theme_svg::marker::CanonicalMarkerSpec,
 };
-use merman_theme_contract::v2::{EdgeStyle, MarkerStyle};
+use merman_theme_contract::v2::{EdgeStyle, Form, MarkerStyle};
 
 use super::BlockShapeGeometry;
 
@@ -19,53 +19,95 @@ pub struct BlockOrthogonalRoute {
 }
 
 #[derive(Clone, Copy)]
+#[doc(hidden)]
+pub struct BlockEdgeMarkerTheme {
+    style: MarkerStyle,
+    connector_width: f64,
+}
+
+impl BlockEdgeMarkerTheme {
+    const POINT_SIZE: f64 = 8.0;
+    const MIN_POINT_TO_SHAFT_RATIO: f64 = 1.5;
+
+    pub const CLASSIC: Self = Self {
+        style: MarkerStyle::Classic,
+        connector_width: 0.0,
+    };
+
+    pub(super) fn native(form: Form) -> Self {
+        Self {
+            style: form.marker_style,
+            connector_width: form.connector_width,
+        }
+    }
+
+    pub(super) fn spec(
+        self,
+        kind: BaseEdgeMarkerKind,
+        thickness: BlockEdgeThickness,
+    ) -> Option<CanonicalMarkerSpec> {
+        self.point(kind, thickness).point_spec()
+    }
+
+    fn point(self, kind: BaseEdgeMarkerKind, thickness: BlockEdgeThickness) -> Self {
+        if self.style == MarkerStyle::Classic
+            || !matches!(
+                kind,
+                BaseEdgeMarkerKind::PointStart | BaseEdgeMarkerKind::PointEnd
+            )
+        {
+            return Self::CLASSIC;
+        }
+        Self {
+            connector_width: native_stroke_width(self.connector_width, thickness),
+            ..self
+        }
+    }
+
+    fn point_spec(self) -> Option<CanonicalMarkerSpec> {
+        if self.style == MarkerStyle::Classic {
+            return None;
+        }
+        // Keep the standard point size until a wide shaft needs a larger glyph.
+        let size = Self::POINT_SIZE.max(self.connector_width * Self::MIN_POINT_TO_SHAFT_RATIO);
+        CanonicalMarkerSpec::new(self.style, size, self.connector_width)
+    }
+
+    pub(super) fn uses_thick_point(self) -> bool {
+        self.style != MarkerStyle::Classic
+            && (self.style == MarkerStyle::Open
+                || native_stroke_width(self.connector_width, BlockEdgeThickness::Thick)
+                    * Self::MIN_POINT_TO_SHAFT_RATIO
+                    > Self::POINT_SIZE)
+    }
+}
+
+pub(super) fn native_stroke_width(connector_width: f64, thickness: BlockEdgeThickness) -> f64 {
+    canonicalize_number(match thickness {
+        BlockEdgeThickness::Normal => connector_width,
+        BlockEdgeThickness::Thick => connector_width * 2.0,
+    })
+}
+
+#[derive(Clone, Copy)]
 pub struct BlockEdgeMarkerGeometry {
     /// Signed extent from the marker reference toward the attached shape.
     pub front: f64,
     pub routing: Marker,
+    point: BlockEdgeMarkerTheme,
+    minimum_runway: f64,
 }
 
 impl BlockEdgeMarkerGeometry {
-    pub(super) const POINT_VIEWBOX: f64 = 10.0;
-    pub(super) const POINT_WIDTH: f64 = 8.0;
-    pub(super) const POINT_STROKE: f64 = 1.0;
-
     pub fn from_kind(kind: BaseEdgeMarkerKind) -> Option<Self> {
-        Self::for_kind(kind, MarkerStyle::Classic)
-    }
-
-    #[doc(hidden)]
-    pub fn for_edge(edge: &BlockEdge, start: bool, style: MarkerStyle) -> Option<Self> {
-        let arrow = if start {
-            edge.arrow_type_start.as_deref()
-        } else {
-            edge.arrow_type_end.as_deref()
-        };
-        BaseEdgeMarkerKind::from_arrow(arrow, start).and_then(|kind| Self::for_kind(kind, style))
-    }
-
-    pub(super) fn for_kind(kind: BaseEdgeMarkerKind, style: MarkerStyle) -> Option<Self> {
         use BaseEdgeMarkerKind::*;
-        // Open tips are referenced at the vertex and have a visible rounded stroke outside the
-        // view box. Filled points touch the clipped viewport tip. Circles and crosses leave a gap.
-        let (front, depth, half_width): (f64, f64, f64) =
-            if style == MarkerStyle::Open && matches!(kind, PointStart | PointEnd) {
-                let scale = Self::POINT_WIDTH / Self::POINT_VIEWBOX;
-                let radius = Self::POINT_STROKE / 2.0;
-                (
-                    radius * scale,
-                    (9.0 + radius) * scale,
-                    (4.0 + radius) * scale,
-                )
-            } else {
-                match kind {
-                    PointStart => (3.6, 4.4, 4.0),
-                    PointEnd => (4.0, 4.0, 4.0),
-                    CircleStart | CircleEnd => (-1.1, 12.1, 5.5),
-                    CrossStart | CrossEnd => (-1.0, 12.0, 5.8),
-                    _ => return None,
-                }
-            };
+        let (front, depth, half_width): (f64, f64, f64) = match kind {
+            PointStart => (3.6, 4.4, 4.0),
+            PointEnd => (4.0, 4.0, 4.0),
+            CircleStart | CircleEnd => (-1.1, 12.1, 5.5),
+            CrossStart | CrossEnd => (-1.0, 12.0, 5.8),
+            _ => return None,
+        };
         Some(Self {
             front,
             routing: Marker {
@@ -73,7 +115,46 @@ impl BlockEdgeMarkerGeometry {
                 depth,
                 width: 2.0 * half_width,
             },
+            point: BlockEdgeMarkerTheme::CLASSIC,
+            minimum_runway: 0.0,
         })
+    }
+
+    #[doc(hidden)]
+    pub fn for_edge(edge: &BlockEdge, start: bool, theme: BlockEdgeMarkerTheme) -> Option<Self> {
+        let arrow = if start {
+            edge.arrow_type_start.as_deref()
+        } else {
+            edge.arrow_type_end.as_deref()
+        };
+        let kind = BaseEdgeMarkerKind::from_arrow(arrow, start)?;
+        let base = Self::from_kind(kind)?;
+        let point = theme.point(kind, edge.thickness);
+        if let Some(canonical) = point.point_spec() {
+            let mut routing = canonical.routing();
+            routing.width = routing.width.max(base.routing.width);
+            return Some(Self {
+                front: routing.trim,
+                routing,
+                point,
+                minimum_runway: base.runway(),
+            });
+        }
+        Some(base)
+    }
+
+    #[doc(hidden)]
+    pub fn canonical(self) -> Option<CanonicalMarkerSpec> {
+        self.point.point_spec()
+    }
+
+    /// The layout still needs space to turn when a point moves its reference to the tip.
+    #[doc(hidden)]
+    pub fn runway(self) -> f64 {
+        use merman_render_core::route_types::MIN_MARKER_LEAD;
+
+        self.minimum_runway
+            .max(self.routing.trim + self.routing.depth.max(MIN_MARKER_LEAD))
     }
 
     /// Minimum contour-to-contour length for the two footprints on a straight shaft.
@@ -121,6 +202,9 @@ pub struct BlockEdgePoints {
     pub(crate) data_points: Vec<LayoutPoint>,
     /// Points after marker insets, matching the emitted path and marker anchors.
     pub rendered_points: Vec<LayoutPoint>,
+    /// A collapsed fallback cannot carry a canonical marker at its intended contact.
+    #[doc(hidden)]
+    pub suppressed_markers: [bool; 2],
 }
 
 pub fn block_render_edge_points(
@@ -134,7 +218,7 @@ pub fn block_render_edge_points(
         layout_edge,
         shape_geometries_by_id,
         style,
-        MarkerStyle::Classic,
+        BlockEdgeMarkerTheme::CLASSIC,
     )
 }
 
@@ -144,7 +228,7 @@ pub fn block_render_marked_edge_points(
     layout_edge: &LayoutEdge,
     shape_geometries_by_id: &HashMap<&str, &BlockShapeGeometry>,
     style: Option<EdgeStyle>,
-    marker_style: MarkerStyle,
+    marker_theme: BlockEdgeMarkerTheme,
 ) -> BlockEdgePoints {
     let data_points = match (
         shape_geometries_by_id.get(edge.start.as_str()),
@@ -222,24 +306,63 @@ pub fn block_render_marked_edge_points(
         _ => layout_edge.points.clone(),
     };
     let mut rendered_points = data_points.clone();
+    let canonical = if marker_theme.style == MarkerStyle::Classic {
+        [None; 2]
+    } else {
+        [true, false].map(|start| {
+            BlockEdgeMarkerGeometry::for_edge(edge, start, marker_theme)
+                .and_then(BlockEdgeMarkerGeometry::canonical)
+        })
+    };
+    let mut suppressed_markers = [false; 2];
 
-    if rendered_points.len() >= 2 {
-        let inset = |start| {
-            if marker_style == MarkerStyle::Open {
-                BlockEdgeMarkerGeometry::for_edge(edge, start, marker_style)
-                    .map_or(0.0, |marker| marker.routing.trim)
-            } else if start {
-                block_edge_start_marker_inset(edge.arrow_type_start.as_deref())
-            } else {
-                block_edge_end_marker_inset(edge.arrow_type_end.as_deref())
+    if canonical.iter().any(Option::is_some) {
+        rendered_points.dedup_by(|a, b| a.x == b.x && a.y == b.y);
+        if let [a, b, c] = rendered_points.as_slice() {
+            let ab = kurbo::Vec2::new(b.x - a.x, b.y - a.y);
+            let bc = kurbo::Vec2::new(c.x - b.x, c.y - b.y);
+            // A straight grid midpoint must not limit the trim to half the available shaft.
+            if ab.cross(bc) == 0.0 && ab.dot(bc) > 0.0 {
+                rendered_points.remove(1);
             }
-        };
-        let start_inset = inset(true);
+        }
+        let trim = canonical.map(|spec| spec.map_or(0.0, |spec| spec.routing().trim));
+        if rendered_points.len() >= 2 {
+            let last = rendered_points.len() - 1;
+            for (slot, (index, neighbor)) in [(0, 1), (last, last - 1)].into_iter().enumerate() {
+                let distance = (rendered_points[index].x - rendered_points[neighbor].x)
+                    .hypot(rendered_points[index].y - rendered_points[neighbor].y);
+                let required = if last == 1 {
+                    trim[0] + trim[1]
+                } else {
+                    trim[slot]
+                };
+                if canonical[slot].is_some() && distance <= required + 1e-12 {
+                    suppressed_markers[slot] = true;
+                }
+            }
+            let [start, end] = [0, 1].map(|slot| {
+                if suppressed_markers[slot] {
+                    0.0
+                } else {
+                    trim[slot]
+                }
+            });
+            let new_start = move_point_towards(&rendered_points[0], &rendered_points[1], start);
+            let new_end =
+                move_point_towards(&rendered_points[last], &rendered_points[last - 1], end);
+            rendered_points[0] = new_start;
+            rendered_points[last] = new_end;
+        } else {
+            suppressed_markers = canonical.map(|spec| spec.is_some());
+        }
+    } else if rendered_points.len() >= 2 {
+        let start_inset = block_edge_start_marker_inset(edge.arrow_type_start.as_deref());
         if start_inset > 0.0 {
             rendered_points[0] =
                 move_point_towards(&rendered_points[0], &rendered_points[1], start_inset);
         }
-        let end_inset = inset(false);
+        let end_inset = block_edge_end_marker_inset(edge.arrow_type_end.as_deref());
         if end_inset > 0.0 {
             let last = rendered_points.len() - 1;
             rendered_points[last] = move_point_towards(
@@ -253,5 +376,6 @@ pub fn block_render_marked_edge_points(
     BlockEdgePoints {
         data_points,
         rendered_points,
+        suppressed_markers,
     }
 }

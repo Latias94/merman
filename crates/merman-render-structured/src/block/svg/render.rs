@@ -1,9 +1,10 @@
 use std::{borrow::Cow, fmt::Write as _};
 
 use base64::Engine as _;
-use kurbo::Rect;
+use kurbo::{BezPath, Rect, Shape};
 #[cfg(feature = "layout-shoal")]
-use kurbo::{Point, Shape, Vec2};
+use kurbo::{Point, Vec2};
+use merman_model::families::block::BlockEdgeThickness;
 use merman_render_core::{
     Bounds, Error, LayoutEdge, LayoutPoint, Result,
     config::DiagramLook,
@@ -14,7 +15,7 @@ use merman_render_core::{
         closed_path_d_from_points, constrained_rough_edge_path, element_randomness,
         operation_randomness, paths::roughjs_paths_for_svg_path,
     },
-    svg_bounds::{svg_emitted_bounds_from_svg, svg_path_bounds_from_d},
+    svg_bounds::svg_emitted_bounds_from_svg,
     svg_css::{SvgId as SvgDiagramId, available_local_svg_id, write_mermaid_base_css_root_rule},
     svg_edge_parity::{
         curve,
@@ -23,6 +24,7 @@ use merman_render_core::{
     },
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
     text::{literal_label::flowchart_non_markdown_svg_plain_text, svg_label as label},
+    theme_svg::viewport::ViewportSolver,
     xml::{escape_attr, escape_attr_into},
 };
 #[cfg(feature = "layout-shoal")]
@@ -32,7 +34,7 @@ use merman_render_core::{
 };
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::Color;
-use merman_theme_contract::v2::{EdgeStyle, MarkerStyle};
+use merman_theme_contract::v2::EdgeStyle;
 
 #[cfg(feature = "layout-shoal")]
 use super::super::SHOAL_CAPTION_OUTSET;
@@ -40,9 +42,13 @@ use super::super::{
     BlockCssThemeBinding, BlockDiagramLayout, BlockEdgeMarkerGeometry, BlockNodeBindings,
     BlockOrthogonalRoute, BlockPreparedLabels, BlockRectangleKind, BlockShapeBoundary,
     BlockShapeGeometry, BlockTypographyThemePlan, SVG_EDGE_LABEL_BACKGROUND_PADDING,
-    block_label_is_effectively_empty, block_render_marked_edge_points, resolve_block_node_sources,
+    block_label_is_effectively_empty, block_render_marked_edge_points,
+    edge_geometry::native_stroke_width, resolve_block_node_sources,
 };
 use super::BlockSvgContext;
+use super::markers::{
+    BlockMarkerReference, marker_contacts, write_marker_definitions, write_marker_references,
+};
 
 // Mermaid's Block renderer expands the visible group bounds by a fixed five pixels. Block has no
 // `diagramPadding` configuration field, so this must not be driven by an opaque config key.
@@ -77,166 +83,36 @@ impl<'a> BlockLayoutEdgeIndex<'a> {
     }
 }
 
-/// Returns a conservative radius for one of the marker instances emitted by the shared Mermaid
-/// marker set.
-///
-/// Marker definitions live in `markers.rs` and use `userSpaceOnUse`.  The generic SVG bounds
-/// scanner intentionally ignores `<defs>`, so Block has to account for the referenced marker at
-/// its path endpoint.  These values mirror the source geometry and marker viewport attributes;
-/// the result is a geometric bound, not a tuned padding constant.
-fn block_marker_extent_radius(marker: &str) -> Option<f64> {
-    enum Shape<'a> {
-        Polygon(&'a [(f64, f64)]),
-        Circle { cx: f64, cy: f64, radius: f64 },
-    }
-
-    const POINT_END: &[(f64, f64)] = &[(0.0, 0.0), (10.0, 5.0), (0.0, 10.0)];
-    const POINT_START: &[(f64, f64)] = &[(0.0, 5.0), (10.0, 10.0), (10.0, 0.0)];
-
-    let (
-        view_box_width,
-        view_box_height,
-        marker_width,
-        marker_height,
-        ref_x,
-        ref_y,
-        stroke_width,
-        shape,
-    ) = match marker {
-        "pointEnd" => (
-            10.0,
-            10.0,
-            8.0,
-            8.0,
-            5.0,
-            5.0,
-            1.0,
-            Shape::Polygon(POINT_END),
-        ),
-        "pointStart" => (
-            10.0,
-            10.0,
-            8.0,
-            8.0,
-            4.5,
-            5.0,
-            1.0,
-            Shape::Polygon(POINT_START),
-        ),
-        "circleEnd" => (
-            10.0,
-            10.0,
-            11.0,
-            11.0,
-            11.0,
-            5.0,
-            1.0,
-            Shape::Circle {
-                cx: 5.0,
-                cy: 5.0,
-                radius: 5.0,
-            },
-        ),
-        "circleStart" => (
-            10.0,
-            10.0,
-            11.0,
-            11.0,
-            -1.0,
-            5.0,
-            1.0,
-            Shape::Circle {
-                cx: 5.0,
-                cy: 5.0,
-                radius: 5.0,
-            },
-        ),
-        "crossEnd" => (
-            11.0,
-            11.0,
-            11.0,
-            11.0,
-            12.0,
-            5.2,
-            2.0,
-            Shape::Polygon(&[(1.0, 1.0), (10.0, 10.0), (10.0, 1.0), (1.0, 10.0)]),
-        ),
-        "crossStart" => (
-            11.0,
-            11.0,
-            11.0,
-            11.0,
-            -1.0,
-            5.2,
-            2.0,
-            Shape::Polygon(&[(1.0, 1.0), (10.0, 10.0), (10.0, 1.0), (1.0, 10.0)]),
-        ),
-        _ => return None,
-    };
-
-    let scale_x = marker_width / view_box_width;
-    let scale_y = marker_height / view_box_height;
-    let radius = match shape {
-        Shape::Polygon(points) => points
-            .iter()
-            .map(|(x, y)| {
-                let dx = (x - ref_x) * scale_x;
-                let dy = (y - ref_y) * scale_y;
-                dx.hypot(dy)
-            })
-            .fold(0.0, f64::max),
-        Shape::Circle { cx, cy, radius } => {
-            let center_dx = (cx - ref_x) * scale_x;
-            let center_dy = (cy - ref_y) * scale_y;
-            // The axis-aligned envelope is deliberately conservative for a rotated marker.
-            center_dx.abs().hypot(center_dy.abs()) + radius * scale_x.max(scale_y)
-        }
-    };
-
-    Some(radius + stroke_width * scale_x.max(scale_y) / 2.0)
-}
-
-fn block_marker_bounds(
-    point: &LayoutPoint,
-    kind: BaseEdgeMarkerKind,
-    style: MarkerStyle,
-) -> Option<Rect> {
-    let radius = if style == MarkerStyle::Open
-        && matches!(
-            kind,
-            BaseEdgeMarkerKind::PointStart | BaseEdgeMarkerKind::PointEnd
-        ) {
-        let marker = BlockEdgeMarkerGeometry::for_kind(kind, style)?;
-        marker.routing.depth.hypot(marker.routing.width / 2.0)
-    } else {
-        block_marker_extent_radius(kind.suffix())?
-    };
-    Some(Rect::new(
-        point.x - radius,
-        point.y - radius,
-        point.x + radius,
-        point.y + radius,
-    ))
-}
-
-fn write_block_marker_references(
-    out: &mut impl SvgOutput,
-    diagram_id: SvgDiagramId<'_>,
-    kinds: [Option<BaseEdgeMarkerKind>; 2],
-) {
-    for (position, kind) in ["start", "end"].into_iter().zip(kinds) {
-        if let Some(kind) = kind {
-            let url = format!("url(#{diagram_id}_block-{})", kind.suffix());
-            let _ = write!(out, r#" marker-{position}="{}""#, escape_attr(&url));
-        }
-    }
-}
-
 fn union_block_bounds(bounds: &mut (f64, f64, f64, f64), candidate: (f64, f64, f64, f64)) {
     bounds.0 = bounds.0.min(candidate.0);
     bounds.1 = bounds.1.min(candidate.1);
     bounds.2 = bounds.2.max(candidate.2);
     bounds.3 = bounds.3.max(candidate.3);
+}
+
+enum BlockViewport<'a> {
+    Paint(ViewportSolver<'a>),
+    Compatibility((f64, f64, f64, f64)),
+}
+
+impl BlockViewport<'_> {
+    fn include(&mut self, rect: Rect, stroke_outset: f64) -> Result<()> {
+        match self {
+            Self::Paint(viewport) => viewport.include(
+                Bounds {
+                    min_x: rect.x0,
+                    min_y: rect.y0,
+                    max_x: rect.x1,
+                    max_y: rect.y1,
+                },
+                stroke_outset,
+            ),
+            Self::Compatibility(bounds) => {
+                union_block_bounds(bounds, (rect.x0, rect.y0, rect.x1, rect.y1));
+                Ok(())
+            }
+        }
+    }
 }
 
 fn write_important_declaration(out: &mut impl SvgOutput, key: &str, value: &str) -> Result<()> {
@@ -399,6 +275,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         out: &mut impl SvgOutput,
         diagram_id: SvgDiagramId<'_>,
         theme: &BlockCssThemeBinding,
+        native_paint: bool,
         options: &BlockSvgContext<'_>,
     ) -> Result<()> {
         fn declarations(values: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
@@ -425,7 +302,7 @@ pub fn render_block_diagram_svg_model_with_theme(
                 out.push('}');
                 out.checkpoint()?;
             }
-            if options.shoal {
+            if native_paint {
                 // Both rings set explicit paint on the primitive. Opacity belongs
                 // to their group so it is applied once to the combined silhouette.
                 let mut paint = declarations(&class_def.shape).filter(|(key, _)| {
@@ -557,8 +434,14 @@ pub fn render_block_diagram_svg_model_with_theme(
         );
         out.checkpoint()?;
         if let Some(style) = native {
-            let connector = fmt(style.form.connector_width);
-            let thick = fmt(style.form.connector_width * 2.0);
+            let connector = fmt(native_stroke_width(
+                style.form.connector_width,
+                BlockEdgeThickness::Normal,
+            ));
+            let thick = fmt(native_stroke_width(
+                style.form.connector_width,
+                BlockEdgeThickness::Thick,
+            ));
             let weight = typography_theme
                 .text_style()
                 .font_weight
@@ -599,15 +482,23 @@ pub fn render_block_diagram_svg_model_with_theme(
         );
         let _ = write_mermaid_base_css_root_rule(out, diagram_id, &theme.root_font_family);
         out.checkpoint()?;
-        write_block_class_css(out, diagram_id, theme, options)?;
+        write_block_class_css(
+            out,
+            diagram_id,
+            theme,
+            options.shoal || native.is_some(),
+            options,
+        )?;
         Ok(())
     }
 
     let diagram_id = options.diagram_id;
     let native = typography_theme.native();
+    let native_paint = options.shoal || native.is_some();
+    let marker_theme = typography_theme.edge_marker_theme();
     let palette_size = typography_theme.css_binding().palette.len();
     let look = DiagramLook::from_raw(Some(&typography_theme.css_binding().look));
-    let shoal_hand_drawn = options.shoal && look.is_hand_drawn();
+    let hand_drawn_shapes = native_paint && look.is_hand_drawn();
     let hand_drawn_seed = operation_randomness(
         options.operation,
         typography_theme
@@ -652,27 +543,29 @@ pub fn render_block_diagram_svg_model_with_theme(
     // Mermaid derives Block's root viewport from the rendered node group (`getBBox()`), not the
     // grid slots used during layout.  Use the shared shape geometry so circles, arrows, and
     // slanted shapes that extend beyond their slots remain inside the root viewBox.
-    let rendered_bounds = layout
-        .shape_geometries
-        .iter()
-        .map(BlockShapeGeometry::rendered_extents)
-        .fold(None, |bounds: Option<(f64, f64, f64, f64)>, extents| {
-            Some(match bounds {
-                None => extents,
-                Some((min_x, min_y, max_x, max_y)) => (
-                    min_x.min(extents.0),
-                    min_y.min(extents.1),
-                    max_x.max(extents.2),
-                    max_y.max(extents.3),
-                ),
+    let legacy_rendered_bounds = || {
+        layout
+            .shape_geometries
+            .iter()
+            .map(BlockShapeGeometry::rendered_extents)
+            .fold(None, |bounds: Option<(f64, f64, f64, f64)>, extents| {
+                Some(match bounds {
+                    None => extents,
+                    Some((min_x, min_y, max_x, max_y)) => (
+                        min_x.min(extents.0),
+                        min_y.min(extents.1),
+                        max_x.max(extents.2),
+                        max_y.max(extents.3),
+                    ),
+                })
             })
-        })
-        .unwrap_or((
-            layout_bounds.min_x,
-            layout_bounds.min_y,
-            layout_bounds.max_x,
-            layout_bounds.max_y,
-        ));
+            .unwrap_or((
+                layout_bounds.min_x,
+                layout_bounds.min_y,
+                layout_bounds.max_x,
+                layout_bounds.max_y,
+            ))
+    };
 
     let mut out = BoundedSvgOutput::new(options.work_meter);
     let mut root_chrome = root_svg::RootChrome::new(diagram_id, "block");
@@ -706,9 +599,8 @@ pub fn render_block_diagram_svg_model_with_theme(
             look_defs.write_gradient(&mut out, diagram_id)?;
         }
     }
-    if let Some(style) = native {
-        super::native::write_markers(&mut out, diagram_id, style.form.marker_style, options.shoal)?;
-    } else {
+    let mut used_markers = native_paint.then(std::collections::BTreeSet::new);
+    if !native_paint {
         let mut base_edge_markers = String::new();
         markers::push_base_edge_markers(&mut base_edge_markers, diagram_id, "block");
         out.push_str(&base_edge_markers);
@@ -718,15 +610,19 @@ pub fn render_block_diagram_svg_model_with_theme(
     out.push_str(r#"<g class="block">"#);
     out.checkpoint()?;
 
-    // The root viewport is finalized after the complete rendered group exists.  Keep the
-    // scanner range restricted to visible Block content so `<defs>` markers and the stylesheet
-    // do not become accidental contributors to the root bbox.
-    let bounds_scan_start = out.len();
-    let mut content_bounds = rendered_bounds;
-    let mut marker_bounds: Option<(f64, f64, f64, f64)> = None;
+    // Only the Mermaid parity renderer needs the historical emitted-group scan.
+    let legacy_bounds_start = (!native_paint).then(|| out.len());
+    let mut viewport = if native_paint {
+        BlockViewport::Paint(ViewportSolver::new(options.work_meter))
+    } else {
+        BlockViewport::Compatibility(legacy_rendered_bounds())
+    };
+    let mut legacy_marker_bounds: Option<(f64, f64, f64, f64)> = None;
     let mut has_rough_path = false;
     let mut has_rendered_edge = false;
-    let mut has_thick_edge = false;
+    let css_stroke_width = node_theme.edge_stroke_width_px.map(f64::abs).unwrap_or(1.0);
+    let default_node_stroke_width =
+        native.map_or(css_stroke_width, |style| style.form.stroke_width);
 
     if let Some(style) = native
         && !matches!(style.elevation, merman_theme_contract::v2::Elevation::Flat)
@@ -737,10 +633,7 @@ pub fn render_block_diagram_svg_model_with_theme(
             if let Some(bounds) =
                 super::native::write_node_depth(&mut out, style, &id, geometry, options)?
             {
-                union_block_bounds(
-                    &mut content_bounds,
-                    (bounds.x0, bounds.y0, bounds.x1, bounds.y1),
-                );
+                viewport.include(bounds, 0.0)?;
             }
         }
     }
@@ -861,13 +754,47 @@ pub fn render_block_diagram_svg_model_with_theme(
         }
         out.push('>');
 
-        let sketch = if shoal_hand_drawn {
+        let sketch = if hand_drawn_shapes {
             super::native::hand_drawn_shape_path(geometry, &hand_drawn_seed, options)?
         } else {
             None
         };
+        if native_paint {
+            let (x0, y0, x1, y1) = geometry.rendered_extents();
+            let body = Rect::new(x0, y0, x1, y1);
+            let body = if let Some(rough) = &sketch {
+                let bounds = rough.bounds;
+                body.union(Rect::new(
+                    geometry.allocated.x + bounds.min_x,
+                    geometry.allocated.y + bounds.min_y,
+                    geometry.allocated.x + bounds.max_x,
+                    geometry.allocated.y + bounds.max_y,
+                ))
+            } else {
+                body
+            };
+            let default_stroke = if native.is_none()
+                && matches!(
+                    geometry.boundary,
+                    BlockShapeBoundary::Rectangle {
+                        kind: BlockRectangleKind::Composite,
+                        ..
+                    }
+                ) {
+                1.0
+            } else {
+                default_node_stroke_width
+            };
+            let stroke = binding.painted_stroke_width(
+                node.classes,
+                &model.class_defs,
+                default_stroke,
+                options.work_meter,
+            )?;
+            viewport.include(body, stroke / 2.0)?;
+        }
         match (sketch, &geometry.boundary) {
-            (Some(d), boundary) => {
+            (Some(rough), boundary) => {
                 let class = match boundary {
                     BlockShapeBoundary::Rectangle {
                         kind: BlockRectangleKind::Composite,
@@ -878,7 +805,7 @@ pub fn render_block_diagram_svg_model_with_theme(
                 let _ = write!(
                     out,
                     r#"<path d="{}" class="{class}" style="{}"/>"#,
-                    escape_attr(&d),
+                    escape_attr(&rough.d),
                     escape_attr(node_box_style),
                 );
             }
@@ -924,7 +851,7 @@ pub fn render_block_diagram_svg_model_with_theme(
                     ..
                 },
             ) => {
-                let circle_style = if options.shoal {
+                let circle_style = if native_paint {
                     let mut style = String::new();
                     merman_render_core::mermaid_style::visit_parsed_style_declarations(
                         node_box_style,
@@ -955,7 +882,7 @@ pub fn render_block_diagram_svg_model_with_theme(
                 );
             }
             (None, BlockShapeBoundary::Stadium { width, height })
-                if options.shoal && width < height =>
+                if native_paint && width < height =>
             {
                 let _ = write!(
                     out,
@@ -966,7 +893,7 @@ pub fn render_block_diagram_svg_model_with_theme(
                 );
             }
             (None, BlockShapeBoundary::Stadium { width, height }) => {
-                let rough_emitted = !options.shoal && {
+                let rough_emitted = !native_paint && {
                     let points = block_stadium_points(*width, *height);
                     let path_data = closed_path_d_from_points(
                         &points
@@ -1031,7 +958,7 @@ pub fn render_block_diagram_svg_model_with_theme(
                 },
             ) => {
                 let odd_shape =
-                    !options.shoal && matches!(node.block_type, "odd" | "rect_left_inv_arrow");
+                    !native_paint && matches!(node.block_type, "odd" | "rect_left_inv_arrow");
                 let rough_emitted = if odd_shape {
                     let points_as_tuples: Vec<(f64, f64)> =
                         points.iter().map(|point| (point.x, point.y)).collect();
@@ -1097,15 +1024,15 @@ pub fn render_block_diagram_svg_model_with_theme(
             )
         };
         if label_w > 0.0 && label_h > 0.0 {
-            union_block_bounds(
-                &mut content_bounds,
-                (
+            viewport.include(
+                Rect::new(
                     geometry.allocated.x + label_tx,
                     geometry.allocated.y + label_ty,
                     geometry.allocated.x + label_tx + label_w,
                     geometry.allocated.y + label_ty + label_h,
                 ),
-            );
+                0.0,
+            )?;
         }
         if html_labels {
             let span_style_attr = if node_text_style.is_empty() {
@@ -1151,11 +1078,6 @@ pub fn render_block_diagram_svg_model_with_theme(
     }
 
     let edge_style = native.map(|style| style.form.edge_style);
-    let marker_style = if options.shoal {
-        typography_theme.shoal_marker_style()
-    } else {
-        MarkerStyle::Classic
-    };
     #[cfg(feature = "layout-shoal")]
     let cutouts = if cutout_labels || canvas_caption.is_some() {
         options.work_meter.charge_emit_work(model.edges.len())?;
@@ -1178,7 +1100,12 @@ pub fn render_block_diagram_svg_model_with_theme(
         let fallback_points;
         let fallback_d;
         let route = edge_routes.get(edge_index).and_then(Option::as_ref);
-        let (d, points, marker_refs, mut path_bounds) = 'geometry: {
+        let mut marker_references = [
+            BaseEdgeMarkerKind::from_arrow(e.arrow_type_start.as_deref(), true),
+            BaseEdgeMarkerKind::from_arrow(e.arrow_type_end.as_deref(), false),
+        ]
+        .map(|kind| kind.map(|kind| BlockMarkerReference::new(kind, e.thickness, marker_theme)));
+        let (d, points, marker_positions, mut path_bounds) = 'geometry: {
             if let Some(route) = route {
                 let b = &route.bounds;
                 break 'geometry (
@@ -1193,8 +1120,16 @@ pub fn render_block_diagram_svg_model_with_theme(
                 le,
                 &shape_geometries_by_id,
                 edge_style,
-                marker_style,
+                marker_theme,
             );
+            for (marker, suppressed) in marker_references
+                .iter_mut()
+                .zip(fallback_points.suppressed_markers)
+            {
+                if suppressed {
+                    *marker = None;
+                }
+            }
             let (d, bounds) = match edge_style {
                 None | Some(EdgeStyle::Curved) => {
                     curve::curve_basis_path_d_and_bounds(&fallback_points.rendered_points)
@@ -1214,16 +1149,17 @@ pub fn render_block_diagram_svg_model_with_theme(
                 bounds.map(|b| Rect::new(b.min_x, b.min_y, b.max_x, b.max_y)),
             )
         };
-        let marker_kinds = [
-            BaseEdgeMarkerKind::from_arrow(e.arrow_type_start.as_deref(), true),
-            BaseEdgeMarkerKind::from_arrow(e.arrow_type_end.as_deref(), false),
-        ];
-        let sketch = edge_style == Some(EdgeStyle::Sketch) || (shoal_hand_drawn && route.is_some());
-        let rough_d = if sketch && points.len() >= 2 {
+        if native_paint && d.is_empty() {
+            marker_references = [None; 2];
+        }
+        let sketch =
+            edge_style == Some(EdgeStyle::Sketch) || (hand_drawn_shapes && route.is_some());
+        let rough_d = if sketch && points.len() >= 2 && !d.is_empty() {
             let markers = route.map_or_else(
                 || {
-                    let [start, end] = marker_kinds.map(|kind| {
-                        kind.and_then(|kind| BlockEdgeMarkerGeometry::for_kind(kind, marker_style))
+                    let [start, end] = [true, false].map(|start| {
+                        marker_references[usize::from(!start)]
+                            .and_then(|_| BlockEdgeMarkerGeometry::for_edge(e, start, marker_theme))
                             .map(|geometry| geometry.routing)
                             .unwrap_or_default()
                     });
@@ -1239,32 +1175,65 @@ pub fn render_block_diagram_svg_model_with_theme(
                 )
             });
             let randomness = element.as_ref().unwrap_or(&hand_drawn_seed);
-            let d = constrained_rough_edge_path(d, markers, options.work_meter, randomness)?;
-            options.work_meter.charge(d.len())?;
-            if let Some(b) = svg_path_bounds_from_d(&d) {
-                let rough_bounds = Rect::new(b.min_x, b.min_y, b.max_x, b.max_y);
-                path_bounds = Some(path_bounds.map_or(rough_bounds, |b| b.union(rough_bounds)));
-            }
-            Some(d)
+            Some(constrained_rough_edge_path(
+                d,
+                markers,
+                options.work_meter,
+                randomness,
+            )?)
         } else {
             None
         };
         let centerline = (options.shoal && rough_d.is_some()).then_some(d);
         let d = rough_d.as_deref().unwrap_or(d);
+        let marker_specs =
+            marker_references.map(|marker| marker.and_then(|marker| marker.spec(marker_theme)));
+        let painted_path = if rough_d.is_some() || marker_specs.iter().any(Option::is_some) {
+            options.work_meter.charge_emit_work(d.len().div_ceil(16))?;
+            let path = BezPath::from_svg(d).map_err(|_| Error::InvalidModel {
+                message: format!("invalid painted Block shaft geometry for `{}`", e.id),
+            })?;
+            options.work_meter.charge_emit_work(path.elements().len())?;
+            path_bounds = Some(path.bounding_box());
+            Some(path)
+        } else {
+            None
+        };
+        let stroke_width = match native {
+            Some(style) => native_stroke_width(style.form.connector_width, e.thickness),
+            None if e.thickness == BlockEdgeThickness::Thick => 3.5,
+            None => css_stroke_width,
+        };
         if let Some(b) = path_bounds {
-            union_block_bounds(&mut content_bounds, (b.x0, b.y0, b.x1, b.y1));
+            viewport.include(b, stroke_width / 2.0)?;
         }
-        let marker_rects = [0, 1]
-            .map(|end| block_marker_bounds(marker_refs[end]?, marker_kinds[end]?, marker_style));
-        for b in marker_rects.iter().flatten() {
-            let extents = (b.x0, b.y0, b.x1, b.y1);
-            union_block_bounds(marker_bounds.get_or_insert(extents), extents);
+        let contacts = painted_path.as_ref().map_or([None; 2], marker_contacts);
+        let marker_rects = [0, 1].map(|slot| {
+            let marker = marker_references[slot]?;
+            if let Some(spec) = marker_specs[slot] {
+                let bounds = contacts[slot].and_then(|(point, direction)| {
+                    spec.bounds([point.x, point.y], [direction.x, direction.y])
+                });
+                if bounds.is_none() {
+                    marker_references[slot] = None;
+                }
+                bounds.map(|b| Rect::new(b.min_x, b.min_y, b.max_x, b.max_y))
+            } else {
+                marker.legacy_bounds(marker_positions[slot]?)
+            }
+        });
+        for rect in marker_rects.iter().flatten() {
+            if native_paint {
+                viewport.include(*rect, 0.0)?;
+            } else {
+                let extents = (rect.x0, rect.y0, rect.x1, rect.y1);
+                union_block_bounds(legacy_marker_bounds.get_or_insert(extents), extents);
+            }
         }
         has_rendered_edge |= !points.is_empty();
         let data_points =
             base64::engine::general_purpose::STANDARD.encode(json_stringify_points(points));
         let thickness = e.thickness.as_str();
-        has_thick_edge |= thickness == "thick";
         let pattern = e.pattern.as_str();
         let (path_id, data_id) = if options.shoal {
             (
@@ -1278,20 +1247,21 @@ pub fn render_block_diagram_svg_model_with_theme(
         };
         #[cfg(feature = "layout-shoal")]
         let (cutout_id, shaft_markers, separate_markers) = {
-            let mut shaft_markers = marker_kinds;
+            let mut shaft_markers = marker_references;
             let mut separate_markers = [None; 2];
             let cutout_id = if let (Some(mut paint_bounds), Some(cutouts)) = (path_bounds, &cutouts)
             {
-                let stroke_width = match (native, thickness) {
-                    (Some(style), "thick") => style.form.connector_width * 2.0,
-                    (Some(style), _) => style.form.connector_width,
-                    (None, "thick") => 3.5,
-                    (None, _) => node_theme.edge_stroke_width_px.unwrap_or(1.0).abs(),
-                };
                 // Include the stroke at joins, up to the default SVG miter limit of four half-widths.
                 let outset = stroke_width * 2.0 + 1.0;
-                let holes =
-                    cutouts.shaft_holes(d, paint_bounds, outset, Vec2::ZERO, options.work_meter)?;
+                let holes = if let Some(path) = &painted_path {
+                    if cutouts.is_empty() {
+                        Vec::new()
+                    } else {
+                        cutouts.path_holes(path, outset, options.work_meter)?
+                    }
+                } else {
+                    cutouts.shaft_holes(d, paint_bounds, outset, Vec2::ZERO, options.work_meter)?
+                };
                 for (end, rect) in marker_rects.into_iter().enumerate() {
                     if let Some(rect) = rect {
                         options.work_meter.charge_emit_work(holes.len())?;
@@ -1324,7 +1294,7 @@ pub fn render_block_diagram_svg_model_with_theme(
             (cutout_id, shaft_markers, separate_markers)
         };
         #[cfg(not(feature = "layout-shoal"))]
-        let shaft_markers = marker_kinds;
+        let shaft_markers = marker_references;
         let _ = write!(
             &mut out,
             r#"<path d="{}" id="{}" class="edge-thickness-{} edge-pattern-{}"#,
@@ -1350,7 +1320,7 @@ pub fn render_block_diagram_svg_model_with_theme(
             merman_render_core::rough_svg::RoughCenterlineAttribute(centerline)
         );
 
-        write_block_marker_references(&mut out, diagram_id, shaft_markers);
+        write_marker_references(&mut out, diagram_id, shaft_markers, &mut used_markers);
         #[cfg(feature = "layout-shoal")]
         if let Some(id) = cutout_id {
             cutout::write_reference(&mut out, id);
@@ -1360,7 +1330,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         #[cfg(feature = "layout-shoal")]
         if separate_markers.iter().any(Option::is_some) {
             cutout::open_marker_carrier(&mut out, d, options.work_meter)?;
-            write_block_marker_references(&mut out, diagram_id, separate_markers);
+            write_marker_references(&mut out, diagram_id, separate_markers, &mut used_markers);
             out.push_str("/>");
         }
         out.checkpoint()?;
@@ -1380,15 +1350,15 @@ pub fn render_block_diagram_svg_model_with_theme(
             canvas_caption.map_or(label_bounds, |_| canvas_caption_footprint(label_bounds));
         #[cfg(not(feature = "layout-shoal"))]
         let footprint = label_bounds;
-        union_block_bounds(
-            &mut content_bounds,
-            (
+        viewport.include(
+            Rect::new(
                 lbl.x + footprint.x0,
                 lbl.y + footprint.y0,
                 lbl.x + footprint.x1,
                 lbl.y + footprint.y1,
             ),
-        );
+            0.0,
+        )?;
         let _ = write!(
             &mut out,
             r#"<g class="edgeLabel" transform="translate({}, {})">"#,
@@ -1458,58 +1428,63 @@ pub fn render_block_diagram_svg_model_with_theme(
     }
 
     let bounds_scan_end = out.len();
-    out.push_str("</g></svg>\n");
+    if let Some(markers) = used_markers {
+        out.push_str("</g>");
+        write_marker_definitions(
+            &mut out,
+            diagram_id,
+            markers,
+            marker_theme,
+            &node_theme.arrowhead_color,
+            native.is_some(),
+        )?;
+        out.push_str("</svg>\n");
+    } else {
+        out.push_str("</g></svg>\n");
+    }
     options.checkpoint_emit()?;
-    let mut final_bounds = content_bounds;
-    if let Some(emitted_bounds) =
-        svg_emitted_bounds_from_svg(&out.as_str()[bounds_scan_start..bounds_scan_end])
-    {
-        union_block_bounds(
-            &mut final_bounds,
-            (
-                emitted_bounds.min_x,
-                emitted_bounds.min_y,
-                emitted_bounds.max_x,
-                emitted_bounds.max_y,
-            ),
-        );
-    }
-    if let Some(marker_bounds) = marker_bounds {
-        union_block_bounds(&mut final_bounds, marker_bounds);
-    }
-
-    // SVG's geometric bbox excludes stroke width.  Expand by the largest stroke actually
-    // emitted by this renderer: ordinary node/edge CSS strokes and the explicit RoughJS stroke.
-    // The values come from the emitted CSS/RoughJS options rather than a family-specific padding
-    // constant, so custom theme stroke widths remain represented when they are numeric CSS px.
-    let node_stroke_outset: f64 = if layout.shape_geometries.is_empty() {
-        0.0
-    } else if let Some(style) = native {
-        style.form.stroke_width / 2.0
-    } else {
-        node_theme.edge_stroke_width_px.map(f64::abs).unwrap_or(1.0) / 2.0
+    let final_bounds = match viewport {
+        BlockViewport::Paint(viewport) => {
+            let b = viewport.into_bounds().unwrap_or(layout_bounds);
+            (b.min_x, b.min_y, b.max_x, b.max_y)
+        }
+        BlockViewport::Compatibility(mut bounds) => {
+            let start = legacy_bounds_start.expect("compatibility scan range");
+            let visible = &out.as_str()[start..bounds_scan_end];
+            options
+                .work_meter
+                .charge_emit_work(visible.len().div_ceil(16))?;
+            if let Some(emitted) = svg_emitted_bounds_from_svg(visible) {
+                union_block_bounds(
+                    &mut bounds,
+                    (emitted.min_x, emitted.min_y, emitted.max_x, emitted.max_y),
+                );
+            }
+            options.checkpoint_emit()?;
+            if let Some(markers) = legacy_marker_bounds {
+                union_block_bounds(&mut bounds, markers);
+            }
+            // Mirror the historical expansion applied to Mermaid's geometric bbox.
+            let ordinary_outset = if has_rendered_edge || !layout.shape_geometries.is_empty() {
+                css_stroke_width / 2.0
+            } else {
+                0.0
+            };
+            let rough_outset = if has_rough_path {
+                f64::from(node_stroke_width) / 2.0
+            } else {
+                0.0
+            };
+            let outset = ordinary_outset.max(rough_outset);
+            if outset.is_finite() && outset > 0.0 {
+                bounds.0 -= outset;
+                bounds.1 -= outset;
+                bounds.2 += outset;
+                bounds.3 += outset;
+            }
+            bounds
+        }
     };
-    let rough_stroke_outset = if has_rough_path {
-        f64::from(node_stroke_width) / 2.0
-    } else {
-        0.0
-    };
-    let edge_stroke_outset = if !has_rendered_edge {
-        0.0
-    } else if let Some(style) = native {
-        style.form.connector_width * if has_thick_edge { 1.0 } else { 0.5 }
-    } else {
-        node_theme.edge_stroke_width_px.map(f64::abs).unwrap_or(1.0) / 2.0
-    };
-    let stroke_outset = node_stroke_outset
-        .max(rough_stroke_outset)
-        .max(edge_stroke_outset);
-    if stroke_outset.is_finite() && stroke_outset > 0.0 {
-        final_bounds.0 -= stroke_outset;
-        final_bounds.1 -= stroke_outset;
-        final_bounds.2 += stroke_outset;
-        final_bounds.3 += stroke_outset;
-    }
 
     let root_bounds = root_svg::DiagramBounds::from_extents(
         final_bounds.0,

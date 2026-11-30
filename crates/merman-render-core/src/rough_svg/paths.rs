@@ -13,15 +13,62 @@ use crate::svg_bounds::{
 use crate::svg_edge_parity::svg_path_length_from_d;
 use kurbo::Rect;
 use merman_model::OperationPhase;
-use roughr::core::RoughRandomness;
+use roughr::{
+    core::{OpSet, OpType, RoughRandomness},
+    work::{WorkControl, WorkError},
+};
 
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod fixed_head_protocol;
 
 pub fn svg_path_bounds_from_rough_ops(opset: &roughr::core::OpSet<f64>) -> Option<SvgPathBounds> {
-    use roughr::core::OpType;
+    rough_path_bounds(opset, canonicalize_number)
+}
 
+pub fn compact_rough_path_bounds(opset: &roughr::core::OpSet<f64>) -> Option<SvgPathBounds> {
+    rough_path_bounds(opset, |coordinate| super::compact_coordinate(coordinate).0)
+}
+
+#[derive(Debug)]
+pub struct CompactRoughOutline {
+    pub d: String,
+    pub bounds: SvgPathBounds,
+}
+
+/// Join the pinned endpoints and report the painted centerline before SVG serialization.
+/// A closing line stays inside those bounds.
+pub fn compact_rough_outline(
+    mut outline: OpSet<f64>,
+    close: bool,
+    control: &mut impl WorkControl,
+) -> Result<Option<CompactRoughOutline>, WorkError> {
+    if outline.ops.is_empty() {
+        return Ok(None);
+    }
+    control.charge(outline.ops.len())?;
+    join_rough_segments(&mut outline);
+    control.charge(outline.ops.len())?;
+    let bounds = compact_rough_path_bounds(&outline).ok_or(WorkError::InvalidGeometry)?;
+    let mut d = super::ops_to_compact_svg_path_d(&outline);
+    if close {
+        d.push('Z');
+    }
+    Ok(Some(CompactRoughOutline { d, bounds }))
+}
+
+/// Join RoughJS's single-stroke segments after generation with preserved vertices.
+pub fn join_rough_segments(outline: &mut OpSet<f64>) {
+    let mut first = true;
+    outline
+        .ops
+        .retain(|op| std::mem::take(&mut first) || op.op != OpType::Move);
+}
+
+fn rough_path_bounds(
+    opset: &roughr::core::OpSet<f64>,
+    coordinate: impl Fn(f64) -> f64,
+) -> Option<SvgPathBounds> {
     let mut bounds = None;
     let (mut x, mut y) = (0.0, 0.0);
     for op in &opset.ops {
@@ -30,14 +77,14 @@ pub fn svg_path_bounds_from_rough_ops(opset: &roughr::core::OpSet<f64>) -> Optio
         }
         match (&op.op, op.data.as_slice()) {
             (OpType::Move | OpType::LineTo, &[nx, ny]) => {
-                let [nx, ny] = [nx, ny].map(canonicalize_number);
+                let [nx, ny] = [nx, ny].map(&coordinate);
                 bounds
                     .get_or_insert_with(|| SvgPathBounds::at(nx, ny))
                     .include_point(nx, ny);
                 (x, y) = (nx, ny);
             }
             (OpType::BCurveTo, &[x1, y1, x2, y2, x3, y3]) => {
-                let [x1, y1, x2, y2, x3, y3] = [x1, y1, x2, y2, x3, y3].map(canonicalize_number);
+                let [x1, y1, x2, y2, x3, y3] = [x1, y1, x2, y2, x3, y3].map(&coordinate);
                 svg_path_bounds_include_cubic(
                     bounds.get_or_insert_with(|| SvgPathBounds::at(x, y)),
                     CubicBezier {
@@ -690,10 +737,7 @@ fn closed_outline_ops(
     options.disable_multi_stroke = Some(true);
     let mut outline =
         roughr::renderer::svg_normalized_segments_with_control::<f64>(segments, options, control)?;
-    let mut first = true;
-    outline
-        .ops
-        .retain(|op| std::mem::take(&mut first) || op.op != roughr::core::OpType::Move);
+    join_rough_segments(&mut outline);
     Ok(outline)
 }
 

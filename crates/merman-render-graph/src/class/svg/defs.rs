@@ -1,5 +1,5 @@
 use super::*;
-use merman_render_core::svg_bounds::{SvgPathBounds, svg_path_bounds_from_d};
+use merman_render_core::svg_bounds::SvgPathBounds;
 
 const CLASS_DIAMOND_MARKER_PATH: &str = "M 18,7 L9,13 L1,7 L9,1 Z";
 const CLASS_EXTENSION_START_MARKER_PATH: &str = "M 1,7 L18,13 V 1 Z";
@@ -7,46 +7,52 @@ const CLASS_EXTENSION_END_MARKER_PATH: &str = "M 1,1 V 13 L18,7 Z";
 const CLASS_DEPENDENCY_START_MARKER_PATH: &str = "M 5,7 L9,13 L1,7 L9,1 Z";
 const CLASS_DEPENDENCY_END_MARKER_PATH: &str = "M 18,7 L9,13 L14,7 L9,1 Z";
 
+const RELATIONS: [(&str, [&str; 2]); 5] = [
+    ("aggregation", ["aggregationStart", "aggregationEnd"]),
+    ("extension", ["extensionStart", "extensionEnd"]),
+    ("composition", ["compositionStart", "compositionEnd"]),
+    ("dependency", ["dependencyStart", "dependencyEnd"]),
+    ("lollipop", ["lollipopStart", "lollipopEnd"]),
+];
+
 #[derive(Clone, Copy, Debug)]
-enum ClassMarkerPaintShape {
-    Path(&'static str),
-    Circle { cx: f64, cy: f64, radius: f64 },
+enum MarkerGlyph {
+    Path(&'static str, [f64; 2]),
+    Polygon(&'static str),
+    Circle,
 }
 
-/// Paint geometry for the marker referenced by a Class relation path.
-///
-/// Mermaid 12 shares marker coordinates and user-space units across layout engines.
+impl MarkerGlyph {
+    fn bounds(self) -> SvgPathBounds {
+        let [left, right] = match self {
+            Self::Path(_, span) => span,
+            Self::Polygon(_) => [10.0, 18.0],
+            Self::Circle => [1.0, 13.0],
+        };
+        SvgPathBounds {
+            min_x: left,
+            min_y: 1.0,
+            max_x: right,
+            max_y: 13.0,
+        }
+    }
+}
+
+/// The same local marker geometry supplies both the SVG definition and the layout footprint.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ClassMarkerPaintSpec {
     ref_x: f64,
-    ref_y: f64,
-    shape: ClassMarkerPaintShape,
+    glyph: MarkerGlyph,
     stroke_outset: f64,
 }
 
 impl ClassMarkerPaintSpec {
-    pub(super) fn coordinate_scale(self, _relation_stroke_width: f64) -> f64 {
-        1.0
-    }
-
     pub(super) fn reference_point(self) -> (f64, f64) {
-        (self.ref_x, self.ref_y)
+        (self.ref_x, 7.0)
     }
 
-    fn shape_bounds(self) -> SvgPathBounds {
-        match self.shape {
-            ClassMarkerPaintShape::Path(d) => svg_path_bounds_from_d(d)
-                .expect("static Class marker paths must have bounded SVG geometry"),
-            ClassMarkerPaintShape::Circle { cx, cy, radius } => SvgPathBounds {
-                min_x: cx - radius,
-                min_y: cy - radius,
-                max_x: cx + radius,
-                max_y: cy + radius,
-            },
-        }
-    }
-
-    fn with_stroke(self, mut bounds: SvgPathBounds) -> SvgPathBounds {
+    pub(super) fn local_paint_bounds(self) -> SvgPathBounds {
+        let mut bounds = self.glyph.bounds();
         bounds.min_x -= self.stroke_outset;
         bounds.min_y -= self.stroke_outset;
         bounds.max_x += self.stroke_outset;
@@ -54,23 +60,16 @@ impl ClassMarkerPaintSpec {
         bounds
     }
 
-    pub(super) fn local_paint_bounds(self) -> SvgPathBounds {
-        self.with_stroke(self.shape_bounds())
-    }
-
-    pub(super) fn conservative_radius(self, relation_stroke_width: f64) -> f64 {
+    pub(super) fn conservative_radius(self) -> f64 {
         let bounds = self.local_paint_bounds();
         let (ref_x, ref_y) = self.reference_point();
-        let radius = [
-            (bounds.min_x, bounds.min_y),
-            (bounds.min_x, bounds.max_y),
-            (bounds.max_x, bounds.min_y),
-            (bounds.max_x, bounds.max_y),
-        ]
-        .into_iter()
-        .map(|(x, y)| (x - ref_x).hypot(y - ref_y))
-        .fold(0.0, f64::max);
-        radius * self.coordinate_scale(relation_stroke_width)
+        let dx = (bounds.min_x - ref_x)
+            .abs()
+            .max((bounds.max_x - ref_x).abs());
+        let dy = (bounds.min_y - ref_y)
+            .abs()
+            .max((bounds.max_y - ref_y).abs());
+        dx.hypot(dy)
     }
 }
 
@@ -79,101 +78,44 @@ pub(super) fn class_marker_paint_spec(
     is_start: bool,
     margin: bool,
 ) -> Option<ClassMarkerPaintSpec> {
-    let (mut ref_x, ref_y, mut shape) = match (ty, is_start) {
-        (0, true) => (
-            18.0,
-            7.0,
-            ClassMarkerPaintShape::Path(CLASS_DIAMOND_MARKER_PATH),
-        ),
-        (0, false) => (
-            1.0,
-            7.0,
-            ClassMarkerPaintShape::Path(CLASS_DIAMOND_MARKER_PATH),
+    use MarkerGlyph::{Circle, Path, Polygon};
+    let diamond = Path(CLASS_DIAMOND_MARKER_PATH, [1.0, 18.0]);
+    let (references, glyphs) = match (ty, margin) {
+        (0 | 2, false) => ([18.0, 1.0], [diamond; 2]),
+        (0, true) => ([15.0, 1.0], [diamond; 2]),
+        (1, false) => (
+            [18.0, 1.0],
+            [
+                Path(CLASS_EXTENSION_START_MARKER_PATH, [1.0, 18.0]),
+                Path(CLASS_EXTENSION_END_MARKER_PATH, [1.0, 18.0]),
+            ],
         ),
         (1, true) => (
-            18.0,
-            7.0,
-            ClassMarkerPaintShape::Path(CLASS_EXTENSION_START_MARKER_PATH),
+            [18.0, 9.0],
+            [Polygon("10,7 18,13 18,1"), Polygon("10,1 10,13 18,7")],
         ),
-        (1, false) => (
-            1.0,
-            7.0,
-            ClassMarkerPaintShape::Path(CLASS_EXTENSION_END_MARKER_PATH),
+        (2, true) => ([15.0, 3.5], [diamond; 2]),
+        (3, _) => (
+            if margin { [4.0, 16.0] } else { [6.0, 13.0] },
+            [
+                Path(CLASS_DEPENDENCY_START_MARKER_PATH, [1.0, 9.0]),
+                Path(CLASS_DEPENDENCY_END_MARKER_PATH, [9.0, 18.0]),
+            ],
         ),
-        (2, true) => (
-            18.0,
-            7.0,
-            ClassMarkerPaintShape::Path(CLASS_DIAMOND_MARKER_PATH),
-        ),
-        (2, false) => (
-            1.0,
-            7.0,
-            ClassMarkerPaintShape::Path(CLASS_DIAMOND_MARKER_PATH),
-        ),
-        (3, true) => (
-            6.0,
-            7.0,
-            ClassMarkerPaintShape::Path(CLASS_DEPENDENCY_START_MARKER_PATH),
-        ),
-        (3, false) => (
-            13.0,
-            7.0,
-            ClassMarkerPaintShape::Path(CLASS_DEPENDENCY_END_MARKER_PATH),
-        ),
-        (4, true) => (
-            13.0,
-            7.0,
-            ClassMarkerPaintShape::Circle {
-                cx: 7.0,
-                cy: 7.0,
-                radius: 6.0,
-            },
-        ),
-        (4, false) => (
-            1.0,
-            7.0,
-            ClassMarkerPaintShape::Circle {
-                cx: 7.0,
-                cy: 7.0,
-                radius: 6.0,
-            },
-        ),
+        (4, _) => ([13.0, 1.0], [Circle; 2]),
         _ => return None,
     };
-
-    // Bound the full miter join for path strokes, and half the width for circles.
-    let mut stroke_outset = if ty == 4 { 0.5 } else { 4.0 };
-    if margin {
-        match ty {
-            0 => {
-                ref_x = if is_start { 15.0 } else { 1.0 };
-                stroke_outset = 8.0;
-            }
-            1 => {
-                ref_x = if is_start { 18.0 } else { 9.0 };
-                shape = ClassMarkerPaintShape::Path(if is_start {
-                    "M10,7 L18,13 L18,1 Z"
-                } else {
-                    "M10,1 L10,13 L18,7 Z"
-                });
-                stroke_outset = 8.0;
-            }
-            2 => {
-                ref_x = if is_start { 15.0 } else { 3.5 };
-                stroke_outset = 0.0;
-            }
-            3 => {
-                ref_x = if is_start { 4.0 } else { 16.0 };
-                stroke_outset = 0.0;
-            }
-            4 => stroke_outset = 1.0,
-            _ => unreachable!("validated Class marker type"),
-        }
-    }
+    let end = usize::from(!is_start);
+    let stroke_outset = match (ty, margin) {
+        (0 | 1, true) => 8.0,
+        (2 | 3, true) => 0.0,
+        (4, true) => 1.0,
+        (4, false) => 0.5,
+        _ => 4.0,
+    };
     Some(ClassMarkerPaintSpec {
-        ref_x,
-        ref_y,
-        shape,
+        ref_x: references[end],
+        glyph: glyphs[end],
         stroke_outset,
     })
 }
@@ -186,53 +128,24 @@ pub fn class_canonical_marker(
     let Some(spec) = class_marker_paint_spec(ty, is_start, neo) else {
         return Default::default();
     };
-    let shape = spec.shape_bounds();
-    let paint = spec.with_stroke(shape);
+    let shape = spec.glyph.bounds();
+    let paint = spec.local_paint_bounds();
     let (ref_x, ref_y) = spec.reference_point();
-    let scale = spec.coordinate_scale(1.0);
     let (trim, depth) = if is_start {
         (ref_x - shape.min_x, paint.max_x - ref_x)
     } else {
         (shape.max_x - ref_x, ref_x - paint.min_x)
     };
     merman_render_core::route_types::Marker {
-        trim: trim * scale,
-        depth: depth * scale,
-        width: 2.0 * (ref_y - paint.min_y).max(paint.max_y - ref_y) * scale,
+        trim,
+        depth,
+        width: 2.0 * (ref_y - paint.min_y).max(paint.max_y - ref_y),
     }
 }
 
 pub(super) fn class_marker_name(ty: i32, is_start: bool) -> Option<&'static str> {
-    // Mermaid class diagram relationType constants.
-    // -1 = none, 0 = aggregation, 1 = extension, 2 = composition, 3 = dependency, 4 = lollipop
-    match ty {
-        0 => Some(if is_start {
-            "aggregationStart"
-        } else {
-            "aggregationEnd"
-        }),
-        1 => Some(if is_start {
-            "extensionStart"
-        } else {
-            "extensionEnd"
-        }),
-        2 => Some(if is_start {
-            "compositionStart"
-        } else {
-            "compositionEnd"
-        }),
-        3 => Some(if is_start {
-            "dependencyStart"
-        } else {
-            "dependencyEnd"
-        }),
-        4 => Some(if is_start {
-            "lollipopStart"
-        } else {
-            "lollipopEnd"
-        }),
-        _ => None,
-    }
+    // 0 = aggregation, 1 = extension, 2 = composition, 3 = dependency, 4 = lollipop.
+    Some(RELATIONS.get(usize::try_from(ty).ok()?)?.1[usize::from(!is_start)])
 }
 
 #[cfg(test)]
@@ -259,518 +172,92 @@ const CLASS_RELATION_MARKER_ORDER: [&str; 20] = [
     "lollipopEnd-margin",
 ];
 
+fn marker_bit(relation: usize, side: usize, margin: bool) -> u32 {
+    1 << (relation * 4 + usize::from(margin) * 2 + side)
+}
+
+pub(super) fn mark_class_marker(used: &std::cell::Cell<u32>, name: &str, margin: bool) {
+    if let Some((relation, side)) =
+        RELATIONS
+            .iter()
+            .enumerate()
+            .find_map(|(relation, (_, names))| {
+                names
+                    .iter()
+                    .position(|candidate| *candidate == name)
+                    .map(|side| (relation, side))
+            })
+    {
+        used.set(used.get() | marker_bit(relation, side, margin));
+    }
+}
+
 pub(super) fn class_markers<I: SvgDiagramIdValue>(
     out: &mut impl SvgOutput,
     diagram_id: I,
     diagram_marker_class: &str,
-    include_margin_markers: bool,
+    used: Option<u32>,
 ) -> Result<()> {
-    // Match Mermaid unified output: multiple <defs> wrappers, one marker each.
-    struct MarkerContext<'a, O: SvgOutput, I: SvgDiagramIdValue> {
-        out: &'a mut O,
-        diagram_id: I,
-        diagram_marker_class: &'a str,
-    }
-
-    enum MarkerShape<'a> {
-        Path(&'a str),
-        StyledPath {
-            d: &'a str,
-            view_box: Option<&'a str>,
-            stroke_width: &'a str,
-        },
-        Polygon(&'a str),
-        Circle {
-            stroke: Option<&'a str>,
-            stroke_width: Option<&'a str>,
-        },
-    }
-
-    struct MarkerSpec<'a> {
-        name: &'static str,
-        kind: &'a str,
-        ref_x: &'a str,
-        ref_y: &'a str,
-        marker_w: &'a str,
-        marker_h: &'a str,
-        marker_units: Option<&'a str>,
-        view_box: Option<&'a str>,
-        wrap_defs: bool,
-        shape: MarkerShape<'a>,
-    }
-
-    fn marker<O: SvgOutput, I: SvgDiagramIdValue>(
-        ctx: &mut MarkerContext<'_, O, I>,
-        spec: MarkerSpec<'_>,
-    ) -> Result<()> {
-        if spec.wrap_defs {
-            ctx.out.push_str("<defs>");
-            ctx.out.checkpoint()?;
-        }
-        match spec.shape {
-            MarkerShape::Path(d) | MarkerShape::StyledPath { d, .. } => {
+    // Preserve Mermaid's per-definition wrappers and exact order.
+    for (ty, (kind, names)) in RELATIONS.into_iter().enumerate() {
+        for margin in [false, true] {
+            for (side, name) in names.into_iter().enumerate() {
+                if used.is_some_and(|used| used & marker_bit(ty, side, margin) == 0) {
+                    continue;
+                }
+                let start = side == 0;
+                let spec =
+                    class_marker_paint_spec(ty as i32, start, margin).expect("known Class marker");
+                let suffix = if margin { "-margin" } else { "" };
+                let [width, height] = if ty == 4 || (start && ty != 1) {
+                    [190, 240]
+                } else {
+                    [20, 28]
+                };
+                let wrap = used.is_some() || !(start && ty == 1 && margin);
+                if wrap {
+                    out.push_str("<defs>");
+                    out.checkpoint()?;
+                }
+                let (ref_x, ref_y) = spec.reference_point();
+                let class = escape_attr_display(diagram_marker_class);
                 let _ = write!(
-                    ctx.out,
-                    r#"<marker id="{}_{}-{}" class="marker {} {}" refX="{}" refY="{}" markerWidth="{}" markerHeight="{}" orient="auto""#,
-                    ctx.diagram_id,
-                    escape_attr_display(ctx.diagram_marker_class),
-                    escape_attr_display(spec.name),
-                    escape_attr_display(spec.kind),
-                    escape_attr_display(ctx.diagram_marker_class),
-                    spec.ref_x,
-                    spec.ref_y,
-                    spec.marker_w,
-                    spec.marker_h,
+                    out,
+                    r#"<marker id="{diagram_id}_{class}-{name}{suffix}" class="marker {kind} {class}" refX="{ref_x}" refY="{ref_y}" markerWidth="{width}" markerHeight="{height}" orient="auto" markerUnits="userSpaceOnUse""#
                 );
-                if let Some(marker_units) = spec.marker_units {
-                    let _ = write!(ctx.out, r#" markerUnits="{}""#, marker_units);
-                }
-                if let Some(view_box) = spec.view_box {
-                    let _ = write!(ctx.out, r#" viewBox="{}""#, view_box);
-                }
-                let _ = write!(ctx.out, r#"><path d="{}""#, escape_attr_display(d));
-                if let MarkerShape::StyledPath {
-                    view_box,
-                    stroke_width,
-                    ..
-                } = spec.shape
-                {
-                    if let Some(view_box) = view_box {
-                        let _ = write!(ctx.out, r#" viewBox="{}""#, view_box);
+                match spec.glyph {
+                    MarkerGlyph::Path(d, _) => {
+                        let _ = write!(out, r#"><path d="{d}""#);
+                        if margin {
+                            if ty == 2 && start {
+                                out.push_str(r#" viewBox="0 0 15 15""#);
+                            }
+                            let stroke = if ty == 0 { 2 } else { 0 };
+                            let _ = write!(out, r#" style="stroke-width: {stroke};""#);
+                        }
                     }
-                    let _ = write!(ctx.out, r#" style="stroke-width: {};"#, stroke_width);
-                    ctx.out.push('"');
+                    MarkerGlyph::Polygon(points) => {
+                        let _ = write!(
+                            out,
+                            r#" viewBox="0 0 20 14"><polygon points="{points}" style="stroke-width: 2; stroke-dasharray: 0;""#
+                        );
+                    }
+                    MarkerGlyph::Circle => {
+                        out.push_str(r#"><circle fill="transparent" cx="7" cy="7" r="6""#);
+                        if margin {
+                            out.push_str(r#" stroke-width="2""#);
+                        }
+                    }
                 }
-                ctx.out.push_str("/></marker>");
-            }
-            MarkerShape::Polygon(points) => {
-                let _ = write!(
-                    ctx.out,
-                    r#"<marker id="{}_{}-{}" class="marker {} {}" refX="{}" refY="{}" markerWidth="{}" markerHeight="{}" orient="auto""#,
-                    ctx.diagram_id,
-                    escape_attr_display(ctx.diagram_marker_class),
-                    escape_attr_display(spec.name),
-                    escape_attr_display(spec.kind),
-                    escape_attr_display(ctx.diagram_marker_class),
-                    spec.ref_x,
-                    spec.ref_y,
-                    spec.marker_w,
-                    spec.marker_h,
-                );
-                if let Some(marker_units) = spec.marker_units {
-                    let _ = write!(ctx.out, r#" markerUnits="{}""#, marker_units);
-                }
-                if let Some(view_box) = spec.view_box {
-                    let _ = write!(ctx.out, r#" viewBox="{}""#, view_box);
-                }
-                let _ = write!(
-                    ctx.out,
-                    r#"><polygon points="{}""#,
-                    escape_attr_display(points)
-                );
-                ctx.out
-                    .push_str(r#" style="stroke-width: 2; stroke-dasharray: 0;"#);
-                ctx.out.push('"');
-                ctx.out.push_str("/></marker>");
-            }
-            MarkerShape::Circle {
-                stroke,
-                stroke_width,
-            } => {
-                let _ = write!(
-                    ctx.out,
-                    r#"<marker id="{}_{}-{}" class="marker {} {}" refX="{}" refY="{}" markerWidth="{}" markerHeight="{}" orient="auto""#,
-                    ctx.diagram_id,
-                    escape_attr_display(ctx.diagram_marker_class),
-                    escape_attr_display(spec.name),
-                    escape_attr_display(spec.kind),
-                    escape_attr_display(ctx.diagram_marker_class),
-                    spec.ref_x,
-                    spec.ref_y,
-                    spec.marker_w,
-                    spec.marker_h,
-                );
-                if let Some(marker_units) = spec.marker_units {
-                    let _ = write!(ctx.out, r#" markerUnits="{}""#, marker_units);
-                }
-                if let Some(view_box) = spec.view_box {
-                    let _ = write!(ctx.out, r#" viewBox="{}""#, view_box);
-                }
-                ctx.out
-                    .push_str(r#"><circle fill="transparent" cx="7" cy="7" r="6""#);
-                if let Some(stroke) = stroke {
-                    let _ = write!(ctx.out, r#" stroke="{}""#, escape_attr_display(stroke));
-                }
-                if let Some(stroke_width) = stroke_width {
-                    let _ = write!(ctx.out, r#" stroke-width="{}""#, stroke_width);
-                }
-                ctx.out.push_str("/></marker>");
+                out.push_str(if wrap {
+                    "/></marker></defs>"
+                } else {
+                    "/></marker>"
+                });
+                out.checkpoint()?;
             }
         }
-        if spec.wrap_defs {
-            ctx.out.push_str("</defs>");
-        }
-        ctx.out.checkpoint()?;
-        Ok(())
     }
-
-    let mut ctx = MarkerContext {
-        out,
-        diagram_id,
-        diagram_marker_class,
-    };
-
-    marker(
-        &mut ctx,
-        MarkerSpec {
-            name: "aggregationStart",
-            kind: "aggregation",
-            ref_x: "18",
-            ref_y: "7",
-            marker_w: "190",
-            marker_h: "240",
-            marker_units: Some("userSpaceOnUse"),
-            view_box: None,
-            wrap_defs: true,
-            shape: MarkerShape::Path(CLASS_DIAMOND_MARKER_PATH),
-        },
-    )?;
-    marker(
-        &mut ctx,
-        MarkerSpec {
-            name: "aggregationEnd",
-            kind: "aggregation",
-            ref_x: "1",
-            ref_y: "7",
-            marker_w: "20",
-            marker_h: "28",
-            marker_units: Some("userSpaceOnUse"),
-            view_box: None,
-            wrap_defs: true,
-            shape: MarkerShape::Path(CLASS_DIAMOND_MARKER_PATH),
-        },
-    )?;
-    if include_margin_markers {
-        marker(
-            &mut ctx,
-            MarkerSpec {
-                name: "aggregationStart-margin",
-                kind: "aggregation",
-                ref_x: "15",
-                ref_y: "7",
-                marker_w: "190",
-                marker_h: "240",
-                marker_units: Some("userSpaceOnUse"),
-                view_box: None,
-                wrap_defs: true,
-                shape: MarkerShape::StyledPath {
-                    d: "M 18,7 L9,13 L1,7 L9,1 Z",
-                    view_box: None,
-                    stroke_width: "2",
-                },
-            },
-        )?;
-        marker(
-            &mut ctx,
-            MarkerSpec {
-                name: "aggregationEnd-margin",
-                kind: "aggregation",
-                ref_x: "1",
-                ref_y: "7",
-                marker_w: "20",
-                marker_h: "28",
-                marker_units: Some("userSpaceOnUse"),
-                view_box: None,
-                wrap_defs: true,
-                shape: MarkerShape::StyledPath {
-                    d: "M 18,7 L9,13 L1,7 L9,1 Z",
-                    view_box: None,
-                    stroke_width: "2",
-                },
-            },
-        )?;
-    }
-
-    marker(
-        &mut ctx,
-        MarkerSpec {
-            name: "extensionStart",
-            kind: "extension",
-            ref_x: "18",
-            ref_y: "7",
-            marker_w: "20",
-            marker_h: "28",
-            marker_units: Some("userSpaceOnUse"),
-            view_box: None,
-            wrap_defs: true,
-            shape: MarkerShape::Path(CLASS_EXTENSION_START_MARKER_PATH),
-        },
-    )?;
-    marker(
-        &mut ctx,
-        MarkerSpec {
-            name: "extensionEnd",
-            kind: "extension",
-            ref_x: "1",
-            ref_y: "7",
-            marker_w: "20",
-            marker_h: "28",
-            marker_units: Some("userSpaceOnUse"),
-            view_box: None,
-            wrap_defs: true,
-            shape: MarkerShape::Path(CLASS_EXTENSION_END_MARKER_PATH),
-        },
-    )?;
-    if include_margin_markers {
-        marker(
-            &mut ctx,
-            MarkerSpec {
-                name: "extensionStart-margin",
-                kind: "extension",
-                ref_x: "18",
-                ref_y: "7",
-                marker_w: "20",
-                marker_h: "28",
-                marker_units: Some("userSpaceOnUse"),
-                view_box: Some("0 0 20 14"),
-                wrap_defs: false,
-                shape: MarkerShape::Polygon("10,7 18,13 18,1"),
-            },
-        )?;
-        marker(
-            &mut ctx,
-            MarkerSpec {
-                name: "extensionEnd-margin",
-                kind: "extension",
-                ref_x: "9",
-                ref_y: "7",
-                marker_w: "20",
-                marker_h: "28",
-                marker_units: Some("userSpaceOnUse"),
-                view_box: Some("0 0 20 14"),
-                wrap_defs: true,
-                shape: MarkerShape::Polygon("10,1 10,13 18,7"),
-            },
-        )?;
-    }
-
-    marker(
-        &mut ctx,
-        MarkerSpec {
-            name: "compositionStart",
-            kind: "composition",
-            ref_x: "18",
-            ref_y: "7",
-            marker_w: "190",
-            marker_h: "240",
-            marker_units: Some("userSpaceOnUse"),
-            view_box: None,
-            wrap_defs: true,
-            shape: MarkerShape::Path(CLASS_DIAMOND_MARKER_PATH),
-        },
-    )?;
-    marker(
-        &mut ctx,
-        MarkerSpec {
-            name: "compositionEnd",
-            kind: "composition",
-            ref_x: "1",
-            ref_y: "7",
-            marker_w: "20",
-            marker_h: "28",
-            marker_units: Some("userSpaceOnUse"),
-            view_box: None,
-            wrap_defs: true,
-            shape: MarkerShape::Path(CLASS_DIAMOND_MARKER_PATH),
-        },
-    )?;
-    if include_margin_markers {
-        marker(
-            &mut ctx,
-            MarkerSpec {
-                name: "compositionStart-margin",
-                kind: "composition",
-                ref_x: "15",
-                ref_y: "7",
-                marker_w: "190",
-                marker_h: "240",
-                marker_units: Some("userSpaceOnUse"),
-                view_box: None,
-                wrap_defs: true,
-                shape: MarkerShape::StyledPath {
-                    d: "M 18,7 L9,13 L1,7 L9,1 Z",
-                    view_box: Some("0 0 15 15"),
-                    stroke_width: "0",
-                },
-            },
-        )?;
-        marker(
-            &mut ctx,
-            MarkerSpec {
-                name: "compositionEnd-margin",
-                kind: "composition",
-                ref_x: "3.5",
-                ref_y: "7",
-                marker_w: "20",
-                marker_h: "28",
-                marker_units: Some("userSpaceOnUse"),
-                view_box: None,
-                wrap_defs: true,
-                shape: MarkerShape::StyledPath {
-                    d: "M 18,7 L9,13 L1,7 L9,1 Z",
-                    view_box: None,
-                    stroke_width: "0",
-                },
-            },
-        )?;
-    }
-
-    marker(
-        &mut ctx,
-        MarkerSpec {
-            name: "dependencyStart",
-            kind: "dependency",
-            ref_x: "6",
-            ref_y: "7",
-            marker_w: "190",
-            marker_h: "240",
-            marker_units: Some("userSpaceOnUse"),
-            view_box: None,
-            wrap_defs: true,
-            shape: MarkerShape::Path(CLASS_DEPENDENCY_START_MARKER_PATH),
-        },
-    )?;
-    marker(
-        &mut ctx,
-        MarkerSpec {
-            name: "dependencyEnd",
-            kind: "dependency",
-            ref_x: "13",
-            ref_y: "7",
-            marker_w: "20",
-            marker_h: "28",
-            marker_units: Some("userSpaceOnUse"),
-            view_box: None,
-            wrap_defs: true,
-            shape: MarkerShape::Path(CLASS_DEPENDENCY_END_MARKER_PATH),
-        },
-    )?;
-    if include_margin_markers {
-        marker(
-            &mut ctx,
-            MarkerSpec {
-                name: "dependencyStart-margin",
-                kind: "dependency",
-                ref_x: "4",
-                ref_y: "7",
-                marker_w: "190",
-                marker_h: "240",
-                marker_units: Some("userSpaceOnUse"),
-                view_box: None,
-                wrap_defs: true,
-                shape: MarkerShape::StyledPath {
-                    d: "M 5,7 L9,13 L1,7 L9,1 Z",
-                    view_box: None,
-                    stroke_width: "0",
-                },
-            },
-        )?;
-        marker(
-            &mut ctx,
-            MarkerSpec {
-                name: "dependencyEnd-margin",
-                kind: "dependency",
-                ref_x: "16",
-                ref_y: "7",
-                marker_w: "20",
-                marker_h: "28",
-                marker_units: Some("userSpaceOnUse"),
-                view_box: None,
-                wrap_defs: true,
-                shape: MarkerShape::StyledPath {
-                    d: "M 18,7 L9,13 L14,7 L9,1 Z",
-                    view_box: None,
-                    stroke_width: "0",
-                },
-            },
-        )?;
-    }
-
-    marker(
-        &mut ctx,
-        MarkerSpec {
-            name: "lollipopStart",
-            kind: "lollipop",
-            ref_x: "13",
-            ref_y: "7",
-            marker_w: "190",
-            marker_h: "240",
-            marker_units: Some("userSpaceOnUse"),
-            view_box: None,
-            wrap_defs: true,
-            shape: MarkerShape::Circle {
-                stroke: (!include_margin_markers).then_some("black"),
-                stroke_width: None,
-            },
-        },
-    )?;
-    marker(
-        &mut ctx,
-        MarkerSpec {
-            name: "lollipopEnd",
-            kind: "lollipop",
-            ref_x: "1",
-            ref_y: "7",
-            marker_w: "190",
-            marker_h: "240",
-            marker_units: Some("userSpaceOnUse"),
-            view_box: None,
-            wrap_defs: true,
-            shape: MarkerShape::Circle {
-                stroke: (!include_margin_markers).then_some("black"),
-                stroke_width: None,
-            },
-        },
-    )?;
-    if include_margin_markers {
-        marker(
-            &mut ctx,
-            MarkerSpec {
-                name: "lollipopStart-margin",
-                kind: "lollipop",
-                ref_x: "13",
-                ref_y: "7",
-                marker_w: "190",
-                marker_h: "240",
-                marker_units: Some("userSpaceOnUse"),
-                view_box: None,
-                wrap_defs: true,
-                shape: MarkerShape::Circle {
-                    stroke: None,
-                    stroke_width: Some("2"),
-                },
-            },
-        )?;
-        marker(
-            &mut ctx,
-            MarkerSpec {
-                name: "lollipopEnd-margin",
-                kind: "lollipop",
-                ref_x: "1",
-                ref_y: "7",
-                marker_w: "190",
-                marker_h: "240",
-                marker_units: Some("userSpaceOnUse"),
-                view_box: None,
-                wrap_defs: true,
-                shape: MarkerShape::Circle {
-                    stroke: None,
-                    stroke_width: Some("2"),
-                },
-            },
-        )?;
-    }
-
     Ok(())
 }
 
@@ -784,7 +271,7 @@ mod tests {
     fn relation_marker_paint_specs_match_the_emitted_coordinate_contract() {
         {
             let mut svg = String::new();
-            class_markers(&mut svg, "diagram", "class", true).expect("render Class markers");
+            class_markers(&mut svg, "diagram", "class", None).expect("render Class markers");
 
             let mut previous_marker = None;
             for name in CLASS_RELATION_MARKER_ORDER {
@@ -894,7 +381,7 @@ mod tests {
     fn class_markers_stop_after_the_first_svg_sink_failure() {
         let mut out = RejectAfterFirstWrite::default();
 
-        let error = class_markers(&mut out, "class-sink-failure", "classDiagram", true)
+        let error = class_markers(&mut out, "class-sink-failure", "classDiagram", None)
             .expect_err("the rejecting sink must stop Class marker rendering");
 
         assert!(matches!(

@@ -36,6 +36,7 @@ pub(super) struct ClassSplitEdgeGroupsRenderContext<'a> {
     pub(super) canonical_routes: Option<&'a ClassCanonicalRoutes<'a>>,
     #[cfg(feature = "layout-shoal")]
     pub(super) title_cutouts: &'a [kurbo::Rect],
+    pub(super) used_markers: Option<&'a std::cell::Cell<u32>>,
     pub(super) diagram_marker_class: &'a str,
     pub(super) diagram_id: SvgDiagramId<'a>,
     pub(super) content_tx: f64,
@@ -127,6 +128,7 @@ pub(super) fn local_edge_context<'a>(
         canonical_routes: ctx.canonical_routes,
         #[cfg(feature = "layout-shoal")]
         title_cutouts: ctx.title_cutouts,
+        used_markers: ctx.used_markers,
         diagram_marker_class: ctx.diagram_marker_class,
         diagram_id: ctx.diagram_id,
         content_tx: ctx.content_tx,

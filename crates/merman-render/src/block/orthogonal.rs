@@ -25,10 +25,10 @@ use merman_render_core::route_paint::{
 #[cfg(test)]
 use merman_render_core::svg_edge_parity::markers::BaseEdgeMarkerKind;
 use merman_render_structured::block::{
-    BlockEdgeMarkerGeometry, BlockLoopFootprint, BlockLoopPorts, SHOAL_CAPTION_OUTSET,
-    block_render_marked_edge_points,
+    BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockLoopFootprint, BlockLoopPorts,
+    SHOAL_CAPTION_OUTSET, block_render_marked_edge_points,
 };
-use merman_theme_contract::v2::{EdgeStyle, MarkerStyle};
+use merman_theme_contract::v2::EdgeStyle;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ops::ControlFlow,
@@ -55,7 +55,7 @@ struct EdgePlacement {
     bodies: [u32; 2],
     enclosing_slot: Option<usize>,
     exterior_composites: [Option<u32>; 2],
-    marker_style: MarkerStyle,
+    marker_theme: BlockEdgeMarkerTheme,
 }
 
 impl EdgePlacement {
@@ -68,7 +68,7 @@ impl EdgePlacement {
     }
 
     fn markers(self, edge: &BlockEdge) -> [Option<BlockEdgeMarkerGeometry>; 2] {
-        [true, false].map(|start| BlockEdgeMarkerGeometry::for_edge(edge, start, self.marker_style))
+        [true, false].map(|start| BlockEdgeMarkerGeometry::for_edge(edge, start, self.marker_theme))
     }
 
     fn exterior_walls(self, bounds: &[Rect]) -> [Option<Wall>; 2] {
@@ -83,10 +83,19 @@ impl EdgePlacement {
 
 #[cfg(test)]
 fn edge_marker_geometry(edge: &BlockEdge, start: bool) -> Option<BlockEdgeMarkerGeometry> {
-    BlockEdgeMarkerGeometry::for_edge(edge, start, MarkerStyle::Classic)
+    BlockEdgeMarkerGeometry::for_edge(edge, start, BlockEdgeMarkerTheme::CLASSIC)
 }
 
 fn marker_bounds(marker: BlockEdgeMarkerGeometry, reference: Point, outward: Vec2) -> Rect {
+    // The routing extents are already the exact AABB along a coordinate axis.
+    if outward.x != 0.0
+        && outward.y != 0.0
+        && let Some(bounds) = marker
+            .canonical()
+            .and_then(|spec| spec.bounds([reference.x, reference.y], [-outward.x, -outward.y]))
+    {
+        return Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y);
+    }
     let across = Vec2::new(-outward.y, outward.x) * (marker.routing.width / 2.0);
     let front = reference - outward * marker.front;
     let back = reference + outward * marker.routing.depth;
@@ -747,8 +756,7 @@ impl SolvedRequest {
 }
 
 fn runway(marker: Option<BlockEdgeMarkerGeometry>) -> f64 {
-    let metrics = marker.map(|marker| marker.routing).unwrap_or_default();
-    metrics.trim + route_paint::LEAD.max(metrics.depth)
+    marker.map_or(route_paint::LEAD, BlockEdgeMarkerGeometry::runway)
 }
 
 fn normal(side: Side) -> Vec2 {
@@ -1616,7 +1624,7 @@ pub(super) fn prepare(
         return Ok(Vec::new());
     }
     work.charge_adapter(model.edges.len())?;
-    let marker_style = typography.shoal_marker_style();
+    let marker_theme = typography.edge_marker_theme();
     let mut placements = work.try_vec_with_capacity(model.edges.len())?;
     placements.extend(
         model
@@ -1634,7 +1642,7 @@ pub(super) fn prepare(
                     bodies: nodes,
                     enclosing_slot: None,
                     exterior_composites: [None; 2],
-                    marker_style,
+                    marker_theme,
                 })
             }),
     );

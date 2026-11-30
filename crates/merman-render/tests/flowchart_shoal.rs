@@ -493,7 +493,7 @@ fn shoal_compact_open_markers_anchor_at_the_tip_and_scale_thick_edges() {
         "flowchart LR\nA <--> B\nB ==> C\n",
     ));
     let theme = ThemeCompiler::new().compile_json(
-        br#"{"schema_version":2,"extends":"paper","form":{"marker_style":"open","edge_style":"straight","connector_width":4}}"#,
+        br#"{"schema_version":2,"extends":"paper","form":{"marker_style":"open","edge_style":"straight","connector_width":3}}"#,
         None,
     ).unwrap();
     let session = RenderEnvironment::deterministic()
@@ -530,7 +530,8 @@ fn shoal_compact_open_markers_anchor_at_the_tip_and_scale_thick_edges() {
         assert_eq!(marker.attribute("refX"), Some("10"));
         assert_eq!(marker.attribute("overflow"), Some("visible"));
         if let Some(start) = find_marker("marker-start") {
-            assert_eq!(start.attribute("refX"), Some("0"));
+            assert_eq!(start.attribute("refX"), Some("10"));
+            assert_eq!(start.attribute("orient"), Some("auto-start-reverse"));
             assert_eq!(start.attribute("overflow"), Some("visible"));
         }
         let path = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
@@ -548,7 +549,10 @@ fn shoal_compact_open_markers_anchor_at_the_tip_and_scale_thick_edges() {
             .min_by(f64::total_cmp)
             .unwrap();
         let width = numeric(marker, "markerWidth");
-        let radius = width.min(numeric(marker, "markerHeight")) / 20.0;
+        let glyph = marker.first_element_child().unwrap();
+        let radius =
+            width.min(numeric(marker, "markerHeight")) * numeric(glyph, "stroke-width") / 20.0;
+        assert!((2.0 * radius - numeric(edge, "stroke-width")).abs() < 1e-6);
         assert!(
             (left - tip.x - radius).abs() < 1e-6,
             "{left} {tip:?} {radius}"

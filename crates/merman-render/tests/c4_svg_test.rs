@@ -199,14 +199,25 @@ Rel(user, system, "Uses")
                 .attribute("d")
                 .is_some_and(|path| path.contains('H') && path.contains('V'))
     }));
-    assert!(document.descendants().any(|node| {
-        node.has_tag_name("path")
-            && node.attribute("fill") == Some("none")
-            && node.attribute("stroke") == Some("#405060")
-            && node
-                .parent_element()
-                .is_some_and(|parent| parent.has_tag_name("marker"))
-    }));
+    let markers: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("marker"))
+        .collect();
+    let [marker] = markers.as_slice() else {
+        panic!("only the referenced marker is emitted");
+    };
+    assert_eq!(marker.attribute("overflow"), Some("visible"));
+    assert_eq!(marker.attribute("orient"), Some("auto-start-reverse"));
+    let glyph = marker.first_element_child().unwrap();
+    for (name, value) in [
+        ("fill", "none"),
+        ("stroke", "#405060"),
+        ("stroke-width", "3"),
+        ("stroke-linecap", "round"),
+        ("stroke-linejoin", "round"),
+    ] {
+        assert_eq!(glyph.attribute(name), Some(value));
+    }
 }
 
 fn render_c4_svg_with_environment(source: &str, environment: &RenderEnvironment) -> String {
@@ -556,16 +567,24 @@ UpdateRelStyle(b, c, $textColor="#112233", $lineColor="#2468AC")
     let outline_ink = Color::parse(outline.attribute("stroke").unwrap()).unwrap();
     let surface = Color::parse("#141B25").unwrap();
     for side in ["marker-start", "marker-end"] {
-        let tip_paint = marker(shaft, side).first_element_child().unwrap();
+        let marker = marker(shaft, side);
+        let tip_paint = marker.last_element_child().unwrap();
+        let casing = marker.first_element_child().unwrap();
         assert_eq!(tip_paint.attribute("fill"), shaft.attribute("stroke"));
-        assert_eq!(tip_paint.attribute("stroke"), outline.attribute("stroke"));
-        assert_eq!(tip_paint.attribute("stroke-width"), Some("1"));
+        assert_eq!(casing.attribute("stroke"), outline.attribute("stroke"));
+        assert_eq!(casing.attribute("stroke-linejoin"), Some("round"));
+        assert!(
+            casing
+                .attribute("transform")
+                .unwrap()
+                .starts_with("translate(-")
+        );
     }
     let authored_tip = marker(authored, "marker-end")
         .first_element_child()
         .unwrap();
     assert_eq!(authored_tip.attribute("fill"), Some("#2468AC"));
-    assert_eq!(authored_tip.attribute("stroke"), Some("#2468AC"));
+    assert_eq!(authored_tip.attribute("stroke"), Some("none"));
 
     for mut host in [Color::rgb(248, 250, 252), Color::rgb(15, 20, 28)] {
         for _ in 0..=3 {
@@ -707,13 +726,19 @@ UpdateRelStyle(b, c, $textColor="#112233", $lineColor="#2468AC")
         .filter(|node| node.has_tag_name("path"))
         .collect();
     assert_eq!(open_paths.len(), 2);
-    for (path, stroke, width) in [
-        (open_paths[0], outline.attribute("stroke"), "1"),
-        (open_paths[1], shaft.attribute("stroke"), "0.5"),
-    ] {
+    let bare_shaft = bare_document
+        .descendants()
+        .find(|node| {
+            node.attribute("data-id") == Some("c4-rel-0")
+                && node.attribute("data-et") == Some("edge")
+        })
+        .unwrap();
+    let bare_outline = bare_shaft.prev_sibling_element().unwrap();
+    for (path, shaft_layer) in open_paths.iter().zip([bare_outline, bare_shaft]) {
         assert_eq!(path.attribute("fill"), Some("none"));
-        assert_eq!(path.attribute("stroke"), stroke);
-        assert_eq!(path.attribute("stroke-width"), Some(width));
+        assert_eq!(path.attribute("stroke"), shaft_layer.attribute("stroke"));
+        let width = number(*path, "stroke-width") * number(open_marker, "markerWidth") / 10.0;
+        assert!((width - number(shaft_layer, "stroke-width")).abs() < 1e-6);
     }
     assert_eq!(open_paths[0].attribute("d"), open_paths[1].attribute("d"));
 }

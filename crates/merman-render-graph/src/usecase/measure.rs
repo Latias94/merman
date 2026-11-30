@@ -266,6 +266,24 @@ fn shape_style_for(
     Ok(PreparedSourceStyle::unmetered(css))
 }
 
+fn edge_stroke_geometry(style: &str, default_width: f64) -> (f64, bool) {
+    use merman_render_core::mermaid_style::{
+        CssDeclarationWinner, visit_parsed_style_declarations,
+    };
+
+    let mut width = default_width;
+    let mut dash = None;
+    visit_parsed_style_declarations(style, |declaration| {
+        if declaration.property() == "stroke-width"
+            && let Some(value) = declaration.svg_number_or_px()
+        {
+            width = value;
+        }
+        CssDeclarationWinner::observe(&mut dash, "stroke-dasharray", &declaration);
+    });
+    (width.max(0.0), dash.is_none())
+}
+
 fn styled(
     inherited: &TextStyle,
     element_defaults: Option<&TextStyle>,
@@ -1292,14 +1310,23 @@ fn measure_pass(
             }
         };
         let source_style = shape_style_for(shape_css, &css, work)?;
+        let animated = edge.animate || edge.animation.is_some() || source_animated;
+        let (stroke_width, default_dash) = if css_binding.source_css_cascade {
+            work.charge_adapter(source_style.css.len().div_ceil(16))?;
+            edge_stroke_geometry(&source_style.css, css_binding.connector_width)
+        } else {
+            (css_binding.connector_width, true)
+        };
         edges.push(UsecaseEdgePlan {
             source_style: source_style.css,
             _source_style_retained: source_style.retained,
+            stroke_width,
+            solid_marker_stem: dotted && !animated && default_dash && stroke_width > 0.0,
             #[cfg(feature = "layout-layered")]
             layered_marker_stroke,
             // Mermaid's marker margin decision observes compiled class animation, excluding
             // inline path styles. Prepare that decision alongside the edge's other source facts.
-            animated: edge.animate || edge.animation.is_some() || source_animated,
+            animated,
             original_id: None,
             self_loop_node: None,
             dagre_recursive: false,
@@ -1356,6 +1383,8 @@ fn measure_pass(
         edges.push(UsecaseEdgePlan {
             source_style: String::new(),
             _source_style_retained: None,
+            stroke_width: css_binding.connector_width,
+            solid_marker_stem: false,
             #[cfg(feature = "layout-layered")]
             layered_marker_stroke: None,
             animated: false,

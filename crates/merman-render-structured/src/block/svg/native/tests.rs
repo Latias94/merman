@@ -45,6 +45,7 @@ fn hand_drawn_d(geometry: &BlockShapeGeometry, seed: f64) -> String {
     hand_drawn_shape_path(geometry, &randomness, &context)
         .unwrap()
         .expect("hand-drawn cylinder path")
+        .d
 }
 
 #[test]
@@ -114,5 +115,5 @@ fn rough_subpath_omits_move_only_geometry() {
         rough_subpath(&path, true, &mut options, control)
     })
     .unwrap();
-    assert_eq!(d, None);
+    assert!(d.is_none());
 }

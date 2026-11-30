@@ -6,7 +6,8 @@ use merman_render_core::{
 };
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::{
-    graph_layout::Size, theme_svg::edge_label_background::TransparentCanvasCaption,
+    graph_layout::Size,
+    theme_svg::{edge_label_background::TransparentCanvasCaption, marker::CanonicalMarkerSpec},
 };
 use merman_theme_contract::v2::{Color, EdgeLabelBackground, EdgeStyle, FamilyTheme, MarkerStyle};
 
@@ -111,6 +112,30 @@ impl RequirementCssBinding {
             }
         };
         (contains, arrow)
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub fn native_relation_markers(&self) -> [Option<CanonicalMarkerSpec>; 2] {
+        self.native.as_ref().map_or([None; 2], |theme| {
+            let size = RequirementNativeStyle::ARROW_SIZE;
+            [
+                CanonicalMarkerSpec::contains(size, theme.connector_width),
+                CanonicalMarkerSpec::new(theme.marker_style, size, theme.connector_width),
+            ]
+        })
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub fn canonical_relation_markers(
+        &self,
+        config: &RequirementConfigView<'_>,
+    ) -> (Marker, Marker) {
+        let (contains, arrow) = self.relation_markers(config);
+        let [start, end] = self.native_relation_markers();
+        (
+            start.map_or(contains, CanonicalMarkerSpec::routing),
+            end.map_or(arrow, CanonicalMarkerSpec::routing),
+        )
     }
 
     pub(super) fn resolve_native(

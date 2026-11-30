@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 
-use kurbo::{BezPath, ParamCurve, PathSeg, Point, Rect, RoundedRect, Shape, Vec2};
+use kurbo::{BezPath, ParamCurve, PathSeg, Rect, Shape, Vec2};
 use merman_model::config::MermaidThemeId;
 use merman_render_core::{
-    Error, Result,
+    Result,
     resources::OperationWorkMeter,
     svg_output::cutout::path_intersects_rect,
     theme_svg::{
-        contrast::{self, Backdrop, GRAPHIC_CONTRAST, TEXT_CONTRAST},
+        contrast::{self, Backdrop, GRAPHIC_CONTRAST, SurfaceStack, TEXT_CONTRAST},
         edge_label_background::literal_fill,
+        marker::MarkerCasing,
     },
 };
 use merman_theme_contract::v2::Color;
@@ -37,25 +38,21 @@ pub(super) fn classic_canvas(config: &serde_json::Value) -> Color {
         })
 }
 
-struct Surface {
-    frame: RoundedRect,
-    backdrop: Backdrop,
-}
-
 /// Backgrounds in their SVG paint order. A fully covering surface hides earlier paint.
 pub(super) struct BoundarySurfaces<'a> {
     canvas: Backdrop,
     ancestors: HashMap<&'a str, Backdrop>,
-    surfaces: Vec<Surface>,
+    surfaces: SurfaceStack<'a>,
     work: &'a OperationWorkMeter,
 }
 
 impl<'a> BoundarySurfaces<'a> {
     pub(super) fn new(canvas: Option<Color>, work: &'a OperationWorkMeter) -> Self {
+        let canvas = Backdrop::new(canvas.unwrap_or(Color::TRANSPARENT), false);
         Self {
-            canvas: Backdrop::new(canvas.unwrap_or(Color::TRANSPARENT), false),
+            canvas,
             ancestors: HashMap::new(),
-            surfaces: Vec::new(),
+            surfaces: SurfaceStack::new(canvas, work),
             work,
         }
     }
@@ -89,10 +86,7 @@ impl<'a> BoundarySurfaces<'a> {
                     (boundary.width, boundary.height),
                 );
                 let radius = background.radius.parse().unwrap_or(0.0);
-                self.surfaces.push(Surface {
-                    frame: rect.to_rounded_rect(radius),
-                    backdrop,
-                });
+                self.surfaces.push(rect.to_rounded_rect(radius), backdrop)?;
             }
         }
         self.ancestors.insert(&boundary.alias, backdrop);
@@ -105,60 +99,29 @@ impl<'a> BoundarySurfaces<'a> {
         shaft: Option<(&BezPath, f64)>,
         samples: &mut Vec<Backdrop>,
     ) -> Result<()> {
-        samples.clear();
-        for surface in self.surfaces.iter().rev() {
-            self.work.charge_emit_work(1)?;
-            let overlap = bounds.intersect(surface.frame.rect());
-            if overlap.area() <= 0.0 {
-                continue;
-            }
-            let center = surface.frame.rect().center();
-            if !surface.frame.contains(Point::new(
-                center.x.clamp(overlap.x0, overlap.x1),
-                center.y.clamp(overlap.y0, overlap.y1),
-            )) {
-                continue;
-            }
-            if [
-                (bounds.x0, bounds.y0),
-                (bounds.x0, bounds.y1),
-                (bounds.x1, bounds.y0),
-                (bounds.x1, bounds.y1),
-            ]
-            .into_iter()
-            .all(|point| surface.frame.contains(point.into()))
-            {
-                samples.push(surface.backdrop);
-                return Ok(());
-            }
+        self.surfaces.sample(bounds, samples, |rect| {
             if let Some((path, outset)) = shaft {
                 self.work.charge_emit_work(path.elements().len())?;
-                if !path_intersects_rect(path, surface.frame.rect(), outset) {
-                    continue;
-                }
+                Ok(path_intersects_rect(path, rect, outset))
+            } else {
+                Ok(true)
             }
-            samples.push(surface.backdrop);
-        }
-        samples.push(self.canvas);
-        Ok(())
+        })
     }
 
     pub(super) fn shaft_and_markers<'ink>(
         &self,
-        route: &C4RoutedRelation,
+        path: &BezPath,
         ink: RelationInk<'ink>,
         outset: f64,
         has_marker: [bool; 2],
+        casing: Option<MarkerCasing>,
     ) -> Result<(RelationInk<'ink>, [RelationInk<'ink>; 2])> {
-        self.work.charge_emit_work(route.path.len().div_ceil(16))?;
-        let path = BezPath::from_svg(&route.path).map_err(|error| Error::InvalidModel {
-            message: format!("c4: invalid canonical shaft: {error}"),
-        })?;
         self.work.charge_emit_work(path.elements().len())?;
         let mut samples = Vec::new();
         self.samples(
             path.bounding_box().inflate(outset, outset),
-            Some((&path, outset)),
+            Some((path, outset)),
             &mut samples,
         )?;
         let shaft = adapt_ink(ink, &samples, GRAPHIC_CONTRAST);
@@ -168,7 +131,11 @@ impl<'a> BoundarySurfaces<'a> {
         let first = segments.next();
         for (index, segment) in [first, segments.last().or(first)].into_iter().enumerate() {
             if let Some(segment) = segment.filter(|_| has_marker[index]) {
-                self.samples(marker_bounds(segment, index == 0), None, &mut samples)?;
+                self.samples(
+                    marker_bounds(segment, index == 0, casing),
+                    None,
+                    &mut samples,
+                )?;
                 markers[index] = adapt_ink(ink, &samples, GRAPHIC_CONTRAST);
             }
         }
@@ -201,7 +168,7 @@ impl<'a> BoundarySurfaces<'a> {
     }
 }
 
-fn marker_bounds(segment: PathSeg, start: bool) -> Rect {
+fn marker_bounds(segment: PathSeg, start: bool, casing: Option<MarkerCasing>) -> Rect {
     let curve = segment.to_cubic();
     let (anchor, controls) = if start {
         (segment.start(), [curve.p1, curve.p2, curve.p3])
@@ -211,6 +178,12 @@ fn marker_bounds(segment: PathSeg, start: bool) -> Rect {
     let Some(toward_shaft) = controls.into_iter().find(|&control| control != anchor) else {
         return Rect::from_points(anchor, anchor).inflate(11.0, 11.0);
     };
+    let outward = anchor - toward_shaft;
+    if let Some(bounds) =
+        casing.and_then(|casing| casing.bounds([anchor.x, anchor.y], [outward.x, outward.y]))
+    {
+        return Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y);
+    }
     let along = (toward_shaft - anchor).normalize();
     let wing = Vec2::new(along.y.abs(), along.x.abs()) * 5.5;
     // C4 arrows use a 10-by-10 marker and can add a half-unit rounded stroke.

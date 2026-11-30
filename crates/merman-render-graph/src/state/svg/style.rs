@@ -2,8 +2,9 @@ use super::*;
 use merman_render_core::{
     config::normalize_css_font_family,
     svg_css::write_mermaid_base_css_root_rule,
-    theme_svg::{cssom_color_value, marker::arrow_path},
+    theme_svg::{cssom_color_value, marker::CanonicalMarkerSpec},
 };
+use merman_theme_contract::v2::MarkerStyle;
 
 fn write_state_palette_css<I: Copy + std::fmt::Display>(
     out: &mut impl SvgOutput,
@@ -135,6 +136,19 @@ impl StateBarb {
     }
 }
 
+pub(super) fn state_native_marker(
+    compatibility: &crate::state::StateCompatibilityPlan,
+) -> Option<CanonicalMarkerSpec> {
+    if compatibility.native_marker == MarkerStyle::Classic {
+        return None;
+    }
+    CanonicalMarkerSpec::new(
+        compatibility.native_marker,
+        10.0,
+        compatibility.terminal_stroke_width_value(crate::state::StateTerminalSurface::Transition),
+    )
+}
+
 #[cfg(feature = "layout-shoal")]
 pub fn state_canonical_marker(
     arrow_type_end: &str,
@@ -143,93 +157,106 @@ pub fn state_canonical_marker(
     if crate::state::transition_end_barb(arrow_type_end).is_none() {
         return Default::default();
     }
-    let barb = StateBarb::for_look(compatibility.is_neo());
-    let (reference, trim) =
-        if compatibility.native_marker == merman_theme_contract::v2::MarkerStyle::Open {
-            let radius = compatibility
-                .terminal_stroke_width_value(crate::state::StateTerminalSurface::Transition)
-                / 2.0;
-            (STATE_BARB_TIP_X, radius)
-        } else {
-            (barb.ref_x, f64::from(STATE_BARB_TIP_X - barb.ref_x))
-        };
-    let (rear, width) =
-        if compatibility.native_marker == merman_theme_contract::v2::MarkerStyle::Classic {
-            (f64::from(barb.rear_x), 2.0 * f64::from(barb.half_width))
-        } else {
-            // The shared arrow occupies a 10 × 10 viewport, translated by (9, 2).
-            let width = compatibility
-                .terminal_stroke_width_value(crate::state::StateTerminalSurface::Transition);
-            (9.0 - width / 2.0, 10.0 + width)
-        };
-    merman_render_core::route_types::Marker {
-        trim,
-        depth: f64::from(reference) - rear,
-        width,
+    if let Some(marker) = state_native_marker(compatibility) {
+        return marker.routing();
     }
+    let barb = StateBarb::for_look(compatibility.is_neo());
+    merman_render_core::route_types::Marker {
+        trim: f64::from(STATE_BARB_TIP_X - barb.ref_x),
+        depth: f64::from(barb.ref_x - barb.rear_x),
+        width: 2.0 * f64::from(barb.half_width),
+    }
+}
+
+pub(super) fn state_transition_marker_suffix(neo_margin: bool) -> &'static str {
+    if neo_margin {
+        "_stateDiagram-barbEnd-margin"
+    } else {
+        "_stateDiagram-barbEnd"
+    }
+}
+
+pub(super) fn state_uses_referenced_markers(ctx: &StateRenderCtx<'_>) -> bool {
+    ctx.uses_canonical_routes() || ctx.style_plan.compatibility().native_edge_style().is_some()
+}
+
+pub(super) fn state_referenced_barb_viewport(neo: bool) -> kurbo::Rect {
+    let x = -f64::from(StateBarb::for_look(neo).ref_x);
+    let y = -f64::from(STATE_BARB_CENTER_Y);
+    kurbo::Rect::from_origin_size(
+        (x, y),
+        (
+            f64::from(STATE_BARB_VIEWPORT_WIDTH),
+            f64::from(STATE_BARB_VIEWPORT_HEIGHT),
+        ),
+    )
+}
+
+fn write_state_classic_marker<I>(
+    out: &mut impl SvgOutput,
+    diagram_id: I,
+    neo: bool,
+    margin_fill: Option<&str>,
+) where
+    I: SvgDiagramIdValue,
+{
+    let barb = StateBarb::for_look(neo);
+    let margin = margin_fill.is_some();
+    let (ref_x, units) = if neo && !margin {
+        (STATE_BARB_TIP_X, "strokeWidth")
+    } else {
+        (barb.ref_x, "userSpaceOnUse")
+    };
+    let suffix = state_transition_marker_suffix(margin);
+    let glyph_path = barb.glyph_path();
+    let _ = write!(
+        out,
+        r#"<defs><marker id="{}{suffix}" refX="{ref_x}" refY="{STATE_BARB_CENTER_Y}" markerWidth="{STATE_BARB_VIEWPORT_WIDTH}" markerHeight="{STATE_BARB_VIEWPORT_HEIGHT}" markerUnits="{units}" orient="auto"><path d="{glyph_path}""#,
+        escape_attr_display(diagram_id),
+    );
+    if let Some(fill) = margin_fill {
+        let _ = write!(out, r#" fill="{}""#, escape_attr(fill));
+    }
+    out.push_str("/></marker></defs>");
 }
 
 pub(super) fn state_markers<I>(out: &mut impl SvgOutput, diagram_id: I, ctx: &StateRenderCtx<'_>)
 where
     I: SvgDiagramIdValue,
 {
-    let style_plan = ctx.style_plan;
-    let compatibility = style_plan.compatibility();
-    let transition_color = compatibility.transition_color.as_str();
-    let barb = StateBarb::for_look(compatibility.is_neo());
-    let (glyph_path, glyph_attributes) = if let Some(path) = arrow_path(compatibility.native_marker)
-    {
-        let attributes = if compatibility.native_marker
-            == merman_theme_contract::v2::MarkerStyle::Open
-        {
-            std::borrow::Cow::Owned(format!(
-                r#" transform="translate(9 2)" style="fill:none !important;stroke-linecap:round;stroke-width:{}""#,
-                escape_attr_display(compatibility.transition_width())
-            ))
-        } else {
-            std::borrow::Cow::Borrowed(r#" transform="translate(9 2)""#)
-        };
-        (std::borrow::Cow::Borrowed(path), attributes)
-    } else {
-        (
-            std::borrow::Cow::Owned(barb.glyph_path()),
-            std::borrow::Cow::Borrowed(""),
-        )
-    };
-    let ref_x = if ctx.uses_canonical_routes()
-        && compatibility.native_marker == merman_theme_contract::v2::MarkerStyle::Open
-    {
-        STATE_BARB_TIP_X
-    } else {
-        barb.ref_x
-    };
-    let viewport = if compatibility.native_marker == merman_theme_contract::v2::MarkerStyle::Classic
-    {
-        ""
-    } else {
-        r#" overflow="visible""#
-    };
-    let svg_units = if viewport.is_empty() {
-        "strokeWidth"
-    } else {
-        "userSpaceOnUse"
-    };
+    if state_uses_referenced_markers(ctx) {
+        return;
+    }
+    let compatibility = ctx.style_plan.compatibility();
+    let neo = compatibility.is_neo();
+    write_state_classic_marker(out, diagram_id, neo, None);
+    if neo {
+        write_state_classic_marker(out, diagram_id, neo, Some(&compatibility.transition_color));
+    }
+}
 
-    if compatibility.is_neo() {
-        let _ = write!(
-            out,
-            r#"<defs><marker id="{}_stateDiagram-barbEnd" refX="{STATE_BARB_TIP_X}" refY="{STATE_BARB_CENTER_Y}" markerWidth="{STATE_BARB_VIEWPORT_WIDTH}" markerHeight="{STATE_BARB_VIEWPORT_HEIGHT}" markerUnits="{svg_units}" orient="auto"{viewport}><path d="{glyph_path}"{glyph_attributes}/></marker></defs><defs><marker id="{}_stateDiagram-barbEnd-margin" refX="{ref_x}" refY="{STATE_BARB_CENTER_Y}" markerWidth="{STATE_BARB_VIEWPORT_WIDTH}" markerHeight="{STATE_BARB_VIEWPORT_HEIGHT}" markerUnits="userSpaceOnUse" orient="auto"{viewport}><path d="{glyph_path}" fill="{}"{glyph_attributes}/></marker></defs>"#,
-            escape_attr_display(diagram_id),
-            escape_attr_display(diagram_id),
-            escape_attr(transition_color)
-        );
+pub(super) fn write_state_referenced_marker(
+    out: &mut impl SvgOutput,
+    ctx: &StateRenderCtx<'_>,
+    neo: bool,
+    marker: Option<CanonicalMarkerSpec>,
+) -> Result<()> {
+    if let Some(marker) = marker {
+        let diagram_id = ctx.diagram_id;
+        let suffix = state_transition_marker_suffix(neo);
+        out.push_str("<defs>");
+        // The marker inherits the scoped ink so authored CSS can still style the marker element.
+        marker.write_definition(out, format_args!("{diagram_id}{suffix}"), "inherit")?;
+        out.push_str("</defs>");
     } else {
-        let _ = write!(
+        write_state_classic_marker(
             out,
-            r#"<defs><marker id="{}_stateDiagram-barbEnd" refX="{ref_x}" refY="{STATE_BARB_CENTER_Y}" markerWidth="{STATE_BARB_VIEWPORT_WIDTH}" markerHeight="{STATE_BARB_VIEWPORT_HEIGHT}" markerUnits="userSpaceOnUse" orient="auto"{viewport}><path d="{glyph_path}"{glyph_attributes}/></marker></defs>"#,
-            escape_attr_display(diagram_id)
+            ctx.diagram_id,
+            neo,
+            neo.then_some(ctx.style_plan.compatibility().transition_color.as_str()),
         );
     }
+    out.checkpoint()
 }
 
 pub(super) fn state_root_defs<I>(
@@ -459,10 +486,10 @@ where
         r#"#{} defs [id$="-barbEnd"]{{fill:{};stroke:{};}}"#,
         id, transition_color, transition_color
     );
-    if theme.native_marker == merman_theme_contract::v2::MarkerStyle::Open {
+    if theme.native_marker != MarkerStyle::Classic {
         let _ = write!(
             &mut css,
-            r#"#{id} defs [id$="-barbEnd-margin"]{{stroke:{transition_color};}}"#,
+            r#"#{id} defs [id$="-barbEnd-margin"]{{fill:{transition_color};stroke:{transition_color};}}"#,
         );
     }
     let _ = write!(

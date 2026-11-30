@@ -24,7 +24,10 @@ use merman_render_core::{
         self, TextMeasurer, inline_html::SvgTextEntityMode,
         literal_label::flowchart_non_markdown_svg_source_word_lines, svg_label as label,
     },
-    theme_svg::edge_label_background::text_ink_style,
+    theme_svg::{
+        edge_label_background::text_ink_style,
+        viewport::{MeasuredTitle, ViewportSolver},
+    },
     xml::{escape_attr, escape_attr_display, escape_xml},
 };
 #[cfg(feature = "layout-shoal")]
@@ -858,36 +861,36 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         }
     });
 
-    let mut content_bounds = bounds.clone();
-    let diagram_title_x = diagram_title.map(|title| {
-        let title_style = text::TextStyle {
-            font_family: native
-                .and_then(|style| style.title_family.clone())
-                .or_else(|| Some(font_family.clone())),
-            font_size,
-            font_weight: native.map(|style| style.title_weight.clone()),
-            font_style: None,
-        };
-        let (title_left, title_right) = measurer.measure_svg_title_bbox_x(title, &title_style);
-        let (title_ascent, title_descent) = text::svg_text_vertical_extents_px(
-            measurer,
-            title,
-            &title_style,
-            text::svg_title_bbox_vertical_extents_px(&title_style),
-        );
-        let w = (content_bounds.max_x - content_bounds.min_x).max(1.0);
-        let title_x = content_bounds.min_x + w / 2.0;
-        let title_y = -title_top_margin;
-        let title_min_x = title_x - title_left;
-        let title_max_x = title_x + title_right;
-        let title_min_y = title_y - title_ascent;
-        let title_max_y = title_y + title_descent;
-        content_bounds.min_x = content_bounds.min_x.min(title_min_x);
-        content_bounds.max_x = content_bounds.max_x.max(title_max_x);
-        content_bounds.min_y = content_bounds.min_y.min(title_min_y);
-        content_bounds.max_y = content_bounds.max_y.max(title_max_y);
-        title_x
+    let mut content_bounds = bounds;
+    let uses_measured_title = uses_canonical_routes || native.is_some();
+    let title_style = diagram_title.map(|_| text::TextStyle {
+        font_family: native
+            .and_then(|style| style.title_family.clone())
+            .or_else(|| Some(font_family.clone())),
+        font_size,
+        font_weight: native.map(|style| style.title_weight.clone()),
+        font_style: None,
     });
+    let legacy_title_x = diagram_title
+        .filter(|_| !uses_measured_title)
+        .zip(title_style.as_ref())
+        .map(|(title, title_style)| {
+            let (left, right) = measurer.measure_svg_title_bbox_x(title, title_style);
+            let (ascent, descent) = text::svg_text_vertical_extents_px(
+                measurer,
+                title,
+                title_style,
+                text::svg_title_bbox_vertical_extents_px(title_style),
+            );
+            let w = (content_bounds.max_x - content_bounds.min_x).max(1.0);
+            let x = content_bounds.min_x + w / 2.0;
+            let y = -title_top_margin;
+            content_bounds.min_x = content_bounds.min_x.min(x - left);
+            content_bounds.max_x = content_bounds.max_x.max(x + right);
+            content_bounds.min_y = content_bounds.min_y.min(y - ascent);
+            content_bounds.max_y = content_bounds.max_y.max(y + descent);
+            x
+        });
 
     let pad = options.viewbox_padding.max(0.0);
     let mut out = BoundedSvgOutput::new(options.work_meter);
@@ -927,7 +930,10 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
     if layered_paint.is_some() && !is_layered_layout {
         root_chrome.extra_attrs = &[("data-layout-fallback", "dagre")];
     }
-    let defer_paint_bounds = uses_canonical_routes || is_grid_layout || is_layered_layout;
+    let defer_paint_bounds = uses_canonical_routes
+        || is_grid_layout
+        || is_layered_layout
+        || (uses_measured_title && diagram_title.is_some());
     let root_document = if defer_paint_bounds {
         root_viewport.begin_document(
             &mut out,
@@ -2153,6 +2159,13 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             let divider_stroke = native.map_or(box_stroke, |style| {
                 source_style.stroke().unwrap_or(&style.guide)
             });
+            let divider_stroke = merman_render_core::theme_svg::contrast::divider_ink(
+                divider_stroke,
+                source_style.opaque_fill().filter(|_| {
+                    source_style.stroke().is_none()
+                        && (native.is_some() || binding.source_fill_owns_odd_rows())
+                }),
+            );
             let divider_fill_css = "";
             #[cfg(feature = "layout-shoal")]
             let divider_fill_css = if has_rough_outline {
@@ -2163,7 +2176,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             let _ = write!(
                 &mut out,
                 r#"" fill="none" style="{divider_fill_css}stroke:{};{stroke_css}"/></g></g>"#,
-                escape_attr(divider_stroke),
+                escape_attr(divider_stroke.as_ref()),
             );
             out.checkpoint()?;
         } else {
@@ -2274,10 +2287,12 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         out.checkpoint()?;
 
         let left_text_x = ox + pad / 2.0;
-        let type_left = left_text_x;
-        let name_left = left_text_x + type_col_w;
-        let key_left = left_text_x + type_col_w + name_col_w;
-        let comment_left = left_text_x + type_col_w + name_col_w + key_col_w;
+        let cell_lefts = [
+            left_text_x,
+            left_text_x + type_col_w,
+            left_text_x + type_col_w + name_col_w,
+            left_text_x + type_col_w + name_col_w + key_col_w,
+        ];
 
         let source_style_attr = title_ink
             .is_some()
@@ -2298,134 +2313,42 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             // erBox top-aligns independently measured cells within the shared row.
             let cell_y = row_top + (measure.text_padding + row_extra_height) / 2.0;
 
-            let [type_w, name_w, keys_w, comment_w] = row.cell_widths;
-            let [type_h, name_h, keys_h, comment_h] = row.cell_heights;
-
-            if matches!(entity_wrap_mode, text::WrapMode::HtmlLike) {
+            let cells = [
+                ("type", &row.type_label),
+                ("name", &row.name_label),
+                ("keys", &row.key_label),
+                ("comment", &row.comment_label),
+            ];
+            for (column, (class, label)) in cells.into_iter().enumerate() {
+                let [width, height] = [row.cell_widths[column], row.cell_heights[column]];
                 let _ = write!(
                     &mut out,
-                    r#"<g class="label attribute-type" transform="translate({}, {})" {}><foreignObject width="{}" height="{}"{}>"#,
-                    fmt(type_left),
-                    fmt(cell_y),
-                    attribute_style_attr,
-                    fmt(type_w),
-                    fmt(type_h),
-                    html_label_overflow_attr(allow_html_label_overflow, type_w, type_h),
-                );
-                row.type_label.emit_html_div(
-                    &mut out,
-                    label_div_color_prefix,
-                    span_style_attr,
-                    false,
-                    "start",
-                );
-                out.push_str("</foreignObject></g>");
-            } else {
-                let _ = write!(
-                    &mut out,
-                    r#"<g class="label attribute-type" transform="translate({}, {})" {}>"#,
-                    fmt(type_left),
+                    r#"<g class="label attribute-{class}" transform="translate({}, {})" {}>"#,
+                    fmt(cell_lefts[column]),
                     fmt(cell_y),
                     attribute_style_attr,
                 );
-                write_er_svg_box_label(&mut out, &row.type_label);
+                if matches!(entity_wrap_mode, text::WrapMode::HtmlLike) {
+                    let _ = write!(
+                        &mut out,
+                        r#"<foreignObject width="{}" height="{}"{}>"#,
+                        fmt(width),
+                        fmt(height),
+                        html_label_overflow_attr(allow_html_label_overflow, width, height),
+                    );
+                    label.emit_html_div(
+                        &mut out,
+                        label_div_color_prefix,
+                        span_style_attr,
+                        false,
+                        "start",
+                    );
+                    out.push_str("</foreignObject>");
+                } else {
+                    write_er_svg_box_label(&mut out, label);
+                }
                 out.push_str("</g>");
             }
-
-            if matches!(entity_wrap_mode, text::WrapMode::HtmlLike) {
-                let _ = write!(
-                    &mut out,
-                    r#"<g class="label attribute-name" transform="translate({}, {})" {}><foreignObject width="{}" height="{}"{}>"#,
-                    fmt(name_left),
-                    fmt(cell_y),
-                    attribute_style_attr,
-                    fmt(name_w),
-                    fmt(name_h),
-                    html_label_overflow_attr(allow_html_label_overflow, name_w, name_h),
-                );
-                row.name_label.emit_html_div(
-                    &mut out,
-                    label_div_color_prefix,
-                    span_style_attr,
-                    false,
-                    "start",
-                );
-                out.push_str("</foreignObject></g>");
-            } else {
-                let _ = write!(
-                    &mut out,
-                    r#"<g class="label attribute-name" transform="translate({}, {})" {}>"#,
-                    fmt(name_left),
-                    fmt(cell_y),
-                    attribute_style_attr,
-                );
-                write_er_svg_box_label(&mut out, &row.name_label);
-                out.push_str("</g>");
-            }
-
-            if matches!(entity_wrap_mode, text::WrapMode::HtmlLike) {
-                let _ = write!(
-                    &mut out,
-                    r#"<g class="label attribute-keys" transform="translate({}, {})" {}><foreignObject width="{}" height="{}"{}>"#,
-                    fmt(key_left),
-                    fmt(cell_y),
-                    attribute_style_attr,
-                    fmt(keys_w),
-                    fmt(keys_h),
-                    html_label_overflow_attr(allow_html_label_overflow, keys_w, keys_h),
-                );
-                row.key_label.emit_html_div(
-                    &mut out,
-                    label_div_color_prefix,
-                    span_style_attr,
-                    false,
-                    "start",
-                );
-                out.push_str("</foreignObject></g>");
-            } else {
-                let _ = write!(
-                    &mut out,
-                    r#"<g class="label attribute-keys" transform="translate({}, {})" {}>"#,
-                    fmt(key_left),
-                    fmt(cell_y),
-                    attribute_style_attr,
-                );
-                write_er_svg_box_label(&mut out, &row.key_label);
-                out.push_str("</g>");
-            }
-
-            if matches!(entity_wrap_mode, text::WrapMode::HtmlLike) {
-                let _ = write!(
-                    &mut out,
-                    r#"<g class="label attribute-comment" transform="translate({}, {})" {}><foreignObject width="{}" height="{}"{}>"#,
-                    fmt(comment_left),
-                    fmt(cell_y),
-                    attribute_style_attr,
-                    fmt(comment_w),
-                    fmt(comment_h),
-                    html_label_overflow_attr(allow_html_label_overflow, comment_w, comment_h),
-                );
-                row.comment_label.emit_html_div(
-                    &mut out,
-                    label_div_color_prefix,
-                    span_style_attr,
-                    false,
-                    "start",
-                );
-                out.push_str("</foreignObject></g>");
-            } else {
-                let _ = write!(
-                    &mut out,
-                    r#"<g class="label attribute-comment" transform="translate({}, {})" {}>"#,
-                    fmt(comment_left),
-                    fmt(cell_y),
-                    attribute_style_attr,
-                );
-                write_er_svg_box_label(&mut out, &row.comment_label);
-                out.push_str("</g>");
-            }
-
-            out.checkpoint()?;
 
             row_top += row_h;
         }
@@ -2531,7 +2454,25 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
 
     push_er_gradient(&mut out, diagram_id.semantic_str(), binding)?;
 
-    if let Some(title) = diagram_title {
+    if let Some((title, style)) = diagram_title
+        .filter(|_| uses_measured_title)
+        .zip(title_style.as_ref())
+    {
+        let title = MeasuredTitle::prepare(
+            title,
+            style,
+            root_viewport.fit_ink_width(pad),
+            measurer,
+            options.work_meter,
+        )?;
+        let mut viewport = ViewportSolver::new(options.work_meter);
+        viewport.include(content_bounds.clone(), 0.0)?;
+        let at = viewport.place_title(title.extents(), insert_title_top_margin)?;
+        title.write_text(&mut out, "erDiagramTitleText", at, "")?;
+        if let Some(bounds) = viewport.into_bounds() {
+            content_bounds = bounds;
+        }
+    } else if let Some(title) = diagram_title {
         // Mermaid `utils.insertTitle(...)` appends the title after rendering the graph content.
         // - `text-anchor="middle"`
         // - `x = bounds.x + bounds.width / 2`
@@ -2543,7 +2484,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         let _ = write!(
             &mut out,
             r#"<text text-anchor="middle" x="{}" y="{}" class="erDiagramTitleText">{}"#,
-            fmt(diagram_title_x.unwrap_or(fallback_title_x)),
+            fmt(legacy_title_x.unwrap_or(fallback_title_x)),
             fmt(-insert_title_top_margin),
             escape_xml(title)
         );

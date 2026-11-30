@@ -1,8 +1,8 @@
 use super::super::{UsecaseEdgePlan, theme::UsecaseCssPaint};
-use super::{Color, FamilyTheme, Paint, Rect, Result, UsecasePaintedEdge};
+use super::{Color, FamilyTheme, Paint, Rect, Result, UsecasePaintedEdge, marker_ink};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    mermaid_style::{CssCascadedValue, CssDeclarationWinner, visit_parsed_style_declarations},
+    mermaid_style::{CssCascadedValue, CssDeclarationWinner, parse_authored_style},
     resources::OperationWorkMeter,
     theme_svg::{
         contrast::{self, Backdrop as ContrastBackdrop, GRAPHIC_CONTRAST},
@@ -36,12 +36,8 @@ impl ShapeFill {
             "transform",
             "mix-blend-mode",
         ];
-        let mut winners = [None; PROPERTIES.len()];
         let mut has_geometry = false;
-        visit_parsed_style_declarations(style, |declaration| {
-            for (property, winner) in PROPERTIES.into_iter().zip(&mut winners) {
-                CssDeclarationWinner::observe(winner, property, &declaration);
-            }
+        let winners = parse_authored_style(style, PROPERTIES, |declaration| {
             has_geometry |= matches!(
                 declaration.property(),
                 "x" | "y" | "width" | "height" | "rx" | "ry" | "cx" | "cy" | "d"
@@ -232,18 +228,13 @@ impl<'a> PanelSurfaces<'a> {
         common_stroke: &UsecaseCssPaint,
         config: &PresentationConfig,
     ) -> Result<EdgePaint<'paint>> {
-        let mut winners = [None; 4];
         self.work
             .charge_emit_work(plan.source_style.len().div_ceil(16))?;
-        visit_parsed_style_declarations(&plan.source_style, |declaration| {
-            for (property, winner) in ["stroke", "stroke-dasharray", "stroke-opacity", "opacity"]
-                .into_iter()
-                .zip(&mut winners)
-            {
-                CssDeclarationWinner::observe(winner, property, &declaration);
-            }
-        });
-        let [stroke, dash, stroke_opacity, opacity] = winners;
+        let [stroke, stroke_opacity, opacity] = parse_authored_style(
+            &plan.source_style,
+            ["stroke", "stroke-opacity", "opacity"],
+            |_| {},
+        );
         let full_opacity =
             [(stroke_opacity, true), (opacity, false)]
                 .into_iter()
@@ -252,8 +243,8 @@ impl<'a> PanelSurfaces<'a> {
                 });
         let preferred =
             (stroke.is_none() && full_opacity && !role.is_authored(config)).then(|| role.css());
-        let marker_stroke = if stroke.is_some() {
-            paint_value(stroke, "none", true).filter(|value| literal_fill(value).is_some())
+        let marker_stroke = if let Some(stroke) = stroke {
+            marker_ink(stroke)
         } else {
             (role.css() != common_stroke.css()).then(|| role.css())
         };
@@ -262,11 +253,6 @@ impl<'a> PanelSurfaces<'a> {
             markers: [MarkerPaint {
                 stroke: marker_stroke,
                 extension_fill: None,
-                solid_stem_width: (plan.dotted
-                    && !plan.animated
-                    && dash.is_none()
-                    && edge.stroke_radius > 0.0)
-                    .then_some(2.0 * edge.stroke_radius),
             }; 2],
         };
 
@@ -335,7 +321,6 @@ pub(super) struct EdgePaint<'a> {
 pub(super) struct MarkerPaint<'a> {
     pub(super) stroke: Option<&'a str>,
     pub(super) extension_fill: Option<Color>,
-    pub(super) solid_stem_width: Option<f64>,
 }
 
 #[cfg(test)]

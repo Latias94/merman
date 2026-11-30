@@ -87,7 +87,8 @@ pub fn write_canvas(
             } else {
                 out.write_str("100%")?;
             }
-            out.write_str(r#"" "#)?;
+            // Mermaid family styles can assign a width to every SVG line in the document.
+            out.write_str(r#"" style="stroke-width:1px" "#)?;
             write_color(out, "stroke", *color, 1.0)?;
             out.write_str("/>")?;
         }

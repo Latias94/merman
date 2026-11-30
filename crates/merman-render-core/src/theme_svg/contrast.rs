@@ -1,6 +1,11 @@
 //! Resolve ink over painted surfaces, including transparent embedding backgrounds.
 
+use std::borrow::Cow;
+
 use super::edge_label_background::{adaptive_text_ink, literal_fill};
+use crate::{Error, Result, resources::OperationWorkMeter};
+use kurbo::{Point, Rect, RoundedRect, Shape as _};
+use merman_model::css_color::{RgbaChannels, hsl_to_rgb, rgb_to_hsl};
 use merman_theme_contract::v2::Color;
 
 const BLACK: Color = Color::rgb(0, 0, 0);
@@ -8,6 +13,57 @@ const WHITE: Color = Color::rgb(255, 255, 255);
 const EXTREME_INKS: [(&str, Color); 2] = [("#000000", BLACK), ("#FFFFFF", WHITE)];
 pub const GRAPHIC_CONTRAST: f64 = 3.0;
 pub const TEXT_CONTRAST: f64 = 4.5;
+
+/// Adapt graphical ink for one known surface, optionally preserving an authored hue.
+pub fn graphic_ink(ink: Color, fill: Color, preserve_hue: bool) -> Color {
+    if ink.contrast(fill) >= GRAPHIC_CONTRAST {
+        return ink;
+    }
+    let extreme = if WHITE.contrast(fill) >= BLACK.contrast(fill) {
+        WHITE
+    } else {
+        BLACK
+    };
+    let [red, green, blue, _] = ink.channels();
+    if !preserve_hue || (red == green && green == blue) {
+        return extreme;
+    }
+    let mut hsl = rgb_to_hsl(RgbaChannels {
+        red: f64::from(red),
+        green: f64::from(green),
+        blue: f64::from(blue),
+        alpha: 1.0,
+    });
+    let mut failing = hsl.lightness_percent;
+    let mut passing = if extreme == WHITE { 100.0 } else { 0.0 };
+    let mut color = extreme;
+    // The quantized paint itself must meet the contrast threshold.
+    for _ in 0..10 {
+        hsl.lightness_percent = failing.midpoint(passing);
+        let [r, g, b, _] = hsl_to_rgb(hsl).to_rgba8();
+        let candidate = Color::rgb(r, g, b);
+        if candidate.contrast(fill) >= GRAPHIC_CONTRAST {
+            passing = hsl.lightness_percent;
+            color = candidate;
+        } else {
+            failing = hsl.lightness_percent;
+        }
+    }
+    color
+}
+
+/// Preserve a divider's theme ink unless an authored, opaque fill needs more contrast.
+pub fn divider_ink<'a>(preferred: &'a str, authored_fill: Option<&str>) -> Cow<'a, str> {
+    if let Some(fill) = authored_fill.and_then(literal_fill)
+        && fill.channels()[3] == u8::MAX
+        && let Some(ink) = literal_fill(preferred)
+        && ink.channels()[3] == u8::MAX
+        && ink.contrast(fill) < GRAPHIC_CONTRAST
+    {
+        return Cow::Owned(graphic_ink(ink, fill, false).to_string());
+    }
+    Cow::Borrowed(preferred)
+}
 
 /// The darkest and lightest possible composites of one painted surface.
 #[derive(Clone, Copy)]
@@ -59,6 +115,88 @@ impl Backdrop {
         // The lighter ink wins below the geometric mean and the darker ink wins above it.
         let worst = (low * high).sqrt().clamp(dark, light);
         (high / worst).max(worst / low)
+    }
+}
+
+struct Surface {
+    contour: RoundedRect,
+    backdrop: Backdrop,
+}
+
+/// Surfaces in paint order. Each adapter resolves its own parent fill before adding a surface.
+pub struct SurfaceStack<'a> {
+    canvas: Backdrop,
+    surfaces: Vec<Surface>,
+    work: &'a OperationWorkMeter,
+}
+
+impl<'a> SurfaceStack<'a> {
+    pub fn new(canvas: Backdrop, work: &'a OperationWorkMeter) -> Self {
+        Self {
+            canvas,
+            surfaces: Vec::new(),
+            work,
+        }
+    }
+
+    pub fn push(&mut self, contour: RoundedRect, backdrop: Backdrop) -> Result<()> {
+        self.work.charge_emit_work(1)?;
+        self.surfaces
+            .try_reserve(1)
+            .map_err(|_| surface_storage_error())?;
+        self.surfaces.push(Surface { contour, backdrop });
+        Ok(())
+    }
+
+    /// A caller can refine a candidate hit against a shaft's painted path. The canvas and any
+    /// potentially visible overlapping surface contribute unless a contour covers the query.
+    pub fn sample(
+        &self,
+        bounds: Rect,
+        samples: &mut Vec<Backdrop>,
+        mut touches: impl FnMut(Rect) -> Result<bool>,
+    ) -> Result<()> {
+        samples.clear();
+        let mut add = |backdrop| {
+            samples
+                .try_reserve(1)
+                .map_err(|_| surface_storage_error())?;
+            samples.push(backdrop);
+            Ok(())
+        };
+        for surface in self.surfaces.iter().rev() {
+            self.work.charge_emit_work(1)?;
+            let rect = surface.contour.rect();
+            let overlap = bounds.intersect(rect);
+            if overlap.area() <= 0.0 {
+                continue;
+            }
+            let center = rect.center();
+            if !surface.contour.contains(Point::new(
+                center.x.clamp(overlap.x0, overlap.x1),
+                center.y.clamp(overlap.y0, overlap.y1),
+            )) {
+                continue;
+            }
+            let contains = [bounds.x0, bounds.x1].into_iter().all(|x| {
+                [bounds.y0, bounds.y1]
+                    .into_iter()
+                    .all(|y| surface.contour.contains(Point::new(x, y)))
+            });
+            if contains {
+                return add(surface.backdrop);
+            }
+            if touches(rect)? {
+                add(surface.backdrop)?;
+            }
+        }
+        add(self.canvas)
+    }
+}
+
+fn surface_storage_error() -> Error {
+    Error::LayoutAllocationFailed {
+        backend: "paint scene",
     }
 }
 
@@ -140,5 +278,39 @@ mod tests {
                     .max(BLACK.contrast(background))
             );
         }
+    }
+
+    #[test]
+    fn an_overlapping_surface_keeps_canvas_and_other_visible_backdrops() {
+        let work = OperationWorkMeter::new(Default::default());
+        let mut stack = SurfaceStack::new(Backdrop::new(WHITE, false), &work);
+        let panel = Rect::new(0.0, 0.0, 100.0, 100.0);
+        stack
+            .push(panel.to_rounded_rect(6.0), Backdrop::new(BLACK, true))
+            .unwrap();
+
+        let mut samples = Vec::new();
+        stack
+            .sample(Rect::new(5.0, 5.0, 95.0, 95.0), &mut samples, |_| Ok(true))
+            .unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(
+            resolve("#191919", &samples, TEXT_CONTRAST),
+            Some(("#FFFFFF", None))
+        );
+
+        let crossing = Rect::new(-5.0, 10.0, 105.0, 90.0);
+        stack.sample(crossing, &mut samples, |_| Ok(true)).unwrap();
+        assert_eq!(samples.len(), 2);
+        assert!(
+            resolve("#191919", &samples, GRAPHIC_CONTRAST)
+                .unwrap()
+                .1
+                .is_some()
+        );
+
+        stack.sample(crossing, &mut samples, |_| Ok(false)).unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].opaque_color(), Some(WHITE));
     }
 }

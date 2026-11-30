@@ -144,7 +144,7 @@ fn separation_route(
                 bodies: [2 * edge, 2 * edge + 1],
                 enclosing_slot: None,
                 exterior_composites: [None; 2],
-                marker_style: MarkerStyle::Classic,
+                marker_theme: BlockEdgeMarkerTheme::CLASSIC,
             },
             ends: [
                 terminal(points[0], sides[0]),
@@ -325,7 +325,13 @@ fn child_and_composite_share_a_short_interior_runway() {
         let (model, mut layout, typography, meter) = placed_with_spacing(&source, None, true);
         let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
         let route = routes[0].as_ref().expect("a direct interior route");
-        assert_enclosing_terminals(&model, &layout, route, outer_slot);
+        assert_enclosing_terminals(
+            &model,
+            &layout,
+            route,
+            outer_slot,
+            typography.edge_marker_theme(),
+        );
         let points = &layout.edges[0].points;
         let direct = to_point(points.first().unwrap()) - to_point(points.last().unwrap());
         assert!(
@@ -507,7 +513,11 @@ fn adjacent_composite_gaps_fit_shoal_markers_and_captions_on_both_axes() {
                     (contact - to_point(&on_face)).hypot() < 1e-8,
                     "{columns}: {edge} misses {id}"
                 );
-                if let Some(marker) = edge_marker_geometry(&model.edges[0], slot == 0) {
+                if let Some(marker) = BlockEdgeMarkerGeometry::for_edge(
+                    &model.edges[0],
+                    slot == 0,
+                    typography.edge_marker_theme(),
+                ) {
                     let ink =
                         marker_bounds(marker, to_point(&route.marker_refs[slot]), normal(side));
                     assert!(
@@ -542,7 +552,9 @@ fn a_fixed_gap_too_short_for_a_marker_routes_around_the_composite() {
     let (model, mut layout, typography, meter) = placed(&source);
     let [svc, peer] = ["svc", "C"]
         .map(|id| shape_box(layout.shape_geometries.iter().find(|s| s.id == id).unwrap()));
-    let marker = edge_marker_geometry(&model.edges[0], false).unwrap();
+    let marker =
+        BlockEdgeMarkerGeometry::for_edge(&model.edges[0], false, typography.edge_marker_theme())
+            .unwrap();
     assert!(peer.y0 - svc.y1 < marker.routing.depth);
     let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
     let route = routes[0].as_ref().expect("an exterior detour");
@@ -588,7 +600,8 @@ fn descendant_routes_inside_its_ancestor_and_around_siblings_and_title() {
         placed_with_spacing(source, Some(studio.family("block")), true);
     let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
     let route = routes[0].as_ref().expect("an interior detour");
-    let path = assert_enclosing_terminals(&model, &layout, route, 1);
+    let path =
+        assert_enclosing_terminals(&model, &layout, route, 1, typography.edge_marker_theme());
     assert!(layout.edges[0].points.len() > 2);
     assert_simple_orthogonal("A --> zone", &layout.edges[0].points);
     let title = layout.nodes.iter().find(|node| node.id == "zone").unwrap();
@@ -629,6 +642,7 @@ fn assert_enclosing_terminals(
     layout: &BlockDiagramLayout,
     route: &BlockOrthogonalRoute,
     outer_slot: usize,
+    marker_theme: BlockEdgeMarkerTheme,
 ) -> BezPath {
     let link = &layout.edges[0];
     let shapes = [&link.from, &link.to].map(|id| {
@@ -667,7 +681,7 @@ fn assert_enclosing_terminals(
             .face_contact(side, across_coordinate(contact, side))
             .unwrap();
         assert!((contact - to_point(&contour)).hypot() < 1e-6);
-        let trim = edge_marker_geometry(&model.edges[0], slot == 0)
+        let trim = BlockEdgeMarkerGeometry::for_edge(&model.edges[0], slot == 0, marker_theme)
             .map_or(0.0, |marker| marker.routing.trim);
         let reference = contact + normal_from_outline * trim;
         assert!((tips[slot] - reference).hypot() < 1e-6);
@@ -783,21 +797,27 @@ fn small_node_keeps_all_self_loops_visible_under_constrained_budget() {
                 edge.id
             );
             port_pairs.push(contacts);
-            for (slot, side) in [Side::Top, Side::Right].into_iter().enumerate() {
-                let contact = contacts[slot];
-                let contour = shape
-                    .face_contact(side, across_coordinate(contact, side))
-                    .unwrap();
-                assert_eq!(contact, to_point(&contour));
+            for (slot, contact) in contacts.into_iter().enumerate() {
                 let (reference, direction) = if slot == 0 {
                     (first.start(), first.end() - first.start())
                 } else {
                     (last.end(), last.start() - last.end())
                 };
+                let outward = direction.normalize();
+                let side = SIDES
+                    .into_iter()
+                    .find(|&side| (normal(side) - outward).hypot() < 1e-6)
+                    .expect("an orthogonal loop tangent");
+                let contour = shape
+                    .face_contact(side, across_coordinate(contact, side))
+                    .unwrap();
+                assert!((contact - to_point(&contour)).hypot() < 1e-6);
                 assert!((reference - to_point(&route.marker_refs[slot])).hypot() < 1e-6);
-                let outward = normal(side);
-                assert!((direction.normalize() - outward).hypot() < 1e-6);
-                if let Some(marker) = edge_marker_geometry(&model.edges[index], slot == 0) {
+                if let Some(marker) = BlockEdgeMarkerGeometry::for_edge(
+                    &model.edges[index],
+                    slot == 0,
+                    typography.edge_marker_theme(),
+                ) {
                     assert!((reference - outward * marker.routing.trim - contact).hypot() < 1e-6);
                     let ink = marker_bounds(marker, reference, outward);
                     assert!(
@@ -980,7 +1000,12 @@ fn assert_clear_bidirectional_loop(
                 (terminals[slot].end(), terminals[slot].start())
             };
             let outward = (toward_shaft - reference).normalize();
-            let marker = edge_marker_geometry(&model.edges[0], start).unwrap();
+            let marker = BlockEdgeMarkerGeometry::for_edge(
+                &model.edges[0],
+                start,
+                typography.edge_marker_theme(),
+            )
+            .unwrap();
             let contact = if start {
                 &edge.points[0]
             } else {
@@ -1243,7 +1268,9 @@ fn assert_facing_routes(source: &str, facing: &[&str]) {
                 "{id} misses {}",
                 shape.id
             );
-            if let Some(marker) = edge_marker_geometry(edge, slot == 0) {
+            if let Some(marker) =
+                BlockEdgeMarkerGeometry::for_edge(edge, slot == 0, typography.edge_marker_theme())
+            {
                 let reference = contact + normal(side) * marker.routing.trim;
                 let tip = if slot == 0 {
                     path.segments().next().unwrap().start()
@@ -1382,7 +1409,12 @@ block-beta
         let points = &layout.edges[index].points;
         let tail = to_point(points.last().unwrap());
         let outward = (to_point(&points[points.len() - 2]) - tail).normalize();
-        let marker = edge_marker_geometry(&model.edges[index], false).unwrap();
+        let marker = BlockEdgeMarkerGeometry::for_edge(
+            &model.edges[index],
+            false,
+            typography.edge_marker_theme(),
+        )
+        .unwrap();
         let reference = to_point(&routes[index].as_ref().unwrap().marker_refs[1]);
         let ink = marker_bounds(marker, reference, outward);
         assert!(
@@ -1418,7 +1450,7 @@ fn tighter_batch_retry_keeps_first_pass_marker_walls() {
             bodies,
             enclosing_slot: None,
             exterior_composites: [None; 2],
-            marker_style: MarkerStyle::Classic,
+            marker_theme: BlockEdgeMarkerTheme::CLASSIC,
         },
         ends,
         label: None,
@@ -1611,7 +1643,8 @@ fn blocked_label_moves_off_its_node_and_keeps_marker_clearance() {
     let outward =
         (to_point(&points[points.len() - 2]) - to_point(points.last().unwrap())).normalize();
     let footprint = marker_bounds(
-        edge_marker_geometry(&model.edges[0], false).unwrap(),
+        BlockEdgeMarkerGeometry::for_edge(&model.edges[0], false, typography.edge_marker_theme())
+            .unwrap(),
         to_point(&terminal.marker_refs[1]),
         outward,
     );
@@ -1641,7 +1674,7 @@ fn restoring_failed_routes_evicts_conflicts_without_stale_markers() {
                 bodies: [0, 1],
                 enclosing_slot: None,
                 exterior_composites: [None; 2],
-                marker_style: MarkerStyle::Classic,
+                marker_theme: BlockEdgeMarkerTheme::CLASSIC,
             },
             ends,
             label: None,

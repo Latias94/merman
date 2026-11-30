@@ -401,7 +401,8 @@ fn measure(
         let paint =
             edge_styles.themed_marker_metrics_for(*key, edge.semantic, neo, marker_style)?;
         markers.push(paint);
-        let (start_marker, end_marker) = edge_styles.reserve_marker_stroke(*key, paint)?;
+        let (start_marker, end_marker) =
+            edge_styles.reserve_marker_stroke(*key, edge.semantic, neo, paint)?;
         widest_shaft = widest_shaft.max(edge_styles.stroke_outset_for(*key)?.unwrap_or_default());
         graph.edges.push(MeasuredEdge {
             source: endpoint(edge.from)?,

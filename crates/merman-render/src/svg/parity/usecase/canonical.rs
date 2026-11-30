@@ -1,26 +1,14 @@
 use super::*;
-use kurbo::{Rect, Vec2};
+use kurbo::{Rect, Shape, Vec2};
 use merman_model::OperationPhase;
 use merman_render_core::{
-    mermaid_style::visit_parsed_style_declarations,
     resources::ResourceLimitPhase,
-    rough_svg::{RoughCenterlineAttribute, constrained_rough_edge_path, element_randomness},
-    svg_bounds::svg_path_bounds_from_d,
+    rough_svg::{
+        RoughCenterlineAttribute, constrained_rough_edge_with_geometry, element_randomness,
+    },
 };
 use merman_render_graph::usecase::UsecasePaintedEdge;
 use serde_json::Value;
-
-fn stroke_width(source_style: &str, default_width: f64) -> f64 {
-    let mut width = default_width;
-    visit_parsed_style_declarations(source_style, |declaration| {
-        if declaration.property() == "stroke-width"
-            && let Some(value) = declaration.svg_number_or_px()
-        {
-            width = value;
-        }
-    });
-    width.max(0.0)
-}
 
 pub(super) fn prepare_edges(
     prepared: &UsecasePreparedArtifact,
@@ -49,7 +37,7 @@ pub(super) fn prepare_edges(
         .enumerate()
     {
         options.checkpoint_emit()?;
-        let width = stroke_width(&plan.source_style, measured.connector_width());
+        let width = plan.stroke_width();
         let stroke_radius = width / 2.0;
         meter.charge(edge.points.len())?;
         let geometry = routes.paint(edge, Vec2::ZERO, stroke_radius, style, meter)?;
@@ -57,20 +45,13 @@ pub(super) fn prepare_edges(
             meter.charge(geometry.path.d.len())?;
             let randomness =
                 element_randomness(randomness, "usecase.edge", (index as u64).to_le_bytes());
-            let path = constrained_rough_edge_path(
+            let (path, outline) = constrained_rough_edge_with_geometry(
                 &geometry.path.d,
                 geometry.markers,
                 meter,
                 &randomness,
             )?;
-            let bounds = svg_path_bounds_from_d(&path).ok_or_else(|| Error::InvalidModel {
-                message: format!("Usecase edge {} has no hand-drawn path bounds", edge.id),
-            })?;
-            (
-                path,
-                Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
-                Some(geometry.path.d),
-            )
+            (path, outline.bounding_box(), Some(geometry.path.d))
         } else {
             let bounds = geometry.path.bounds;
             (
@@ -121,35 +102,4 @@ pub(super) fn prepare_edges(
         });
     }
     Ok(Some(painted))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::stroke_width;
-
-    #[test]
-    fn stroke_width_keeps_the_last_valid_declaration() {
-        let default_width = 1.5;
-        for (source_style, expected) in [
-            (
-                "stroke-width:6px !important;STROKE-WIDTH:-2px !important;",
-                6.0,
-            ),
-            (
-                "stroke-width:6px !important;STROKE-WIDTH:invalid !important;",
-                6.0,
-            ),
-            (
-                "stroke-width:6px !important;STROKE-WIDTH:2 !important;",
-                2.0,
-            ),
-            (
-                "stroke-width:6px !important;STROKE-WIDTH:0px !important;",
-                0.0,
-            ),
-            ("stroke-width:invalid !important;", default_width),
-        ] {
-            assert_eq!(stroke_width(source_style, default_width), expected);
-        }
-    }
 }

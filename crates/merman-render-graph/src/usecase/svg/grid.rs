@@ -74,18 +74,22 @@ pub(super) fn paint_edges(
             y: point.y,
         }));
         work.charge_emit_work(points.len())?;
-        let start = plan.start_marker.as_deref();
-        let end = plan.end_marker.as_deref();
+        let start = plan.legacy_marker_name(true, css.marker_style);
+        let end = plan.legacy_marker_name(false, css.marker_style);
+        let shaft_points = plan.points_with_themed_trim(&points, css.marker_style, work)?;
         let shaft = match settings.curve {
-            "rounded" => edge_path::rounded_line_with_marker_offsets_points(&points, start, end),
-            "linear" => edge_path::line_with_offset_points(&points, start, end),
+            "rounded" => {
+                edge_path::rounded_line_with_marker_offsets_points(&shaft_points, start, end)
+            }
+            "linear" => edge_path::line_with_offset_points(&shaft_points, start, end),
             _ => {
                 let mut adjusted = buffer(points.len())?;
-                adjusted.extend_from_slice(&points);
+                adjusted.extend_from_slice(&shaft_points);
                 edge_path::maybe_fix_corners(&mut adjusted);
                 edge_path::line_with_offset_points(&adjusted, start, end)
             }
         };
+        drop(shaft_points);
         let geometry = curve::curve_geometry(
             &shaft,
             settings.curve,
@@ -109,21 +113,37 @@ pub(super) fn paint_edges(
 
     if settings.line_hops != GridLineHops::Disabled && !rough {
         work.charge_emit_work(edges.len())?;
-        let mut rendered = buffer(edges.len())?;
-        for (edge, paint) in edges.iter().zip(&painted) {
-            rendered.push(GridPaintedEdge {
-                geometry: line_hops::LineHopEdge {
-                    id: &edge.id,
-                    points: &paint.points,
-                    curve: Some(settings.curve),
-                    arrow_type_start: edge.start_marker.as_deref(),
-                    arrow_type_end: edge.end_marker.as_deref(),
-                },
-                corner_radius: Some(settings.corner_radius),
-                original_path: &paint.path,
-            });
-        }
-        let replacements = grid_line_hop_overrides(settings.line_hops, &rendered, work)?;
+        let replacements = {
+            let mut hop_points = buffer(edges.len())?;
+            for (plan, paint) in prepared.measured.edges.iter().zip(&painted) {
+                hop_points.push(plan.points_with_themed_trim(
+                    &paint.points,
+                    css.marker_style,
+                    work,
+                )?);
+            }
+            let mut rendered = buffer(edges.len())?;
+            for ((plan, paint), points) in prepared
+                .measured
+                .edges
+                .iter()
+                .zip(&painted)
+                .zip(&hop_points)
+            {
+                rendered.push(GridPaintedEdge {
+                    geometry: line_hops::LineHopEdge {
+                        id: &plan.id,
+                        points,
+                        curve: Some(settings.curve),
+                        arrow_type_start: plan.legacy_marker_name(true, css.marker_style),
+                        arrow_type_end: plan.legacy_marker_name(false, css.marker_style),
+                    },
+                    corner_radius: Some(settings.corner_radius),
+                    original_path: &paint.path,
+                });
+            }
+            grid_line_hop_overrides(settings.line_hops, &rendered, work)?
+        };
         for (index, path) in replacements {
             work.charge_emit_work(path.len())?;
             if let Some(path) = svg_path_bounds_from_d(&path) {
@@ -142,6 +162,7 @@ pub(super) fn paint_edges(
 pub(super) fn path_style(
     plan: &UsecaseEdgePlan,
     paint: &GridEdgePaint,
+    marker_style: MarkerStyle,
     work: &OperationWorkMeter,
 ) -> Result<String> {
     work.charge_emit_work(plan.source_style.len())?;
@@ -161,8 +182,8 @@ pub(super) fn path_style(
         edge_path::write_neo_edge_mask(
             &mut style,
             length,
-            plan.start_marker.as_deref(),
-            plan.end_marker.as_deref(),
+            plan.legacy_marker_name(true, marker_style),
+            plan.legacy_marker_name(false, marker_style),
             plan.dotted,
             false,
         );

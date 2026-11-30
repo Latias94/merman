@@ -1532,15 +1532,31 @@ erDiagram
                     "{theme}/{id}/{class}: {style}"
                 );
             }
-            for path in [
-                part("er-hand-drawn-outline"),
-                part("divider").first_element_child().unwrap(),
-            ] {
-                let style = path.attribute("style").unwrap();
+            let outline = part("er-hand-drawn-outline").attribute("style").unwrap();
+            assert!(
+                outline.starts_with(&format!("fill:none;stroke:{stroke};")),
+                "{theme}/{id}: {outline}"
+            );
+            let divider = part("divider")
+                .first_element_child()
+                .unwrap()
+                .attribute("style")
+                .unwrap();
+            let (ink, _) = divider
+                .strip_prefix("fill:none;stroke:")
+                .unwrap()
+                .split_once(';')
+                .unwrap();
+            if id == "entity-FILL_ONLY-1" {
+                use merman_render::theme::Color;
                 assert!(
-                    style.starts_with(&format!("fill:none;stroke:{stroke};")),
-                    "{theme}/{id}: {style}"
+                    Color::parse(ink)
+                        .unwrap()
+                        .contrast(Color::parse(fill).unwrap())
+                        >= 3.0
                 );
+            } else {
+                assert_eq!(ink, stroke, "{theme}/{id}: {divider}");
             }
         }
     }

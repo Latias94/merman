@@ -23,24 +23,17 @@ pub(super) fn render(
         options.text_measurer(),
         options.icon_registry(),
         options.timing(),
-    );
+    )
+    .with_diagram_title(metadata.title.as_deref());
     #[cfg(feature = "layout-shoal")]
     let context = match artifact.shoal() {
         Some(geometry) => {
             let session = options.family.session();
-            let title_viewport_width = geometry.placement().adaptation.map(|adaptation| {
-                let canvas_padding = session
-                    .native_theme()
-                    .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
-                adaptation.requested_width() - 2.0 * canvas_padding
-            });
-            context
-                .with_shoal(
-                    geometry,
-                    session.operation_context(),
-                    session.canvas_background(),
-                )
-                .with_shoal_title(metadata.title.as_deref(), title_viewport_width)
+            context.with_shoal(
+                geometry,
+                session.operation_context(),
+                session.canvas_background(),
+            )
         }
         None => context,
     };
@@ -56,12 +49,15 @@ pub(super) fn render(
 mod canonical {
     use crate::{
         Result,
-        architecture::{ArchitectureShoalGeometry, ROUTE_CORNER_RADIUS, labels::SvgLine},
+        architecture::{ArchitectureShoalGeometry, ROUTE_CORNER_RADIUS},
         graph_layout::route_paint::RouteStyle,
     };
     use merman_render_core::{
-        Bounds, LayoutEdge, LayoutLabel, LayoutPoint, resources::OperationWorkMeter,
-        route_paint::CanonicalPaintScratch,
+        Bounds, LayoutEdge, LayoutLabel, LayoutPoint,
+        resources::OperationWorkMeter,
+        rough_svg::{RoughRandomness, constrained_rough_edge_with_geometry},
+        route_paint::{CanonicalPaintScratch, PaintedRoute},
+        route_types::Marker,
     };
     use merman_render_graph::architecture::{
         ArchitectureCanonicalEdge, ArchitectureCanonicalGroup, ArchitectureCanonicalSvg,
@@ -85,13 +81,16 @@ mod canonical {
             }
         }
 
-        fn service_title(&self, ordinal: usize) -> Option<(&[SvgLine], LayoutPoint)> {
+        fn service_title(&self, ordinal: usize) -> Option<ArchitecturePlacedText<'_>> {
             let title = self.service_titles[ordinal].as_ref()?;
-            let anchor = LayoutPoint {
-                x: title.anchor.x,
-                y: title.anchor.y,
-            };
-            Some((&title.text.lines, anchor))
+            Some(ArchitecturePlacedText {
+                lines: &title.text.lines,
+                anchor: LayoutPoint {
+                    x: title.anchor.x,
+                    y: title.anchor.y,
+                },
+                bounds: title.text.bounds_at(title.anchor),
+            })
         }
 
         fn junction_diameter(&self, ordinal: usize) -> Option<f64> {
@@ -143,6 +142,7 @@ mod canonical {
             &self,
             edge: &LayoutEdge,
             work_meter: &OperationWorkMeter,
+            randomness: Option<&RoughRandomness>,
             scratch: &'points mut CanonicalPaintScratch,
         ) -> Result<ArchitectureCanonicalEdge<'points>> {
             let route_style = match self.route_style {
@@ -158,12 +158,57 @@ mod canonical {
                 work_meter,
                 scratch,
             )?;
+            let mut path = painted.path;
+            let sketch = randomness
+                .map(|randomness| sketch_route(&mut path, painted.markers, work_meter, randomness))
+                .transpose()?;
             Ok(ArchitectureCanonicalEdge {
-                path: painted.path,
+                path,
                 data_points: painted.data_points,
                 marker_points: painted.marker_points,
                 markers: painted.markers,
+                sketch,
             })
         }
+    }
+
+    fn sketch_route(
+        path: &mut PaintedRoute,
+        markers: (Marker, Marker),
+        work: &OperationWorkMeter,
+        randomness: &RoughRandomness,
+    ) -> Result<(String, kurbo::BezPath)> {
+        work.charge_emit_work(path.d.len().div_ceil(32))?;
+        let mut starts = path.d.match_indices('M').map(|(start, _)| start).peekable();
+        let mut d = String::new();
+        let mut geometry = kurbo::BezPath::new();
+        let mut markers = markers;
+        // Only the first subpath is the exterior shaft. The remaining subpaths are junction wires.
+        while let Some(start) = starts.next() {
+            let end = starts.peek().copied().unwrap_or(path.d.len());
+            let (rough, subpath) = constrained_rough_edge_with_geometry(
+                &path.d[start..end],
+                markers,
+                work,
+                randomness,
+            )?;
+            markers = Default::default();
+            work.charge_emit_work(subpath.elements().len())?;
+            geometry.extend(subpath);
+            d.push_str(&rough);
+        }
+        if geometry.elements().is_empty() {
+            return Err(crate::Error::InvalidModel {
+                message: "Architecture sketch has no painted route".to_owned(),
+            });
+        }
+        let bounds = geometry.control_box();
+        path.bounds = Bounds {
+            min_x: bounds.x0,
+            min_y: bounds.y0,
+            max_x: bounds.x1,
+            max_y: bounds.y1,
+        };
+        Ok((std::mem::replace(&mut path.d, d), geometry))
     }
 }

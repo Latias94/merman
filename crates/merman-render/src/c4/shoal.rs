@@ -26,6 +26,7 @@ use merman_render_core::graph_layout::shoal::{Placement, project_input, project_
 use merman_render_core::rough_svg::{
     constrained_rough_edge_with_geometry, element_randomness, operation_randomness,
 };
+use merman_render_core::theme_svg::marker::{CanonicalMarkerSpec, MarkerCasing};
 use merman_render_graph::c4::{
     C4RoutedBoundaryTitle, C4RoutedGeometry, C4RoutedRelation, CLASSIC_SHAFT_OUTLINE_WIDTH,
 };
@@ -111,8 +112,29 @@ fn frame_walls(rect: Rect, outset: f64) -> [kurbo::Rect; 4] {
     .map(|wall| wall.inflate(outset, outset))
 }
 
-fn marker_ink(edge: &CanonicalPaintedEdge) -> [Option<Bounds>; 2] {
+fn marker_ink(
+    edge: &CanonicalPaintedEdge,
+    glyph: Option<CanonicalMarkerSpec>,
+    casing: Option<MarkerCasing>,
+) -> [Option<Bounds>; 2] {
     let ends = &edge.marker_points;
+    if let Some(glyph) = glyph {
+        return [
+            (&ends[0], &ends[1], edge.markers.0),
+            (&ends[3], &ends[2], edge.markers.1),
+        ]
+        .map(|(reference, lead, marker)| {
+            if marker.width <= 0.0 {
+                return None;
+            }
+            let anchor = [reference.x, reference.y];
+            let direction = [reference.x - lead.x, reference.y - lead.y];
+            match casing {
+                Some(casing) => casing.bounds(anchor, direction),
+                None => glyph.bounds(anchor, direction),
+            }
+        });
+    }
     [
         (edge.data_points.first(), &ends[1], edge.markers.0),
         (edge.data_points.last(), &ends[2], edge.markers.1),
@@ -238,6 +260,25 @@ pub(crate) fn layout_c4_shoal(
     let spacing = conf.c4_shape_margin.max(2.0 * C4_ROUNDED_RADIUS);
     let native = typography.native_style();
     let node_radius = native.map_or(C4_ROUNDED_RADIUS, |theme| theme.radius);
+    let marker_glyph = native.and_then(|theme| theme.relation_marker());
+    let can_emit_casing = cluster_theme.has_authored_background()
+        || execution
+            .family
+            .session()
+            .canvas_background()
+            .is_some_and(|color| color.channels()[3] == 0);
+    let marker_casing = native.zip(marker_glyph).and_then(|(theme, glyph)| {
+        can_emit_casing
+            .then(|| glyph.casing(theme.routed_shaft_outline_width()))
+            .flatten()
+    });
+    let mut marker = marker_casing.map_or_else(
+        || marker_glyph.map_or(MARKER, CanonicalMarkerSpec::routing),
+        MarkerCasing::routing,
+    );
+    // Keep the corridor pitch for points whose ink narrows under a native theme.
+    marker.depth = marker.depth.max(MARKER.trim + MARKER.depth - marker.trim);
+    marker.width = marker.width.max(MARKER.width);
     let stroke_outset = native.map_or_else(
         || {
             if cluster_theme.has_authored_background() {
@@ -413,8 +454,8 @@ pub(crate) fn layout_c4_shoal(
             label: label_size,
             start_label: None,
             end_label: None,
-            start_marker: if start { MARKER } else { Marker::default() },
-            end_marker: if end { MARKER } else { Marker::default() },
+            start_marker: if start { marker } else { Marker::default() },
+            end_marker: if end { marker } else { Marker::default() },
         });
         relations.push(layout);
         labels.push(label);
@@ -564,7 +605,7 @@ pub(crate) fn layout_c4_shoal(
         } else {
             None
         };
-        let markers = marker_ink(&painted);
+        let markers = marker_ink(&painted, marker_glyph, marker_casing);
         if record_shafts {
             shafts.push(labels::PaintedShaft::from_segments(
                 &painted,
@@ -829,7 +870,7 @@ mod tests {
             data_points: vec![xy(10.0, 0.0), xy(90.0, 0.0)],
             markers: (MARKER, MARKER),
         };
-        for marker in marker_ink(&edge).into_iter().flatten() {
+        for marker in marker_ink(&edge, None, None).into_iter().flatten() {
             include_ink(&mut bounds, &marker, 0.0);
         }
         assert_eq!(bounds.min_y, -MARKER.width / 2.0);

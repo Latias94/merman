@@ -4,10 +4,10 @@ use merman_model::OperationPhase;
 use merman_render_core::svg_output::cutout::{self, CaptionCutouts};
 use merman_render_core::{
     number_format::canonicalize_number,
-    svg_bounds::svg_emitted_bounds_from_svg,
     svg_edge_parity::line_hops::{LineHopEdge, elk_line_hop_paths},
     svg_output::XmlTextOutput,
     text::{svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px},
+    theme_svg::viewport::{MeasuredTitle, TitleExtents},
 };
 use roughr::core::{RoughJsSeed, RoughMathRandom, RoughRandomness};
 
@@ -313,12 +313,8 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         }
     }
 
-    // Mermaid computes the final root viewport from DOM `svg.getBBox()` plus a fixed padding
-    // (`setupViewPortForSVG(svg, padding=8)`). It does *not* pre-normalize the coordinate space by
-    // shifting the entire rendered graph to start at (0,0).
-    //
-    // Keep the top-level origin at (0,0) and derive `viewBox` / `max-width` later from the emitted
-    // SVG bounds approximation (see below).
+    // Keep the top-level origin at (0,0). Mermaid applies its viewport padding without
+    // translating the rendered graph to the origin.
     let origin_x = 0.0;
     let origin_y = 0.0;
 
@@ -723,7 +719,10 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     // in our SVG bounds approximation.
     let bounds_scan_start = out.len();
     let mut detail = StateRenderDetails::default();
-    let mut effect_outsets = EffectOutsets::default();
+    let mut viewport = StateViewport::new(
+        ctx.work_meter,
+        native.is_some() || ctx.uses_canonical_routes(),
+    );
     let mut edge_scratch = StateEdgePathScratch::default();
     // Unthemed/Clear output keeps Mermaid's single hierarchy. Body effects split the entire
     // hierarchy, rather than just each local root, to keep nested depth behind outer labels.
@@ -740,7 +739,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
             (origin_x, origin_y),
             timing,
             &mut detail,
-            &mut effect_outsets,
+            &mut viewport,
             &mut edge_scratch,
             pass,
         )?;
@@ -756,56 +755,49 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
 
     let mut viewbox_svg_scan = std::time::Duration::ZERO;
     let _g_viewbox = timing.section(&mut timings.viewbox);
-    let _g_scan = timing.section(&mut viewbox_svg_scan);
-    let geometry_bounds =
-        svg_emitted_bounds_from_svg(&out.as_str()[bounds_scan_start..bounds_scan_end])
-            .or_else(|| state_viewport_bounds_from_layout(layout))
-            .unwrap_or(Bounds {
-                min_x: 0.0,
-                min_y: 0.0,
-                max_x: 100.0,
-                max_y: 100.0,
-            });
-    let mut paint_bounds = geometry_bounds.clone();
-    paint_bounds.min_x -= effect_outsets.left;
-    paint_bounds.max_x += effect_outsets.right;
-    paint_bounds.min_y -= effect_outsets.top;
-    paint_bounds.max_y += effect_outsets.bottom;
-    #[cfg(feature = "layout-shoal")]
-    if let Some(bounds) = detail.canonical_edge_bounds {
-        paint_bounds.min_x = paint_bounds.min_x.min(bounds.x0);
-        paint_bounds.min_y = paint_bounds.min_y.min(bounds.y0);
-        paint_bounds.max_x = paint_bounds.max_x.max(bounds.x1);
-        paint_bounds.max_y = paint_bounds.max_y.max(bounds.y1);
-    }
-    drop(_g_scan);
-
-    let title_emission = if let Some(title) = diagram_title.as_deref() {
-        // Mermaid centers the title using the pre-title geometry bbox. Paint-only effect outsets
-        // expand the viewport, but they do not move diagram geometry or its title anchor:
-        // `x = bbox.x + bbox.width/2`, `y = -titleTopMargin`.
-        let title_x = (geometry_bounds.min_x + geometry_bounds.max_x) / 2.0;
-        let title_y = -title_top_margin;
-
-        let title_style = style_plan.title_text_style();
-        let (title_left, title_right) = measurer.measure_svg_title_bbox_x(title, title_style);
-
-        let (ascent, descent) = svg_text_vertical_extents_px(
-            measurer,
-            title,
-            title_style,
-            svg_title_bbox_vertical_extents_px(title_style),
-        );
-
-        paint_bounds.min_x = paint_bounds.min_x.min(title_x - title_left);
-        paint_bounds.max_x = paint_bounds.max_x.max(title_x + title_right);
-        paint_bounds.min_y = paint_bounds.min_y.min(title_y - ascent);
-        paint_bounds.max_y = paint_bounds.max_y.max(title_y + descent);
-
-        Some((title, title_x, title_y))
-    } else {
+    let classic_bounds = if viewport.is_painted() {
         None
+    } else {
+        let _g_scan = timing.section(&mut viewbox_svg_scan);
+        viewport.classic_geometry_bounds(&out.as_str()[bounds_scan_start..bounds_scan_end])?
     };
+    let measured_title = diagram_title
+        .as_deref()
+        .filter(|_| viewport.is_painted())
+        .map(|title| {
+            let max_width = root_context.fit_ink_width(crate::state::STATE_VIEWPORT_PADDING);
+            MeasuredTitle::prepare(
+                title,
+                style_plan.title_text_style(),
+                max_width,
+                measurer,
+                ctx.work_meter,
+            )
+        })
+        .transpose()?;
+    let title_ink = measured_title
+        .as_ref()
+        .map(MeasuredTitle::extents)
+        .or_else(|| {
+            diagram_title.as_deref().map(|title| {
+                let title_style = style_plan.title_text_style();
+                let (left, right) = measurer.measure_svg_title_bbox_x(title, title_style);
+                let (ascent, descent) = svg_text_vertical_extents_px(
+                    measurer,
+                    title,
+                    title_style,
+                    svg_title_bbox_vertical_extents_px(title_style),
+                );
+                TitleExtents {
+                    left,
+                    right,
+                    ascent,
+                    descent,
+                }
+            })
+        });
+    let (paint_bounds, title_position) =
+        viewport.finish(layout, classic_bounds, title_ink, title_top_margin)?;
 
     let root_bounds = root_svg::DiagramBounds::from_extents(
         paint_bounds.min_x,
@@ -825,7 +817,14 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     drop(_g_viewbox);
     let _g_finalize = timing.section(&mut timings.finalize_svg);
 
-    if let Some((title, title_x, title_y)) = title_emission {
+    if let Some((title, at)) = measured_title.as_ref().zip(title_position) {
+        title.write_text(
+            &mut out,
+            "statediagramTitleText",
+            at,
+            style_plan.title_style_attr(),
+        )?;
+    } else if let Some((title, [title_x, title_y])) = diagram_title.as_deref().zip(title_position) {
         let _ = write!(
             &mut out,
             r#"<text text-anchor="middle" x="{}" y="{}" class="statediagramTitleText""#,
@@ -930,11 +929,18 @@ fn prepare_state_line_hop_paths(
             0.0,
         );
         let curve = state_elk_edge_curve(ctx, layout_edge);
+        let mut points = geometry.data_points;
+        let mut arrow_type_end = Some(edge.arrow_type_end.as_str());
+        if let Some(trim) = state_transition_marker_trim(ctx, &edge.arrow_type_end) {
+            merman_render_core::svg_edge_parity::edge_path::maybe_fix_corners(&mut points);
+            state_trim_native_end(&mut points, trim, curve);
+            arrow_type_end = None;
+        }
         owned_edges.push(OwnedEdge {
             id: edge.id.as_str(),
-            points: geometry.data_points,
+            points,
             curve: Some(curve),
-            arrow_type_end: Some(edge.arrow_type_end.as_str()),
+            arrow_type_end,
         });
     }
 
@@ -967,7 +973,7 @@ fn render_state_root(
     parent_origin: (f64, f64),
     timing: super::timing::RenderTiming,
     details: &mut StateRenderDetails,
-    effect_outsets: &mut EffectOutsets,
+    viewport: &mut StateViewport<'_>,
     edge_scratch: &mut StateEdgePathScratch,
     pass: StateRenderPass,
 ) -> Result<()> {
@@ -984,7 +990,7 @@ fn render_state_root(
     // margin so nested roots start at (8,8), matching Mermaid's SVG structure more closely.
     const GRAPH_MARGIN_PX: f64 = 8.0;
 
-    let (origin_x, origin_y, transform_attr) = if let Some(root_id) = root {
+    let (origin_x, origin_y, transform_attr, translation) = if let Some(root_id) = root {
         if let Some(c) = ctx.layout_clusters_by_id.get(root_id).copied() {
             let left = c.x - c.width / 2.0;
             let top = c.y - c.height / 2.0;
@@ -1004,17 +1010,26 @@ fn render_state_root(
                 origin_x,
                 origin_y,
                 format!(r#" transform="translate({}, {})""#, fmt(tx), fmt(ty)),
+                state_svg_offset(tx, ty),
             )
         } else {
             (
                 parent_origin_x,
                 parent_origin_y,
                 r#" transform="translate(0, 0)""#.to_string(),
+                kurbo::Vec2::ZERO,
             )
         }
     } else {
-        (parent_origin_x, parent_origin_y, String::new())
+        (
+            parent_origin_x,
+            parent_origin_y,
+            String::new(),
+            kurbo::Vec2::ZERO,
+        )
     };
+    let parent_paint_origin = viewport.enter_root(translation);
+    let root_start = out.len();
 
     let _ = write!(out, r#"<g class="root"{}"#, transform_attr);
     if pass == StateRenderPass::Depth {
@@ -1026,7 +1041,7 @@ fn render_state_root(
     let _g_clusters = detail_guard(timing, &mut details.clusters);
     out.push_str(r#"<g class="clusters">"#);
     if let Some(root_id) = root {
-        render_state_cluster(out, ctx, root_id, origin_x, origin_y, pass)?;
+        render_state_cluster(out, ctx, root_id, origin_x, origin_y, pass, viewport)?;
         out.checkpoint()?;
     }
 
@@ -1051,20 +1066,27 @@ fn render_state_root(
         }
         if node.shape == "noteGroup" {
             if ctx.uses_layered() && pass != StateRenderPass::Foreground {
-                render_state_note_cluster(out, ctx, cluster_id, root, (origin_x, origin_y))?;
+                render_state_note_cluster(
+                    out,
+                    ctx,
+                    cluster_id,
+                    root,
+                    (origin_x, origin_y),
+                    viewport,
+                )?;
             }
             continue;
         }
         if !ctx.uses_flat_routes() && state_insertion_context(ctx, cluster_id) != root {
             continue;
         }
-        render_state_cluster(out, ctx, cluster_id, origin_x, origin_y, pass)?;
+        render_state_cluster(out, ctx, cluster_id, origin_x, origin_y, pass, viewport)?;
         out.checkpoint()?;
     }
 
     if !ctx.uses_layered() && pass != StateRenderPass::Foreground {
         for &cluster_id in &ctx.node_order {
-            render_state_note_cluster(out, ctx, cluster_id, root, (origin_x, origin_y))?;
+            render_state_note_cluster(out, ctx, cluster_id, root, (origin_x, origin_y), viewport)?;
         }
     }
     out.push_str("</g>");
@@ -1106,10 +1128,9 @@ fn render_state_root(
                     edge,
                     (origin_x, origin_y),
                     edge_scratch,
+                    viewport,
                     #[cfg(feature = "layout-shoal")]
                     ordinal,
-                    #[cfg(feature = "layout-shoal")]
-                    &mut details.canonical_edge_bounds,
                 )?;
                 ctx.work_meter.checkpoint(OperationPhase::Emit)?;
             }
@@ -1141,7 +1162,7 @@ fn render_state_root(
                         .map_or(layout_edge.points.len(), Vec::len);
                     ctx.work_meter.charge(original_path_work)?;
                 }
-                render_state_edge_label(out, ctx, edge, origin_x, origin_y)?;
+                render_state_edge_label(out, ctx, edge, origin_x, origin_y, viewport)?;
                 out.checkpoint()?;
             }
         }
@@ -1152,7 +1173,7 @@ fn render_state_root(
     // Keep the same structural CSS ancestry in both passes, including nested .nodes owners.
     out.push_str(r#"<g class="nodes">"#);
     if pass == StateRenderPass::Depth {
-        render_state_node_shadows(out, ctx, root, (origin_x, origin_y), effect_outsets)?;
+        render_state_node_shadows(out, ctx, root, (origin_x, origin_y), viewport)?;
     }
     let mut nested: Vec<&str> = Vec::new();
     for &id in &ctx.node_order {
@@ -1186,7 +1207,7 @@ fn render_state_root(
             if !ctx.uses_flat_routes() && state_leaf_context(ctx, id) != root {
                 continue;
             }
-            render_state_node_svg(out, ctx, id, origin_x, origin_y, timing, details)?;
+            render_state_node_svg(out, ctx, id, origin_x, origin_y, timing, details, viewport)?;
             out.checkpoint()?;
         }
         if let Some(s) = leaf_start {
@@ -1197,8 +1218,12 @@ fn render_state_root(
     #[cfg(feature = "layout-grid")]
     if ctx.uses_grid() && ctx.include_edges && pass != StateRenderPass::Depth {
         grid::write_labels(out, ctx)?;
+        if viewport.is_painted() {
+            viewport.include_grid_labels(ctx)?;
+        }
     }
 
+    let children_start = out.len();
     for child_root in nested {
         let nested_start = timing.start();
         render_state_root(
@@ -1208,7 +1233,7 @@ fn render_state_root(
             (origin_x, origin_y),
             timing,
             details,
-            effect_outsets,
+            viewport,
             edge_scratch,
             pass,
         )?;
@@ -1217,6 +1242,8 @@ fn render_state_root(
             details.nested_roots += s.elapsed();
         }
     }
+
+    let children_len = out.len() - children_start;
 
     // Dagre adds dummy edgeLabel nodes for self loops; ELK retains the original edges.
     if ctx.include_edges
@@ -1257,6 +1284,7 @@ fn render_state_root(
                         (x, y)
                     })
                     .unwrap_or((0.0, 0.0));
+                viewport.include_rect(state_svg_rect(cx, cy, 0.1, 0.1), 0.0)?;
                 if ctx.html_labels {
                     let _ = write!(
                         out,
@@ -1282,6 +1310,7 @@ fn render_state_root(
 
     out.push_str("</g>");
     out.push_str("</g>");
+    viewport.leave_root(parent_paint_origin, out.len() - root_start - children_len);
     out.checkpoint()
 }
 
@@ -1318,6 +1347,7 @@ fn render_state_note_cluster(
     id: &str,
     root: Option<&str>,
     (origin_x, origin_y): (f64, f64),
+    viewport: &mut StateViewport<'_>,
 ) -> Result<()> {
     let Some(&cluster) = ctx.layout_clusters_by_id.get(id) else {
         return Ok(());
@@ -1345,6 +1375,10 @@ fn render_state_note_cluster(
     }
     let x = (cluster.x - cluster.width / 2.0) - origin_x;
     let y = (cluster.y - cluster.height / 2.0) - origin_y;
+    viewport.include_rect(
+        state_svg_rect(x, y, cluster.width.max(1.0), cluster.height.max(1.0)),
+        0.0,
+    )?;
     let dom_id = state_node_scoped_dom_id(ctx, id);
     let _ = write!(out, r#"<g id="{}" class="note-cluster""#, dom_id);
     if ctx.uses_canonical_routes() {
@@ -1373,7 +1407,10 @@ fn render_state_cluster(
     origin_x: f64,
     origin_y: f64,
     pass: StateRenderPass,
+    viewport: &mut StateViewport<'_>,
 ) -> Result<()> {
+    use crate::state::StateNodeKind;
+
     let Some(cluster) = ctx.layout_clusters_by_id.get(cluster_id).copied() else {
         return Ok(());
     };
@@ -1407,6 +1444,18 @@ fn render_state_cluster(
     let dom_id = state_node_scoped_dom_id(ctx, cluster_id);
     let cluster_node = ctx.nodes_by_id.get(cluster_id).copied();
     let node_style = ctx.style_plan.node(cluster_id);
+    let stroke_width_override =
+        node_style.and_then(crate::state::StateNodeStylePlan::stroke_width_override);
+    let compatibility = ctx.style_plan.compatibility();
+    let body_surface = || {
+        cluster_node
+            .and_then(|node| compatibility.node_shape_surface(node, StateNodeKind::Composite))
+    };
+    let width = cluster.width.max(1.0);
+    let height = cluster.height.max(1.0);
+    let viewport_stroke_width = |surface| {
+        stroke_width_override.unwrap_or_else(|| compatibility.terminal_stroke_width_value(surface))
+    };
     let composite_paint = ctx.composite_paints.get_full(cluster_id);
     let body_style = node_style
         .map(crate::state::StateNodeStylePlan::shape_style_attr)
@@ -1494,12 +1543,8 @@ fn render_state_cluster(
 
     if shape == "divider" {
         if effective_look == "handDrawn" {
-            let compatibility = ctx.style_plan.compatibility();
-            let surface = cluster_node
-                .and_then(|node| {
-                    compatibility.node_shape_surface(node, crate::state::StateNodeKind::Composite)
-                })
-                .expect("State divider cluster must have a compatibility surface");
+            let surface =
+                body_surface().expect("State divider cluster must have a compatibility surface");
             let fill = compatibility.terminal_paint_css(
                 surface,
                 crate::state::StateTerminalPaintProperty::Fill,
@@ -1512,15 +1557,14 @@ fn render_state_cluster(
             );
             let stroke_width = compatibility.terminal_stroke_width_value(surface);
             let rough = ctx.rough_geometry("state.cluster.divider", cluster_id)?;
-            let (fill_d, stroke_d) = state_hand_drawn_rect_paths(
-                &rough,
-                x,
-                y,
-                cluster.width.max(1.0),
-                cluster.height.max(1.0),
-                stroke_width,
-                "5",
-            );
+            let (fill_d, stroke_d) =
+                state_hand_drawn_rect_paths(&rough, x, y, width, height, stroke_width, "5");
+            viewport.include_rough_pair(
+                &fill_d,
+                &stroke_d,
+                kurbo::Vec2::ZERO,
+                [0.0, viewport_stroke_width(surface)],
+            )?;
             let fill_style = state_hand_drawn_terminal_style("fill", &fill, body_fill_path_style);
             let stroke_style =
                 state_hand_drawn_terminal_style("stroke", &stroke, body_stroke_path_style);
@@ -1537,6 +1581,10 @@ fn render_state_cluster(
             );
             return Ok(());
         }
+        if viewport.is_painted() {
+            let stroke_width = body_surface().map_or(0.0, viewport_stroke_width);
+            viewport.include_rect(state_svg_rect(x, y, width, height), stroke_width / 2.0)?;
+        }
         let _ = write!(
             out,
             r#"<g><rect class="divider" style="{}"{} x="{}" y="{}" width="{}" height="{}" data-look="{}"/></g></g>"#,
@@ -1544,8 +1592,8 @@ fn render_state_cluster(
             radius_attrs,
             fmt(x),
             fmt(y),
-            fmt(cluster.width.max(1.0)),
-            fmt(cluster.height.max(1.0)),
+            fmt(width),
+            fmt(height),
             escape_attr(data_look),
         );
         return Ok(());
@@ -1568,7 +1616,7 @@ fn render_state_cluster(
         (title_x, title_y)
     } else {
         (
-            x + (cluster.width.max(1.0) - title_width) / 2.0,
+            x + (width - title_width) / 2.0,
             if ctx.html_labels || measured_title.is_some() {
                 y + 1.0
             } else {
@@ -1590,12 +1638,8 @@ fn render_state_cluster(
     let (outer_shape, inner_shape) = if pass == StateRenderPass::Foreground {
         (String::new(), String::new())
     } else if effective_look == "handDrawn" {
-        let compatibility = ctx.style_plan.compatibility();
-        let body_surface = cluster_node
-            .and_then(|node| {
-                compatibility.node_shape_surface(node, crate::state::StateNodeKind::Composite)
-            })
-            .expect("State composite body must have a compatibility surface");
+        let body_surface =
+            body_surface().expect("State composite body must have a compatibility surface");
         let header_surface = compatibility.composite_header_surface();
         let body_fill = compatibility.terminal_paint_css(
             body_surface,
@@ -1631,25 +1675,35 @@ fn render_state_cluster(
         );
         let header_stroke_width = compatibility.terminal_stroke_width_value(header_surface);
         let rough = ctx.rough_geometry("state.cluster.header", cluster_id)?;
-        let (outer_fill_d, outer_stroke_d) = state_hand_drawn_rect_paths(
-            &rough,
-            x,
-            y,
-            cluster.width.max(1.0),
-            cluster.height.max(1.0),
-            header_stroke_width,
-            "0 0",
-        );
+        let (outer_fill_d, outer_stroke_d) =
+            state_hand_drawn_rect_paths(&rough, x, y, width, height, header_stroke_width, "0 0");
         let rough = ctx.rough_geometry("state.cluster.body", cluster_id)?;
         let (inner_fill_d, inner_stroke_d) = state_hand_drawn_rect_paths(
             &rough,
             x,
             inner_y,
-            cluster.width.max(1.0),
+            width,
             inner_height,
             body_stroke_width,
             "0 0",
         );
+        let header_width = if ctx.html_labels {
+            header_stroke_width
+        } else {
+            viewport_stroke_width(header_surface)
+        };
+        viewport.include_rough_pair(
+            &outer_fill_d,
+            &outer_stroke_d,
+            kurbo::Vec2::ZERO,
+            [0.0, header_width],
+        )?;
+        viewport.include_rough_pair(
+            &inner_fill_d,
+            &inner_stroke_d,
+            kurbo::Vec2::ZERO,
+            [0.0, viewport_stroke_width(body_surface)],
+        )?;
         let mut header_fill_style = state_hand_drawn_terminal_style("fill", &header_fill, "");
         let mut header_stroke_style = state_hand_drawn_terminal_style("stroke", &header_stroke, "");
         let mut body_fill_style =
@@ -1706,6 +1760,15 @@ fn render_state_cluster(
         };
         header_style.push_str(shape_opacity_style);
         let header_rect_style = state_rect_style(&header_style, outer_radius_override);
+        if viewport.is_painted() {
+            let header_stroke = viewport_stroke_width(compatibility.composite_header_surface());
+            let body_stroke = body_surface().map_or(0.0, viewport_stroke_width);
+            viewport.include_rect(state_svg_rect(x, y, width, height), header_stroke / 2.0)?;
+            viewport.include_rect(
+                state_svg_rect(x, inner_y, width, inner_height),
+                body_stroke / 2.0,
+            )?;
+        }
         (
             format!(
                 r#"<rect class="outer" style="{}"{} x="{}" y="{}" width="{}" height="{}" data-look="{}"/>"#,
@@ -1713,8 +1776,8 @@ fn render_state_cluster(
                 outer_radius_attrs,
                 fmt(x),
                 fmt(y),
-                fmt(cluster.width.max(1.0)),
-                fmt(cluster.height.max(1.0)),
+                fmt(width),
+                fmt(height),
                 escape_attr(data_look),
             ),
             format!(
@@ -1723,7 +1786,7 @@ fn render_state_cluster(
                 radius_attrs,
                 fmt(x),
                 fmt(inner_y),
-                fmt(cluster.width.max(1.0)),
+                fmt(width),
                 fmt(inner_height),
             ),
         )
@@ -1738,6 +1801,10 @@ fn render_state_cluster(
         return Ok(());
     }
 
+    viewport.include_rect(
+        state_svg_rect(title_x, title_y, title_width, title_height),
+        0.0,
+    )?;
     if ctx.html_labels {
         let positioning = if uses_canonical_routes {
             "display: block; text-align: center;"

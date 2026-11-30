@@ -6,7 +6,7 @@ mod html_text;
 #[doc(hidden)]
 pub mod native_typography;
 mod typography;
-pub use declaration_winner::{CssCascadedValue, CssDeclarationWinner};
+pub use declaration_winner::{CssCascadedValue, CssDeclarationWinner, parse_authored_style};
 pub use html_text::{
     HtmlTextGeometry, HtmlTextGeometryDeclarations, HtmlTextProperty, HtmlTextSpacing,
 };

@@ -175,6 +175,61 @@ pub(crate) struct BlockNodeTerminalBinding {
     pub(crate) div_style_prefix: String,
 }
 
+impl BlockNodeTerminalBinding {
+    pub(crate) fn painted_stroke_width(
+        &self,
+        classes: &[String],
+        definitions: &indexmap::IndexMap<String, merman_model::families::block::BlockClassDef>,
+        default: f64,
+        work: &OperationWorkMeter,
+    ) -> Result<f64, OperationWorkError> {
+        use merman_render_core::mermaid_style::{
+            parse_safe_style_decl, parse_svg_number_or_px, visit_parsed_style_declarations,
+        };
+
+        let parse_width = |value: &str| parse_svg_number_or_px(value).filter(|width| *width >= 0.0);
+        let mut class_width = None;
+        if !definitions.is_empty() {
+            for class in ["node", "flowchart-label"]
+                .into_iter()
+                .chain(classes.is_empty().then_some("default"))
+                .chain(classes.iter().map(String::as_str))
+            {
+                work.charge_emit_work(1)?;
+                let Some((order, _, definition)) = definitions.get_full(class) else {
+                    continue;
+                };
+                if class_width.is_some_and(|(previous, _)| previous > order) {
+                    continue;
+                }
+                for raw in &definition.styles {
+                    work.charge_emit_work(raw.len().div_ceil(32))?;
+                    if let Some((key, value)) = parse_safe_style_decl(raw)
+                        && key.eq_ignore_ascii_case("stroke-width")
+                        && let Some(width) = parse_width(value)
+                    {
+                        class_width = Some((order, width));
+                    }
+                }
+            }
+        }
+        // Block class rules are important and apply to each painted shape primitive.
+        let mut width = class_width.map_or(default, |(_, width)| width);
+        if !self.box_style.is_empty() {
+            work.charge_emit_work(self.box_style.len().div_ceil(32))?;
+            visit_parsed_style_declarations(&self.box_style, |style| {
+                if style.property() == "stroke-width"
+                    && (class_width.is_none() || style.important())
+                    && let Some(inline) = parse_width(style.value())
+                {
+                    width = inline;
+                }
+            });
+        }
+        Ok(width)
+    }
+}
+
 #[cfg(feature = "layout-shoal")]
 impl BlockNodeTerminalBinding {
     pub(crate) fn adaptive_ink(

@@ -6,6 +6,7 @@ use merman_render_core::{
 
 use merman_theme_contract::v2::Color;
 
+mod markers;
 mod native;
 mod palette;
 mod render;

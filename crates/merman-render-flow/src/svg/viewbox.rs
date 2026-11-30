@@ -2,6 +2,7 @@
 
 use crate::stylesheet::TITLE_FONT_SIZE_PX;
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
 
 use super::cluster_geometry::painted_cluster_frame;
 use super::render::node::collects_node_paint;
@@ -12,6 +13,25 @@ use merman_render_core::svg_output::timing::RenderTiming;
 pub(in crate::svg) struct FlowchartRenderedBoundsRequest<'view, 'data> {
     pub ctx: &'view FlowchartRenderCtx<'data>,
     pub subgraph_title_y_shift: f64,
+}
+
+pub(super) fn uses_measured_title(ctx: &FlowchartRenderCtx<'_>) -> bool {
+    ctx.native.is_some() || ctx.layout.route_contract.is_canonical_axis()
+}
+
+pub(super) fn title_style<'a>(
+    ctx: &'a FlowchartRenderCtx<'_>,
+    font_family: &str,
+) -> Cow<'a, TextStyle> {
+    match ctx.native {
+        Some(native) => Cow::Borrowed(&native.title_style),
+        None => Cow::Owned(TextStyle {
+            font_family: Some(font_family.to_string()),
+            font_size: TITLE_FONT_SIZE_PX,
+            font_weight: None,
+            font_style: None,
+        }),
+    }
 }
 
 pub(in crate::svg) struct FlowchartViewboxBoundsRequest<'borrow, 'view, 'data, 'title> {
@@ -281,27 +301,17 @@ pub(in crate::svg) fn prepare_flowchart_viewbox_bounds<'data>(
     // Mermaid centers the title using the pre-title `getBBox()` of the rendered root group.
     let title_anchor_x = (bbox_min_x + bbox_max_x) / 2.0;
 
-    if let Some(title) = diagram_title.as_deref() {
-        let compatibility_style;
-        let title_style = match ctx.native {
-            Some(native) => &native.title_style,
-            None => {
-                compatibility_style = TextStyle {
-                    font_family: Some(font_family.to_string()),
-                    font_size: TITLE_FONT_SIZE_PX,
-                    font_weight: None,
-                    font_style: None,
-                };
-                &compatibility_style
-            }
-        };
-        let (title_left, title_right) = ctx.measurer.measure_svg_title_bbox_x(title, title_style);
+    if let Some(title) = diagram_title.as_deref()
+        && !uses_measured_title(ctx)
+    {
+        let title_style = title_style(ctx, font_family);
+        let (title_left, title_right) = ctx.measurer.measure_svg_title_bbox_x(title, &title_style);
         let baseline_y = -title_top_margin;
         let (ascent, descent) = merman_render_core::text::svg_text_vertical_extents_px(
             ctx.measurer,
             title,
-            title_style,
-            merman_render_core::text::svg_title_bbox_vertical_extents_px(title_style),
+            &title_style,
+            merman_render_core::text::svg_title_bbox_vertical_extents_px(&title_style),
         );
 
         bbox_min_x = bbox_min_x.min(title_anchor_x - title_left);

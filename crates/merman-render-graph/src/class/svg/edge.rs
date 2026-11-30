@@ -5,7 +5,9 @@ use super::bounds::{
     include_class_marker_paint_bounds, include_path_bounds_with_outset, include_rect, include_xywh,
 };
 use super::context::{ClassEmitCheckpoint, ClassRenderDetails};
-use super::defs::{class_canonical_marker, class_marker_name, class_marker_paint_spec};
+use super::defs::{
+    class_canonical_marker, class_marker_name, class_marker_paint_spec, mark_class_marker,
+};
 use super::label::{
     ClassHtmlLabelSpec, class_html_div_style, class_math_html_label, render_class_html_label,
     write_class_svg_edge_text,
@@ -56,6 +58,7 @@ pub(super) struct ClassEdgeGroupsRenderContext<'a> {
     pub canonical_routes: Option<&'a ClassCanonicalRoutes<'a>>,
     #[cfg(feature = "layout-shoal")]
     pub title_cutouts: &'a [kurbo::Rect],
+    pub used_markers: Option<&'a std::cell::Cell<u32>>,
     pub diagram_marker_class: &'a str,
     pub diagram_id: SvgDiagramId<'a>,
     pub content_tx: f64,
@@ -558,11 +561,11 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         let rough_marker_outset = if stable_marker_points {
             0.0
         } else {
-            relation_stroke_width.map_or(0.0, |width| {
+            relation_stroke_width.map_or(0.0, |_| {
                 [start_marker_paint, end_marker_paint]
                     .into_iter()
                     .flatten()
-                    .map(|marker| marker.conservative_radius(f64::from(width)))
+                    .map(|marker| marker.conservative_radius())
                     .fold(0.0, f64::max)
             })
         };
@@ -585,14 +588,13 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
                 path_paint_outset,
             );
         }
-        if stable_marker_points && let Some(width) = relation_stroke_width.map(f64::from) {
+        if stable_marker_points && relation_stroke_width.is_some() {
             if let Some(marker) = start_marker_paint {
                 include_class_marker_paint_bounds(
                     content_bounds,
                     marker_points,
                     true,
                     marker,
-                    width,
                     ctx.bounds_dx,
                     ctx.bounds_dy,
                 );
@@ -603,7 +605,6 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
                     marker_points,
                     false,
                     marker,
-                    width,
                     ctx.bounds_dx,
                     ctx.bounds_dy,
                 );
@@ -725,7 +726,7 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             if !holes.is_empty() {
                 let width = relation_stroke_width.map_or(1.0, f64::from);
                 let radii = [start_marker_paint, end_marker_paint]
-                    .map(|marker| marker.map_or(0.0, |marker| marker.conservative_radius(width)));
+                    .map(|marker| marker.map_or(0.0, |marker| marker.conservative_radius()));
                 let outset = radii.into_iter().fold(width, f64::max);
                 #[cfg(feature = "layout-shoal")]
                 if uses_canonical_routes {
@@ -885,6 +886,10 @@ fn write_class_marker_references(
 ) -> merman_render_core::Result<()> {
     for (attribute, name) in ["marker-start", "marker-end"].into_iter().zip(markers) {
         if let Some(name) = name {
+            let margin = ctx.look == "neo";
+            if let Some(used) = ctx.used_markers {
+                mark_class_marker(used, name, margin);
+            }
             let _ = write!(out, r#" {attribute}="url(#{}"#, ctx.diagram_id);
             ctx.emit.checkpoint()?;
             let _ = write!(
@@ -892,7 +897,7 @@ fn write_class_marker_references(
                 r#"_{}-{}{})""#,
                 escape_attr_display(ctx.diagram_marker_class),
                 name,
-                if ctx.look == "neo" { "-margin" } else { "" },
+                if margin { "-margin" } else { "" },
             );
         }
     }

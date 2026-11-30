@@ -5,7 +5,7 @@ use super::super::{
 };
 use super::{RelationInk, captions::CaptionIndex, write_relation_markers};
 use base64::{display::Base64Display, engine::general_purpose::STANDARD};
-use kurbo::{Rect, Vec2};
+use kurbo::{BezPath, Rect, Vec2};
 use merman_render_core::{
     Error, LayoutPoint, Result,
     number_format::canonical_number as fmt,
@@ -23,12 +23,20 @@ pub(super) struct ShaftPaint<'a> {
     pub(super) width: f64,
     pub(super) outline: Option<(Color, f64)>,
     pub(super) markers: [Option<&'a str>; 2],
+    pub(super) marker_reach: f64,
     pub(super) centerline: Option<&'a str>,
+}
+
+pub(super) fn parse_shaft(d: &str, work: &OperationWorkMeter) -> Result<BezPath> {
+    work.charge_emit_work(d.len().div_ceil(16))?;
+    BezPath::from_svg(d).map_err(|error| Error::InvalidModel {
+        message: format!("c4: invalid canonical shaft: {error}"),
+    })
 }
 
 pub(super) fn write_shaft(
     out: &mut impl SvgOutput,
-    route: &C4RoutedRelation,
+    (route, geometry): (&C4RoutedRelation, Option<&BezPath>),
     paint: ShaftPaint<'_>,
     diagram_id: SvgId<'_>,
     clip: (&str, root_svg::DiagramBounds, &CaptionIndex),
@@ -39,7 +47,11 @@ pub(super) fn write_shaft(
     let width = paint
         .outline
         .map_or(paint.width, |(_, width)| paint.width.max(width));
-    let cutouts = captions.for_shaft(&route.path, width / 2.0, work_meter)?;
+    let cutouts = if let Some(geometry) = geometry.filter(|_| !captions.is_empty()) {
+        captions.for_shaft(geometry, width / 2.0, paint.marker_reach, work_meter)?
+    } else {
+        Default::default()
+    };
     let clip_id = (!cutouts.holes.is_empty()).then_some(id);
     if let Some(id) = clip_id {
         let bounds = Rect::new(
@@ -229,14 +241,16 @@ mod tests {
         )
         .unwrap();
         let mut svg = "<svg>".to_owned();
+        let path = parse_shaft(&route.path, &work).unwrap();
         write_shaft(
             &mut svg,
-            &route,
+            (&route, Some(&path)),
             ShaftPaint {
                 stroke: "#94A3B8",
                 width: 1.5,
                 outline: Some((Color::rgb(20, 27, 37), 2.8)),
                 markers: [Some("tail"), Some("tip")],
+                marker_reach: 12.0,
                 centerline: None,
             },
             SvgId::new("c4").unwrap(),

@@ -4,13 +4,15 @@ use super::render::node::paint_bounds::NodePaintBounds;
 use crate::document::{FlowchartSvgDocumentRequest, prepare_flowchart_svg_document};
 use crate::graph::FlowchartGraphTimings;
 use crate::stylesheet::FlowchartStylesheetRequest;
+use merman_render_core::theme_svg::viewport::MeasuredTitle;
 
 use super::defs::{bind_marker_path_sources_for, prepare_flowchart_markers};
 use super::edge_fill::FlowchartEdgeFillPlan;
 use super::render_config::FlowchartRenderConfig;
 use super::viewbox::{
     FlowchartRenderedBoundsRequest, FlowchartViewboxBounds, FlowchartViewboxBoundsRequest,
-    prepare_flowchart_rendered_bounds, prepare_flowchart_viewbox_bounds,
+    prepare_flowchart_rendered_bounds, prepare_flowchart_viewbox_bounds, title_style,
+    uses_measured_title,
 };
 use super::*;
 
@@ -173,6 +175,15 @@ pub fn render_parity(
                 title_anchor_x,
                 title_top_margin,
             });
+            let title = diagram_title
+                .as_deref()
+                .filter(|_| uses_measured_title(ctx))
+                .map(|title| {
+                    let style = title_style(ctx, font_family);
+                    let max_width = services.root_viewport.fit_ink_width(diagram_padding);
+                    MeasuredTitle::prepare(title, &style, max_width, ctx.measurer, ctx.work_meter)
+                })
+                .transpose()?;
 
             drop(_g_viewbox);
             let _g_render_svg = render_timing.section(&mut timings.render_svg);
@@ -203,6 +214,7 @@ pub fn render_parity(
                     allow_deferred_palette: services.defer_palette_stylesheet,
                 },
                 collect_node_paint,
+                title.as_ref(),
                 |out| {
                     edge_fills.write_clips(out, ctx)?;
                     let label_cutouts =

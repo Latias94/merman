@@ -1,15 +1,15 @@
 //! Mermaid 12 Usecase paint over its prepared graph and measured labels.
 
-#[cfg(feature = "layout-shoal")]
-use super::UsecaseCssBinding;
 use super::{
-    UsecaseLabelPlan, UsecaseNodePlan, UsecasePrepared, accessible_html_text, create_text_source,
+    UsecaseCssBinding, UsecaseEdgePlan, UsecaseLabelPlan, UsecaseNodePlan, UsecasePrepared,
+    accessible_html_text, create_text_source,
+    marker::{RELATIONSHIP_DASH, ThemedArrow},
     package_tab_geometry, sanitize_source_label, shoal_html_labels,
 };
 use base64::Engine as _;
 #[cfg(feature = "layout-shoal")]
 use kurbo::Vec2;
-use kurbo::{Ellipse, Rect, Shape};
+use kurbo::{BezPath, Ellipse, ParamCurve, PathSeg, Rect, Shape};
 use merman_model::families::usecase::{
     UsecaseActorType, UsecaseAnimation, UsecaseDiagramModel, UsecaseLabelType, UsecaseNodeKind,
     UsecaseRelationshipType,
@@ -24,6 +24,10 @@ use merman_render_core::{
     config::{config_f64, config_string, json_bool, value_at},
     html::html_label_overflow_attr,
     icon_registry::IconRegistry,
+    mermaid_style::{
+        CssCascadedValue, CssDeclarationWinner, is_safe_browser_css_color_value,
+        parse_authored_style,
+    },
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg::{self, RootViewportContext},
@@ -34,14 +38,17 @@ use merman_render_core::{
     },
     svg_output::{BoundedSvgOutput, SvgOutput, cutout},
     text::{self, TextMeasurer, svg_label as label},
-    theme_svg::{elevation, marker::arrow_path},
+    theme_svg::{
+        elevation,
+        viewport::{MeasuredTitle, TitleExtents, ViewportSolver},
+    },
     xml::{escape_attr, escape_xml},
 };
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::{Color, EdgeLabelBackground, Paint};
 use merman_theme_contract::v2::{FamilyTheme, MarkerStyle};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 #[cfg(feature = "layout-shoal")]
@@ -60,8 +67,6 @@ mod sketch;
 #[cfg(all(test, feature = "layout-shoal"))]
 mod tests;
 mod theme;
-
-const RELATIONSHIP_DASH: u8 = 3;
 
 #[cfg(feature = "layout-shoal")]
 pub type UsecaseEdgePainter<'a> =
@@ -547,11 +552,7 @@ fn write_edge_label_mask<'a>(
     Ok(true)
 }
 
-fn write_legacy_base_markers(
-    out: &mut impl SvgOutput,
-    diagram_id: SvgId<'_>,
-    style: MarkerStyle,
-) -> Result<()> {
+fn write_legacy_base_markers(out: &mut impl SvgOutput, diagram_id: SvgId<'_>) -> Result<()> {
     use BaseEdgeMarkerKind::*;
 
     for kind in [
@@ -568,49 +569,125 @@ fn write_legacy_base_markers(
         CrossEndMargin,
         CrossStartMargin,
     ] {
-        write_base_marker(out, diagram_id, style, kind, kind.suffix(), None);
+        write_base_marker(out, diagram_id, kind, kind.suffix(), None);
     }
     out.checkpoint()
+}
+
+fn base_marker_variant(
+    arrow: Option<&str>,
+    start: bool,
+    margin: bool,
+) -> Option<BaseEdgeMarkerKind> {
+    use BaseEdgeMarkerKind::*;
+    let kind = BaseEdgeMarkerKind::from_arrow(arrow, start)?;
+    Some(match (kind, margin) {
+        (PointEnd, true) => PointEndMargin,
+        (PointStart, true) => PointStartMargin,
+        (CircleEnd, true) => CircleEndMargin,
+        (CircleStart, true) => CircleStartMargin,
+        (CrossEnd, true) => CrossEndMargin,
+        (CrossStart, true) => CrossStartMargin,
+        (kind, _) => kind,
+    })
 }
 
 fn write_base_marker(
     out: &mut impl SvgOutput,
     diagram_id: SvgId<'_>,
-    style: MarkerStyle,
     kind: BaseEdgeMarkerKind,
     suffix: &str,
     paint: Option<&str>,
 ) {
-    use BaseEdgeMarkerKind::*;
-
     let point = kind.suffix().starts_with("point");
-    if let Some(path) = arrow_path(style).filter(|_| point) {
-        let transform = if matches!(kind, PointStart | PointStartMargin) {
-            r#" transform="translate(10 0) scale(-1 1)""#
-        } else {
-            ""
-        };
-        let fill = if style == MarkerStyle::Open {
-            "fill:none;"
-        } else {
-            ""
-        };
-        let _ = write!(
-            out,
-            r#"<marker id="{diagram_id}_usecase-{suffix}" class="marker usecase" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto" overflow="visible"><path d="{path}"{transform} style="stroke-width:1;stroke-dasharray:none;stroke-linecap:round;stroke-linejoin:round;{fill}""#,
-        );
-    } else {
-        let cross = if kind.cross() { "cross " } else { "" };
-        let _ = write!(
-            out,
-            r#"<marker id="{diagram_id}_usecase-{suffix}" class="marker {cross}usecase"{}"#,
-            kind.shape_fragment(),
-        );
-    }
-    if kind.geometry().shape != "polygon" || (point && style != MarkerStyle::Classic) {
-        write_marker_paint(out, paint, point && style != MarkerStyle::Open);
+    let cross = if kind.cross() { "cross " } else { "" };
+    let _ = write!(
+        out,
+        r#"<marker id="{diagram_id}_usecase-{suffix}" class="marker {cross}usecase"{}"#,
+        kind.shape_fragment(),
+    );
+    if kind.geometry().shape != "polygon" {
+        write_marker_paint(out, paint, point);
     }
     out.push_str("/></marker>");
+}
+
+fn write_themed_marker(
+    out: &mut impl SvgOutput,
+    id: &str,
+    marker: ThemedArrow,
+    ink: &str,
+) -> Result<String> {
+    out.push_str("<defs>");
+    marker.write_definition(out, id, ink)?;
+    out.push_str("</defs>");
+    Ok(format!("url(#{id})"))
+}
+
+fn authored_marker_ink<'a>(
+    plan: &'a UsecaseEdgePlan,
+    work: &OperationWorkMeter,
+) -> Result<Option<&'a str>> {
+    work.charge_emit_work(plan.source_style.len().div_ceil(16))?;
+    let [stroke] = parse_authored_style(&plan.source_style, ["stroke"], |_| {});
+    Ok(stroke.and_then(marker_ink))
+}
+
+fn marker_ink(stroke: CssDeclarationWinner<'_>) -> Option<&str> {
+    match stroke.value(true) {
+        CssCascadedValue::Initial => Some("none"),
+        CssCascadedValue::Inherited => None,
+        CssCascadedValue::Specified(ink) => (ink.eq_ignore_ascii_case("none")
+            || is_safe_browser_css_color_value(ink))
+        .then_some(ink),
+        CssCascadedValue::Unresolved => None,
+    }
+}
+
+fn include_native_edge_paint(
+    solver: &mut ViewportSolver<'_>,
+    path: &str,
+    plan: &UsecaseEdgePlan,
+    style: MarkerStyle,
+    work: &OperationWorkMeter,
+) -> Result<()> {
+    work.charge_emit_work(path.len())?;
+    let Ok(path) = BezPath::from_svg(path) else {
+        return Ok(());
+    };
+    let (Some(first), Some(last)) = (path.segments().next(), path.segments().last()) else {
+        return Ok(());
+    };
+    include_rect(solver, path.bounding_box(), 2.0 * plan.stroke_width())?;
+    for (start, segment) in [(true, first.reverse()), (false, last)] {
+        if let Some(spec) = plan.themed_arrow(start, style) {
+            let tip = segment.end();
+            let controls = match segment {
+                PathSeg::Line(line) => [line.p0; 3],
+                PathSeg::Quad(quad) => [quad.p1, quad.p0, quad.p0],
+                PathSeg::Cubic(cubic) => [cubic.p2, cubic.p1, cubic.p0],
+            };
+            if let Some(lead) = controls.into_iter().find(|&point| point != tip) {
+                let direction = tip - lead;
+                if let Some(bounds) = spec.bounds([tip.x, tip.y], [direction.x, direction.y]) {
+                    solver.include(bounds, 0.0)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn include_rect(solver: &mut ViewportSolver<'_>, rect: Rect, outset: f64) -> Result<()> {
+    solver.include(
+        Bounds {
+            min_x: rect.x0,
+            min_y: rect.y0,
+            max_x: rect.x1,
+            max_y: rect.y1,
+        },
+        outset,
+    )
 }
 
 fn write_marker_paint(out: &mut impl SvgOutput, paint: Option<&str>, fill: bool) {
@@ -653,6 +730,42 @@ fn write_extension_marker(
         write_marker_paint(out, paint, false);
     }
     out.push_str("/></marker>");
+}
+
+fn measure_diagram_title(
+    title: &str,
+    binding: &UsecaseCssBinding,
+    measurer: &dyn TextMeasurer,
+    work: &OperationWorkMeter,
+) -> Result<TitleExtents> {
+    work.charge_emit_work(title.len())?;
+    let style = binding
+        .native_title_font
+        .as_ref()
+        .unwrap_or(&binding.root_font);
+    let (left, right) = measurer.measure_svg_title_bbox_x(title, style);
+    let (ascent, descent) = text::svg_text_vertical_extents_px(
+        measurer,
+        title,
+        style,
+        text::svg_title_bbox_vertical_extents_px(style),
+    );
+    Ok(TitleExtents {
+        left,
+        right,
+        ascent,
+        descent,
+    })
+}
+
+fn write_diagram_title(out: &mut impl SvgOutput, title: &str, x: f64, y: f64) {
+    let _ = write!(
+        out,
+        r#"<text class="usecaseDiagramTitleText" x="{}" y="{}" text-anchor="middle">{}</text>"#,
+        fmt(x),
+        fmt(y),
+        escape_xml(title)
+    );
 }
 
 pub fn render_usecase_diagram_svg_model(
@@ -798,36 +911,6 @@ pub fn render_usecase_diagram_svg_model(
     );
     #[cfg(not(feature = "layout-layered"))]
     let (uses_layered, label_y_offset) = (false, 0.0);
-    let elevation = native
-        .map(|theme| &theme.elevation)
-        .filter(|elevation| **elevation != merman_theme_contract::v2::Elevation::Flat);
-    let mut depth = Vec::new();
-    if let Some(elevation) = elevation {
-        for (index, plan) in prepared.measured.nodes.iter().enumerate() {
-            if plan.table.is_none()
-                && !source_nodes
-                    .get(plan.id.as_str())
-                    .is_some_and(|source| source.kind != UsecaseNodeKind::Actor)
-            {
-                continue;
-            }
-            let node = geometry[plan.id.as_str()];
-            let size = node_shape_size(node, plan);
-            let [width, height] = [size.width, size.height];
-            let rect = Rect::new(-width / 2.0, -height / 2.0, width / 2.0, height / 2.0);
-            let silhouette = if plan.ellipse {
-                Ellipse::from_rect(rect).to_path(0.1)
-            } else {
-                rect.to_path(0.1)
-            };
-            let bounds = elevation::bounds(elevation, rect) + kurbo::Vec2::new(node.x, node.y);
-            viewport_bounds.min_x = viewport_bounds.min_x.min(bounds.x0);
-            viewport_bounds.min_y = viewport_bounds.min_y.min(bounds.y0);
-            viewport_bounds.max_x = viewport_bounds.max_x.max(bounds.x1);
-            viewport_bounds.max_y = viewport_bounds.max_y.max(bounds.y1);
-            depth.push((index, silhouette, (node.x, node.y)));
-        }
-    }
     #[cfg(feature = "layout-shoal")]
     let mut canonical_edges = match &options.canonical {
         Some(canonical) => (canonical.paint_edges)(&mut viewport_bounds)?.map(Vec::into_iter),
@@ -846,6 +929,38 @@ pub fn render_usecase_diagram_svg_model(
     let uses_canonical = canonical_edges.is_some();
     #[cfg(not(feature = "layout-shoal"))]
     let uses_canonical = false;
+    let mut scene_viewport = (uses_canonical || native.is_some())
+        .then(|| -> Result<_> {
+            let mut solver = ViewportSolver::new(options.work_meter);
+            solver.include(viewport_bounds.clone(), 0.0)?;
+            Ok(solver)
+        })
+        .transpose()?;
+    let elevation = native
+        .map(|theme| &theme.elevation)
+        .filter(|elevation| **elevation != merman_theme_contract::v2::Elevation::Flat);
+    let mut depth = Vec::new();
+    if let (Some(elevation), Some(solver)) = (elevation, &mut scene_viewport) {
+        for (index, plan) in prepared.measured.nodes.iter().enumerate() {
+            if plan.table.is_none()
+                && !source_nodes
+                    .get(plan.id.as_str())
+                    .is_some_and(|source| source.kind != UsecaseNodeKind::Actor)
+            {
+                continue;
+            }
+            let node = geometry[plan.id.as_str()];
+            let size = node_shape_size(node, plan);
+            let rect = Rect::from_center_size((0.0, 0.0), size);
+            let silhouette = if plan.ellipse {
+                Ellipse::from_rect(rect).to_path(0.1)
+            } else {
+                rect.to_path(0.1)
+            };
+            solver.include_elevation(rect + kurbo::Vec2::new(node.x, node.y), elevation)?;
+            depth.push((index, silhouette, (node.x, node.y)));
+        }
+    }
     #[cfg(feature = "layout-shoal")]
     let sketch_shapes =
         (uses_canonical && css_binding.look == "handDrawn").then(|| sketch::UsecaseSketch {
@@ -870,7 +985,7 @@ pub fn render_usecase_diagram_svg_model(
         .filter(|_| uses_canonical)
         .and_then(|theme| actor_caption(theme, css_binding.canvas_background));
     #[cfg(feature = "layout-shoal")]
-    if let Some(plate) = actor_caption {
+    if let (Some(plate), Some(solver)) = (actor_caption, &mut scene_viewport) {
         options
             .work_meter
             .charge_emit_work(prepared.measured.nodes.len())?;
@@ -889,33 +1004,22 @@ pub fn render_usecase_diagram_svg_model(
             };
             let node = geometry[plan.id.as_str()];
             let bounds = plate.footprint(caption) + Vec2::new(node.x, node.y);
-            viewport_bounds.min_x = viewport_bounds.min_x.min(bounds.x0);
-            viewport_bounds.min_y = viewport_bounds.min_y.min(bounds.y0);
-            viewport_bounds.max_x = viewport_bounds.max_x.max(bounds.x1);
-            viewport_bounds.max_y = viewport_bounds.max_y.max(bounds.y1);
+            include_rect(solver, bounds, 0.0)?;
         }
     }
-    let mut title_y = 0.0;
-    if let Some(title) = title {
-        let style = css_binding
-            .native_title_font
-            .as_ref()
-            .unwrap_or(&css_binding.root_font);
-        let (left, right) = measurer.measure_svg_title_bbox_x(title, style);
-        let (ascent, descent) = text::svg_text_vertical_extents_px(
-            measurer,
-            title,
-            style,
-            text::svg_title_bbox_vertical_extents_px(style),
-        );
-        if uses_canonical {
-            const TITLE_GAP: f64 = 12.0;
-            title_y = viewport_bounds.min_y - TITLE_GAP - descent;
-        }
+    if scene_viewport.is_none()
+        && let Some(title) = title
+    {
+        let TitleExtents {
+            left,
+            right,
+            ascent,
+            descent,
+        } = measure_diagram_title(title, css_binding, measurer, options.work_meter)?;
         viewport_bounds.min_x = viewport_bounds.min_x.min(title_x - left);
         viewport_bounds.max_x = viewport_bounds.max_x.max(title_x + right);
-        viewport_bounds.min_y = viewport_bounds.min_y.min(title_y - ascent);
-        viewport_bounds.max_y = viewport_bounds.max_y.max(title_y + descent);
+        viewport_bounds.min_y = viewport_bounds.min_y.min(-ascent);
+        viewport_bounds.max_y = viewport_bounds.max_y.max(descent);
     }
     let viewport = root_svg::DiagramBounds::from_extents(
         viewport_bounds.min_x,
@@ -976,8 +1080,7 @@ pub fn render_usecase_diagram_svg_model(
     ];
     chrome.custom_properties = &font_properties;
     let mut out = BoundedSvgOutput::new(options.work_meter);
-    #[cfg(feature = "layout-shoal")]
-    let document = if sketch_shapes.is_some() {
+    let document = if scene_viewport.is_some() {
         options.viewport.begin_document(
             &mut out,
             root_svg::DeferredRootSpec::mermaid(use_max_width),
@@ -986,8 +1089,6 @@ pub fn render_usecase_diagram_svg_model(
     } else {
         options.viewport.write_open(&mut out, spec, chrome)?
     };
-    #[cfg(not(feature = "layout-shoal"))]
-    let document = options.viewport.write_open(&mut out, spec, chrome)?;
     if let Some(title) = &model.acc_title {
         let _ = write!(
             out,
@@ -1012,8 +1113,8 @@ pub fn render_usecase_diagram_svg_model(
     )?;
     // Mermaid emits marker wrappers that are observable in strict SVG DOM parity.
     out.push_str("<g>");
-    if !uses_canonical {
-        write_legacy_base_markers(&mut out, diagram_id, css_binding.marker_style)?;
+    if !uses_canonical && native.is_none() {
+        write_legacy_base_markers(&mut out, diagram_id)?;
         out.push_str("<defs>");
         write_extension_marker(&mut out, diagram_id, "extensionStart", true, false, None);
         out.push_str("</defs><defs>");
@@ -1272,7 +1373,11 @@ pub fn render_usecase_diagram_svg_model(
                 .measured
                 .edges
                 .iter()
-                .map(|plan| prepared.edge_points(edge_geometry[plan.id.as_str()]))
+                .map(|plan| {
+                    let mut points = prepared.edge_points(edge_geometry[plan.id.as_str()]);
+                    plan.trim_themed_arrows(&mut points, css_binding.marker_style);
+                    points
+                })
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
@@ -1295,8 +1400,8 @@ pub fn render_usecase_diagram_svg_model(
             id: plan.id.as_str(),
             points,
             curve: Some(elk_curve(edge_geometry[plan.id.as_str()])),
-            arrow_type_start: plan.start_marker.as_deref(),
-            arrow_type_end: plan.end_marker.as_deref(),
+            arrow_type_start: plan.legacy_marker_name(true, css_binding.marker_style),
+            arrow_type_end: plan.legacy_marker_name(false, css_binding.marker_style),
         })
         .collect::<Vec<_>>();
     let hopped_paths = line_hops::elk_line_hop_paths(cfg, &hop_edges, options.work_meter)?;
@@ -1382,19 +1487,29 @@ pub fn render_usecase_diagram_svg_model(
             )?)
         }
     };
-    let has_edge_mask = !uses_canonical
-        && transparent
-        && write_edge_label_mask(
-            &mut out,
-            diagram_id,
-            viewport,
-            layout.edges.iter().filter_map(|edge| {
-                edge.label
-                    .as_ref()
-                    .filter(|label| label.width > 0.0 && label.height > 0.0)
-            }),
-            label_y_offset,
-        )?;
+    let mask_positions = || {
+        layout.edges.iter().filter_map(|edge| {
+            edge.label
+                .as_ref()
+                .filter(|label| label.width > 0.0 && label.height > 0.0)
+        })
+    };
+    let has_edge_mask = if !uses_canonical && transparent {
+        if native.is_some() {
+            options.work_meter.charge_emit_work(layout.edges.len())?;
+            mask_positions().next().is_some()
+        } else {
+            write_edge_label_mask(
+                &mut out,
+                diagram_id,
+                viewport,
+                mask_positions(),
+                label_y_offset,
+            )?
+        }
+    } else {
+        false
+    };
     let edge_layer_class = if uses_grid || uses_layered {
         "edges edgePaths"
     } else {
@@ -1408,13 +1523,8 @@ pub fn render_usecase_diagram_svg_model(
     } else {
         let _ = write!(out, r#"<g class="{edge_layer_class}">"#);
     }
+    let mut native_named_markers = HashSet::new();
     for (edge_index, plan) in prepared.measured.edges.iter().enumerate() {
-        #[cfg(not(any(
-            feature = "layout-shoal",
-            feature = "layout-grid",
-            feature = "layout-layered"
-        )))]
-        let _ = edge_index;
         out.checkpoint()?;
         let edge = edge_geometry[plan.id.as_str()];
         let data_look = &css_binding.edge_look;
@@ -1450,11 +1560,12 @@ pub fn render_usecase_diagram_svg_model(
                 })
             };
             let data_points = json_stringify_points(&points);
+            plan.trim_themed_arrows(&mut points, css_binding.marker_style);
             let path = edge_path::render_path(
                 &mut points,
                 curve,
-                plan.start_marker.as_deref(),
-                plan.end_marker.as_deref(),
+                plan.legacy_marker_name(true, css_binding.marker_style),
+                plan.legacy_marker_name(false, css_binding.marker_style),
             );
             let path = match hopped_paths.get(plan.id.as_str()) {
                 Some(hop) => Cow::Borrowed(hop.as_str()),
@@ -1482,6 +1593,15 @@ pub fn render_usecase_diagram_svg_model(
             None
         };
         let path = rough.as_deref().unwrap_or(&path);
+        if !uses_canonical && let Some(solver) = &mut scene_viewport {
+            include_native_edge_paint(
+                solver,
+                path,
+                plan,
+                css_binding.marker_style,
+                options.work_meter,
+            )?;
+        }
         let data_points = base64::engine::general_purpose::STANDARD.encode(data_points.as_bytes());
         let relation = relationships
             .get(plan.original_id.as_deref().unwrap_or(&plan.id))
@@ -1521,16 +1641,16 @@ pub fn render_usecase_diagram_svg_model(
             UsecaseRelationshipType::Extend => "extend",
             UsecaseRelationshipType::Generalization => "generalization",
         });
+        let role_stroke = match relation_kind {
+            "include" => &css_binding.include,
+            "extend" => &css_binding.extend,
+            _ => &css_binding.line,
+        };
         #[cfg(feature = "layout-shoal")]
         let edge_paint = canonical_edge
             .as_ref()
             .map(|painted| {
-                let stroke = match relation_kind {
-                    "include" => &css_binding.include,
-                    "extend" => &css_binding.extend,
-                    _ => &css_binding.line,
-                };
-                panel_surfaces.edge_paint(painted, plan, stroke, &css_binding.line, config)
+                panel_surfaces.edge_paint(painted, plan, role_stroke, &css_binding.line, config)
             })
             .transpose()?;
         let margin = if config_string(cfg, &["look"]).as_deref() == Some("neo") && !plan.animated {
@@ -1553,13 +1673,22 @@ pub fn render_usecase_diagram_svg_model(
                             start,
                             edge_index,
                             paint.markers[slot],
-                        );
+                            css_binding.line.css(),
+                        )?;
                         marker_references.push((end, reference));
                     }
                     continue;
                 }
                 let name = marker.strip_prefix("arrow_").unwrap_or(marker);
                 let side = if start { "Start" } else { "End" };
+                if let Some(spec) = plan.themed_arrow(start, css_binding.marker_style) {
+                    let id = format!("{diagram_id}_usecase-point{side}-native-{edge_index}");
+                    let ink =
+                        authored_marker_ink(plan, options.work_meter)?.unwrap_or(role_stroke.css());
+                    let reference = write_themed_marker(&mut out, &id, spec, ink)?;
+                    marker_references.push((end, reference));
+                    continue;
+                }
                 #[cfg(feature = "layout-layered")]
                 if let Some(suffix) = layered_markers
                     .as_ref()
@@ -1568,7 +1697,26 @@ pub fn render_usecase_diagram_svg_model(
                     marker_references.push((end, format!("url(#{diagram_id}_usecase-{suffix})")));
                     continue;
                 }
-                let reference = format!("url(#{diagram_id}_usecase-{name}{side}{margin})");
+                let suffix = format!("{name}{side}{margin}");
+                if native.is_some() && native_named_markers.insert(suffix.clone()) {
+                    out.push_str("<defs>");
+                    if name == "extension" {
+                        write_extension_marker(
+                            &mut out,
+                            diagram_id,
+                            &suffix,
+                            start,
+                            !margin.is_empty(),
+                            None,
+                        );
+                    } else if let Some(kind) =
+                        base_marker_variant(Some(marker), start, !margin.is_empty())
+                    {
+                        write_base_marker(&mut out, diagram_id, kind, &suffix, None);
+                    }
+                    out.push_str("</defs>");
+                }
+                let reference = format!("url(#{diagram_id}_usecase-{suffix})");
                 marker_references.push((end, reference));
             }
         }
@@ -1702,12 +1850,22 @@ pub fn render_usecase_diagram_svg_model(
         };
         #[cfg(feature = "layout-grid")]
         let source_style = match grid_edge {
-            Some(paint) => Cow::Owned(grid::path_style(plan, paint, options.work_meter)?),
+            Some(paint) => Cow::Owned(grid::path_style(
+                plan,
+                paint,
+                css_binding.marker_style,
+                options.work_meter,
+            )?),
             None => source_style,
         };
         #[cfg(feature = "layout-layered")]
         let source_style = match layered_edge {
-            Some(paint) => Cow::Owned(layered::path_style(plan, paint, options.work_meter)?),
+            Some(paint) => Cow::Owned(layered::path_style(
+                plan,
+                paint,
+                css_binding.marker_style,
+                options.work_meter,
+            )?),
             None => source_style,
         };
         let _ = write!(out, r#" style="{}""#, escape_attr(&source_style));
@@ -1945,34 +2103,52 @@ pub fn render_usecase_diagram_svg_model(
         look.defs.write_shadow_defs(&mut out, diagram_id)?;
         look.defs.write_gradient(&mut out, diagram_id)?;
     }
-    if let Some(title) = title {
-        let _ = write!(
-            out,
-            r#"<text class="usecaseDiagramTitleText" x="{}" y="{}" text-anchor="middle">{}</text>"#,
-            fmt(title_x),
-            fmt(title_y),
-            escape_xml(title)
+    let document = if let Some(mut solver) = scene_viewport {
+        #[cfg(feature = "layout-shoal")]
+        if let Some(rough) = sketch_shapes
+            .as_ref()
+            .and_then(|sketch| sketch.bounds.get())
+        {
+            include_rect(&mut solver, rough, 0.0)?;
+        }
+        if let Some(title) = title {
+            const TITLE_GAP: f64 = 12.0;
+            let style = css_binding
+                .native_title_font
+                .as_ref()
+                .unwrap_or(&css_binding.root_font);
+            let max_width = options.viewport.fit_ink_width(padding);
+            let title =
+                MeasuredTitle::prepare(title, style, max_width, measurer, options.work_meter)?;
+            let at = solver.place_title(title.extents(), TITLE_GAP)?;
+            title.write_text(&mut out, "usecaseDiagramTitleText", at, "")?;
+        }
+        let bounds = solver.into_bounds().unwrap_or(viewport_bounds);
+        let viewport = root_svg::DiagramBounds::from_extents(
+            bounds.min_x,
+            bounds.min_y,
+            bounds.max_x,
+            bounds.max_y,
+            padding,
         );
-    }
-    #[cfg(feature = "layout-shoal")]
-    let document = if let Some(sketch) = &sketch_shapes {
-        let viewport = if let Some(rough) = sketch.bounds.get() {
-            root_svg::DiagramBounds::from_extents(
-                viewport_bounds.min_x.min(rough.x0),
-                viewport_bounds.min_y.min(rough.y0),
-                viewport_bounds.max_x.max(rough.x1),
-                viewport_bounds.max_y.max(rough.y1),
-                padding,
-            )
-        } else {
-            viewport
-        };
+        if has_edge_mask {
+            write_edge_label_mask(
+                &mut out,
+                diagram_id,
+                viewport,
+                mask_positions(),
+                label_y_offset,
+            )?;
+        }
         options.viewport.finish_document(
             &mut out,
             document,
             root_svg::RootViewportSpec::mermaid(viewport, use_max_width),
         )?
     } else {
+        if let Some(title) = title {
+            write_diagram_title(&mut out, title, title_x, 0.0);
+        }
         document
     };
     out.push_str("</svg>");
