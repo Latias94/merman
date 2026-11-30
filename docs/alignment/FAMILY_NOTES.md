@@ -848,6 +848,10 @@ an explicit zero still overrides the class radius. Owners:
 Markdown delimiters select the upstream text token; they do not add rich Markdown rendering to this
 family's direct SVG text terminals. Font measurement remains subject to the shared headless boundary.
 
+Classic SVG preserves Mermaid's generated point paint with a missing HSL lightness. `ResvgSafe`
+resolves that invalid paint to black on light or unknown surfaces and uses white when the point
+sits on an opaque dark quadrant where black fails contrast. Explicit valid point paints pass through.
+
 Owners: [parser](../../crates/merman-core-structured/src/quadrant_chart.rs),
 [SVG emitter](../../crates/merman-render-charts/src/quadrantchart/svg.rs), and
 [SVG tests](../../crates/merman-render/tests/quadrantchart_svg_test.rs).
