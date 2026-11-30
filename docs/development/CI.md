@@ -349,19 +349,20 @@ compiled by a sibling package and verify that the macro requires its own layout 
 ### Shoal stress corpus
 
 The required Linux `feature-contracts` job builds `merman-cli` from the checked-out revision and
-renders the 71 manifest cases with deterministic font measurement. It also renders `S64`, `S88`, and
-`c4_8b_64c` under the constrained resource profile. Each constrained SVG must match the
-trusted-native SVG for the same case and font byte for byte. Changes to the corpus, the audit
-tools, and their Rust inputs select `core` through the CI planner. The hygiene job runs the Python
-audit contracts.
+renders the 71 manifest cases with deterministic font measurement. It also renders nine cases
+under the constrained resource profile (`S43`, `S64`, `S65b`, `S68`, `S71`, `S88`, `S90`, `S96`, and
+`c4_8b_64c`). Each constrained SVG must match the trusted-native SVG for the same case and font
+byte for byte. Changes to the corpus, the audit tools, and their Rust inputs select `core` through
+the CI planner. The hygiene job runs the Python audit contracts.
 
-The runner measures root `viewBox` widths against the manifest's `--fit-width` targets. The 420-unit
-Architecture witnesses `S44` and `S92` have hard limits. The Swimlane cases `S43`, `S65b`, `S71`,
-and `S96` and the Flowchart cases `S65a` and `S84` record best-effort overflow while still running
-the SVG audit. Each trusted-native SVG must also meet the `required_coverage` minima declared for
-its case. The `S80a`/`S80b` continuity witness checks the rendered node counts and relative changes
-in width and height once per font. A focused run with one side of the pair records the omitted case
-as the reason the comparison was skipped. [Corpus manifest](../../fixtures/_verification/shoal-stress/manifest.json)
+The runner measures root `viewBox` widths against the manifest's `--fit-width` targets. The hard
+limits are 420 units for Flowchart `S41` and Architecture `S44` and `S92`, and 480 units for C4
+`S42`. The Swimlane cases `S43`, `S65b`, `S71`, and `S96` and the Flowchart cases `S65a` and `S84`
+record best-effort overflow while still running the SVG audit. Each trusted-native SVG must also
+meet the `required_coverage` minima declared for its case. The `S80a`/`S80b` continuity witness
+checks the rendered node counts and relative changes in width and height once per font. A focused
+run with one side of the pair records the omitted case as the reason the comparison was skipped.
+[Corpus manifest](../../fixtures/_verification/shoal-stress/manifest.json)
 
 The matrix writes `target/shoal-stress/report.json` after processing the requested rows. CI retains
 the report for seven days when the audit passes or fails. Reproduce the CI recipe from the

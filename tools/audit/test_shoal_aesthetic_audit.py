@@ -3,6 +3,7 @@ import builtins
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -338,6 +339,38 @@ class AuditTest(unittest.TestCase):
             self.assertEqual(report["coverage"]["A07"]["checks"]["stadium_height"]["evaluated"], 1)
             self.assertEqual(any(i["code"] == "OVERSIZED_STADIUM" for i in report["issues"]), height > 84)
 
+    def test_standalone_stadiums_use_rects_arcs_and_sampled_caps(self):
+        sampled = []
+        for center, start in ((60, -math.pi / 2), (0, math.pi / 2)):
+            for index in range(50):
+                angle = start + index * math.pi / 49
+                sampled.append(f"{center + 200 * math.cos(angle):.9f} {200 * math.sin(angle):.9f}")
+        for shape in (
+            '<rect width="160" height="100" ry="50"/>',
+            '<path d="M0 -50 H60 A50 50 0 0 1 60 50 H0 A50 50 0 0 1 0 -50 Z"/>',
+            '<path d="M0 -200 L' + ' L'.join(sampled) + ' Z"/>',
+        ):
+            with self.subTest(shape=shape[:60]):
+                node = f'<g class="node" transform="rotate(30) scale(.5 1)">{shape}</g>'
+                report = self.audit(node)
+                self.assertEqual({i["code"] for i in report["issues"]},
+                                 {"STADIUM_PROPORTION", "OVERSIZED_STADIUM"})
+                coverage = report["coverage"]["A07"]["checks"]
+                self.assertEqual(coverage["stadium_height"]["evaluated"], 1)
+                self.assertEqual(coverage["stadium_proportion"]["evaluated"], 1)
+
+    def test_standalone_stadiums_exclude_other_rounded_bodies(self):
+        for shape in (
+            '<rect width="160" height="100" rx="6"/>',
+            '<rect width="100" height="100" rx="50"/>',
+            '<ellipse rx="80" ry="50"/>',
+            '<path d="M0 0 H60 A50 50 0 0 1 60 100 H0 Z"/>',
+            '<path d="M0 0 H60 L110 50 L60 100 H0 L-50 50 Z"/>',
+        ):
+            with self.subTest(shape=shape):
+                report = self.audit(f'<g class="node">{shape}</g>')
+                self.assertEqual(report["coverage"]["A07"]["status"], "not_applicable")
+
     def test_style_paint_and_both_ends_of_thick_marker_range(self):
         for width in (6, 7, 30, 31):
             marker = f'<marker id="marker" markerUnits="userSpaceOnUse" markerWidth="{width}"/>'
@@ -389,6 +422,24 @@ class AuditTest(unittest.TestCase):
                 covered = report["coverage"]["A08"]["checks"]["thick_markers"]
                 self.assertEqual((covered["status"], covered["skipped"]), ("unmeasured", 1))
 
+    def test_c4_marker_carrier_uses_its_own_stroke_width_and_references(self):
+        carrier = ('<path class="c4-relation-markers" id="carrier" aria-hidden="true" '
+                   'pointer-events="none" fill="none" stroke="black" stroke-opacity="0" '
+                   'stroke-width="8" d="M0 20 H100" marker-start="url(#missing)" marker-end="url(#arrow)"/>')
+        marker = '<marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="10"/>'
+        shaft = edge("relation", "M0 20 H100", 'stroke-width="2"')
+        for shafts in ("", shaft):
+            with self.subTest(has_shaft=bool(shafts)):
+                report = self.audit(marker + shafts + carrier)
+                issues = {issue["code"]: issue for issue in report["issues"]}
+                self.assertEqual(issues["INVALID_MARKER_REFERENCE"]["elements"], ["carrier", "missing"])
+                self.assertEqual(issues["MARKER_WIDTH_RATIO"]["measurements"],
+                                 {"ratio": 1.25, "marker_width": 10, "stroke_width": 8})
+                self.assertEqual(report["visible_shafts"], int(bool(shafts)))
+                coverage = report["coverage"]["A08"]["checks"]
+                self.assertEqual(coverage["marker_references"]["evaluated"], 2)
+                self.assertEqual(coverage["thick_markers"]["evaluated"], 1)
+
     def test_hidden_standalone_markers_are_not_audited(self):
         marker = '<marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="42"/>'
         for style in ("opacity:0", "visibility:hidden", "display:none"):
@@ -420,6 +471,56 @@ class AuditTest(unittest.TestCase):
                             '</g>')
         self.assertIn(("HATCH_OUTSIDE_BACKING", "error"),
                       [(i["code"], i["severity"]) for i in report["issues"]])
+
+    def test_class_hatch_with_presentation_opacity_is_not_an_outline(self):
+        report = self.audit('<g class="rough-node" id="class-box"><g class="basic label-container outer-path">'
+                            '<path class="merman-rough-backing" d="M0 0 H40 V20 H0 Z"/>'
+                            '<path d="M-3 20 L20 9 L40 0" fill="none" stroke="black" stroke-width="1.5" '
+                            'stroke-dasharray="0 0" stroke-opacity=".15"/>'
+                            '<path d="M0 0 H40 V20 H0 Z" fill="none" stroke="black"/>'
+                            '</g></g>')
+        issue, = report["issues"]
+        self.assertEqual((issue["code"], issue["elements"], issue["measurements"]),
+                         ("HATCH_OUTSIDE_BACKING", ["class-box"], {"overflow": 3.0}))
+        coverage = report["coverage"]["A10"]["checks"]
+        self.assertEqual(coverage["hatch_bounds"]["evaluated"], 1)
+        self.assertEqual(coverage["outline_closure"]["evaluated"], 1)
+
+    def test_rough_outlines_detect_a_large_open_subpath_in_either_order(self):
+        small = "M5 5 H7 V7 H5 Z"
+        outer = "M0 0 H40 V20 H0"
+        for classes in ("merman-rough-outline", "er-hand-drawn-outline", "outer-path"):
+            opacity = 'stroke-dasharray="0 0" stroke-opacity=".8"' if classes != "outer-path" else ""
+            for subpath, data in ((1, f"{outer} {small}"), (2, f"{small} {outer}")):
+                with self.subTest(classes=classes, subpath=subpath):
+                    report = self.audit('<g class="node" data-look="handDrawn" id="body">'
+                                        f'<path class="{classes}" id="stroke" d="{data}" '
+                                        f'stroke="black" fill="none" {opacity}/>'
+                                        '</g>')
+                    issue, = report["issues"]
+                    self.assertEqual((issue["code"], issue["elements"], issue["measurements"]),
+                                     ("OPEN_ROUGH_OUTLINE", ["body", "stroke"], {"subpath": subpath, "gap": 20.0}))
+                    coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+                    self.assertEqual(coverage["evaluated"], 1 if classes == "outer-path" else 2)
+
+    def test_rough_untyped_open_rim_attaches_to_the_closed_outline(self):
+        report = self.audit('<g class="node" data-look="handDrawn">'
+                            '<path class="basic label-container outer-path" stroke="black" '
+                            'd="M0 10 Q20 -10 40 10 V30 Q20 50 0 30 Z M0 10 Q20 30 40 10"/>'
+                            '</g>')
+        self.assertEqual(report["issues"], [])
+        coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+        self.assertEqual(coverage["evaluated"], 1)
+        self.assertEqual(coverage["reasons"], {"Open interior stroke joins the closed outline": 1})
+
+    def test_rough_untyped_fragments_without_a_full_outline_report_ambiguity(self):
+        report = self.audit('<g class="node" data-look="handDrawn">'
+                            '<path class="outer-path" stroke="black" d="M0 10 V0 H40 M40 20 V30 H0"/>'
+                            '</g>')
+        self.assertEqual(report["issues"], [])
+        coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+        self.assertEqual(coverage["evaluated"], 0)
+        self.assertEqual(coverage["reasons"], {"SVG does not identify this subpath as an outer contour": 2})
 
     def test_shadow_missing_requires_a_material_witness(self):
         first = '<g class="node" id="first"><rect width="30" height="20"/></g>'

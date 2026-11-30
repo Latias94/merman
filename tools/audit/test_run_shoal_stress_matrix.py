@@ -100,10 +100,22 @@ class StressMatrixTests(unittest.TestCase):
         for first, second in (("S46", "S84"), ("S49a", "S49b"), ("R2", "R2b")):
             self.assertEqual(cases[first]["input"], cases[second]["input"])
             self.assertNotEqual(cases[first]["args"], cases[second]["args"])
-        for case in ("S44", "S92"):
-            args = cases[case]["args"]
-            self.assertIn("--fit-width", args)
-            self.assertEqual(args[args.index("--width") + 1], "420")
+        hard_widths = {
+            case_id: case["args"][case["args"].index("--width") + 1]
+            for case_id, case in cases.items()
+            if "--fit-width" in case["args"] and not case.get("fit_width_best_effort")
+        }
+        self.assertEqual(hard_widths, {"S41": "420", "S42": "480", "S44": "420", "S92": "420"})
+
+    def test_corpus_requires_stadium_coverage_for_all_four_witnesses(self):
+        cases = json.loads((matrix.CORPUS / "manifest.json").read_text(encoding="utf-8"))["cases"]
+        for case_id, stadiums in (("S46", ["Hub", "Sink"]), ("S51", ["S1"]),
+                                  ("S84", ["Hub", "Sink"]), ("S90", ["C"])):
+            with self.subTest(case=case_id):
+                case = cases[case_id]
+                self.assertEqual(case["audit"]["stadiums"], stadiums)
+                for check in ("stadium_height", "stadium_proportion"):
+                    self.assertEqual(case["required_coverage"][check], len(stadiums))
 
     def test_renders_both_fonts_and_only_selected_pngs(self):
         exit_code, report = self.run_matrix("--case", "S42", "--case", "S49a", "--png")
