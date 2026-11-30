@@ -27,10 +27,12 @@
   },
   "capabilities": {
     "untrustedWorkspaces": {
-      "description": "Preview, export, and packaged language intelligence are available in Restricted Mode. Custom executable paths, custom launch arguments, and Cargo-run development settings require Workspace Trust. Workspace overrides for analysis resource limits apply only in trusted workspaces.",
+      "description": "Preview, export, and packaged language intelligence are available in Restricted Mode. Custom executable paths, custom launch arguments, and Cargo-run development settings require Workspace Trust. Workspace overrides for analysis site configuration, analysis resource limits, and the preview theme file apply only in trusted workspaces.",
       "restrictedConfigurations": [
         "merman.analysis.resources.limits.max_document_diagrams",
-        "merman.analysis.resources.limits.max_source_bytes"
+        "merman.analysis.resources.limits.max_source_bytes",
+        "merman.analysis.site_config",
+        "merman.preview.themeFile"
       ],
       "supported": "limited"
     }
@@ -341,6 +343,7 @@
             "maximum": 4294967295,
             "minimum": 0,
             "order": 41,
+            "restricted": true,
             "scope": "window",
             "type": [
               "integer",
@@ -352,6 +355,7 @@
             "maximum": 4294967295,
             "minimum": 1,
             "order": 40,
+            "restricted": true,
             "scope": "window",
             "type": [
               "integer",
@@ -361,6 +365,7 @@
           "merman.analysis.site_config": {
             "markdownDescription": "Optional Mermaid site configuration object forwarded to `merman-lsp` analysis options. Leave unset to use the connected server's default.",
             "order": 30,
+            "restricted": true,
             "scope": "window",
             "type": "object"
           }
@@ -450,6 +455,7 @@
             "default": "",
             "markdownDescription": "Merman v2 theme JSON used when `#merman.preview.diagramTheme#` is `file`. Use an absolute path or a path relative to the source document's workspace folder. Use Import theme in the preview to load a file for that panel.",
             "order": 22,
+            "restricted": true,
             "scope": "window",
             "type": "string"
           },

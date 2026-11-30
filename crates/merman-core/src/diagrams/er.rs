@@ -18,8 +18,8 @@ use crate::{
 #[cfg(feature = "presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
-use merman_core_graph::er::{ErIdList, ErToken};
-use merman_core_graph::er::{ErSyntax, ErSyntaxDiagnostic};
+use merman_core_graph::er::{ErIdList, ErSyntax, ErToken};
+use merman_core_graph::er::{ErSyntaxDiagnostic, parse_omitting_editor_facts};
 use merman_model::families::er::ErDiagramModel;
 #[cfg(all(test, feature = "compat-json"))]
 use merman_model::families::er::ErEntity;
@@ -182,14 +182,24 @@ fn construct_er_semantic_source(
     #[cfg(test)]
     ER_SYNTAX_CONSTRUCTION_COUNT.set(ER_SYNTAX_CONSTRUCTION_COUNT.get() + 1);
 
-    let syntax = ErSyntax::lex(code, control)?;
     #[cfg(feature = "editor-facts")]
-    let editor_facts = collect_editor_facts(&syntax, code, editor_demand, control)?;
-    let source = if capture_topology {
-        syntax.into_model_with_render_topology(control)?
+    let (source, editor_facts) = if editor_demand.needs_recovery() {
+        let syntax = ErSyntax::lex(code, control)?;
+        let editor_facts = collect_editor_facts(&syntax, code, editor_demand, control)?;
+        let source = if capture_topology {
+            syntax.into_model_with_render_topology(control)?
+        } else {
+            syntax.into_model(control)?.map(|model| (model, None))
+        };
+        (source, editor_facts)
     } else {
-        syntax.into_model(control)?.map(|model| (model, None))
+        (
+            parse_omitting_editor_facts(code, capture_topology, control)?,
+            None,
+        )
     };
+    #[cfg(not(feature = "editor-facts"))]
+    let source = parse_omitting_editor_facts(code, capture_topology, control)?;
     match source {
         Ok((model, _topology)) => Ok(Ok(ErSemanticSource {
             model,
@@ -1281,6 +1291,56 @@ mod semantic_tests {
             EditorSemanticDiagnosticKind::ParserRecovery
         );
         assert_eq!(crate::editor::test_work::read().collections, 0);
+    }
+
+    #[test]
+    #[cfg(feature = "editor-facts")]
+    fn er_omit_keeps_the_first_error_while_capture_retains_suffix_facts() {
+        let source = "erDiagram\r\n]\r\n@\r\nAFTER\r\n";
+        let first = source.find(']').unwrap();
+        let after = source.find("AFTER").unwrap();
+        let mut first_diagnostic = None;
+        for demand in [
+            EditorFactsDemand::Omit,
+            EditorFactsDemand::Recovery,
+            EditorFactsDemand::Capture,
+        ] {
+            reset_er_syntax_construction_count();
+            crate::editor::test_work::reset();
+            let result = parse_er_semantic_model_controlled(
+                source,
+                &metadata(),
+                demand,
+                &OperationControl::new(),
+            )
+            .unwrap();
+            let Error::DiagramParse { diagnostic, .. } = result.model.unwrap_err() else {
+                panic!("expected the first ER grammar error");
+            };
+            assert_eq!(diagnostic.span(), Some(SourceSpan::new(first, first + 1)));
+            let expected = first_diagnostic.get_or_insert_with(|| diagnostic.clone());
+            assert_eq!(diagnostic, *expected);
+            assert_eq!(er_syntax_construction_count(), 1);
+            assert_eq!(
+                crate::editor::test_work::read().collections,
+                usize::from(demand.captures_rich())
+            );
+            match demand {
+                EditorFactsDemand::Omit => assert!(result.editor_facts.is_none()),
+                EditorFactsDemand::Recovery => {
+                    let facts = result.editor_facts.unwrap();
+                    assert!(facts.symbols.is_empty());
+                    assert_eq!(facts.diagnostics.len(), 1);
+                }
+                EditorFactsDemand::Capture => {
+                    let facts = result.editor_facts.unwrap();
+                    assert!(facts.symbols.iter().any(|symbol| {
+                        symbol.name == "AFTER"
+                            && symbol.selection == SourceSpan::new(after, after + 5)
+                    }));
+                }
+            }
+        }
     }
 
     #[test]

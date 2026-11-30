@@ -130,7 +130,7 @@ test("ordinary SVG continues rejecting general SMIL", () => {
 test("Web admissions revalidate Step at mount and preserve the navigation capability split", () => {
   const svg = fixture();
   const ownerDocument = { URL: "https://example.com/diagram", baseURI: "https://example.com/diagram" };
-  const rootFor = (outerHTML) => ({ outerHTML, ownerDocument, querySelector: () => null });
+  const rootFor = (outerHTML) => ({ outerHTML, ownerDocument, querySelectorAll: () => [] });
   const admission = publicHost.assertSelfContainedSvgForDom(svg);
   assert.doesNotThrow(() => publicHost.prepareSelfContainedSvgForDomMount(admission, rootFor(svg), ownerDocument));
   const mutated = svg.replace("<animateMotion ", "<animateMotion href=\"#outside\" ");

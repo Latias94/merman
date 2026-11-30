@@ -343,7 +343,7 @@ test("configuration injection records exact UTF-8 directive spans after frontmat
 
 test("configuration values round-trip through a single source directive", () => {
   const source = "\uFEFF---\r\ntitle: 雪\r\n---\r\nflowchart TD";
-  const config = { themeVariables: { "key}%%": "雪}%%\\}%%" } };
+  const config = { themeVariables: { "key}%%{": "雪's\u2028line\u2029paragraph", literal: "\\u0027" } };
   const operation = buildMermaidOperationInput(source, "auto", JSON.stringify(config));
   const span = operation.injectedConfigSpan;
   assert.ok(span);
@@ -353,8 +353,8 @@ test("configuration values round-trip through a single source directive", () => 
   const directive = decoder.decode(bytes.slice(span.start, span.end));
   const opening = "%%{init: ";
   const closing = "}%%";
-  assert.ok(directive.startsWith(opening));
-  assert.equal(directive.indexOf(closing), directive.length - closing.length);
+  const payload = String.raw`{"themeVariables":{"key\u007d%%\u007b":"雪\u0027s\u2028line\u2029paragraph","literal":"\\u0027"}}`;
+  assert.equal(directive, `${opening}${payload}${closing}`);
   assert.deepEqual(JSON.parse(directive.slice(opening.length, -closing.length)), config);
   assert.equal(
     new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.slice(0, span.start)) +

@@ -15,6 +15,10 @@ crate-type = ["cdylib", "rlib"]
 # Keep the default -O pipeline and limit combined function size during inlining.
 wasm-opt = ["-O", "--inline-max-combined-binary-size=65536"]
 
+[package.metadata.wasm-pack.profile.custom]
+# Use the same optimizer settings with the workspace wasm-size profile.
+wasm-opt = ["-O", "--inline-max-combined-binary-size=65536"]
+
 [features]
 # Diagram selection is independent of output formats and optional layout engines.
 all-diagrams = [

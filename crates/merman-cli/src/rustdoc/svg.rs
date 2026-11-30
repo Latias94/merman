@@ -1,13 +1,14 @@
-pub(super) fn static_inline_pipeline(
-    id_prefix: impl Into<String>,
-) -> merman_render::svg::SvgPipeline {
-    merman_render::svg::SvgPipeline::parity().with_static_inline_contract(id_prefix)
+use merman::svg::SvgPipeline;
+
+pub(super) fn static_inline_pipeline(id_prefix: impl Into<String>) -> SvgPipeline {
+    SvgPipeline::parity().with_static_inline_contract(id_prefix)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::resources::ResolvedResourcePolicy;
+    use merman::svg::{RenderEnvironment, validate_static_inline_svg};
 
     fn resources() -> ResolvedResourcePolicy {
         ResolvedResourcePolicy::for_profile(merman::model::resources::CLI_DEFAULT_RESOURCE_PROFILE)
@@ -18,7 +19,7 @@ mod tests {
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="80" height="24"><div xmlns="http://www.w3.org/1999/xhtml">Safe label</div></foreignObject></svg>"#;
 
         let control = merman::OperationControl::new();
-        let session = merman_render::environment::RenderEnvironment::deterministic()
+        let session = RenderEnvironment::deterministic()
             .with_resource_policy(resources().render_policy())
             .begin_session_with_control(control.clone())
             .unwrap();
@@ -28,7 +29,7 @@ mod tests {
 
         assert!(output.contains("Safe label"), "{output}");
         assert!(!output.contains("foreignObject"), "{output}");
-        merman_render::svg::validate_static_inline_svg(&output, &session).unwrap();
+        validate_static_inline_svg(&output, &session).unwrap();
     }
 
     #[test]
@@ -62,7 +63,7 @@ mod tests {
 
         for (svg, expected) in cases {
             let control = merman::OperationControl::new();
-            let session = merman_render::environment::RenderEnvironment::deterministic()
+            let session = RenderEnvironment::deterministic()
                 .with_resource_policy(resources().render_policy())
                 .begin_session_with_control(control.clone())
                 .unwrap();

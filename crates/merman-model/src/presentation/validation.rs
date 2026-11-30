@@ -123,9 +123,9 @@ impl<'a> ConfigConstructionBudget<'a> {
             if let Err(error) = self.charge(0, key.len(), 0)? {
                 return Ok(Err(error));
             }
-            let cached = section.construction_complexity();
-            if let Some(&count) = cached.and_then(|cached| cached.get())
-                && !self.control.has_scheduled_cancellation()
+            let reuse_counts = !self.control.has_scheduled_cancellation();
+            if reuse_counts
+                && let Some(count) = entries.cached_complexity(section)
                 && self.try_charge_count(count)?
             {
                 max_depth = max_depth.max(count.nesting_depth);
@@ -137,12 +137,15 @@ impl<'a> ConfigConstructionBudget<'a> {
                 Ok(depth) => depth,
                 Err(error) => return Ok(Err(error)),
             };
-            if let Some(cached) = cached {
-                let _ = cached.set(ModelComplexity::new(
-                    self.work.items - before.items,
-                    self.work.text_bytes - before.text_bytes,
-                    depth,
-                ));
+            if reuse_counts {
+                entries.cache_complexity(
+                    section,
+                    ModelComplexity::new(
+                        self.work.items - before.items,
+                        self.work.text_bytes - before.text_bytes,
+                        depth,
+                    ),
+                );
             }
             max_depth = max_depth.max(depth);
         }

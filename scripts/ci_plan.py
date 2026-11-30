@@ -216,6 +216,36 @@ _SCRIPT_EXACT_OWNER_RULES = {
         {"hygiene", "security", "typst"}
     ),
     "scripts/verify_prerelease_compatibility.py": frozenset({"core", "hygiene"}),
+    "scripts/check_path_lengths.py": frozenset({"hygiene"}),
+    "scripts/test_check_path_lengths.py": frozenset({"hygiene"}),
+    "scripts/verify_release_changelog.py": frozenset({"hygiene"}),
+
+    "scripts/ascii_capability_contract.py": frozenset({"cli", "hygiene"}),
+    "scripts/test_verify_lsp_release_archive.py": frozenset({"cli", "hygiene"}),
+    # The shared native runtime workflow checks CLI assets when cli is selected.
+    "scripts/verify_cli_assets.py": frozenset({"cli", "hygiene"}),
+    "scripts/verify_cli_installation.py": frozenset({"cli", "hygiene"}),
+    "scripts/verify_cli_process_matrix.py": frozenset({"cli", "hygiene"}),
+    "scripts/verify_cli_release_archive.py": frozenset({"cli", "hygiene"}),
+    "scripts/verify_cli_system_resources.py": frozenset({"cli", "hygiene"}),
+    "scripts/verify_homebrew_install.py": frozenset({"cli", "hygiene"}),
+    "scripts/verify_lsp_release_archive.py": frozenset({"cli", "hygiene"}),
+
+    "scripts/reconcile_pub_package.py": frozenset({"hygiene", "platform"}),
+    "scripts/test_ci_workflow_android_emulator.py": frozenset({"hygiene", "platform"}),
+    "scripts/test_reconcile_pub_package.py": frozenset({"hygiene", "platform"}),
+    "scripts/verify-platform-bindings.py": frozenset({"hygiene", "platform"}),
+    "scripts/verify_flutter_pub_package.py": frozenset({"hygiene", "platform"}),
+    "scripts/reconcile_pypi_wheels.py": frozenset({"hygiene", "python"}),
+    "scripts/test_reconcile_pypi_wheels.py": frozenset({"hygiene", "python"}),
+
+    # Package and license checks load these through their surface workflows.
+    "scripts/generate-npm-license-report.mjs": frozenset({"hygiene", "vscode", "web"}),
+    "scripts/npm-command.mjs": frozenset({"hygiene", "node", "vscode", "web"}),
+    "scripts/npm-license-report.test.mjs": frozenset({"hygiene", "vscode", "web"}),
+    "scripts/test_npm_package_group.py": frozenset({"hygiene", "npm"}),
+    "scripts/test_pages_workflow.py": frozenset({"hygiene", "web"}),
+    "scripts/test_fuzz_config.py": frozenset({"fuzz", "hygiene"}),
 }
 _SCRIPT_PREFIX_OWNER_RULES = (
     ("scripts/android_", {"hygiene", "platform"}),
@@ -323,7 +353,6 @@ _HYGIENE_SCRIPT_PREFIXES = (
     "scripts/artifact_",
     "scripts/capability_",
     "scripts/crates_io_",
-    "scripts/generate-npm-license-",
     "scripts/generate-rust-license-",
     "scripts/release-",
     "scripts/release_",
@@ -707,6 +736,8 @@ def _classify_path(path: str) -> tuple[frozenset[str], str, bool]:
         )
     if path.startswith(("distribution/container/", "distribution/github-action/")):
         return frozenset({"cli", "hygiene"}), f"CLI distribution changed: {path}", False
+    if path.startswith("distribution/typst/merman/"):
+        return frozenset({"hygiene", "typst"}), f"Typst package changed: {path}", False
 
     if path.startswith("capabilities/"):
         return _ALL_OWNERS, f"shared capability schema changed: {path}", True
@@ -867,7 +898,7 @@ def _classify_path(path: str) -> tuple[frozenset[str], str, bool]:
         "flake.nix",
     }:
         return frozenset({"cli", "hygiene"}), f"CLI package owner changed: {path}", False
-    if path.startswith(("contracts/abi/", "distribution/typst/")) or path == "Package.swift":
+    if path.startswith("contracts/abi/") or path == "Package.swift":
         return _ALL_OWNERS, f"shared package surface changed: {path}", True
     if path.startswith(("tools/mermaid-cli/", "tools/debug/", "tools/preview/")):
         return _ALL_OWNERS, f"shared tool changed: {path}", True

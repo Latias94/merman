@@ -7,6 +7,9 @@
 
 pub use crate::SvgEnvironment;
 pub use merman_model::family::DiagramFamilyId;
+/// Session environment for postprocessing existing SVG.
+#[doc(hidden)]
+pub use merman_render::environment::RenderEnvironment;
 pub use merman_render::environment::{
     HostFallbackReason, HostMeasurementResult, HostTextMeasurement, HostTextMeasurementError,
     HostTextMeasurementRequest, HostTextMeasurer, MeasurementProfileId,
@@ -24,6 +27,8 @@ pub use merman_render::resources::{
     ResourcePolicyRestrictionError, SVG_BACKEND_TREE_DEPTH_HARD_CAP_ID,
     WASM_RESVG_TREE_DEPTH_HARD_CAP, resource_limit_descriptors, resource_profile_descriptors,
 };
+#[doc(hidden)]
+pub use merman_render::svg::validate_static_inline_svg;
 pub use merman_render::svg::{
     CssOverridePolicy, CssOverridePostprocessor, ForeignObjectFallbackPostprocessor, IconPack,
     IconRegistry, IconRegistryBuildError, IconRegistryBuildErrorKind, IconRegistryBuilder,

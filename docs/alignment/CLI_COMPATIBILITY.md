@@ -37,7 +37,7 @@ The default output names intentionally differ:
 - `mmdc -o -` without `-e` retains the pinned SVG-format warning even though stdout otherwise
   enables quiet output.
 
-The permanent root rewrite uses the exact `mmdc` parser, defaults, validation, and execution path and emits no compatibility-layer warning. It is intentionally absent from root help and completions; explicit `merman-cli mmdc` remains the preferred spelling for new compatibility scripts. Bare root inputs and options that are not owned by `mmdc` still fail with exit `2` and a targeted workflow message.
+The root alias uses the `mmdc` parser, defaults, validation, and execution path. When stdin is a terminal, the alias requires `-i INPUT` or `-i -` and exits with code `2` if input is omitted. It is intentionally absent from root help and completions. Use `merman-cli mmdc` for new compatibility scripts. Bare root inputs and options outside the `mmdc` interface fail with exit `2` and a targeted workflow message.
 
 Native `render` and `batch` use `-f/--format`; their former `-e` aliases were removed in
 `v0.9.0`. The removal does not apply to `mmdc -e/--outputFormat`. The

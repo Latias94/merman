@@ -198,7 +198,7 @@ test("candidate recipes pin the approved napi baseline and an explicit Node WASM
     napi_cli: "3.10.12",
   });
   assert.equal(recipes.candidates["node-wasm"].wasm_pack_target, "nodejs");
-  assert.equal(recipes.candidates["node-wasm"].profile, "release");
+  assert.equal(recipes.candidates["node-wasm"].profile, "wasm-size");
   assert.equal(recipes.candidates.napi.profile, "native-sdk");
   assert.equal(recipes.candidates["node-wasm"].browser_package_reuse, false);
   assert.equal(recipes.candidates.napi.postinstall_download, false);

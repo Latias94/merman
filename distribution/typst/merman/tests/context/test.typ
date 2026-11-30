@@ -35,6 +35,18 @@
   config-with-context-width(render-config(layout: height-only), 96).binding_options.layout,
   (container_width: 96, container_height: 222),
 )
+#let profile-with-layout-width = mermaid-profile(layout: (container_width: 333))
+#for config in (
+  render-config(profile: profile-with-layout-width, layout: height-only),
+  render-config(profile: mermaid-profile(container-width: 333), layout: height-only),
+  render-config(layout: height-only, container-width: 444),
+) {
+  assert.eq(
+    config-with-context-width(config, 96).binding_options.layout,
+    (container_width: 96, container_height: 222),
+    message: "a replacement layout without width should inherit the document width",
+  )
+}
 #let explicit-layout = (container_width: 444, container_height: 222)
 #assert.eq(
   config-with-context-width(render-config(layout: explicit-layout), 96).binding_options.layout,
@@ -98,7 +110,7 @@
 )
 #assert.eq(render-config(theme: "studio", typography: (font: ())).binding_options.theme, "studio")
 #let profile-layout-width-config = config-with-context-width(
-  render-config(profile: mermaid-profile(layout: (container_width: 333))),
+  render-config(profile: profile-with-layout-width),
   typst-length-to-css-px(72pt),
 )
 #assert.eq(
@@ -149,6 +161,7 @@
       let result = render-svg-result-with-config(source, config)
       assert(result.ok, message: repr(result))
     },
+    profile: profile-with-layout-width,
     layout: height-only,
   )
 ]

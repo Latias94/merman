@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { describe, it } from "node:test";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -168,8 +169,10 @@ describe("WASM artifact Cargo closure", () => {
       paths.has("crates/merman-render-graph/src/c4/c4_database_d_11_16_0.txt"),
       true,
     );
+    const nodeAuditProbe = "crates/merman-render-core/assets/katex_flowchart_probe.cjs";
+    assert.ok(existsSync(path.join(repositoryRoot, nodeAuditProbe)), "Node audit probe must exist");
     assert.equal(
-      paths.has("crates/merman-render/assets/katex_flowchart_probe.cjs"),
+      paths.has(nodeAuditProbe),
       false,
       "runtime-only Node audit assets must not invalidate browser WASM",
     );
