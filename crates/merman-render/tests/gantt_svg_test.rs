@@ -868,6 +868,61 @@ Task: task, 2024-01-30, 2024-02-03
 }
 
 #[test]
+fn gantt_native_compact_keeps_date_markers_and_their_labels_visible() {
+    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, None)
+            .unwrap(),
+    );
+    for (top_padding, tasks) in [(35, ""), (10, "Work: w, 2026-01-03, 8d\n")] {
+        let source = format!(
+            "---\nconfig: {{gantt: {{displayMode: compact, topPadding: {top_padding}, gridLineStartPadding: 35}}}}\n---\n\
+             gantt\ndateFormat YYYY-MM-DD\ntodayMarker off\n{tasks}Cut: vert, cut, 2026-01-05, 1d\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(theme.clone())
+            .unwrap();
+        let artifact =
+            family::prepare(parsed.presentation(), &LayoutOptions::default(), session).unwrap();
+        let projection = artifact.layout_json().unwrap();
+        let layout: GanttDiagramLayout =
+            serde_json::from_value(projection["layout"]["GanttDiagram"].clone()).unwrap();
+        let output = artifact
+            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(output.svg()).unwrap();
+        let marker = document
+            .descendants()
+            .find(|element| {
+                element.has_tag_name("rect")
+                    && element
+                        .attribute("id")
+                        .is_some_and(|id| id.ends_with("-cut"))
+            })
+            .unwrap();
+        let number = |node: roxmltree::Node<'_, '_>, name: &str| {
+            node.attribute(name).unwrap().parse::<f64>().unwrap()
+        };
+        assert!(number(marker, "height") >= layout.bar_height);
+        let axis_y = layout.height - layout.top_padding;
+        assert!((number(marker, "y") + number(marker, "height") - axis_y).abs() < 1e-8);
+        let label = document
+            .descendants()
+            .find(|element| element.has_tag_name("text") && element.text() == Some("Cut"))
+            .unwrap();
+        let bottom = layout.bounds.unwrap().max_y;
+        let label_y = number(label, "y");
+        assert!(axis_y < label_y && label_y < bottom);
+    }
+}
+
+#[test]
 fn gantt_native_axes_keep_explicit_ticks_and_only_draw_labels_that_fit() {
     use merman_render::LayoutAdaptation;
     use merman_render::text::DeterministicTextMeasurer;

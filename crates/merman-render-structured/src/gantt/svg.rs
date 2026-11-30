@@ -166,9 +166,9 @@ fn gantt_native_css(diagram_id: SvgId<'_>, native: &GanttNativeStyle, body_famil
          #{id} .grid path{{stroke-width:0;}}\
          #{id} .today{{fill:none;stroke:{today};stroke-width:2px;}}\
          #{id} .task{{stroke-width:{bar_stroke_width};}}\
-         #{id} .taskText,#{id} .vertText{{text-anchor:middle;}}\
          #{id} .sectionTitle,#{id} .taskTextOutsideRight{{text-anchor:start;}}\
          #{id} .taskTextOutsideLeft{{text-anchor:end;}}\
+         #{id} .taskText,#{id} .vertText{{text-anchor:middle;}}\
          #{id} .clickable{{cursor:pointer;font-weight:bold;}}\
          #{id} .milestoneText{{font-style:italic;}}\
          #{id} .sectionTitle{{fill:{title_color};}}\

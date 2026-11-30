@@ -1304,7 +1304,27 @@ fn layout_gantt_diagram_typed(
     } else {
         row_task_count as f64 * gap
     };
-    let height = 2.0 * top_padding + rows_height;
+    let native = style.native();
+    let (height, grid_line_start_padding) =
+        if native.is_some() && m.tasks.iter().any(|task| task.vert) {
+            // A marker-only chart still needs a plot band. Keep late grid starts
+            // within that band so the date marker has at least one bar's depth.
+            let marker_depth = bar_height.max(1.0);
+            let plot_bottom = top_padding + rows_height.max(marker_depth);
+            (
+                plot_bottom + top_padding,
+                grid_line_start_padding.min(plot_bottom - marker_depth),
+            )
+        } else {
+            (2.0 * top_padding + rows_height, grid_line_start_padding)
+        };
+    let plot_bottom = height - top_padding;
+    let mut bounds = Bounds {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: width,
+        max_y: height,
+    };
 
     let has_tasks = !m.tasks.is_empty();
     let (min_ms, max_ms) = if has_tasks {
@@ -1352,7 +1372,7 @@ fn layout_gantt_diagram_typed(
                 x: x0,
                 y: grid_line_start_padding,
                 width: (x1 - x0).max(0.0),
-                height: (height - top_padding - grid_line_start_padding).max(0.0),
+                height: (plot_bottom - grid_line_start_padding).max(0.0),
             });
         };
 
@@ -1437,7 +1457,7 @@ fn layout_gantt_diagram_typed(
         font_weight: None,
         font_style: None,
     };
-    let native_styles = style.native().map(|native| {
+    let native_styles = native.map(|native| {
         text_style.font_weight = Some(native.label_weight.clone());
         let clickable = TextStyle {
             font_weight: Some("bold".into()),
@@ -1479,9 +1499,9 @@ fn layout_gantt_diagram_typed(
             (render_end_x - start_x).max(0.0)
         };
         let bar_height_actual = if t.vert {
-            if native_styles.is_some() {
+            if native.is_some() {
                 // End the date marker at the plot edge above the lower tick labels.
-                (height - top_padding - bar_y).max(0.0)
+                (plot_bottom - bar_y).max(0.0)
             } else {
                 rows_height + bar_height * 2.0
             }
@@ -1564,7 +1584,25 @@ fn layout_gantt_diagram_typed(
         };
 
         let label_y = if t.vert {
-            grid_line_start_padding + rows_height + 60.0
+            if let Some(native) = native {
+                let label = t.task.trim_end();
+                work_meter.charge(label.len().max(1))?;
+                let (ascent, descent) = svg_text_vertical_extents_px(
+                    text_measurer,
+                    label,
+                    style,
+                    svg_title_bbox_vertical_extents_px(style),
+                );
+                // The date ticks occupy the first line below the plot. Place
+                // the marker caption on a separate line and include its ink.
+                let baseline = plot_bottom + 3.0 + 2.0 * native.tick_size + ascent;
+                bounds.min_x = bounds.min_x.min(label_x - text_width / 2.0);
+                bounds.max_x = bounds.max_x.max(label_x + text_width / 2.0);
+                bounds.max_y = bounds.max_y.max(baseline + descent + 1.0);
+                baseline
+            } else {
+                grid_line_start_padding + rows_height + 60.0
+            }
         } else {
             t.order as f64 * gap + bar_height / 2.0 + (baseline_font_size / 2.0 - 2.0) + top_padding
         };
@@ -1697,13 +1735,7 @@ fn layout_gantt_diagram_typed(
 
     let title_x = width / 2.0;
     let title_y = title_top_margin;
-    let mut bounds = Bounds {
-        min_x: 0.0,
-        min_y: 0.0,
-        max_x: width,
-        max_y: height,
-    };
-    if let (Some(native), Some(title)) = (style.native(), title.as_deref())
+    if let (Some(native), Some(title)) = (native, title.as_deref())
         && !title.trim().is_empty()
     {
         work_meter.charge(title.len())?;
