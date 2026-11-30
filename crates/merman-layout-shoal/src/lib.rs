@@ -85,14 +85,7 @@ impl LayoutDetail {
         let natural_ranks = options.width_policy == WidthPolicy::Natural
             && (options.capture_node_ranks
                 || matches!(options.packing, PackingPolicy::FitWidth { .. }));
-        if natural_ranks
-            || options.reuse_unchanged_components
-            || options.global_orthogonal
-            || !matches!(
-                options.routing,
-                RoutingStyle::Curved | RoutingStyle::Polyline
-            )
-        {
+        if natural_ranks || options.reuse_unchanged_components || options.global_orthogonal {
             Self::Full
         } else {
             self
