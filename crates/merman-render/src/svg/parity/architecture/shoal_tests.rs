@@ -7,8 +7,8 @@ use std::str::FromStr;
 use crate::environment::RenderEnvironment;
 use crate::model::{ArchitectureDiagramLayout, LayoutPoint};
 use crate::svg::SvgRenderOptions;
-use crate::theme::{NativeTheme, ThemeCompiler};
-use crate::{LayoutOptions, family};
+use crate::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+use crate::{LayoutAdaptation, LayoutOptions, family};
 
 fn render(source: &str) -> (ArchitectureDiagramLayout, String) {
     render_with_theme(source, None)
@@ -28,6 +28,14 @@ fn render_configured(
     source: &str,
     theme: Option<NativeTheme>,
 ) -> (ArchitectureDiagramLayout, String) {
+    render_with_options(source, theme, &LayoutOptions::headless_svg_defaults())
+}
+
+fn render_with_options(
+    source: &str,
+    theme: Option<NativeTheme>,
+    options: &LayoutOptions,
+) -> (ArchitectureDiagramLayout, String) {
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()
@@ -39,8 +47,7 @@ fn render_configured(
         None => environment.begin_session(),
     }
     .unwrap();
-    let artifact =
-        family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session).unwrap();
+    let artifact = family::prepare(&parsed, options, session).unwrap();
     let json = artifact.layout_json().unwrap();
     let layout = serde_json::from_value(json["layout"]["ArchitectureDiagram"].clone()).unwrap();
     let svg = artifact
@@ -505,8 +512,8 @@ fn architecture_shoal_shows_four_way_splits_and_marked_elbows() {
     let through = element(&doc, "node", "through");
     let body = junction_body(through);
     assert_eq!(body.attribute("fill-opacity"), Some("0"));
-    let through_center =
-        transform(through) * Point::new(number(body, "width") / 2.0, number(body, "height") / 2.0);
+    assert_eq!((number(body, "width"), number(body, "height")), (0.0, 0.0));
+    let through_center = transform(through) * Point::ORIGIN;
 
     let route = |index| element(&doc, "edge", &format!("edge-{index}"));
     let points: Vec<_> = (0..6).map(|index| contacts(route(index))).collect();
@@ -530,6 +537,88 @@ fn architecture_shoal_shows_four_way_splits_and_marked_elbows() {
     }
     assert!(near(shaft(route(4)).last().unwrap().end(), through_center));
     assert!(near(shaft(route(5))[0].start(), through_center));
+}
+
+#[test]
+fn architecture_shoal_fit_width_turns_a_continuous_point_junction_chain() {
+    let source = "---\nconfig: {layout: shoal}\n---\n\
+        architecture-beta\n\
+        group g1(cloud)[Edge]\n\
+          service e1(internet)[CDN] in g1\n\
+        group g2(server)[Core]\n\
+          service c1(server)[API] in g2\n\
+          junction j1 in g2\n\
+          junction j2 in g2\n\
+          service c2(server)[Worker] in g2\n\
+        group g3(database)[Data]\n\
+          service d1(database)[PG] in g3\n\
+        group g4(disk)[Archive]\n\
+          service a1(disk)[S3] in g4\n\
+        group g5(cloud)[Isolated Ops]\n\
+          service o1(server)[Metrics] in g5\n\
+        e1:R -[https]-> L:c1\n\
+        c1:R -- L:j1\n\
+        j1:R -- L:j2\n\
+        j2:R -- L:c2\n\
+        c2:R -[sql]-> L:d1\n\
+        d1:R -[dump]-> L:a1\n\
+        c1:T -[self]-> R:c1\n";
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Blueprint, None)
+        .unwrap();
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(420.0, 600.0);
+    let (layout, svg) = render_with_options(source, Some(NativeTheme::new(theme)), &options);
+    let doc = Document::parse(&svg).unwrap();
+    let [first, second] = ["j1", "j2"].map(|id| {
+        let node = layout.nodes.iter().find(|node| node.id == id).unwrap();
+        assert_eq!((node.width, node.height), (0.0, 0.0));
+        let junction = element(&doc, "node", id);
+        let body = junction_body(junction);
+        assert!(body.attribute("id").unwrap().ends_with(id));
+        assert_eq!((number(body, "width"), number(body, "height")), (0.0, 0.0));
+        let center = transform(junction) * Point::ORIGIN;
+        assert!(near(center, Point::new(node.x, node.y)));
+        center
+    });
+    assert!(first.y < second.y);
+    let [entry, middle, exit] =
+        ["edge-1", "edge-2", "edge-3"].map(|id| shaft(element(&doc, "edge", id)));
+    assert!(near(middle[0].start(), first));
+    assert!(near(middle.last().unwrap().end(), second));
+    for leg in middle {
+        assert!((leg.p0.x - first.x).abs() < GEOMETRY_EPSILON);
+        assert!((leg.p1.x - first.x).abs() < GEOMETRY_EPSILON);
+        assert!(leg.p0.y < leg.p1.y);
+    }
+    let entry_end = entry.last().unwrap();
+    let exit_start = exit.first().unwrap();
+    assert!(near(entry_end.end(), first) && entry_end.p0.y < first.y);
+    assert!(near(exit_start.start(), second) && exit_start.p1.y > second.y);
+    assert!(entry[0].p1.x > entry[0].p0.x);
+    let exit_end = exit.last().unwrap();
+    assert!(exit_end.p1.x > exit_end.p0.x);
+}
+
+#[test]
+fn architecture_shoal_emits_authored_endpoints_for_painted_junction_wires() {
+    let (_, svg) = render(
+        "architecture-beta\n\
+         group vpc[Production]\n\
+         service gateway(server)[Gateway] in vpc\n\
+         junction bus in vpc\n\
+         service sink(disk)[Archive]\n\
+         gateway:R -[dispatch]-> L:bus\n\
+         bus{group}:R -[replicate]-> L:sink\n",
+    );
+    let doc = Document::parse(&svg).unwrap();
+    let (center, _) = junction_dot(element(&doc, "node", "bus"));
+    let edge = element(&doc, "edge", "edge-1");
+    assert_eq!(edge.attribute("data-source"), Some("bus"));
+    assert_eq!(edge.attribute("data-target"), Some("sink"));
+    assert!(!near(contacts(edge)[0], center));
+    assert!(shaft(edge).iter().any(|leg| near(leg.start(), center)));
 }
 
 #[test]
@@ -851,6 +940,8 @@ fn architecture_shoal_paints_full_routes_and_true_double_arrow_contacts() {
     );
 
     let group_route = element(&doc, "edge", "edge-1");
+    assert_eq!(group_route.attribute("data-source"), Some("inner"));
+    assert_eq!(group_route.attribute("data-target"), Some("hub"));
     let group_points = contacts(group_route);
     let (center, radius) = junction_dot(hub);
     let left = Point::new(center.x - radius, center.y);

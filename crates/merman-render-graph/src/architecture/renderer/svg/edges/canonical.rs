@@ -19,6 +19,7 @@ use std::borrow::Cow;
 pub(super) struct Shaft<'a> {
     pub(super) edge: &'a LayoutEdge,
     pub(super) painted: ArchitectureCanonicalEdge<'a>,
+    endpoints: [&'a str; 2],
 }
 
 impl<'a> Shaft<'a> {
@@ -36,7 +37,22 @@ impl<'a> Shaft<'a> {
                 message: format!("Missing Architecture route edge-{ordinal}"),
             })?;
         let painted = geometry.paint_edge(edge, work_meter, scratch)?;
-        Ok(Self { edge, painted })
+        let [source_wire, target_wire] = geometry.junction_wire_ends(&edge.id);
+        let endpoints = [
+            edge.from_cluster
+                .as_deref()
+                .filter(|_| !source_wire)
+                .unwrap_or(&edge.from),
+            edge.to_cluster
+                .as_deref()
+                .filter(|_| !target_wire)
+                .unwrap_or(&edge.to),
+        ];
+        Ok(Self {
+            edge,
+            painted,
+            endpoints,
+        })
     }
 
     pub(super) fn sketch(
@@ -106,6 +122,11 @@ impl<'a> Shaft<'a> {
         );
         out.push('"');
         super::super::write_geometry_attrs(out, "edge", &self.edge.id);
+        for (side, id) in ["source", "target"].into_iter().zip(self.endpoints) {
+            let _ = write!(out, r#" data-{side}=""#);
+            escape_attr_into(out, id);
+            out.push('"');
+        }
         let _ = write!(out, r#" data-points="{points_base64}""#);
         if let Some(id) = clip_id {
             cutout::write_reference(out, id);

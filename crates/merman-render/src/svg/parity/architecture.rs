@@ -90,6 +90,10 @@ mod canonical {
             self.junction_diameters.get(ordinal).copied()
         }
 
+        fn junction_wire_ends(&self, edge_id: &str) -> [bool; 2] {
+            self.routes.junction_wire_ends(edge_id)
+        }
+
         fn group_title(&self, ordinal: usize) -> Option<ArchitecturePlacedText<'_>> {
             let title = self.groups[ordinal].title.as_ref()?;
             Some(ArchitecturePlacedText {
