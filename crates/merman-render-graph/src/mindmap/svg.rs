@@ -1,17 +1,21 @@
 use super::{
-    MindmapAppearance, MindmapCssBinding, MindmapDiagramLayout, MindmapEdgeRouting,
-    MindmapNativeStyle, MindmapPreparedArtifact,
+    ICON_GAP, ICON_SIZE, MindmapAppearance, MindmapCssBinding, MindmapDiagramLayout,
+    MindmapEdgeRouting, MindmapNativeStyle, MindmapPreparedArtifact,
 };
 use base64::Engine as _;
 use merman_model::families::mindmap::MindmapDiagramRenderModel;
 use merman_model::{OperationPhase, presentation::PresentationConfig};
 use merman_render_core::{
-    Bounds, Error, LayoutNode, LayoutPoint, RenderCapability, Result, config, html, math,
+    Bounds, Error, LayoutNode, LayoutPoint, RenderCapability, Result, config,
+    entities::decode_svg_text_content_entities,
+    html,
+    icon_registry::{IconIdScopePrefix, IconRenderRequest, render_icon},
+    math,
     number_format::canonical_number as fmt,
     resources::{OperationWorkMeter, ResourceLimitId},
     root_svg,
     svg_bounds::svg_path_bounds_from_d,
-    svg_css::{CssSelectorDiagramId, SvgDiagramIdValue, SvgId, scoped_drop_shadow},
+    svg_css::{CssSelectorDiagramId, SvgDiagramIdValue, SvgId, scoped_drop_shadow, scoped_svg_id},
     svg_edge_parity::{
         curve,
         path_numbers::{fmt_path, json_stringify_points},
@@ -20,8 +24,11 @@ use merman_render_core::{
         BoundedSvgOutput, SvgOutput, XmlTextOutput,
         timing::{RenderTiming, RenderTimings},
     },
-    text::{TextMeasurer, TextStyle, mermaid_markdown_svg_plain_text, svg_label},
-    xml::{escape_attr, normalize_html_entities_for_xml},
+    text::{
+        TextMeasurer, TextStyle, mermaid_markdown_svg_plain_text, svg_label,
+        svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px,
+    },
+    xml::{escape_attr, escape_attr_display, escape_xml_display, normalize_html_entities_for_xml},
 };
 use std::fmt::Write as _;
 
@@ -317,7 +324,7 @@ fn mindmap_css(
         let sw = if binding.look.as_ref() == "neo" {
             (10_i64 - (section * 2)).max(2)
         } else {
-            17_i64 - 3_i64 * (i as i64)
+            (17_i64 - 3_i64 * (i as i64)).max(2)
         };
         let neo_node_fill = if theme == "redux" || theme == "redux-dark" || theme == "neutral" {
             main_bkg
@@ -651,6 +658,16 @@ pub fn render_mindmap_diagram_svg(
     prepared: &MindmapPreparedArtifact,
     context: MindmapSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
+    render_mindmap_diagram_svg_with_title(model, config, prepared, context, None)
+}
+
+pub fn render_mindmap_diagram_svg_with_title(
+    model: &MindmapDiagramRenderModel,
+    config: &PresentationConfig,
+    prepared: &MindmapPreparedArtifact,
+    context: MindmapSvgContext<'_>,
+    diagram_title: Option<&str>,
+) -> Result<root_svg::RootedSvg> {
     let timing = context.timing;
     let mut timings = RenderTimings::default();
     let total_timer = timing.start();
@@ -883,8 +900,43 @@ pub fn render_mindmap_diagram_svg(
     let padding = config::config_f64(config.as_value(), &["mindmap", "padding"]).unwrap_or(10.0);
     let use_max_width =
         config::config_bool(config.as_value(), &["mindmap", "useMaxWidth"]).unwrap_or(true);
-    let viewport_bounds =
+    let mut viewport_bounds =
         mindmap_viewport_bounds_from_layout(layout, model).or_else(|| layout.bounds.clone());
+    let title_text = if let Some(title) = diagram_title.filter(|title| !title.trim().is_empty()) {
+        context.work_meter.charge_emit_work(title.len())?;
+        Some(decode_svg_text_content_entities(title))
+    } else {
+        None
+    };
+    let title = title_text.as_deref();
+    let title_position = if let Some(title) = title {
+        let (x, top) = viewport_bounds
+            .as_ref()
+            .map_or((50.0, 0.0), |b| (b.min_x.midpoint(b.max_x), b.min_y));
+        let (left, right) = context
+            .text_measurer
+            .measure_svg_title_bbox_x(title, text_style);
+        context.work_meter.checkpoint(OperationPhase::Emit)?;
+        let (ascent, descent) = svg_text_vertical_extents_px(
+            context.text_measurer,
+            title,
+            text_style,
+            svg_title_bbox_vertical_extents_px(text_style),
+        );
+        let y = top - padding.max(6.0) - descent;
+        include_mindmap_rect_bounds(
+            &mut viewport_bounds,
+            x - left,
+            y - ascent,
+            x + right,
+            y + descent,
+        );
+        Some((x, y))
+    } else {
+        None
+    };
+    let accessibility_title_id =
+        title.map(|_| scoped_svg_id(diagram_id, "mindmap-title").to_string());
     let (vx, vy, vw, vh) = viewport_bounds
         .as_ref()
         .map(|b| {
@@ -918,6 +970,7 @@ pub fn render_mindmap_diagram_svg(
         root_spec,
         root_svg::RootChrome {
             class: Some("mindmapDiagram"),
+            aria_labelledby: accessibility_title_id.as_deref(),
             extra_attrs: fallback.as_slice(),
             dom: root_svg::RootDomProfile {
                 trailing_newline: false,
@@ -926,6 +979,15 @@ pub fn render_mindmap_diagram_svg(
             ..root_svg::RootChrome::new(diagram_id, "mindmap")
         },
     )?;
+    if let (Some(title), Some(id)) = (title, &accessibility_title_id) {
+        let _ = write!(
+            &mut out,
+            r#"<title id="{}">{}</title>"#,
+            escape_attr_display(id),
+            escape_xml_display(title)
+        );
+        out.checkpoint()?;
+    }
     out.push_str("<style>");
     out.checkpoint()?;
     {
@@ -1169,6 +1231,14 @@ pub fn render_mindmap_diagram_svg(
 
     out.push_str(r#"<g class="nodes">"#);
     out.checkpoint()?;
+    let icon_scope = if prepared_labels.icons.is_empty() {
+        None
+    } else {
+        Some(IconIdScopePrefix::from_parts(
+            &[diagram_id.semantic_str(), "::mindmap-icon::"],
+            context.work_meter,
+        )?)
+    };
     for n in &model.nodes {
         let max_node_width_px = super::mindmap_label_wrapping_width_px(n, config.as_value());
         let (x, y, w, h, label_w, label_h) = node_by_id
@@ -1202,7 +1272,7 @@ pub fn render_mindmap_diagram_svg(
             class = escape_attr(&class),
             dom_id = escape_attr(&node_dom_id),
         );
-        if let Some(theme) = native {
+        let native_ink = if let Some(theme) = native {
             let ink = if is_root {
                 out.push_str(r#" data-merman-mindmap-root="true""#);
                 theme.on_emphasis
@@ -1213,7 +1283,10 @@ pub fn render_mindmap_diagram_svg(
                 theme.primary
             };
             let _ = write!(&mut out, r#" fill="{ink}" color="{ink}""#);
-        }
+            Some(ink)
+        } else {
+            None
+        };
         let _ = write!(
             &mut out,
             r#"{look_attr} transform="translate({x}, {y})">"#,
@@ -1223,7 +1296,7 @@ pub fn render_mindmap_diagram_svg(
         );
         out.checkpoint()?;
 
-        match n.shape.as_str() {
+        let (content_width, content_height) = match n.shape.as_str() {
             "defaultMindmapNode" => {
                 let rd = native.map_or(5.0, |theme| theme.radius.min(w / 2.0).min(h / 2.0));
                 let mut rect_path = format!(
@@ -1278,22 +1351,7 @@ pub fn render_mindmap_diagram_svg(
                     x2 = fmt(w / 2.0),
                     y = fmt(h / 2.0),
                 );
-                mk_label(
-                    &mut out,
-                    MindmapLabelSpec {
-                        text: &n.label,
-                        prepared_xhtml: prepared_labels.xhtml_for(&n.id),
-                        label_bkg: n.icon.is_some(),
-                        width: bbox_w,
-                        height: bbox_h,
-                        tx: -bbox_w / 2.0,
-                        ty: -bbox_h / 2.0,
-                        max_node_width_px,
-                    },
-                    config,
-                    &context,
-                    text_style,
-                )?;
+                (bbox_w, bbox_h)
             }
             "rect" => {
                 let (padding_w, padding_h) = super::mindmap_rect_label_padding_px(
@@ -1309,22 +1367,7 @@ pub fn render_mindmap_diagram_svg(
                     w = fmt(w.max(1.0)),
                     h = fmt(h.max(1.0)),
                 );
-                mk_label(
-                    &mut out,
-                    MindmapLabelSpec {
-                        text: &n.label,
-                        prepared_xhtml: prepared_labels.xhtml_for(&n.id),
-                        label_bkg: n.icon.is_some(),
-                        width: bbox_w,
-                        height: bbox_h,
-                        tx: -bbox_w / 2.0,
-                        ty: -bbox_h / 2.0,
-                        max_node_width_px,
-                    },
-                    config,
-                    &context,
-                    text_style,
-                )?;
+                (bbox_w, bbox_h)
             }
             "rounded" => {
                 let w = w.max(1.0);
@@ -1341,22 +1384,7 @@ pub fn render_mindmap_diagram_svg(
 
                 let bbox_w = label_w.unwrap_or_else(|| (w - 2.0 * padding).max(1.0));
                 let bbox_h = label_h.unwrap_or_else(|| (h - 2.0 * padding).max(1.0));
-                mk_label(
-                    &mut out,
-                    MindmapLabelSpec {
-                        text: &n.label,
-                        prepared_xhtml: prepared_labels.xhtml_for(&n.id),
-                        label_bkg: n.icon.is_some(),
-                        width: bbox_w,
-                        height: bbox_h,
-                        tx: -bbox_w / 2.0,
-                        ty: -bbox_h / 2.0,
-                        max_node_width_px,
-                    },
-                    config,
-                    &context,
-                    text_style,
-                )?;
+                (bbox_w, bbox_h)
             }
             "mindmapCircle" => {
                 let r = (w.max(h) / 2.0).max(1.0);
@@ -1368,22 +1396,7 @@ pub fn render_mindmap_diagram_svg(
                 // Shape bounds enclose the label diagonal, while placement uses its true bbox.
                 let bbox_w = label_w.unwrap_or_else(|| (w - 2.0 * padding).max(1.0));
                 let bbox_h = label_h.unwrap_or_else(|| (h - 2.0 * padding).max(1.0));
-                mk_label(
-                    &mut out,
-                    MindmapLabelSpec {
-                        text: &n.label,
-                        prepared_xhtml: prepared_labels.xhtml_for(&n.id),
-                        label_bkg: n.icon.is_some(),
-                        width: bbox_w,
-                        height: bbox_h,
-                        tx: -bbox_w / 2.0,
-                        ty: -bbox_h / 2.0,
-                        max_node_width_px,
-                    },
-                    config,
-                    &context,
-                    text_style,
-                )?;
+                (bbox_w, bbox_h)
             }
             "cloud" => {
                 let bbox_w = label_w.unwrap_or_else(|| (w - 2.0 * half_padding).max(1.0));
@@ -1400,22 +1413,7 @@ pub fn render_mindmap_diagram_svg(
                     tx = fmt(-(w / 2.0)),
                     ty = fmt(-(h / 2.0)),
                 );
-                mk_label(
-                    &mut out,
-                    MindmapLabelSpec {
-                        text: &n.label,
-                        prepared_xhtml: prepared_labels.xhtml_for(&n.id),
-                        label_bkg: n.icon.is_some(),
-                        width: bbox_w,
-                        height: bbox_h,
-                        tx: -bbox_w / 2.0,
-                        ty: -bbox_h / 2.0,
-                        max_node_width_px,
-                    },
-                    config,
-                    &context,
-                    text_style,
-                )?;
+                (bbox_w, bbox_h)
             }
             "hexagon" => {
                 let w = w.max(1.0);
@@ -1440,24 +1438,7 @@ pub fn render_mindmap_diagram_svg(
                     tx = fmt(-(w / 2.0)),
                     ty = fmt(h / 2.0),
                 );
-                let label_width = label_w.unwrap_or_else(|| w.max(1.0));
-                let label_height = label_h.unwrap_or_else(|| h.max(1.0));
-                mk_label(
-                    &mut out,
-                    MindmapLabelSpec {
-                        text: &n.label,
-                        prepared_xhtml: prepared_labels.xhtml_for(&n.id),
-                        label_bkg: n.icon.is_some(),
-                        width: label_width,
-                        height: label_height,
-                        tx: -label_width / 2.0,
-                        ty: -label_height / 2.0,
-                        max_node_width_px,
-                    },
-                    config,
-                    &context,
-                    text_style,
-                )?;
+                (label_w.unwrap_or(w), label_h.unwrap_or(h))
             }
             "bang" => {
                 let bbox_w = label_w.unwrap_or_else(|| (w - 10.0 * half_padding).max(1.0));
@@ -1481,22 +1462,7 @@ pub fn render_mindmap_diagram_svg(
                     tx = fmt(-(effective_w / 2.0)),
                     ty = fmt(-(effective_h / 2.0)),
                 );
-                mk_label(
-                    &mut out,
-                    MindmapLabelSpec {
-                        text: &n.label,
-                        prepared_xhtml: prepared_labels.xhtml_for(&n.id),
-                        label_bkg: n.icon.is_some(),
-                        width: bbox_w,
-                        height: bbox_h,
-                        tx: -bbox_w / 2.0,
-                        ty: -bbox_h / 2.0,
-                        max_node_width_px,
-                    },
-                    config,
-                    &context,
-                    text_style,
-                )?;
+                (bbox_w, bbox_h)
             }
             _ => {
                 let _ = write!(
@@ -1507,27 +1473,74 @@ pub fn render_mindmap_diagram_svg(
                     w = fmt(w.max(1.0)),
                     h = fmt(h.max(1.0)),
                 );
-                mk_label(
-                    &mut out,
-                    MindmapLabelSpec {
-                        text: &n.label,
-                        prepared_xhtml: prepared_labels.xhtml_for(&n.id),
-                        label_bkg: n.icon.is_some(),
-                        width: w.max(1.0),
-                        height: h.max(1.0),
-                        tx: -w / 2.0,
-                        ty: -h / 2.0,
-                        max_node_width_px,
-                    },
-                    config,
-                    &context,
-                    text_style,
-                )?;
+                (w.max(1.0), h.max(1.0))
             }
-        }
+        };
+        let icon_label = prepared_labels.icons.get(&n.id);
+        let content_left = -content_width / 2.0;
+        let (width, height, tx) =
+            icon_label.map_or((content_width, content_height, content_left), |label| {
+                (
+                    label.text_width,
+                    label.text_height,
+                    content_left + ICON_SIZE + ICON_GAP,
+                )
+            });
+        mk_label(
+            &mut out,
+            MindmapLabelSpec {
+                text: &n.label,
+                prepared_xhtml: prepared_labels.xhtml_for(&n.id),
+                label_bkg: n.icon.is_some(),
+                width,
+                height,
+                tx,
+                ty: -height / 2.0,
+                max_node_width_px,
+            },
+            config,
+            &context,
+            text_style,
+        )?;
 
         out.push_str("</g>");
         out.checkpoint()?;
+
+        if let (Some(_), Some(registry), Some(icon_name), Some(scope)) = (
+            icon_label,
+            prepared_labels.icon_registry.as_ref(),
+            n.icon.as_deref(),
+            icon_scope,
+        ) {
+            context.work_meter.charge_emit_work(icon_name.len())?;
+            if let Some(svg) = render_icon(
+                registry,
+                IconRenderRequest {
+                    icon_name,
+                    width_px: ICON_SIZE,
+                    height_px: ICON_SIZE,
+                    fallback_prefix: None,
+                    id_scope: scope.scope_parts(&[&n.id], context.work_meter)?,
+                    effective_config: config,
+                    work_meter: context.work_meter,
+                },
+            )? {
+                // Mermaid's section selectors paint the node shape and would also recolor icons
+                // nested inside it. Place the icon next to its node in the same coordinate space.
+                let _ = write!(
+                    &mut out,
+                    r#"<g class="mindmap-icon node-icon-{}" aria-hidden="true" transform="translate({}, {})""#,
+                    n.section.unwrap_or(-1),
+                    fmt(x + content_left),
+                    fmt(y - ICON_SIZE / 2.0),
+                );
+                if let Some(ink) = native_ink {
+                    let _ = write!(&mut out, r#" color="{ink}""#);
+                }
+                let _ = write!(&mut out, ">{svg}</g>");
+                out.checkpoint()?;
+            }
+        }
     }
     out.push_str("</g>");
 
@@ -1537,6 +1550,19 @@ pub fn render_mindmap_diagram_svg(
     out.push_str("</g>");
     if let Some(binding) = binding {
         push_mindmap_shadow_defs(&mut out, diagram_id.semantic_str(), binding.shadow_flood)?;
+    }
+    if let (Some(title), Some((x, y))) = (title, title_position) {
+        let _ = write!(
+            &mut out,
+            r#"<text class="mindmap-title" text-anchor="middle" x="{}" y="{}""#,
+            fmt(x),
+            fmt(y)
+        );
+        if let Some(native) = native {
+            let _ = write!(&mut out, r#" fill="{}""#, native.title);
+        }
+        let _ = write!(&mut out, ">{}</text>", escape_xml_display(title));
+        out.checkpoint()?;
     }
     out.push_str("</svg>\n");
     out.checkpoint()?;

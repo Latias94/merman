@@ -51,6 +51,11 @@ precedence. A document override can request a different engine and will need tha
 In a Shoal-only build, set `layout: tidy-tree` for Mindmap rather than relying on the global
 Shoal default. Mindmap does not use Shoal.
 
+Mindmap displays a frontmatter `title` above the tree and uses it as the SVG accessible name.
+To draw a Mindmap node icon such as `::icon(lucide:star)`, register the corresponding Iconify
+pack on the render environment with `with_icon_registry`. Matching icons reserve space alongside
+the measured label and render as self-contained SVG.
+
 The one-argument helpers use bounded defaults for SVG, ASCII, PNG, JPEG, and PDF. They return
 `RenderError::NoDiagram` when detection finds no diagram, without hiding errors in a recognized
 diagram. For per-call limits and cancellation, use the relevant `*_with` method with an explicit

@@ -483,21 +483,31 @@ fn center_tree(
     positioned: &mut [(usize, PositionedNode)],
     first_level: &[usize],
     layout_nodes: &[LayoutNode],
+    whole_tree: bool,
 ) {
     if first_level.is_empty() {
         return;
     }
 
-    let mut is_first_level = vec![false; layout_nodes.len()];
-    for index in first_level.iter().copied() {
-        is_first_level[index] = true;
-    }
+    let is_first_level = (!whole_tree).then(|| {
+        let mut membership = vec![false; layout_nodes.len()];
+        for &index in first_level {
+            membership[index] = true;
+        }
+        membership
+    });
 
     let mut min_y = f64::INFINITY;
     let mut max_y = f64::NEG_INFINITY;
     for (original_index, node) in positioned.iter() {
-        if is_first_level[*original_index] {
-            let height = layout_nodes[*original_index].height;
+        let height = layout_nodes[*original_index].height;
+        if whole_tree {
+            min_y = min_y.min(node.y);
+            max_y = max_y.max(node.y + height);
+        } else if is_first_level
+            .as_ref()
+            .is_some_and(|slots| slots[*original_index])
+        {
             min_y = min_y.min(node.y - height / 2.0);
             max_y = max_y.max(node.y + height / 2.0);
         }
@@ -695,6 +705,24 @@ fn build_edge(
         .unwrap_or_else(|| source_center.clone());
     let last = points.len() - 1;
     points[last] = edge_intersection(target, &target_outside, &target_center, target_round);
+    if let [start, departure, arrival, end] = points.as_mut_slice()
+        && start.x.is_finite()
+        && end.x.is_finite()
+    {
+        // The two fixed setbacks can overlap in a short gap. A basis spline on overlapping
+        // controls can briefly travel backwards. Put both controls at the gap midpoint there.
+        let low = start.x.min(end.x);
+        let high = start.x.max(end.x);
+        departure.x = departure.x.clamp(low, high);
+        arrival.x = arrival.x.clamp(low, high);
+        if (end.x >= start.x && departure.x > arrival.x)
+            || (end.x < start.x && departure.x < arrival.x)
+        {
+            let middle = start.x.midpoint(end.x);
+            departure.x = middle;
+            arrival.x = middle;
+        }
+    }
 
     LayoutEdge {
         id: edge.id.clone(),
@@ -718,11 +746,57 @@ fn is_round_shape(shape: &str) -> bool {
     matches!(shape, "circle" | "mindmapCircle" | "cloud" | "bang")
 }
 
+fn balanced_roots(
+    root: usize,
+    nodes: &[LayoutNode],
+    children: &[Vec<usize>],
+    meter: &OperationWorkMeter,
+) -> Result<(Vec<usize>, Vec<usize>)> {
+    // Bound the two additional traversals and use the branch cross-axis span, including
+    // sibling gaps, as a demand estimate. A long chain only needs its broadest node.
+    meter.charge(
+        nodes
+            .len()
+            .checked_mul(5)
+            .ok_or_else(|| meter.arithmetic_overflow())?,
+    )?;
+    let mut pending = Vec::with_capacity(nodes.len());
+    pending.push(root);
+    let mut cursor = 0;
+    while let Some(&node) = pending.get(cursor) {
+        meter.checkpoint(OperationPhase::Layout)?;
+        pending.extend_from_slice(&children[node]);
+        cursor += 1;
+    }
+    let mut demand = vec![0.0; nodes.len()];
+    for &node in pending.iter().rev() {
+        meter.checkpoint(OperationPhase::Layout)?;
+        let siblings = &children[node];
+        let combined = siblings.iter().map(|&child| demand[child]).sum::<f64>()
+            + SIBLING_GAP * siblings.len().saturating_sub(1) as f64;
+        demand[node] = nodes[node].height.max(combined);
+    }
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let (mut left_span, mut right_span) = (0.0, 0.0);
+    for &node in &children[root] {
+        meter.checkpoint(OperationPhase::Layout)?;
+        if left_span <= right_span {
+            left.push(node);
+            left_span += demand[node] + SIBLING_GAP;
+        } else {
+            right.push(node);
+            right_span += demand[node] + SIBLING_GAP;
+        }
+    }
+    Ok((left, right))
+}
+
 pub(super) fn layout(
     layout_nodes: &mut [LayoutNode],
     model_nodes: &[MindmapNodeModel],
     model_edges: &[MindmapEdgeModel],
     edge_indices: &[(usize, usize)],
+    native: bool,
     work_meter: &OperationWorkMeter,
 ) -> Result<Vec<LayoutEdge>> {
     work_meter.checkpoint(OperationPhase::Layout)?;
@@ -752,17 +826,23 @@ pub(super) fn layout(
     let root = has_parent
         .iter()
         .position(|has_parent| !has_parent)
-        .unwrap_or(0);
-    let root_children = &child_indices[root];
-    let mut left_roots = Vec::new();
-    let mut right_roots = Vec::new();
-    for (index, child) in root_children.iter().copied().enumerate() {
-        if index % 2 == 0 {
-            left_roots.push(child);
-        } else {
-            right_roots.push(child);
+        .ok_or_else(|| Error::InvalidModel {
+            message: "tidy-tree layout cannot contain a cycle without a root".to_owned(),
+        })?;
+    let (left_roots, right_roots) = if native && child_indices[root].len() > 1 {
+        balanced_roots(root, layout_nodes, &child_indices, work_meter)?
+    } else {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        for (index, &child) in child_indices[root].iter().enumerate() {
+            if index % 2 == 0 {
+                left.push(child);
+            } else {
+                right.push(child);
+            }
         }
-    }
+        (left, right)
+    };
 
     let mut tidy_nodes = Vec::with_capacity(layout_nodes.len() + 2);
     let mut ancestors = vec![false; layout_nodes.len()];
@@ -808,7 +888,7 @@ pub(super) fn layout(
                 &mut positioned_pairs,
             );
         }
-        center_tree(&mut positioned_pairs, &left_roots, layout_nodes);
+        center_tree(&mut positioned_pairs, &left_roots, layout_nodes, native);
     }
     let left_len = positioned_pairs.len();
     if let Some(tree) = right_tree {
@@ -825,13 +905,14 @@ pub(super) fn layout(
             &mut positioned_pairs[left_len..],
             &right_roots,
             layout_nodes,
+            native,
         );
     }
 
     let mut positioned = vec![None; layout_nodes.len()];
     let root_position = PositionedNode {
         x: 0.0,
-        y: 20.0,
+        y: if native { 0.0 } else { 20.0 },
         width: layout_nodes[root].width,
         height: layout_nodes[root].height,
         section: TreeSection::Root,
@@ -922,6 +1003,38 @@ mod tests {
     }
 
     #[test]
+    fn balanced_tidy_roots_put_wide_sibling_sets_on_different_sides() {
+        let meter = OperationWorkMeter::new(
+            merman_render_core::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
+        );
+        let nodes = layout_nodes(12);
+        let mut children = vec![Vec::new(); nodes.len()];
+        children[0] = vec![1, 2, 3];
+        children[1] = vec![4, 5, 6, 7];
+        children[3] = vec![8, 9, 10, 11];
+        let (left, right) = balanced_roots(0, &nodes, &children, &meter).unwrap();
+        assert_eq!(left, vec![1]);
+        assert_eq!(right, vec![2, 3]);
+    }
+
+    #[test]
+    fn native_tidy_tree_rejects_a_rootless_graph_before_balancing() {
+        let meter = OperationWorkMeter::new(
+            merman_render_core::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
+        );
+        let error = layout(
+            &mut layout_nodes(3),
+            &[],
+            &[],
+            &[(0, 1), (1, 0), (0, 2)],
+            true,
+            &meter,
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::InvalidModel { .. }));
+    }
+
+    #[test]
     fn mindmap_model_admission_observes_cancellation_before_parent_rejection() {
         use merman_model::{CancelReason, OperationControl};
 
@@ -933,7 +1046,7 @@ mod tests {
         let edges = [(0, 1), (0, 2), (1, 3), (2, 3)];
         // Let entry and the first three edges pass; cancel at the conflicting incoming edge.
         control.cancel_after_checkpoints(edges.len());
-        let error = layout(&mut layout_nodes(4), &[], &[], &edges, &meter)
+        let error = layout(&mut layout_nodes(4), &[], &[], &edges, false, &meter)
             .expect_err("parent admission must observe the existing operation control");
         let Error::Cancelled(cancelled) = error else {
             panic!("cancellation must take precedence over the invalid parent relationship");
@@ -971,6 +1084,7 @@ mod tests {
             &[],
             &[],
             &[(0, 1), (0, 2), (1, 3), (2, 3)],
+            false,
             &meter,
         )
         .expect_err("the first terminal must win before model admission");
@@ -1098,7 +1212,7 @@ mod tests {
         let mut positioned = Vec::with_capacity(WIDTH);
         collect_positioned_nodes(&tidy_nodes, root, TreeSection::Right, 0.0, &mut positioned);
 
-        center_tree(&mut positioned, &roots, &layout_nodes);
+        center_tree(&mut positioned, &roots, &layout_nodes, false);
 
         assert_eq!(positioned.len(), WIDTH);
         assert!(
