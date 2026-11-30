@@ -298,6 +298,16 @@ class FuzzConfigTests(unittest.TestCase):
         self.assertNotIn("max-parallel: 1", harness)
         self.assertIn("fail-fast: false", harness)
 
+    def test_sanitizer_matrix_installs_a_pinned_cargo_fuzz_binary(self) -> None:
+        workflow = FUZZ_WORKFLOW.read_text(encoding="utf-8")
+        step = workflow_named_step("Install cargo-fuzz")
+        self.assertRegex(workflow, r"(?m)^  CARGO_FUZZ_LINUX_X64_SHA256: [0-9a-f]{64}$")
+        self.assertIn('x86_64-unknown-linux-musl.tar.gz"', step)
+        self.assertIn("https://github.com/rust-fuzz/cargo-fuzz/releases/download/", step)
+        self.assertLess(step.index('"$CARGO_FUZZ_LINUX_X64_SHA256"'), step.index("tar -xOzf"))
+        self.assertLess(step.index("sha256sum --check"), step.index('>> "$GITHUB_PATH"'))
+        self.assertNotIn("cargo install cargo-fuzz", workflow)
+
     def test_tree_sitter_parse_lane_uses_all_family_seeds(self) -> None:
         targets = workflow_fuzz_targets()
         parse_entry = targets["tree_sitter_mermaid_parse"]
