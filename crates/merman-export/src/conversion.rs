@@ -774,7 +774,9 @@ mod tests {
         assert!(
             pixmap
                 .data()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|pixel| matches!(pixel, [255, 0, 0, 255]))
         );
     }
