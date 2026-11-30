@@ -534,6 +534,12 @@ fn controlled_frontmatter_apis_preserve_existing_block_semantics() {
 fn frontmatter_matches_upstream_greedy_whitespace_and_lazy_fences() {
     for (source, indent, body, stripped) in [
         ("---\n\n---\n\nMORE\n---\n", "", "---\n\nMORE", ""),
+        (
+            "---\r\n\r\n---\n\r\nMORE\r\n---\r\n",
+            "",
+            "---\n\r\nMORE",
+            "",
+        ),
         ("---\n\n\n---\ngraph TD\n", "", "", "graph TD\n"),
         (
             "---\ntitle: x\n---\n \t\n  graph TD\n",
@@ -544,7 +550,7 @@ fn frontmatter_matches_upstream_greedy_whitespace_and_lazy_fences() {
         (
             "---\r\r\ntitle: Demo\r\n---\r\r\nflowchart TD",
             "",
-            "title: Demo\r",
+            "title: Demo",
             "flowchart TD",
         ),
         (
@@ -573,7 +579,6 @@ fn frontmatter_matches_upstream_greedy_whitespace_and_lazy_fences() {
         assert_eq!(block.full.end, source.len() - stripped.len());
     }
     for source in [
-        "---\n---\n",
         "---\ntitle: x\n---",
         "---\ntitle: x\n---   ",
         "\u{0085}---\ntitle: x\n---\ngraph TD",
@@ -589,35 +594,68 @@ fn frontmatter_matches_upstream_greedy_whitespace_and_lazy_fences() {
 }
 
 #[test]
+fn frontmatter_distinguishes_adjacent_fences_from_a_blank_body() {
+    for newline in ["\n", "\r\n", "\r"] {
+        let source = format!("---{newline}---{newline}");
+        assert!(split_frontmatter_block(&source).is_none(), "{source:?}");
+
+        let source = format!("---{newline}{newline}---{newline}");
+        let block = split_frontmatter_block(&source).expect("an actual blank line forms a body");
+        let body_start = 3 + newline.len();
+        assert_eq!(
+            block.body,
+            FrontmatterByteSpan {
+                start: body_start,
+                end: body_start,
+            },
+            "{source:?}"
+        );
+        assert_eq!(block.full.end, source.len(), "{source:?}");
+    }
+}
+
+#[test]
 fn frontmatter_whitespace_only_input_is_scanned_and_cancellable() {
-    let source = format!("---\n{}", " \n".repeat(16_000));
-    assert!(
-        locate_frontmatter_block_controlled(&source, &OperationControl::new())
-            .unwrap()
-            .is_none()
-    );
-    let control = OperationControl::new();
-    control.cancel_after_checkpoints(3);
-    assert!(locate_frontmatter_block_controlled(&source, &control).is_err());
+    for line in [" \n", " \r\n"] {
+        let source = format!("---{}", line.repeat(16_000));
+        assert!(
+            locate_frontmatter_block_controlled(&source, &OperationControl::new())
+                .unwrap()
+                .is_none()
+        );
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(3);
+        assert!(locate_frontmatter_block_controlled(&source, &control).is_err());
+    }
 }
 
 #[test]
 fn controlled_frontmatter_split_preserves_indented_body_bytes() {
-    let source = "  ---\r\n  title: Demo\r\n  config:\r\n    theme: dark\r\n  ---\r\nflowchart TD";
-    let block = split_frontmatter_block_controlled(source, &OperationControl::new())
-        .expect("an active parse control must not cancel")
-        .expect("frontmatter block");
+    for newline in ["\n", "\r\n"] {
+        let opening = format!("  ---{newline}");
+        let body = format!("  title: 雪😀{newline}  config:{newline}    theme: dark");
+        let closing = format!("{newline}  ---{newline}  {newline}");
+        let diagram = "  flowchart TD";
+        let source = format!("{opening}{body}{closing}{diagram}");
+        let block = split_frontmatter_block_controlled(&source, &OperationControl::new())
+            .expect("an active parse control must not cancel")
+            .expect("frontmatter block");
 
-    assert_eq!(block.indent, "  ");
-    assert_eq!(
-        &source[block.body.start..block.body.end],
-        "  title: Demo\r\n  config:\r\n    theme: dark\r"
-    );
-    assert_eq!(
-        block.dedented_body,
-        "title: Demo\r\nconfig:\r\n  theme: dark\r"
-    );
-    assert_eq!(block.stripped, "flowchart TD");
+        assert_eq!(block.indent, "  ");
+        assert_eq!(
+            block.body,
+            FrontmatterByteSpan {
+                start: opening.len(),
+                end: opening.len() + body.len(),
+            }
+        );
+        assert_eq!(block.full.end, opening.len() + body.len() + closing.len());
+        assert_eq!(
+            block.dedented_body.as_ref(),
+            format!("title: 雪😀{newline}config:{newline}  theme: dark")
+        );
+        assert_eq!(block.stripped, diagram);
+    }
 }
 
 #[test]

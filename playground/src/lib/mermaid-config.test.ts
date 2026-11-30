@@ -197,20 +197,29 @@ test("invalid authored themes preserve the host selection and remain in source",
   }
 });
 
-// Mermaid's unchanged published regex is an oracle only for these bounded inputs.
-const publishedFrontmatter = /^([^\S\n\r]*)-{3}\s*[\n\r](.*?)[\n\r]\1-{3}\s*[\n\r]+/s;
+// Mermaid's published regex is a bounded oracle after normalizing CRLF.
+const publishedFrontmatter = /^([^\S\n\r]*)-{3}\s*[\n\r](.*?)[\n\r]\1-{3}\s*[\n\r]+/ds;
 
 function assertFrontmatterMatchesPublished(source: string): void {
-  const expected = publishedFrontmatter.exec(source);
+  const rawOffsets = [0];
+  const normalized = source.replace(/\r\n|[\s\S]/g, (unit, offset: number) => {
+    rawOffsets.push(offset + unit.length);
+    return unit === "\r\n" ? "\n" : unit;
+  });
+  const expected = publishedFrontmatter.exec(normalized);
   const actual = locateMermaidFrontmatter(source);
   if (!expected) {
     assert.equal(actual, undefined, JSON.stringify(source));
     return;
   }
-  assert.ok(actual, JSON.stringify(source));
-  assert.equal(actual.indent, expected[1], JSON.stringify(source));
-  assert.equal(source.slice(actual.bodyStart, actual.bodyEnd), expected[2], JSON.stringify(source));
-  assert.equal(actual.end, expected[0].length, JSON.stringify(source));
+  assert.ok(expected.indices);
+  const [bodyStart, bodyEnd] = expected.indices[2];
+  assert.deepEqual(actual, {
+    indent: expected[1],
+    bodyStart: rawOffsets[bodyStart],
+    bodyEnd: rawOffsets[bodyEnd],
+    end: rawOffsets[expected[0].length],
+  }, JSON.stringify(source));
 }
 
 test("frontmatter boundaries retain Mermaid 12.1 greedy whitespace and UTF-16 semantics", () => {
@@ -218,6 +227,8 @@ test("frontmatter boundaries retain Mermaid 12.1 greedy whitespace and UTF-16 se
     "---\ntitle: Hello\n---\nflowchart TD\nA-->B",
     "---\n\n---\ntitle: Hello\n---\nflowchart TD\nA-->B",
     "---\n\n---\n\nMORE\n---\n",
+    "---\r\n\r\n---\n\r\nMORE\r\n---\r\n",
+    "---\r\r\ntitle: Demo\r\n---\r\r\nflowchart TD",
     "---\n\n\n---\nflowchart TD\n",
     "---   \ntitle: 😀\n---   \n\n \nflowchart TD\n",
     "---\rtitle: Bare CR\r---\rflowchart TD\rA-->B",
@@ -234,6 +245,38 @@ test("frontmatter boundaries retain Mermaid 12.1 greedy whitespace and UTF-16 se
     "---", "---\n", "", "\n\n\n", "flowchart TD\nA-->B",
   ]) {
     assertFrontmatterMatchesPublished(source);
+  }
+});
+
+test("frontmatter distinguishes adjacent fences from a blank body", () => {
+  for (const newline of ["\n", "\r\n", "\r"]) {
+    const adjacent = `---${newline}---${newline}`;
+    assert.equal(locateMermaidFrontmatter(adjacent), undefined, JSON.stringify(adjacent));
+
+    const blank = `---${newline}${newline}---${newline}`;
+    const bodyStart = 3 + newline.length;
+    assert.deepEqual(locateMermaidFrontmatter(blank), {
+      indent: "",
+      bodyStart,
+      bodyEnd: bodyStart,
+      end: blank.length,
+    }, JSON.stringify(blank));
+  }
+});
+
+test("frontmatter returns original UTF-16 boundaries before a full closing line break", () => {
+  for (const newline of ["\n", "\r\n"]) {
+    const opening = ` \t---${newline}`;
+    const body = ` \ttitle: 雪😀${newline} \tconfig: {}`;
+    const closing = `${newline} \t---${newline} \t${newline}`;
+    const source = `${opening}${body}${closing}  flowchart TD`;
+    const bodyEnd = opening.length + body.length;
+    assert.deepEqual(locateMermaidFrontmatter(source), {
+      indent: " \t",
+      bodyStart: opening.length,
+      bodyEnd,
+      end: bodyEnd + closing.length,
+    });
   }
 });
 

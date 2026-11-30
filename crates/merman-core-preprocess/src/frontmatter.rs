@@ -100,21 +100,21 @@ pub fn locate_frontmatter_block_controlled<'a>(
     }
 
     // Match Mermaid's greedy opening whitespace and lazy body without regex backtracking.
+    let after_opening_fence = indent_end + 3;
     let mut opening_ends = Vec::new();
-    for (offset, ch) in input[indent_end + 3..].char_indices() {
+    for (offset, ch) in input[after_opening_fence..].char_indices() {
         checkpoints.scanned(ch.len_utf8())?;
         if !is_frontmatter_whitespace(ch) {
             break;
         }
-        if matches!(ch, '\n' | '\r') {
-            opening_ends.push(indent_end + 3 + offset);
+        if let Some(end) = frontmatter_line_break_end(input, after_opening_fence + offset) {
+            opening_ends.push(end);
         }
     }
-    let Some(&first_opening_end) = opening_ends.first() else {
+    let Some(&earliest_body_start) = opening_ends.first() else {
         checkpoints.finish()?;
         return Ok(None);
     };
-    let earliest_body_start = first_opening_end + 1;
     let mut last_closing_fence = None;
     for (offset, ch) in input[earliest_body_start..].char_indices() {
         checkpoints.scanned(ch.len_utf8())?;
@@ -132,9 +132,8 @@ pub fn locate_frontmatter_block_controlled<'a>(
     };
     let body_start = opening_ends
         .into_iter()
-        .rfind(|&end| end < last_closing_fence)
-        .unwrap_or(first_opening_end)
-        + 1;
+        .rfind(|&end| end <= last_closing_fence)
+        .unwrap_or(earliest_body_start);
     for (offset, ch) in input[body_start..=last_closing_fence].char_indices() {
         checkpoints.scanned(ch.len_utf8())?;
         if !matches!(ch, '\n' | '\r') {
@@ -215,13 +214,24 @@ fn is_frontmatter_whitespace(ch: char) -> bool {
     (ch.is_whitespace() && ch != '\u{0085}') || ch == '\u{feff}'
 }
 
+fn frontmatter_line_break_end(input: &str, position: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    match bytes.get(position).copied()? {
+        b'\r' => Some(position + 1 + usize::from(bytes.get(position + 1) == Some(&b'\n'))),
+        b'\n' if position == 0 || bytes[position - 1] != b'\r' => Some(position + 1),
+        _ => None,
+    }
+}
+
 fn frontmatter_closing_end_controlled(
     input: &str,
     preceding_line_break: usize,
     indent: &str,
     checkpoints: &mut ControlledScanCheckpoints<'_>,
 ) -> OperationControlResult<Option<usize>> {
-    let fence_start = preceding_line_break + 1;
+    let Some(fence_start) = frontmatter_line_break_end(input, preceding_line_break) else {
+        return Ok(None);
+    };
     if !frontmatter_has_prefix_controlled(&input[fence_start..], indent, checkpoints)? {
         return Ok(None);
     }
@@ -236,8 +246,8 @@ fn frontmatter_closing_end_controlled(
         if !is_frontmatter_whitespace(ch) {
             break;
         }
-        if matches!(ch, '\n' | '\r') {
-            end = Some(whitespace_start + offset + 1);
+        if let Some(break_end) = frontmatter_line_break_end(input, whitespace_start + offset) {
+            end = Some(break_end);
         }
     }
     Ok(end)
