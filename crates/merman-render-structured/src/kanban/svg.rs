@@ -16,7 +16,8 @@ use merman_render_core::{
 use merman_theme_contract::v2::Elevation;
 
 use super::{
-    KANBAN_LABEL_FOREIGN_OBJECT_HEIGHT_PX, KANBAN_SECTION_PADDING_PX, KanbanAppearance,
+    KANBAN_LABEL_FOREIGN_OBJECT_HEIGHT_PX, KANBAN_NATIVE_COLUMN_ACCENT_WIDTH_PX,
+    KANBAN_NATIVE_COLUMN_TITLE_INSET_PX, KANBAN_SECTION_PADDING_PX, KanbanAppearance,
     KanbanConfigView, KanbanCssBinding, KanbanItemLabelPositions, KanbanItemLayout,
     KanbanNativeStyle, KanbanPreparedArtifact, KanbanPreparedLabelGeometry, task_body,
 };
@@ -388,10 +389,10 @@ pub fn render_kanban_diagram_svg(
         );
         if let Some(theme) = native {
             let inset = s.rx.max(2.0).min(s.width / 2.0);
-            let y = fmt(s.rect_y + 1.5);
+            let y = fmt(s.rect_y + KANBAN_NATIVE_COLUMN_ACCENT_WIDTH_PX / 2.0);
             let _ = write!(
                 &mut out,
-                r#"<line class="kanban-column-accent" x1="{}" x2="{}" y1="{y}" y2="{y}" stroke="{}" stroke-width="3" stroke-linecap="round"/>"#,
+                r#"<line class="kanban-column-accent" x1="{}" x2="{}" y1="{y}" y2="{y}" stroke="{}" stroke-width="{KANBAN_NATIVE_COLUMN_ACCENT_WIDTH_PX}" stroke-linecap="round"/>"#,
                 fmt(left + inset),
                 fmt(left + s.width - inset),
                 theme.data.ink(section_index),
@@ -402,7 +403,7 @@ pub fn render_kanban_diagram_svg(
                 &mut out,
                 r#"<g class="cluster-label" transform="translate({x}, {y})"><text class="nodeLabel" x="0" text-anchor="middle">"#,
                 x = fmt(s.center_x),
-                y = fmt(s.rect_y),
+                y = fmt(s.rect_y + KANBAN_NATIVE_COLUMN_TITLE_INSET_PX),
             );
             write_kanban_native_text(
                 &mut out,

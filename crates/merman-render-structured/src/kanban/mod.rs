@@ -16,9 +16,11 @@ use merman_render_core::{
     },
     svg_xml::prepared_fragment::{FragmentEvent, visit as visit_prepared_fragment},
     text::{
-        TextMeasurer, TextMetrics, TextStyle, measure_xhtml_label_fragment_with_terminal_fonts,
-        mermaid_markdown_to_xhtml_label_fragment, mermaid_xhtml_label_text_content,
-        wrap_text_lines_measurer,
+        TextMeasurer, TextMetrics, TextStyle, WrapMode,
+        inline_html::{MermaidMarkdownWordType, SvgTextEntityMode},
+        measure_xhtml_label_fragment_with_terminal_fonts, mermaid_markdown_to_xhtml_label_fragment,
+        mermaid_xhtml_label_text_content, trim_html_collapsible_ascii_whitespace,
+        wrap_markdown_word_lines,
     },
     theme_svg::elevation,
 };
@@ -40,6 +42,9 @@ pub(crate) const KANBAN_SECTION_LABEL_HEIGHT_BASELINE_PX: f64 = 25.0;
 pub(crate) const KANBAN_SECTION_PADDING_PX: f64 = 10.0;
 pub(crate) const KANBAN_LABEL_FOREIGN_OBJECT_HEIGHT_PX: f64 = 24.0;
 pub(crate) const KANBAN_ITEM_LABEL_PADDING_Y_PX: f64 = 10.0;
+const KANBAN_NATIVE_COLUMN_ACCENT_WIDTH_PX: f64 = 3.0;
+const KANBAN_NATIVE_COLUMN_TITLE_INSET_PX: f64 =
+    KANBAN_NATIVE_COLUMN_ACCENT_WIDTH_PX + KANBAN_SECTION_PADDING_PX / 2.0;
 const KANBAN_DETAIL_LABEL_MEASUREMENT_PASSES: usize = 2;
 const MERMAID_TASK_RADIUS_PX: f64 = 5.0;
 
@@ -332,15 +337,37 @@ enum KanbanSvgFragmentPart {
 fn kanban_xhtml_text_lines(xhtml: &str) -> Result<Vec<String>> {
     let xhtml = format!("<merman-fragment>{xhtml}</merman-fragment>");
     let mut parts = Vec::new();
+    let mut block_depths = Vec::new();
     visit_prepared_fragment(&xhtml, None, &mut |depth, event| {
         let part = match event {
             FragmentEvent::Start(tag) if tag.local_name.eq_ignore_ascii_case("br") => {
                 Some(KanbanSvgFragmentPart::Break)
             }
             FragmentEvent::Start(tag)
-                if depth != 0
-                    && matches!(tag.local_name, "p" | "div" | "li" | "blockquote" | "pre") =>
+                if [
+                    "p",
+                    "div",
+                    "li",
+                    "blockquote",
+                    "pre",
+                    "h1",
+                    "h2",
+                    "h3",
+                    "h4",
+                    "h5",
+                    "h6",
+                ]
+                .iter()
+                .any(|name| tag.local_name.eq_ignore_ascii_case(name)) =>
             {
+                if !tag.empty {
+                    block_depths.try_reserve(1)?;
+                    block_depths.push(depth);
+                }
+                Some(KanbanSvgFragmentPart::BlockBoundary)
+            }
+            FragmentEvent::End(_) if block_depths.last() == Some(&depth) => {
+                block_depths.pop();
                 Some(KanbanSvgFragmentPart::BlockBoundary)
             }
             FragmentEvent::Text(range) => Some(KanbanSvgFragmentPart::Text(range)),
@@ -355,14 +382,18 @@ fn kanban_xhtml_text_lines(xhtml: &str) -> Result<Vec<String>> {
 
     let mut line = String::new();
     let mut lines = Vec::new();
+    let mut block_boundary = false;
     for part in parts {
         match part {
-            KanbanSvgFragmentPart::Break => lines.push(std::mem::take(&mut line)),
+            KanbanSvgFragmentPart::Break => {
+                lines.push(std::mem::take(&mut line));
+                block_boundary = false;
+            }
             KanbanSvgFragmentPart::BlockBoundary => {
-                if line.trim().is_empty() {
+                if trim_html_collapsible_ascii_whitespace(&line).is_empty() {
                     line.clear();
                 } else {
-                    lines.push(std::mem::take(&mut line));
+                    block_boundary = true;
                 }
             }
             KanbanSvgFragmentPart::Text(range) => {
@@ -371,6 +402,14 @@ fn kanban_xhtml_text_lines(xhtml: &str) -> Result<Vec<String>> {
                         message: "Kanban native label XHTML is not text-projectable".to_owned(),
                     }
                 })?;
+                // Adjacent blocks share a boundary. Only an explicit break can add an empty row.
+                if block_boundary {
+                    if trim_html_collapsible_ascii_whitespace(&text).is_empty() {
+                        continue;
+                    }
+                    lines.push(std::mem::take(&mut line));
+                    block_boundary = false;
+                }
                 line.push_str(&text);
             }
         }
@@ -381,6 +420,7 @@ fn kanban_xhtml_text_lines(xhtml: &str) -> Result<Vec<String>> {
 
 struct KanbanSvgTextMeasurer<'a> {
     inner: &'a dyn TextMeasurer,
+    style: &'a TextStyle,
 }
 
 impl TextMeasurer for KanbanSvgTextMeasurer<'_> {
@@ -388,12 +428,13 @@ impl TextMeasurer for KanbanSvgTextMeasurer<'_> {
         self.inner.cancellation_requested()
     }
 
-    fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
+    fn measure(&self, text: &str, _: &TextStyle) -> TextMetrics {
+        // Every native row uses the enclosing SVG text style, including its weight.
         TextMetrics {
-            width: self.inner.measure_svg_raw_text_bbox_width_px(text, style),
-            height: self
+            width: self
                 .inner
-                .measure_svg_tspan_text_bbox_height_px(text, style),
+                .measure_svg_preserved_tspan_text_bbox_width_px(text, self.style),
+            height: self.style.font_size.max(0.0) * 1.5,
             line_count: 1,
         }
     }
@@ -406,27 +447,49 @@ fn prepare_kanban_native_svg_label(
     max_width: f64,
 ) -> Result<(KanbanPreparedLabelGeometry, Vec<String>)> {
     let source_lines = kanban_xhtml_text_lines(xhtml)?;
-    let svg_measurer = KanbanSvgTextMeasurer { inner: measurer };
+    let svg_measurer = KanbanSvgTextMeasurer {
+        inner: measurer,
+        style,
+    };
     let mut lines = Vec::new();
-    let width_limit = (max_width > 0.0).then_some(max_width);
-    for line in &source_lines {
-        lines.extend(wrap_text_lines_measurer(
-            line,
+    let mut wrapped = false;
+    let mut natural_width = 0.0_f64;
+    let width = |line: &str| measurer.measure_svg_preserved_tspan_text_bbox_width_px(line, style);
+    for line in source_lines {
+        let line = trim_html_collapsible_ascii_whitespace(&line);
+        let line_width = width(line);
+        if !(max_width.is_finite() && max_width > 0.0 && line_width > max_width) {
+            natural_width = natural_width.max(line_width);
+            lines.push(line.to_owned());
+            continue;
+        }
+        wrapped = true;
+        // XHTML already established the hard breaks. The width pass consumes decoded words.
+        let words = line
+            .split(' ')
+            .map(|word| (word.to_owned(), MermaidMarkdownWordType::Normal))
+            .collect::<Vec<_>>();
+        for row in wrap_markdown_word_lines(
             &svg_measurer,
+            &[words],
             style,
-            width_limit,
-        ));
-    }
-    let natural_width = lines
-        .iter()
-        .map(|line| measurer.measure_svg_raw_text_bbox_width_px(line, style))
-        .fold(0.0, f64::max);
-    let wrapped = lines.len() != source_lines.len()
-        || width_limit.is_some_and(|limit| {
-            source_lines
+            Some(max_width),
+            WrapMode::SvgLikeSingleRun,
+            true,
+            SvgTextEntityMode::DecodedModel,
+        ) {
+            let row = row
                 .iter()
-                .any(|line| measurer.measure_svg_raw_text_bbox_width_px(line, style) > limit)
-        });
+                .map(|(word, _)| word.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let row = trim_html_collapsible_ascii_whitespace(&row);
+            if !row.is_empty() {
+                natural_width = natural_width.max(width(row));
+                lines.push(row.to_owned());
+            }
+        }
+    }
     let line_height = style.font_size.max(0.0) * 1.5;
     let geometry = KanbanPreparedLabelGeometry {
         content_height: if lines.iter().all(String::is_empty) {
@@ -657,6 +720,11 @@ fn prepare_kanban_diagram_typed_with_work_meter(
     let viewbox_padding = cfg.viewbox_padding;
     let padding = KANBAN_SECTION_PADDING_PX;
     let section_rect_y = -(section_width * 3.0) / 2.0;
+    let title_inset = if native.is_some() {
+        KANBAN_NATIVE_COLUMN_TITLE_INSET_PX
+    } else {
+        0.0
+    };
 
     let legend_style = cfg.text_style;
     let section_text_style = native
@@ -730,7 +798,8 @@ fn prepare_kanban_diagram_typed_with_work_meter(
         let label_height = prepared_label
             .geometry
             .content_height
-            .max(KANBAN_LABEL_FOREIGN_OBJECT_HEIGHT_PX);
+            .max(KANBAN_LABEL_FOREIGN_OBJECT_HEIGHT_PX)
+            + title_inset;
         max_label_height = max_label_height.max(label_height);
 
         sections.push(KanbanSectionLayout {
@@ -1171,6 +1240,14 @@ mod tests {
         assert_eq!(
             super::kanban_xhtml_text_lines("<b>Bold</b> <i>italic</i>").unwrap(),
             ["Bold italic"]
+        );
+        assert_eq!(
+            super::kanban_xhtml_text_lines(concat!(
+                "<div><p>Alice</p>Bob<H6>Sprint 1</H6></div>\n",
+                "<DIV>Tasks<br/><br/>Queued<br/></DIV>"
+            ))
+            .unwrap(),
+            ["Alice", "Bob", "Sprint 1", "Tasks", "", "Queued", ""]
         );
     }
 
