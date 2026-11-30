@@ -386,9 +386,14 @@ impl ConfiguredMathBackend {
             #[cfg(feature = "math")]
             Self::CompiledRatex => {
                 if !super::ratex_label_source_fits(request.text.len()) {
-                    return Ok(MathPreparationOutcome::Unavailable(
-                        MathPreparationUnavailable::BackendDeclined,
-                    ));
+                    work_meter.charge(ratex_source_work(request.text))?;
+                    let reason = if super::contains_delimited_math(request.text) {
+                        MathPreparationUnavailable::BackendDeclined
+                    } else {
+                        MathPreparationUnavailable::NotMath
+                    };
+                    work_meter.checkpoint(OperationPhase::Layout)?;
+                    return Ok(MathPreparationOutcome::Unavailable(reason));
                 }
                 let classification = classify_math_label(request.text, Some(work_meter.as_ref()))?;
                 if matches!(classification, MathLabelClassification::NotMath) {
@@ -951,31 +956,56 @@ pub(super) fn render_compiled_ratex_formula(
     if let Some(budget) = legacy_budget.as_mut() {
         budget.charge_work(ratex_source_work(latex))?;
     }
-    let (root_width, display_list) = run_ratex_stage(|| {
-        let ast = ratex_parser::parse(latex).ok()?;
-        let layout_options = ratex_layout::LayoutOptions::default()
-            .with_style(ratex_types::MathStyle::Display)
-            .with_color(foreground.unwrap_or(super::glyph_svg::INHERITED_FOREGROUND));
-        let layout_box = ratex_layout::layout(&ast, &layout_options);
-        Some((layout_box.width, validated_ratex_display_list(&layout_box)?))
-    })?;
-    let display_work = ratex_display_work(&display_list)?;
+    let display = CompiledRatexDisplay::compile(latex, foreground)?;
     if let Some(budget) = legacy_budget {
-        budget.charge_work(display_work)?;
+        budget.charge_work(display.cost.work)?;
     }
-    let rendered = run_ratex_stage(|| {
-        super::glyph_svg::render(&display_list, root_width, foreground.is_none())
-    })?;
-    if !ratex_coordinates_fit([rendered.width_em, rendered.height_em]) {
-        return None;
+    display.render()
+}
+
+#[cfg(feature = "math")]
+struct CompiledRatexDisplay {
+    display_list: ratex_types::DisplayList,
+    root_width: f64,
+    inherit_foreground: bool,
+    cost: RatexDisplayCost,
+}
+
+#[cfg(feature = "math")]
+impl CompiledRatexDisplay {
+    fn compile(latex: &str, foreground: Option<ratex_types::Color>) -> Option<Self> {
+        let (root_width, display_list) = run_ratex_stage(|| {
+            let ast = ratex_parser::parse(latex).ok()?;
+            let layout_options = ratex_layout::LayoutOptions::default()
+                .with_style(ratex_types::MathStyle::Display)
+                .with_color(foreground.unwrap_or(super::glyph_svg::INHERITED_FOREGROUND));
+            let layout_box = ratex_layout::layout(&ast, &layout_options);
+            Some((layout_box.width, validated_ratex_display_list(&layout_box)?))
+        })?;
+        let cost = ratex_display_cost(&display_list)?;
+        Some(Self {
+            display_list,
+            root_width,
+            inherit_foreground: foreground.is_none(),
+            cost,
+        })
     }
-    Some(CompiledRatexFormula {
-        svg: rendered.svg,
-        width_em: rendered.width_em,
-        height_em: rendered.height_em,
-        #[cfg(feature = "styled-html-labels")]
-        baseline_em: display_list.height - rendered.viewport_top_em,
-    })
+
+    fn render(self) -> Option<CompiledRatexFormula> {
+        let rendered = run_ratex_stage(|| {
+            super::glyph_svg::render(&self.display_list, self.root_width, self.inherit_foreground)
+        })?;
+        if !ratex_coordinates_fit([rendered.width_em, rendered.height_em]) {
+            return None;
+        }
+        Some(CompiledRatexFormula {
+            svg: rendered.svg,
+            width_em: rendered.width_em,
+            height_em: rendered.height_em,
+            #[cfg(feature = "styled-html-labels")]
+            baseline_em: self.display_list.height - rendered.viewport_top_em,
+        })
+    }
 }
 
 #[cfg(feature = "math")]
@@ -1005,7 +1035,13 @@ fn validated_ratex_display_list(
 }
 
 #[cfg(feature = "math")]
-fn ratex_display_work(display: &ratex_types::DisplayList) -> Option<usize> {
+struct RatexDisplayCost {
+    work: usize,
+    minimum_svg_bytes: usize,
+}
+
+#[cfg(feature = "math")]
+fn ratex_display_cost(display: &ratex_types::DisplayList) -> Option<RatexDisplayCost> {
     use ratex_types::{DisplayItem, PathCommand};
 
     if !ratex_coordinates_fit([
@@ -1016,7 +1052,8 @@ fn ratex_display_work(display: &ratex_types::DisplayList) -> Option<usize> {
     ]) {
         return None;
     }
-    let mut work = display.items.len();
+    let mut primitives = display.items.len();
+    let mut path_commands = 0usize;
     for item in &display.items {
         let geometry_fits = match item {
             DisplayItem::GlyphPath { x, y, scale, .. } => ratex_coordinates_fit([*x, *y, *scale]),
@@ -1035,7 +1072,9 @@ fn ratex_display_work(display: &ratex_types::DisplayList) -> Option<usize> {
                 ..
             } => ratex_coordinates_fit([*x, *y, *width, *height, x + width, y + height]),
             DisplayItem::Path { x, y, commands, .. } => {
-                work = work.checked_add(commands.len())?;
+                path_commands = path_commands.checked_add(commands.len())?;
+                // RaTeX skips empty paths. Filled paths can emit more than one primitive.
+                primitives -= usize::from(commands.is_empty());
                 ratex_coordinates_fit([*x, *y])
                     && commands.iter().all(|command| match *command {
                         PathCommand::MoveTo { x: px, y: py }
@@ -1066,7 +1105,35 @@ fn ratex_display_work(display: &ratex_types::DisplayList) -> Option<usize> {
             return None;
         }
     }
-    Some(work)
+    Some(RatexDisplayCost {
+        work: display.items.len().checked_add(path_commands)?,
+        minimum_svg_bytes: super::glyph_svg::minimum_serialized_bytes(primitives, path_commands),
+    })
+}
+
+#[cfg(feature = "math")]
+fn prepare_compiled_ratex_formula(
+    formula: &str,
+    color: ratex_types::Color,
+    request: PrepareMathLabelRequest<'_>,
+    work_meter: &OperationWorkMeter,
+    raw_browser_bytes: usize,
+) -> Result<Option<CompiledRatexFormula>, OperationWorkError> {
+    work_meter.checkpoint(OperationPhase::Layout)?;
+    work_meter.charge(ratex_source_work(formula))?;
+    if !ratex_formula_source_fits(formula.len()) {
+        return Ok(None);
+    }
+    let Some(display) = CompiledRatexDisplay::compile(formula, Some(color)) else {
+        return Ok(None);
+    };
+    work_meter.charge(display.cost.work)?;
+    preflight_raw_math_output(
+        request,
+        work_meter,
+        raw_browser_bytes.saturating_add(display.cost.minimum_svg_bytes),
+    )?;
+    Ok(display.render())
 }
 
 #[cfg(feature = "math")]
@@ -1163,8 +1230,14 @@ fn prepare_compiled_ratex_pure_html_label(
         let mut positioned = Vec::with_capacity(formulas.len());
         let mut row_browser_bytes = FORMULA_ROW_OPEN.len() + "</div>".len();
         for formula in formulas {
-            charge_formula_work(Some(work_meter), &formula)?;
-            let Some(rendered) = render_compiled_ratex_formula(&formula, Some(color), None) else {
+            let Some(rendered) = prepare_compiled_ratex_formula(
+                &formula,
+                color,
+                request,
+                work_meter,
+                browser_html.len().saturating_add(row_browser_bytes),
+            )?
+            else {
                 return Ok(None);
             };
             let formula_width = rendered.width_em * font_size_px;
@@ -1495,8 +1568,13 @@ fn prepare_compiled_ratex_mixed_html_label(
                     browser_html.push_str(&text);
                 }
                 ClassifiedMathSegment::Formula(formula) => {
-                    charge_formula_work(Some(work_meter), &formula)?;
-                    let Some(rendered) = render_compiled_ratex_formula(&formula, Some(color), None)
+                    let Some(rendered) = prepare_compiled_ratex_formula(
+                        &formula,
+                        color,
+                        request,
+                        work_meter,
+                        browser_html.len(),
+                    )?
                     else {
                         return Ok(None);
                     };
@@ -1582,18 +1660,6 @@ fn prepare_compiled_ratex_mixed_html_label(
         max_line_height_px,
         Some(max_math_height_px),
     )))
-}
-
-#[cfg(feature = "math")]
-fn charge_formula_work(
-    work_meter: Option<&OperationWorkMeter>,
-    formula: &str,
-) -> Result<(), OperationWorkError> {
-    if let Some(work_meter) = work_meter {
-        work_meter.checkpoint(OperationPhase::Layout)?;
-        work_meter.charge(ratex_source_work(formula))?;
-    }
-    Ok(())
 }
 
 #[cfg(all(feature = "math", test))]
@@ -1758,21 +1824,38 @@ mod tests {
 
         let mut display = ratex_types::DisplayList::new();
         display.items.push(ratex_types::DisplayItem::Path {
+            x: 0.0,
+            y: 0.0,
+            commands: Vec::new(),
+            fill: true,
+            color: ratex_types::Color::BLACK,
+        });
+        let cost = ratex_display_cost(&display).unwrap();
+        assert_eq!(cost.work, 1);
+        assert_eq!(
+            cost.minimum_svg_bytes,
+            crate::math::glyph_svg::render(&display, 0.0, false)
+                .unwrap()
+                .svg
+                .len(),
+            "an empty path is charged as work and emits no primitive"
+        );
+        display.items.push(ratex_types::DisplayItem::Path {
             x: 1.0,
             y: 0.0,
             commands: vec![ratex_types::PathCommand::MoveTo { x: -1.0, y: 0.0 }],
             fill: false,
             color: ratex_types::Color::BLACK,
         });
-        assert_eq!(ratex_display_work(&display), Some(2));
-        let ratex_types::DisplayItem::Path { commands, .. } = &mut display.items[0] else {
+        assert_eq!(ratex_display_cost(&display).unwrap().work, 3);
+        let ratex_types::DisplayItem::Path { commands, .. } = &mut display.items[1] else {
             unreachable!();
         };
         commands[0] = ratex_types::PathCommand::MoveTo {
             x: f64::INFINITY,
             y: 0.0,
         };
-        assert_eq!(ratex_display_work(&display), None);
+        assert!(ratex_display_cost(&display).is_none());
     }
 
     #[cfg(all(feature = "math", panic = "unwind"))]
@@ -1784,27 +1867,96 @@ mod tests {
 
     #[cfg(feature = "math")]
     #[test]
-    fn compiled_ratex_reports_the_retained_output_limit_for_a_small_formula() {
+    fn compiled_ratex_charges_display_work_in_pure_and_mixed_labels() {
+        let backend = ConfiguredMathBackend::compiled_ratex();
         let config = PresentationConfig::default();
         let style = TextStyle::default();
-        let request = PrepareMathLabelRequest::sequence("$$x^2$$", &config, &style, "#334155");
-        let maximum = prepared_math_retained_prefix(request);
-        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
-            .with_limit(ResourceLimitId::MaxPreparedTextRetainedBytes, maximum)
-            .unwrap();
-        let work = Arc::new(OperationWorkMeter::new(policy));
+        let measurer = crate::text::DeterministicTextMeasurer::default();
+        let pure = PrepareMathLabelRequest::flowchart(
+            r"$$\frac{1}{2}$$",
+            &config,
+            &style,
+            "#334155",
+            None,
+            WrapMode::HtmlLike,
+        );
+        let mixed = PrepareMathLabelRequest::sequence(
+            r"$$\frac{1}{2}$$ is a half",
+            &config,
+            &style,
+            "#334155",
+        )
+        .with_text_measurer(&measurer);
+        // Classification uses two units and the formula source uses one. Drawing a fraction
+        // requires two glyphs and a bar. The mixed row has one extra preflight for its opening.
+        for (request, checkpoints_before_display) in [(pure, 7), (mixed, 8)] {
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 5)
+                .unwrap();
+            let work = Arc::new(OperationWorkMeter::new(policy));
+            let error = backend.prepare(request, &work).unwrap_err();
+            let OperationWorkError::ResourceLimitExceeded(limit) = &error else {
+                panic!("expected the display debit to exceed the work limit");
+            };
+            assert_eq!(limit.limit, "max_layout_work_units");
+            assert_eq!(limit.actual, 6);
+            assert_eq!(work.used(), 3);
+            assert_eq!(work.prepared_text_retained_bytes(), 0);
+            assert_eq!(work.checkpoint(OperationPhase::Emit), Err(error));
 
-        let error = ConfiguredMathBackend::compiled_ratex()
-            .prepare(request, &work)
-            .unwrap_err();
-        let OperationWorkError::ResourceLimitExceeded(error) = error else {
-            panic!("expected a prepared-math retention limit");
-        };
-        assert_eq!(error.limit, "max_prepared_text_retained_bytes");
-        assert_eq!(error.max, maximum);
-        assert!(error.actual > maximum);
-        assert_eq!(work.used(), 3, "only classification and formula work ran");
-        assert_eq!(work.prepared_text_retained_bytes(), 0);
+            let control = merman_model::OperationControl::new();
+            control.cancel_after_checkpoints(checkpoints_before_display);
+            let work = Arc::new(OperationWorkMeter::new_with_control(policy, control));
+            let error = backend.prepare(request, &work).unwrap_err();
+            let OperationWorkError::Cancelled(cancelled) = &error else {
+                panic!("expected cancellation before charging the display list");
+            };
+            assert_eq!(cancelled.phase, OperationPhase::Layout);
+            assert_eq!(work.used(), 3);
+            assert_eq!(work.prepared_text_retained_bytes(), 0);
+            assert_eq!(work.checkpoint(OperationPhase::Emit), Err(error));
+        }
+    }
+
+    #[cfg(feature = "math")]
+    #[test]
+    fn compiled_ratex_preflights_retained_bytes_before_svg_serialization() {
+        let config = PresentationConfig::default();
+        let style = TextStyle::default();
+        let measurer = crate::text::DeterministicTextMeasurer::default();
+        let pure = PrepareMathLabelRequest::sequence("$$x^2$$", &config, &style, "#334155");
+        let mixed = PrepareMathLabelRequest::sequence("Value: $$x^2$$", &config, &style, "#334155")
+            .with_text_measurer(&measurer);
+        let display =
+            CompiledRatexDisplay::compile("x^2", Some(ratex_types::Color::BLACK)).unwrap();
+        let minimum_svg_bytes = display.cost.minimum_svg_bytes;
+        assert!(display.render().unwrap().svg.len() > minimum_svg_bytes);
+
+        for (request, row_bytes) in [(pure, "</div>".len()), (mixed, "Value: ".len())] {
+            let minimum_retained_bytes = prepared_math_retained_prefix(request)
+                + FORMULA_ROW_OPEN.len()
+                + row_bytes
+                + minimum_svg_bytes;
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(
+                    ResourceLimitId::MaxPreparedTextRetainedBytes,
+                    minimum_retained_bytes - 1,
+                )
+                .unwrap();
+            let work = Arc::new(OperationWorkMeter::new(policy));
+
+            let error = ConfiguredMathBackend::compiled_ratex()
+                .prepare(request, &work)
+                .unwrap_err();
+            let OperationWorkError::ResourceLimitExceeded(error) = error else {
+                panic!("expected a prepared-math retention limit");
+            };
+            assert_eq!(error.limit, "max_prepared_text_retained_bytes");
+            assert_eq!(error.max, minimum_retained_bytes - 1);
+            assert_eq!(error.actual, minimum_retained_bytes);
+            assert_eq!(work.used(), 5, "classification, source and two glyphs");
+            assert_eq!(work.prepared_text_retained_bytes(), 0);
+        }
     }
 
     #[cfg(feature = "math")]
@@ -1971,14 +2123,15 @@ mod tests {
         );
 
         let policy = RenderResourcePolicy::unbounded_for_trusted_input()
-            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 3)
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 6)
             .unwrap();
         let limited = Arc::new(OperationWorkMeter::new(policy));
         let error = backend.prepare(request, &limited).unwrap_err();
         let OperationWorkError::ResourceLimitExceeded(error) = error else {
             panic!("expected the second formula to exceed the layout work limit");
         };
-        assert_eq!(error.actual, 4);
+        assert_eq!(error.actual, 7);
+        assert_eq!(limited.used(), 6);
     }
 
     #[cfg(feature = "math")]
