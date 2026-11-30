@@ -21,6 +21,7 @@ struct Seed {
 pub(super) fn corridors(
     guides: &[Bounds],
     rects: &[Bounds],
+    include_midlines: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<OrthoSegment>> {
     let mut lines = Vec::new();
@@ -28,7 +29,7 @@ pub(super) fn corridors(
     let mut midlines = [Vec::new(), Vec::new()];
     let count = guides
         .len()
-        .checked_mul(6)
+        .checked_mul(if include_midlines { 6 } else { 4 })
         .ok_or(WorkError::ArithmeticOverflow)?;
     let mut seeds = reserved(count)?;
     for axis in [Axis::Horizontal, Axis::Vertical] {
@@ -42,15 +43,17 @@ pub(super) fn corridors(
                         along,
                         fixed,
                         corner: true,
+                        outward: if include_midlines { outward } else { 0 },
+                    });
+                }
+                if include_midlines {
+                    seeds.push(Seed {
+                        along,
+                        fixed: zero(fixed[0].midpoint(fixed[1])),
+                        corner: false,
                         outward,
                     });
                 }
-                seeds.push(Seed {
-                    along,
-                    fixed: zero(fixed[0].midpoint(fixed[1])),
-                    corner: false,
-                    outward,
-                });
             }
         }
         let rays = trace(axis, rects, &mut seeds, work)?;
@@ -73,7 +76,7 @@ pub(super) fn corridors(
                 )?;
             }
             let wall = [min, max][seed.outward];
-            if wall.is_finite() && wall != seed.along {
+            if include_midlines && wall.is_finite() && wall != seed.along {
                 let fixed = zero(seed.along.midpoint(wall));
                 if fixed != seed.along && fixed != wall {
                     push(

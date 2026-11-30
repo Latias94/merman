@@ -353,13 +353,19 @@ impl OrthoRouter {
         let ray_count = self.offset_rays(&mut rays, [start, end], bounds, work)?;
         let all_faces = self.obstacles.has_blockers();
         let mut best = None;
-        for (index, view) in self.visibility[..1 + usize::from(all_faces)]
-            .iter_mut()
-            .enumerate()
-        {
-            if view.corridors.is_none() {
-                view.corridors = Some(self.obstacles.corridors(index != 0, work)?);
+        for index in 0..1 + usize::from(all_faces) {
+            if self.visibility[index].corridors.is_none() {
+                let corridors = if index == 0 {
+                    self.obstacles.corridors(work)?
+                } else {
+                    self.obstacles.with_blocker_faces(
+                        self.visibility[0].corridors.as_deref().unwrap_or_default(),
+                        work,
+                    )?
+                };
+                self.visibility[index].corridors = Some(corridors);
             }
+            let view = &mut self.visibility[index];
             let query = GridQuery {
                 bounds,
                 guarded: explicit.is_some(),

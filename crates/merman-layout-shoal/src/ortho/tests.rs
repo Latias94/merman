@@ -638,7 +638,7 @@ fn clearance_only_obstacle_clips_rays_without_seeding_its_faces() {
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
     let obstacles = Obstacles::new(&guides, &blockers, 0.0, &mut work).unwrap();
-    let corridors = obstacles.corridors(false, &mut work).unwrap();
+    let corridors = obstacles.corridors(&mut work).unwrap();
     assert!(
         corridors
             .iter()

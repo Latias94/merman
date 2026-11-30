@@ -47,8 +47,13 @@ impl Bounds {
 /// A static balanced box index for repeated visibility and channel queries.
 pub(super) struct Obstacles {
     rects: Bvh<Bounds>,
-    guides: Option<Vec<Bounds>>,
+    seeds: Option<SeedWalls>,
     margin: f64,
+}
+
+struct SeedWalls {
+    by_role: Vec<Bounds>,
+    guide_count: usize,
 }
 
 impl Obstacles {
@@ -83,17 +88,20 @@ impl Obstacles {
         append(&mut rects, guides, work)?;
         let guide_count = rects.len();
         append(&mut rects, blockers, work)?;
-        let only_guides = if rects.len() == guide_count {
+        let seeds = if rects.len() == guide_count {
             None
         } else {
-            work.charge(guide_count)?;
-            let mut only_guides = reserved(guide_count)?;
-            only_guides.extend_from_slice(&rects[..guide_count]);
-            Some(only_guides)
+            work.charge(rects.len())?;
+            let mut by_role = reserved(rects.len())?;
+            by_role.extend_from_slice(&rects);
+            Some(SeedWalls {
+                by_role,
+                guide_count,
+            })
         };
         Ok(Self {
             rects: Bvh::from_bounds(rects, work)?,
-            guides: only_guides,
+            seeds,
             margin,
         })
     }
@@ -238,21 +246,36 @@ impl Obstacles {
     }
 
     pub(super) fn has_blockers(&self) -> bool {
-        self.guides.is_some()
+        self.seeds.is_some()
     }
 
-    pub(super) fn corridors(
+    pub(super) fn corridors(&self, work: &mut Work<'_>) -> LayoutResult<Vec<OrthoSegment>> {
+        let walls = self.rects.items();
+        let guides = self
+            .seeds
+            .as_ref()
+            .map_or(walls, |seeds| &seeds.by_role[..seeds.guide_count]);
+        sweep::corridors(guides, walls, true, work)
+    }
+
+    pub(super) fn with_blocker_faces(
         &self,
-        all_faces: bool,
+        corridors: &[OrthoSegment],
         work: &mut Work<'_>,
     ) -> LayoutResult<Vec<OrthoSegment>> {
-        let walls = self.rects.items();
-        let guides = if all_faces {
-            walls
-        } else {
-            self.guides.as_deref().unwrap_or(walls)
-        };
-        sweep::corridors(guides, walls, work)
+        let blockers = self
+            .seeds
+            .as_ref()
+            .map_or(&[][..], |seeds| &seeds.by_role[seeds.guide_count..]);
+        // A blocker contributes its real faces. Midlines are a structural guide policy.
+        // All original corridors were already clipped against both roles.
+        let mut combined = sweep::corridors(blockers, self.rects.items(), false, work)?;
+        work.charge(corridors.len())?;
+        combined
+            .try_reserve(corridors.len())
+            .map_err(|_| LayoutError::AllocationLimit)?;
+        combined.extend_from_slice(corridors);
+        Ok(combined)
     }
 }
 
