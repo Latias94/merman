@@ -139,6 +139,56 @@ erDiagram
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn er_shoal_uses_declarations_for_group_membership_even_with_cross_group_relationships() {
+    for return_edge in ["", "  B ||--o{ Outer : returns\n"] {
+        let source = format!(
+            r#"---
+config: {{layout: shoal, htmlLabels: false}}
+---
+erDiagram
+subgraph Outer
+  A ||--o{{ G : uses
+  A ||--o{{ Detail : describes
+end
+subgraph G
+  B
+  subgraph Detail
+    C
+  end
+{return_edge}end
+"#
+        );
+        let layout = layout_er(&source);
+        let group = |id| layout.clusters.iter().find(|group| group.id == id).unwrap();
+        let (outer, g, detail) = (group("Outer"), group("G"), group("Detail"));
+        assert!(
+            (outer.x - g.x).abs() + 1e-6 >= (outer.width + g.width) / 2.0
+                || (outer.y - g.y).abs() + 1e-6 >= (outer.height + g.height) / 2.0,
+            "relationship endpoints must remain sibling scopes"
+        );
+        assert!((detail.x - g.x).abs() + detail.width / 2.0 <= g.width / 2.0 + 1e-6);
+        assert!((detail.y - g.y).abs() + detail.height / 2.0 <= g.height / 2.0 + 1e-6);
+        assert_eq!(
+            layout.nodes.iter().filter(|node| !node.is_cluster).count(),
+            3
+        );
+        let mut targets = vec!["G", "Detail"];
+        if !return_edge.is_empty() {
+            targets.push("Outer");
+        }
+        assert_eq!(
+            layout
+                .edges
+                .iter()
+                .map(|edge| edge.to_cluster.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            targets
+        );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn er_shoal_contains_nested_empty_subgraph_titles_in_the_viewport() {
     let source = "---\nconfig: {layout: shoal, htmlLabels: false}\n---\nerDiagram\nsubgraph Outer [\"Empty outer scope\"]\n  subgraph Inner [\"A long empty nested subgraph title\"]\n  end\nend\n";
     let layout = layout_er(source);
