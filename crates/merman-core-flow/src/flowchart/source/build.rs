@@ -4,13 +4,13 @@ use super::{
 };
 use merman_model::{OperationControl, OperationControlResult};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 pub(super) struct FlowchartBuildState<'ast> {
     pub(super) nodes: Vec<Node>,
     pub(super) node_index: HashMap<&'ast str, usize>,
     pub(super) edges: Vec<Edge>,
-    used_edge_ids: HashSet<Cow<'ast, str>>,
+    pub(super) first_edge_indices: HashMap<Cow<'ast, str>, usize>,
     pub(super) subgraph_ids: HashSet<String>,
     edge_pair_counts: HashMap<(&'ast str, &'ast str), usize>,
 }
@@ -21,7 +21,7 @@ impl<'ast> FlowchartBuildState<'ast> {
             nodes: Vec::new(),
             node_index: HashMap::new(),
             edges: Vec::new(),
-            used_edge_ids: HashSet::new(),
+            first_edge_indices: HashMap::new(),
             subgraph_ids,
             edge_pair_counts: HashMap::new(),
         }
@@ -62,18 +62,18 @@ impl<'ast> FlowchartBuildState<'ast> {
                     }
                 }
                 Stmt::Node(n) => {
-                    if self.used_edge_ids.contains(n.id.as_str()) {
+                    if self.first_edge_indices.contains_key(n.id.as_str()) {
                         continue;
                     }
                     self.reserve_node(&n.id, FlowNodeProvenance::Authored);
                 }
                 Stmt::ShapeData { target, .. } => {
-                    if !self.used_edge_ids.contains(target.as_str()) {
+                    if !self.first_edge_indices.contains_key(target.as_str()) {
                         self.reserve_node(target, FlowNodeProvenance::Authored);
                     }
                 }
                 Stmt::Style(style) => {
-                    if !self.used_edge_ids.contains(style.target.as_str()) {
+                    if !self.first_edge_indices.contains_key(style.target.as_str()) {
                         self.reserve_node(&style.target, FlowNodeProvenance::Authored);
                     }
                 }
@@ -99,7 +99,7 @@ impl<'ast> FlowchartBuildState<'ast> {
             if index % 128 == 0 {
                 control.checkpoint()?;
             }
-            if self.used_edge_ids.contains(node.id.as_str()) {
+            if self.first_edge_indices.contains_key(node.id.as_str()) {
                 continue;
             }
             let provenance =
@@ -154,14 +154,25 @@ impl<'ast> FlowchartBuildState<'ast> {
             label,
         } = edge;
         let count = self.edge_pair_counts.entry((from, to)).or_default();
-        let (id, is_user_defined_id) = match id {
-            Some(id) if self.used_edge_ids.insert(Cow::Borrowed(id)) => (id.to_owned(), true),
-            _ => {
-                let counter = if *count == 0 { 0 } else { *count + 1 };
-                let id = format!("L_{from}_{to}_{counter}");
-                self.used_edge_ids.insert(Cow::Owned(id.clone()));
-                (id, false)
-            }
+        let edge_index = self.edges.len();
+        let id = id.filter(
+            |&id| match self.first_edge_indices.entry(Cow::Borrowed(id)) {
+                Entry::Vacant(entry) => {
+                    entry.insert(edge_index);
+                    true
+                }
+                Entry::Occupied(_) => false,
+            },
+        );
+        let (id, is_user_defined_id) = if let Some(id) = id {
+            (id.to_owned(), true)
+        } else {
+            let counter = if *count == 0 { 0 } else { *count + 1 };
+            let id = format!("L_{from}_{to}_{counter}");
+            self.first_edge_indices
+                .entry(Cow::Owned(id.clone()))
+                .or_insert(edge_index);
+            (id, false)
         };
         *count += 1;
 
