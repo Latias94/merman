@@ -4,10 +4,10 @@ use super::{
     Wall, block_render_edge_points, contact_work, edge_marker_geometry, intersects, knot_point,
     marker_bounds, rect_bounds, to_point,
 };
-use kurbo::{BezPath, ParamCurve, PathSeg, Shape};
+use kurbo::{ParamCurve, PathSeg, Shape};
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
 use merman_render_core::route_paint::ObstacleOwner;
-use merman_render_core::svg_edge_parity::curve::curve_basis_path_d;
+use merman_render_core::svg_edge_parity::curve::curve_basis_bez_path;
 use std::{collections::HashMap, ops::ControlFlow};
 
 #[derive(Clone, Copy, Default)]
@@ -68,11 +68,7 @@ pub(super) fn grid_edges(
             block_render_edge_points(edge, edge_layout, &geometries, style).rendered_points;
         if matches!(style, None | Some(EdgeStyle::Curved)) {
             work.charge_adapter(points.len())?;
-            let path = BezPath::from_svg(&curve_basis_path_d(&points)).map_err(|error| {
-                crate::Error::InvalidModel {
-                    message: format!("Block grid edge {}: {error}", edge.id),
-                }
-            })?;
+            let path = curve_basis_bez_path(&points);
             for segment in path.segments() {
                 if Footprint::Curve(segment).blocked_by(&fixed, bodies, work)? {
                     grid.blocked = true;
