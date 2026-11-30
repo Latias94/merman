@@ -403,9 +403,10 @@ merman-cli render diagram.mmd --theme studio --appearance dark -f unicode --asci
 merman-cli batch README.md --output-dir generated --theme theme.json --appearance light
 ```
 
-`--appearance light|dark` selects a native document's appearance. When omitted, the compiler
-uses the document's default. Color-enabled ASCII and Unicode use the native theme's semantic
-palette. `--background COLOR` changes the graphical canvas for any theme. For example,
+`--appearance light|dark` selects the appearance of a Merman preset or Theme v2 document
+supplied with `--theme`. When omitted, the compiler uses the theme's default. Color-enabled
+ASCII and Unicode use the native theme's semantic palette. `--background COLOR` changes the
+graphical canvas for any theme. For example,
 `--background transparent` clears the canvas base paint. Textures remain visible where defined.
 
 An explicit theme ID takes precedence over the selection in `--config-file`. The default

@@ -1658,6 +1658,17 @@ fn resolve_native_common(
         render,
         ..
     } = options;
+    if theme.appearance.is_some()
+        && !matches!(
+            &theme.theme,
+            Some(crate::theme::ThemeInput::Preset(_) | crate::theme::ThemeInput::Document(_))
+        )
+    {
+        return Err(CliError::InvalidInput(
+            "--appearance requires --theme with a Merman preset or Theme v2 JSON document"
+                .to_owned(),
+        ));
+    }
     crate::theme::validate_bare_document_name(&theme, cwd)?;
     let mut parse = resolve_parse_options(parse, None, runtime_policy);
     if let Some(crate::theme::ThemeInput::Mermaid(id)) = &theme.theme {
@@ -2226,6 +2237,46 @@ mod tests {
             std::ffi::OsString::from_wide(&units)
         };
         PathBuf::from(name)
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[test]
+    fn native_appearance_requires_a_native_theme() {
+        for (command, input) in [
+            ("render", "missing.mmd"),
+            #[cfg(feature = "markdown")]
+            ("batch", "missing.md"),
+        ] {
+            let resolve_options = |options: &[&str]| {
+                let cli = Cli::try_parse_from(
+                    ["merman-cli", command, input]
+                        .into_iter()
+                        .chain(options.iter().copied()),
+                )
+                .expect("parse native theme options");
+                resolve(cli, &facts(true))
+            };
+            for options in [
+                ["--appearance", "dark"].as_slice(),
+                ["--theme", "default", "--appearance", "dark"].as_slice(),
+            ] {
+                let result = resolve_options(options);
+                assert!(
+                    matches!(&result, Err(CliError::InvalidInput(message)) if message.contains("--appearance requires --theme")),
+                    "{command} {options:?}: {result:?}"
+                );
+            }
+            for options in [
+                [].as_slice(),
+                ["--theme", "default"].as_slice(),
+                ["--theme", "studio", "--appearance", "dark"].as_slice(),
+                ["--theme", "theme.json", "--appearance", "dark"].as_slice(),
+                ["--theme", "-", "--appearance", "dark"].as_slice(),
+            ] {
+                let result = resolve_options(options);
+                assert!(result.is_ok(), "{command} {options:?}: {result:?}");
+            }
+        }
     }
 
     #[cfg(any(feature = "svg", feature = "ascii"))]
