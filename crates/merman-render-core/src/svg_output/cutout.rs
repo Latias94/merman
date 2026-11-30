@@ -20,14 +20,14 @@ pub fn is_transparent_paint(paint: &str) -> bool {
         || merman_model::css_color::parse(paint).is_some_and(|color| color.rgba.alpha == 0.0)
 }
 
-/// Measured text window for a container title crossed by a route.
+/// Measured text window for a container title, including clearance in either orientation.
 #[doc(hidden)]
 pub fn title_footprint(label: &crate::LayoutLabel) -> Option<Rect> {
     if label.width <= 0.0 || label.height <= 0.0 {
         return None;
     }
     let measured = Rect::from_center_size((label.x, label.y), (label.width, label.height));
-    let footprint = measured.inflate(2.0, 1.0);
+    let footprint = measured.inflate(2.0, 2.0);
     (valid_hole(&measured) && valid_hole(&footprint)).then_some(footprint)
 }
 

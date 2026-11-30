@@ -788,3 +788,78 @@ fn geometry_preserves_the_elk_missing_section_path_and_label() {
         },
     );
 }
+
+#[test]
+fn canonical_shaft_clips_only_at_actual_title_ink() {
+    use crate::graph_layout::contour::ShapePortProfile;
+    use crate::graph_layout::{
+        AxisRoutes, RouteContract, RouteTopology,
+        ir::{Axis, Endpoint, KnotKind, Side},
+    };
+
+    for (title_y, expect_cutout) in [(10.25, true), (26.0, false)] {
+        let mut layout: FlowchartLayout = serde_json::from_value(serde_json::json!({
+            "nodes": [
+                {"id":"A", "x":-20, "y":0, "width":40, "height":20, "is_cluster":false},
+                {"id":"B", "x":160, "y":0, "width":40, "height":20, "is_cluster":false},
+                {"id":"C", "x":75, "y":56, "width":40, "height":20, "is_cluster":false}
+            ],
+            "edges": [
+                {"id":"route", "from":"A", "to":"B", "points":[
+                    {"x":0,"y":0}, {"x":20,"y":0}, {"x":120,"y":0}, {"x":140,"y":0}
+                ]}
+            ],
+            "clusters": [{
+                "id":"G", "x":75, "y":48, "width":64, "height":76,
+                "diff":0, "offset_y":0, "title":"Title", "effective_dir":"LR",
+                "padding":8, "title_margin_top":0, "title_margin_bottom":0,
+                "title_label":{"x":75,"y":title_y,"width":40,"height":20}
+            }]
+        }))
+        .unwrap();
+        layout.edge_owners = crate::flowchart::FlowchartEdgeOwners::from_semantic_indices([0]);
+        layout.route_contract = RouteContract::CanonicalAxis(
+            AxisRoutes {
+                clearance: Default::default(),
+                group_parents: vec![None],
+                struck_group_titles: Default::default(),
+                border_stitches: Vec::new(),
+                nodes: vec![ShapePortProfile::rectangle(40.0, 20.0); 3],
+                routes: vec![Some(RouteTopology {
+                    endpoints: (Endpoint::Node(0), Endpoint::Node(1)),
+                    ports: (Side::Right, Side::Left),
+                    knots: vec![(Axis::Horizontal, KnotKind::Free); 4],
+                    corridor_clearance: 0.0,
+                })],
+                #[cfg(feature = "layout-shoal")]
+                svg_edges: None,
+            }
+            .into(),
+        );
+        let source = format!(
+            "{DAGRE_LINEAR_CONFIG}flowchart LR\nA route@--> B\nsubgraph G[Title]\nC[Inside]\nend\nstyle G fill:none\nlinkStyle 0 stroke-width:3px"
+        );
+        with_layout(&source, Some(layout), false, |request, execution| {
+            let svg = render_flowchart_svg_model(request, execution)?;
+            let doc = roxmltree::Document::parse(svg.as_str()).unwrap();
+            let shaft = doc
+                .descendants()
+                .find(|node| node.attribute("data-et") == Some("edge"))
+                .unwrap();
+            let clip = shaft.attribute("clip-path");
+            assert_eq!(clip.is_some(), expect_cutout, "title center y={title_y}");
+            if let Some(clip) = clip {
+                let id = clip
+                    .strip_prefix("url(#")
+                    .unwrap()
+                    .strip_suffix(')')
+                    .unwrap();
+                assert!(doc.descendants().any(|node| {
+                    node.has_tag_name("clipPath") && node.attribute("id") == Some(id)
+                }));
+                assert!(shaft.attribute("marker-end").is_some());
+            }
+            Ok(())
+        });
+    }
+}

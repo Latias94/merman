@@ -576,9 +576,7 @@ fn obstacle_inventory(
                 feature = "diagram-er",
                 feature = "diagram-state"
             ))]
-            if group.title_struck
-                && let Some(footprint) =
-                    merman_render_core::svg_output::cutout::title_footprint(title)
+            if let Some(footprint) = merman_render_core::svg_output::cutout::title_footprint(title)
             {
                 work.charge_adapter(1)?;
                 title_cutouts

@@ -67,13 +67,8 @@ pub(super) fn applies(ctx: &FlowchartRenderCtx<'_>, services: &FlowchartSvgServi
         .is_some_and(|canvas| canvas.channels()[3] == 0)
 }
 
-pub(super) fn protects_swimlane_titles(ctx: &FlowchartRenderCtx<'_>) -> bool {
-    ctx.swimlane_layout.is_some()
-        && ctx
-            .layout
-            .route_contract
-            .struck_group_titles()
-            .is_some_and(|titles| !titles.is_empty())
+pub(super) fn protects_group_titles(ctx: &FlowchartRenderCtx<'_>) -> bool {
+    ctx.layout.route_contract.is_canonical_axis() && !ctx.layout.clusters.is_empty()
 }
 
 pub(super) fn write_definitions(
@@ -95,17 +90,15 @@ pub(super) fn write_definitions(
     let origin =
         |cached: &FlowchartEdgePathCacheEntry| Vec2::new(cached.origin_x, cached.abs_top_transform);
     let plate = automatic_caption(ctx, Color::TRANSPARENT);
-    let titles = if protects_swimlane_titles(ctx) {
+    let titles = if protects_group_titles(ctx) {
         ctx.layout.clusters
     } else {
         &[]
     };
     ctx.work_meter.charge_emit_work(titles.len())?;
+    // Layout tests centerlines. The final shaft can still reach a title after
+    // rounding, sketching or increasing the stroke width.
     let titles = titles.iter().filter_map(|cluster| {
-        let struck = ctx.layout.route_contract.struck_group_titles()?;
-        if !struck.contains(&cluster.id) {
-            return None;
-        }
         Some(cutout::title_footprint(&cluster.title_label)? + Vec2::new(ctx.tx, ctx.ty))
     });
     let edge_labels = if cuts_edge_labels {
