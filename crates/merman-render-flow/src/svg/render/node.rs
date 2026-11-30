@@ -7,7 +7,7 @@ use crate::node_body::RoughBacking;
 use crate::shapes::FlowchartShape;
 use crate::style::node::label_over_node_fill;
 use merman_render_core::svg_output::timing::RenderTiming;
-use merman_render_core::theme_svg::edge_label_background::literal_fill;
+use merman_render_core::theme_svg::edge_label_background::{adaptive_text_ink, literal_fill};
 
 mod depth;
 pub(in crate::svg) mod geom;
@@ -29,6 +29,7 @@ pub(in crate::svg::render) struct FlowchartNodeRenderCommon<'a> {
     pub theme_style: &'a str,
     pub rough_group_style: &'a str,
     pub rough_backing: Option<RoughBacking<'a>>,
+    pub collapsed_palette_fill: Option<Color>,
     pub fill_color: &'a str,
     pub stroke_color: &'a str,
     pub wrapped_in_a: bool,
@@ -188,6 +189,7 @@ pub(in crate::svg) fn render_node_with_paint(
         .flatten();
     let node_classes = resolved.node_classes;
     let bpmn_classes = crate::bpmn::BpmnShape::resolve(shape).map(|shape| shape.classes());
+    let color_slot = super::super::agentflow::container_color_slot(ctx, node_id);
 
     let empty_classes: &[String] = &[];
     let node_classes_for_wrapper = match shape {
@@ -215,7 +217,7 @@ pub(in crate::svg) fn render_node_with_paint(
             tooltip_enabled,
             tooltip,
             look,
-            color_slot: super::super::agentflow::container_color_slot(ctx, node_id),
+            color_slot,
             canonical_stadium: canonical_shape == Some(FlowchartShape::Stadium),
         },
     );
@@ -236,7 +238,23 @@ pub(in crate::svg) fn render_node_with_paint(
     }
     let native_label_color = selection.native_label_color.as_deref();
     let default_ink = native_label_color.unwrap_or(&ctx.compatibility.node_text_color);
-    let over_fill = label_over_node_fill(canonical_shape);
+    let collapsed_agentflow =
+        canonical_axis && ctx.diagram_type == "agentflow" && shape == "collapsedGroup";
+    let over_fill = collapsed_agentflow || label_over_node_fill(canonical_shape);
+    let collapsed_palette_fill = if collapsed_agentflow
+        && ctx.native.is_none()
+        && compiled_styles.fill.is_none()
+        && !prepared.has_structural_fill
+        && !compiled_styles.resets_paint
+        && compiled_styles.known_fill_opacity == Some(1.0)
+        && ctx.config.get_str("themeCSS").is_none_or(str::is_empty)
+    {
+        color_slot
+            .and_then(|slot| ctx.palette.background_color(slot))
+            .and_then(literal_fill)
+    } else {
+        None
+    };
     let resolved_label_color = match ctx.swimlane_direction {
         Some(_) if !prepared.has_structural_label_foreground => super::cluster::swimlane_label_ink(
             ctx,
@@ -257,6 +275,18 @@ pub(in crate::svg) fn render_node_with_paint(
         )?,
         None if over_fill => prepared
             .authored_fill_label_ink(default_ink)
+            .or_else(|| {
+                let fill = collapsed_palette_fill?;
+                if prepared.has_structural_label_foreground
+                    || compiled_styles.has_source_label_foreground()
+                    || ["themeVariables.nodeTextColor", "themeVariables.textColor"]
+                        .into_iter()
+                        .any(|path| ctx.config.explicit_config_owns_path(path))
+                {
+                    return None;
+                }
+                adaptive_text_ink(fill, literal_fill(default_ink)?)
+            })
             .map(Cow::Borrowed),
         _ => None,
     };
@@ -307,6 +337,7 @@ pub(in crate::svg) fn render_node_with_paint(
         }),
         #[cfg(not(feature = "canonical-edge-paint"))]
         rough_backing: None,
+        collapsed_palette_fill,
         fill_color,
         stroke_color,
         wrapped_in_a,

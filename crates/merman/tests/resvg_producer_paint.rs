@@ -218,6 +218,20 @@ mod palette {
                                 .is_some_and(|paint| { paint.paint() == &color(fill) })),
                         "{theme} {look} {id} fill"
                     );
+                    if theme == "redux-dark-color" {
+                        let text = node
+                            .descendants()
+                            .find(|element| element.has_tag_name("text"))
+                            .unwrap();
+                        assert!(
+                            text.ancestors().take_while(|element| *element != node).any(
+                                |element| element
+                                    .attribute("style")
+                                    .is_some_and(|style| style.contains("#0F172A"))
+                            ),
+                            "{look} {id} label needs dark ink on its light container"
+                        );
+                    }
                 }
             }
         }

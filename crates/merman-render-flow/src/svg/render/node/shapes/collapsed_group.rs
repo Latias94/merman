@@ -2,6 +2,7 @@
 
 use crate::svg::escape_attr;
 use crate::svg::{fmt, fmt_display};
+use merman_render_core::theme_svg::edge_label_background::{adaptive_text_ink, literal_fill};
 
 use super::super::helpers;
 use super::super::roughjs::{
@@ -87,7 +88,22 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
         left,
         width,
         separator_y,
-        border: border.to_owned(),
+        border: common
+            .collapsed_palette_fill
+            .and_then(|fill| {
+                if [
+                    "themeVariables.flowContainerStroke",
+                    "themeVariables.secondaryBorderColor",
+                ]
+                .into_iter()
+                .any(|path| ctx.config.explicit_config_owns_path(path))
+                {
+                    return None;
+                }
+                adaptive_text_ink(fill, literal_fill(border)?)
+            })
+            .unwrap_or(border)
+            .to_owned(),
     };
 
     #[cfg(feature = "canonical-edge-paint")]
