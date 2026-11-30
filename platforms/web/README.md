@@ -310,6 +310,9 @@ Hosts that own parsing themselves must choose one explicit capability:
 - `assertNavigableSvgForDom()` admits Mermaid-compatible anchor navigation while continuing to
   reject external images, styles, filters, scripts, tracking, and automatic resource loads.
 
+Serialize inline stylesheets as escaped text. For a literal less-than sign in CSS, use an XML
+character reference such as `&lt;` or the CSS escape `\3c `.
+
 The validators return opaque, package-instance-bound capabilities. Keep the returned value until
 the real owner document is known. For navigable SVG, call `prepareNavigableSvgForDomMount()` after
 importing the parsed root into that document; for a closed preview, call
