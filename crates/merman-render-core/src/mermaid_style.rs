@@ -35,8 +35,7 @@ impl<'a> ParsedStyleDeclaration<'a> {
         &self.property
     }
 
-    /// Returns the source spelling of the property for compatibility callers that
-    /// must borrow the original declaration instead of allocating a decoded name.
+    /// Returns the property spelling borrowed from the declaration after source normalization.
     pub const fn property_source(&self) -> &'a str {
         self.property_source
     }
@@ -127,13 +126,30 @@ fn parse_style_declaration_with_policy(
     let mut parser = Parser::new(raw);
     let property_start = parser.position();
     let property = parser.expect_ident_cloned().ok()?;
+    let property_source = parser.slice(property_start..parser.position());
+    let (property, property_source) = if policy == CssValuePolicy::MermaidSourceStyle {
+        // Mermaid trims Unicode whitespace next to the declaration colon. CSS tokenization
+        // treats some of those characters as part of the identifier.
+        let trimmed = trim_css_component_source(property_source);
+        if trimmed.len() == property_source.len() {
+            (property, property_source)
+        } else {
+            let mut normalized = Parser::new(trimmed);
+            let property = normalized.expect_ident_cloned().ok()?;
+            if !normalized.is_exhausted() {
+                return None;
+            }
+            (property, trimmed)
+        }
+    } else {
+        (property, property_source)
+    };
     if property == "--"
         || property.eq_ignore_ascii_case("-moz-binding")
         || !property.chars().all(is_xml_1_0_char)
     {
         return None;
     }
-    let property_end = parser.position();
     parser.expect_colon().ok()?;
     let value_start = parser.position();
     let (value_end, analysis, important) =
@@ -144,7 +160,6 @@ fn parse_style_declaration_with_policy(
         return None;
     }
 
-    let property_source = parser.slice(property_start..property_end);
     let property = property.to_string();
     let property = if property.starts_with("--") {
         property
@@ -1841,6 +1856,18 @@ mod tests {
             None
         );
         assert_eq!(parse_style_declaration("fill: red !foo"), None);
+    }
+
+    #[test]
+    fn mermaid_style_trims_property_spacing_before_validating_the_emitted_name() {
+        let declaration = parse_style_declaration("letter-spacing\u{2003}:20px").unwrap();
+        assert_eq!(declaration.property(), "letter-spacing");
+        assert_eq!(declaration.property_css(), "letter-spacing");
+        assert!(parse_style_declaration("-moz-binding\u{2003}:none").is_none());
+
+        let escaped = parse_style_declaration(r"--sample\ :1").unwrap();
+        assert_eq!(escaped.property(), "--sample ");
+        assert_eq!(escaped.property_css(), r"--sample\ ");
     }
 
     #[test]
