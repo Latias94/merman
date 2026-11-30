@@ -78,6 +78,12 @@ impl ArchitectureRoutes {
         &self.canonical.placement
     }
 
+    pub(crate) fn junction_wire_ends(&self, edge_id: &str) -> [bool; 2] {
+        self.wires.get(edge_id).map_or([false; 2], |wires| {
+            wires.points.each_ref().map(|points| !points.is_empty())
+        })
+    }
+
     pub(crate) fn paint_with_borrowed_points<'points>(
         &self,
         edge: &LayoutEdge,

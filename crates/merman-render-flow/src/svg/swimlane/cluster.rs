@@ -51,11 +51,14 @@ pub(in crate::svg) fn render_swimlane_cluster(
             .unwrap_or(&terminal.title_text_style)
             .as_ref();
         let default_ink = ctx.native.map(|native| native.on_emphasis.to_string());
-        let fill = color_slot
-            .and_then(|slot| ctx.palette.background_color(slot))
-            .and_then(literal_fill)
-            .or_else(|| ctx.native.map(|native| native.emphasis))
-            .or_else(|| literal_fill(&terminal.fill));
+        let fill = match terminal.compiled.fill.as_deref() {
+            Some(fill) => literal_fill(fill),
+            None => color_slot
+                .and_then(|slot| ctx.palette.background_color(slot))
+                .and_then(literal_fill)
+                .or_else(|| ctx.native.map(|native| native.emphasis))
+                .or_else(|| literal_fill(&terminal.fill)),
+        };
         swimlane_label_ink(
             ctx,
             &lane.id,

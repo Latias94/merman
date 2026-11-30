@@ -171,6 +171,35 @@ fn sublayers(
             label_counts[rank as usize] = label_place::MAX_LABELS_IN_GAP;
         }
     }
+    let busy = if let Some(policy) = &inline
+        && graph.direction.axis() == crate::Axis::Horizontal
+        && policy.reversed.contains(&true)
+    {
+        // A caption shares an already occupied channel when a feedback run and another
+        // through edge both span the gap. Reserve a label tier before ordering that channel.
+        work.charge(occupied.len())?;
+        let mut changes = filled(occupied.len(), [0i64; 2])?;
+        for (index, edge) in arcs.iter().enumerate() {
+            work.visit(1)?;
+            let [a, b] = [edge.from, edge.to].map(|v| g.rank[v as usize] as usize);
+            if b > a + 1 && !is_deferred(deferred, edge.edge) {
+                let kind = usize::from(policy.reversed[index]);
+                changes[a][kind] += 1;
+                changes[b][kind] -= 1;
+            }
+        }
+        work.charge(changes.len())?;
+        let mut running = [0; 2];
+        let mut busy = reserved(changes.len())?;
+        for [forward, back] in changes {
+            running[0] += forward;
+            running[1] += back;
+            busy.push(running[1] > 0 && running[0] + running[1] > 1);
+        }
+        busy
+    } else {
+        Vec::new()
+    };
     g.inline_labels.clear();
     g.has_parallel_links = false;
     let mut pairs = HashSet::new();
@@ -197,6 +226,7 @@ fn sublayers(
         g.has_parallel_links |= repeated;
         if let Some(size) = spec.label {
             if split[gap]
+                || busy.get(gap).copied().unwrap_or(false)
                 || !inline.as_ref().is_some_and(|policy| {
                     policy.admits(size, spec, graph.direction, index, edge.from)
                 })

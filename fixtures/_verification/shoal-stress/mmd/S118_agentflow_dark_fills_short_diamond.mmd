@@ -1,0 +1,25 @@
+---
+config:
+  layout: shoal
+---
+agentflow-beta TB
+  connector User["User Request"]
+  flow Planner["Agent Planner"]
+    P1["Plan"]@{ shape: input }
+    OK["OK?"]@{ shape: decision }
+    Run["Execute Tools"]@{ shape: tool }
+    flow Verifier["Verification Loop"]
+      Check["Pass?"]@{ shape: decision }
+      Reply["Final Answer"]@{ shape: process }
+    end
+  end
+  User --> P1
+  P1 --> OK
+  OK -->|yes| Run
+  OK -->|no| P1
+  Run --> Check
+  Check -->|retry| Run
+  Check -->|done| Reply
+  style P1 fill:#0f172a,stroke:#38bdf8
+  style Run fill:#1e1b4b,stroke:#818cf8
+  style OK fill:#fef08a,stroke:#ca8a04

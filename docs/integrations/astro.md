@@ -1,13 +1,10 @@
 # Astro host integration
 
-This guide describes unpublished source-branch APIs as of October 26, 2026.
-Use browser, Node, and runtime artifacts built from the same branch. Published
-`0.9.2` does not include these changes; an unchanged package version in a local
-build does not make them released APIs.
-
-This `main` guide uses Mermaid 12.2 and Binding Options JSON version **3**.
-The maintained `release/0.9.x` branch has its own guide and version **2** options.
-Keep each branch's configuration and transport contracts together.
+This guide targets current `main` (Mermaid `12.4.0` and Binding Options JSON version **4**).
+Keep browser, Node, and runtime artifacts built from the same revision.
+The published `0.11.0` release uses Options JSON version **3**; the maintained `release/0.9.x`
+branch keeps its own guide and version **2** options. Keep each branch's configuration and
+transport contracts together.
 
 Use `@mermanjs/web-render` or `@mermanjs/web` inside the browser. Keep the Web
 server-runtime guard: Astro frontmatter, SSR, and SSG use `@mermanjs/node` or the

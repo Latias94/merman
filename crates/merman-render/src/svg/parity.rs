@@ -753,7 +753,7 @@ pub(crate) fn render_native_compact_family_artifact(
 #[inline(never)]
 pub(crate) fn render_architecture_family_artifact(
     artifact: &crate::family::ArchitectureFamilyArtifact,
-    effective_config: &merman_model::presentation::PresentationConfig,
+    metadata: &merman_model::presentation::PresentationMetadata,
     family_execution: FamilyExecutionView<'_>,
     options: &SvgRenderOptions,
     debug: &SvgDebugOptions,
@@ -761,8 +761,8 @@ pub(crate) fn render_architecture_family_artifact(
     // Keep the deep-group Architecture path out of the heterogeneous dispatcher so it fits in
     // the renderer's supported low-stack worker budget.
     let execution = SvgExecution::new(options, debug, family_execution)?;
-    let rooted_svg = architecture::render(artifact, effective_config, &execution);
-    finish_family_svg(rooted_svg, &execution, effective_config)
+    let rooted_svg = architecture::render(artifact, metadata, &execution);
+    finish_family_svg(rooted_svg, &execution, &metadata.effective_config)
 }
 
 fn finish_family_svg(
@@ -861,7 +861,7 @@ fn render_builtin_family_artifact_raw(
             any(feature = "layout-cytoscape", feature = "layout-shoal")
         ))]
         BuiltinFamilyArtifact::Architecture(artifact) => {
-            architecture::render(artifact, effective_config, options)
+            architecture::render(artifact, metadata, options)
         }
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
         BuiltinFamilyArtifact::Flowchart(artifact) => {
@@ -892,7 +892,9 @@ fn render_builtin_family_artifact_raw(
         ),
         #[cfg(feature = "diagram-wardley")]
         BuiltinFamilyArtifact::Wardley(artifact) => {
-            use merman_render_charts::wardley::{WardleySvgContext, render_wardley_svg};
+            use merman_render_charts::wardley::{
+                WardleySvgContext, render_wardley_svg_with_measured_text,
+            };
 
             let diagram_id = options.diagram_id_or("wardley");
             let context = WardleySvgContext {
@@ -901,11 +903,16 @@ fn render_builtin_family_artifact_raw(
                 work_meter: options.work_meter(),
                 has_host_canvas: options.family.session().canvas_background().is_some(),
             };
-            render_wardley_svg(
+            let layout_measurer = options
+                .family
+                .session()
+                .controlled_text_measurer(TextMeasurementPhase::Layout, OperationPhase::Emit);
+            render_wardley_svg_with_measured_text(
                 artifact.pair().layout(),
                 artifact.pair().semantic(),
                 artifact.style(),
                 &context,
+                &layout_measurer,
             )
         }
         #[cfg(feature = "diagram-railroad")]

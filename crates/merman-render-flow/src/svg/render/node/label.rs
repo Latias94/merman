@@ -11,6 +11,7 @@ use crate::svg::{escape_attr_display, fmt_display};
 use crate::svg::{
     write_flowchart_svg_label_plan_with_style, write_flowchart_svg_text_markdown_wrapped_with_style,
 };
+use crate::svg_label::{FlowchartSvgLabelRenderPlan, FlowchartSvgWrapping};
 
 pub(super) struct FlowchartNodeLabelEmissionPlan<'a> {
     source_text_style: &'a merman_render_core::text::TextStyle,
@@ -171,20 +172,24 @@ fn render_flowchart_node_label_with_wrapper(
         .svg_label_sidecar
         .and_then(|sidecar| sidecar.node_owner(common.node_id, ctx.swimlane_direction.is_some()));
     let prepared_svg_label = (!ctx.node_html_labels && label.label_type != "markdown").then(|| {
-        crate::svg_label::FlowchartSvgLabelRenderPlan::new(
+        let wrapping = FlowchartSvgWrapping::for_node(
+            common.canonical_axis
+                && ctx.swimlane_layout.is_none()
+                && !ctx.subgraphs_by_id.contains_key(common.node_id)
+                && ctx
+                    .nodes_by_id
+                    .get(common.node_id)
+                    .is_some_and(|node| !node.is_subgraph_anchor()),
+            common.shape,
+        );
+        FlowchartSvgLabelRenderPlan::new_with_wrapping(
             ctx.svg_label_sidecar,
             owner,
             label.text,
             ctx.measurer,
             node_text_style,
             Some(wrapping_width),
-            true,
-            crate::node_geometry::flowchart_node_svg_width_mode(
-                label.text,
-                label.label_type,
-                ctx.node_wrap_mode,
-                common.shape,
-            ),
+            wrapping,
         )
     });
     let mut label_dy = label.dy;

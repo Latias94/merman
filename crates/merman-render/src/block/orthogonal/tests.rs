@@ -44,6 +44,134 @@ fn wall_search_checks_halos_and_appended_fallbacks() {
     assert!(!clear(&walls, 1.0, &mut work));
 }
 
+#[test]
+fn block_grid_detours_keep_long_parallel_shafts_apart() {
+    let source = include_str!(
+        "../../../../../fixtures/_verification/shoal-stress/mmd/P10_block_6x6_24e.mmd"
+    );
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let (model, mut layout, typography, _) =
+        placed_with_spacing(source, Some(studio.family("block")), true);
+    let meter = Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    ));
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    assert_eq!(routes.len(), 26);
+    assert!(routes.iter().all(Option::is_some));
+    let tracks = |id: &str| {
+        let index = model.edges.iter().position(|edge| edge.id == id).unwrap();
+        BezPath::from_svg(&routes[index].as_ref().unwrap().path)
+            .unwrap()
+            .segments()
+            .filter_map(|segment| {
+                let PathSeg::Line(line) = segment else {
+                    return None;
+                };
+                (line.p0.y == line.p1.y).then_some((
+                    line.p0.y,
+                    line.p0.x.min(line.p1.x),
+                    line.p0.x.max(line.p1.x),
+                ))
+            })
+            .collect::<Vec<_>>()
+    };
+    for [a, b] in [
+        ["1-B1_1-B3_3", "1-B1_5-B3_2"],
+        ["1-B2_3-B4_4", "1-B2_5-B4_2"],
+    ] {
+        let first = tracks(a);
+        let second = tracks(b);
+        let gaps: Vec<_> = first
+            .iter()
+            .flat_map(|&(y, lo, hi)| {
+                second
+                    .iter()
+                    .filter_map(move |&(other_y, other_lo, other_hi)| {
+                        (hi.min(other_hi) - lo.max(other_lo) >= 12.0).then_some((y - other_y).abs())
+                    })
+            })
+            .collect();
+        assert!(!gaps.is_empty(), "{a} and {b} should have opposing tracks");
+        assert!(gaps.iter().all(|&gap| gap >= 6.0), "{a}, {b}: {gaps:?}");
+    }
+}
+
+#[test]
+fn spreading_a_rounded_shaft_keeps_short_coincident_tracks_clear() {
+    let route = |edge: u32, coordinates: &[(f64, f64)]| {
+        let points: Vec<_> = coordinates
+            .iter()
+            .map(|&(x, y)| RoutePoint::new(x, y, Axis::Horizontal))
+            .collect();
+        let terminal = |point: RoutePoint, side| Terminal {
+            contact: point,
+            side,
+            anchor: point,
+            reference: knot_point(point),
+            marker: None,
+            inward: false,
+        };
+        Some(SolvedRequest {
+            request: Request {
+                placement: EdgePlacement {
+                    occurrence: edge as usize,
+                    index: edge as usize,
+                    bodies: [2 * edge, 2 * edge + 1],
+                    enclosing_slot: None,
+                    exterior_composites: [None; 2],
+                },
+                ends: [
+                    terminal(points[0], Side::Right),
+                    terminal(points[points.len() - 1], Side::Left),
+                ],
+                label: None,
+            },
+            points,
+            reserved_shaft: edge != 0,
+        })
+    };
+    let margin = 3.0;
+    let closest_shift = -minimum_pitch(margin);
+    for (radius, short) in [
+        (10.0, [(30.0, closest_shift), (50.0, closest_shift)]),
+        (1.0, [(100.0, -4.0), (100.0, -1.0)]),
+    ] {
+        let mut solved = [
+            route(
+                0,
+                &[
+                    (-20.0, -30.0),
+                    (0.0, -30.0),
+                    (0.0, 0.0),
+                    (100.0, 0.0),
+                    (100.0, 30.0),
+                    (120.0, 30.0),
+                ],
+            ),
+            route(1, &[(20.0, 1.0), (80.0, 1.0)]),
+            route(2, &short),
+        ];
+        let (_, _, _, meter) = placed("block\nA\n");
+        let mut work = OperationLayoutWorkControl::new(meter);
+        separation::separate(
+            &mut solved,
+            &[],
+            (&[], &[]),
+            (RouteStyle::Rounded(radius), margin),
+            &mut work,
+        )
+        .unwrap();
+        let shaft_y = solved[0].as_ref().unwrap().points[2].y;
+        assert_ne!(shaft_y, 0.0, "the long track should move");
+        assert_ne!(
+            shaft_y, closest_shift,
+            "the {radius}px turn meets the short track"
+        );
+    }
+}
+
 fn placed(
     source: &str,
 ) -> (
@@ -778,17 +906,33 @@ fn a_caption_prefers_an_adjacent_seat_that_leaves_a_foreign_shaft_clear() {
         RoutePoint::new(0.0, 0.0, Axis::Horizontal),
         RoutePoint::new(80.0, 0.0, Axis::Horizontal),
     ];
-    let foreign = (1, Rect::new(0.0, 5.0, 80.0, 5.0));
+    let foreign = Wall {
+        rect: Rect::new(0.0, 5.0, 80.0, 5.0),
+        owner: ObstacleOwner::EdgeLabel(1),
+    };
     let label = LayoutLabel {
         x: 40.0,
         y: 0.0,
         width: 24.0,
         height: 16.0,
     };
-    let seat = captions::seat_on_route(&shaft, &label, 0, &[], &[foreign], (2.0, None), &mut work)
-        .unwrap()
-        .unwrap();
-    assert!(!intersects(label_box(&seat).inflate(2.0, 2.0), foreign.1));
+    let foreign_shafts = [foreign];
+    let index = WallSearch::build(&foreign_shafts, &mut work).unwrap();
+    let seat = captions::seat_on_route(
+        &shaft,
+        &label,
+        0,
+        WallSearch::scan(&[]),
+        WallSearch::with_index(&foreign_shafts, &index),
+        (2.0, None),
+        &mut work,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!intersects(
+        label_box(&seat).inflate(2.0, 2.0),
+        foreign.rect
+    ));
     assert_eq!(seat.x, label.x);
     assert!(seat.y < label.y);
 }

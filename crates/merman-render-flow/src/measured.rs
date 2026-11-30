@@ -46,9 +46,10 @@ use crate::{
         flowchart_node_layout_style_with_observer,
     },
     svg_label::{
-        FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder,
+        FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder, FlowchartSvgWrapping,
         measure_flowchart_svg_label_for_layout_with_metrics_and_source_style,
         measure_flowchart_svg_label_for_layout_with_source_style,
+        measure_flowchart_svg_label_for_layout_with_wrapping,
     },
 };
 #[cfg(feature = "layout-shoal")]
@@ -89,6 +90,7 @@ pub struct FlowchartMeasurement<'a> {
     math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
     svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
     edge_style_plan: &'a FlowchartEdgeStylePlan,
+    shoal_svg_node_wrapping: bool,
     pub settings: FlowchartLayoutSettings,
 }
 
@@ -114,8 +116,15 @@ impl<'a> FlowchartMeasurement<'a> {
             math_renderer,
             svg_label_sidecar,
             edge_style_plan,
+            shoal_svg_node_wrapping: false,
             settings,
         }
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub fn with_shoal_svg_node_wrapping(mut self) -> Self {
+        self.shoal_svg_node_wrapping = true;
+        self
     }
 
     fn label_base_style(&self, mode: WrapMode) -> &TextStyle {
@@ -394,12 +403,26 @@ impl<'a> FlowchartMeasurement<'a> {
         observe_style: impl FnMut(&ParsedStyleDeclaration<'_>),
     ) -> Result<MeasuredNode> {
         let raw_label = self.model.node_label_for_render(node).unwrap_or(&node.id);
-        let wrapping_width =
-            bpmn::wrapping_width(node.layout_shape.as_deref(), self.settings.wrapping_width);
+        let shape = node.layout_shape.as_deref().unwrap_or("squareRect");
         let label_type = node.label_type.as_deref().unwrap_or("text");
+        let wrapping = FlowchartSvgWrapping::for_node(
+            self.shoal_svg_node_wrapping
+                && self.settings.node_wrap_mode == WrapMode::SvgLike
+                && label_type != "markdown"
+                && matches!(owner, FlowchartSvgLabelOwner::Node(_))
+                && !node.is_subgraph_anchor(),
+            shape,
+        );
+        let wrapping_width = if wrapping == FlowchartSvgWrapping::Uax14 {
+            // Use the same width floor as SVG emission for the adopted policy.
+            self.settings.wrapping_width.max(1.0)
+        } else {
+            self.settings.wrapping_width
+        };
+        let wrapping_width = bpmn::wrapping_width(node.layout_shape.as_deref(), wrapping_width);
         let look = mermaid_config_diagram_look(self.effective_config);
         let label_dom = FlowchartLabelDom::node(
-            node.layout_shape.as_deref().unwrap_or("squareRect"),
+            shape,
             raw_label,
             label_type,
             self.settings.node_wrap_mode == WrapMode::HtmlLike,
@@ -425,9 +448,9 @@ impl<'a> FlowchartMeasurement<'a> {
             raw_label,
             label_type,
             self.settings.node_wrap_mode,
-            node.layout_shape.as_deref().unwrap_or("squareRect"),
+            shape,
         );
-        let mut metrics = measure_flowchart_svg_label_for_layout_with_source_style(
+        let mut metrics = measure_flowchart_svg_label_for_layout_with_wrapping(
             self.svg_label_sidecar,
             Some(owner),
             Some(node.id.as_str()),
@@ -443,6 +466,7 @@ impl<'a> FlowchartMeasurement<'a> {
             },
             Some(&node_text_style),
             svg_width_mode,
+            wrapping,
         );
         if self.settings.node_wrap_mode == WrapMode::HtmlLike && self.settings.edge_html_labels {
             flowchart_apply_html_node_class_box_metrics(

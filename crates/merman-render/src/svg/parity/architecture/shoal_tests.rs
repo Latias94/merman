@@ -7,8 +7,8 @@ use std::str::FromStr;
 use crate::environment::RenderEnvironment;
 use crate::model::{ArchitectureDiagramLayout, LayoutPoint};
 use crate::svg::SvgRenderOptions;
-use crate::theme::{NativeTheme, ThemeCompiler};
-use crate::{LayoutOptions, family};
+use crate::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+use crate::{LayoutAdaptation, LayoutOptions, family};
 
 fn render(source: &str) -> (ArchitectureDiagramLayout, String) {
     render_with_theme(source, None)
@@ -28,6 +28,14 @@ fn render_configured(
     source: &str,
     theme: Option<NativeTheme>,
 ) -> (ArchitectureDiagramLayout, String) {
+    render_with_options(source, theme, &LayoutOptions::headless_svg_defaults())
+}
+
+fn render_with_options(
+    source: &str,
+    theme: Option<NativeTheme>,
+    options: &LayoutOptions,
+) -> (ArchitectureDiagramLayout, String) {
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()
@@ -39,8 +47,7 @@ fn render_configured(
         None => environment.begin_session(),
     }
     .unwrap();
-    let artifact =
-        family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session).unwrap();
+    let artifact = family::prepare(&parsed, options, session).unwrap();
     let json = artifact.layout_json().unwrap();
     let layout = serde_json::from_value(json["layout"]["ArchitectureDiagram"].clone()).unwrap();
     let svg = artifact
@@ -228,16 +235,147 @@ a:T -- T:b
 }
 
 #[test]
-fn architecture_shoal_renders_a_title_without_services() {
-    let (_, svg) = render("architecture-beta\ntitle Service map\n");
-    let doc = Document::parse(&svg).unwrap();
-    let root = doc.root_element();
-    assert!(
-        root.children()
-            .any(|node| { node.has_tag_name("text") && node.text() == Some("Service map") })
+fn architecture_shoal_fit_width_wraps_body_and_frontmatter_titles() {
+    let title = "Public gateway and the internal service network from the client & the load \
+                 balancer to the regional data store and its asynchronous workers";
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_container_size(320.0, 600.0)
+        .with_adaptation(LayoutAdaptation::FitWidth);
+    for (frontmatter, body) in [
+        (None, Some(title)),
+        (Some(title), None),
+        (Some("Alternate title from YAML"), Some(title)),
+    ] {
+        let frontmatter = frontmatter.map_or_else(String::new, |text| format!("title: '{text}'\n"));
+        let body = body.map_or_else(String::new, |text| format!("title {text}\n"));
+        let source = format!(
+            "---\n{frontmatter}config:\n  layout: shoal\n  architecture: {{padding: 40}}\n---\n\
+             architecture-beta\n{body}accTitle: System overview\n\
+             accDescr: Routes into the network\nservice api(server)[API]\n"
+        );
+        let (_, svg) = render_with_options(&source, None, &options);
+        let doc = Document::parse(&svg).unwrap();
+        let root = doc.root_element();
+        let mut headings = root
+            .children()
+            .filter(|node| node.attribute("class") == Some("architectureDiagramTitleText"));
+        let heading = headings.next().expect("visible diagram title");
+        assert!(headings.next().is_none());
+        assert_eq!(heading.attribute("text-anchor"), Some("middle"));
+        let rows: Vec<_> = heading
+            .children()
+            .filter(|row| row.has_tag_name("tspan"))
+            .collect();
+        assert!(rows.len() > 1, "title should wrap at the requested width");
+        let row_text: Vec<_> = rows.iter().map(|row| row.text().unwrap()).collect();
+        assert_eq!(row_text.join(" "), title);
+
+        let view_box: svgtypes::ViewBox = root.attribute("viewBox").unwrap().parse().unwrap();
+        assert!(view_box.w <= 320.0 + 1e-6, "{view_box:?}");
+        assert!((number(heading, "x") - view_box.x - view_box.w / 2.0).abs() < 1e-6);
+        for row in &rows {
+            assert_eq!(row.attribute("x"), heading.attribute("x"));
+            assert_eq!(row.attribute("lengthAdjust"), Some("spacingAndGlyphs"));
+            assert!(number(*row, "textLength") <= 240.0 + 1e-6);
+            assert!(number(*row, "y") > view_box.y);
+        }
+        assert!(
+            rows.windows(2)
+                .all(|pair| number(pair[0], "y") < number(pair[1], "y"))
+        );
+        for (tag, attribute, expected) in [
+            ("title", "aria-labelledby", "System overview"),
+            ("desc", "aria-describedby", "Routes into the network"),
+        ] {
+            let a11y = root.children().find(|node| node.has_tag_name(tag)).unwrap();
+            assert_eq!(a11y.text(), Some(expected));
+            assert_eq!(root.attribute(attribute), a11y.attribute("id"));
+        }
+    }
+}
+
+#[test]
+fn architecture_shoal_fit_width_reserves_theme_canvas_padding_for_title() {
+    let title = "Public gateway and the internal service network from the client and the load \
+                 balancer to the regional data store and its asynchronous workers";
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_json(
+                br#"{"schema_version":2,"extends":"blueprint","appearances":{"dark":{"canvas":{"padding_px":24}}}}"#,
+                None,
+            )
+            .unwrap(),
     );
-    let view_box: svgtypes::ViewBox = root.attribute("viewBox").unwrap().parse().unwrap();
-    assert!(view_box.w > 0.0 && view_box.h > 0.0);
+    let source = format!(
+        "---\ntitle: '{title}'\nconfig:\n  layout: shoal\n  architecture: {{padding: 40}}\n---\n\
+         architecture-beta\nservice api(server)[API]\n"
+    );
+    for adaptation in [LayoutAdaptation::FitWidth, LayoutAdaptation::None] {
+        let options = LayoutOptions::headless_svg_defaults()
+            .with_container_size(320.0, 600.0)
+            .with_adaptation(adaptation);
+        let (_, svg) = render_with_options(&source, Some(theme.clone()), &options);
+        let doc = Document::parse(&svg).unwrap();
+        let root = doc.root_element();
+        let heading = root
+            .children()
+            .find(|node| node.attribute("class") == Some("architectureDiagramTitleText"))
+            .expect("visible diagram title");
+        if adaptation == LayoutAdaptation::None {
+            assert_eq!(heading.text(), Some(title));
+            assert!(!heading.children().any(|row| row.is_element()));
+            continue;
+        }
+
+        let rows: Vec<_> = heading
+            .children()
+            .filter(|row| row.has_tag_name("tspan"))
+            .collect();
+        assert!(rows.len() > 1);
+        let row_text: Vec<_> = rows.iter().map(|row| row.text().unwrap()).collect();
+        assert_eq!(row_text.join(" "), title);
+        let view_box: svgtypes::ViewBox = root.attribute("viewBox").unwrap().parse().unwrap();
+        let widest = rows
+            .iter()
+            .map(|&row| number(row, "textLength"))
+            .fold(0.0_f64, f64::max);
+        assert!(widest <= 192.0 + 1e-6, "widest title row: {widest}");
+        assert!(view_box.w <= 320.0 + 1e-6, "{view_box:?}");
+        assert!(view_box.w - widest >= 128.0 - 1e-6, "{view_box:?}");
+    }
+}
+
+#[test]
+fn architecture_shoal_renders_a_title_without_services() {
+    for source in [
+        "---\nconfig: {layout: shoal}\n---\narchitecture-beta\ntitle Service < 2 & map\n",
+        "---\ntitle: 'Service < 2 & map'\nconfig: {layout: shoal}\n---\narchitecture-beta\n",
+    ] {
+        let (_, svg) = render_configured(source, None);
+        let doc = Document::parse(&svg).unwrap();
+        let root = doc.root_element();
+        assert!(
+            root.children().any(|node| {
+                node.has_tag_name("text") && node.text() == Some("Service < 2 & map")
+            }),
+            "missing title for {source:?}"
+        );
+        assert!(root.attribute("aria-labelledby").is_none());
+        let view_box: svgtypes::ViewBox = root.attribute("viewBox").unwrap().parse().unwrap();
+        assert!(view_box.w > 0.0 && view_box.h > 0.0);
+    }
+}
+
+#[cfg(feature = "layout-cytoscape")]
+#[test]
+fn architecture_cytoscape_preserves_mermaid_diagram_title_parity() {
+    let source = "architecture-beta\naccTitle: System overview\nservice api(server)[API]\n";
+    let (_, baseline) = render_configured(source, None);
+    let (_, with_titles) = render_configured(
+        &format!("---\ntitle: Frontmatter heading\n---\n{source}title Body heading\n"),
+        None,
+    );
+    assert_eq!(with_titles, baseline);
 }
 
 fn element<'a, 'i>(doc: &'a Document<'i>, kind: &str, id: &str) -> Node<'a, 'i> {
@@ -505,8 +643,8 @@ fn architecture_shoal_shows_four_way_splits_and_marked_elbows() {
     let through = element(&doc, "node", "through");
     let body = junction_body(through);
     assert_eq!(body.attribute("fill-opacity"), Some("0"));
-    let through_center =
-        transform(through) * Point::new(number(body, "width") / 2.0, number(body, "height") / 2.0);
+    assert_eq!((number(body, "width"), number(body, "height")), (0.0, 0.0));
+    let through_center = transform(through) * Point::ORIGIN;
 
     let route = |index| element(&doc, "edge", &format!("edge-{index}"));
     let points: Vec<_> = (0..6).map(|index| contacts(route(index))).collect();
@@ -530,6 +668,88 @@ fn architecture_shoal_shows_four_way_splits_and_marked_elbows() {
     }
     assert!(near(shaft(route(4)).last().unwrap().end(), through_center));
     assert!(near(shaft(route(5))[0].start(), through_center));
+}
+
+#[test]
+fn architecture_shoal_fit_width_turns_a_continuous_point_junction_chain() {
+    let source = "---\nconfig: {layout: shoal}\n---\n\
+        architecture-beta\n\
+        group g1(cloud)[Edge]\n\
+          service e1(internet)[CDN] in g1\n\
+        group g2(server)[Core]\n\
+          service c1(server)[API] in g2\n\
+          junction j1 in g2\n\
+          junction j2 in g2\n\
+          service c2(server)[Worker] in g2\n\
+        group g3(database)[Data]\n\
+          service d1(database)[PG] in g3\n\
+        group g4(disk)[Archive]\n\
+          service a1(disk)[S3] in g4\n\
+        group g5(cloud)[Isolated Ops]\n\
+          service o1(server)[Metrics] in g5\n\
+        e1:R -[https]-> L:c1\n\
+        c1:R -- L:j1\n\
+        j1:R -- L:j2\n\
+        j2:R -- L:c2\n\
+        c2:R -[sql]-> L:d1\n\
+        d1:R -[dump]-> L:a1\n\
+        c1:T -[self]-> R:c1\n";
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Blueprint, None)
+        .unwrap();
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(420.0, 600.0);
+    let (layout, svg) = render_with_options(source, Some(NativeTheme::new(theme)), &options);
+    let doc = Document::parse(&svg).unwrap();
+    let [first, second] = ["j1", "j2"].map(|id| {
+        let node = layout.nodes.iter().find(|node| node.id == id).unwrap();
+        assert_eq!((node.width, node.height), (0.0, 0.0));
+        let junction = element(&doc, "node", id);
+        let body = junction_body(junction);
+        assert!(body.attribute("id").unwrap().ends_with(id));
+        assert_eq!((number(body, "width"), number(body, "height")), (0.0, 0.0));
+        let center = transform(junction) * Point::ORIGIN;
+        assert!(near(center, Point::new(node.x, node.y)));
+        center
+    });
+    assert!(first.y < second.y);
+    let [entry, middle, exit] =
+        ["edge-1", "edge-2", "edge-3"].map(|id| shaft(element(&doc, "edge", id)));
+    assert!(near(middle[0].start(), first));
+    assert!(near(middle.last().unwrap().end(), second));
+    for leg in middle {
+        assert!((leg.p0.x - first.x).abs() < GEOMETRY_EPSILON);
+        assert!((leg.p1.x - first.x).abs() < GEOMETRY_EPSILON);
+        assert!(leg.p0.y < leg.p1.y);
+    }
+    let entry_end = entry.last().unwrap();
+    let exit_start = exit.first().unwrap();
+    assert!(near(entry_end.end(), first) && entry_end.p0.y < first.y);
+    assert!(near(exit_start.start(), second) && exit_start.p1.y > second.y);
+    assert!(entry[0].p1.x > entry[0].p0.x);
+    let exit_end = exit.last().unwrap();
+    assert!(exit_end.p1.x > exit_end.p0.x);
+}
+
+#[test]
+fn architecture_shoal_emits_authored_endpoints_for_painted_junction_wires() {
+    let (_, svg) = render(
+        "architecture-beta\n\
+         group vpc[Production]\n\
+         service gateway(server)[Gateway] in vpc\n\
+         junction bus in vpc\n\
+         service sink(disk)[Archive]\n\
+         gateway:R -[dispatch]-> L:bus\n\
+         bus{group}:R -[replicate]-> L:sink\n",
+    );
+    let doc = Document::parse(&svg).unwrap();
+    let (center, _) = junction_dot(element(&doc, "node", "bus"));
+    let edge = element(&doc, "edge", "edge-1");
+    assert_eq!(edge.attribute("data-source"), Some("bus"));
+    assert_eq!(edge.attribute("data-target"), Some("sink"));
+    assert!(!near(contacts(edge)[0], center));
+    assert!(shaft(edge).iter().any(|leg| near(leg.start(), center)));
 }
 
 #[test]
@@ -851,6 +1071,8 @@ fn architecture_shoal_paints_full_routes_and_true_double_arrow_contacts() {
     );
 
     let group_route = element(&doc, "edge", "edge-1");
+    assert_eq!(group_route.attribute("data-source"), Some("inner"));
+    assert_eq!(group_route.attribute("data-target"), Some("hub"));
     let group_points = contacts(group_route);
     let (center, radius) = junction_dot(hub);
     let left = Point::new(center.x - radius, center.y);

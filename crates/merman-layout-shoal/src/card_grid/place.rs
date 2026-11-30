@@ -224,6 +224,14 @@ fn padding(graph: &Graph, scope: usize, margin: f64) -> Insets {
     padding
 }
 
+fn aspect_target(options: &Options) -> f64 {
+    match options.packing {
+        PackingPolicy::AspectTargeted { target_ratio }
+        | PackingPolicy::BalancedAspect { target_ratio } => target_ratio,
+        _ => 1.6,
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "Each scope uses borrowed placement and demand inputs."
@@ -256,11 +264,7 @@ fn cells(
         widest = widest.max(card.width);
         present[usize::from(item >= graph.nodes.len())] = true;
     }
-    let target = match options.packing {
-        PackingPolicy::AspectTargeted { target_ratio }
-        | PackingPolicy::BalancedAspect { target_ratio } => target_ratio,
-        _ => 1.6,
-    };
+    let target = aspect_target(options);
     let limit = [hints.card_columns, hints.boundary_columns]
         .into_iter()
         .zip(present)
@@ -355,6 +359,25 @@ fn cells(
     ))
 }
 
+fn column_size(
+    cards: &[usize],
+    drawing: &LayoutOutput,
+    row_gap: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<Size> {
+    let mut size = Size {
+        height: cards.len().saturating_sub(1) as f64 * row_gap,
+        ..Size::default()
+    };
+    for &item in cards {
+        work.visit(1)?;
+        let card = rect(drawing, item);
+        size.width = size.width.max(card.width);
+        size.height += card.height;
+    }
+    Ok(size)
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "The scope shares the measured placement inputs across its rows."
@@ -405,8 +428,19 @@ fn scope_cells(
     work.visit(items.len().ilog2() as usize + 1)?;
     let split = items.partition_point(|&item| item < graph.nodes.len());
     let (cards, boundaries) = items.split_at(split);
+    let can_compact = hints.compact_mixed_scopes
+        && hints.preferred == [false; 2]
+        && available.is_infinite()
+        && cards.len() > 1
+        && boundaries.len() == 1;
     let mut local = [Vec::new(), Vec::new()];
     let mut seam = CaptionRoom::default();
+    let mut column_room = if can_compact && !demands.is_empty() {
+        work.charge(cards.len())?;
+        filled(cards.len(), CaptionRoom::default())?
+    } else {
+        Vec::new()
+    };
     for &demand in demands {
         work.visit(1)?;
         let [a, b] = demand.slots;
@@ -419,13 +453,76 @@ fn scope_cells(
                     ..demand
                 },
             )?,
-            _ => seam.include(demand.size.height, demand.size.height),
+            _ => {
+                seam.include(demand.size.height, demand.size.height);
+                // The lower slot is the card. Its column row can share the seam width
+                // with other cards, while parallel captions on that card need extra room.
+                if let Some(room) = column_room.get_mut(a.min(b)) {
+                    room.include(demand.size.width, demand.size.height);
+                }
+            }
         }
     }
     let (cards_size, [mut x, mut y]) = place_rows(cards, &local[0], work)?;
     let (boundary_size, [bx, by]) = place_rows(boundaries, &local[1], work)?;
     let separation = seam.gap(gap.height, margin);
     let offset = cards_size.height + separation;
+    let stacked = Size {
+        width: cards_size.width.max(boundary_size.width),
+        height: offset + boundary_size.height,
+    };
+    // A single column can use the height already occupied by the child boundary.
+    // Keep the separate grids when peer captions need their own card gutters.
+    if can_compact && local[0].is_empty() {
+        let column = column_size(cards, drawing, gap.height, work)?;
+        let mut side_gap = gap.width;
+        for room in column_room {
+            work.visit(1)?;
+            side_gap = side_gap.max(room.gap(gap.width, margin));
+        }
+        let width = column.width + side_gap + boundary_size.width;
+        let height = boundary_size.height;
+        let target = aspect_target(options);
+        if column.height <= height
+            && width * height < stacked.width * stacked.height
+            && width / target < stacked.height.max(stacked.width / target)
+        {
+            let (column, [mut columns, mut rows]) = cells(
+                graph,
+                cards,
+                scope.caption,
+                &[],
+                drawing,
+                gap,
+                margin,
+                available,
+                options,
+                CardGridOptions::with_column_limits(Some(1), None),
+                work,
+            )?;
+            let top = (height - column.height).max(0.0) / 2.0;
+            for &item in cards {
+                work.visit(1)?;
+                item_rect_mut(drawing, item).y += top;
+            }
+            item_rect_mut(drawing, boundaries[0]).x += column.width + side_gap;
+            // Keep the column's row gutters and insert the seam before the outer track.
+            columns[1] = column.width + side_gap / 2.0;
+            push(&mut columns, 0.0)?;
+            let inner_rows = rows.len() - 1;
+            for track in &mut rows[1..inner_rows] {
+                work.visit(1)?;
+                *track += top;
+            }
+            return Ok((
+                Size {
+                    width,
+                    height: height.max(column.height),
+                },
+                [columns, rows],
+            ));
+        }
+    }
     for &item in boundaries {
         work.visit(1)?;
         item_rect_mut(drawing, item).y += offset;
@@ -450,13 +547,7 @@ fn scope_cells(
     y.push(cards_size.height + separation / 2.0);
     y.extend(by[1..by.len() - 1].iter().map(|track| track + offset));
     y.push(0.0);
-    Ok((
-        Size {
-            width: cards_size.width.max(boundary_size.width),
-            height: offset + boundary_size.height,
-        },
-        [x, y],
-    ))
+    Ok((stacked, [x, y]))
 }
 
 fn widths(

@@ -115,6 +115,23 @@ pub fn html_break_spaces_segments_with_metadata_and_checkpoints<'a, E>(
     text: &'a str,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Vec<HtmlBreakSegment<'a>>, E> {
+    break_segments_with_metadata_and_checkpoints(text, true, checkpoint)
+}
+
+#[cfg(feature = "svg-output")]
+pub(super) fn svg_break_segments_with_checkpoints<'a, E>(
+    text: &'a str,
+    checkpoint: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Vec<HtmlBreakSegment<'a>>, E> {
+    // A collapsed SVG space still participates in the Unicode punctuation rules.
+    break_segments_with_metadata_and_checkpoints(text, false, checkpoint)
+}
+
+fn break_segments_with_metadata_and_checkpoints<'a, E>(
+    text: &'a str,
+    break_spaces: bool,
+    checkpoint: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Vec<HtmlBreakSegment<'a>>, E> {
     checkpoint()?;
     if text.is_empty() {
         return Ok(vec![HtmlBreakSegment {
@@ -154,11 +171,12 @@ pub fn html_break_spaces_segments_with_metadata_and_checkpoints<'a, E>(
             }
             unicode_linebreak::BreakOpportunity::Allowed => HtmlBreakKind::Ordinary,
         };
-        push_break_spaces_segments(
+        push_break_segments(
             text,
             segment_start,
             segment_end,
             end,
+            break_spaces,
             &mut segments,
             input.checkpoint,
         )?;
@@ -173,11 +191,12 @@ pub fn html_break_spaces_segments_with_metadata_and_checkpoints<'a, E>(
     // UAX #14 emits a mandatory opportunity at the end of non-empty text. Keep the remainder as
     // a defensive fallback in case the dependency changes that iterator contract.
     if segment_start < text.len() {
-        push_break_spaces_segments(
+        push_break_segments(
             text,
             segment_start,
             text.len(),
             HtmlBreakKind::Mandatory,
+            break_spaces,
             &mut segments,
             input.checkpoint,
         )?;
@@ -230,11 +249,12 @@ pub fn html_has_soft_break_opportunity(text: &str) -> bool {
     html_break_spaces_segments(text).len() > 1
 }
 
-fn push_break_spaces_segments<'a, E>(
+fn push_break_segments<'a, E>(
     text: &'a str,
     start: usize,
     end: usize,
     end_kind: HtmlBreakKind,
+    break_spaces: bool,
     segments: &mut Vec<HtmlBreakSegment<'a>>,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
@@ -258,7 +278,7 @@ fn push_break_spaces_segments<'a, E>(
                 .as_bytes()
                 .get(part_end)
                 .is_some_and(u8::is_ascii_digit);
-        if ch != ' ' && !numeric_hyphen {
+        if !(break_spaces && ch == ' ' || numeric_hyphen) {
             continue;
         }
         segments.push(HtmlBreakSegment {

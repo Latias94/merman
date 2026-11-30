@@ -249,6 +249,22 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
     if prepared_theme.native.is_some() {
         palette = palette.without_theme_colors();
     }
+    let synthetic_lane_color_slot = if palette.color_count() > 0 && !swimlane_lanes_by_id.is_empty()
+    {
+        let work = services.work_meter;
+        work.charge_work(swimlane_lanes_by_id.len(), work_phase)?;
+        if swimlane_lanes_by_id
+            .keys()
+            .any(|id| !subgraphs_by_id.contains_key(id))
+        {
+            work.charge_work(model.subgraphs.len(), work_phase)?;
+            crate::cluster_shell::swimlane::synthetic_swimlane_color_slot(model, &palette)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut ctx = FlowchartRenderCtx {
         prepared_nodes,
         edge_slots,
@@ -264,6 +280,7 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         canvas: render::cluster::resolve_canvas_color(effective_config, services),
         container_label_layers: std::cell::OnceCell::new(),
         palette,
+        synthetic_lane_color_slot,
         hand_drawn_seed,
         work_meter: services.work_meter,
         work_phase,

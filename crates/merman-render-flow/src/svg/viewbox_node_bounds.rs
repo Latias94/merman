@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::node_body::document_shapes::generate_full_sine_wave_points;
+use crate::node_geometry::fork_join_bar;
 use crate::svg::path_bounds::{SvgPathBounds, svg_path_bounds_from_rough_ops};
 use crate::svg::types::CurlyBracePaint;
 
@@ -436,20 +437,12 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                     }
                 }
 
-                // Mermaid `forkJoin.ts` inflates Dagre dimensions but the rendered bar
-                // remains `70x10` (or `10x70` for LR).
                 if matches!(shape, "fork" | "join") {
-                    if n.width >= n.height {
-                        left_hw = 35.0;
-                        right_hw = 35.0;
-                        top_hh = 5.0;
-                        bottom_hh = 5.0;
-                    } else {
-                        left_hw = 5.0;
-                        right_hw = 5.0;
-                        top_hh = 35.0;
-                        bottom_hh = 35.0;
-                    }
+                    let bar = fork_join_bar(n.width, n.height);
+                    left_hw = -bar.x0;
+                    right_hw = bar.x1;
+                    top_hh = -bar.y0;
+                    bottom_hh = bar.y1;
                 }
 
                 // Root getBBox includes both painted paths and the displaced label;

@@ -1,0 +1,29 @@
+---
+config:
+  layout: shoal
+---
+C4Deployment
+  Person(u1, "Trader", "Web client")
+  Person(u2, "Auditor", "Compliance UI")
+  Deployment_Node(aws, "AWS us-east-1", "Cloud Region") {
+    Deployment_Node(vpc, "Production VPC", "10.0.0.0/16") {
+      Deployment_Node(k8s, "EKS Cluster", "Kubernetes") {
+        Container(gw, "API Gateway", "Envoy", "Ingress")
+        Container(ord, "Order Engine", "Rust", "Matching")
+        Container(pay, "Payment Hub", "Go", "PSP")
+      }
+      ContainerDb(db, "Ledger DB", "Postgres", "ACID")
+      ContainerDb(cache, "Session Cache", "Redis", "Hot")
+      ContainerQueue(kf, "Event Bus", "Kafka", "Stream")
+    }
+  }
+  Rel(u1, gw, "Submits orders", "HTTPS")
+  Rel(u2, ord, "Inspects fills", "gRPC")
+  Rel(gw, pay, "Direct webhook skip", "HTTPS")
+  Rel(gw, ord, "Routes order", "gRPC")
+  Rel(ord, pay, "Captures funds", "gRPC")
+  Rel(ord, cache, "Checks limits", "RESP3")
+  Rel(gw, db, "Reads config", "SQL")
+  Rel(pay, kf, "Publishes events", "Kafka")
+  UpdateElementStyle(k8s, $bgColor="#1e293b", $fontColor="#f8fafc", $borderColor="#64748b")
+  UpdateRelStyle(gw, pay, $offsetX="-40", $offsetY="-20")

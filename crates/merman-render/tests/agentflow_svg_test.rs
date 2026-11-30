@@ -1223,3 +1223,81 @@ fn agentflow_native_palette_follows_kind_and_preserves_source_fill() {
         }
     }
 }
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_agentflow_adapts_html_and_svg_label_ink_to_authored_fills() {
+    let source = r#"agentflow-beta TB
+P1[Plan]@{ shape: input }
+Input[Other Input]@{ shape: input }
+Run[Execute Tools]@{ shape: tool }
+Tool[Other Tool]@{ shape: tool }
+OK[OK?]@{ shape: decision }
+Check[Pass?]@{ shape: decision }
+Pinned[Custom Ink]@{ shape: tool }
+P1 --> Run --> OK --> Check --> Pinned --> Input --> Tool
+style P1 fill:#0f172a,stroke:#38bdf8
+style OK fill:#fef08a,stroke:#ca8a04
+classDef bright fill:#fef08a
+classDef dark fill:#1e1b4b,stroke:#818cf8
+classDef custom fill:#1e1b4b,color:#64748b
+class P1 bright
+class Run dark
+class Pinned custom
+"#;
+    let theme = agentflow_native_theme();
+    for backend in [
+        "shoal",
+        #[cfg(feature = "layout-dagre")]
+        "dagre",
+        #[cfg(feature = "layout-elk")]
+        "elk",
+    ] {
+        for html in [true, false] {
+            let svg = render_agentflow_with_theme(
+                source,
+                theme.clone(),
+                json!({"layout": backend, "look": "neo", "htmlLabels": html}),
+                RenderEnvironment::deterministic(),
+            );
+            let document = roxmltree::Document::parse(&svg).unwrap();
+            let label_style = |id| {
+                agentflow_element(&document, id, "node")
+                    .descendants()
+                    .find(|element| element.has_tag_name(if html { "span" } else { "text" }))
+                    .unwrap_or_else(|| panic!("{backend}, html={html}: missing label for {id}"))
+                    .attribute("style")
+                    .unwrap_or_default()
+            };
+            let property = if html { "color" } else { "fill" };
+            for (id, control, fill) in [("P1", "Input", "#0f172a"), ("Run", "Tool", "#1e1b4b")] {
+                assert!(
+                    agentflow_element(&document, id, "node")
+                        .descendants()
+                        .filter(|element| element.has_tag_name("polygon"))
+                        .any(|element| element
+                            .attribute("style")
+                            .unwrap_or_default()
+                            .contains(&format!("fill:{fill} !important")))
+                );
+                if backend == "shoal" {
+                    assert!(label_style(id).contains(&format!("{property}:#FFFFFF !important")));
+                } else {
+                    assert_eq!(
+                        label_style(id),
+                        label_style(control),
+                        "{backend}, html={html}: {id}"
+                    );
+                }
+            }
+            assert_eq!(
+                label_style("OK"),
+                label_style("Check"),
+                "{backend}, html={html}"
+            );
+            if backend == "shoal" {
+                assert!(label_style("Pinned").contains(&format!("{property}:#64748b !important")));
+            }
+        }
+    }
+}

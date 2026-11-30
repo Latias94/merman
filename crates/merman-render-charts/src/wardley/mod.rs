@@ -30,7 +30,7 @@ pub use model::{
     WardleyPointLayout, WardleyRectLayout, WardleyRotationLayout, WardleySourceOverlayLayout,
     WardleyStageLayout, WardleyTextAnchor, WardleyTextLayout, WardleyTrendLayout,
 };
-pub use svg::{WardleySvgContext, render_wardley_svg};
+pub use svg::{WardleySvgContext, render_wardley_svg, render_wardley_svg_with_measured_text};
 pub use theme::WardleyStyle;
 
 /// Binds the effective Wardley styles and prepares the matching layout for this operation.

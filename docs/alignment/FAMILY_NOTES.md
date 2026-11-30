@@ -40,10 +40,11 @@ a seed makes a reference reproducible without proving pixel identity with an arb
 Architecture labels lack shared `data-id` attributes, so semantic-label admission uses the direct
 owning edge group and path, rejects ambiguous repeated text, and requires exact label geometry.
 
-Shoal draws the authored diagram title above the final drawing bounds, including exterior edge
-ink. The single-line title uses the measured width in SVG and extends the root viewport.
-Accessible titles and descriptions retain their own SVG nodes. Mermaid-compatible Architecture
-follows the upstream accessibility DOM.
+Shoal draws the visible diagram title above the final drawing bounds, including exterior edge
+ink. A body title takes precedence over the frontmatter title. Fit-width output wraps the title
+within the request after reserving both Architecture and Theme v2 canvas padding. SVG preserves
+the measured line widths. Accessible titles and descriptions retain their own SVG nodes.
+Mermaid-compatible Architecture follows the upstream accessibility DOM.
 
 `normalized` in an Architecture fixture name records import provenance, not a separate grammar
 mode or a parser-only exemption. Historical Mermaid 11.12.3 CLI rejections do not classify the
@@ -718,7 +719,7 @@ still normalize to an empty value; `parseFloat` then yields compatibility JSON `
 conversion never widens the CSV grammar. Field normalization occurs once at its lexical owner.
 Owners: [value ingestion tests](../../crates/merman-core/tests/sankey_value_ingestion_parity_test.rs).
 
-Owners: [palette](../../crates/merman-render/src/sankey/theme.rs) and
+Owners: [palette](../../crates/merman-render-charts/src/sankey/theme.rs) and
 [SVG tests](../../crates/merman-render/tests/sankey_svg_test.rs).
 
 ## Timeline
@@ -770,6 +771,9 @@ Numeric ticket, icon and assignee metadata use binary64 rounding and JavaScript 
 Ticket truthiness is evaluated before conversion, so numeric zero is absent and quoted `"0"`
 is retained. Raw metadata keeps its authored JSON values; prepared ticket text and links consume
 the converted ticket string.
+
+Native SVG labels retain explicit empty rows at XHTML breaks and wrap at HTML collapsible
+whitespace. A nonbreaking space remains part of its word.
 
 Owners: [parser](../../crates/merman-core-structured/src/kanban.rs) and
 [parser/render regressions](../../crates/merman-render/tests/kanban_parser_parity_test.rs).
@@ -931,6 +935,8 @@ invisible actor footer. A visible self-destruction footer sits below the return 
 v2 diagram titles use centered measured lines above the actor row in Full and Compact SVG.
 Native participants also reserve measured spans for non-adjacent messages and shared notes.
 Self-message labels reserve both adjacent gaps, including the loop's reach on the return side.
+When unused participants are hidden, a single-participant note reserves its painted width
+toward the nearest visible participant on each side that it occupies.
 
 Participant `properties.icon` fragment references follow the selected output security mode.
 Strict-like SVG omits the icon nodes that Mermaid's final sanitizer removes; loose parity SVG
@@ -1107,8 +1113,9 @@ The legend uses the same text-length and bbox measurements and stable numbering 
 positioned box. Native layout tries nearby positions for automatic component and link labels
 against measured labels and symbols. Explicit offsets, anchor and note positions, and coordinate
 projection still follow the source. The native SVG viewBox expands around measured text and the
-legend when needed. Crowded maps may retain overlaps where local placement is exhausted, and
-CSS-dependent font sizes and browser-specific text bounds can limit measurement accuracy.
+legend when needed. Text next to the expanded viewport edge keeps its measured width through
+SVG `textLength` when the painting font differs. Crowded maps may retain overlaps where local
+placement is exhausted, and CSS-dependent font sizes can limit measurement accuracy.
 
 Annotation numbers retain the grammar's binary64 conversion instead of saturating to `u64`.
 Point and annotation-box labels use JavaScript Number text, and numeric box sorting remains stable

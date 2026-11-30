@@ -24,6 +24,7 @@ use hierarchy::Hierarchy;
 use solve::Frame;
 use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 struct Pass<'a> {
     graph: &'a Graph,
@@ -34,6 +35,7 @@ struct Pass<'a> {
     ports: &'a [Option<f64>],
     ordered_by_editor: bool,
     lane_order_cache: Option<&'a RefCell<OrderCache>>,
+    leaf_order: Option<&'a RefCell<solve::LeafOrder>>,
 }
 
 fn item_index(graph: &Graph, item: Endpoint) -> usize {
@@ -366,18 +368,26 @@ impl Frames {
         drawing: &mut Drawing,
         width_limit: f64,
         (first, independent): (&Pass<'_>, &Pass<'_>),
-        proxy_crossings: Option<u64>,
+        (proxy_crossings, independent_first): (Option<u64>, bool),
         expanded: &mut Expanded,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        let mut baseline = first;
+        let (mut baseline, alternate) = if independent_first {
+            (independent, first)
+        } else {
+            (first, independent)
+        };
         let crossings = drawing.output.stats.routed_crossings;
-        if proxy_crossings
-            .is_some_and(|proxy| crossings > proxy.saturating_add(proxy / 2).saturating_add(4))
+        if let Some(trigger) =
+            proxy_crossings.map(|proxy| proxy.saturating_add(proxy / 2).saturating_add(4))
+            && (independent_first || crossings > trigger)
         {
+            let started = work.completed();
+            // The trigger decides when to try another order. Only the measured
+            // score of the current drawing determines whether it can replace it.
             let alternative = self.consider(
-                independent,
-                first,
+                alternate,
+                baseline,
                 expanded,
                 (crossings, width_limit),
                 work,
@@ -385,11 +395,13 @@ impl Frames {
             )?;
             if let Some(alternative) = alternative {
                 *drawing = alternative;
-                baseline = independent;
+                baseline = alternate;
+                work.retain_trial_room_after_progress(started);
             }
         }
         let mut port_keys: Option<Vec<Option<f64>>> = None;
         for _ in 0..first.hierarchy.depth.min(4) {
+            let started = work.completed();
             let crossings = drawing.output.stats.routed_crossings;
             if crossings == 0 {
                 break;
@@ -413,6 +425,7 @@ impl Frames {
                 if let Some(alternative) = alternative {
                     *drawing = alternative;
                     port_keys = outer;
+                    work.retain_trial_room_after_progress(started);
                     continue;
                 }
             }
@@ -437,6 +450,8 @@ pub(super) struct Topology {
     sides: Vec<Side>,
     root_returns: Option<Vec<bool>>,
     lane_order_cache: RefCell<OrderCache>,
+    leaf_order: RefCell<solve::LeafOrder>,
+    ordinal_order: RefCell<Option<(Options, OrderedHints)>>,
 }
 
 impl Topology {
@@ -448,7 +463,51 @@ impl Topology {
             sides,
             root_returns,
             lane_order_cache: RefCell::default(),
+            leaf_order: RefCell::default(),
+            ordinal_order: RefCell::new(None),
         })
+    }
+
+    fn order(
+        &self,
+        graph: &Graph,
+        options: &Options,
+        expanded: &mut Expanded,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<OrderedHints> {
+        let mut order_options = *options;
+        let ordinal = self.root_returns.is_some();
+        if ordinal {
+            // The ordinal proxy uses measured boxes and contacts without solving coordinates.
+            // Its nodes and edges survive a width retry, which changes only group padding
+            // and these two spacing values. The direction change creates a new topology.
+            order_options.spacing.node = 0.0;
+            order_options.spacing.rank = 0.0;
+            if let Some((options, hints)) = self.ordinal_order.borrow().as_ref()
+                && *options == order_options
+            {
+                work.check()?;
+                return Ok(hints.clone());
+            }
+        }
+        let (hints, by_editor) = work.capture_editor_choice(|work| {
+            pre_order::ordered(
+                graph,
+                &self.hierarchy,
+                &order_options,
+                (&self.sides, self.root_returns.as_deref()),
+                expanded,
+                work,
+            )
+        })?;
+        let result = OrderedHints {
+            hints: hints.map(Rc::new),
+            by_editor,
+        };
+        if ordinal {
+            *self.ordinal_order.borrow_mut() = Some((order_options, result.clone()));
+        }
+        Ok(result)
     }
 }
 
@@ -463,10 +522,16 @@ pub(super) fn run(
         .finish(graph, options, &topology, expanded, work)
 }
 
+#[derive(Clone, Default)]
+struct OrderedHints {
+    hints: Option<Rc<pre_order::Hints>>,
+    by_editor: bool,
+}
+
 struct InitialOrder {
     refine_ports: bool,
-    ordered: Option<pre_order::Hints>,
-    ordered_by_editor: bool,
+    independent_first: bool,
+    ordered: OrderedHints,
     no_keys: Vec<Option<f64>>,
     no_hints: Vec<Option<f64>>,
 }
@@ -487,14 +552,45 @@ impl InitialOrder {
             ports: &self.no_hints,
             ordered_by_editor: false,
             lane_order_cache: Some(&topology.lane_order_cache),
+            leaf_order: (topology.hierarchy.lanes.is_none()
+                && matches!(options.width_policy, WidthPolicy::FitWidth { .. }))
+            .then_some(&topology.leaf_order),
         };
+        let hints = self.ordered.hints.as_deref();
         let first = Pass {
-            items: self.ordered.as_ref().map_or(&self.no_keys, |h| &h.items),
-            ports: self.ordered.as_ref().map_or(&self.no_hints, |h| &h.ports),
-            ordered_by_editor: self.ordered.is_some() && self.ordered_by_editor,
+            items: hints.map_or(&self.no_keys, |h| &h.items),
+            ports: hints.map_or(&self.no_hints, |h| &h.ports),
+            ordered_by_editor: hints.is_some() && self.ordered.by_editor,
             ..independent
         };
         (first, independent)
+    }
+}
+
+pub(super) struct WidthProof {
+    pub(super) bound: f64,
+    order: InitialOrder,
+    solve_work: usize,
+}
+
+impl WidthProof {
+    pub(super) fn resume(
+        self,
+        graph: &Graph,
+        options: &Options,
+        topology: &Topology,
+        expanded: &mut Expanded,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Prepared> {
+        Prepared::draw_ordered(
+            graph,
+            options,
+            topology,
+            expanded,
+            self.order,
+            (self.solve_work, false),
+            work,
+        )
     }
 }
 
@@ -514,6 +610,27 @@ impl Prepared {
         expanded: &mut Expanded,
         work: &mut Work<'_>,
     ) -> LayoutResult<Self> {
+        Ok(
+            Self::draw_wide(graph, options, topology, expanded, None, work)?
+                .ok()
+                .expect("unbounded solve finishes"),
+        )
+    }
+
+    pub(super) fn can_prove_width(graph: &Graph, options: &Options, topology: &Topology) -> bool {
+        topology.root_returns.is_some()
+            && graph.direction.axis() == crate::Axis::Vertical
+            && options.routing != RoutingStyle::Orthogonal
+    }
+
+    pub(super) fn draw_wide(
+        graph: &Graph,
+        options: &Options,
+        topology: &Topology,
+        expanded: &mut Expanded,
+        limit: Option<f64>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Result<Self, WidthProof>> {
         work.finish()?;
         let started = work.completed();
         let hierarchy = &topology.hierarchy;
@@ -524,19 +641,10 @@ impl Prepared {
                 .len()
                 .saturating_add(graph.rank_constraints.len())
                 <= options.caps.max_ordered_compound_edges;
-        let (ordered, ordered_by_editor) = if refine_ports {
-            work.capture_editor_choice(|work| {
-                pre_order::ordered(
-                    graph,
-                    hierarchy,
-                    options,
-                    (&topology.sides, topology.root_returns.as_deref()),
-                    expanded,
-                    work,
-                )
-            })?
+        let ordered = if refine_ports {
+            topology.order(graph, options, expanded, work)?
         } else {
-            (None, false)
+            OrderedHints::default()
         };
         let item_count = graph
             .nodes
@@ -548,31 +656,113 @@ impl Prepared {
                 .checked_add(hierarchy.borders.len())
                 .ok_or(WorkError::ArithmeticOverflow)?,
         )?;
+        let independent_first = options.width_policy == WidthPolicy::Natural
+            && topology.root_returns.is_some()
+            && ordered.hints.is_some()
+            && pre_order::has_member_paths(graph, hierarchy, work)?;
         let order = InitialOrder {
             refine_ports,
+            independent_first,
             ordered,
-            ordered_by_editor,
             no_keys: filled(item_count, None)?,
             no_hints: filled(hierarchy.borders.len(), None)?,
         };
-        let mut frames = Frames::new(hierarchy.levels.len())?;
-        let measured_crossings =
-            options.routing == RoutingStyle::Orthogonal && options.global_orthogonal;
-        let drawing = frames
-            .draw(
-                &order.passes(graph, options, topology).0,
-                None,
-                expanded,
-                measured_crossings.then_some((u64::MAX, f64::INFINITY)),
-                work,
-            )?
-            .expect("initial solve creates its root frame");
+        let mut solve_work = work.completed() - started;
+        if let Some(max_width) = limit {
+            let (upstream, downstream) = sides::flow_sides(graph.direction);
+            let mut prior_dummies = 0usize;
+            for &id in hierarchy.order.iter().rev() {
+                if id == graph.groups.len() {
+                    break;
+                }
+                let level = &hierarchy.levels[id];
+                let nodes = level.items.len() + level.ports.len();
+                work.visit(level.ports.len() + 1)?;
+                if level.direction == graph.direction
+                    && level.ports.iter().any(|&p| topology.sides[p] == upstream)
+                    && level.ports.iter().any(|&p| topology.sides[p] == downstream)
+                {
+                    let mut options = *options;
+                    options.inline_labels = false;
+                    options.caps.max_dummies =
+                        options.caps.max_dummies.saturating_sub(prior_dummies);
+                    let (proxy, _) = order.passes(graph, &options, topology);
+                    let body = match solve::body_width(id, &proxy, expanded, work) {
+                        Ok(body) => body,
+                        Err(LayoutError::InvalidInput(_)) => None,
+                        Err(error) => return Err(error),
+                    };
+                    work.finish()?;
+                    solve_work = work.completed() - started;
+                    if let Some(bound) = body.filter(|&width| width.next_down() > max_width) {
+                        return Ok(Err(WidthProof {
+                            bound,
+                            order,
+                            solve_work,
+                        }));
+                    }
+                    break;
+                }
+                // Dense expansion inserts at most one caption tier per real tier. Each
+                // earlier leg can therefore consume fewer than twice the local node count.
+                prior_dummies = prior_dummies
+                    .saturating_add(nodes.saturating_mul(2).saturating_mul(level.legs.len()));
+            }
+        }
+        Self::draw_ordered(
+            graph,
+            options,
+            topology,
+            expanded,
+            order,
+            (solve_work, limit.is_none()),
+            work,
+        )
+        .map(Ok)
+    }
+
+    fn draw_ordered(
+        graph: &Graph,
+        options: &Options,
+        topology: &Topology,
+        expanded: &mut Expanded,
+        mut order: InitialOrder,
+        (prior_work, include_shared): (usize, bool),
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        let started = work.completed();
+        topology.leaf_order.borrow_mut().shared_work = 0;
+        let mut frames = Frames::new(topology.hierarchy.levels.len())?;
+        let (proxy, independent) = order.passes(graph, options, topology);
+        let first = if order.independent_first {
+            &independent
+        } else {
+            &proxy
+        };
+        let scoring = (options.routing == RoutingStyle::Orthogonal && options.global_orthogonal)
+            .then_some((u64::MAX, f64::INFINITY));
+        let drawing = match frames.draw(first, None, expanded, scoring, work) {
+            Err(LayoutError::InvalidInput(_)) if order.independent_first => {
+                frames.levels.fill_with(|| None);
+                let drawing = frames.draw(&proxy, None, expanded, scoring, work)?;
+                order.independent_first = false;
+                drawing
+            }
+            result => result?,
+        }
+        .expect("initial solve creates its root frame");
         work.finish()?;
+        let mut solve_work = prior_work + work.completed() - started;
+        // The retained order was charged during the wide probe. Its actual cost
+        // still belongs to this drawing when estimating room for refinement.
+        if include_shared {
+            solve_work += topology.leaf_order.borrow().shared_work;
+        }
         Ok(Self {
             drawing,
             frames,
             order,
-            solve_work: work.completed() - started,
+            solve_work,
         })
     }
 
@@ -611,15 +801,24 @@ impl Prepared {
             && (refine_frames
                 || (topology.hierarchy.lanes.is_none()
                     && seam_relax::needs_crossing_score(graph, options, &drawing.output, work)?));
-        if measure_optional || (refine_frames && drawing.output.stats.routed_crossings != 0) {
+        let try_alternate =
+            |drawing: &Drawing| refine_frames && drawing.output.stats.routed_crossings != 0;
+        if measure_optional || try_alternate(&drawing) {
             let (first, independent) = order.passes(graph, options, topology);
             let mut redraw = |drawing: &mut Drawing, trial: &mut Work<'_>| {
-                if refine_frames && drawing.output.stats.routed_crossings != 0 {
+                if try_alternate(drawing) {
                     frames.refine(
                         drawing,
                         width_limit,
                         (&first, &independent),
-                        order.ordered.as_ref().map(|hints| hints.flat_crossings),
+                        (
+                            order
+                                .ordered
+                                .hints
+                                .as_deref()
+                                .map(|hints| hints.flat_crossings),
+                            order.independent_first,
+                        ),
                         expanded,
                         trial,
                     )?;

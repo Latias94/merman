@@ -662,6 +662,7 @@ fn suggested_on_face(
         ports: hints,
         ordered_by_editor: false,
         lane_order_cache: None,
+        leaf_order: None,
     };
     port_hints(&ctx, &output, PortOrder::Outer, &mut work).unwrap()
 }

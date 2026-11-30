@@ -156,13 +156,17 @@ and try tighter spacing. Architecture wraps disconnected root components while p
 four-sided port constraints. C4 wraps rows of cards within its boundaries and reserves the SVG
 margin before placing relationship captions. Captions that cannot fit near their shaft without
 covering other ink retain an explicit endpoint reference below the drawing. Flowchart and Agentflow
-can also turn horizontal flows downward for containers narrower than 640 CSS pixels. Opt into
-folding eligible wide leaf fans with
-`LayoutOptions::with_fold_wide_ranks(true)` or the binding options below.
+can also turn horizontal flows downward for containers narrower than 640 CSS pixels. The CLI's
+`--fit-width` also enables folding eligible wide leaf fans. SDK callers can enable that behavior
+with `LayoutOptions::with_fold_wide_ranks(true)` or the binding options below.
 
 ```json
 {"layout":{"adaptation":"fit-width","container_width":1200,"fold_wide_ranks":true}}
 ```
+
+Shoal Flowchart and Agentflow use Unicode line-break opportunities for literal node labels in
+SVG text mode. A soft hyphen appears only when its word wraps at that break. Layout and SVG
+paint use the same measured rows.
 
 The `layout_adaptation` observation reports normalized geometry width before SVG viewBox padding
 and scaling. An empty diagram has a geometry width of zero. If the diagram cannot fit, the

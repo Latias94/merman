@@ -1,0 +1,29 @@
+---
+config:
+  layout: shoal
+---
+erDiagram
+  WAREHOUSE ||--o{ Orders : ships
+  EMPLOYEE }o--|| EMPLOYEE : manages
+  EMPLOYEE }o--o| EMPLOYEE : mentors
+  EMPLOYEE ||--o{ EMPLOYEE : audits
+  subgraph Orders
+    ORDER ||--|{ LINE_ITEM : contains
+    ORDER {
+      uuid id PK
+      string status
+    }
+    LINE_ITEM {
+      uuid id PK
+      int qty
+    }
+  end
+  subgraph HR
+    EMPLOYEE {
+      uuid id PK
+      string name
+    }
+    EMPLOYEE ||--o{ Orders : reviews
+  end
+  subgraph EmptyDomain
+  end

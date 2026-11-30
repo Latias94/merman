@@ -17,6 +17,20 @@ struct C4BoundaryStyle {
     theme_background: Option<Color>,
 }
 
+impl C4BoundaryStyle {
+    fn has_separate_background(&self) -> bool {
+        !self.fill.eq_ignore_ascii_case("none") && !self.fill.eq_ignore_ascii_case("transparent")
+    }
+}
+
+pub(super) struct C4BoundaryBackground<'a> {
+    pub(super) fill: &'a str,
+    pub(super) radius: &'a str,
+    pub(super) opacity: f64,
+    #[cfg(feature = "layout-shoal")]
+    pub(super) authored: bool,
+}
+
 /// Fill, stroke, and radius for the explicit boundaries rendered by C4.
 #[derive(Debug)]
 pub struct C4ClusterThemePlan {
@@ -98,16 +112,38 @@ impl C4ClusterThemePlan {
     }
 
     pub(crate) fn has_separate_background(&self, alias: &str) -> bool {
-        self.boundaries.get(alias).is_some_and(|style| {
-            !style.fill.eq_ignore_ascii_case("none")
-                && !style.fill.eq_ignore_ascii_case("transparent")
-        })
-    }
-
-    pub(crate) fn uses_theme_background(&self, alias: &str) -> bool {
         self.boundaries
             .get(alias)
-            .is_some_and(|style| style.theme_background.is_some())
+            .is_some_and(C4BoundaryStyle::has_separate_background)
+    }
+
+    pub(super) fn boundary_background(
+        &self,
+        alias: &str,
+        soften: bool,
+    ) -> Option<C4BoundaryBackground<'_>> {
+        let style = self.boundaries.get(alias)?;
+        let authored = style.theme_background.is_none();
+        style
+            .has_separate_background()
+            .then_some(C4BoundaryBackground {
+                fill: &style.fill,
+                radius: &style.radius,
+                opacity: if soften && !authored { 0.16 } else { 1.0 },
+                #[cfg(feature = "layout-shoal")]
+                authored,
+            })
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub fn has_authored_background(&self) -> bool {
+        use merman_render_core::theme_svg::edge_label_background::literal_fill;
+
+        self.boundaries.values().any(|style| {
+            style.theme_background.is_none()
+                && style.has_separate_background()
+                && literal_fill(&style.fill).is_some_and(|fill| fill.channels()[3] != 0)
+        })
     }
 
     pub(super) fn transparent_title_background(

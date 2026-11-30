@@ -175,8 +175,131 @@ fn candidates(
             }
         })
     };
+    let mut tight = wrapped;
+    tight.spacing.node *= 0.5;
+    tight.spacing.rank *= 0.75;
+    let can_turn = allow_turn
+        && max_width < turn_breakpoint
+        && matches!(graph.direction, Direction::Right | Direction::Left);
+    let mut early_turned = None;
+    if can_turn && graph.groups.is_empty() && graph.lane_order.is_empty() {
+        let floor = flat::longitudinal_width_floor(graph, &wrapped, max_width, work)?;
+        if floor > max_width {
+            let mut turned = copy_graph(graph, work)?;
+            turn_down(&mut turned, &wrapped, work)?;
+            let turned = Rc::new(turned);
+            let mut vertical = wrapped;
+            vertical.group_policy.inherit_crossed_direction = false;
+            let normal = WidthTrial {
+                options: vertical,
+                turned: true,
+                ..original
+            };
+            // Check the width-oriented layout first. Keep rank spacing for the caption and
+            // marker runways. When it fits, retry with the preferred node separation.
+            vertical.spacing.node = tight.spacing.node;
+            let compact = WidthTrial {
+                options: vertical,
+                ..normal
+            };
+            match solve(Some(&turned), &compact.options, None, expanded, work) {
+                Ok((drawing, editor_choice)) => {
+                    let mut best = WidthSolution {
+                        drawing,
+                        trial: compact,
+                        editor_choice,
+                    };
+                    if best.drawing.width() <= max_width {
+                        if compact.options.spacing.node != normal.options.spacing.node {
+                            match solve(Some(&turned), &normal.options, None, expanded, work) {
+                                Ok((drawing, editor_choice)) if drawing.width() <= max_width => {
+                                    return Ok(WidthSolution {
+                                        drawing,
+                                        trial: normal,
+                                        editor_choice,
+                                    });
+                                }
+                                Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+                                Err(error) => return Err(error),
+                            }
+                        }
+                        return Ok(best);
+                    }
+                    if fold_wide_ranks {
+                        try_fold(
+                            &mut best, &turned, compact, expanded, max_width, detail, work,
+                        )?;
+                    }
+                    if best.drawing.width() < floor {
+                        return Ok(best);
+                    }
+                    early_turned = Some((turned, best));
+                }
+                Err(LayoutError::InvalidInput(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
     let topology = prepare(graph, &wrapped, work)?;
-    let (drawing, editor_choice) = solve(None, &wrapped, topology.as_ref(), expanded, work)?;
+    let mut precomputed = None;
+    let (drawing, editor_choice) = if let Some(topology) = topology.as_ref()
+        && compound::Prepared::can_prove_width(graph, &wrapped, topology)
+    {
+        let (drawing, editor_choice) = work.capture_editor_choice(|work| {
+            compound::Prepared::draw_wide(
+                graph,
+                &wrapped,
+                topology,
+                expanded,
+                Some(max_width),
+                work,
+            )
+        })?;
+        let (wide, editor_choice) = match drawing {
+            Ok(wide) => (wide, editor_choice),
+            Err(proof) => {
+                let mut compact = copy_graph(graph, work)?;
+                tighten_groups(&mut compact, work)?;
+                let result = solve(
+                    Some(&Rc::new(compact)),
+                    &tight,
+                    Some(topology),
+                    expanded,
+                    work,
+                );
+                match result {
+                    Ok((drawing, choice)) if drawing.width() < proof.bound.next_down() => {
+                        return Ok(WidthSolution {
+                            drawing,
+                            editor_choice: choice,
+                            trial: WidthTrial {
+                                options: tight,
+                                tight_groups: true,
+                                ..original
+                            },
+                        });
+                    }
+                    Err(error) if !matches!(error, LayoutError::InvalidInput(_)) => {
+                        return Err(error);
+                    }
+                    other => precomputed = Some(other),
+                }
+                work.capture_editor_choice(|work| {
+                    proof.resume(graph, &wrapped, topology, expanded, work)
+                })?
+            }
+        };
+        (
+            WidthDrawing::Compound {
+                drawing: wide,
+                topology: topology.clone(),
+                adapted: None,
+            },
+            editor_choice,
+        )
+    } else {
+        solve(None, &wrapped, topology.as_ref(), expanded, work)?
+    };
     let mut best = WidthSolution {
         drawing,
         trial: original,
@@ -185,17 +308,14 @@ fn candidates(
     if best.drawing.width() <= max_width {
         return Ok(best);
     }
-
-    let mut tight = wrapped;
-    tight.spacing.node *= 0.5;
-    tight.spacing.rank *= 0.75;
-    let compact = if graph.groups.is_empty() {
+    let compact = if let Some(result) = precomputed {
+        result
+    } else if graph.groups.is_empty() {
         solve(None, &tight, topology.as_ref(), expanded, work)
     } else {
         let mut compact = copy_graph(graph, work)?;
         tighten_groups(&mut compact, work)?;
-        // Tightening changes only padding and spacing. Topology owns the validated
-        // hierarchy and semantic port sides, which are the same for both widths.
+        // Tightening only changes padding and spacing, so retain the same hierarchy and sides.
         solve(
             Some(&Rc::new(compact)),
             &tight,
@@ -214,10 +334,25 @@ fn candidates(
         return Ok(best);
     }
 
-    if allow_turn
-        && max_width < turn_breakpoint
-        && matches!(graph.direction, Direction::Right | Direction::Left)
-    {
+    if let Some((turned, candidate)) = early_turned {
+        if candidate.drawing.width() < best.drawing.width() {
+            best = candidate;
+        }
+        tight.group_policy.inherit_crossed_direction = false;
+        let trial = WidthTrial {
+            options: tight,
+            turned: true,
+            ..original
+        };
+        try_narrower(
+            &mut best,
+            solve(Some(&turned), &tight, None, expanded, work),
+            trial,
+        )?;
+        return Ok(best);
+    }
+
+    if can_turn {
         drop(topology);
         let mut turned = copy_graph(graph, work)?;
         turn_down(&mut turned, &wrapped, work)?;
@@ -548,6 +683,49 @@ mod tests {
     use crate::{
         EdgeSpec, GroupSpec, NodeId, NodeSpec, RoutingStyle, Side, Size, WorkControl, WorkError,
     };
+
+    #[test]
+    fn an_early_turn_keeps_normal_node_spacing_when_the_new_axis_fits() {
+        let graph = Graph {
+            direction: Direction::Right,
+            nodes: (0..5)
+                .map(|id| {
+                    NodeSpec::new(
+                        Size {
+                            width: 100.0,
+                            height: 40.0,
+                        },
+                        id,
+                    )
+                })
+                .collect(),
+            edges: [(0, 1), (1, 2), (2, 3), (1, 4)]
+                .map(|(from, to)| EdgeSpec::new(NodeId(from).into(), NodeId(to).into()))
+                .into(),
+            ..Default::default()
+        };
+        let mut options = Options {
+            width_policy: WidthPolicy::FitWidth {
+                max_width: 350.0,
+                allow_turn: true,
+                turn_breakpoint: 500.0,
+                fold_wide_ranks: false,
+            },
+            ..Default::default()
+        };
+        options.spacing.node = 64.0;
+        let trial = candidates(
+            &graph,
+            &options,
+            &mut Expanded::default(),
+            LayoutDetail::Full,
+            &mut Work::new(&mut crate::NoopWorkControl),
+        )
+        .unwrap();
+        assert!(trial.trial.turned);
+        assert!(trial.drawing.width() <= 350.0);
+        assert_eq!(trial.trial.options.spacing.node, 64.0);
+    }
 
     #[test]
     fn a_width_turn_transposes_lane_minima_and_resolves_ports_below_the_shell() {

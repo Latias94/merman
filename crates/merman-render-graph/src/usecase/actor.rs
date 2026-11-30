@@ -1,7 +1,7 @@
-#[cfg(feature = "layout-shoal")]
 use super::{UsecaseLabelPlan, UsecaseNodePlan};
+use kurbo::Rect;
 #[cfg(feature = "layout-shoal")]
-use kurbo::{BezPath, Rect, Shape};
+use kurbo::{BezPath, Shape};
 #[cfg(feature = "layout-shoal")]
 use merman_model::families::usecase::UsecaseActorType;
 #[cfg(feature = "layout-shoal")]
@@ -52,21 +52,15 @@ impl ActorPlacement {
     pub fn canonical(plan: &UsecaseNodePlan, variant: UsecaseActorType) -> MeasuredActor {
         const CAPTION_TOP: f64 = 44.0;
         let mut bounds = glyph_contact_bounds(variant);
-        let label_bounds = |label: &UsecaseLabelPlan, top| {
-            let (width, height) = (label.metrics.width, label.metrics.height);
-            Rect::from_origin_size((-width / 2.0, top), (width, height))
-        };
         let mut include = |rect: Rect| {
             if rect.width() > 0.0 && rect.height() > 0.0 {
                 bounds = bounds.union(rect);
             }
         };
-        let mut main_top = CAPTION_TOP;
         if let Some(stereotype) = &plan.stereotype {
-            include(label_bounds(stereotype, main_top));
-            main_top += stereotype.metrics.height + 2.0;
+            include(label_bounds(stereotype, CAPTION_TOP));
         }
-        let caption = caption_contact_bounds(label_bounds(&plan.label, main_top));
+        let caption = caption_contact_bounds(name_bounds(plan, CAPTION_TOP));
         include(caption);
         let anchor = match variant {
             UsecaseActorType::Normal | UsecaseActorType::Hollow => STICK_CONTACT_Y,
@@ -87,6 +81,18 @@ impl ActorPlacement {
             caption_contact_size: (caption.width(), caption.height()),
         }
     }
+}
+
+pub(super) fn label_bounds(label: &UsecaseLabelPlan, top: f64) -> Rect {
+    let (width, height) = (label.metrics.width, label.metrics.height);
+    Rect::from_origin_size((-width / 2.0, top), (width, height))
+}
+
+pub(super) fn name_bounds(plan: &UsecaseNodePlan, mut caption_top: f64) -> Rect {
+    if let Some(stereotype) = &plan.stereotype {
+        caption_top += stereotype.metrics.height + 2.0;
+    }
+    label_bounds(&plan.label, caption_top)
 }
 
 /// The envelope for lateral contacts, in the same coordinates as the glyph bounds.

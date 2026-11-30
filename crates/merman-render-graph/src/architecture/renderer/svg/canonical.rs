@@ -40,6 +40,10 @@ pub trait ArchitectureCanonicalSvg {
     fn junction_diameter(&self, _ordinal: usize) -> Option<f64> {
         None
     }
+    /// Whether each group terminal has a wire that reaches its authored junction.
+    fn junction_wire_ends(&self, _edge_id: &str) -> [bool; 2] {
+        [false; 2]
+    }
     fn group_title(&self, ordinal: usize) -> Option<ArchitecturePlacedText<'_>>;
     fn group_title_row_widths(&self, _ordinal: usize) -> &[f64] {
         &[]

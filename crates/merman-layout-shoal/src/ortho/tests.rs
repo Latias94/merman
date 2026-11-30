@@ -239,11 +239,14 @@ fn scoped_events_keep_touching_rays_and_disjoint_runs_in_sweep_order() {
         assert_eq!(grid.nodes.len(), cap);
         // The source ray connects three static horizontal pieces. The zero-length
         // target ray still intersects its vertical ray at the shared sweep position.
-        assert_eq!(grid.nodes[6].adjacent, [Some(2), None, Some(5), Some(7)]);
-        assert_eq!(grid.nodes[9].adjacent, [None; 4]);
+        assert_eq!(
+            grid.nodes[6].neighbor_slots(),
+            [Some(2), None, Some(5), Some(7)]
+        );
+        assert_eq!(grid.nodes[9].neighbor_slots(), [None; 4]);
         // Disjoint runs on either axis do not acquire a link across their gap.
-        assert_eq!(grid.nodes[7].adjacent[1..=3], [None, Some(6), None]);
-        assert_eq!(grid.nodes[8].adjacent, [None, Some(10), None, None]);
+        assert_eq!(grid.nodes[7].neighbor_slots()[1..=3], [None, Some(6), None]);
+        assert_eq!(grid.nodes[8].neighbor_slots(), [None, Some(10), None, None]);
     }
 }
 
@@ -542,6 +545,50 @@ fn measured_batch_keeps_holes_and_accounts_for_earlier_spans() {
         route(&mut limited),
         Err(LayoutError::Work(WorkError::Interrupted))
     );
+}
+
+#[test]
+fn shared_wall_grid_routes_a_batch_with_bounded_work() {
+    let walls: Vec<_> = (0..6)
+        .flat_map(|row| {
+            (0..5).map(move |col| rect(f64::from(col) * 34.0, f64::from(row) * 36.0, 20.0, 20.0))
+        })
+        .collect();
+    let requests: Vec<_> = (0..12)
+        .map(|index| {
+            let row = f64::from(index / 3) * 36.0;
+            let col = index % 3;
+            OrthoRequest {
+                start: point(f64::from(col) * 34.0 + 10.0, row + 22.0),
+                end: point(f64::from((col + 2) % 5) * 34.0 + 10.0, row + 70.0),
+                start_side: Some(Side::Bottom),
+                end_side: Some(Side::Top),
+                bounds: Some(rect(-18.0, -18.0, 192.0, 240.0)),
+            }
+        })
+        .collect();
+    let spans: Vec<_> = requests
+        .iter()
+        .map(|req| OrthogonalSpan {
+            start: (req.start, Side::Bottom),
+            end: (req.end, Side::Top),
+        })
+        .collect();
+    let mut meter = CheckLimit::default();
+    let paths = route_separated_spans(
+        &walls,
+        requests[0].bounds,
+        4.0,
+        (10.0, &[]),
+        &spans,
+        RoutingStyle::Orthogonal,
+        &mut meter,
+    )
+    .unwrap();
+    for (path, req) in paths.iter().zip(requests) {
+        assert_clear(path.as_ref().expect("a separate route"), req, &walls, 2.0);
+    }
+    assert!(meter.units <= 65_000, "{} work units", meter.units);
 }
 
 #[test]

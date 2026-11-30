@@ -1,12 +1,14 @@
+mod queue;
 mod trails;
 
+use queue::PriorityQueue;
+use trails::TrailLookup;
 pub(super) use trails::Trails;
 
-use super::visibility::Node;
+use super::visibility::Grid;
 use super::{OrthoRequest, OrthoSegment, at, axis_id, other_axis, project};
 use crate::model::{Axis, Point, RoutePoint, Side};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError, push, reserved};
-use std::{cmp::Reverse, collections::BinaryHeap};
 
 const BEND_COST: f64 = 40.0;
 const AXES: [Axis; 2] = [Axis::Horizontal, Axis::Vertical];
@@ -49,20 +51,77 @@ fn leaves(side: Option<Side>, from: Point, toward: Point) -> bool {
     }
 }
 
+pub(super) struct Goal {
+    end: Point,
+    rays: [OrthoSegment; 2],
+    axis: Option<Axis>,
+}
+
+impl Goal {
+    pub(super) fn new(end: Point, mut rays: [OrthoSegment; 2], side: Option<Side>) -> Self {
+        if let Some(side) = side {
+            let axis = side.axis();
+            let ray = &mut rays[axis_id(axis)];
+            let along = project(axis, end).0;
+            match side {
+                Side::Top | Side::Left => ray.max = along,
+                Side::Right | Side::Bottom => ray.min = along,
+            }
+        }
+        Self {
+            end,
+            rays,
+            axis: side.map(Side::axis),
+        }
+    }
+
+    pub(super) fn has_terminal_leg(&self) -> bool {
+        self.rays.iter().any(|ray| ray.min < ray.max)
+    }
+
+    fn lower_bound(&self, from: Point, incoming: Option<Axis>) -> f64 {
+        if from == self.end {
+            return 0.0;
+        }
+        // Relax the intermediate walls but keep the final leg on an accessible ray.
+        // Clamping the current ordinate minimizes length and can only remove a
+        // displacement axis from the prefix. The ray endpoint is also allowed as
+        // the infimum of a final leg of positive length.
+        let mut best = f64::INFINITY;
+        for ray in self.rays {
+            if ray.min == ray.max {
+                continue;
+            }
+            let along = project(ray.axis, from).0.clamp(ray.min, ray.max);
+            let join = match ray.axis {
+                Axis::Horizontal => Point {
+                    x: along,
+                    y: ray.fixed,
+                },
+                Axis::Vertical => Point {
+                    x: ray.fixed,
+                    y: along,
+                },
+            };
+            let prefix = if from == join {
+                turn(incoming, Some(ray.axis))
+            } else {
+                lower_bound(from, join, incoming, Some(ray.axis))
+            };
+            best = best.min(prefix + distance(join, self.end) + turn(Some(ray.axis), self.axis));
+        }
+        best
+    }
+}
+
 pub(super) struct Quick {
     via: Option<RoutePoint>,
     cost: f64,
 }
 
 impl Quick {
-    pub(super) fn reaches_lower_bound(&self, request: OrthoRequest) -> bool {
-        self.cost
-            <= lower_bound(
-                at(request.start),
-                at(request.end),
-                request.start_side.map(Side::axis),
-                request.end_side.map(Side::axis),
-            )
+    pub(super) fn reaches_lower_bound(&self, request: OrthoRequest, goal: &Goal) -> bool {
+        self.cost <= goal.lower_bound(at(request.start), request.start_side.map(Side::axis))
     }
 
     pub(super) fn emit(&self, request: OrthoRequest) -> LayoutResult<Vec<RoutePoint>> {
@@ -137,79 +196,96 @@ struct Best {
     cost: f64,
     parent: Option<usize>,
     settled: bool,
+    generation: usize,
 }
 
 const UNREACHED: Best = Best {
     cost: f64::INFINITY,
     parent: None,
     settled: false,
+    generation: 0,
 };
 
 #[derive(Default)]
 pub(super) struct Search {
     best: Vec<Best>,
-    reached: Vec<usize>,
-    queue: BinaryHeap<Reverse<(u64, u64, usize)>>,
+    generation: usize,
+    queue: PriorityQueue,
     chain: Vec<Point>,
+    trail_lookup: TrailLookup,
 }
 
 impl Search {
     pub(super) fn route(
         &mut self,
-        nodes: &[Node],
-        [source, target]: [usize; 2],
+        (grid, [source, target]): (&Grid, [usize; 2]),
         request: OrthoRequest,
+        goal: &Goal,
         trails: &Trails,
         quick: Option<&Quick>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
-        let states = nodes
+        let states = grid
             .len()
             .checked_mul(2)
             .ok_or(WorkError::ArithmeticOverflow)?;
-        self.clear_states(states, work)?;
-        self.queue.clear();
-        let end = nodes[target].at;
+        self.begin_query(states, work)?;
+        self.trail_lookup
+            .prepare(trails, &grid.lines, states, work)?;
         let first_axis = request.start_side.map(Side::axis);
-        let final_axis = request.end_side.map(Side::axis);
+        let final_axis = goal.axis;
+        let start = grid.node(source).at;
+        self.queue
+            .reset(goal.lower_bound(start, first_axis).to_bits());
         let cutoff = quick.map_or(f64::INFINITY, |path| path.cost);
+        let mut incumbent = f64::INFINITY;
         for axis in AXES {
             if first_axis.is_none_or(|expected| axis == expected) {
                 let state = source * 2 + axis_id(axis);
-                push(&mut self.reached, state)?;
-                self.best[state].cost = 0.0;
-                self.enqueue(
-                    state,
-                    0.0,
-                    lower_bound(nodes[source].at, end, Some(axis), final_axis),
+                self.best[grid.node_index(source) * 2 + axis_id(axis)] = Best {
+                    cost: 0.0,
+                    generation: self.generation,
+                    ..UNREACHED
+                };
+                self.queue.push(
+                    (goal.lower_bound(start, Some(axis)).to_bits(), 0, state),
                     work,
                 )?;
             }
         }
-        while let Some(Reverse((estimate, cost, state))) = self.queue.pop() {
-            work.visit(self.queue.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
-            if f64::from_bits(estimate) >= cutoff {
+        while let Some((estimate, price, state)) = self.queue.pop(work)? {
+            if f64::from_bits(estimate) >= cutoff || f64::from_bits(estimate) > incumbent {
                 break;
             }
-            let best = self.best[state];
-            if best.settled || best.cost.to_bits() != cost {
+            let state_index = grid.node_index(state / 2) * 2 + state % 2;
+            let best = self.best[state_index];
+            if best.settled || best.cost.to_bits() != price {
                 continue;
             }
-            self.best[state].settled = true;
+            self.best[state_index].settled = true;
             let node = state / 2;
             if node == target {
-                return self.emit(state, nodes, request, work).map(Some);
+                return self.emit(state, grid, request, work).map(Some);
             }
             let incoming = AXES[state % 2];
-            let from = nodes[node].at;
-            for (direction, next) in nodes[node].adjacent.into_iter().enumerate() {
-                let Some(next) = next.filter(|&n| n != source) else {
+            let current = grid.expand(node, work)?;
+            let from = current.at;
+            for (direction, next) in current.neighbors() {
+                if next == source {
                     continue;
-                };
+                }
                 let axis = AXES[direction / 2];
                 let next_state = next * 2 + axis_id(axis);
-                let to = nodes[next].at;
-                if self.best[next_state].settled
+                let next_index = grid.node_index(next) * 2 + axis_id(axis);
+                let destination = grid.node(next);
+                let to = destination.at;
+                let previous = self.best[next_index];
+                let previous = if previous.generation == self.generation {
+                    previous
+                } else {
+                    UNREACHED
+                };
+                if previous.settled
                     || (node == source && !leaves(request.start_side, from, to))
                     || (next == target && !leaves(request.end_side, to, from))
                 {
@@ -221,83 +297,79 @@ impl Search {
                 if next == target {
                     price += turn(Some(axis), final_axis);
                 }
-                let remaining = lower_bound(to, end, Some(axis), final_axis);
+                let remaining = goal.lower_bound(to, Some(axis));
                 // A trail can only add cost. Skip its lookup when even the obstacle-free
                 // continuation cannot improve the shortcut.
-                if price >= self.best[next_state].cost || price + remaining >= cutoff {
+                if price >= previous.cost
+                    || price + remaining >= cutoff
+                    || price + remaining > incumbent
+                {
                     continue;
                 }
                 // A straight leg split by a lattice vertex still crosses exactly once.
-                let include = (node != source && incoming == axis).then(|| project(axis, from).0);
-                price += trails.cost(leg, include, work)?;
-                if price >= self.best[next_state].cost {
+                let include = node != source && incoming == axis;
+                // Sweep order numbers the left and top vertices first. Each
+                // vertex owns one undirected leg in each positive direction.
+                let leg_key = grid.node_index(node.min(next)) * 2 + axis_id(axis);
+                price += self.trail_lookup.cost(
+                    trails,
+                    leg,
+                    (leg_key, [&current, &destination]),
+                    include,
+                    work,
+                )?;
+                if price >= previous.cost {
                     continue;
                 }
                 let estimate = price + remaining;
-                if estimate < cutoff {
-                    if self.best[next_state].cost == f64::INFINITY {
-                        push(&mut self.reached, next_state)?;
+                if estimate < cutoff && estimate <= incumbent {
+                    // Keep ties in the queue to retain the established route order.
+                    if next == target {
+                        incumbent = price;
                     }
-                    self.best[next_state] = Best {
+                    self.best[next_index] = Best {
                         cost: price,
                         parent: Some(state),
                         settled: false,
+                        generation: self.generation,
                     };
-                    self.enqueue(next_state, price, estimate, work)?;
+                    self.queue
+                        .push((estimate.to_bits(), price.to_bits(), next_state), work)?;
                 }
             }
         }
         Ok(None)
     }
 
-    fn clear_states(&mut self, states: usize, work: &mut Work<'_>) -> LayoutResult<()> {
+    fn begin_query(&mut self, states: usize, work: &mut Work<'_>) -> LayoutResult<()> {
+        // Stamped entries are initialized when reached, even after a cancelled search.
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(WorkError::ArithmeticOverflow)?;
         let additional = states.saturating_sub(self.best.len());
-        work.charge(
-            self.reached
-                .len()
-                .checked_add(additional)
-                .ok_or(WorkError::ArithmeticOverflow)?,
-        )?;
         if additional > 0 {
+            work.charge(additional)?;
             self.best
                 .try_reserve(additional)
                 .map_err(|_| LayoutError::AllocationLimit)?;
             self.best.resize(states, UNREACHED);
         }
-        for state in self.reached.drain(..) {
-            self.best[state] = UNREACHED;
-        }
-        Ok(())
-    }
-
-    fn enqueue(
-        &mut self,
-        state: usize,
-        price: f64,
-        estimate: f64,
-        work: &mut Work<'_>,
-    ) -> LayoutResult<()> {
-        work.visit(self.queue.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
-        self.queue
-            .try_reserve(1)
-            .map_err(|_| LayoutError::AllocationLimit)?;
-        self.queue
-            .push(Reverse((estimate.to_bits(), price.to_bits(), state)));
         Ok(())
     }
 
     fn emit(
         &mut self,
         mut state: usize,
-        nodes: &[Node],
+        grid: &Grid,
         request: OrthoRequest,
         work: &mut Work<'_>,
     ) -> LayoutResult<Vec<RoutePoint>> {
         self.chain.clear();
         loop {
             work.visit(1)?;
-            push(&mut self.chain, nodes[state / 2].at)?;
-            let Some(parent) = self.best[state].parent else {
+            push(&mut self.chain, grid.node(state / 2).at)?;
+            let Some(parent) = self.best[grid.node_index(state / 2) * 2 + state % 2].parent else {
                 break;
             };
             state = parent;

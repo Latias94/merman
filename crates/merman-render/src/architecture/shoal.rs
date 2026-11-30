@@ -700,23 +700,22 @@ pub(crate) fn layout_architecture_shoal(
     .map_err(|error| work.map_shoal_error(error))?;
     let mut solved = project_output(&graph, geometry, &mut work)?;
     work.charge_adapter(solved.nodes.len())?;
-    let painted_nodes: Vec<_> = model
+    let body_size = |index: usize| {
+        if model.nodes[index].node_type == ArchitectureNodeKind::Junction {
+            junction_shapes[index].size
+        } else {
+            Size {
+                width: icon,
+                height: icon,
+            }
+        }
+    };
+    let painted_nodes: Vec<_> = solved
         .nodes
         .iter()
-        .zip(&solved.nodes)
         .zip(&titles)
         .enumerate()
-        .map(|(index, ((node, &body), title))| {
-            let size = if node.node_type == ArchitectureNodeKind::Junction {
-                junction_shapes[index].size
-            } else {
-                Size {
-                    width: icon,
-                    height: icon,
-                }
-            };
-            geometry::node_ink(body, title.as_ref(), size)
-        })
+        .map(|(index, (&body, title))| geometry::node_ink(body, title.as_ref(), body_size(index)))
         .collect();
     let group_radius = native.map_or(0.0, |style| style.group_radius);
     geometry::flatten_top_corridors(
@@ -777,15 +776,7 @@ pub(crate) fn layout_architecture_shoal(
             title.anchor.y += center.y;
             retained = work.checked_add(retained, title.text.checked_retained_bytes(&work)?)?;
         }
-        let shape = junction_shapes[index];
-        let size = if shape.radius > 0.0 {
-            shape.size
-        } else {
-            Size {
-                width: icon,
-                height: icon,
-            }
-        };
+        let size = body_size(index);
         layout.nodes.push(LayoutNode {
             id: node.id.clone(),
             x: center.x - size.width / 2.0,

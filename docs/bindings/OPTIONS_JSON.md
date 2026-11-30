@@ -682,7 +682,7 @@ values, including 125,000 layout work units for `constrained`. The two general-p
 retain different source/model/output capacities. `constrained` deliberately accepts
 a smaller workload; it is not a claim that every ordinary document fits that profile. Work units
 are not milliseconds, nodes, or bytes. Adding a deadline does not silently raise a work ceiling.
-See the [host integration guide](../integration/RESOURCE_POLICY.md) for complete Rust recipes and
+See the [host integration guide](../integrations/RESOURCE_POLICY.md) for complete Rust recipes and
 observed editor, document, SDK, and service use cases.
 
 These defaults are engineering admission baselines, not latency or memory SLOs. Hosts should

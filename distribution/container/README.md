@@ -11,7 +11,7 @@ availability; check the workflow result and package visibility before using a pu
 
 Download the CLI archive and adjacent SHA-256 file for the selected version and architecture from
 [GitHub Releases](https://github.com/Latias94/merman/releases). Verify the checksum and release
-attestation using the [CLI packaging guide](../../docs/releasing/CLI.md), then extract the archive.
+attestation using the [CLI packaging guide](../../docs/release/CLI.md), then extract the archive.
 Pass its wrapper directory as the build context:
 
 ```sh

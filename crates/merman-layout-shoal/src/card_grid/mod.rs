@@ -12,13 +12,14 @@ use crate::{
     WorkControl,
 };
 
-/// Optional column limits for cards and child boundaries.
+/// Optional column limits and packing preferences for cards and child boundaries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CardGridOptions {
     pub card_columns: Option<usize>,
     pub boundary_columns: Option<usize>,
     preferred: [bool; 2],
+    compact_mixed_scopes: bool,
 }
 
 impl CardGridOptions {
@@ -39,6 +40,12 @@ impl CardGridOptions {
             cards && self.card_columns.is_some(),
             boundaries && self.boundary_columns.is_some(),
         ];
+        self
+    }
+
+    /// Allows automatic natural rows to pack multiple cards beside a single child boundary.
+    pub fn compact_mixed_scopes(mut self, compact: bool) -> Self {
+        self.compact_mixed_scopes = compact;
         self
     }
 }

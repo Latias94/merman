@@ -1,6 +1,6 @@
 use crate::environment::{RenderEnvironment, RenderSession};
 use crate::model::{C4DiagramLayout, LayoutPoint};
-use crate::theme::{NativeTheme, ThemeCompiler};
+use crate::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
 use crate::{LayoutAdaptation, LayoutOptions, family};
 use base64::Engine as _;
 use kurbo::{BezPath, ParamCurve, ParamCurveNearest, Point, Rect, Shape, Vec2};
@@ -201,6 +201,190 @@ UpdateRelStyle(b, c, $textColor="gold", $lineColor="orange")
         title.parent_element().unwrap().attribute("fill"),
         Some("#ccc")
     );
+}
+
+#[test]
+fn c4_shoal_deployment_relations_follow_the_painted_boundary_surface() {
+    let source = r##"---
+config:
+  layout: shoal
+---
+C4Deployment
+  Person(u1, "Trader", "Web client")
+  Person(u2, "Auditor", "Compliance UI")
+  Deployment_Node(aws, "AWS us-east-1", "Cloud Region") {
+    Deployment_Node(vpc, "Production VPC", "10.0.0.0/16") {
+      Deployment_Node(k8s, "EKS Cluster", "Kubernetes") {
+        Container(gw, "API Gateway", "Envoy", "Ingress")
+        Container(ord, "Order Engine", "Rust", "Matching")
+        Container(pay, "Payment Hub", "Go", "PSP")
+      }
+      ContainerDb(db, "Ledger DB", "Postgres", "ACID")
+      ContainerDb(cache, "Session Cache", "Redis", "Hot")
+      ContainerQueue(kf, "Event Bus", "Kafka", "Stream")
+    }
+  }
+  BiRel(u1, gw, "Submits orders", "HTTPS")
+  Rel(u2, ord, "Inspects fills", "gRPC")
+  Rel(gw, pay, "Direct webhook skip", "HTTPS")
+  Rel(gw, ord, "Routes order", "gRPC")
+  Rel(ord, pay, "Captures funds", "gRPC")
+  Rel(ord, cache, "Checks limits", "RESP3")
+  Rel(gw, db, "Reads config", "SQL")
+  Rel(pay, kf, "Publishes events", "Kafka")
+  UpdateElementStyle(k8s, $bgColor="#1e293b", $fontColor="#f8fafc", $borderColor="#64748b")
+  UpdateRelStyle(gw, pay, $offsetX="-40", $offsetY="-20")
+  UpdateRelStyle(ord, pay, $textColor="#112233", $lineColor="#334455")
+"##;
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let color = |node: Node<'_, '_>, attr| Color::parse(node.attribute(attr).unwrap()).unwrap();
+    fn marker<'a, 'input>(shaft: Node<'a, 'input>, name: &str) -> Node<'a, 'input> {
+        let reference = shaft.attribute(name).or_else(|| {
+            shaft
+                .next_sibling_element()
+                .filter(|node| node.attribute("class") == Some("c4-relation-markers"))?
+                .attribute(name)
+        });
+        resolve_marker(shaft, reference.unwrap())
+            .first_element_child()
+            .unwrap()
+    }
+    let roles = &theme.family("c4").roles;
+    for (fill, transparent_canvas) in [
+        ("#1e293b", false),
+        ("rgba(30, 41, 59, 0.9)", false),
+        ("transparent", false),
+        ("#1e293b", true),
+    ] {
+        let input = source.replace("#1e293b", fill);
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&input, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap();
+        let session = if transparent_canvas {
+            session.with_canvas_background(Color::TRANSPARENT)
+        } else {
+            session
+        };
+        let (_, svg) = render_model(&parsed, &LayoutOptions::headless_svg_defaults(), session);
+        let doc = Document::parse(svg.svg()).unwrap();
+        let background = doc
+            .descendants()
+            .find(|n| n.attribute("class") == Some("c4-boundary-background"))
+            .unwrap();
+        let light = color(background, "fill");
+        let dark = Color::parse("#1e293b").unwrap();
+        let backdrop = match fill {
+            "transparent" => light,
+            "#1e293b" => dark,
+            _ => dark.composite(light, 0.9),
+        };
+        let boundary = element(&doc, "cluster", "k8s");
+        let frame = boundary.first_element_child().unwrap();
+        assert_eq!(frame.attribute("stroke"), Some("#64748b"));
+        assert!(
+            boundary
+                .descendants()
+                .any(|n| n.attribute("fill") == Some("#f8fafc"))
+        );
+        assert_eq!(
+            doc.descendants()
+                .any(|n| n.attribute("class") == Some("c4-boundary-background")
+                    && n.attribute("fill") == Some(fill)),
+            fill != "transparent"
+        );
+
+        let inside = element(&doc, "edge", "c4-rel-2");
+        let inside_label = relation_label(&doc, "c4-rel-2");
+        assert!(svg_rect_outline(frame).contains(relation_label_center(inside_label)));
+        let inside_stroke = color(inside, "stroke");
+        assert!(inside_stroke.contrast(backdrop) >= 3.0);
+        assert!(color(marker(inside, "marker-end"), "fill").contrast(backdrop) >= 3.0);
+        if fill == "transparent" {
+            assert_eq!(inside_stroke, roles.stroke_connector.first_color());
+        }
+        if transparent_canvas {
+            let plate = inside_label.first_element_child().unwrap();
+            assert_eq!(
+                plate.attribute("class"),
+                Some("c4-relation-label-background")
+            );
+            assert_eq!(color(plate, "fill"), dark);
+        }
+        for row in inside_label
+            .children()
+            .filter(|node| node.has_tag_name("text"))
+        {
+            assert!(color(row, "fill").contrast(backdrop) >= 4.5);
+            if fill == "transparent" {
+                assert_eq!(color(row, "fill"), roles.text_primary);
+            }
+        }
+        let clip = inside
+            .attribute("clip-path")
+            .expect("the skip caption cuts the shaft");
+        let clip_id = clip
+            .strip_prefix("url(#")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap();
+        assert!(
+            doc.descendants()
+                .any(|node| node.has_tag_name("clipPath") && node.attribute("id") == Some(clip_id))
+        );
+
+        let crossing = element(&doc, "edge", "c4-rel-0");
+        assert!(color(marker(crossing, "marker-end"), "fill").contrast(backdrop) >= 3.0);
+        assert_eq!(
+            color(marker(crossing, "marker-start"), "fill"),
+            roles.stroke_connector.first_color()
+        );
+        let stroke = color(crossing, "stroke");
+        let outline = crossing
+            .prev_sibling()
+            .filter(|node| node.attribute("class") == Some("c4-relation-outline"));
+        if let Some(outline) = outline {
+            assert_eq!(outline.attribute("d"), crossing.attribute("d"));
+            assert_eq!(
+                outline.attribute("clip-path"),
+                crossing.attribute("clip-path")
+            );
+        }
+        for surface in [light, backdrop] {
+            assert!(
+                stroke
+                    .contrast(surface)
+                    .max(outline.map_or(0.0, |node| { color(node, "stroke").contrast(surface) }))
+                    >= 3.0
+            );
+        }
+        let outside_label = relation_label(&doc, "c4-rel-0");
+        let outside_row = outside_label
+            .children()
+            .find(|node| node.has_tag_name("text"))
+            .unwrap();
+        assert!(color(outside_row, "fill").contrast(light) >= 4.5);
+
+        let authored = element(&doc, "edge", "c4-rel-4");
+        assert_eq!(authored.attribute("stroke"), Some("#334455"));
+        assert_eq!(
+            marker(authored, "marker-end").attribute("fill"),
+            Some("#334455")
+        );
+        let authored_label = relation_label(&doc, "c4-rel-4");
+        for row in authored_label
+            .children()
+            .filter(|node| node.has_tag_name("text"))
+        {
+            assert_eq!(row.attribute("fill"), Some("#112233"));
+        }
+    }
 }
 
 #[test]

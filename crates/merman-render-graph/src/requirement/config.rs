@@ -9,7 +9,6 @@ use serde_json::Value;
 const DEFAULT_NODE_SPACING: f64 = 50.0;
 const DEFAULT_RANK_SPACING: f64 = 50.0;
 const DEFAULT_FONT_SIZE: f64 = 16.0;
-const DEFAULT_VIEWPORT_PADDING: f64 = 8.0;
 const DEFAULT_USE_MAX_WIDTH: bool = true;
 const DEFAULT_TITLE_TOP_MARGIN: f64 = 25.0;
 
@@ -43,6 +42,7 @@ impl<'a> RequirementConfigView<'a> {
             font_size: self.font_size(),
             calculation_font_family: self.calculation_font_family(),
             calculation_font_size: self.calculation_font_size(),
+            text_wrap_width_px: None,
         }
     }
 
@@ -70,7 +70,7 @@ impl<'a> RequirementConfigView<'a> {
             body_text_start: self.effective_config.get("layout").and_then(Value::as_str)
                 == Some("elk"),
             look: self.look(),
-            viewport_padding: DEFAULT_VIEWPORT_PADDING,
+            viewport_padding: super::REQUIREMENT_VIEWPORT_PADDING,
             use_max_width: config_bool(self.state_config, &["useMaxWidth"])
                 .unwrap_or(DEFAULT_USE_MAX_WIDTH),
             title_top_margin: self
@@ -91,7 +91,7 @@ impl<'a> RequirementConfigView<'a> {
             body_text_start: self.effective_config.get("layout").and_then(Value::as_str)
                 == Some("elk"),
             look: self.look(),
-            viewport_padding: DEFAULT_VIEWPORT_PADDING,
+            viewport_padding: super::REQUIREMENT_VIEWPORT_PADDING,
             use_max_width: config_bool(self.state_config, &["useMaxWidth"])
                 .unwrap_or(DEFAULT_USE_MAX_WIDTH),
             title_top_margin: self
@@ -200,6 +200,19 @@ pub struct RequirementLayoutSettings {
     pub(crate) font_size: f64,
     pub(crate) calculation_font_family: String,
     pub(crate) calculation_font_size: f64,
+    pub(crate) text_wrap_width_px: Option<i64>,
+}
+
+impl RequirementLayoutSettings {
+    /// Fits requirement descriptions inside the available card width in Shoal.
+    #[cfg(feature = "layout-shoal")]
+    pub fn with_shoal_text_fit_width(mut self, card_width: f64) -> Self {
+        let text_width = (card_width - super::REQUIREMENT_BOX_PADDING)
+            .floor()
+            .max(1.0);
+        self.text_wrap_width_px = Some(text_width as i64);
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -346,7 +359,10 @@ mod tests {
         let settings = RequirementConfigView::new(&cfg).render_settings();
 
         assert_eq!(settings.look.as_str(), "neo");
-        assert_eq!(settings.viewport_padding, DEFAULT_VIEWPORT_PADDING);
+        assert_eq!(
+            settings.viewport_padding,
+            super::super::REQUIREMENT_VIEWPORT_PADDING
+        );
         assert!(!settings.use_max_width);
         assert_eq!(RequirementConfigView::new(&cfg).hand_drawn_seed(), 7.0);
         assert_eq!(settings.title_top_margin, DEFAULT_TITLE_TOP_MARGIN);

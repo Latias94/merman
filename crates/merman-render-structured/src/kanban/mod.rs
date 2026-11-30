@@ -18,9 +18,9 @@ use merman_render_core::{
     text::{
         TextMeasurer, TextMetrics, TextStyle, WrapMode,
         inline_html::{MermaidMarkdownWordType, SvgTextEntityMode},
-        measure_xhtml_label_fragment_with_terminal_fonts, mermaid_markdown_to_xhtml_label_fragment,
-        mermaid_xhtml_label_text_content, trim_html_collapsible_ascii_whitespace,
-        wrap_markdown_word_lines,
+        is_html_collapsible_ascii_whitespace, measure_xhtml_label_fragment_with_terminal_fonts,
+        mermaid_markdown_to_xhtml_label_fragment, mermaid_xhtml_label_text_content,
+        trim_html_collapsible_ascii_whitespace, wrap_markdown_word_lines,
     },
     theme_svg::elevation,
 };
@@ -387,6 +387,9 @@ fn kanban_xhtml_text_lines(xhtml: &str) -> Result<Vec<String>> {
         match part {
             KanbanSvgFragmentPart::Break => {
                 lines.push(std::mem::take(&mut line));
+                if block_boundary {
+                    lines.push(String::new());
+                }
                 block_boundary = false;
             }
             KanbanSvgFragmentPart::BlockBoundary => {
@@ -466,7 +469,8 @@ fn prepare_kanban_native_svg_label(
         wrapped = true;
         // XHTML already established the hard breaks. The width pass consumes decoded words.
         let words = line
-            .split(' ')
+            .split(is_html_collapsible_ascii_whitespace)
+            .filter(|part| !part.is_empty())
             .map(|word| (word.to_owned(), MermaidMarkdownWordType::Normal))
             .collect::<Vec<_>>();
         for row in wrap_markdown_word_lines(
@@ -1240,6 +1244,10 @@ mod tests {
         assert_eq!(
             super::kanban_xhtml_text_lines("<b>Bold</b> <i>italic</i>").unwrap(),
             ["Bold italic"]
+        );
+        assert_eq!(
+            super::kanban_xhtml_text_lines("<p>A</p><br/>B").unwrap(),
+            ["A", "", "B"]
         );
         assert_eq!(
             super::kanban_xhtml_text_lines(concat!(
