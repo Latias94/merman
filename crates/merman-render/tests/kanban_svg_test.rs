@@ -244,6 +244,98 @@ fn kanban_native_multiline_metadata_reserves_its_full_detail_height() {
 }
 
 #[test]
+fn kanban_native_breaks_only_at_xhtml_boundaries_and_wraps_visible_text() {
+    let source = concat!(
+        "kanban\n",
+        "  ready[Ready]\n",
+        "    task[Fix `<br>` and `&lt;br/&gt;` handling]@{ ",
+        "assigned: '<p>Alice</p>Bob<h1>Sprint 1</h1><DIV>Tasks</DIV>' }\n",
+    );
+    let (_, svg) = parse_native_layout_and_render(source);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let card = doc
+        .descendants()
+        .find(|node| node.attribute("id") == Some("kanban-markdown-task"))
+        .unwrap();
+    let mut labels = card
+        .children()
+        .filter(|node| node.attribute("class") == Some("label"));
+    let lines = |label: roxmltree::Node<'_, '_>| {
+        label
+            .descendants()
+            .filter(|node| node.has_tag_name("tspan"))
+            .map(|row| row.text().unwrap_or("").to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        lines(labels.next().unwrap()).join(" "),
+        "Fix `<br>` and `<br/>` handling"
+    );
+    assert_eq!(
+        lines(labels.nth(1).unwrap()),
+        ["Alice", "Bob", "Sprint 1", "Tasks"]
+    );
+
+    let (_, classic) = parse_layout_and_render(source);
+    let classic = roxmltree::Document::parse(&classic).unwrap();
+    assert!(
+        classic
+            .descendants()
+            .any(|node| node.has_tag_name("foreignObject"))
+    );
+    assert!(
+        classic
+            .descendants()
+            .filter_map(|node| node.text())
+            .any(|text| text.contains("`<br>` and `<br/>`"))
+    );
+}
+
+#[test]
+fn kanban_native_multiline_column_heading_clears_accent_and_first_card() {
+    let source = "kanban\n  ready[Ready<br/>to ship]\n    task[Release candidate]\n";
+    let (layout, svg) = parse_native_layout_and_render(source);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let accent = doc
+        .descendants()
+        .find(|node| node.attribute("class") == Some("kanban-column-accent"))
+        .unwrap();
+    let heading = doc
+        .descendants()
+        .find(|node| node.attribute("class") == Some("cluster-label"))
+        .unwrap();
+    let number =
+        |node: roxmltree::Node<'_, '_>, name| node.attribute(name).unwrap().parse::<f64>().unwrap();
+    let accent_bottom = number(accent, "y1") + number(accent, "stroke-width") / 2.0;
+    let heading_top: f64 = heading
+        .attribute("transform")
+        .unwrap()
+        .split_once(',')
+        .unwrap()
+        .1
+        .trim()
+        .trim_end_matches(')')
+        .parse()
+        .unwrap();
+    assert!(heading_top > accent_bottom);
+    let rows: Vec<_> = heading
+        .descendants()
+        .filter(|node| node.has_tag_name("tspan"))
+        .collect();
+    assert_eq!(
+        rows.iter().filter_map(|row| row.text()).collect::<Vec<_>>(),
+        ["Ready", "to ship"]
+    );
+    let first_card = &layout.items[0];
+    let card_top = first_card.center_y - first_card.height / 2.0;
+    let last_baseline = heading_top + number(rows[0], "dy") + number(rows[1], "dy");
+    assert!(card_top > last_baseline + 0.25 * number(rows[1], "dy"));
+    assert!(
+        layout.sections[0].rect_y + layout.sections[0].rect_height > card_top + first_card.height
+    );
+}
+
+#[test]
 fn kanban_mermaid_labels_keep_the_pinned_html_terminal() {
     let source = concat!(
         "kanban\n",

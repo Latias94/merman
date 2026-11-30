@@ -23,7 +23,8 @@ use rustc_hash::FxHashMap;
 
 use super::{
     XY_CHART_DATA_LABEL_INSET_PX, XyChartDiagramLayout, XyChartDrawableElem, XyChartRectData,
-    XyChartStyle, XyChartTextRole, layout::bar_baseline_value, rect_data_labels,
+    XyChartStyle, XyChartTextRole, labels::native_bar_data_labels, layout::bar_baseline_value,
+    rect_data_labels,
 };
 
 const BAR_LABEL_RASTER_OUTSET_PX: f64 = 1.0;
@@ -496,16 +497,13 @@ pub fn render_xychart_svg_with_measurer(
                 }
 
                 // Mermaid emits data labels for every rectangle group, including legend markers.
-                if let Some((show_data_label_outside_bar, data_label_color)) = &data_label_config {
+                if let Some((outside_bar, data_label_color)) = data_label_config {
                     let native_fill_ink = native
-                        .filter(|theme| {
-                            !*show_data_label_outside_bar && !theme.form.chart.bar_wireframe
-                        })
+                        .filter(|theme| !outside_bar && !theme.form.chart.bar_wireframe)
                         .zip(bar_plot_index)
                         .map(|(theme, plot)| theme.data.fill_ink(plot).to_string());
-                    let data_label_color = native_fill_ink.as_deref().unwrap_or(data_label_color);
                     let native_series = native.and(bar_series);
-                    let native_labels = if let Some(series) = native_series {
+                    let labels = if let Some(series) = native_series {
                         context.work_meter.charge_emit_work(series.data.len())?;
                         Some(
                             series
@@ -523,32 +521,44 @@ pub fn render_xychart_svg_with_measurer(
                     } else {
                         None
                     };
-                    let labels = rect_data_labels(
-                        data,
-                        native_labels.as_deref().unwrap_or(&layout.label_data),
-                        &layout.chart_orientation,
-                    );
-                    let bounds_style = (native_series.is_some()
-                        && *show_data_label_outside_bar
-                        && labels.font_size > 0.0
-                        && !labels.items.is_empty())
-                    .then(|| TextStyle {
+                    let labels = match &labels {
+                        Some(labels) => {
+                            native_bar_data_labels(data, labels, &layout.chart_orientation)
+                        }
+                        None => {
+                            rect_data_labels(data, &layout.label_data, &layout.chart_orientation)
+                        }
+                    };
+                    let mut bounds_style = native_series.map(|_| TextStyle {
                         font_family: Some(typography_theme.common_css().font_family().to_owned()),
-                        font_size: labels.font_size,
                         ..Default::default()
                     });
                     for item in labels.items {
+                        let zero_span =
+                            native_series.is_some() && item.is_zero_span_bar(horizontal);
+                        let outside = outside_bar || zero_span;
+                        let fill = if outside {
+                            data_label_color
+                        } else {
+                            native_fill_ink.as_deref().unwrap_or(data_label_color)
+                        };
+                        let font_size = if zero_span && labels.font_size == 0.0 {
+                            native
+                                .expect("native zero-span bar")
+                                .typography
+                                .base_size_px
+                        } else {
+                            labels.font_size
+                        };
                         let positive_end = native_series.is_none()
                             || bar_toward_top_or_right(&model.y_axis, item.label.parse().ok());
-                        let seat = BarLabelSeat::new(
-                            item.rect,
-                            horizontal,
-                            positive_end,
-                            *show_data_label_outside_bar,
-                        );
-                        if let Some(style) =
-                            bounds_style.as_ref().filter(|_| !item.label.is_empty())
+                        let seat = BarLabelSeat::new(item.rect, horizontal, positive_end, outside);
+                        if outside
+                            && font_size > 0.0
+                            && !item.label.is_empty()
+                            && let Some(style) = &mut bounds_style
                         {
+                            style.font_size = font_size;
                             context.work_meter.charge_emit_work(item.label.len())?;
                             if let Some(bounds) = seat.bounds(item.label, style, measurer) {
                                 view_box = view_box.union(bounds);
@@ -559,8 +569,8 @@ pub fn render_xychart_svg_with_measurer(
                         t.attr("y", fmt_xy(seat.at.y));
                         t.attr("text-anchor", seat.anchor);
                         t.attr("dominant-baseline", seat.baseline);
-                        t.attr("fill", data_label_color);
-                        t.attr("font-size", format!("{}px", fmt_xy(labels.font_size)));
+                        t.attr("fill", fill);
+                        t.attr("font-size", format!("{}px", fmt_xy(font_size)));
                         t.text = Some(escape_xml(item.label));
                         push_child(&mut arena, parent, t);
                     }

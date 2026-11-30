@@ -174,13 +174,15 @@ pub(super) fn reserve_dense_terminal_faces(
         work.checkpoint()?;
         // Opposite faces share the same box dimension. Sparse faces and single-peer bundles
         // keep their measured size until routing reveals the room available at their contacts.
-        let span = ends
+        let mut span = 0.0_f64;
+        for demand in ends
             .into_iter()
             .filter(|demand| demand.contacts >= 3 && demand.labels >= 2 && demand.multiple_peers)
-            .map(|demand| demand.span)
-            .fold(0.0, f64::max);
-        if !span.is_finite() {
-            return Err(work.record_arithmetic_overflow().into());
+        {
+            if !demand.span.is_finite() {
+                return Err(work.record_arithmetic_overflow().into());
+            }
+            span = span.max(demand.span);
         }
         let endpoint = Endpoint::Node(node as u32);
         if span > measured.profiles[node].port_span(faces[0])
@@ -336,7 +338,7 @@ pub(super) fn reserve_terminal_faces(
     shaft_outset: f64,
     seats: Option<&[[TerminalSeat; 2]]>,
     hints: &mut Vec<PortHints>,
-    mut resized: Option<&mut ResizedFaces>,
+    resized: &mut ResizedFaces,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     let edges = &measured.graph.edges;
@@ -426,9 +428,10 @@ pub(super) fn reserve_terminal_faces(
                 .footprint
                 .pitch(pair[1].footprint, shaft_outset, spacing)
         };
+        let current_pitch = |pair: &[TerminalContact]| pair[1].cross - pair[0].cross;
         if face
             .windows(2)
-            .all(|pair| pair[1].cross - pair[0].cross + 1e-6 >= pitch(pair))
+            .all(|pair| current_pitch(pair) + 1e-6 >= pitch(pair))
         {
             continue;
         }
@@ -446,19 +449,21 @@ pub(super) fn reserve_terminal_faces(
         {
             continue;
         }
-        let span: f64 = face.windows(2).map(pitch).sum();
+        // Adjacent shafts may already have distinct compound crossing lanes. Widen only
+        // the gaps that need ink clearance so refining one label keeps those lanes apart.
+        let preserved_pitch = |pair: &[TerminalContact]| current_pitch(pair).max(pitch(pair));
+        let span: f64 = face.windows(2).map(preserved_pitch).sum();
         if !span.is_finite() {
             return Err(work.record_arithmetic_overflow().into());
         }
         let first = &face[0];
-        if let Some(original) = measured.reserve_face(first.endpoint, first.side, span)
-            && let Some(resized) = resized.as_deref_mut()
-        {
+        if let Some(original) = measured.reserve_face(first.endpoint, first.side, span) {
             resized.record(first.endpoint, original, work)?;
         }
         initialize_hints(hints, solved.edges.len(), work)?;
         let mut offset = -span / 2.0;
-        for (index, contact) in face.iter().enumerate() {
+        let mut gaps = face.windows(2).map(preserved_pitch);
+        for contact in face {
             let hint = PortSideHint::FixedOffset {
                 side: contact.side,
                 offset,
@@ -469,10 +474,8 @@ pub(super) fn reserve_terminal_faces(
             } else {
                 pair.1 = hint;
             }
-            if let Some(next) = face.get(index + 1) {
-                offset += contact
-                    .footprint
-                    .pitch(next.footprint, shaft_outset, spacing);
+            if let Some(gap) = gaps.next() {
+                offset += gap;
             }
         }
     }
@@ -589,7 +592,7 @@ mod tests {
             0.5,
             None,
             &mut hints,
-            None,
+            &mut ResizedFaces::default(),
             &mut work,
         )
         .unwrap();

@@ -46,6 +46,15 @@ impl BlockEdgeMarkerGeometry {
             },
         })
     }
+
+    /// Minimum contour-to-contour length for the two footprints on a straight shaft.
+    #[doc(hidden)]
+    pub fn straight_gap(markers: [Marker; 2]) -> f64 {
+        markers
+            .into_iter()
+            .map(|marker| marker.trim + marker.depth)
+            .sum()
+    }
 }
 
 fn block_edge_start_marker_inset(arrow: Option<&str>) -> f64 {

@@ -4,6 +4,7 @@ use std::borrow::Cow;
 
 use super::super::*;
 use crate::node_body::RoughBacking;
+use crate::shapes::FlowchartShape;
 use merman_render_core::svg_output::timing::RenderTiming;
 
 mod depth;
@@ -180,6 +181,8 @@ pub fn render_flowchart_node(
             tooltip,
             look,
             color_slot: super::super::agentflow::container_color_slot(ctx, node_id),
+            canonical_stadium: ctx.layout.route_contract.is_canonical_axis()
+                && FlowchartShape::resolve(shape) == Some(FlowchartShape::Stadium),
         },
     );
     ctx.checkpoint_emit()?;

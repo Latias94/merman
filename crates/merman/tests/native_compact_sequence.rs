@@ -26,6 +26,34 @@ sequenceDiagram
 "#;
 
 #[cfg(feature = "native-compact")]
+#[test]
+fn sequence_typography_is_admitted_by_both_inline_contracts() {
+    use merman::svg::SvgPipeline;
+    use merman::theme::{BuiltinPreset, ThemeSelection};
+    use merman_render::environment::RenderEnvironment;
+
+    let parity =
+        SvgRequest::default().with_native_theme(ThemeSelection::preset(BuiltinPreset::Paper, None));
+    for request in [compact_request(), parity] {
+        let svg = standalone(SEQUENCE, request).unwrap();
+        for pipeline in [
+            SvgPipeline::parity().with_static_inline_contract("static"),
+            SvgPipeline::parity().with_browser_inline_contract("browser"),
+        ] {
+            let session = RenderEnvironment::deterministic().begin_session().unwrap();
+            let inline = pipeline.process_to_string(svg.svg(), &session).unwrap();
+            let parsed = roxmltree::Document::parse(&inline).unwrap();
+            let style = parsed.root_element().attribute("style").unwrap();
+            assert!(
+                style
+                    .split(';')
+                    .any(|property| property.trim() == "text-transform:none")
+            );
+        }
+    }
+}
+
+#[cfg(feature = "native-compact")]
 const TITLED: &str = r##"---
 title: "Frontmatter #lt; title & scope"
 config:

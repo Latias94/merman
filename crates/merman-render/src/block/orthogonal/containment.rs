@@ -1,8 +1,7 @@
 use super::{
     BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary, BlockShapeGeometry, EdgePlacement,
     HashMap, OperationLayoutWorkControl, Point, Rect, Request, Reservations, Result, SIDES,
-    Terminal, Wall, across_coordinate, contact_work, edge_marker_geometry, intersects, knot_point,
-    normal,
+    Terminal, Wall, across_coordinate, contact_work, edge_marker_geometry, knot_point, normal,
 };
 
 pub(super) fn ancestry(
@@ -116,17 +115,8 @@ pub(super) fn straight(
         {
             continue;
         }
-        let ink = ends.each_ref().map(Terminal::marker_bounds);
-        if ink
-            .iter()
-            .flatten()
-            .any(|&rect| !encloses(bounds[outer], rect))
-            || ink[outer].is_some_and(|rect| intersects(rect, bounds[inner]))
-        {
-            continue;
-        }
         if let Some(request) =
-            Request::short_straight(placement, ends, walls, reserved, margin, work)?
+            Request::short_straight(placement, ends, bounds, walls, reserved, margin, work)?
         {
             nearest = Some((length, request));
         }

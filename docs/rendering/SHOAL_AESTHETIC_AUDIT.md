@@ -25,9 +25,10 @@ Omit `--png` for an SVG-only run. Repeat `--case` to focus on specific IDs, for 
 fonts.
 
 The manifest owns the case IDs, inputs, theme and viewport arguments, budget witnesses, and visual
-sample. It covers `S41`–`S98` with the `S49`, `S65`, and `S80` variants, the `R1`–`R5` reproductions
-with their variants, and the `c4_8b_64c` budget witness. Cases with byte-identical source share a file
-and keep their own options. The three custom theme documents live in the corpus beside the diagrams.
+sample. It covers `S41`–`S98` with the `S49`, `S65`, and `S80` variants, the Class namespace fan
+`S114`, the `R1`–`R5` reproductions with their variants, and the `c4_8b_64c` budget witness. Cases with
+byte-identical source share a file and keep their own options. The three custom theme documents
+live in the corpus beside the diagrams.
 [Corpus manifest](../../fixtures/_verification/shoal-stress/manifest.json)
 
 ## Read the report

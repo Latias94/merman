@@ -55,14 +55,24 @@ pub(crate) fn layout(
         || theme.is_some_and(|theme| theme.form.edge_style == EdgeStyle::Sketch);
     let shaft_outset = theme.map_or(0.5, |theme| theme.form.connector_width / 2.0)
         + if rough { 0.75 } else { 0.0 };
-    let route = |measured: &mut ShoalMeasurement<'_>,
-                 resized: Option<&mut ports::ResizedFaces>,
-                 work: &mut OperationLayoutWorkControl|
-     -> Result<_> {
-        let (mut solved, mut placement) = solve(measured, &[], work)?;
+    let presized = ports::reserve_dense_terminal_faces(&mut measured, shaft_outset, work)?;
+    let has_presized_faces = !presized.is_empty();
+    let mut refine_ports = true;
+    let (mut solved, mut placement) = match solve(&measured, &[], work) {
+        Err(crate::Error::InvalidModel { .. }) if has_presized_faces => {
+            // Presizing may close a compound corridor. Use the second solve for the
+            // original geometry and seat its labels without another port trial.
+            presized.restore(&mut measured, work)?;
+            refine_ports = false;
+            solve(&measured, &[], work)?
+        }
+        result => result?,
+    };
+    let mut seated = false;
+    if refine_ports {
         let mut edge_ports =
             ports::parallel_ports(&measured.graph, &measured.profiles, &solved, work)?;
-        let seats = if resized.is_some() && edge_ports.is_empty() {
+        let seats = if has_presized_faces && edge_ports.is_empty() {
             Some(terminals::seat(
                 &measured.graph,
                 &mut solved,
@@ -73,37 +83,34 @@ pub(crate) fn layout(
         } else {
             None
         };
+        seated = seats.is_some();
+        let mut resized = ports::ResizedFaces::default();
         ports::reserve_terminal_faces(
-            measured,
+            &mut measured,
             &solved,
             shaft_outset,
             seats.as_deref(),
             &mut edge_ports,
-            resized,
+            &mut resized,
             work,
         )?;
         if !edge_ports.is_empty() {
-            (solved, placement) = solve(measured, &edge_ports, work)?;
-        }
-        if seats.is_none() || !edge_ports.is_empty() {
-            terminals::seat(&measured.graph, &mut solved, shaft_outset, false, work)?;
-        }
-        Ok((solved, placement))
-    };
-    let mut resized = ports::reserve_dense_terminal_faces(&mut measured, shaft_outset, work)?;
-    let (solved, placement) = if resized.is_empty() {
-        route(&mut measured, None, work)?
-    } else {
-        match route(&mut measured, Some(&mut resized), work) {
-            // Enlarging a node can close a corridor in an adjacent compound rank. Retry from
-            // measured dimensions, charging both attempts to the operation's work meter.
-            Err(crate::Error::InvalidModel { .. }) => {
-                resized.restore(&mut measured, work)?;
-                route(&mut measured, None, work)?
+            match solve(&measured, &edge_ports, work) {
+                Ok(result) => {
+                    (solved, placement) = result;
+                    seated = false;
+                }
+                Err(crate::Error::InvalidModel { .. }) => {
+                    // The accepted route still uses the measurements from the first solve.
+                    resized.restore(&mut measured, work)?;
+                }
+                Err(error) => return Err(error),
             }
-            result => result?,
         }
-    };
+    }
+    if !seated {
+        terminals::seat(&measured.graph, &mut solved, shaft_outset, false, work)?;
+    }
     let graph = &measured.graph;
     let mut routes = CanonicalRoutes::from_solved(
         graph,

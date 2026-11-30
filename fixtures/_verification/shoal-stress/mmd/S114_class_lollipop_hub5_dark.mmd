@@ -1,0 +1,26 @@
+---
+config:
+  layout: shoal
+---
+classDiagram
+  namespace Core {
+    class Core {
+      +UUID id
+    }
+    class Order {
+      +Decimal total
+    }
+  }
+  namespace Domain {
+    class OrderService {
+      +submit(Order) Result
+    }
+  }
+  IOrderService ()-- OrderService
+  Order "1" -- "0..*" LineItem : contains
+  Order "1" -- "1" Customer : placedBy
+  Order "1" -- "0..1" Payment : paidWith
+  Order "1" -- "0..*" Shipment : shipsVia
+  Order "0..*" -- "1" Warehouse : fulfilledBy
+  OrderService --> Order : manages
+  OrderService --> Core : extends

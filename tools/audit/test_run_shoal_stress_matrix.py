@@ -89,7 +89,7 @@ class StressMatrixTests(unittest.TestCase):
         manifest = json.loads((matrix.CORPUS / "manifest.json").read_text(encoding="utf-8"))
         cases = manifest["cases"]
         stress_cases = {f"S{number}" for number in range(41, 99)} - {"S49", "S65", "S80"}
-        stress_cases |= {"S49a", "S49b", "S65a", "S65b", "S80a", "S80b"}
+        stress_cases |= {"S49a", "S49b", "S65a", "S65b", "S80a", "S80b", "S114"}
         repros = {"R1", "R1b", "R1c", "R1d", "R2", "R2b", "R3", "R4c", "R5"}
         self.assertEqual(cases.keys(), stress_cases | repros | {"c4_8b_64c"})
         self.assertEqual(
@@ -146,12 +146,16 @@ class StressMatrixTests(unittest.TestCase):
         self.assertNotIn("--raster-fit-height", png["command"])
 
     def test_deterministic_filter_replays_the_complete_svg_corpus(self):
+        manifest = json.loads((matrix.CORPUS / "manifest.json").read_text(encoding="utf-8"))
+        cases = len(manifest["cases"])
+        constrained = len(manifest["constrained"])
         exit_code, report = self.run_matrix("--font-measurement", "deterministic")
         self.assertEqual(exit_code, 0)
         self.assertEqual(set(report["summary"]["svg"]), {"deterministic"})
-        self.assertEqual(report["summary"]["svg"]["deterministic"]["completed"], 71)
-        self.assertEqual(report["summary"]["constrained"], {"attempted": 9, "rendered": 9})
-        self.assertEqual(len(report["results"]), 80)
+        self.assertEqual(report["summary"]["svg"]["deterministic"]["completed"], cases)
+        self.assertEqual(report["summary"]["constrained"],
+                         {"attempted": constrained, "rendered": constrained})
+        self.assertEqual(len(report["results"]), cases + constrained)
         for row in report["results"]:
             self.assertEqual(row["font_measurement"], "deterministic")
             self.assertNotIn("--font-system", row["command"])

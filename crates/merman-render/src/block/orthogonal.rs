@@ -18,6 +18,7 @@ use merman_layout_shoal::{
 };
 use merman_model::families::block::{BlockDiagramRenderModel, BlockEdge};
 use merman_render_core::graph_layout::{Endpoint, Marker};
+use merman_render_core::number_format::canonical_number;
 use merman_render_core::route_paint::{
     self, Clearance, CurveTerminals, EdgeClearance, ObstacleOwner, RoutePaintError, RouteStyle,
     TerminalContact,
@@ -50,6 +51,7 @@ struct EdgePlacement {
     index: usize,
     bodies: [u32; 2],
     enclosing_slot: Option<usize>,
+    exterior_composites: [Option<u32>; 2],
 }
 
 impl EdgePlacement {
@@ -59,6 +61,15 @@ impl EdgePlacement {
 
     fn enclosure(self) -> Option<u32> {
         self.enclosing_slot.map(|slot| self.bodies[slot])
+    }
+
+    fn exterior_walls(self, bounds: &[Rect]) -> [Option<Wall>; 2] {
+        self.exterior_composites.map(|body| {
+            body.map(|body| Wall {
+                rect: bounds[body as usize],
+                owner: ObstacleOwner::Node(body),
+            })
+        })
     }
 }
 
@@ -139,6 +150,7 @@ impl Wall {
 struct WallSearch<'a> {
     walls: &'a [Wall],
     indexed: Option<&'a Bvh<Wall>>,
+    exterior: [Option<Wall>; 2],
 }
 
 impl<'a> WallSearch<'a> {
@@ -146,6 +158,7 @@ impl<'a> WallSearch<'a> {
         Self {
             walls,
             indexed: None,
+            exterior: [None; 2],
         }
     }
 
@@ -161,7 +174,13 @@ impl<'a> WallSearch<'a> {
         Self {
             walls,
             indexed: Some(index),
+            exterior: [None; 2],
         }
+    }
+
+    fn with_exterior(mut self, placement: EdgePlacement, bounds: &[Rect]) -> Self {
+        self.exterior = placement.exterior_walls(bounds);
+        self
     }
 
     fn clear(
@@ -193,7 +212,10 @@ impl<'a> WallSearch<'a> {
         } else {
             0
         };
-        for wall in &self.walls[prefix..] {
+        for wall in self.walls[prefix..]
+            .iter()
+            .chain(self.exterior.iter().flatten())
+        {
             work.charge_adapter(1)?;
             if blocks(wall) {
                 return Ok(false);
@@ -466,6 +488,7 @@ impl Request {
     fn short_straight(
         placement: EdgePlacement,
         mut ends: [Terminal; 2],
+        bounds: [Rect; 2],
         walls: &[Wall],
         reserved: &Reservations,
         margin: f64,
@@ -474,23 +497,43 @@ impl Request {
         let [a, b] = ends.each_ref().map(|end| knot_point(end.contact));
         let direction = normal(ends[0].direction());
         let length = (b - a).dot(direction);
-        let occupied = ends
-            .iter()
-            .filter_map(|end| end.marker)
-            .map(|mark| mark.routing.trim + mark.routing.depth)
-            .sum::<f64>();
-        if length <= 0.0 || length < occupied {
+        let occupied = BlockEdgeMarkerGeometry::straight_gap(
+            ends.each_ref()
+                .map(|end| end.marker.map(|marker| marker.routing).unwrap_or_default()),
+        );
+        // Face computations round independently. Compare at the scale of the endpoints
+        // so a nominal 8 px gap can admit 8 px of ink without accepting a real overlap.
+        let magnitude = |point: Point| point.to_vec2().dot(direction).abs();
+        let tolerance = 4.0 * f64::EPSILON * magnitude(a).max(magnitude(b)).max(1.0);
+        if length <= 0.0
+            || length + tolerance < occupied
+            || (ends[1].reference - ends[0].reference).dot(direction) <= 0.0
+        {
             return Ok(None);
         }
         // A straight gap needs space for the marker ink without the leads used to turn.
         for end in &mut ends {
             end.anchor = end.contact;
         }
-        if !clear_pair(&ends[0], &ends[1], 0.0) {
-            return Ok(None);
-        }
         let shaft = Rect::from_points(a, b);
         let ink = ends.each_ref().map(Terminal::marker_bounds);
+        if let Some(outer) = placement.enclosing_slot {
+            let inside = bounds[outer].inflate(tolerance, tolerance);
+            if ink
+                .into_iter()
+                .flatten()
+                .any(|rect| !containment::encloses(inside, rect))
+                || ink[outer].is_some_and(|rect| marker_enters(rect, bounds[1 - outer], tolerance))
+            {
+                return Ok(None);
+            }
+        } else if ink
+            .into_iter()
+            .zip(bounds.into_iter().rev())
+            .any(|(marker, peer)| marker.is_some_and(|rect| marker_enters(rect, peer, tolerance)))
+        {
+            return Ok(None);
+        }
         let [from, to] = placement.bodies;
         work.charge_adapter(walls.len())?;
         if walls.iter().any(|wall| {
@@ -605,7 +648,8 @@ impl SolvedRequest {
     fn shafts(&self) -> impl Iterator<Item = Wall> + '_ {
         let first = self.points[0];
         let last = self.points[self.points.len() - 1];
-        let straight = self.points.iter().all(|point| point.y == first.y);
+        let straight = self.points.iter().all(|point| point.y == first.y)
+            || self.points.iter().all(|point| point.x == first.x);
         let leg = straight.then(|| Rect::from_points(knot_point(first), knot_point(last)));
         let count = if straight { 0 } else { self.points.len() - 1 };
         leg.into_iter()
@@ -632,6 +676,29 @@ impl SolvedRequest {
             end.marker.map(|marker| marker.routing).unwrap_or_default()
         };
         let markers = (marker(a), marker(b));
+        let marker_refs = [a.reference, b.reference].map(layout_point);
+        if a.anchor == a.contact && b.anchor == b.contact {
+            // Short straight requests have already reserved the full ink footprint. Their
+            // shaft needs neither turn leads nor a second comparison of marker depth.
+            let bounds = Rect::from_points(a.reference, b.reference);
+            return Ok(Some(BlockOrthogonalRoute {
+                path: format!(
+                    "M{},{}L{},{}",
+                    canonical_number(a.reference.x),
+                    canonical_number(a.reference.y),
+                    canonical_number(b.reference.x),
+                    canonical_number(b.reference.y),
+                ),
+                bounds: merman_render_core::Bounds {
+                    min_x: bounds.x0,
+                    min_y: bounds.y0,
+                    max_x: bounds.x1,
+                    max_y: bounds.y1,
+                },
+                marker_refs,
+                markers,
+            }));
+        }
         let painted = route_paint::RoutePaintRequest {
             points: &self.points,
             sides: (a.direction(), b.direction()),
@@ -663,7 +730,7 @@ impl SolvedRequest {
         Ok(Some(BlockOrthogonalRoute {
             path: path.d,
             bounds: path.bounds,
-            marker_refs: [a.reference, b.reference].map(layout_point),
+            marker_refs,
             markers,
         }))
     }
@@ -762,6 +829,11 @@ fn layout_point(point: Point) -> LayoutPoint {
 
 fn intersects(a: Rect, b: Rect) -> bool {
     a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+}
+
+fn marker_enters(marker: Rect, body: Rect, tolerance: f64) -> bool {
+    let overlap = marker.intersect(body);
+    overlap.width() > tolerance && overlap.height() > tolerance
 }
 
 fn simple_path(points: &[RoutePoint], work: &mut OperationLayoutWorkControl) -> Result<bool> {
@@ -1232,15 +1304,14 @@ fn solve_requests(
     walls: &[Wall],
     (edge_sep, route_style): (f64, RouteStyle),
     prefer_node_clearance: bool,
-    frames: &[Rect],
+    (frames, bounds): (&[Rect], &[Rect]),
     solved: &mut [Option<SolvedRequest>],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
-    if frames.is_empty()
-        || requests
-            .iter()
-            .all(|request| request.placement.enclosure().is_none())
-    {
+    if requests.iter().all(|request| {
+        request.placement.enclosure().is_none()
+            && request.placement.exterior_composites == [None; 2]
+    }) {
         return solve_batch(
             requests,
             walls,
@@ -1256,12 +1327,31 @@ fn solve_requests(
     let mut shared_walls = walls.to_vec();
     shared_walls.extend(requests.iter().flat_map(Request::marker_walls).flatten());
     for request in requests {
+        let placement = request.placement;
         batches
-            .entry(request.placement.enclosure())
+            .entry((placement.enclosure(), placement.exterior_composites))
             .or_default()
             .push(request);
     }
-    for (enclosure, requests) in batches {
+    let base = shared_walls.len();
+    for ((enclosure, _), requests) in batches {
+        // A composite is a wall for its external endpoints. Interior edges and edges
+        // leaving descendants still use the existing scope and may cross its boundary.
+        work.charge_adapter(
+            requests[0]
+                .placement
+                .exterior_composites
+                .iter()
+                .flatten()
+                .count(),
+        )?;
+        shared_walls.extend(
+            requests[0]
+                .placement
+                .exterior_walls(bounds)
+                .into_iter()
+                .flatten(),
+        );
         let frame = enclosure.map(|body| {
             let rect = frames[body as usize];
             Obstacle {
@@ -1280,6 +1370,7 @@ fn solve_requests(
             solved,
             work,
         )?;
+        shared_walls.truncate(base);
     }
     Ok(())
 }
@@ -1491,6 +1582,7 @@ pub(super) fn prepare(
                 index: *edge_indices.get(edge.id.as_str())?,
                 bodies: nodes,
                 enclosing_slot: None,
+                exterior_composites: [None; 2],
             })
         })
         .collect();
@@ -1504,6 +1596,12 @@ pub(super) fn prepare(
         for placement in &mut placements {
             placement.enclosing_slot = containment::enclosing_slot(&ancestry, placement.bodies)
                 .filter(|&slot| is_composite_body(placement.bodies[slot]));
+            if placement.enclosing_slot.is_none() && !placement.is_loop() {
+                placement.exterior_composites = placement
+                    .bodies
+                    .map(|body| is_composite_body(body).then_some(body));
+                placement.exterior_composites.sort_unstable();
+            }
         }
     }
     let edge_style = typography.native().map(|style| style.form.edge_style);
@@ -1616,6 +1714,7 @@ pub(super) fn prepare(
             enclosing_slot,
             ..
         } = placement;
+        let walls = walls.with_exterior(placement, &bounds);
         let frame = placement.enclosure().map(|body| frames[body as usize]);
         if let (Some(frame), Some(label)) = (frame, label)
             && !containment::encloses(frame, label_box(label).inflate(margin, margin))
@@ -1836,7 +1935,8 @@ pub(super) fn prepare(
     let mut rejected = Vec::new();
     for request in requests {
         if request.clear(
-            WallSearch::with_index(&seating_walls, &fixed_index),
+            WallSearch::with_index(&seating_walls, &fixed_index)
+                .with_exterior(request.placement, &bounds),
             &reserved,
             margin,
             &mut work,
@@ -1899,7 +1999,7 @@ pub(super) fn prepare(
         &seating_walls,
         (edge_sep, route_style),
         false,
-        &frames,
+        (&frames, &bounds),
         &mut solved,
         &mut work,
     )?;
@@ -1918,7 +2018,7 @@ pub(super) fn prepare(
         &seating_walls,
         (edge_sep, route_style),
         true,
-        &frames,
+        (&frames, &bounds),
         &mut solved,
         &mut work,
     )?;
@@ -2002,7 +2102,7 @@ pub(super) fn prepare(
                 &route.points,
                 label,
                 occurrence,
-                WallSearch::with_index(&label_walls, wall_index),
+                WallSearch::with_index(&label_walls, wall_index).with_exterior(placement, &bounds),
                 WallSearch::with_index(&shafts, shaft_index),
                 (margin, frame),
                 &mut work,
@@ -2030,12 +2130,15 @@ pub(super) fn prepare(
                 reserved.reserve(&route.request, margin, &mut work)?;
             }
         }
+        let base = repair_walls.len();
+        repair_walls.extend(placement.exterior_walls(&bounds).into_iter().flatten());
         let caption = captions::seat(edge, placement, &bounds, &repair_walls, margin, &mut work)?
             .filter(|label| {
                 frame.is_none_or(|frame| {
                     containment::encloses(frame, label_box(label).inflate(margin, margin))
                 })
             });
+        repair_walls.truncate(base);
         let label = caption.as_ref().or(edge.label.as_ref());
         let repair_index = WallSearch::build(&repair_walls, &mut work)?;
         if let Some(request) = choose_request(
@@ -2053,7 +2156,7 @@ pub(super) fn prepare(
                 &repair_walls,
                 (edge_sep, route_style),
                 grid[occurrence].blocked,
-                &frames,
+                (&frames, &bounds),
                 &mut solved,
                 &mut work,
             )?;

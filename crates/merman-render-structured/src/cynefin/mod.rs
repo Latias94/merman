@@ -26,7 +26,8 @@ const DOMAIN_COMPLICATED: &str = "complicated";
 const DOMAIN_CHAOTIC: &str = "chaotic";
 const DOMAIN_CLEAR: &str = "clear";
 const DOMAIN_CONFUSION: &str = "confusion";
-const QUADRANT_DOMAINS: &[&str] = &[
+// SVG quadrant order runs left to right, then top to bottom.
+const QUADRANT_DOMAINS: [&str; 4] = [
     DOMAIN_COMPLEX,
     DOMAIN_COMPLICATED,
     DOMAIN_CHAOTIC,
@@ -45,6 +46,7 @@ const ITEM_PADDING_X: f64 = 10.0;
 const MAX_CONFUSION_ITEMS: usize = 3;
 const DOMAIN_OPACITY: f64 = 0.4;
 const CONFUSION_OPACITY: f64 = 0.5;
+const CONFUSION_RADIUS_FRACTION: f64 = 0.15;
 const ITEM_OPACITY: f64 = 0.95;
 const OVERFLOW_OPACITY: f64 = 0.6;
 
@@ -224,7 +226,7 @@ fn layout_cynefin_diagram_with_font_family(
 }
 
 pub(crate) fn quadrant_domains() -> &'static [&'static str] {
-    QUADRANT_DOMAINS
+    &QUADRANT_DOMAINS
 }
 
 pub(crate) fn domain_title(name: &str) -> &str {

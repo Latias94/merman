@@ -902,6 +902,7 @@ mod tests {
             index: occurrence,
             bodies: [0, 0],
             enclosing_slot: None,
+            exterior_composites: [None; 2],
         }
     }
 

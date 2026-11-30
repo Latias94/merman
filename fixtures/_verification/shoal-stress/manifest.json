@@ -61,6 +61,7 @@
     "S96": {"input": "mmd/S96_swimlane_rl_nested_subgroups_fitwidth_420.mmd", "args": ["--theme", "studio", "--appearance", "light", "--fit-width", "--width", "420"], "fit_width_best_effort": true},
     "S97": {"input": "mmd/S97_class_massive_inheritance_generics_handdrawn.mmd", "args": ["--theme", "studio", "--appearance", "light", "--background", "transparent"]},
     "S98": {"input": "mmd/S98_flow_pele_showcase_realworld_saas.mmd", "args": ["--theme", "studio", "--appearance", "light"], "audit": {"entry_rank": {"entries": ["User", "Mobile"], "next": "CDN"}}, "required_coverage": {"entry_rank": 1}},
+    "S114": {"input": "mmd/S114_class_lollipop_hub5_dark.mmd", "args": ["--theme", "tokyo", "--appearance", "dark"]},
     "R1": {"input": "repros/R1_block_p0_4x3_interior_cross.mmd", "args": ["--theme", "studio", "--appearance", "light"]},
     "R1b": {"input": "repros/R1b_block_pad4.mmd", "args": ["--theme", "studio", "--appearance", "light"]},
     "R1c": {"input": "repros/R1c_block_pad0.mmd", "args": ["--theme", "studio", "--appearance", "light"]},
@@ -74,5 +75,5 @@
   },
   "size_continuity": [{"before": "S80a", "after": "S80b", "count_before": 48, "count_after": 49, "max_change": 0.25}],
   "constrained": ["S43", "S64", "S65b", "S68", "S71", "S88", "S90", "S96", "c4_8b_64c"],
-  "png_2x": ["S42", "S48", "S61", "S68", "S81", "S87", "S88", "S90", "S91", "S92", "S95", "S97", "S98", "R1d"]
+  "png_2x": ["S42", "S48", "S61", "S68", "S81", "S87", "S88", "S90", "S91", "S92", "S95", "S97", "S98", "S114", "R1d"]
 }

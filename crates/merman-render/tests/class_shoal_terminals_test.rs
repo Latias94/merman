@@ -1,16 +1,25 @@
 #![cfg(all(feature = "diagram-class", feature = "layout-shoal"))]
 
-use kurbo::{Line, Point, Rect, Shape};
+use kurbo::{BezPath, Line, Point, Rect, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::model::{ClassDiagramLayout, LayoutEdge, LayoutLabel, LayoutPoint};
 use merman_render::resources::{RenderResourcePolicy, ResourceLimitId};
+use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
 use merman_render::{LayoutOptions, family};
 use merman_render_core::graph_layout::{Axis, RoutePoint, Side};
 use merman_render_core::route_paint::marker_bounds;
 use merman_render_graph::class::class_canonical_marker;
 
 fn render_class(source: &str, work_limit: usize) -> (ClassDiagramLayout, String) {
+    render_class_with_theme(source, work_limit, None)
+}
+
+fn render_class_with_theme(
+    source: &str,
+    work_limit: usize,
+    theme: Option<NativeTheme>,
+) -> (ClassDiagramLayout, String) {
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()
@@ -19,15 +28,14 @@ fn render_class(source: &str, work_limit: usize) -> (ClassDiagramLayout, String)
     let policy = RenderResourcePolicy::trusted_native()
         .with_limit(ResourceLimitId::MaxLayoutWorkUnits, work_limit)
         .unwrap();
-    let artifact = family::prepare(
-        &parsed,
-        &LayoutOptions::headless_svg_defaults(),
-        RenderEnvironment::deterministic()
-            .with_resource_policy(policy)
-            .begin_session()
-            .unwrap(),
-    )
+    let environment = RenderEnvironment::deterministic().with_resource_policy(policy);
+    let session = match theme {
+        Some(theme) => environment.begin_session_with_native_theme(theme),
+        None => environment.begin_session(),
+    }
     .unwrap();
+    let artifact =
+        family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session).unwrap();
     let layout = serde_json::from_value(
         artifact.layout_geometry_json().unwrap()["layout"]["ClassDiagramV2"].clone(),
     )
@@ -350,6 +358,102 @@ fn shoal_class_separates_parallel_namespace_entrances_past_the_title() {
 }
 
 #[test]
+fn shoal_class_widens_only_tight_port_gaps_inside_the_namespace() {
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/S114_class_lollipop_hub5_dark.mmd"
+    );
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Tokyo, Some(Appearance::Dark))
+        .unwrap();
+    let (layout, _) = render_class_with_theme(source, 125_000, Some(NativeTheme::new(theme)));
+    let group = layout
+        .clusters
+        .iter()
+        .find(|group| group.id == "Core")
+        .unwrap();
+    let exit = group.y + group.height / 2.0;
+    let mut fan: Vec<_> = layout
+        .edges
+        .iter()
+        .filter(|edge| edge.from == "Order")
+        .collect();
+    assert_eq!(fan.len(), 5);
+    fan.sort_unstable_by(|a, b| a.points[0].x.total_cmp(&b.points[0].x));
+    let pitch = merman_layout_shoal::Spacing::default().port_pitch;
+    assert!(
+        fan.windows(2)
+            .all(|pair| pair[1].points[0].x - pair[0].points[0].x >= pitch - 1e-6)
+    );
+    for edge in fan {
+        let tip = edge.points.first().unwrap();
+        assert!(edge.start_label_right.is_some() && edge.end_label_left.is_some());
+        assert!(
+            edge.points.iter().any(|p| (p.y - exit).abs() < 1e-6),
+            "{} must cross the bottom of Core",
+            edge.id
+        );
+        assert!(
+            edge.points
+                .iter()
+                .filter(|p| p.y <= exit + 1e-6)
+                .all(|p| (p.x - tip.x).abs() < 1e-6 && p.y >= tip.y - 1e-6),
+            "{} must leave Core without doubling back: {:?}",
+            edge.id,
+            edge.points
+        );
+    }
+}
+
+#[test]
+fn shoal_class_svg_heading_stays_at_the_top_of_an_enlarged_face() {
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
+        .unwrap();
+    for direction in ["LR", "RL"] {
+        let render = |relations: &str| {
+            let source = format!(
+                "---\nconfig:\n  layout: shoal\n  look: neo\n  htmlLabels: false\n  class: {{htmlLabels: false}}\n---\nclassDiagram\ndirection {direction}\nclass A {{\n  +UUID id\n  +fetch() Item\n}}\n{relations}"
+            );
+            let (layout, svg) =
+                render_class_with_theme(&source, 125_000, Some(NativeTheme::new(theme.clone())));
+            let height = layout
+                .nodes
+                .iter()
+                .find(|node| node.id == "A")
+                .unwrap()
+                .height;
+            let parsed = roxmltree::Document::parse(&svg).unwrap();
+            let heading = parsed
+                .descendants()
+                .find(|node| {
+                    node.attribute("class") == Some("class-native-header")
+                        && node.ancestors().any(|parent| {
+                            parent
+                                .attribute("id")
+                                .is_some_and(|id| id.ends_with("-classId-A-0"))
+                        })
+                })
+                .unwrap();
+            let bounds = BezPath::from_svg(heading.attribute("d").unwrap())
+                .unwrap()
+                .bounding_box();
+            (height, bounds.height(), bounds.y0 + height / 2.0)
+        };
+        let base = render("A --> B\n");
+        let dense = render(&"A \"1\" --> \"1\" B\n".repeat(12));
+        assert!(dense.0 > base.0 + 16.0, "{direction}: {base:?} {dense:?}");
+        assert!(
+            (dense.1 - base.1).abs() < 1e-6,
+            "{direction}: {base:?} {dense:?}"
+        );
+        assert!(
+            (dense.2 - base.2).abs() < 1e-6,
+            "{direction}: {base:?} {dense:?}"
+        );
+    }
+}
+
+#[test]
 fn shoal_class_dense_fans_fit_the_single_solve_work_budget() {
     let fixture = include_str!("../../merman/benches/fixtures/class_large.mmd");
     let source = format!("---\nconfig:\n  layout: shoal\n---\n{fixture}");
@@ -396,8 +500,24 @@ H "1" ..> "0..*" F
 D "0..*" --> "0..*" C
 B "up to four remaining records" --> "only active subscriptions" E
 "#;
-    let (layout, _) = render_class(source, 240_000);
+    let (layout, svg) = render_class(source, 240_000);
     assert_eq!(layout.edges.len(), 10);
+    assert!(layout.edges.iter().all(|edge| {
+        [
+            edge.start_label_right.as_ref(),
+            edge.end_label_left.as_ref(),
+        ]
+        .into_iter()
+        .all(|label| label.is_some_and(|label| label_rect(label).is_finite()))
+    }));
+    let parsed = roxmltree::Document::parse(&svg).unwrap();
+    assert_eq!(
+        parsed
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("edgeTerminals"))
+            .count(),
+        20
+    );
 }
 
 #[test]
