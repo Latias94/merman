@@ -425,6 +425,58 @@ fn semantic_flowchart_source_does_not_collect_render_only_sidecars() {
 }
 
 #[test]
+fn inline_class_before_shape_data_reduces_as_styled_vertex_with_shape() {
+    // Upstream reduces `styledVertex: vertex ::: idString` before `withShape: node shapeData`.
+    let ast = parse_ast(concat!(
+        "flowchart TD\n",
+        "classDef white fill:#fff\n",
+        "I:::white@{ shape: fr-rect, label: \"Bare\" }\n",
+        "J[Text]:::white@{ shape: fr-rect }\n",
+        "K:::white@{ shape: fr-rect } --> L\n",
+    ));
+    let source = build_flowchart_source(
+        ast,
+        None,
+        None,
+        &MermaidConfig::empty_object(),
+        false,
+        &OperationControl::new(),
+    )
+    .expect("a private parse control cannot be cancelled")
+    .expect("class before shapeData should parse");
+
+    for (id, label) in [("I", Some("Bare")), ("J", Some("Text")), ("K", None)] {
+        let node = source
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .expect("authored node");
+        assert_eq!(node.classes, ["white"], "{id} classes");
+        assert_eq!(node.shape.as_deref(), Some("fr-rect"), "{id} shape");
+        assert_eq!(node.label.as_deref(), label, "{id} label");
+    }
+}
+
+#[test]
+fn inline_class_after_shape_data_is_rejected() {
+    // Upstream has no rule where STYLE_SEPARATOR follows shapeData.
+    for statement in [
+        "A@{ shape: rect }:::c",
+        "A@{ shape: rect }:::c --> B",
+        "A[Text]@{ shape: rect }:::c",
+        "A --> B@{ shape: rect }:::c",
+        "A:::c@{ shape: rect }:::d",
+    ] {
+        let source = format!("flowchart TD\n{statement}\n");
+        let control = OperationControl::new();
+        let lexer = FlowchartLexer::new(&source).with_control(&control);
+        let result = parse_flowchart(lexer, &control, 500, source.len())
+            .expect("a private parse control cannot be cancelled");
+        assert!(result.is_err(), "{statement} should not parse");
+    }
+}
+
+#[test]
 fn same_id_shape_data_routes_to_subgraph_metadata_without_mutating_node() {
     let ast = parse_ast(concat!(
         "flowchart TD\n",
