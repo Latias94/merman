@@ -637,7 +637,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     } else if !ctx.uses_flat_routes() {
         ctx.nested_roots = compute_state_nested_roots(&ctx);
     }
-    if native.is_some() {
+    if native.is_some() || ctx.uses_canonical_routes() {
         ctx.composite_paints = composite_paint::prepare_composite_paints(&ctx)?;
     }
     #[cfg(feature = "layout-shoal")]
@@ -1423,7 +1423,19 @@ fn render_state_cluster(
     let label_div_prefix = node_style
         .map(crate::state::StateNodeStylePlan::div_style_prefix)
         .unwrap_or_default();
-    let title_style = label_style;
+    let theme = ctx.style_plan.compatibility();
+    let default_title_ink = theme
+        .composite_title_foreground
+        .as_deref()
+        .unwrap_or(&theme.state_label_color);
+    let adaptive_title_ink =
+        composite_paint::authored_label_ink(ctx, node_style, default_title_ink);
+    let adapted_title_style = merman_render_core::theme_svg::edge_label_background::text_ink_style(
+        label_style,
+        adaptive_title_ink,
+        ctx.html_labels,
+    );
+    let title_style = adapted_title_style.as_ref();
     let title_div_prefix = label_div_prefix;
     let radius_override = node_style.and_then(crate::state::StateNodeStylePlan::radius_override);
     let body_rect_style = state_rect_style(body_style, radius_override);
@@ -1572,11 +1584,7 @@ fn render_state_cluster(
                 paint.write_header_fill(out, ctx.diagram_id, ordinal, y, inner_y)
             })
     };
-    let native_theme = ctx
-        .style_plan
-        .compatibility()
-        .native_edge_label_paint
-        .is_some();
+    let authored_header = composite_paint::uses_authored_header_fill(ctx);
     let fill_override = node_style.and_then(crate::state::StateNodeStylePlan::fill_override);
     let (outer_shape, inner_shape) = if pass == StateRenderPass::Foreground {
         (String::new(), String::new())
@@ -1593,6 +1601,7 @@ fn render_state_cluster(
             crate::state::StateTerminalPaintProperty::Fill,
             ctx.diagram_id,
         );
+        let body_fill = fill_override.unwrap_or(&body_fill);
         let body_stroke = compatibility.terminal_paint_css(
             body_surface,
             crate::state::StateTerminalPaintProperty::Stroke,
@@ -1601,7 +1610,7 @@ fn render_state_cluster(
         let body_stroke_width = compatibility.terminal_stroke_width_value(body_surface);
         let header_fill = header_fill.map_or_else(
             || {
-                if native_theme && let Some(fill) = fill_override {
+                if authored_header && let Some(fill) = fill_override {
                     std::borrow::Cow::Borrowed(fill)
                 } else {
                     compatibility.terminal_paint_css(
@@ -1644,7 +1653,7 @@ fn render_state_cluster(
         let header_stroke_style =
             state_hand_drawn_terminal_style("stroke", &header_stroke, header_stroke_path_style);
         let body_fill_style =
-            state_hand_drawn_terminal_style("fill", &body_fill, body_fill_path_style);
+            state_hand_drawn_terminal_style("fill", body_fill, body_fill_path_style);
         let body_stroke_style =
             state_hand_drawn_terminal_style("stroke", &body_stroke, body_stroke_path_style);
         (
@@ -1661,7 +1670,7 @@ fn render_state_cluster(
             format!(
                 r#"<g class="inner"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g>"#,
                 escape_attr(&inner_fill_d),
-                escape_attr(&body_fill),
+                escape_attr(body_fill),
                 escape_attr(&body_fill_style),
                 escape_attr(&inner_stroke_d),
                 escape_attr(&body_stroke),
@@ -1674,13 +1683,13 @@ fn render_state_cluster(
         // also promote authored composite fill overrides onto `.outer` (both translucent gradient
         // headers and opaque fills) so dark/light headers match their authored title color.
         let header_style = if let Some(paint) = header_fill {
-            let important = if (!ctx.html_labels || native_theme) && fill_override.is_some() {
+            let important = if (!ctx.html_labels || authored_header) && fill_override.is_some() {
                 " !important"
             } else {
                 ""
             };
             format!("fill:{paint}{important};")
-        } else if native_theme && let Some(fill) = fill_override {
+        } else if authored_header && let Some(fill) = fill_override {
             format!("fill:{fill} !important;")
         } else {
             String::new()
@@ -1736,7 +1745,10 @@ fn render_state_cluster(
             fmt(title_height),
             html_label_overflow_attr(uses_canonical_routes, title_width, title_height),
             escape_attr(&label_div_style),
-            state_node_label_plain_html(&title),
+            crate::state::label_svg::state_node_label_plain_html_with_style(
+                &title,
+                adaptive_title_ink.map(|_| title_style),
+            ),
         );
     } else {
         let title_dom = state_native_svg_text_label(

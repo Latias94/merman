@@ -22,8 +22,7 @@ use rustc_hash::FxHashMap;
 use super::{
     StateDiagramLayout, StateRoutePlan, state_edge_label_xhtml as state_edge_label_html,
     state_measured_svg_text_label, state_native_svg_text_label, state_node_label_html_with_style,
-    state_node_label_plain_html, state_node_label_text, state_svg_text_label,
-    state_value_to_label_text,
+    state_node_label_text, state_svg_text_label, state_value_to_label_text,
 };
 use merman_render_core::number_format::canonical_number as fmt_display;
 

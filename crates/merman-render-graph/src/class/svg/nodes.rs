@@ -24,6 +24,10 @@ use crate::class::model::{
     Bounds, ClassDiagramLayout, ClassRenderItem, ClassRenderRootId, LayoutEdge,
 };
 use merman_render_core::svg_output::timing::RenderTiming;
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::theme_svg::edge_label_background::{
+    adaptive_text_ink, literal_fill, literal_opacity, text_ink_style,
+};
 use merman_render_core::{Error, Result};
 use rustc_hash::FxHashMap;
 use std::collections::{HashMap, HashSet};
@@ -779,6 +783,22 @@ fn render_class_node_id<O: SvgOutput>(
     let guide_stroke = native.map_or(node_stroke, |style| binding.guide_stroke(&style.guide));
     let paint_heading =
         native.is_some() && !binding.has_fill_override() && settings.look != "handDrawn";
+    #[cfg(feature = "layout-shoal")]
+    let adaptive_ink = (ctx.uses_canonical_routes
+        && binding.has_fill_override()
+        && binding.svg_label_style.is_empty()
+        && binding.opacity_style.is_empty()
+        && binding
+            .fill_opacity
+            .as_deref()
+            .is_none_or(|opacity| literal_opacity(opacity) == Some(1.0)))
+    .then(|| {
+        adaptive_text_ink(
+            literal_fill(node_fill)?,
+            literal_fill(&defaults.class_text)?,
+        )
+    })
+    .flatten();
     // Neo's bounding-box gradient cannot paint a horizontal divider with zero height.
     let use_neo_line_class = settings.look == "neo"
         && (ctx.uses_canonical_routes || !defaults.look_defs.uses_gradient());
@@ -838,6 +858,15 @@ fn render_class_node_id<O: SvgOutput>(
 
     let use_html_labels =
         settings.diagram_use_html_labels || crate::class::class_node_requires_math(node.node);
+    let node_label_style = if use_html_labels {
+        node_style
+    } else {
+        binding.svg_label_style.as_str()
+    };
+    #[cfg(feature = "layout-shoal")]
+    let adaptive_style = text_ink_style(node_label_style, adaptive_ink, use_html_labels);
+    #[cfg(feature = "layout-shoal")]
+    let node_label_style = adaptive_style.as_ref();
     if use_html_labels {
         let html_stats = render_class_html_node_body(
             ClassNodeRenderState {
@@ -857,7 +886,7 @@ fn render_class_node_id<O: SvgOutput>(
                 class_padding: settings.class_padding,
                 hide_empty_members_box: settings.hide_empty_members_box(),
                 node_stroke_style_attr: node_style,
-                node_label_style_attr: node_style,
+                node_label_style_attr: node_label_style,
                 node_stroke: guide_stroke,
                 node_stroke_width,
                 node_stroke_dasharray,
@@ -899,7 +928,7 @@ fn render_class_node_id<O: SvgOutput>(
                 class_padding: settings.class_padding,
                 hide_empty_members_box: settings.hide_empty_members_box(),
                 node_stroke_style_attr: node_style,
-                node_label_style_attr: binding.svg_label_style.as_str(),
+                node_label_style_attr: node_label_style,
                 font_family: font_family.as_deref(),
                 node_stroke: guide_stroke,
                 node_stroke_width,

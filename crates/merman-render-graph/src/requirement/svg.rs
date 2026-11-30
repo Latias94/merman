@@ -31,6 +31,7 @@ use merman_render_core::{
     LayoutEdge,
     rough_svg::{controlled, element_randomness, ops_to_compact_svg_path_d},
     svg_output::cutout,
+    theme_svg::edge_label_background::{adaptive_text_ink, literal_fill},
 };
 #[cfg(feature = "layout-layered")]
 use merman_render_core::{
@@ -1350,6 +1351,12 @@ pub fn render_requirement_diagram_svg_model(
         let node_styles = &visual.node_styles;
         let source_text_color = &visual.source_text_color;
         let fill_color = visual.fill.as_str();
+        #[cfg(feature = "layout-shoal")]
+        let authored_surface = (uses_canonical_routes
+            && source_text_color.is_none()
+            && visual.source_fill_is_opaque)
+            .then(|| literal_fill(fill_color))
+            .flatten();
         let stroke_color = visual.stroke.as_str();
         let stroke_width = visual.stroke_width;
         let fill_style_attr = &visual.fill_style_attr;
@@ -1535,13 +1542,21 @@ pub fn render_requirement_diagram_svg_model(
                     }
                     None
                 });
+            #[cfg(feature = "layout-shoal")]
+            let adapted_ink = authored_surface.and_then(|surface| {
+                adaptive_text_ink(surface, literal_fill(row_ink.unwrap_or(&binding.node_text_color))?)
+            });
+            #[cfg(not(feature = "layout-shoal"))]
+            let adapted_ink: Option<&str> = None;
+            let row_ink = adapted_ink.or(row_ink);
+            let important = if adapted_ink.is_some() { " !important" } else { "" };
             let mut style = if line.bold {
                 format!("{label_styles}; font-weight: bold;")
             } else {
                 label_styles.to_owned()
             };
             if let Some(ink) = row_ink {
-                let _ = write!(&mut style, ";color:{ink};");
+                let _ = write!(&mut style, ";color:{ink}{important};");
             }
             let span_style = if style.trim().is_empty() {
                 None
@@ -1557,7 +1572,7 @@ pub fn render_requirement_diagram_svg_model(
                     p.push_str("font-weight: bold; ");
                 }
                 if let Some(ink) = row_ink {
-                    let _ = write!(&mut p, "color:{ink}; ");
+                    let _ = write!(&mut p, "color:{ink}{important}; ");
                 }
                 if p.is_empty() { None } else { Some(p) }
             };
@@ -1615,7 +1630,7 @@ pub fn render_requirement_diagram_svg_model(
                     svg_text_styles.to_owned()
                 };
                 if let Some(ink) = row_ink {
-                    let _ = write!(&mut svg_style, ";fill:{ink};");
+                    let _ = write!(&mut svg_style, ";fill:{ink}{important};");
                 }
                 let base_style = TextStyle {
                     font_weight: line.measurement_bold.then(|| "bold".to_owned()),

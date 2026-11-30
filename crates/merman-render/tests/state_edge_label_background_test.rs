@@ -441,3 +441,60 @@ class Active darkBox\n";
         span.attribute("style")
     );
 }
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_state_authored_surfaces_pick_default_ink_in_both_label_modes() {
+    let source = "stateDiagram-v2\n\
+classDef darkBox fill:#1e293b\n\
+classDef customInk fill:#1e293b,color:#89abcdef\n\
+state Active {\n\
+  Running --> Paused : pause\n\
+}\n\
+class Active,Running darkBox\n\
+class Paused customInk\n";
+    for html in [false, true] {
+        for look in ["classic", "handDrawn"] {
+            let svg = render(
+                source,
+                json!({"layout":"shoal", "look":look, "htmlLabels":html}),
+                Some("auto"),
+            );
+            let document = Document::parse(&svg).unwrap();
+            let label_tag = if html { "span" } else { "text" };
+            let property = if html { "color" } else { "fill" };
+            for (text, ink) in [
+                ("Active", "#FFFFFF"),
+                ("Running", "#FFFFFF"),
+                ("Paused", "#89abcdef"),
+            ] {
+                let label = document
+                    .descendants()
+                    .find(|node| {
+                        node.has_tag_name(label_tag)
+                            && node
+                                .descendants()
+                                .filter(Node::is_text)
+                                .filter_map(|part| part.text())
+                                .collect::<String>()
+                                == text
+                    })
+                    .unwrap_or_else(|| panic!("missing {look} {label_tag} for {text}"));
+                assert!(
+                    label
+                        .attribute("style")
+                        .unwrap_or_default()
+                        .contains(&format!("{property}:{ink}")),
+                    "{look} {text}: {}",
+                    &svg[label.range()]
+                );
+            }
+            assert_eq!(
+                backplate(label(&document, "pause"))
+                    .unwrap()
+                    .attribute("fill"),
+                Some("#1E293B")
+            );
+        }
+    }
+}

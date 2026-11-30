@@ -16,6 +16,7 @@ fn state_leaf_label_width(
 use merman_render_core::svg_security::{
     MermaidNavigationSecurity, normalize_mermaid_tooltip_attribute, prepare_mermaid_navigation_href,
 };
+use merman_render_core::theme_svg::edge_label_background::text_ink_style;
 
 fn rounded_rect_rough_cache_key(
     w: f64,
@@ -180,6 +181,14 @@ pub(super) fn render_state_node_svg(
     let text_style_attr = node_style
         .map(crate::state::StateNodeStylePlan::label_style_attr)
         .unwrap_or_default();
+    let default_ink = if ctx.html_labels {
+        &compatibility.state_label_color
+    } else {
+        &compatibility.text_color
+    };
+    let adaptive_ink = composite_paint::authored_label_ink(ctx, node_style, default_ink);
+    let adapted_style = text_ink_style(text_style_attr, adaptive_ink, ctx.html_labels);
+    let text_style_attr = adapted_style.as_ref();
     let div_style_prefix = node_style
         .map(crate::state::StateNodeStylePlan::div_style_prefix)
         .unwrap_or_default();
@@ -806,9 +815,16 @@ pub(super) fn render_state_node_svg(
             let label_html_start = timing.start();
             let label_span_style = (!text_style_attr.is_empty()).then_some(text_style_attr);
             let (title_dom, desc_dom) = if ctx.html_labels {
+                let adapted_style = adaptive_ink.map(|_| text_style_attr);
                 (
-                    state_node_label_plain_html(&title),
-                    state_node_label_plain_html(&desc),
+                    crate::state::label_svg::state_node_label_plain_html_with_style(
+                        &title,
+                        adapted_style,
+                    ),
+                    crate::state::label_svg::state_node_label_plain_html_with_style(
+                        &desc,
+                        adapted_style,
+                    ),
                 )
             } else {
                 (

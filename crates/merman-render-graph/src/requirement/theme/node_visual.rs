@@ -11,6 +11,8 @@ pub(crate) struct RequirementNodeVisual {
     pub(crate) node_styles: String,
     pub(crate) source_text_color: Option<String>,
     pub(crate) source_owns_fill: bool,
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) source_fill_is_opaque: bool,
     pub(crate) source_owns_stroke: bool,
     pub(crate) fill: String,
     pub(crate) stroke: String,
@@ -31,6 +33,8 @@ struct NodeStyleOverrides {
     stroke: Option<String>,
     stroke_width: Option<f64>,
     opacity: Option<String>,
+    #[cfg(feature = "layout-shoal")]
+    fill_opacity_is_full: bool,
 }
 
 fn parse_node_style_overrides(css_styles: &[String], html_labels: bool) -> NodeStyleOverrides {
@@ -136,6 +140,10 @@ fn parse_node_style_overrides(css_styles: &[String], html_labels: bool) -> NodeS
         stroke,
         stroke_width,
         opacity,
+        #[cfg(feature = "layout-shoal")]
+        fill_opacity_is_full: styles.get("fill-opacity").is_none_or(|value| {
+            merman_render_core::theme_svg::edge_label_background::literal_opacity(value) == Some(1.0)
+        }),
     }
 }
 
@@ -248,6 +256,13 @@ impl RequirementPaintThemePlan {
                 node_styles: source.node_styles,
                 source_text_color: source.color,
                 source_owns_fill,
+                #[cfg(feature = "layout-shoal")]
+                source_fill_is_opaque: source_owns_fill
+                    && source.fill_opacity_is_full
+                    && source.opacity.as_deref().is_none_or(|value| {
+                        merman_render_core::theme_svg::edge_label_background::literal_opacity(value)
+                            == Some(1.0)
+                    }),
                 source_owns_stroke,
                 fill,
                 stroke,

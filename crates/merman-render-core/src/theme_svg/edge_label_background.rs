@@ -1,4 +1,7 @@
-use std::fmt::{self, Write};
+use std::{
+    borrow::Cow,
+    fmt::{self, Write},
+};
 
 use merman_theme_contract::v2::{Color, EdgeLabelBackground, FamilyTheme, Paint};
 
@@ -46,6 +49,18 @@ pub fn adaptive_text_ink(backdrop: Color, default_ink: Color) -> Option<&'static
     } else {
         "#000000"
     })
+}
+
+/// Applies a resolved foreground to the text element that owns its paint.
+#[doc(hidden)]
+pub fn text_ink_style<'a>(style: &'a str, ink: Option<&str>, html: bool) -> Cow<'a, str> {
+    let Some(ink) = ink else {
+        return Cow::Borrowed(style);
+    };
+    let style = style.trim_end().trim_end_matches(';');
+    let delimiter = if style.is_empty() { "" } else { ";" };
+    let property = if html { "color" } else { "fill" };
+    Cow::Owned(format!("{style}{delimiter}{property}:{ink} !important"))
 }
 
 const PILL_BORDER_WIDTH: f64 = 0.75;
