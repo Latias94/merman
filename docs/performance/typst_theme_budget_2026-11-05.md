@@ -337,3 +337,20 @@ nine expected diagnostics. [PR 399 Typst job](https://github.com/Latias94/merman
 | Stripped | 11,663,202 | 11,956,000 |
 | Gzip | 4,546,380 | 4,645,000 |
 | Brotli | 3,310,965 | 3,384,000 |
+
+## Rendering admission hardening, 2026-11-30
+
+The Linux publish build at `17c8c758ba570d9df9f2c3f7683151a61f309889` reached the
+size gate. The raw module was 2,932 bytes over its staging ceiling. The revised
+raw ceiling leaves 247,068 bytes above this build for the hardening follow-up.
+[PR 435 Typst job](https://github.com/Latias94/merman/actions/runs/46401333777/job/141798728371)
+
+| Metric | Linux measurement | Selected ceiling |
+| --- | ---: | ---: |
+| Raw | 24,002,932 | 24,250,000 |
+| Stripped | 11,866,814 | 11,956,000 |
+| Gzip | 4,639,147 | 4,645,000 |
+| Brotli | 3,377,771 | 3,384,000 |
+
+The three published-artifact ceilings and optimizer recipe remain in effect.
+The recorded build stopped before package validation and runtime smoke.
