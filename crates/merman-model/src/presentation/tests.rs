@@ -261,6 +261,124 @@ fn layered_construction_preserves_first_failure_and_exact_limits() {
     }
 }
 
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[test]
+fn base_section_complexity_curve() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let policy = InputResourcePolicy::default()
+        .with_limit(InputResourceLimitId::MaxModelItems, 25_000)
+        .unwrap()
+        .with_limit(InputResourceLimitId::MaxModelTextBytes, 200_000)
+        .unwrap()
+        .with_limit(InputResourceLimitId::MaxModelNestingDepth, 6)
+        .unwrap();
+    for records in [16, 256, 4096] {
+        let source = json!({
+            "flowchart": {"padding": 0},
+            "theme": "neutral",
+            "themeVariables": {"records": vec![json!({"labels": ["雪", "x"]}); records]},
+        });
+        let base = MermaidConfig::from_value(source.clone());
+        let clock_calls = Arc::new(AtomicUsize::new(0));
+        let now = Instant::now();
+        let control = OperationControl::with_test_clock(Arc::new({
+            let clock_calls = Arc::clone(&clock_calls);
+            move || {
+                clock_calls.fetch_add(1, Ordering::Relaxed);
+                now
+            }
+        }))
+        .with_deadline(Duration::from_secs(30));
+        let mut expected = source;
+        let mut visits = Vec::new();
+        for padding in 1..=8 {
+            let mut config = base.clone().with_shared_sections();
+            config.set_value("flowchart.padding", json!(padding));
+            let before = clock_calls.load(Ordering::Relaxed);
+            let frozen = PresentationConfig::try_from_frozen_parts_controlled(
+                FrozenPresentationConfigParts::new(config),
+                &policy,
+                &control,
+            )
+            .unwrap()
+            .unwrap();
+            visits.push(clock_calls.load(Ordering::Relaxed) - before);
+            expected["flowchart"]["padding"] = json!(padding);
+            assert_eq!(frozen.as_value(), &expected);
+        }
+        println!("base_section_complexity_curve records={records} checkpoints={visits:?}");
+        assert!(visits[0] > records);
+        assert!(visits[1..].iter().all(|&checkpoints| checkpoints < 32));
+    }
+}
+
+#[test]
+fn shared_base_counts_preserve_admission_after_replacement_and_mutation() {
+    let mut source = json!({
+        "themeVariables": {"layers": [["雪", "past a byte limit"]]},
+        "flowchart": {"padding": 0},
+        "theme": "neutral",
+        "extra": [0, 1, 2, 3, 4],
+    });
+    let mut base = MermaidConfig::from_value(source.clone());
+    let fork = |base: &MermaidConfig, key| {
+        let mut config = base.clone().with_shared_sections();
+        config.set_value(key, json!({"padding": 8}));
+        config.set_value("added", json!("root addition"));
+        config
+    };
+    let freeze = |values, policy: &InputResourcePolicy, control: &OperationControl| {
+        PresentationConfig::try_from_frozen_parts_controlled(
+            FrozenPresentationConfigParts::new(values),
+            policy,
+            control,
+        )
+    };
+    let policy = InputResourcePolicy::default();
+    assert!(matches!(
+        freeze(fork(&base, "flowchart"), &policy, &OperationControl::new()),
+        Ok(Ok(_))
+    ));
+
+    let check = |base: &MermaidConfig, source: &Value, replaced| {
+        let mut flat = source.clone();
+        flat[replaced] = json!({"padding": 8});
+        flat["added"] = json!("root addition");
+        for (limit, range_end) in [
+            (InputResourceLimitId::MaxModelItems, 24),
+            (InputResourceLimitId::MaxModelTextBytes, 128),
+            (InputResourceLimitId::MaxModelNestingDepth, 6),
+        ] {
+            for ceiling in 1..=range_end {
+                let policy = policy.with_limit(limit, ceiling).unwrap();
+                let cold = freeze(
+                    MermaidConfig::from_value(flat.clone()),
+                    &policy,
+                    &OperationControl::new(),
+                );
+                let warm = freeze(fork(base, replaced), &policy, &OperationControl::new());
+                assert_eq!(warm, cold, "replace {replaced}, {limit:?} at {ceiling}");
+            }
+        }
+        for after in 0..96 {
+            let cold_base = MermaidConfig::from_value(source.clone());
+            let freeze_at = |base| {
+                let control = OperationControl::new();
+                control.cancel_after_checkpoints(after);
+                freeze(fork(base, replaced), &policy, &control)
+            };
+            assert_eq!(freeze_at(base), freeze_at(&cold_base), "checkpoint {after}");
+        }
+    };
+    check(&base, &source, "extra");
+
+    source["themeVariables"] = json!({"different": [0, 1]});
+    *base.as_value_mut() = source.clone();
+    check(&base, &source, "theme");
+}
+
 #[test]
 fn forked_construction_reuses_override_counts_without_changing_admission() {
     fn site_config() -> MermaidConfig {
@@ -296,8 +414,8 @@ fn forked_construction_reuses_override_counts_without_changing_admission() {
     let (key, section) = entries.next_section().unwrap();
     assert_eq!(key, "themeVariables");
     assert_eq!(
-        section.construction_complexity().unwrap().get(),
-        Some(&ModelComplexity::new(5, 26, 3))
+        entries.cached_complexity(section),
+        Some(ModelComplexity::new(5, 26, 3))
     );
     assert_eq!(
         freeze(request_config(&site), &policy, &OperationControl::new()),
@@ -333,7 +451,7 @@ fn forked_construction_reuses_override_counts_without_changing_admission() {
     changed.set_value("themeVariables.padding", json!(9));
     let (_, mut entries) = changed.section_entries().unwrap();
     let (_, section) = entries.next_section().unwrap();
-    assert!(section.construction_complexity().unwrap().get().is_none());
+    assert!(entries.cached_complexity(section).is_none());
 }
 
 #[test]

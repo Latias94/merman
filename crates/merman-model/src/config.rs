@@ -43,6 +43,8 @@ struct ConfigValue {
     storage: ConfigStorage,
     #[cfg(feature = "presentation-data")]
     construction_complexity: OnceLock<ModelComplexity>,
+    #[cfg(feature = "presentation-data")]
+    base_section_complexities: OnceLock<Vec<OnceLock<ModelComplexity>>>,
 }
 
 #[derive(Clone)]
@@ -130,9 +132,14 @@ impl SectionOverrides {
     }
 
     fn entries(&self) -> SectionEntries<'_> {
+        let base = self.base_object();
         SectionEntries {
             changed: &self.changed,
-            base_entries: self.base_object().iter().peekable(),
+            base_entries: base.iter().enumerate().peekable(),
+            #[cfg(feature = "presentation-data")]
+            base_section_complexities: &self.base.base_section_complexities,
+            #[cfg(feature = "presentation-data")]
+            base_len: base.len(),
             changed_entries: self.changed.iter().peekable(),
             added_in_insertion_order: json_map_preserves_insertion_order()
                 .then(|| self.added_in_insertion_order.iter()),
@@ -163,70 +170,104 @@ fn json_map_preserves_insertion_order() -> bool {
 #[derive(Clone)]
 pub(crate) struct SectionEntries<'a> {
     changed: &'a BTreeMap<String, Arc<SectionOverride>>,
-    base_entries: Peekable<serde_json::map::Iter<'a>>,
+    base_entries: Peekable<std::iter::Enumerate<serde_json::map::Iter<'a>>>,
+    #[cfg(feature = "presentation-data")]
+    base_section_complexities: &'a OnceLock<Vec<OnceLock<ModelComplexity>>>,
+    #[cfg(feature = "presentation-data")]
+    base_len: usize,
     changed_entries: Peekable<btree_map::Iter<'a, String, Arc<SectionOverride>>>,
     added_in_insertion_order: Option<std::slice::Iter<'a, String>>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum SectionValue<'a> {
-    Base(&'a Value),
+    Base {
+        value: &'a Value,
+        #[cfg(feature = "presentation-data")]
+        ordinal: usize,
+    },
     Override(&'a SectionOverride),
 }
 
 impl<'a> SectionValue<'a> {
     pub(crate) fn as_value(self) -> &'a Value {
         match self {
-            Self::Base(value) => value,
+            Self::Base { value, .. } => value,
             Self::Override(section) => section.value.as_value(),
-        }
-    }
-
-    #[cfg(feature = "presentation-data")]
-    pub(crate) fn construction_complexity(self) -> Option<&'a OnceLock<ModelComplexity>> {
-        match self {
-            Self::Base(_) => None,
-            Self::Override(section) => Some(&section.construction_complexity),
         }
     }
 }
 
 impl<'a> SectionEntries<'a> {
+    #[cfg(feature = "presentation-data")]
+    pub(crate) fn cached_complexity(&self, section: SectionValue<'a>) -> Option<ModelComplexity> {
+        let cached = match section {
+            SectionValue::Base { ordinal, .. } => {
+                self.base_section_complexities.get()?.get(ordinal)?
+            }
+            SectionValue::Override(section) => &section.construction_complexity,
+        };
+        cached.get().copied()
+    }
+
+    /// Retains counts only after the root and section have both passed admission.
+    #[cfg(feature = "presentation-data")]
+    pub(crate) fn cache_complexity(&self, section: SectionValue<'a>, count: ModelComplexity) {
+        let cached = match section {
+            SectionValue::Base { ordinal, .. } => self
+                .base_section_complexities
+                .get_or_init(|| {
+                    let mut counts = Vec::new();
+                    if counts.try_reserve_exact(self.base_len).is_ok() {
+                        counts.resize_with(self.base_len, OnceLock::new);
+                    }
+                    counts
+                })
+                .get(ordinal),
+            SectionValue::Override(section) => Some(&section.construction_complexity),
+        };
+        if let Some(cached) = cached {
+            let _ = cached.set(count);
+        }
+    }
+
+    fn next_base_section(&mut self) -> Option<(&'a String, SectionValue<'a>)> {
+        let (_ordinal, (key, value)) = self.base_entries.next()?;
+        Some((
+            key,
+            SectionValue::Base {
+                value,
+                #[cfg(feature = "presentation-data")]
+                ordinal: _ordinal,
+            },
+        ))
+    }
+
     pub(crate) fn next_section(&mut self) -> Option<(&'a String, SectionValue<'a>)> {
-        if let Some(added) = &mut self.added_in_insertion_order {
-            if let Some((key, original)) = self.base_entries.next() {
+        if self.added_in_insertion_order.is_some() {
+            if let Some((key, original)) = self.next_base_section() {
                 let value = self
                     .changed
                     .get(key)
-                    .map_or(SectionValue::Base(original), |section| {
-                        SectionValue::Override(section)
-                    });
+                    .map_or(original, |section| SectionValue::Override(section));
                 return Some((key, value));
             }
-            return added
-                .next()
+            return self
+                .added_in_insertion_order
+                .as_mut()
+                .and_then(Iterator::next)
                 .map(|key| (key, SectionValue::Override(&self.changed[key])));
         }
 
         match (self.base_entries.peek(), self.changed_entries.peek()) {
-            (Some((base, _)), Some((changed, _))) => match base.cmp(changed) {
-                Ordering::Less => {
-                    return self
-                        .base_entries
-                        .next()
-                        .map(|(key, value)| (key, SectionValue::Base(value)));
-                }
+            (Some((_, (base, _))), Some((changed, _))) => match base.cmp(changed) {
+                Ordering::Less => return self.next_base_section(),
                 Ordering::Equal => {
                     let _ = self.base_entries.next();
                 }
                 Ordering::Greater => {}
             },
-            (Some(_), None) => {
-                return self
-                    .base_entries
-                    .next()
-                    .map(|(key, value)| (key, SectionValue::Base(value)));
-            }
+            (Some(_), None) => return self.next_base_section(),
             (None, _) => {}
         }
         self.changed_entries
@@ -261,6 +302,8 @@ impl From<ManagedJson> for ConfigValue {
             storage: ConfigStorage::Json(json),
             #[cfg(feature = "presentation-data")]
             construction_complexity: OnceLock::new(),
+            #[cfg(feature = "presentation-data")]
+            base_section_complexities: OnceLock::new(),
         }
     }
 }
@@ -597,6 +640,8 @@ impl MermaidConfig {
                 }),
                 #[cfg(feature = "presentation-data")]
                 construction_complexity: OnceLock::new(),
+                #[cfg(feature = "presentation-data")]
+                base_section_complexities: OnceLock::new(),
             });
         }
         let value = Arc::make_mut(&mut self.value);
@@ -701,7 +746,10 @@ impl MermaidConfig {
         }
         let value = Arc::make_mut(&mut self.value);
         #[cfg(feature = "presentation-data")]
-        value.construction_complexity.take();
+        {
+            value.construction_complexity.take();
+            value.base_section_complexities.take();
+        }
         let ConfigStorage::Json(json) = &mut value.storage else {
             unreachable!("config is flat before exposing raw mutation")
         };
