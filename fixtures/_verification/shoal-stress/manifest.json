@@ -92,7 +92,7 @@
     "G14": {"input": "mmd/G14_swimlane_empty_nested_subgraphs.mmd", "args": ["--theme", "studio", "--appearance", "light"], "required_coverage": {"container_crossings": 45, "container_title": 45}},
     "G15a": {"input": "mmd/G15a_theme_cyberpunk_compound.mmd", "args": ["--theme", "cyberpunk", "--appearance", "dark"], "required_coverage": {"track_spacing": 5, "marker_tip_clearance": 5}},
     "G15b": {"input": "mmd/G15b_theme_riso_handdrawn.mmd", "args": ["--theme", "riso", "--appearance", "light"], "required_coverage": {"hatch_bounds": 5, "rough_route_drift": 5}},
-    "G15c": {"input": "mmd/G15c_theme_dark_transparent.mmd", "args": ["--theme", "studio", "--appearance", "dark", "--background", "transparent"], "required_coverage": {"edge_contrast": 4, "node_text_contrast": 4}},
+    "G15c": {"input": "mmd/G15c_theme_dark_transparent.mmd", "args": ["--theme", "studio", "--appearance", "dark", "--background", "transparent"], "audit": {"transparent_captions": true}, "required_coverage": {"edge_contrast": 4, "node_text_contrast": 4, "transparent_label_contract": 4}},
     "G16_base": {"input": "mmd/G16_base.mmd", "args": ["--theme", "studio", "--appearance", "light"], "required_coverage": {"container_crossings": 10}},
     "G16_edit": {"input": "mmd/G16_edit.mmd", "args": ["--theme", "studio", "--appearance", "light"], "required_coverage": {"container_crossings": 14}},
     "R1": {"input": "repros/R1_block_p0_4x3_interior_cross.mmd", "args": ["--theme", "studio", "--appearance", "light"]},

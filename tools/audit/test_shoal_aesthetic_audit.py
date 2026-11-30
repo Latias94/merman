@@ -123,12 +123,20 @@ class AuditTest(unittest.TestCase):
         self.assertAlmostEqual(aesthetic.contrast((0, 0, 1), (0, 0, 0)), 2.444)
         self.assertAlmostEqual(aesthetic.contrast((1, 1, 1), (0, 0, 0)), 21)
 
+    def test_a17_checks_each_backdrop_interval_even_on_a_long_straight_segment(self):
+        cluster = '<g data-et="cluster"><rect x="20" width="5" height="40" fill="black"/></g>'
+        report = self.audit(cluster + edge("across", "M0 20 H100"), 'style="background:#fff"')
+        self.assertTrue(any(issue["code"] == "EDGE_CONTRAST" for issue in report["issues"]))
+
+    def test_a17_reports_masked_paint_as_unknown(self):
+        surface = ('<g mask="url(#unknown-mask)"><g transform="translate(20 0)">'
+                   '<rect width="100" height="40" fill="white"/></g></g>')
+        report = self.audit(surface + edge("across", "M30 20 H100"), 'style="background:#000"')
+        self.assertFalse([issue for issue in report["issues"] if issue["rule"] == "A17"])
+        result = report["coverage"]["A17"]["checks"]["edge_contrast"]
+        self.assertEqual((result["evaluated"], result["skipped"]), (0, 1))
+
     def test_nested_rounded_containers_and_curved_edges_fit_the_audit_budget(self):
-        groups = []
-        for i in range(6):
-            margin = i * 12
-            groups.append(f'<g data-et="cluster" data-id="cluster-{i}"><rect x="{margin}" y="{margin}" '
-                          f'width="{980 - 2 * margin}" height="{850 - 2 * margin}" rx="12" fill="#eee"/>')
         nodes, edges = [], []
         for i in range(40):
             y = 180 + i * 9
@@ -136,14 +144,30 @@ class AuditTest(unittest.TestCase):
             nodes.extend((node_rect(source, 104, y - 4, 16, 8), node_rect(target, 860, y + 16, 16, 8)))
             edges.append(edge(f"edge-{i}", f"M120 {y} C200 {y - 110} 290 {y + 130} 860 {y + 20}",
                               f'data-source="{source}" data-target="{target}"'))
-        meter = aesthetic.geo.Work(remaining=500_000)
-        with patch.object(aesthetic.geo, "Work", return_value=meter):
-            report = self.audit("".join((*groups, *nodes, "</g>" * 6, *edges)),
-                                'style="background:#fff" viewBox="0 0 980 850"')
-        self.assertIsNone(report["failure"])
-        self.assertEqual(report["coverage"]["A14"]["checks"]["container_crossings"]["evaluated"], 240)
-        self.assertEqual(report["coverage"]["A17"]["checks"]["edge_contrast"]["evaluated"], 40)
-        self.assertFalse([issue for issue in report["issues"] if issue["rule"] in ("A14", "A17")])
+        for kind in ("rect", "path"):
+            with self.subTest(kind=kind):
+                groups = []
+                for i in range(6):
+                    x, y = i * 12, i * 12
+                    right, bottom = 980 - x, 850 - y
+                    if kind == "rect":
+                        shape = (f'<rect x="{x}" y="{y}" width="{right - x}" height="{bottom - y}" '
+                                 'rx="12" fill="#eee"/>')
+                    else:
+                        d = (f"M{x+12} {y} H{right-12} Q{right} {y} {right} {y+12} "
+                             f"V{bottom-12} Q{right} {bottom} {right-12} {bottom} "
+                             f"H{x+12} Q{x} {bottom} {x} {bottom-12} V{y+12} Q{x} {y} {x+12} {y} Z")
+                        shape = f'<path d="{d}" fill="#eee"/>'
+                    groups.extend((f'<g data-et="cluster" data-id="cluster-{i}">', shape))
+                meter = aesthetic.geo.Work(remaining=500_000)
+                with patch.object(aesthetic.geo, "Work", return_value=meter):
+                    report = self.audit("".join((*groups, *nodes, "</g>" * 6, *edges)),
+                                        'style="background:#fff" viewBox="0 0 980 850"')
+                self.assertIsNone(report["failure"])
+                checks = report["coverage"]
+                self.assertEqual(checks["A14"]["checks"]["container_crossings"]["evaluated"], 240)
+                self.assertEqual(checks["A17"]["checks"]["edge_contrast"]["evaluated"], 40)
+                self.assertFalse([issue for issue in report["issues"] if issue["rule"] in ("A14", "A17")])
 
     def test_a17_uses_shoal_sketch_surface_and_html_title_selectors(self):
         styles = ('<style>#diagram .nodeLabel{color:#e5ecf6;}'
@@ -408,6 +432,17 @@ class AuditTest(unittest.TestCase):
             second = edge("beta", "M100 10 L0 40", f'data-source="b" data-target="a" stroke-dasharray="10 90" '
                           f'stroke-dashoffset="{offset}"')
             self.assertEqual("REDUNDANT_SIBLING_CROSSING" in self.codes(nodes + first + second), expected)
+
+    def test_sub_resolution_dashes_do_not_exhaust_the_geometry_budget(self):
+        nodes = node_rect("a", -10, 0, 10, 50) + node_rect("b", 100, 0, 10, 50)
+        first = edge("alpha", "M0 10 L100 40", 'data-source="a" data-target="b"')
+        second = edge("beta", "M100 10 L0 40",
+                      'data-source="b" data-target="a" stroke-dasharray="6e-8 6e-8"')
+        meter = aesthetic.geo.Work(remaining=10_000)
+        with patch.object(aesthetic.geo, "Work", return_value=meter):
+            report = self.audit(nodes + first + second)
+        self.assertIsNone(report["failure"])
+        self.assertEqual(report["coverage"]["A18"]["checks"]["sibling_crossing"]["status"], "unmeasured")
 
     def test_dash_offset_rounding_to_the_period_keeps_node_and_sibling_audits(self):
         nodes = node_rect("a", -10, 0, 10, 30) + node_rect("b", 100, 0, 10, 30)
@@ -1341,6 +1376,14 @@ class AuditTest(unittest.TestCase):
                             '</g>')
         self.assertIn(("HATCH_OUTSIDE_BACKING", "error"),
                       [(i["code"], i["severity"]) for i in report["issues"]])
+
+    def test_hatching_with_degenerate_backing_is_unmeasured(self):
+        report = self.audit('<g class="rough-node" data-look="handDrawn">'
+                            '<path class="merman-rough-backing" d="M10 10 L10 10 L10 10 Z"/>'
+                            '<path class="merman-rough-hachure" d="M5 5 L20 20" fill="none" stroke="black"/>'
+                            '</g>')
+        self.assertIsNone(report["failure"])
+        self.assertEqual(report["coverage"]["A10"]["checks"]["hatch_bounds"]["status"], "unmeasured")
 
     def test_class_hatch_with_presentation_opacity_is_not_an_outline(self):
         report = self.audit('<g class="rough-node" id="class-box"><g class="basic label-container outer-path">'

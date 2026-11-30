@@ -574,6 +574,30 @@ class Fill:
                    and x1 - EPSILON > box[2] and y1 - EPSILON > box[3]
                    for x0, y0, x1, y1 in self.interior_boxes)
 
+    def centered_interior_box(self, work):
+        if not self.sides:
+            return None
+        left, top, right, bottom = self.box
+        half_width, half_height = (right - left) / 2, (bottom - top) / 2
+        if min(half_width, half_height) <= EPSILON:
+            return None
+        x, y = left + half_width, top + half_height
+        if not self.contains((x, y), work, boundary=False):
+            return None
+
+        # Grow from a known inside point until the first contour segment's
+        # bounding box. No contour can cross the open rectangle before then.
+        scale = 1.0
+        for _, _, (x0, y0, x1, y1) in self.sides:
+            work.charge()
+            dx = max(x0 - x, x - x1, 0) / half_width
+            dy = max(y0 - y, y - y1, 0) / half_height
+            scale = min(scale, max(dx, dy))
+        if scale == 0:
+            return None
+        dx, dy = scale * half_width, scale * half_height
+        return x - dx, y - dy, x + dx, y + dy
+
     def classify(self, point, work):
         """Classify a point as interior (1), boundary (0), or exterior (-1)."""
         x, y = point

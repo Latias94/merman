@@ -412,7 +412,8 @@ class Item:
     opacity: float | None
     opacity_factor: float | None
     clips: tuple
-    geometry_gap: str | None
+    unmasked_geometry_gap: str | None
+    masked: bool = False
     label: "Label | None" = None
     node: "Node | None" = None
     in_node_label: bool = False
@@ -422,6 +423,10 @@ class Item:
     @property
     def tag(self):
         return local_name(self.element)
+
+    @property
+    def geometry_gap(self):
+        return self.unmasked_geometry_gap or ("SVG masking requires rendered paint" if self.masked else None)
 
     @property
     def classes(self):
@@ -575,7 +580,11 @@ def painted_fill(item, work, *, style=None):
                 if inner[0] < inner[2] and inner[1] < inner[3]:
                     interior.append(geo.bounds(geo.transform_point(item.matrix, point)
                                                for point in geo.rectangle(inner)))
-    return geo.Fill(paths, item.paint["fill-rule"], interior_boxes=tuple(dict.fromkeys(interior)))
+    fill = geo.Fill(paths, item.paint["fill-rule"], interior_boxes=tuple(dict.fromkeys(interior)))
+    if item.tag == "path" and item.node and item.node.container:
+        if box := fill.centered_interior_box(work):
+            fill.interior_boxes = (box,)
+    return fill
 
 
 def edge_subpaths(item, work):
@@ -644,6 +653,8 @@ class Scene:
         self.inline = {}
         self.ids = defaultdict(list)
         self.clips = {}
+        self.clip_ancestors = {}
+        self.definition_contexts = {}
         self.shapes = {}
         self.edges = []
         self.missed_edges = []
@@ -661,6 +672,7 @@ class Scene:
         self.compact_node_rects = []
         self.shadows = []
         self.surfaces = []
+        self.masked_surfaces = []
         self.has_node_depth = False
         self.titles = {}
         self.canvas = None
@@ -669,9 +681,13 @@ class Scene:
         while stack:
             element, ancestors, marker = stack.pop()
             elements.append(element)
-            if is_svg(element) and local_name(element) == "marker":
-                self.marker_ancestors[element] = ancestors
-                marker = True
+            if is_svg(element):
+                tag = local_name(element)
+                if tag == "marker":
+                    self.marker_ancestors[element] = ancestors
+                    marker = True
+                elif tag == "clipPath":
+                    self.clip_ancestors[element] = ancestors
             self.read_attributes(element, marker)
             if len(element):
                 lineage = (*ancestors, element)
@@ -729,14 +745,31 @@ class Scene:
         self.clips[key] = result
         return result
 
+    def computed_style(self, element, ancestors, variables):
+        local = self.styles.values(element, ancestors, self.inline.get(element, {}))
+        return self.styles.compute(local, variables)
+
+    def definition_context(self, ancestors):
+        if ancestors not in self.definition_contexts:
+            inherited, variables = INHERITED_PAINT.copy(), {}
+            for index, element in enumerate(ancestors):
+                self.work.charge()
+                style, variables = self.computed_style(element, ancestors[:index], variables)
+                inherited.update((key, value) for key, value in style.items() if key in INHERITED_PAINT)
+            self.definition_contexts[ancestors] = inherited, variables
+        return self.definition_contexts[ancestors]
+
     def clip_shapes(self, target, matrix):
         fills = []
-        stack = [(target, matrix, "nonzero", "visible")]
+        ancestors = self.clip_ancestors[target]
+        inherited, variables = self.definition_context(ancestors)
+        stack = [(target, ancestors, matrix, inherited.get("clip-rule", "nonzero"),
+                  inherited["visibility"], variables)]
         while stack:
-            element, parent_matrix, rule, visibility = stack.pop()
+            element, ancestors, parent_matrix, rule, visibility, variables = stack.pop()
             self.work.charge()
             tag = local_name(element)
-            style = self.styles.values(element, (), self.inline.get(element, {}))
+            style, variables = self.computed_style(element, ancestors, variables)
             if tag in {"title", "desc"} or style.get("display") == "none":
                 continue
             if (style.get("clip-path", "none") != "none" or style.get("mask", "none") != "none"
@@ -746,7 +779,8 @@ class Scene:
             rule = style.get("clip-rule", rule)
             visibility = style.get("visibility", visibility)
             if tag in {"clipPath", "g"} and is_svg(element):
-                stack.extend((child, transform, rule, visibility) for child in reversed(element))
+                stack.extend((child, (*ancestors, element), transform, rule, visibility, variables)
+                             for child in reversed(element))
             elif tag in SHAPES and is_svg(element) and rule in {"evenodd", "nonzero"}:
                 if visibility == "visible":
                     fill = geo.Fill(shape_paths(element, transform, self.work, style=style), rule)
@@ -766,8 +800,7 @@ class Scene:
                 continue
             inline = self.inline.get(element, {})
             ancestors = parent.ancestors + (parent.element,) if parent else ()
-            local = self.styles.values(element, ancestors, inline)
-            local, variables = self.styles.compute(local, parent.variables if parent else {})
+            local, variables = self.computed_style(element, ancestors, parent.variables if parent else {})
             if local.get("display", "").lower() == "none":
                 continue
             inherited = parent.paint if parent else INHERITED_PAINT
@@ -775,7 +808,8 @@ class Scene:
             factor = opacity(local.get("opacity", "1"))
             alpha = known_product(parent.opacity if parent else 1, factor)
             matrix = parent.matrix if parent else geo.IDENTITY
-            geometry_gap = parent.geometry_gap if parent else None
+            geometry_gap = parent.unmasked_geometry_gap if parent else None
+            masked = (parent and parent.masked) or local.get("mask", "none") != "none"
             clips = parent.clips if parent else ()
             if geometry_gap is None:
                 try:
@@ -791,8 +825,6 @@ class Scene:
                         geometry_gap = "CSS transform requires computed layout"
                     elif tag == "svg" and parent is not None:
                         geometry_gap = "Nested SVG needs its own viewport mapping"
-                    elif local.get("mask", "none") != "none":
-                        geometry_gap = "SVG masking requires rendered paint"
                     elif (clip_ref := local.get("clip-path", "none")) != "none":
                         try:
                             clips += (self.clip(clip_ref, matrix),)
@@ -800,7 +832,7 @@ class Scene:
                             geometry_gap = str(error)
             order += 1
             item = Item(element, order, parent, ancestors, matrix, paint, local, alpha, factor, clips, geometry_gap,
-                        variables=variables)
+                        masked=masked, variables=variables)
             if parent is None:
                 self.canvas = css_color.parse_color(local.get("background-color", local.get("background", "none")))
             self.collect(item)
@@ -837,6 +869,8 @@ class Scene:
             self.container_surfaces.append(item.node)
         if not item.visible:
             return
+        if item.masked and tag in SHAPES:
+            self.masked_surfaces.append(item)
         if tag == "rect" and item.node is None and parent and parent.element.get("data-scene-role") == "node":
             self.compact_node_rects.append(item)
         if tag == "rect" and THEME_PLATE in classes:
@@ -1031,10 +1065,10 @@ class Scene:
                 node.hatches.append(item)
         node.bodies.append(item)
 
-    def shape(self, item):
+    def shape(self, item, *, allow_masked=False):
+        if item.unmasked_geometry_gap or item.masked and not allow_masked:
+            return None
         if item not in self.shapes:
-            if item.geometry_gap:
-                return None
             try:
                 self.shapes[item] = painted_fill(item, self.work)
             except geo.GeometryError:
@@ -1625,19 +1659,20 @@ def backing_opacity(plate, edge):
 def possible_html_backing(scene, foreign_object):
     if foreign_object.opacity != 1:
         return False
-    stack = [(child, foreign_object.ancestors + (foreign_object.element,)) for child in foreign_object.element]
+    stack = [(child, foreign_object.ancestors + (foreign_object.element,), foreign_object.variables)
+             for child in foreign_object.element]
     while stack:
-        element, ancestors = stack.pop()
+        element, ancestors, variables = stack.pop()
         if not element.tag.startswith(f"{{{XHTML}}}") and "}" in element.tag:
             continue
-        local = scene.styles.values(element, ancestors, scene.inline.get(element, {}))
+        local, variables = scene.computed_style(element, ancestors, variables)
         if (local.get("display") == "none" or local.get("visibility") == "hidden"
                 or opacity(local.get("opacity", "1")) != 1):
             continue
         for prop in ("background", "background-color"):
             if prop in local and paint_alpha(local[prop]) in (None, 1.0):
                 return True
-        stack.extend((child, ancestors + (element,)) for child in element)
+        stack.extend((child, ancestors + (element,), variables) for child in element)
     return False
 
 
@@ -2560,19 +2595,13 @@ def check_container_crossings(scene, owners, paths, outlines):
 def marker_leaves(scene, marker, carrier):
     """Read the supported marker definition paint and child transforms."""
     ancestors = scene.marker_ancestors[marker]
-    inherited = INHERITED_PAINT.copy()
-    variables = {}
-    for i, element in enumerate(ancestors):
-        values = scene.styles.values(element, ancestors[:i], scene.inline.get(element, {}))
-        values, variables = scene.styles.compute(values, variables)
-        inherited.update((key, value) for key, value in values.items() if key in INHERITED_PAINT)
+    inherited, variables = scene.definition_context(ancestors)
     stack = [(marker, ancestors, inherited, variables, 1, geo.IDENTITY)]
     while stack:
         element, lineage, inherited, variables, opacity_factor, matrix = stack.pop()
         scene.work.charge()
         tag = local_name(element)
-        local = scene.styles.values(element, lineage, scene.inline.get(element, {}))
-        local, variables = scene.styles.compute(local, variables)
+        local, variables = scene.computed_style(element, lineage, variables)
         alpha = known_product(opacity_factor, opacity(local.get("opacity", "1")))
         if tag in {"title", "desc"} or local.get("display") == "none" or alpha == 0:
             continue
@@ -2625,7 +2654,9 @@ def marker_viewport(scene, marker):
         if len(values) != 4 or min(values[2:]) <= 0:
             raise geo.GeometryError("Marker uses an invalid viewBox")
         view = geo.view_box_transform(values, width, height, marker.get("preserveAspectRatio", "xMidYMid meet"))
-    local = scene.styles.values(marker, scene.marker_ancestors[marker], scene.inline.get(marker, {}))
+    ancestors = scene.marker_ancestors[marker]
+    _, variables = scene.definition_context(ancestors)
+    local, _ = scene.computed_style(marker, ancestors, variables)
     box = None if local.get("overflow") == "visible" else (0, 0, width, height)
     return view, geo.transform_point(view, (ref_x, ref_y)), box
 
@@ -3219,7 +3250,7 @@ def painted_chains(scene, edge):
         return None
     pattern = dash_pattern(item.paint["stroke-dasharray"])
     offset = length(item.paint["stroke-dashoffset"])
-    if not pattern or offset is None or sum(pattern) <= geo.EPSILON:
+    if not pattern or offset is None or max(pattern) <= geo.EPSILON:
         return None
     period = tuple(accumulate(pattern))
     phase = offset % period[-1]
@@ -3240,6 +3271,8 @@ def painted_chains(scene, edge):
                     remaining = pattern[index]
                     continue
                 stop = min(span, start + remaining)
+                if stop <= start:
+                    return None
                 if index % 2:
                     current = None
                 else:
@@ -3892,7 +3925,7 @@ def check_hand_drawn(scene, bodies):
 def check_hatches(scene, node):
     report, work = scene.report, scene.work
     backing = [scene.shape(item) for item in node.backing]
-    if not backing or any(not shape or not shape.box for shape in backing):
+    if not backing or any(not shape or not shape.sides or box_area(shape.box) == 0 for shape in backing):
         report.skip("hatch_bounds", "Hatch strokes have no verifiable backing geometry")
         return
     overflow = 0.0
@@ -4018,6 +4051,8 @@ def contrast_surfaces(scene, bodies):
                     surfaces[item] = shape
     for item in (*scene.surfaces, *scene.label_plates):
         surfaces.setdefault(item, scene.shape(item))
+    for item in scene.masked_surfaces:
+        surfaces[item] = scene.shape(item, allow_masked=True)
     layers = []
     for item, shape in sorted(surfaces.items(), key=lambda entry: entry[0].order):
         scene.work.charge()
@@ -4026,7 +4061,7 @@ def contrast_surfaces(scene, bodies):
         color = item_paint(item, "fill")
         if color is not None and color[3] == 0:
             continue
-        if item.local.get("filter", "none") != "none" or item.local.get("mix-blend-mode", "normal") != "normal":
+        if item.masked or item.local.get("filter", "none") != "none" or item.local.get("mix-blend-mode", "normal") != "normal":
             color = None
         layers.append((item, shape, color))
     return layers
@@ -4044,29 +4079,35 @@ def contrast_backdrop(scene, surfaces, point, before):
 
 
 def contrast_backdrops_for_path(scene, surfaces, path, before):
-    def midpoints():
+    def segments():
         for a, b in pairwise(path):
             scene.work.charge()
             if math.dist(a, b) > geo.EPSILON:
-                yield geo.lerp(a, b, .5)
+                yield a, b
 
-    points = midpoints()
-    while samples := tuple(islice(points, 32)):
-        box = geo.bounds(samples)
+    segments = segments()
+    while batch := tuple(islice(segments, 32)):
+        box = geo.bounds(chain.from_iterable(batch))
         color = composite_rgb(scene.canvas, None)
+        layers, boundaries = [], []
         for item, shape, fill in surfaces:
             if item.order >= before:
-                yield color
                 break
             scene.work.charge()
             if not geo.boxes_touch(box, shape.box, geo.EPSILON):
                 continue
+            layers.append((item, shape, fill))
             if item.clips or not shape.covers_box(box):
-                yield from (contrast_backdrop(scene, surfaces, point, before) for point in samples)
-                break
-            color = composite_rgb(fill, color)
-        else:
+                boundaries.append(shape)
+                boundaries.extend(clip for region in item.clips for clip in region)
+            else:
+                color = composite_rgb(fill, color)
+        if not boundaries:
             yield color
+            continue
+        for a, b in batch:
+            for p, q, _ in geo.line_sections(a, b, boundaries, scene.work):
+                yield contrast_backdrop(scene, layers, geo.lerp(p, q, .5), before)
 
 
 def check_contrast(scene, bodies):
