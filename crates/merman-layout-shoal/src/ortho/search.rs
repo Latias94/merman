@@ -5,7 +5,7 @@ use queue::PriorityQueue;
 use trails::TrailLookup;
 pub(super) use trails::Trails;
 
-use super::visibility::{Grid, Node};
+use super::visibility::Grid;
 use super::{OrthoRequest, OrthoSegment, at, axis_id, other_axis, project};
 use crate::model::{Axis, Point, RoutePoint, Side};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError, push, reserved};
@@ -225,33 +225,30 @@ impl Search {
         quick: Option<&Quick>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
-        let nodes = &grid.nodes;
-        let states = nodes
+        let states = grid
             .len()
             .checked_mul(2)
             .ok_or(WorkError::ArithmeticOverflow)?;
         self.begin_query(states, work)?;
-        self.trail_lookup.prepare(trails, &grid.lines, work)?;
+        self.trail_lookup
+            .prepare(trails, &grid.lines, states, work)?;
         let first_axis = request.start_side.map(Side::axis);
         let final_axis = goal.axis;
+        let start = grid.node(source).at;
         self.queue
-            .reset(goal.lower_bound(nodes[source].at, first_axis).to_bits());
+            .reset(goal.lower_bound(start, first_axis).to_bits());
         let cutoff = quick.map_or(f64::INFINITY, |path| path.cost);
         let mut incumbent = f64::INFINITY;
         for axis in AXES {
             if first_axis.is_none_or(|expected| axis == expected) {
                 let state = source * 2 + axis_id(axis);
-                self.best[state] = Best {
+                self.best[grid.node_index(source) * 2 + axis_id(axis)] = Best {
                     cost: 0.0,
                     generation: self.generation,
                     ..UNREACHED
                 };
                 self.queue.push(
-                    (
-                        goal.lower_bound(nodes[source].at, Some(axis)).to_bits(),
-                        0,
-                        state,
-                    ),
+                    (goal.lower_bound(start, Some(axis)).to_bits(), 0, state),
                     work,
                 )?;
             }
@@ -260,25 +257,29 @@ impl Search {
             if f64::from_bits(estimate) >= cutoff || f64::from_bits(estimate) > incumbent {
                 break;
             }
-            let best = self.best[state];
+            let state_index = grid.node_index(state / 2) * 2 + state % 2;
+            let best = self.best[state_index];
             if best.settled || best.cost.to_bits() != price {
                 continue;
             }
-            self.best[state].settled = true;
+            self.best[state_index].settled = true;
             let node = state / 2;
             if node == target {
-                return self.emit(state, nodes, request, work).map(Some);
+                return self.emit(state, grid, request, work).map(Some);
             }
             let incoming = AXES[state % 2];
-            let from = nodes[node].at;
-            for (direction, next) in nodes[node].adjacent.into_iter().enumerate() {
+            let current = grid.expand(node, work)?;
+            let from = current.at;
+            for (direction, next) in current.adjacent.into_iter().enumerate() {
                 let Some(next) = next.filter(|&n| n != source) else {
                     continue;
                 };
                 let axis = AXES[direction / 2];
                 let next_state = next * 2 + axis_id(axis);
-                let to = nodes[next].at;
-                let previous = self.best[next_state];
+                let next_index = grid.node_index(next) * 2 + axis_id(axis);
+                let destination = grid.node(next);
+                let to = destination.at;
+                let previous = self.best[next_index];
                 let previous = if previous.generation == self.generation {
                     previous
                 } else {
@@ -306,11 +307,14 @@ impl Search {
                     continue;
                 }
                 // A straight leg split by a lattice vertex still crosses exactly once.
-                let include = (node != source && incoming == axis).then(|| project(axis, from).0);
+                let include = node != source && incoming == axis;
+                // Sweep order numbers the left and top vertices first. Each
+                // vertex owns one undirected leg in each positive direction.
+                let leg_key = grid.node_index(node.min(next)) * 2 + axis_id(axis);
                 price += self.trail_lookup.cost(
                     trails,
                     leg,
-                    [&nodes[node], &nodes[next]],
+                    (leg_key, [&current, &destination]),
                     include,
                     work,
                 )?;
@@ -323,7 +327,7 @@ impl Search {
                     if next == target {
                         incumbent = price;
                     }
-                    self.best[next_state] = Best {
+                    self.best[next_index] = Best {
                         cost: price,
                         parent: Some(state),
                         settled: false,
@@ -357,15 +361,15 @@ impl Search {
     fn emit(
         &mut self,
         mut state: usize,
-        nodes: &[Node],
+        grid: &Grid,
         request: OrthoRequest,
         work: &mut Work<'_>,
     ) -> LayoutResult<Vec<RoutePoint>> {
         self.chain.clear();
         loop {
             work.visit(1)?;
-            push(&mut self.chain, nodes[state / 2].at)?;
-            let Some(parent) = self.best[state].parent else {
+            push(&mut self.chain, grid.node(state / 2).at)?;
+            let Some(parent) = self.best[grid.node_index(state / 2) * 2 + state % 2].parent else {
                 break;
             };
             state = parent;

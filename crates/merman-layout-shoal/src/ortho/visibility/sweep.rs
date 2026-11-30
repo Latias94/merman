@@ -5,11 +5,11 @@ use super::Bounds;
 use crate::model::Axis;
 use crate::ortho::{OrthoSegment, axis_id, reset, sort, zero};
 use crate::work::{LayoutResult, Work, WorkError, filled, push, reserved};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const MAX_DIRECT_TRACE_RECTS: usize = 16;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 struct Seed {
     along: f64,
     fixed: f64,
@@ -19,6 +19,7 @@ struct Seed {
 
 pub(super) fn corridors(rects: &[Bounds], work: &mut Work<'_>) -> LayoutResult<Vec<OrthoSegment>> {
     let mut lines = Vec::new();
+    let mut known = HashSet::new();
     let mut midlines = [Vec::new(), Vec::new()];
     let count = rects
         .len()
@@ -54,14 +55,16 @@ pub(super) fn corridors(rects: &[Bounds], work: &mut Work<'_>) -> LayoutResult<V
                 continue;
             };
             if seed.corner && min < max {
-                push(
+                append_run(
                     &mut lines,
+                    &mut known,
                     OrthoSegment {
                         axis,
                         fixed: seed.fixed,
                         min,
                         max,
                     },
+                    work,
                 )?;
             }
             let wall = [min, max][seed.outward];
@@ -91,19 +94,44 @@ pub(super) fn corridors(rects: &[Bounds], work: &mut Work<'_>) -> LayoutResult<V
             if let Some([min, max]) = ray
                 && min < max
             {
-                push(
+                append_run(
                     &mut lines,
+                    &mut known,
                     OrthoSegment {
                         axis,
                         fixed: seed.fixed,
                         min,
                         max,
                     },
+                    work,
                 )?;
             }
         }
     }
     Ok(lines)
+}
+
+fn append_run(
+    lines: &mut Vec<OrthoSegment>,
+    known: &mut HashSet<(usize, u64, u64, u64)>,
+    run: OrthoSegment,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    work.visit(1)?;
+    let key = (
+        axis_id(run.axis),
+        run.fixed.to_bits(),
+        run.min.to_bits(),
+        run.max.to_bits(),
+    );
+    if !known.contains(&key) {
+        known
+            .try_reserve(1)
+            .map_err(|_| crate::LayoutError::AllocationLimit)?;
+        known.insert(key);
+        push(lines, run)?;
+    }
+    Ok(())
 }
 
 struct Block {
@@ -142,19 +170,28 @@ fn trace(
     if seeds.is_empty() {
         return Ok(Vec::new());
     }
-    sort(
-        seeds,
-        |a, b| {
-            a.along
-                .total_cmp(&b.along)
-                .then_with(|| a.fixed.total_cmp(&b.fixed))
-                .then_with(|| a.corner.cmp(&b.corner))
-                .then_with(|| a.outward.cmp(&b.outward))
-        },
-        work,
-    )?;
-    work.charge(seeds.len())?;
-    seeds.dedup();
+    // Only the dense sweep needs seeds ordered along the travel axis. Keep the
+    // first occurrence of each exact seed for the direct and sparse cases.
+    let mut seen = HashSet::new();
+    let mut write = 0;
+    for read in 0..seeds.len() {
+        work.visit(1)?;
+        let seed = seeds[read];
+        let key = (
+            seed.along.to_bits(),
+            seed.fixed.to_bits(),
+            seed.corner,
+            seed.outward,
+        );
+        if !seen.contains(&key) {
+            seen.try_reserve(1)
+                .map_err(|_| crate::LayoutError::AllocationLimit)?;
+            seen.insert(key);
+            seeds[write] = seed;
+            write += 1;
+        }
+    }
+    seeds.truncate(write);
     if rects.len() <= MAX_DIRECT_TRACE_RECTS {
         return trace_direct(axis, rects, seeds, work);
     }
@@ -193,22 +230,27 @@ fn trace_direct(
 fn trace_swept(
     axis: Axis,
     rects: &[Bounds],
-    seeds: &[Seed],
+    seeds: &mut [Seed],
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<Option<[f64; 2]>>> {
-    let mut ordinates = HashSet::new();
+    let mut ordinates = HashMap::new();
     let mut fixed = Vec::new();
     for seed in seeds.iter() {
         work.visit(1)?;
-        if !ordinates.contains(&seed.fixed.to_bits()) {
+        if !ordinates.contains_key(&seed.fixed.to_bits()) {
             ordinates
                 .try_reserve(1)
                 .map_err(|_| crate::LayoutError::AllocationLimit)?;
-            ordinates.insert(seed.fixed.to_bits());
+            ordinates.insert(seed.fixed.to_bits(), 0);
             push(&mut fixed, seed.fixed)?;
         }
     }
     sort(&mut fixed, f64::total_cmp, work)?;
+    // Reuse the compressed row for every seed on the same ordinate.
+    for (row, fixed) in fixed.iter().enumerate() {
+        work.visit(1)?;
+        *ordinates.get_mut(&fixed.to_bits()).expect("known row") = row;
+    }
 
     let mut blocks = reserved(rects.len())?;
     let lookup = fixed.len().ilog2() as usize + 1;
@@ -228,8 +270,9 @@ fn trace_swept(
         return filled(seeds.len(), Some([f64::NEG_INFINITY, f64::INFINITY]));
     }
     if incidences <= seeds.len().saturating_add(blocks.len()).saturating_mul(2) {
-        return trace_projected(&mut blocks, &fixed, seeds, work);
+        return trace_projected(&mut blocks, &ordinates, seeds, work);
     }
+    sort(seeds, |a, b| a.along.total_cmp(&b.along), work)?;
     let size = fixed
         .len()
         .checked_next_power_of_two()
@@ -263,8 +306,8 @@ fn trace_swept(
     )?;
     let mut rows = reserved(seeds.len())?;
     for seed in seeds.iter() {
-        work.visit(lookup)?;
-        rows.push(size + fixed.partition_point(|&x| x < seed.fixed));
+        work.visit(1)?;
+        rows.push(size + ordinates[&seed.fixed.to_bits()]);
     }
     for reverse in [false, true] {
         reset(&mut tree, cells, EMPTY, work)?;
@@ -311,19 +354,19 @@ fn trace_swept(
     Ok(rays)
 }
 
-/// Sparse projections can enumerate only the row/obstacle incidences. Dense
-/// projections use the range sweep so both storage and work remain bounded.
+/// Sparse projections enumerate row/obstacle incidences once. An unordered
+/// seed then looks up only the wall intervals in its own row.
 fn trace_projected(
     blocks: &mut [Block],
-    fixed: &[f64],
+    ordinates: &HashMap<u64, usize>,
     seeds: &[Seed],
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<Option<[f64; 2]>>> {
     sort(blocks, |a, b| a.along[0].total_cmp(&b.along[0]), work)?;
-    work.charge(fixed.len())?;
-    let mut rows = filled(fixed.len(), (Vec::<[f64; 2]>::new(), 0usize))?;
+    work.charge(ordinates.len())?;
+    let mut rows = filled(ordinates.len(), Vec::<[f64; 2]>::new())?;
     for block in blocks {
-        for (runs, _) in &mut rows[block.first..block.end] {
+        for runs in &mut rows[block.first..block.end] {
             work.visit(1)?;
             if let Some(last) = runs.last_mut()
                 && block.along[0] < last[1]
@@ -335,20 +378,15 @@ fn trace_projected(
         }
     }
     let mut rays = reserved(seeds.len())?;
-    let lookup = fixed.len().ilog2() as usize + 1;
     for seed in seeds {
-        work.visit(lookup)?;
-        let (runs, cursor) = &mut rows[fixed.partition_point(|&x| x < seed.fixed)];
-        while runs.get(*cursor).is_some_and(|run| run[1] <= seed.along) {
-            work.visit(1)?;
-            *cursor += 1;
-        }
-        let left = if *cursor == 0 {
-            f64::NEG_INFINITY
-        } else {
-            runs[*cursor - 1][1]
-        };
-        let right = runs.get(*cursor).map_or(f64::INFINITY, |run| run[0]);
+        work.visit(1)?;
+        let runs = &rows[ordinates[&seed.fixed.to_bits()]];
+        work.visit(runs.len().checked_ilog2().unwrap_or_default() as usize + 1)?;
+        let cursor = runs.partition_point(|run| run[1] <= seed.along);
+        let left = cursor
+            .checked_sub(1)
+            .map_or(f64::NEG_INFINITY, |i| runs[i][1]);
+        let right = runs.get(cursor).map_or(f64::INFINITY, |run| run[0]);
         rays.push((seed.along <= right).then_some([left, right]));
     }
     Ok(rays)
@@ -404,7 +442,7 @@ mod tests {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         for axis in [Axis::Horizontal, Axis::Vertical] {
-            let seeds: Vec<_> = [-5., 0., 5., 8., 10., 12., 15., 20.]
+            let mut seeds: Vec<_> = [-5., 0., 5., 8., 10., 12., 15., 20.]
                 .into_iter()
                 .flat_map(|along| {
                     [-5., 0., 5., 8., 10., 12., 15., 20.]
@@ -419,7 +457,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 trace_direct(axis, &walls, &seeds, &mut work).unwrap(),
-                trace_swept(axis, &walls, &seeds, &mut work).unwrap(),
+                trace_swept(axis, &walls, &mut seeds, &mut work).unwrap(),
             );
         }
     }
@@ -432,7 +470,7 @@ mod tests {
                 y: [0.0, 40.0],
             })
             .collect();
-        let seeds: Vec<_> = [0.0, 39.0, 40.0, 80.0]
+        let mut seeds: Vec<_> = [0.0, 39.0, 40.0, 80.0]
             .into_iter()
             .flat_map(|along| {
                 (0..=40).map(move |row| Seed {
@@ -446,7 +484,7 @@ mod tests {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         assert_eq!(
-            trace_swept(Axis::Horizontal, &walls, &seeds, &mut work).unwrap(),
+            trace_swept(Axis::Horizontal, &walls, &mut seeds, &mut work).unwrap(),
             trace_direct(Axis::Horizontal, &walls, &seeds, &mut work).unwrap(),
         );
     }

@@ -1,17 +1,26 @@
 //! Intersect only the free runs that actually meet. Adjacent intersections on
 //! a run share a link. Storage is linear in the runs and capped vertices.
 
+mod packed;
+
 use super::{Bounds, Obstacles};
 use crate::model::{Axis, Point};
 use crate::ortho::{OrthoSegment, axis_id, reset, sort};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError, push};
+use packed::PackedGrid;
 use std::{cmp::Ordering, ops::Range};
 
+#[derive(Clone, Copy)]
 pub(in crate::ortho) struct Node {
     pub at: Point,
     // Left, right, top, bottom, in drawing coordinates.
     pub adjacent: [Option<usize>; 4],
     pub runs: [usize; 2],
+}
+
+struct Crossing {
+    at: Point,
+    runs: [usize; 2],
 }
 
 pub(in crate::ortho) struct GridQuery<'a> {
@@ -93,6 +102,7 @@ pub(in crate::ortho) struct Grid {
     ray_events: Vec<Event>,
     tails: Vec<Option<usize>>,
     active: ActiveRuns,
+    packed: PackedGrid,
 }
 
 impl Grid {
@@ -104,6 +114,7 @@ impl Grid {
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<[usize; 2]>> {
         self.nodes.clear();
+        self.packed.active = false;
         let scope = (query.bounds, query.guarded, query.cap);
         let repeated = self.scope == Some(scope);
         if !repeated {
@@ -116,8 +127,21 @@ impl Grid {
         let horizontal = self
             .lines
             .partition_point(|line| line.axis == Axis::Horizontal);
+        if self.can_pack(horizontal, query.rays.len(), query.cap) {
+            return self.build_packed(horizontal, query.anchors, query.cap, work);
+        }
+        self.build_swept(horizontal, query, repeated && unchanged, work)
+    }
+
+    fn build_swept(
+        &mut self,
+        horizontal: usize,
+        query: GridQuery<'_>,
+        reuse_crossings: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<[usize; 2]>> {
         reset(&mut self.tails, horizontal, None, work)?;
-        if repeated && unchanged {
+        if reuse_crossings {
             if self.crossing_cache == CrossingCache::Empty {
                 self.prepare_crossings(query.cap, work)?;
             }
@@ -174,8 +198,10 @@ impl Grid {
                     &mut self.nodes,
                     &mut self.tails[h],
                     &mut above,
-                    [h, event.line],
-                    Point { x: event.x, y },
+                    Crossing {
+                        at: Point { x: event.x, y },
+                        runs: [h, event.line],
+                    },
                     &mut terminals,
                     query.anchors,
                     query.cap,
@@ -186,6 +212,40 @@ impl Grid {
             }
         }
         Ok(terminals[0].zip(terminals[1]).map(|(a, b)| [a, b]))
+    }
+
+    pub(in crate::ortho) fn node_index(&self, key: usize) -> usize {
+        if self.packed.active {
+            PackedGrid::ordinal(key)
+        } else {
+            key
+        }
+    }
+
+    pub(in crate::ortho) fn len(&self) -> usize {
+        if self.packed.active {
+            self.packed.count
+        } else {
+            self.nodes.len()
+        }
+    }
+
+    pub(in crate::ortho) fn node(&self, key: usize) -> Node {
+        if self.packed.active {
+            self.packed.vertex(self, key, false)
+        } else {
+            self.nodes[key]
+        }
+    }
+
+    pub(in crate::ortho) fn expand(&self, key: usize, work: &mut Work<'_>) -> LayoutResult<Node> {
+        if self.packed.active {
+            // Materialize a neighborhood only when the search settles its vertex.
+            work.visit(1)?;
+            Ok(self.packed.vertex(self, key, true))
+        } else {
+            Ok(self.nodes[key])
+        }
     }
 
     fn build_cached(
@@ -205,10 +265,12 @@ impl Grid {
                     &mut self.nodes,
                     &mut self.tails[h],
                     &mut above,
-                    [h, v],
-                    Point {
-                        x: line.fixed,
-                        y: horizontals[h].fixed,
+                    Crossing {
+                        at: Point {
+                            x: line.fixed,
+                            y: horizontals[h].fixed,
+                        },
+                        runs: [h, v],
                     },
                     &mut terminals,
                     anchors,
@@ -271,8 +333,7 @@ impl Grid {
         nodes: &mut Vec<Node>,
         tail: &mut Option<usize>,
         above: &mut Option<usize>,
-        runs: [usize; 2],
-        at: Point,
+        Crossing { at, runs }: Crossing,
         terminals: &mut [Option<usize>; 2],
         anchors: [Point; 2],
         cap: usize,
@@ -382,6 +443,7 @@ impl Grid {
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         self.scope = None;
+        self.packed.clear_scope();
         self.crossing_cache = CrossingCache::Empty;
         self.scoped_lines.clear();
         for &line in corridors {

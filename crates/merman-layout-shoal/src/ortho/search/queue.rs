@@ -1,6 +1,8 @@
 use crate::work::{LayoutResult, Work, push};
 
-const BUCKETS: usize = u128::BITS as usize;
+const WORD: usize = u128::BITS as usize;
+const GROUPS: usize = 8;
+const BUCKETS: usize = GROUPS * WORD;
 const BUCKET_SHIFT: u32 = f64::MANTISSA_DIGITS - BUCKETS.ilog2() - 1;
 type Priority = (u64, u64, usize);
 
@@ -14,7 +16,8 @@ struct Entry {
 pub(super) struct PriorityQueue {
     entries: Vec<Entry>,
     roots: [usize; BUCKETS],
-    occupied: u128,
+    occupied: [u128; GROUPS],
+    groups: u8,
     free: Option<usize>,
     base: u64,
 }
@@ -24,7 +27,8 @@ impl Default for PriorityQueue {
         Self {
             entries: Vec::new(),
             roots: [0; BUCKETS],
-            occupied: 0,
+            occupied: [0; GROUPS],
+            groups: 0,
             free: None,
             base: 0,
         }
@@ -34,7 +38,7 @@ impl Default for PriorityQueue {
 impl PriorityQueue {
     pub(super) fn reset(&mut self, base: u64) {
         self.entries.clear();
-        self.occupied = 0;
+        self.groups = 0;
         self.free = None;
         self.base = base;
     }
@@ -60,19 +64,28 @@ impl PriorityQueue {
         // The heap within each band compares all three fields of the key.
         let bucket =
             ((key.0.saturating_sub(self.base) >> BUCKET_SHIFT).min((BUCKETS - 1) as u64)) as usize;
-        let mask = 1 << bucket;
-        let root = (self.occupied & mask != 0).then_some(self.roots[bucket]);
+        // Two occupancy levels find the first nonempty bucket in constant time.
+        let group = bucket / WORD;
+        let mask = 1 << (bucket % WORD);
+        let summary = 1 << group;
+        if self.groups & summary == 0 {
+            self.occupied[group] = 0;
+        }
+        let root = (self.occupied[group] & mask != 0).then_some(self.roots[bucket]);
         self.roots[bucket] = self.meld(root, index, work)?;
-        self.occupied |= mask;
+        self.occupied[group] |= mask;
+        self.groups |= summary;
         Ok(())
     }
 
     pub(super) fn pop(&mut self, work: &mut Work<'_>) -> LayoutResult<Option<Priority>> {
-        if self.occupied == 0 {
+        if self.groups == 0 {
             return Ok(None);
         }
         work.visit(1)?;
-        let bucket = self.occupied.trailing_zeros() as usize;
+        let group = self.groups.trailing_zeros() as usize;
+        let offset = self.occupied[group].trailing_zeros() as usize;
+        let bucket = group * WORD + offset;
         let winner = self.roots[bucket];
         // Merge adjacent children, then fold the resulting heaps from right to left.
         let mut next = self.entries[winner].child;
@@ -96,7 +109,10 @@ impl PriorityQueue {
         if let Some(root) = root {
             self.roots[bucket] = root;
         } else {
-            self.occupied &= !(1 << bucket);
+            self.occupied[group] &= !(1 << offset);
+            if self.occupied[group] == 0 {
+                self.groups &= !(1 << group);
+            }
         }
         self.entries[winner].sibling = self.free;
         self.free = Some(winner);
@@ -158,6 +174,19 @@ mod tests {
         while let Some(expected) = reference.pop() {
             assert_eq!(queue.pop(&mut work).unwrap().map(Reverse), Some(expected));
         }
+        assert_eq!(queue.pop(&mut work).unwrap(), None);
+
+        queue
+            .push((f64::INFINITY.to_bits(), 0, 1), &mut work)
+            .unwrap();
+        queue.reset(base);
+        queue
+            .push((f64::INFINITY.to_bits(), 0, 2), &mut work)
+            .unwrap();
+        assert_eq!(
+            queue.pop(&mut work).unwrap(),
+            Some((f64::INFINITY.to_bits(), 0, 2))
+        );
         assert_eq!(queue.pop(&mut work).unwrap(), None);
     }
 }

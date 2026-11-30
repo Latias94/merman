@@ -16,6 +16,39 @@ impl Line {
     fn spans(&self) -> impl Iterator<Item = [f64; 2]> + '_ {
         std::iter::once(self.first).chain(self.rest.iter().copied())
     }
+
+    fn add_overlap(
+        &self,
+        leg: OrthoSegment,
+        mut cost: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<f64> {
+        for [a, b] in self.spans() {
+            work.visit(1)?;
+            let overlap = b.min(leg.max) - a.max(leg.min);
+            // A visibility event can split the overlap across consecutive legs.
+            cost += overlap.max(0.0) * OVERLAP_COST;
+        }
+        Ok(cost)
+    }
+}
+
+fn add_crossings(
+    leg: OrthoSegment,
+    mut cost: f64,
+    crossing: &[Line],
+    work: &mut Work<'_>,
+) -> LayoutResult<f64> {
+    for line in crossing {
+        work.visit(1)?;
+        for [a, b] in line.spans() {
+            work.visit(1)?;
+            if a < leg.fixed && leg.fixed < b {
+                cost += CROSS_COST;
+            }
+        }
+    }
+    Ok(cost)
 }
 
 fn find(lines: &[Line], fixed: f64) -> Result<usize, usize> {
@@ -25,6 +58,14 @@ fn find(lines: &[Line], fixed: f64) -> Result<usize, usize> {
 #[derive(Default)]
 pub(super) struct TrailLookup {
     positions: Vec<LinePosition>,
+    prices: Vec<LegPrice>,
+    generation: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct LegPrice {
+    generation: usize,
+    cost: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -39,11 +80,24 @@ impl TrailLookup {
         &mut self,
         trails: &Trails,
         runs: &[OrthoSegment],
+        states: usize,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         self.positions.clear();
         if trails.is_empty() {
             return Ok(());
+        }
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        let added = states.saturating_sub(self.prices.len());
+        if added > 0 {
+            work.charge(added)?;
+            self.prices
+                .try_reserve(added)
+                .map_err(|_| LayoutError::AllocationLimit)?;
+            self.prices.resize(states, LegPrice::default());
         }
         self.positions
             .try_reserve(runs.len())
@@ -75,18 +129,20 @@ impl TrailLookup {
                             .is_some_and(|line| line.fixed.total_cmp(&fixed).is_eq()),
                     );
                 let nearby = if trails.spacing > 0.0 {
-                    while lines
-                        .get(first)
-                        .is_some_and(|line| line.fixed < fixed - trails.spacing)
-                    {
+                    // Match both the rounded search interval and the exact spacing
+                    // comparison. Their boundary can differ by one float step.
+                    while lines.get(first).is_some_and(|line| {
+                        line.fixed < fixed - trails.spacing
+                            || (line.fixed < fixed && fixed - line.fixed >= trails.spacing)
+                    }) {
                         work.visit(1)?;
                         first += 1;
                     }
                     end = end.max(after);
-                    while lines
-                        .get(end)
-                        .is_some_and(|line| line.fixed <= fixed + trails.spacing)
-                    {
+                    while lines.get(end).is_some_and(|line| {
+                        line.fixed <= fixed + trails.spacing
+                            && (line.fixed <= fixed || line.fixed - fixed < trails.spacing)
+                    }) {
                         work.visit(1)?;
                         end += 1;
                     }
@@ -105,11 +161,11 @@ impl TrailLookup {
     }
 
     pub(super) fn cost(
-        &self,
+        &mut self,
         trails: &Trails,
         leg: OrthoSegment,
-        [from, to]: [&Node; 2],
-        include_start: Option<f64>,
+        (key, [from, to]): (usize, [&Node; 2]),
+        include_start: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<f64> {
         if trails.is_empty() {
@@ -117,30 +173,37 @@ impl TrailLookup {
         }
         let axis = axis_id(leg.axis);
         let [first, end] = self.positions[from.runs[axis]].nearby;
-        let (a, b) = if super::project(leg.axis, from.at).0 == leg.min {
-            (from, to)
-        } else {
-            (to, from)
-        };
+        let forward = super::project(leg.axis, from.at).0 == leg.min;
+        let (a, b) = if forward { (from, to) } else { (to, from) };
         let low = self.positions[a.runs[1 - axis]];
         let high = self.positions[b.runs[1 - axis]];
-        let lo = if include_start == Some(leg.min) {
-            low.before
-        } else {
-            low.after
-        };
-        let hi = if include_start == Some(leg.max) {
-            high.after
-        } else {
-            high.before
-        };
         let parallel = &trails.lines[axis][first..end];
-        let crossing = &trails.lines[1 - axis][lo..hi];
-        if parallel.is_empty() && crossing.is_empty() {
-            return Ok(0.0);
+        let crossing = &trails.lines[1 - axis];
+        let interior = &crossing[low.after..high.before];
+        let mut cost = 0.0;
+        if !parallel.is_empty() || !interior.is_empty() {
+            work.visit(1)?;
+            let price = &mut self.prices[key];
+            if price.generation == self.generation {
+                cost = price.cost;
+            } else {
+                for line in parallel {
+                    cost = line.add_overlap(leg, cost, work)?;
+                }
+                cost = add_crossings(leg, cost, interior, work)?;
+                *price = LegPrice {
+                    generation: self.generation,
+                    cost,
+                };
+            }
         }
-        work.visit(1)?;
-        trails.price(leg, parallel, crossing, work)
+        if include_start {
+            // All crossing increments are identical. Count the continuing leg's
+            // start contact after the cached interior crossings.
+            let start = if forward { low } else { high };
+            cost = add_crossings(leg, cost, &crossing[start.before..start.after], work)?;
+        }
+        Ok(cost)
     }
 }
 
@@ -272,23 +335,9 @@ impl Trails {
             if line.fixed != leg.fixed && (line.fixed - leg.fixed).abs() >= self.spacing {
                 continue;
             }
-            for [a, b] in line.spans() {
-                work.visit(1)?;
-                let overlap = b.min(leg.max) - a.max(leg.min);
-                // Cost must be additive when a visibility event splits a straight leg.
-                cost += overlap.max(0.0) * OVERLAP_COST;
-            }
+            cost = line.add_overlap(leg, cost, work)?;
         }
-        for line in crossing {
-            work.visit(1)?;
-            for [a, b] in line.spans() {
-                work.visit(1)?;
-                if a < leg.fixed && leg.fixed < b {
-                    cost += CROSS_COST;
-                }
-            }
-        }
-        Ok(cost)
+        add_crossings(leg, cost, crossing, work)
     }
 
     pub(in crate::ortho) fn is_empty(&self) -> bool {

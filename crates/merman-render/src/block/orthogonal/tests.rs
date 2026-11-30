@@ -44,6 +44,60 @@ fn wall_search_checks_halos_and_appended_fallbacks() {
     assert!(!clear(&walls, 1.0, &mut work));
 }
 
+#[test]
+fn block_grid_detours_keep_long_parallel_shafts_apart() {
+    let source = include_str!(
+        "../../../../../fixtures/_verification/shoal-stress/mmd/P10_block_6x6_24e.mmd"
+    );
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let (model, mut layout, typography, _) =
+        placed_with_spacing(source, Some(studio.family("block")), true);
+    let meter = Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    ));
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    assert_eq!(routes.len(), 26);
+    assert!(routes.iter().all(Option::is_some));
+    let tracks = |id: &str| {
+        let index = model.edges.iter().position(|edge| edge.id == id).unwrap();
+        BezPath::from_svg(&routes[index].as_ref().unwrap().path)
+            .unwrap()
+            .segments()
+            .filter_map(|segment| {
+                let PathSeg::Line(line) = segment else {
+                    return None;
+                };
+                (line.p0.y == line.p1.y).then_some((
+                    line.p0.y,
+                    line.p0.x.min(line.p1.x),
+                    line.p0.x.max(line.p1.x),
+                ))
+            })
+            .collect::<Vec<_>>()
+    };
+    for [a, b] in [
+        ["1-B1_1-B3_3", "1-B1_5-B3_2"],
+        ["1-B2_3-B4_4", "1-B2_5-B4_2"],
+    ] {
+        let first = tracks(a);
+        let second = tracks(b);
+        let gaps: Vec<_> = first
+            .iter()
+            .flat_map(|&(y, lo, hi)| {
+                second
+                    .iter()
+                    .filter_map(move |&(other_y, other_lo, other_hi)| {
+                        (hi.min(other_hi) - lo.max(other_lo) >= 12.0).then_some((y - other_y).abs())
+                    })
+            })
+            .collect();
+        assert!(!gaps.is_empty(), "{a} and {b} should have opposing tracks");
+        assert!(gaps.iter().all(|&gap| gap >= 6.0), "{a}, {b}: {gaps:?}");
+    }
+}
+
 fn placed(
     source: &str,
 ) -> (

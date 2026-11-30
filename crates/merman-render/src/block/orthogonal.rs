@@ -38,6 +38,7 @@ mod containment;
 mod facing;
 mod fallback;
 mod loops;
+mod separation;
 
 #[cfg(test)]
 mod tests;
@@ -2075,6 +2076,14 @@ pub(super) fn prepare(
         Ok(walls)
     };
     let mut label_walls = active_walls(&solved, &captions, false, &mut work)?;
+    // Settle shaft positions before measuring caption seats against them.
+    separation::separate(
+        &mut solved,
+        &label_walls,
+        (&frames, &bounds),
+        (route_style, margin),
+        &mut work,
+    )?;
     let mut shafts = Vec::new();
     for route in solved.iter().flatten() {
         work.charge_adapter(route.points.len())?;
