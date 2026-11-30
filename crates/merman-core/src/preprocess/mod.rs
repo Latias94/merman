@@ -97,29 +97,29 @@ pub(crate) fn preprocess_count() -> usize {
 }
 
 #[derive(Debug, Clone)]
-pub struct PreprocessResult {
-    pub source: PreprocessedSource,
+pub struct PreprocessResult<'source> {
+    pub source: PreprocessedSource<'source>,
     pub title: Option<String>,
     pub config: MermaidConfig,
-    pub(crate) with_comments: Option<PreprocessedSource>,
+    pub(crate) with_comments: Option<PreprocessedSource<'source>>,
 }
 
 #[derive(Debug)]
-pub(crate) struct PreprocessCaptureOutcome {
-    pub(crate) outcome: PreprocessCaptureResult,
+pub(crate) struct PreprocessCaptureOutcome<'source> {
+    pub(crate) outcome: PreprocessCaptureResult<'source>,
     #[cfg(feature = "editor-facts")]
     pub(crate) source_config: SourceConfigEvidence,
 }
 
 #[derive(Debug)]
-pub(crate) enum PreprocessCaptureResult {
-    Ready(Box<PreprocessResult>),
+pub(crate) enum PreprocessCaptureResult<'source> {
+    Ready(Box<PreprocessResult<'source>>),
     Failed(Error),
     Panicked(CapturedPanic),
 }
 
-impl PreprocessCaptureOutcome {
-    fn into_result(self) -> Result<PreprocessResult> {
+impl<'source> PreprocessCaptureOutcome<'source> {
+    fn into_result(self) -> Result<PreprocessResult<'source>> {
         match self.outcome {
             PreprocessCaptureResult::Ready(result) => Ok(*result),
             PreprocessCaptureResult::Failed(error) => Err(error),
@@ -157,9 +157,19 @@ struct LocalConfigKeyEvidence {
     rewrite_safe: bool,
 }
 
-impl PreprocessResult {
+impl PreprocessResult<'_> {
     pub fn code(&self) -> &str {
         self.source.text()
+    }
+
+    /// Detaches the preprocessed result from the caller's source.
+    pub fn into_owned(self) -> PreprocessResult<'static> {
+        PreprocessResult {
+            source: self.source.into_owned(),
+            title: self.title,
+            config: self.config,
+            with_comments: self.with_comments.map(PreprocessedSource::into_owned),
+        }
     }
 
     pub(crate) fn unclosed_frontmatter_controlled(
@@ -178,14 +188,14 @@ impl PreprocessResult {
     }
 }
 
-pub(crate) fn select_family_parser_source_controlled(
+pub(crate) fn select_family_parser_source_controlled<'source>(
     original: &str,
-    mut source: PreprocessedSource,
-    with_comments: Option<PreprocessedSource>,
+    mut source: PreprocessedSource<'source>,
+    with_comments: Option<PreprocessedSource<'source>>,
     diagram_type: &str,
     config: &MermaidConfig,
     control: &OperationControl,
-) -> OperationControlResult<PreprocessedSource> {
+) -> OperationControlResult<PreprocessedSource<'source>> {
     control.checkpoint()?;
     if matches!(diagram_type, "agentflow" | "eventmodeling")
         && let Some(mut with_comments) = with_comments
@@ -209,11 +219,11 @@ pub(crate) fn select_family_parser_source_controlled(
 }
 
 /// Runs the common Mermaid source pipeline using only the pinned built-in detection facts.
-pub(crate) fn preprocess_builtin_semantic_controlled(
-    input: &str,
+pub(crate) fn preprocess_builtin_semantic_controlled<'source>(
+    input: &'source str,
     diagram_type: Option<&str>,
     control: &OperationControl,
-) -> OperationControlResult<Result<PreprocessResult>> {
+) -> OperationControlResult<Result<PreprocessResult<'source>>> {
     preprocess_builtin_semantic_with_directive_recovery_controlled(
         input,
         diagram_type,
@@ -222,12 +232,12 @@ pub(crate) fn preprocess_builtin_semantic_controlled(
     )
 }
 
-pub(crate) fn preprocess_builtin_semantic_with_directive_recovery_controlled(
-    input: &str,
+pub(crate) fn preprocess_builtin_semantic_with_directive_recovery_controlled<'source>(
+    input: &'source str,
     diagram_type: Option<&str>,
     directive_recovery: DirectiveRecoveryMode,
     control: &OperationControl,
-) -> OperationControlResult<Result<PreprocessResult>> {
+) -> OperationControlResult<Result<PreprocessResult<'source>>> {
     let detector = |text: &str, control: &OperationControl| {
         Ok(crate::detect::detect_builtin_controlled(text, control)?.map(|fact| fact.id))
     };
@@ -245,12 +255,12 @@ pub(crate) fn preprocess_builtin_semantic_with_directive_recovery_controlled(
 }
 
 #[cfg(feature = "editor-facts")]
-pub(crate) fn preprocess_builtin_semantic_with_evidence_controlled(
-    input: &str,
+pub(crate) fn preprocess_builtin_semantic_with_evidence_controlled<'source>(
+    input: &'source str,
     diagram_type: Option<&str>,
     editor_demand: crate::family::EditorFactsDemand,
     control: &OperationControl,
-) -> OperationControlResult<PreprocessCaptureOutcome> {
+) -> OperationControlResult<PreprocessCaptureOutcome<'source>> {
     let detector = |text: &str, control: &OperationControl| {
         Ok(crate::detect::detect_builtin_controlled(text, control)?.map(|fact| fact.id))
     };
@@ -269,15 +279,15 @@ pub(crate) fn preprocess_builtin_semantic_with_evidence_controlled(
     )
 }
 
-fn preprocess_source_capture_controlled(
-    input: &str,
+fn preprocess_source_capture_controlled<'source>(
+    input: &'source str,
     detector: &DiagramTypeDetector<'_>,
     admits_extension: &dyn Fn(&str) -> bool,
     diagram_type: Option<&str>,
     directive_recovery: DirectiveRecoveryMode,
     #[cfg(feature = "editor-facts")] capture_mode: SourceConfigCaptureMode,
     control: &OperationControl,
-) -> OperationControlResult<PreprocessCaptureOutcome> {
+) -> OperationControlResult<PreprocessCaptureOutcome<'source>> {
     #[cfg(test)]
     PREPROCESS_COUNT.set(PREPROCESS_COUNT.get() + 1);
 
@@ -312,15 +322,15 @@ fn preprocess_source_capture_controlled(
     )
 }
 
-fn finish_source_capture_controlled(
-    (mut source, markers): (PreprocessedSource, PreprocessMarkers),
+fn finish_source_capture_controlled<'source>(
+    (mut source, markers): (PreprocessedSource<'source>, PreprocessMarkers),
     frontmatter: FrontmatterCapture,
     detector: &DiagramTypeDetector<'_>,
     diagram_type: Option<&str>,
     directive_recovery: DirectiveRecoveryMode,
     #[cfg(feature = "editor-facts")] capture_mode: SourceConfigCaptureMode,
     control: &OperationControl,
-) -> OperationControlResult<PreprocessCaptureOutcome> {
+) -> OperationControlResult<PreprocessCaptureOutcome<'source>> {
     #[cfg(feature = "editor-facts")]
     let capture_editor_evidence = capture_mode.collects_editor();
     #[cfg(feature = "editor-facts")]

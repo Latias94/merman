@@ -323,7 +323,7 @@ pub fn frontmatter_config_namespaces() -> &'static [&'static str] {
 
 enum FrontmatterYamlInput<'a> {
     Plain(Cow<'a, str>),
-    Mapped(Box<MappedSource>),
+    Mapped(Box<MappedSource<'a>>),
 }
 
 impl FrontmatterYamlInput<'_> {

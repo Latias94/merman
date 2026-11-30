@@ -17,10 +17,10 @@ pub(crate) fn ordered_yaml_json(json: &str) -> Option<OrderedJson> {
 }
 
 #[cfg(feature = "directive-config")]
-pub(crate) fn clean_construct(
-    text: &str,
+pub(crate) fn clean_construct<'source>(
+    text: &'source str,
     control: &OperationControl,
-) -> OperationControlResult<MappedSource> {
+) -> OperationControlResult<MappedSource<'source>> {
     let mut source = MappedSource::new_controlled(text, false, control)?;
     let markers = PreprocessMarkers::scan(text, control)?;
     cleanup_text_controlled(&mut source, markers, control)?;

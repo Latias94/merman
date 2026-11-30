@@ -70,8 +70,8 @@ pub(crate) struct ParsePipeline<'a> {
 
 #[cfg(feature = "compat-json")]
 #[cfg(feature = "editor-facts")]
-struct PreparedPreprocessCapture {
-    outcome: PreparedPreprocessOutcome,
+struct PreparedPreprocessCapture<'source> {
+    outcome: PreparedPreprocessOutcome<'source>,
     source_config: SourceConfigEvidence,
 }
 
@@ -80,18 +80,18 @@ struct PreparedPreprocessCapture {
 #[allow(clippy::large_enum_variant)]
 #[cfg(feature = "compat-json")]
 #[cfg(feature = "editor-facts")]
-enum PreparedPreprocessOutcome {
-    Ready(PreprocessedSource, SourcePresentationMetadata),
+enum PreparedPreprocessOutcome<'source> {
+    Ready(PreprocessedSource<'source>, SourcePresentationMetadata),
     Failed(Error),
     Panicked(CapturedPanic),
 }
 
 struct ParserSourceMap<'a> {
-    source: &'a PreprocessedSource,
+    source: &'a PreprocessedSource<'a>,
 }
 
 impl<'a> ParserSourceMap<'a> {
-    fn new(source: &'a PreprocessedSource) -> Self {
+    fn new(source: &'a PreprocessedSource<'a>) -> Self {
         Self { source }
     }
 
@@ -893,7 +893,7 @@ impl<'a> ParsePipeline<'a> {
         &self,
         directive_recovery: DirectiveRecoveryMode,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<Option<(PreprocessedSource, SourcePresentationMetadata)>>>
+    ) -> OperationControlResult<Result<Option<(PreprocessedSource<'a>, SourcePresentationMetadata)>>>
     {
         let preprocessed =
             self.preprocess_with_directive_recovery_controlled(directive_recovery, control)?;
@@ -910,7 +910,7 @@ impl<'a> ParsePipeline<'a> {
     fn preprocess_with_directive_recovery(
         &self,
         directive_recovery: DirectiveRecoveryMode,
-    ) -> Result<(PreprocessedSource, SourcePresentationMetadata)> {
+    ) -> Result<(PreprocessedSource<'a>, SourcePresentationMetadata)> {
         let control = OperationControl::new();
         self.preprocess_with_directive_recovery_controlled(directive_recovery, &control)
             .map_err(Error::from)?
@@ -920,7 +920,7 @@ impl<'a> ParsePipeline<'a> {
         &self,
         directive_recovery: DirectiveRecoveryMode,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<(PreprocessedSource, SourcePresentationMetadata)>> {
+    ) -> OperationControlResult<Result<(PreprocessedSource<'a>, SourcePresentationMetadata)>> {
         control.checkpoint()?;
         let known_type = match self.source {
             ParseSource::Detect => None,
@@ -951,7 +951,7 @@ impl<'a> ParsePipeline<'a> {
         &self,
         directive_recovery: DirectiveRecoveryMode,
         control: &OperationControl,
-    ) -> OperationControlResult<PreparedPreprocessCapture> {
+    ) -> OperationControlResult<PreparedPreprocessCapture<'a>> {
         control.checkpoint()?;
         let known_type = match self.source {
             ParseSource::Detect => None,
@@ -1001,11 +1001,11 @@ impl<'a> ParsePipeline<'a> {
 
     fn finish_preprocessed_controlled(
         &self,
-        pre: crate::PreprocessResult,
+        pre: crate::PreprocessResult<'a>,
         known_type: Option<&str>,
         #[cfg(feature = "editor-facts")] source_evidence: Option<&mut SourceConfigEvidence>,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<(PreprocessedSource, SourcePresentationMetadata)>> {
+    ) -> OperationControlResult<Result<(PreprocessedSource<'a>, SourcePresentationMetadata)>> {
         control.checkpoint()?;
         if let Some(error) = pre.unclosed_frontmatter_controlled(control)? {
             return Ok(Err(error));

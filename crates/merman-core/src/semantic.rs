@@ -14,7 +14,7 @@ use merman_model::semantic::{ParsedSemanticDiagram, SemanticDiagramModel, Semant
 
 fn remap_semantic_source_positions(
     model: &mut SemanticDiagramModel,
-    source: &crate::PreprocessedSource,
+    source: &crate::PreprocessedSource<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     control.checkpoint()?;
@@ -534,7 +534,7 @@ impl SemanticParser {
         &self,
         input: &str,
         diagram_type: &str,
-        pre: crate::PreprocessResult,
+        pre: crate::PreprocessResult<'_>,
         options: crate::ParseOptions,
         control: &OperationControl,
     ) -> OperationControlResult<Result<ParsedSemanticDiagram>> {
@@ -594,16 +594,17 @@ impl SemanticParser {
         Ok(Ok(ParsedSemanticDiagram { metadata, model }))
     }
 
-    fn prepare_semantic_source_controlled(
+    fn prepare_semantic_source_controlled<'source>(
         &self,
         input: &str,
         diagram_type: &str,
-        pre: crate::PreprocessResult,
+        pre: crate::PreprocessResult<'source>,
         #[cfg(feature = "editor-facts")] source_config: Option<
             &mut crate::preprocess::SourceConfigEvidence,
         >,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<(SemanticMetadata, crate::PreprocessedSource)>> {
+    ) -> OperationControlResult<Result<(SemanticMetadata, crate::PreprocessedSource<'source>)>>
+    {
         control.checkpoint()?;
         let upstream_defaults = crate::generated::upstream_default_config();
         let admitted_source =

@@ -11,6 +11,31 @@ use merman_core_preprocess::text::{
 };
 use serde_json::{Map, Value, json};
 
+#[test]
+fn builtin_preprocess_borrows_source_through_frontmatter_removal() {
+    let prefix = "\u{feff}---\ntitle: Démo\n---\n \n";
+    let body = "flowchart TD\n甲-->乙\n";
+    let original = format!("{prefix}{body}");
+    let result = preprocess_builtin_semantic_controlled(
+        &original,
+        Some("flowchart"),
+        &OperationControl::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.code().as_ptr(), original[prefix.len()..].as_ptr());
+    assert_eq!(result.code(), body);
+    assert_eq!(result.title.as_deref(), Some("Démo"));
+    let original_len = original.len();
+    let owned = result.into_owned();
+    drop(original);
+    assert_eq!(owned.code(), body);
+    assert_eq!(
+        owned.source.try_map_span(SourceSpan::new(0, body.len())),
+        Some(SourceSpan::new(prefix.len(), original_len))
+    );
+}
+
 #[cfg(feature = "editor-facts")]
 #[test]
 fn init_rewrite_uses_first_detector_namespace_without_scanning_the_diagram_tail() {
@@ -423,7 +448,7 @@ fn captured_detection_panic_does_not_swallow_cancellation() {
 
 fn transformed(
     input: &str,
-    transform: fn(&mut MappedSource, &OperationControl) -> OperationControlResult<()>,
+    transform: fn(&mut MappedSource<'_>, &OperationControl) -> OperationControlResult<()>,
 ) -> String {
     let control = OperationControl::new();
     let mut source = MappedSource::new_controlled(input, false, &control).unwrap();
@@ -764,7 +789,7 @@ fn bounded_frontmatter_yaml_fields_honor_caller_materialization_limits() {
 }
 
 #[cfg(feature = "editor-facts")]
-fn capture_source_config(input: &str) -> PreprocessCaptureOutcome {
+fn capture_source_config(input: &str) -> PreprocessCaptureOutcome<'_> {
     let detector = |text: &str, control: &OperationControl| {
         Ok(crate::detect::detect_builtin_controlled(text, control)?.map(|fact| fact.id))
     };

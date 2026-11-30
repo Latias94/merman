@@ -129,6 +129,11 @@ Frontmatter source evidence no longer retains a copy of the full YAML document, 
 the presentation metadata, or use the frontmatter spans to address the original source. The
 init-directive quick fix preserves frontmatter outside the `config` value.
 
+The low-level `PreprocessedSource<'_>` and `PreprocessResult<'_>` borrow unchanged source text.
+An initial BOM, frontmatter, or whitespace removal can keep borrowing the original suffix.
+Use `into_owned()` to keep the result and its byte map after dropping the input string.
+Normal semantic and presentation parse results remain owned.
+
 The full distributed CLI and editor/native SDK recipes retain fixes. CLI lint/check and LSP diagnostic publication omit replacement generation; the fix command and LSP code actions request it. Diagnostics-only CLI/Web/Typst profiles omit the capability. A host's broad dependency feature union does not grant fixes to an artifact that did not declare them; bindings retain the typed missing-capability response for unavailable operations. Existing capability identities remain stable, with `fixes` appended as bit 21.
 
 Full source workflows retain their parser dependencies. Removing source ingestion from a graph

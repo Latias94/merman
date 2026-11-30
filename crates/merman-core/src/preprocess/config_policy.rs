@@ -57,7 +57,7 @@ pub(super) enum GridInitDetection {
 
 #[cfg(feature = "editor-facts")]
 pub(super) fn append_directive_evidence(
-    source: &PreprocessedSource,
+    source: &PreprocessedSource<'_>,
     captured: &ProcessedDirectives,
     evidence: &mut SourceConfigEvidence,
     control: &OperationControl,
@@ -138,7 +138,7 @@ struct LocalDirectiveEvidence {
 }
 
 pub(super) fn process_directives_controlled(
-    source: &PreprocessedSource,
+    source: &PreprocessedSource<'_>,
     detector: &DiagramTypeDetector<'_>,
     blocks: Vec<DirectiveBlock>,
     #[cfg(feature = "editor-facts")] capture_mode: SourceConfigCaptureMode,
@@ -527,7 +527,7 @@ struct Directive {
 
 #[cfg(feature = "editor-facts")]
 pub(super) fn append_frontmatter_evidence(
-    source: &PreprocessedSource,
+    source: &PreprocessedSource<'_>,
     captured: &FrontmatterCapture,
     evidence: &mut SourceConfigEvidence,
     control: &OperationControl,

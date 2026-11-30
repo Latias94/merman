@@ -1,8 +1,43 @@
 use super::*;
 use std::fmt::Write as _;
 
-fn new_source(source: &str) -> MappedSource {
+fn new_source(source: &str) -> MappedSource<'_> {
     MappedSource::new_controlled(source, false, &OperationControl::new()).unwrap()
+}
+
+#[test]
+fn prefix_deletions_borrow_the_same_source_and_compose_original_spans() {
+    let prefix = "\u{feff}  \n";
+    let body = "flowchart TD\n甲-->乙";
+    let original = format!("{prefix}{body}");
+    let control = OperationControl::new();
+    for capture_spans in [false, true] {
+        let mut source = MappedSource::new_controlled(&original, capture_spans, &control).unwrap();
+        assert_eq!(source.text().as_ptr(), original.as_ptr());
+
+        let bom_end = '\u{feff}'.len_utf8();
+        source.apply_edits_uncontrolled(vec![SourceEdit::delete(0..bom_end)]);
+        let rest = vec![SourceEdit::delete(0..prefix.len() - bom_end)];
+        let cancelled = OperationControl::new();
+        cancelled.cancel_after_checkpoints(1);
+        assert!(source.apply_edits(rest.clone(), &cancelled).is_err());
+        assert_eq!(source.text().as_ptr(), original[bom_end..].as_ptr());
+        assert_eq!(
+            source.try_map_span(SourceSpan::new(0, 0)),
+            Some(SourceSpan::new(bom_end, bom_end))
+        );
+
+        source.apply_edits(rest, &control).unwrap();
+        assert_eq!(source.text().as_ptr(), original[prefix.len()..].as_ptr());
+        assert_eq!(source.text(), body);
+        let span = SourceSpan::new(0, body.len());
+        let mapped = Some(SourceSpan::new(prefix.len(), original.len()));
+        assert_eq!(source.try_map_span(span), mapped);
+        let owned = source.into_owned();
+        assert!(matches!(owned.text, Cow::Owned(_)));
+        assert_eq!(owned.text(), body);
+        assert_eq!(owned.try_map_span(span), mapped);
+    }
 }
 
 #[test]
@@ -417,7 +452,7 @@ fn shuffled_transformations(rng: &mut DeterministicRng) -> [SeededTransformation
     transformations
 }
 
-fn apply_transformation(source: &mut MappedSource, transformation: SeededTransformation) {
+fn apply_transformation(source: &mut MappedSource<'_>, transformation: SeededTransformation) {
     match transformation {
         SeededTransformation::ExactByteReplacement => {
             replace_once(source, "COPY", "copy", ReplacementMapping::ExactBytes);
@@ -459,7 +494,7 @@ fn apply_transformation(source: &mut MappedSource, transformation: SeededTransfo
 }
 
 fn replace_once(
-    source: &mut MappedSource,
+    source: &mut MappedSource<'_>,
     needle: &str,
     replacement: &'static str,
     mapping: ReplacementMapping,
@@ -492,7 +527,7 @@ fn comment_line_deletions(text: &str, prefix: &str) -> Vec<SourceEdit> {
 }
 
 fn assert_literal_mapping(
-    source: &MappedSource,
+    source: &MappedSource<'_>,
     original: &str,
     output_literal: &str,
     original_literal: &str,
@@ -512,13 +547,13 @@ fn assert_literal_mapping(
     );
 }
 
-fn assert_source_state_eq(actual: &MappedSource, expected: &MappedSource) {
+fn assert_source_state_eq(actual: &MappedSource<'_>, expected: &MappedSource<'_>) {
     assert_eq!(actual.text, expected.text);
     assert_eq!(actual.resolved_edit_map(), expected.resolved_edit_map());
 }
 
 fn assert_mapping_invariants(
-    source: &MappedSource,
+    source: &MappedSource<'_>,
     original: &str,
     case: usize,
     transformation: SeededTransformation,

@@ -133,7 +133,7 @@ impl SourceAppearanceCapture {
         });
     }
 
-    pub(super) fn map_spans(&mut self, source: &super::PreprocessedSource) -> bool {
+    pub(super) fn map_spans(&mut self, source: &super::PreprocessedSource<'_>) -> bool {
         let mut complete = true;
         for owner in self.owners.values_mut() {
             if let Some(span) = source.try_map_span(owner.construct_span) {
