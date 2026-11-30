@@ -92,8 +92,8 @@ pub(in crate::svg::render) struct FlowchartNodeLabelState<'a> {
     pub dy: f64,
 }
 
-fn label_over_node_fill(shape: &str) -> bool {
-    match FlowchartShape::resolve(shape) {
+fn label_over_node_fill(shape: Option<FlowchartShape>) -> bool {
+    match shape {
         Some(FlowchartShape::Bpmn(shape)) => shape == crate::bpmn::BpmnShape::Activity,
         Some(
             FlowchartShape::Icon
@@ -170,6 +170,10 @@ pub fn render_flowchart_node(
     let href = resolved.href.as_ref();
     let target = resolved.target;
     let shape: &str = resolved.shape;
+    let canonical_axis = ctx.layout.route_contract.is_canonical_axis();
+    let canonical_shape = canonical_axis
+        .then(|| FlowchartShape::resolve(shape))
+        .flatten();
     let node_classes = resolved.node_classes;
     let bpmn_classes = crate::bpmn::BpmnShape::resolve(shape).map(|shape| shape.classes());
 
@@ -200,8 +204,7 @@ pub fn render_flowchart_node(
             tooltip,
             look,
             color_slot: super::super::agentflow::container_color_slot(ctx, node_id),
-            canonical_stadium: ctx.layout.route_contract.is_canonical_axis()
-                && FlowchartShape::resolve(shape) == Some(FlowchartShape::Stadium),
+            canonical_stadium: canonical_shape == Some(FlowchartShape::Stadium),
         },
     );
     ctx.checkpoint_emit()?;
@@ -214,25 +217,25 @@ pub fn render_flowchart_node(
     })?;
     let compiled_styles = &prepared.source;
     let selection = &prepared.selection;
-    let style = selection
-        .inline_style()
-        .unwrap_or(&compiled_styles.node_style);
+    let native_fill_style = selection.inline_style();
+    let style = native_fill_style.unwrap_or(&compiled_styles.node_style);
     if let Some(s) = style_start {
         details.node_style_compile += s.elapsed();
     }
-    let canonical_axis = ctx.layout.route_contract.is_canonical_axis();
     let native_label_color = selection.native_label_color.as_deref();
     let default_ink = native_label_color.unwrap_or(&ctx.compatibility.node_text_color);
-    let over_fill = canonical_axis && label_over_node_fill(shape);
+    let over_fill = label_over_node_fill(canonical_shape);
     let resolved_label_color = match ctx.swimlane_direction {
         Some(_) if !prepared.has_structural_label_foreground => super::cluster::swimlane_label_ink(
             ctx,
             node_id,
             compiled_styles,
-            if over_fill {
-                compiled_styles.fill.as_deref().and_then(literal_fill)
-            } else {
-                Some(Color::TRANSPARENT)
+            match compiled_styles.fill.as_deref() {
+                _ if !over_fill => Some(Color::TRANSPARENT),
+                Some(fill) => literal_fill(fill),
+                None => (canonical_shape == Some(FlowchartShape::Text)
+                    && native_fill_style.is_none())
+                .then_some(Color::TRANSPARENT),
             },
             default_ink,
             prepared.source_text_style.as_ref(),

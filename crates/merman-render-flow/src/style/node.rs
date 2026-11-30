@@ -460,7 +460,7 @@ impl PreparedNodeTerminal {
     pub(crate) fn authored_fill_label_ink(&self, default_ink: &str) -> Option<&'static str> {
         if self.has_structural_label_foreground
             || self.source.has_source_label_foreground()
-            || !self.source.fill_has_full_opacity
+            || self.source.known_fill_opacity != Some(1.0)
         {
             return None;
         }
