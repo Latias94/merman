@@ -17,9 +17,11 @@
   ],
   "excluded_directory_names": [
     ".git",
+    ".merman.transaction",
     ".mypy_cache",
     ".pytest_cache",
     ".ruff_cache",
+    ".tree-sitter",
     "__pycache__",
     "build",
     "coverage",
@@ -29,6 +31,9 @@
     "target"
   ],
   "excluded_file_names": [
-    ".DS_Store"
+    ".DS_Store",
+    ".git",
+    ".merman.lock",
+    "Cargo.lock"
   ]
 }

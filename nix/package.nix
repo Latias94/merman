@@ -28,15 +28,16 @@ let
       relative = if pathString == rootString then "" else lib.removePrefix "${rootString}/" pathString;
       segments = lib.filter (segment: segment != "") (lib.splitString "/" relative);
       top = if segments == [ ] then "" else builtins.head segments;
-      directorySegments = if type == "directory" then segments else lib.init segments;
+      isDirectory = type == "directory";
+      directorySegments = if isDirectory || segments == [ ] then segments else lib.init segments;
       allowedTree = lib.any (
-        tree: relative == tree || lib.hasPrefix "${tree}/" relative || lib.hasPrefix "${relative}/" tree
+        tree:
+        lib.hasPrefix "${tree}/" relative
+        || (isDirectory && (relative == tree || lib.hasPrefix "${relative}/" tree))
       ) allowedTrees;
       allowedByRoot =
-        if segments == [ ] then
-          true
-        else if builtins.length segments == 1 then
-          builtins.elem relative sourcePolicy.root_files || allowedTree || relative == "scripts"
+        if isDirectory then
+          relative == "" || relative == "scripts" || allowedTree
         else if top == "scripts" then
           builtins.elem relative sourcePolicy.script_files
         else
@@ -44,10 +45,17 @@ let
       excludedDirectory = lib.any (
         segment: builtins.elem segment sourcePolicy.excluded_directory_names
       ) directorySegments;
-      excludedFile =
-        type != "directory" && builtins.elem (baseNameOf path) sourcePolicy.excluded_file_names;
+      excludedFile = builtins.elem (baseNameOf path) sourcePolicy.excluded_file_names;
     in
-    type != "symlink" && allowedByRoot && !excludedDirectory && !excludedFile;
+    !excludedDirectory
+    && (
+      if isDirectory then
+        allowedByRoot
+      else
+        # Explicit root files such as Cargo.lock take precedence over excluded basenames.
+        type == "regular"
+        && (builtins.elem relative sourcePolicy.root_files || (allowedByRoot && !excludedFile))
+    );
   filteredSource = lib.cleanSourceWith {
     name = "merman-cli-source";
     src = repositoryRoot;
@@ -148,10 +156,13 @@ buildRustPackage rec {
 
   meta = {
     description = "Headless Mermaid-compatible diagram CLI";
-    homepage = workspace.workspace.package.homepage;
+    homepage = workspace.workspace.package.homepage or workspace.workspace.package.repository;
+    # The release profile links the ELK port and embeds RaTeX's KaTeX fonts.
     license = with lib.licenses; [
       asl20
+      epl20
       mit
+      ofl
     ];
     mainProgram = "merman-cli";
     platforms = [
