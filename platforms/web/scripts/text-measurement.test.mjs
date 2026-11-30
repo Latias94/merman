@@ -803,6 +803,56 @@ function withMeasurementSession(context, run) {
   }
 }
 
+test("SVG wrapping shares one default-locale segmenter per request and keeps the fallback", () => {
+  const Segmenter = Intl.Segmenter;
+  const calls = [];
+  try {
+    Intl.Segmenter = class extends Segmenter {
+      constructor(...args) {
+        super(...args);
+        calls.push(["construct", ...args]);
+      }
+      segment(text) {
+        calls.push(["segment", text]);
+        return super.segment(text);
+      }
+    };
+
+    withMeasurementSession(null, (session, body) => {
+      const words = ["👨‍👩‍👧‍👦👩‍🚀", "e\u0301e\u0301", "🇺🇳🇨🇦"];
+      const input = request(`${words[0]} ${words[1]}\n${words[2]}`, 1, "wrapped", "svg-like");
+      const lines = () => body.children[1].children[2].children.map((node) => node.textContent);
+      const expectedLines = ["👨‍👩‍👧‍👦", "👩‍🚀", "e\u0301", "e\u0301", "🇺🇳", "🇨🇦"];
+      const expectedCalls = [["construct"], ...words.map((word) => ["segment", word])];
+
+      assert.equal(session.measure({ ...input, max_width: 1000 }).line_count, 2);
+      assert.deepEqual(calls, []);
+      assert.equal(session.measure(input).line_count, expectedLines.length);
+      assert.deepEqual(lines(), expectedLines);
+      assert.deepEqual(calls, expectedCalls);
+
+      const raw = session.measure({ ...input, operation: "wrapped-with-raw-width" });
+      assert.equal(raw.kind, "wrapped-with-raw-width");
+      assert.equal(raw.line_count, expectedLines.length);
+      assert.deepEqual(lines(), expectedLines);
+      assert.deepEqual(calls, [...expectedCalls, ...expectedCalls]);
+
+      Intl.Segmenter = undefined;
+      const codePoints = words.flatMap((word) => Array.from(word));
+      assert.equal(session.measure(input).line_count, codePoints.length);
+      assert.deepEqual(lines(), codePoints);
+      assert.deepEqual(calls, [...expectedCalls, ...expectedCalls]);
+
+      session.dispose();
+      assert.equal(body.children.length, 0);
+      assert.equal(session.measure(input), undefined);
+      assert.deepEqual(calls, [...expectedCalls, ...expectedCalls]);
+    });
+  } finally {
+    Intl.Segmenter = Segmenter;
+  }
+});
+
 test("browser session replaces detached probes and falls back while the body is disconnected", () => {
   withMeasurementSession(null, (session, body) => {
     const input = request("Reattached", null, "measure", "svg-like");
