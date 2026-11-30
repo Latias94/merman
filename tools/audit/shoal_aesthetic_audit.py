@@ -1113,8 +1113,7 @@ def track_exclusions(a, b, strokes, common_run):
             radius = math.sqrt(18 ** 2 - distance ** 2)
             yield coordinate - radius, coordinate + radius
 
-    if (not shared or a.increasing != b.increasing
-            or (first.endpoints == second.endpoints and None not in first.endpoints)):
+    if not shared or a.increasing != b.increasing:
         return
     first_stroke, second_stroke = strokes[first], strokes[second]
     if not first_stroke or not second_stroke or first_stroke.signature != second_stroke.signature:
@@ -1123,7 +1122,9 @@ def track_exclusions(a, b, strokes, common_run):
     if ink <= 0:
         return
     for end, marker in enumerate(("marker-start", "marker-end")):
+        first_far, second_far = first.endpoints[1 - end], second.endpoints[1 - end]
         if (not first.endpoints[end] or first.endpoints[end] != second.endpoints[end]
+                or not first_far or not second_far or first_far == second_far
                 or first.item.paint[marker] != second.item.paint[marker]
                 or math.dist(first_tips[1 - end], second_tips[1 - end]) <= geo.EPSILON
                 or a.chain_index != (len(first.chains) - 1 if end else 0)
@@ -1647,8 +1648,8 @@ def contact_points(edge, work):
 
 
 def measure_contacts(scene, bodies):
-    # Infer only unambiguous contacts on an emitted outline. Unresolved endpoints
-    # never exempt a track pair or a node penetration.
+    # Infer only unambiguous contacts on an emitted outline. Unresolved owners
+    # cannot establish a shared track run or excuse a node penetration.
     outlines = [(node.item.name, shape, item.clips) for node, parts in bodies.items()
                 for item, shape in parts if shape and shape.box]
     for edge in scene.edges:
@@ -1941,7 +1942,7 @@ def rough_outline_drift(box):
     return min(ROUGH_OUTLINE_DRIFT, max(geo.FLATNESS, short_side / 4))
 
 
-def unbacked_outer_contours(paths, gaps, stroke_radius, work):
+def unbacked_outer_contours(paths, gaps, stroke_radius, work, *, explicit):
     """Find passes around the same body using their painted footprints."""
     candidates = {}
     for index, (path, gap) in enumerate(zip(paths, gaps)):
@@ -1964,8 +1965,8 @@ def unbacked_outer_contours(paths, gaps, stroke_radius, work):
 
     # A short stray stroke can protrude beyond every pass without changing the body's extent.
     work.charge(3 * len(candidates))
-    principal, encloses_center = max(candidates.values(), key=lambda entry: (box_area(entry[0].box), entry[1]))
-    extent = principal.box
+    widest, encloses_center = max(candidates.values(), key=lambda entry: (box_area(entry[0].box), entry[1]))
+    extent = widest.box
     drift = rough_outline_drift(extent)
     if not encloses_center:
         width, height = extent[2] - extent[0], extent[3] - extent[1]
@@ -1976,21 +1977,26 @@ def unbacked_outer_contours(paths, gaps, stroke_radius, work):
                     and not geo.boxes_touch(candidate.box, extent, drift)):
                 return {}
 
-    contours = {}
+    passes = {}
     for index, (contour, _) in candidates.items():
         x0, y0, x1, y1 = contour.box
         insets = (x0 - extent[0], y0 - extent[1], extent[2] - x1, extent[3] - y1)
-        if max(map(abs, insets)) > drift:
-            continue
-        if min(insets) > stroke_radius + geo.FLATNESS and not follows_painted_outline(
-            contour.contours[0], principal.contours[0], drift, work
-        ):
-            continue
-        contours[index] = contour
-    return contours
+        if max(map(abs, insets)) <= drift:
+            passes[index] = contour, min(insets)
+
+    # Prefer an intact pass of comparable extent as perimeter evidence.
+    work.charge(2 * len(passes))
+    principal = max(passes, key=lambda index: (
+        gaps[index] <= ROUGH_OUTLINE_GAP, box_area(passes[index][0].box), candidates[index][1],
+    ))
+    perimeter = passes[principal][0].contours[0]
+    # A body-sized pass of a marked outline can stray inward along a side.
+    return {index: contour for index, (contour, inset) in passes.items()
+            if explicit or index == principal or inset <= stroke_radius + geo.FLATNESS
+            or follows_painted_outline(contour.contours[0], perimeter, drift, work)}
 
 
-def unpainted_outline_gap(path, gap, fragments, work):
+def unpainted_outline_gap(path, gap, fragments, drift, work):
     """Check a single exterior continuation or measure the uncovered straight seam."""
     start, end = path[0], path[-1]
     direction = geo.difference(end, start)
@@ -2006,7 +2012,7 @@ def unpainted_outline_gap(path, gap, fragments, work):
         direct = max(math.dist(start, a), math.dist(end, b))
         reverse = max(math.dist(start, b), math.dist(end, a))
         # A shallow bow can join the seam within normal outline drift.
-        if min(direct, reverse) <= geo.FLATNESS and deviation <= ROUGH_OUTLINE_DRIFT:
+        if min(direct, reverse) <= geo.FLATNESS and deviation <= drift:
             return 0.0
 
     covered = largest_gap = 0.0
@@ -2020,9 +2026,10 @@ def unpainted_outline_gap(path, gap, fragments, work):
 
 def check_outline_subpaths(scene, node, item, paths):
     report, work = scene.report, scene.work
-    infer = item not in node.outlines and len(paths) > 1
+    explicit = item in node.outlines
+    infer = not explicit and len(paths) > 1
     gaps = [math.dist(path[0], path[-1]) for path in paths]
-    contours, interiors, fragments = {}, set(), []
+    contours, interiors, reference_contours, fragments = {}, set(), [], []
     if len(paths) > 1 and (infer or any(gap > geo.FLATNESS for gap in gaps)):
         a, b = item.matrix[:2]
         if b:
@@ -2032,7 +2039,7 @@ def check_outline_subpaths(scene, node, item, paths):
             work.charge(sum(map(len, paths)))
             paths = [tuple((geo.dot(axis, p), geo.cross(axis, p)) for p in path) for path in paths]
         stroke_radius = (length(item.paint["stroke-width"]) or 0) * max_linear_scale(item.matrix) / 2
-        contours = unbacked_outer_contours(paths, gaps, stroke_radius, work)
+        contours = unbacked_outer_contours(paths, gaps, stroke_radius, work, explicit=explicit)
         reference_contours = [contour for index, contour in contours.items() if gaps[index] <= ROUGH_OUTLINE_GAP]
         measure_fragments = infer and any(gaps[index] > ROUGH_OUTLINE_GAP for index in contours)
         for index, (path, gap) in enumerate(zip(paths, gaps)):
@@ -2054,7 +2061,13 @@ def check_outline_subpaths(scene, node, item, paths):
                 report.skip("outline_closure", "SVG does not identify this subpath as an outer contour")
                 continue
         elif gap > ROUGH_OUTLINE_GAP and fragments:
-            gap = unpainted_outline_gap(path, gap, fragments, work)
+            work.charge()
+            box = contours[index].box
+            drift = rough_outline_drift(box)
+            center = geo.lerp(box[:2], box[2:], .5)
+            # A seam needs a painted reference or a closing chord away from the body's core.
+            if reference_contours or geo.distance_to_segment(center, path[0], path[-1]) > drift:
+                gap = unpainted_outline_gap(path, gap, fragments, drift, work)
         report.measured("outline_closure")
         if gap > ROUGH_OUTLINE_GAP:
             report.add("A10", "OPEN_ROUGH_OUTLINE", "Closed hand-drawn outline has a gap over 2 units",

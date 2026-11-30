@@ -118,20 +118,25 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(report["coverage"]["A01"]["status"], "unmeasured")
 
     def test_shared_port_fanout_is_excluded_without_hiding_interior_overlap(self):
-        ends = 'data-source="source" data-target="one"'
-        one = edge("one", "M0 0 H100", ends)
-        ends = 'data-source="source" data-target="two"'
-        for far in (False, True):
-            route = "M0 0 V2 H60 V40" if far else "M0 0 V2 H16 V40"
-            self.assertEqual("PARALLEL_TRACKS" in self.codes(one + edge("two", route, ends)), far)
+        source = 'data-source="source"'
+        for resolved in (False, True):
+            targets = (' data-target="one"', ' data-target="two"') if resolved else ("", "")
+            one = edge("one", "M0 0 H100", source + targets[0])
+            for far in (False, True):
+                with self.subTest(resolved=resolved, far=far):
+                    route = "M0 0 V2 H60 V40" if far else "M0 0 V2 H16 V40"
+                    two = edge("two", route, source + targets[1])
+                    self.assertEqual("PARALLEL_TRACKS" in self.codes(one + two), far)
 
     def test_shared_track_prefix_ignores_marker_trim_after_the_split(self):
-        hub = '<g class="node" data-id="hub"><rect x="-20" y="-10" width="20" height="20"/></g>'
+        nodes = ('<g class="node" data-id="hub"><rect x="-20" y="-10" width="20" height="20"/></g>'
+                 '<g class="node" data-id="one-leaf"><rect x="80" y="70" width="20" height="20"/></g>'
+                 '<g class="node" data-id="two-leaf"><rect x="60" y="-45" width="20" height="20"/></g>')
         one = edge("one", "M0 0 V20 Q0 40 20 40 H90 V70",
                    'style="stroke-dasharray: 0 0 148 4; stroke-dashoffset: 0"')
         two = edge("two", "M0 0 V20 Q0 39.99999999999999 20 39.99999999999999 H45 H70 V-25",
                    'style="stroke-dasharray: 0 0 163 4; stroke-dashoffset: 0"')
-        report = self.audit(hub + one + two)
+        report = self.audit(nodes + one + two)
         self.assertEqual(report["counts"]["by_rule"]["A01"], 0)
         self.assertEqual(report["coverage"]["A01"]["checks"]["track_spacing"]["evaluated"], 2)
 
@@ -155,9 +160,24 @@ class AuditTest(unittest.TestCase):
                     self.assertEqual([(i["code"], i["measurements"]["overlap"]) for i in issues],
                                      [("PARALLEL_TRACKS", 52.0)])
 
+    def test_unresolved_far_endpoint_cannot_exempt_a_shared_run(self):
+        nodes = ('<g class="node" data-id="hub"><rect x="-20" y="-10" width="20" height="20"/></g>'
+                 '<g class="cluster" data-id="cluster"><rect x="60" y="40" width="50" height="20"/>'
+                 '<g class="node" data-id="leaf"><rect x="80" y="45" width="10" height="10"/></g></g>')
+        for first, second, far in (
+            ("M0 0 H100 V40", "M0 0 H70 V40", "target"),
+            ("M100 40 V0 H0", "M70 40 V0 H0", "source"),
+        ):
+            declared = f'data-{far}="cluster"'
+            for first_attrs, second_attrs in (("", ""), (declared, ""), ("", declared)):
+                with self.subTest(far=far, first_attrs=first_attrs, second_attrs=second_attrs):
+                    report = self.audit(nodes + edge("one", first, first_attrs) + edge("two", second, second_attrs))
+                    issues = [i for i in report["issues"] if i["rule"] == "A01"]
+                    self.assertEqual([(i["code"], i["measurements"]["overlap"]) for i in issues],
+                                     [("PARALLEL_TRACKS", 52.0)])
+
     def test_shared_track_exclusion_retains_nearby_rejoined_and_reverse_runs(self):
-        source = 'data-source="hub"'
-        one = edge("one", "M0 0 H100 V30", source)
+        one = edge("one", "M0 0 H100 V30", 'data-source="hub" data-target="one"')
         for route in (
             "M0 0 H40 V2 H90 V-40",
             "M0 0 H40 V20 H55 V0 H90 V-40",
@@ -168,14 +188,14 @@ class AuditTest(unittest.TestCase):
             "M0 0 H55",
         ):
             with self.subTest(route=route):
-                self.assertIn("PARALLEL_TRACKS", self.codes(one + edge("two", route, source)))
-        other = edge("two", "M70 -40 V0 H0", 'data-target="hub"')
+                two = edge("two", route, 'data-source="hub" data-target="two"')
+                self.assertIn("PARALLEL_TRACKS", self.codes(one + two))
+        other = edge("two", "M70 -40 V0 H0", 'data-source="two" data-target="hub"')
         self.assertIn("PARALLEL_TRACKS", self.codes(one + other))
 
     def test_shared_track_curve_matching_stops_on_a_real_offset(self):
-        source = 'data-source="hub"'
-        one = edge("one", "M0 0 V20 Q0 40 20 40 H90 V70", source)
-        two = edge("two", "M0 0 V20 Q0 40.001 20 40.001 H70 V-25", source)
+        one = edge("one", "M0 0 V20 Q0 40 20 40 H90 V70", 'data-source="hub" data-target="one"')
+        two = edge("two", "M0 0 V20 Q0 40.001 20 40.001 H70 V-25", 'data-source="hub" data-target="two"')
         self.assertIn("PARALLEL_TRACKS", self.codes(one + two))
 
     def test_track_spacing_requires_sustained_overlap_at_the_end_of_a_shaft(self):
@@ -186,9 +206,8 @@ class AuditTest(unittest.TestCase):
                 self.assertEqual("PARALLEL_TRACKS" in self.codes(one + two), overlap >= 12)
 
     def test_shared_track_exclusion_stops_inside_a_nearly_parallel_run(self):
-        source = 'data-source="hub"'
-        one = edge("one", "M0 0 H120 V40", source)
-        two = edge("two", "M0 0 H70 L120 2 V-40", source)
+        one = edge("one", "M0 0 H120 V40", 'data-source="hub" data-target="one"')
+        two = edge("two", "M0 0 H70 L120 2 V-40", 'data-source="hub" data-target="two"')
         for scale in (1, -1):
             with self.subTest(scale=scale):
                 report = self.audit(f'<g transform="scale({scale} 1)">{one}{two}</g>')
@@ -196,15 +215,13 @@ class AuditTest(unittest.TestCase):
                 self.assertEqual(overlaps, [50])
 
     def test_shared_track_collinearity_uses_the_original_straight_segment(self):
-        source = 'data-source="hub"'
-        one = edge("one", "M0 0 H100 V40", source)
+        one = edge("one", "M0 0 H100 V40", 'data-source="hub" data-target="one"')
         steps = "".join(f" L{x} {x * 2e-8}" for x in range(1, 71))
-        two = edge("two", "M0 0" + steps + " V-40", source)
+        two = edge("two", "M0 0" + steps + " V-40", 'data-source="hub" data-target="two"')
         self.assertIn("PARALLEL_TRACKS", self.codes(one + two))
 
     def test_shared_track_requires_compatible_visible_stroke(self):
-        source = 'data-source="hub"'
-        one = edge("one", "M0 0 H100 V40", source)
+        one = edge("one", "M0 0 H100 V40", 'data-source="hub" data-target="one"')
         for style in (
             "stroke:red", "stroke-width:2", "stroke-opacity:0.5", "stroke-linecap:round",
             "stroke-linejoin:bevel", "stroke-dasharray:2 2",
@@ -212,13 +229,13 @@ class AuditTest(unittest.TestCase):
             "stroke-dasharray:0 0 100 4; stroke-dashoffset:-4",
         ):
             with self.subTest(style=style):
-                two = edge("two", "M0 0 H70 V-40", f'{source} style="{style}"')
+                two = edge("two", "M0 0 H70 V-40", f'data-source="hub" data-target="two" style="{style}"')
                 self.assertIn("PARALLEL_TRACKS", self.codes(one + two))
 
     def test_shared_track_exclusion_requires_a_visible_chain_from_the_anchor(self):
         attrs = 'data-source="hub" clip-path="url(#cl)"'
-        one = edge("one", "M0 0 H100 V40", attrs)
-        two = edge("two", "M0 0 H70 V-40", attrs)
+        one = edge("one", "M0 0 H100 V40", attrs + ' data-target="one"')
+        two = edge("two", "M0 0 H70 V-40", attrs + ' data-target="two"')
         for region, overlap in (
             ("M-10 -60 H20 V60 H-10 Z M35 -60 H110 V60 H35 Z", 35),
             ("M25 -60 H110 V60 H25 Z", 45),
@@ -230,8 +247,8 @@ class AuditTest(unittest.TestCase):
 
     def test_shared_track_requires_compatible_clipping_even_with_the_same_centerline(self):
         half = clip("M-10 0 H110 V60 H-10 Z")
-        one = edge("one", "M0 0 H100 V40", 'data-source="hub" clip-path="url(#cl)"')
-        two = edge("two", "M0 0 H70 V-40", 'data-source="hub"')
+        one = edge("one", "M0 0 H100 V40", 'data-source="hub" data-target="one" clip-path="url(#cl)"')
+        two = edge("two", "M0 0 H70 V-40", 'data-source="hub" data-target="two"')
         self.assertIn("PARALLEL_TRACKS", self.codes(half + one + two))
 
     def test_an_unrelated_node_does_not_exempt_short_overlapping_tracks(self):
@@ -750,11 +767,18 @@ class AuditTest(unittest.TestCase):
                 self.assertEqual((coverage["evaluated"], coverage["skipped"]), (2, 0))
 
     def test_rough_unbacked_damaged_outlines_keep_their_own_footprint(self):
+        reference = "M0 0 H100 V50 H0 Z"
+        outer = "M-1 -1 H101 V51"
+        diagonal = "M-1 -1 L101 51"
+        outer_gap = round(math.hypot(102, 52), 3)
         for paths, subpath, gap, evaluated in (
             ("M0 0 H100 V50 H0 Z M.5 .5 H99.5 V49.5 H.5", 2, 49.0, 2),
             ("M0 0 H100 V50 H0 Z M1 1 H99 V49 H1", 2, 48.0, 2),
             ("M0 0 H100 V50 H0 Z M0 0 H100 V50", 2, round(math.hypot(100, 50), 3), 2),
             ("M0 0 H100 V50 H0 Z M0 0 H100 V50 M0 0 L100 50", 2, 111.803, 2),
+            (f"{reference} {outer} {diagonal}", 2, outer_gap, 2),
+            (f"{outer} {diagonal} {reference}", 1, outer_gap, 2),
+            (f"{outer} {diagonal}", 1, outer_gap, 1),
             ("M0 0 H100 V50 M5 5 H7 V7 H5 Z", 1, round(math.hypot(100, 50), 3), 1),
             ("M90 20 H120 V21 M0 0 H100 V50 H0", 2, 50.0, 1),
         ):
@@ -778,13 +802,17 @@ class AuditTest(unittest.TestCase):
                 self.assertEqual([(i["code"], i["measurements"]) for i in report["issues"]],
                                  [("OPEN_ROUGH_OUTLINE", {"subpath": 2, "gap": gap})])
 
-    def test_rough_unbacked_interior_strokes_do_not_replace_the_outline(self):
-        report = self.audit('<g class="node" data-look="handDrawn">'
-                            '<path class="outer-path" stroke="black" fill="none" '
-                            'd="M0 0 H100 V50 H0 Z M1 1 L6 8 L11 1 H99 V49 H1 M0 0 L100 50"/></g>')
-        self.assertEqual(report["issues"], [])
-        coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
-        self.assertEqual((coverage["evaluated"], coverage["skipped"]), (1, 2))
+    def test_rough_inset_pass_with_an_inward_notch_needs_explicit_outline(self):
+        for classes in ("outer-path", "merman-rough-outline", "er-hand-drawn-outline"):
+            with self.subTest(classes=classes):
+                report = self.audit('<g class="node" data-look="handDrawn">'
+                                    f'<path class="{classes}" stroke="black" fill="none" '
+                                    'd="M0 0 H100 V50 H0 Z M1 1 L6 8 L11 1 H99 V49 H1 M0 0 L100 50"/></g>')
+                explicit = classes != "outer-path"
+                expected = [("OPEN_ROUGH_OUTLINE", {"subpath": 2, "gap": 48.0})] if explicit else []
+                self.assertEqual([(i["code"], i["measurements"]) for i in report["issues"]], expected)
+                coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+                self.assertEqual((coverage["evaluated"], coverage["skipped"]), (2, 1) if explicit else (1, 2))
 
     def test_rough_unbacked_outline_fragments_cover_the_missing_seam(self):
         for seam, gaps in (
@@ -805,6 +833,15 @@ class AuditTest(unittest.TestCase):
                                  [("OPEN_ROUGH_OUTLINE", {"subpath": 1, "gap": gap}) for gap in gaps])
                 coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
                 self.assertEqual(coverage["evaluated"], 1)
+
+    def test_rough_unbacked_seam_drift_scales_with_its_pass(self):
+        for height, control_y, gaps in ((4, -1.6, []), (4, -4, [100.0]), (50, -4, [])):
+            with self.subTest(height=height, control_y=control_y):
+                report = self.audit('<g class="node" data-look="handDrawn">'
+                                    '<path class="outer-path" stroke="black" fill="none" '
+                                    f'd="M0 0 V{height} H100 V0 M100 0 Q50 {control_y} 0 0"/></g>')
+                self.assertEqual([(i["code"], i["measurements"]) for i in report["issues"]],
+                                 [("OPEN_ROUGH_OUTLINE", {"subpath": 1, "gap": gap}) for gap in gaps])
 
     def test_rough_unbacked_inset_fragments_follow_the_painted_perimeter(self):
         for seam in ("M1 49 V1", "M1 49 Q1.5 25 1 1"):
