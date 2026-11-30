@@ -173,7 +173,7 @@
         {
           "bar": {
             "class": "task vert task0",
-            "height": 184.0,
+            "height": 136.0,
             "id": "task1",
             "rx": 3.0,
             "ry": 3.0,
@@ -190,7 +190,7 @@
             "text": "9    ",
             "width": 6.16,
             "x": 131.0,
-            "y": 239.0
+            "y": 191.0
           },
           "milestone": false,
           "order": -1.0,

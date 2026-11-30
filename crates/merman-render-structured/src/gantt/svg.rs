@@ -4,12 +4,13 @@ use merman_model::{OperationPhase, families::gantt::GanttDiagramRenderModel, tim
 use merman_render_core::{
     Result,
     config::{ConfigLookup, config_string, json_bool, value_at},
+    mermaid_style::visit_comma_separated_style_declarations,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg,
-    svg_css::{CssSelectorDiagramId, SvgId},
+    svg_css::{CssSelectorDiagramId, SvgId, decode_mermaid_css_hash_placeholders},
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
-    xml::{escape_attr, escape_xml},
+    xml::{escape_attr, escape_attr_display, escape_xml},
 };
 use merman_theme_contract::v2::Color;
 
@@ -26,8 +27,9 @@ fn gantt_scale_time_round(ms: i64, min_ms: i64, max_ms: i64, range: f64) -> f64 
         // D3 scaleTime returns the midpoint of the range for degenerate domains.
         return (range / 2.0).round();
     }
-    let t = (ms - min_ms) as f64 / (max_ms - min_ms) as f64;
-    (t * range).round()
+    let relative = i128::from(ms) - i128::from(min_ms);
+    let span = i128::from(max_ms) - i128::from(min_ms);
+    (relative as f64 / span as f64 * range).round()
 }
 
 fn fmt_allow_nan(v: f64) -> String {
@@ -426,16 +428,6 @@ pub fn render_gantt_svg(
         out.checkpoint()?;
 
         for &(task_index, t) in &tasks_in_draw_order {
-            let start_x = gantt_scale_time_round(t.start_ms, min_ms, max_ms, range);
-            let end_x = gantt_scale_time_round(t.end_ms, min_ms, max_ms, range);
-            let center_x = start_x + layout.left_padding + 0.5 * (end_x - start_x);
-            let center_y = (t.order as f64) * gap + layout.top_padding + 0.5 * layout.bar_height;
-            let origin = format!(
-                "{}px {}px",
-                fmt_allow_nan(center_x),
-                fmt_allow_nan(center_y)
-            );
-
             let _ = write!(&mut out, r#"<rect"#);
             let rx = fmt(t.bar.rx);
             let ry = fmt(t.bar.ry);
@@ -454,29 +446,44 @@ pub fn render_gantt_svg(
                 if opacity < 1.0 {
                     let _ = write!(&mut out, r#" fill-opacity="{}""#, fmt(opacity));
                 }
-                if task.milestone {
-                    let _ = write!(
-                        &mut out,
-                        r#" transform="translate({} {}) rotate(45) scale(0.8) translate({} {})""#,
-                        fmt(center_x),
-                        fmt(center_y),
-                        fmt(-center_x),
-                        fmt(-center_y),
-                    );
-                }
             }
             let _ = write!(
                 &mut out,
-                r#" rx="{rx}" ry="{ry}" x="{x}" y="{y}" width="{w}" height="{h}" transform-origin="{origin}" class="{cls}"/>"#,
+                r#" rx="{rx}" ry="{ry}" x="{x}" y="{y}" width="{w}" height="{h}""#,
                 rx = rx,
                 ry = ry,
                 x = fmt(t.bar.x),
                 y = fmt(t.bar.y),
                 w = fmt(t.bar.width),
                 h = fmt(t.bar.height),
-                origin = escape_attr(&origin),
-                cls = escape_attr(&t.bar.class),
             );
+            if t.milestone {
+                // Keep the complete pivoted transform in SVG coordinates for both browsers and
+                // native SVG consumers. CSS transform-origin is not part of this geometry.
+                let center_x = t.bar.x + t.bar.width / 2.0;
+                let center_y = t.bar.y + t.bar.height / 2.0;
+                let _ = write!(
+                    &mut out,
+                    r#" transform="translate({} {}) rotate(45) scale(0.8) translate({} {})""#,
+                    fmt(center_x),
+                    fmt(center_y),
+                    fmt(-center_x),
+                    fmt(-center_y),
+                );
+            } else {
+                let start_x = gantt_scale_time_round(t.start_ms, min_ms, max_ms, range);
+                let end_x = gantt_scale_time_round(t.end_ms, min_ms, max_ms, range);
+                let center_x = start_x + layout.left_padding + 0.5 * (end_x - start_x);
+                let center_y =
+                    (t.order as f64) * gap + layout.top_padding + 0.5 * layout.bar_height;
+                let _ = write!(
+                    &mut out,
+                    r#" transform-origin="{}px {}px""#,
+                    fmt_allow_nan(center_x),
+                    fmt_allow_nan(center_y)
+                );
+            }
+            let _ = write!(&mut out, r#" class="{}"/>"#, escape_attr(&t.bar.class));
             out.checkpoint()?;
         }
 
@@ -617,34 +624,45 @@ pub fn render_gantt_svg(
     }
     out.checkpoint()?;
 
-    if model.today_marker.trim() != "off" {
-        let today_x = if layout.tasks.is_empty() {
-            f64::NAN
-        } else {
-            let now_ms = context.unix_ms;
-            gantt_scale_time_round(now_ms, min_ms, max_ms, range) + layout.left_padding
-        };
+    let marker_style = model.today_marker.trim();
+    if !layout.tasks.is_empty() && marker_style != "off" {
+        let today_x =
+            gantt_scale_time_round(context.unix_ms, min_ms, max_ms, range) + layout.left_padding;
         let y1 = layout.title_top_margin;
         let y2 = h - layout.title_top_margin;
         out.push_str(r#"<g class="today">"#);
         let _ = write!(
             &mut out,
             r#"<line x1="{x}" x2="{x}" y1="{y1}" y2="{y2}" class="today""#,
-            x = fmt_allow_nan(today_x),
+            x = fmt(today_x),
             y1 = fmt(y1),
             y2 = fmt(y2),
         );
-        let style_raw = model.today_marker.trim();
-        if !style_raw.is_empty() {
-            let mut style = style_raw.to_string();
-            // Mermaid upstream mmdc output for `todayMarker stroke:#00f;opacity:0.5` ends up as
-            // `style="stroke:&00f;opacity:0.5"` (note the `#` → `&`), while comma-separated style
-            // strings preserve `#`. Mirror this quirk based on whether the raw marker contains `;`.
-            if style.contains(';') {
-                style = style.replace('#', "&");
-            }
-            style = style.replace(',', ";");
-            let _ = write!(&mut out, r#" style="{}""#, escape_attr(&style));
+        if !marker_style.is_empty() {
+            context.work_meter.charge_emit_work(marker_style.len())?;
+            out.push_str(" style=\"");
+            let mut checkpoint = || -> Result<()> {
+                context
+                    .work_meter
+                    .checkpoint(OperationPhase::Emit)
+                    .map_err(Into::into)
+            };
+            let marker_style = decode_mermaid_css_hash_placeholders(marker_style, &mut checkpoint)?;
+            visit_comma_separated_style_declarations(
+                &marker_style,
+                &mut checkpoint,
+                |declaration| {
+                    let raw = declaration.raw();
+                    if let Some(value) = raw.strip_suffix(',') {
+                        let _ = write!(&mut out, "{};", escape_attr_display(value));
+                    } else {
+                        let _ = write!(&mut out, "{}", escape_attr_display(raw));
+                    }
+                    out.checkpoint()?;
+                    Ok(true)
+                },
+            )?;
+            out.push_str("\"");
         }
         out.push_str("/></g>");
         out.checkpoint()?;

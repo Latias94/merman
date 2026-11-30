@@ -190,11 +190,7 @@ where
         r#"#{} .doneCrit0,#{} .doneCrit1,#{} .doneCrit2,#{} .doneCrit3{{stroke:{};fill:{};stroke-width:2;cursor:pointer;shape-rendering:crispEdges;}}"#,
         id, id, id, id, crit_border_color, done_task_bkg_color
     );
-    let _ = write!(
-        &mut out,
-        r#"#{} .milestone{{transform:rotate(45deg) scale(0.8,0.8);}}#{} .milestoneText{{font-style:italic;}}"#,
-        id, id
-    );
+    let _ = write!(&mut out, r#"#{} .milestoneText{{font-style:italic;}}"#, id);
     let _ = write!(
         &mut out,
         r#"#{} .doneCritText0,#{} .doneCritText1,#{} .doneCritText2,#{} .doneCritText3{{fill:{}{label_priority};}}"#,
