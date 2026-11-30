@@ -78,6 +78,7 @@ const SVG_ELEMENTS = new Set([
 ]);
 
 const SVG_HTML_INTEGRATION_POINTS = new Set(["desc", "foreignobject", "title"]);
+const SVG_TAG_NAME = /^[A-Za-z][A-Za-z0-9_.-]*(?::[A-Za-z][A-Za-z0-9_.-]*)?$/u;
 
 const FOREIGN_OBJECT_LABEL_ELEMENTS = new Set([
   "a",
@@ -599,7 +600,8 @@ class SvgSafetyScanner {
       cursor += 1;
     }
     const name = this.source.slice(nameStart, cursor);
-    if (!name) {
+    // Admit names that both the HTML tokenizer and XML qualified-name grammar recognize.
+    if (!SVG_TAG_NAME.test(name)) {
       throw this.error("malformed SVG output.");
     }
 

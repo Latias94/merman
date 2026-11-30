@@ -64,3 +64,13 @@ test("SVG admission pairs qualified style tags and still accepts HTML case fixup
     assert.throws(() => validate(`${svg}<s:g></g></svg>`, "test"), /malformed SVG output/);
   }
 });
+
+test("SVG admission checks the full tag name before the element allowlist", () => {
+  for (const validate of validators) {
+    const namespaced = '<s-v1:svg xmlns:s-v1="http://www.w3.org/2000/svg">';
+    assert.doesNotThrow(() => validate(`${namespaced}<s-v1:g/></s-v1:svg>`, "test"));
+    for (const name of ["1:g", "_prefix:g", "s:x:g", "s!:g"]) {
+      assert.throws(() => validate(`<svg><${name}/></svg>`, "test"), /malformed SVG output/);
+    }
+  }
+});
