@@ -626,7 +626,12 @@ fn gantt_native_title_bounds_use_drawn_typography_without_resizing_tasks() {
         let document = roxmltree::Document::parse(svg.svg()).unwrap();
         let root = document.root_element();
         assert_eq!(root.attribute("viewBox"), Some(view_box));
-        assert_eq!(root.attribute("style"), Some(max_width));
+        let root_style = root.attribute("style").unwrap();
+        assert_eq!(root_style.split_inclusive(';').next(), Some(max_width));
+        assert_eq!(
+            root_style.contains("letter-spacing:normal;"),
+            base_size.is_some()
+        );
         let css = root
             .children()
             .find(|node| node.has_tag_name("style"))
