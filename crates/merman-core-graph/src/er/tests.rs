@@ -2,6 +2,108 @@ use super::*;
 use std::fmt::Write as _;
 
 #[test]
+fn er_streaming_omit_matches_bulk_render_topology() {
+    let source = concat!(
+        "erDiagram\r\n",
+        "accTitle: Commandes\r\n",
+        "subgraph G [Première]\r\nA { int id PK }\r\nend\r\n",
+        "G ||--|| B : first\r\n",
+        "subgraph G [Seconde]\r\nC\r\nend\r\n",
+        "G ||--|| B : second\r\nG[Later]\r\n",
+        "style G fill:red\r\n",
+    );
+    let control = OperationControl::new();
+    let bulk = ErSyntax::lex(source, &control)
+        .unwrap()
+        .into_model_with_render_topology(&control)
+        .unwrap()
+        .unwrap();
+    let streamed = parse_omitting_editor_facts(source, true, &control)
+        .unwrap()
+        .unwrap();
+    let topology = streamed.1.as_ref().unwrap();
+    assert_eq!(
+        topology.relationship_groups,
+        [[Some(0), None], [Some(1), None]]
+    );
+    assert_eq!(format!("{streamed:?}"), format!("{bulk:?}"));
+}
+
+#[test]
+fn er_streaming_omit_preserves_first_error_with_a_lexical_suffix() {
+    let source = format!(
+        "erDiagram\r\n]\r\nA {{{}!}}\r\nAFTER\r\n",
+        "``".repeat(1024)
+    );
+    let control = OperationControl::new();
+    let syntax = ErSyntax::lex(&source, &control).unwrap();
+    let suffix = source.find('!').unwrap();
+    assert!(syntax.events.iter().any(|event| matches!(event, Err(error)
+        if error.span == SourceSpan::new(suffix, suffix + 1))));
+    let bulk = syntax.into_model(&control).unwrap().unwrap_err();
+    let streamed = parse_omitting_editor_facts(&source, false, &control)
+        .unwrap()
+        .unwrap_err();
+    let first = source.find(']').unwrap();
+    assert!(matches!(streamed, ErSyntaxDiagnostic::UnexpectedToken {
+        token: ErToken::SquareStop, span, ..
+    } if span == SourceSpan::new(first, first + 1)));
+    assert_eq!(format!("{streamed:?}"), format!("{bulk:?}"));
+
+    let source = "erDiagram\r\n注文\r\n@\r\n]\r\n";
+    let expected = source.find('@').unwrap();
+    let Err(ErSyntaxDiagnostic::Lexical(error)) =
+        parse_omitting_editor_facts(source, false, &control).unwrap()
+    else {
+        panic!("the parser must report the first lexical error it reaches");
+    };
+    assert_eq!(error.span, SourceSpan::new(expected, expected + 1));
+    assert_eq!(error.message, format!("Unexpected character at {expected}"));
+}
+
+#[test]
+fn er_streaming_omit_retains_cancellation_during_the_drain() {
+    use merman_model::{CancelReason, OperationPhase};
+
+    for source in [
+        format!("erDiagram\n]\nA {{{}!}}\n", "``".repeat(4096)),
+        format!("erDiagram\n]\nA\nstyle A {}x\n", "x \n".repeat(1024)),
+    ] {
+        let bulk_control = OperationControl::new().for_phase(OperationPhase::Parse);
+        bulk_control.cancel_after_checkpoints(8);
+        let bulk = ErSyntax::lex(&source, &bulk_control)
+            .err()
+            .expect("the bulk lexical scan observes the suffix cancellation");
+
+        let control = OperationControl::new().for_phase(OperationPhase::Parse);
+        control.cancel_after_checkpoints(8);
+        let stream = lexer::ControlledLexicalEvents::new(&source, &control);
+        let mut drained = false;
+        let streamed = parser::parse(stream, &control, |events| {
+            assert!(
+                !control.is_cancelled(),
+                "the parser aborted before cancellation"
+            );
+            drained = true;
+            events.finish()
+        })
+        .unwrap_err();
+        assert!(drained);
+        assert_eq!(streamed, bulk);
+        assert_eq!(streamed.phase, OperationPhase::Parse);
+        assert_eq!(streamed.reason, CancelReason::Requested);
+        assert_eq!(control.checkpoint(), Err(streamed));
+
+        let control = OperationControl::new().for_phase(OperationPhase::Parse);
+        control.cancel_after_checkpoints(8);
+        assert_eq!(
+            parse_omitting_editor_facts(&source, false, &control).unwrap_err(),
+            bulk
+        );
+    }
+}
+
+#[test]
 fn er_parser_keeps_large_attribute_blocks_in_source_order() {
     let count = 4096;
     let mut source = String::from("erDiagram\nA {\n");

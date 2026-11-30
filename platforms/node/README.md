@@ -158,8 +158,9 @@ The installed-product comparison times the strings returned by `renderSvg()` by 
 lanes. The concurrency lane uses `renderSvg()` in both modes. The worker prepares fixed SVG options
 before timing and hashes the returned string afterward.
 
-The N-API build uses the root workspace's `native-sdk` profile. Node-WASM uses the `release`
-profile. Both default builds select `all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math,svg`
+The N-API build uses the root workspace's `native-sdk` profile. Node-WASM uses the workspace
+`wasm-size` profile. Both default builds select
+`all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math,svg`
 and their own transport with Cargo defaults disabled. The build receipt records the selected
 Cargo profile, features, and the digest of the root `Cargo.lock`.
 On Windows x64 MSVC, `transport-napi` selects mimalloc for Rust allocations in the addon.
@@ -167,7 +168,8 @@ On Windows x64 MSVC, `transport-napi` selects mimalloc for Rust allocations in t
 Building the Node-WASM candidate requires `wasm-pack 0.15.1` and Binaryen `version_133`.
 Put that release's `wasm-opt` on `PATH` before running the build owner, as CI, release preflight,
 and the Node release workflow do. The older optimizer downloaded by wasm-pack can fail in its
-precomputation pass on the current module. The build retains release optimization.
+precomputation pass on the current module. The build uses Binaryen `-O` with a combined
+inlining size limit of 65,536 bytes.
 
 The Linux GNU builder uses the full Node Bullseye image to preserve the declared glibc 2.31
 floor. Its inherited `buildpack-deps` tools and CA bundle are checked during image assembly;

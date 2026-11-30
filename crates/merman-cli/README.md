@@ -379,7 +379,7 @@ Root-level render flags no longer belong to the advertised command tree. Keeping
 | `merman-cli render diagram.mmd -e png` | `merman-cli render diagram.mmd -f png` |
 | `merman-cli batch README.md -e png` | `merman-cli batch README.md -f png` |
 
-An invocation whose first argument is an option owned by `mmdc`, such as `-i` or `--input`, is permanently forwarded to the same parser and execution path as `merman-cli mmdc`. This silent compatibility alias is intentionally absent from help and completions. Explicit `merman-cli mmdc` remains the preferred compatibility spelling because it makes the selected contract visible to readers and tooling.
+An invocation whose first argument is an option owned by `mmdc`, such as `-i` or `--input`, is forwarded to the same parser and execution path as `merman-cli mmdc`. When stdin is a terminal, the root alias requires `-i INPUT` or an explicit `-i -`. This silent compatibility alias is intentionally absent from help and completions. Explicit `merman-cli mmdc` remains the preferred compatibility spelling because it makes the selected contract visible to readers and tooling.
 
 Bare root inputs and native-only root options exit `2` with a targeted message pointing to `mmdc`, `render`, and `batch`. New scripts should choose an explicit subcommand.
 
@@ -403,9 +403,10 @@ merman-cli render diagram.mmd --theme studio --appearance dark -f unicode --asci
 merman-cli batch README.md --output-dir generated --theme theme.json --appearance light
 ```
 
-`--appearance light|dark` selects a native document's appearance. When omitted, the compiler
-uses the document's default. Color-enabled ASCII and Unicode use the native theme's semantic
-palette. `--background COLOR` changes the graphical canvas for any theme. For example,
+`--appearance light|dark` selects the appearance of a Merman preset or Theme v2 document
+supplied with `--theme`. When omitted, the compiler uses the theme's default. Color-enabled
+ASCII and Unicode use the native theme's semantic palette. `--background COLOR` changes the
+graphical canvas for any theme. For example,
 `--background transparent` clears the canvas base paint. Textures remain visible where defined.
 
 An explicit theme ID takes precedence over the selection in `--config-file`. The default

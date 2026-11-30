@@ -888,7 +888,7 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
                 "unittest",
                 "discover",
                 "-s",
-                str(root / "platforms/python/merman/tests"),
+                str(source / "tests"),
             ],
         )
         smoke_cwd = run.call_args_list[-2].kwargs["cwd"]

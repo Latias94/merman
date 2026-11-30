@@ -2392,7 +2392,6 @@ dependencies = [
  "merman-ascii-test-contracts",
  "merman-doc",
  "merman-markup",
- "merman-render",
  "merman-usvg",
  "png",
  "quick-xml",

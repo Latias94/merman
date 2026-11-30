@@ -1,12 +1,17 @@
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::{LookupIpStrategy, ResolverOpts};
+use merman::{OperationCancelled, OperationControl, OperationPhase};
 use reqwest::Url;
 use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
-use std::io::{self, Read};
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::pin;
 use std::time::{Duration, Instant};
+
+const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const BODY_READ_BYTES: usize = 8 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NetworkAuthorization {
@@ -132,6 +137,8 @@ impl AddressScope {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NetworkError {
+    #[error(transparent)]
+    Cancelled(#[from] OperationCancelled),
     #[error("network access is disabled")]
     Denied,
     #[error("invalid HTTP(S) URL")]
@@ -237,65 +244,50 @@ impl NetworkError {
 }
 
 trait AddressResolver {
-    fn resolve(&mut self, host: &str, port: u16, timeout: Duration) -> io::Result<Vec<SocketAddr>>;
+    async fn resolve(
+        &mut self,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> io::Result<Vec<SocketAddr>>;
 }
 
 #[derive(Default)]
 struct SystemResolver {
-    hickory: Option<HickoryResolver>,
+    hickory: Option<TokioResolver>,
 }
 
 impl AddressResolver for SystemResolver {
-    fn resolve(&mut self, host: &str, port: u16, timeout: Duration) -> io::Result<Vec<SocketAddr>> {
+    async fn resolve(
+        &mut self,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> io::Result<Vec<SocketAddr>> {
         if self.hickory.is_none() {
-            self.hickory = Some(HickoryResolver::from_system()?);
-        }
-        self.hickory
-            .as_mut()
-            .expect("the resolver was initialized above")
-            .resolve(host, port, timeout)
-    }
-}
-
-struct HickoryResolver {
-    runtime: tokio::runtime::Runtime,
-    resolver: TokioResolver,
-}
-
-impl HickoryResolver {
-    fn from_system() -> io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let resolver = runtime.block_on(async {
             // builder_tokio propagates system configuration failures. Do not
             // substitute public recursive resolvers when the host is misconfigured.
             let mut builder = TokioResolver::builder_tokio().map_err(|error| {
                 resolver_io_error("failed to read the system DNS configuration", error)
             })?;
             configure_resolver_options(builder.options_mut());
-            builder
-                .build()
-                .map_err(|error| resolver_io_error("failed to build the DNS resolver", error))
-        })?;
-
-        Ok(Self { runtime, resolver })
-    }
-
-    fn resolve(&mut self, host: &str, port: u16, timeout: Duration) -> io::Result<Vec<SocketAddr>> {
-        let resolver = &self.resolver;
+            self.hickory =
+                Some(builder.build().map_err(|error| {
+                    resolver_io_error("failed to build the DNS resolver", error)
+                })?);
+        }
+        let resolver = self.hickory.as_ref().expect("DNS resolver is initialized");
         // Preserve the spelling from the URL. An explicit trailing dot remains an
         // FQDN, while short, localhost, and .local names retain the operating
         // system's search-domain behavior.
-        let lookup = self.runtime.block_on(with_lookup_timeout(timeout, async {
+        let lookup = with_lookup_timeout(timeout, async {
             resolver
                 .lookup_ip(host)
                 .await
                 .map_err(|error| resolver_io_error("DNS lookup failed", error))
-        }))?;
+        })
+        .await?;
 
-        // The lookup and all resolver work complete before the blocking HTTP
-        // transport starts. No reqwest operation depends on this Tokio runtime.
         Ok(lookup
             .iter()
             .map(|address| SocketAddr::new(address, port))
@@ -324,6 +316,58 @@ fn resolver_io_error(context: &str, error: impl fmt::Display) -> io::Error {
     io::Error::other(format!("{context}: {error}"))
 }
 
+struct NetworkWait<'a> {
+    control: &'a OperationControl,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl<'a> NetworkWait<'a> {
+    fn new(control: &'a OperationControl) -> Self {
+        Self {
+            control,
+            runtime: None,
+        }
+    }
+
+    fn checkpoint(&self) -> Result<(), NetworkError> {
+        Ok(self.control.checkpoint_at(OperationPhase::Admission)?)
+    }
+
+    fn complete<T>(
+        &mut self,
+        future: impl Future<Output = T>,
+        setup_error: impl FnOnce(io::Error) -> NetworkError,
+    ) -> Result<T, NetworkError> {
+        self.checkpoint()?;
+        if self.runtime.is_none() {
+            self.runtime = Some(
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(setup_error)?,
+            );
+            self.checkpoint()?;
+        }
+        let runtime = self
+            .runtime
+            .as_ref()
+            .expect("network runtime is initialized");
+        runtime.block_on(async {
+            // Each timer borrows the same future. A ready result keeps its existing
+            // error ordering, while cancellation drops a future that is still pending.
+            let mut future = pin!(future);
+            loop {
+                if let Ok(result) =
+                    tokio::time::timeout(CANCELLATION_POLL_INTERVAL, future.as_mut()).await
+                {
+                    return Ok(result);
+                }
+                self.checkpoint()?;
+            }
+        })
+    }
+}
+
 struct ApprovedHop<'a> {
     url: &'a Url,
     endpoint: &'a SanitizedEndpoint,
@@ -341,19 +385,39 @@ struct HttpResponse<B> {
     body: B,
 }
 
-trait HttpTransport {
-    type Body: Read;
+trait HttpBody {
+    type Error;
 
-    fn get(&mut self, request: ApprovedHop<'_>) -> Result<HttpResponse<Self::Body>, NetworkError>;
+    async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, Self::Error>;
+}
+
+impl HttpBody for reqwest::Response {
+    type Error = reqwest::Error;
+
+    async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, Self::Error> {
+        self.chunk().await
+    }
+}
+
+trait HttpTransport {
+    type Body: HttpBody;
+
+    async fn get(
+        &mut self,
+        request: ApprovedHop<'_>,
+    ) -> Result<HttpResponse<Self::Body>, NetworkError>;
 }
 
 struct ReqwestTransport;
 
 impl HttpTransport for ReqwestTransport {
-    type Body = reqwest::blocking::Response;
+    type Body = reqwest::Response;
 
-    fn get(&mut self, request: ApprovedHop<'_>) -> Result<HttpResponse<Self::Body>, NetworkError> {
-        let mut builder = reqwest::blocking::Client::builder()
+    async fn get(
+        &mut self,
+        request: ApprovedHop<'_>,
+    ) -> Result<HttpResponse<Self::Body>, NetworkError> {
+        let mut builder = reqwest::Client::builder()
             .timeout(request.timeout)
             .connect_timeout(request.connect_timeout)
             .redirect(reqwest::redirect::Policy::none())
@@ -375,6 +439,7 @@ impl HttpTransport for ReqwestTransport {
             .get(request.url.clone())
             .timeout(request.timeout)
             .send()
+            .await
             .map_err(|error| {
                 if error.is_timeout() {
                     NetworkError::TransportTimeout {
@@ -513,22 +578,33 @@ impl HopGuard {
 }
 
 pub(crate) trait NetworkAcquirer {
-    fn fetch(&mut self, raw_url: &str, policy: NetworkPolicy) -> Result<Vec<u8>, NetworkError>;
+    fn fetch(
+        &mut self,
+        raw_url: &str,
+        policy: NetworkPolicy,
+        control: &OperationControl,
+    ) -> Result<Vec<u8>, NetworkError>;
 }
 
 pub(crate) struct SystemNetworkAcquirer;
 
 impl NetworkAcquirer for SystemNetworkAcquirer {
-    fn fetch(&mut self, raw_url: &str, policy: NetworkPolicy) -> Result<Vec<u8>, NetworkError> {
+    fn fetch(
+        &mut self,
+        raw_url: &str,
+        policy: NetworkPolicy,
+        control: &OperationControl,
+    ) -> Result<Vec<u8>, NetworkError> {
         let mut resolver = SystemResolver::default();
         let mut transport = ReqwestTransport;
-        fetch_http_body_with(raw_url, policy, &mut resolver, &mut transport)
+        fetch_http_body_with(raw_url, policy, control, &mut resolver, &mut transport)
     }
 }
 
 fn fetch_http_body_with<R, T>(
     raw_url: &str,
     policy: NetworkPolicy,
+    control: &OperationControl,
     resolver: &mut R,
     transport: &mut T,
 ) -> Result<Vec<u8>, NetworkError>
@@ -542,6 +618,7 @@ where
 
     let mut current_url = parse_and_validate_url(raw_url)?;
     let mut guard = FetchGuard::new(&current_url, policy.workflow_timeout, policy.max_redirects)?;
+    let mut wait = NetworkWait::new(control);
 
     loop {
         let endpoint = SanitizedEndpoint::from_url(&current_url)?;
@@ -553,16 +630,22 @@ where
             policy.authorization,
             resolve_timeout,
             resolver,
+            &mut wait,
         )?;
         let request_timeout = hop_guard.remaining(&guard, &endpoint)?;
-        let response = transport.get(ApprovedHop {
-            url: &current_url,
-            endpoint: &endpoint,
-            dns_name: dns_name.as_deref(),
-            addresses: &addresses,
-            connect_timeout: request_timeout.min(policy.connect_timeout),
-            timeout: request_timeout,
-        })?;
+        let response = wait.complete(
+            transport.get(ApprovedHop {
+                url: &current_url,
+                endpoint: &endpoint,
+                dns_name: dns_name.as_deref(),
+                addresses: &addresses,
+                connect_timeout: request_timeout.min(policy.connect_timeout),
+                timeout: request_timeout,
+            }),
+            |_| NetworkError::TransportSetup {
+                endpoint: endpoint.clone(),
+            },
+        )??;
         hop_guard.remaining(&guard, &endpoint)?;
         validate_peer(&endpoint, &addresses, response.peer_addr)?;
 
@@ -608,6 +691,7 @@ where
             policy.max_body_limit_id,
             &guard,
             &hop_guard,
+            &mut wait,
         );
     }
 }
@@ -640,6 +724,7 @@ fn resolve_and_authorize<R: AddressResolver>(
     authorization: NetworkAuthorization,
     timeout: Duration,
     resolver: &mut R,
+    wait: &mut NetworkWait<'_>,
 ) -> Result<(Option<String>, Vec<SocketAddr>), NetworkError> {
     let host = normalized_host(url).ok_or(NetworkError::MissingHost)?;
     let port = url
@@ -654,13 +739,13 @@ fn resolve_and_authorize<R: AddressResolver>(
                     endpoint: endpoint.clone(),
                 });
             }
-            let addresses =
-                resolver
-                    .resolve(host, port, timeout)
-                    .map_err(|source| NetworkError::Resolve {
-                        endpoint: endpoint.clone(),
-                        source,
-                    })?;
+            let resolve_error = |source| NetworkError::Resolve {
+                endpoint: endpoint.clone(),
+                source,
+            };
+            let addresses = wait
+                .complete(resolver.resolve(host, port, timeout), resolve_error)?
+                .map_err(resolve_error)?;
             (Some(host.to_owned()), addresses)
         }
     };
@@ -714,49 +799,58 @@ fn validate_peer(
     })
 }
 
-fn read_limited_body<R: Read>(
-    mut reader: R,
+fn read_limited_body(
+    mut reader: impl HttpBody,
     endpoint: &SanitizedEndpoint,
     max_body_bytes: Option<usize>,
     max_body_limit_id: &'static str,
     workflow_guard: &FetchGuard,
     hop_guard: &HopGuard,
+    wait: &mut NetworkWait<'_>,
 ) -> Result<Vec<u8>, NetworkError> {
     let mut body = Vec::new();
-    let mut buffer = [0_u8; 8 * 1024];
+    let read_error = || NetworkError::BodyRead {
+        endpoint: endpoint.clone(),
+    };
 
     loop {
         hop_guard.remaining(workflow_guard, endpoint)?;
-        let read_length = max_body_bytes
-            .map(|limit| {
-                let remaining = limit - body.len();
-                buffer.len().min(remaining.saturating_add(1))
-            })
-            .unwrap_or(buffer.len());
-        let bytes_read =
-            reader
-                .read(&mut buffer[..read_length])
-                .map_err(|_| NetworkError::BodyRead {
+        let chunk = wait
+            .complete(reader.next_chunk(), |_| read_error())?
+            .map_err(|_| read_error())?;
+        hop_guard.remaining(workflow_guard, endpoint)?;
+        let Some(chunk) = chunk else {
+            return Ok(body);
+        };
+
+        // Reqwest may buffer a larger frame. Keep the same bounded application reads
+        // of at most BODY_READ_BYTES or the remaining allowance plus one byte.
+        let mut pending = chunk.as_ref();
+        while !pending.is_empty() {
+            let read_length = max_body_bytes.map_or(BODY_READ_BYTES, |limit| {
+                BODY_READ_BYTES.min((limit - body.len()).saturating_add(1))
+            });
+            let (bytes, rest) = pending.split_at(pending.len().min(read_length));
+            if let Some(max_body_bytes) = max_body_bytes
+                && bytes.len() > max_body_bytes - body.len()
+            {
+                return Err(NetworkError::BodyTooLarge {
+                    endpoint: endpoint.clone(),
+                    max_body_bytes,
+                    limit: max_body_limit_id,
+                });
+            }
+            body.try_reserve(bytes.len())
+                .map_err(|_| NetworkError::BodyAllocation {
                     endpoint: endpoint.clone(),
                 })?;
-        hop_guard.remaining(workflow_guard, endpoint)?;
-        if bytes_read == 0 {
-            return Ok(body);
+            body.extend_from_slice(bytes);
+            pending = rest;
+            if !pending.is_empty() {
+                hop_guard.remaining(workflow_guard, endpoint)?;
+                wait.checkpoint()?;
+            }
         }
-        if let Some(max_body_bytes) = max_body_bytes
-            && bytes_read > max_body_bytes - body.len()
-        {
-            return Err(NetworkError::BodyTooLarge {
-                endpoint: endpoint.clone(),
-                max_body_bytes,
-                limit: max_body_limit_id,
-            });
-        }
-        body.try_reserve(bytes_read)
-            .map_err(|_| NetworkError::BodyAllocation {
-                endpoint: endpoint.clone(),
-            })?;
-        body.extend_from_slice(&buffer[..bytes_read]);
     }
 }
 
@@ -895,10 +989,18 @@ fn is_public_ietf_protocol_assignment(value: u128, segments: [u16; 8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use merman::CancelReason;
+    use std::cell::Cell;
     use std::collections::{HashMap, VecDeque};
-    use std::io::Cursor;
+    use std::convert::Infallible;
+    use std::future::{pending, poll_fn};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::thread;
 
     const PUBLIC_V4: &str = "93.184.216.34";
+    const PARTIAL_ICON_RESPONSE: &[u8] =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{";
 
     struct FakeResolver {
         answers: HashMap<String, Vec<SocketAddr>>,
@@ -918,7 +1020,7 @@ mod tests {
     }
 
     impl AddressResolver for FakeResolver {
-        fn resolve(
+        async fn resolve(
             &mut self,
             host: &str,
             _port: u16,
@@ -932,13 +1034,23 @@ mod tests {
         }
     }
 
+    struct FakeBody(VecDeque<Vec<u8>>);
+
+    impl HttpBody for FakeBody {
+        type Error = Infallible;
+
+        async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, Self::Error> {
+            Ok(self.0.pop_front())
+        }
+    }
+
     struct FakeTransport {
-        responses: VecDeque<HttpResponse<Cursor<Vec<u8>>>>,
+        responses: VecDeque<HttpResponse<FakeBody>>,
         calls: Vec<String>,
     }
 
     impl FakeTransport {
-        fn new(responses: impl IntoIterator<Item = HttpResponse<Cursor<Vec<u8>>>>) -> Self {
+        fn new(responses: impl IntoIterator<Item = HttpResponse<FakeBody>>) -> Self {
             Self {
                 responses: responses.into_iter().collect(),
                 calls: Vec::new(),
@@ -947,9 +1059,9 @@ mod tests {
     }
 
     impl HttpTransport for FakeTransport {
-        type Body = Cursor<Vec<u8>>;
+        type Body = FakeBody;
 
-        fn get(
+        async fn get(
             &mut self,
             request: ApprovedHop<'_>,
         ) -> Result<HttpResponse<Self::Body>, NetworkError> {
@@ -962,13 +1074,13 @@ mod tests {
         }
     }
 
-    fn response(status: u16, location: Option<&str>, body: &[u8]) -> HttpResponse<Cursor<Vec<u8>>> {
+    fn response(status: u16, location: Option<&str>, body: &[u8]) -> HttpResponse<FakeBody> {
         HttpResponse {
             status,
             location: location.map(str::to_owned),
             content_length: Some(body.len() as u64),
             peer_addr: None,
-            body: Cursor::new(body.to_vec()),
+            body: FakeBody(VecDeque::from([body.to_vec()])),
         }
     }
 
@@ -985,6 +1097,15 @@ mod tests {
             workflow_timeout: Duration::from_secs(5),
             max_body_bytes: Some(max_body_bytes),
             max_body_limit_id: "test_body_bytes",
+        }
+    }
+
+    fn loopback_policy(per_hop_timeout: Duration) -> NetworkPolicy {
+        NetworkPolicy {
+            authorization: NetworkAuthorization::PrivateAllowed,
+            per_hop_timeout,
+            workflow_timeout: per_hop_timeout,
+            ..public_policy(0, 2)
         }
     }
 
@@ -1016,6 +1137,300 @@ mod tests {
             .expect_err("a pending lookup must respect the outer timeout");
 
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn cancelled_dns_drops_the_pending_lookup_before_transport() {
+        struct StalledResolver<'a> {
+            control: &'a OperationControl,
+            dropped: &'a Cell<bool>,
+        }
+
+        struct MarkDropped<'a>(&'a Cell<bool>);
+        impl Drop for MarkDropped<'_> {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+
+        impl AddressResolver for StalledResolver<'_> {
+            async fn resolve(
+                &mut self,
+                _host: &str,
+                _port: u16,
+                timeout: Duration,
+            ) -> io::Result<Vec<SocketAddr>> {
+                let _mark_dropped = MarkDropped(self.dropped);
+                self.control.cancel();
+                with_lookup_timeout(timeout, pending()).await
+            }
+        }
+
+        let control = OperationControl::new();
+        let dropped = Cell::new(false);
+        let mut transport = FakeTransport::new([]);
+        let error = fetch_http_body_with(
+            "https://icons.example/icons.json",
+            public_policy(0, 4),
+            &control,
+            &mut StalledResolver {
+                control: &control,
+                dropped: &dropped,
+            },
+            &mut transport,
+        )
+        .unwrap_err();
+
+        assert_cancelled(error, CancelReason::Requested);
+        assert!(dropped.get());
+        assert!(transport.calls.is_empty());
+    }
+
+    #[test]
+    fn ready_dns_error_keeps_precedence_over_concurrent_cancellation() {
+        struct FailingResolver<'a>(&'a OperationControl);
+
+        impl AddressResolver for FailingResolver<'_> {
+            async fn resolve(
+                &mut self,
+                _host: &str,
+                _port: u16,
+                _timeout: Duration,
+            ) -> io::Result<Vec<SocketAddr>> {
+                self.0.cancel();
+                Err(io::ErrorKind::NotFound.into())
+            }
+        }
+
+        let control = OperationControl::new();
+        let mut transport = FakeTransport::new([]);
+        let error = fetch_http_body_with(
+            "https://icons.example/icons.json",
+            public_policy(0, 4),
+            &control,
+            &mut FailingResolver(&control),
+            &mut transport,
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, NetworkError::Resolve { source, .. }
+            if source.kind() == io::ErrorKind::NotFound));
+        assert!(transport.calls.is_empty());
+    }
+
+    struct DeadlineTransport<'a>(&'a OperationControl);
+
+    struct DeadlineBody<'a> {
+        control: &'a OperationControl,
+        response: reqwest::Response,
+        received_prefix: bool,
+    }
+
+    impl<'a> HttpTransport for DeadlineTransport<'a> {
+        type Body = DeadlineBody<'a>;
+
+        async fn get(
+            &mut self,
+            request: ApprovedHop<'_>,
+        ) -> Result<HttpResponse<Self::Body>, NetworkError> {
+            let HttpResponse {
+                status,
+                location,
+                content_length,
+                peer_addr,
+                body,
+            } = ReqwestTransport.get(request).await?;
+            Ok(HttpResponse {
+                status,
+                location,
+                content_length,
+                peer_addr,
+                body: DeadlineBody {
+                    control: self.0,
+                    response: body,
+                    received_prefix: false,
+                },
+            })
+        }
+    }
+
+    impl HttpBody for DeadlineBody<'_> {
+        type Error = reqwest::Error;
+
+        async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, Self::Error> {
+            let chunk = if self.received_prefix {
+                let mut next = pin!(self.response.chunk());
+                poll_fn(|cx| {
+                    let result = next.as_mut().poll(cx);
+                    if result.is_pending() {
+                        self.control.set_deadline(Duration::ZERO);
+                    }
+                    result
+                })
+                .await?
+            } else {
+                self.response.chunk().await?
+            };
+            self.received_prefix |= chunk.as_ref().is_some_and(|bytes| !bytes.is_empty());
+            Ok(chunk)
+        }
+    }
+
+    #[test]
+    fn cancelling_stalled_http_headers_and_body_closes_the_connection() {
+        for stall_in_body in [false, true] {
+            let control = OperationControl::new();
+            let server_control = control.clone();
+            let (url, server) = spawn_icon_server(move |mut stream| {
+                if stall_in_body {
+                    stream.write_all(PARTIAL_ICON_RESPONSE).unwrap();
+                } else {
+                    server_control.cancel();
+                }
+                assert_client_closed(stream);
+            });
+            let policy = loopback_policy(Duration::from_secs(30));
+
+            let result = if stall_in_body {
+                fetch_http_body_with(
+                    &url,
+                    policy,
+                    &control,
+                    &mut FakeResolver::new([]),
+                    &mut DeadlineTransport(&control),
+                )
+            } else {
+                SystemNetworkAcquirer.fetch(&url, policy, &control)
+            };
+
+            server.join().unwrap();
+            let reason = if stall_in_body {
+                CancelReason::DeadlineExceeded
+            } else {
+                CancelReason::Requested
+            };
+            assert_cancelled(result.unwrap_err(), reason);
+        }
+    }
+
+    #[test]
+    fn delayed_http_headers_and_body_complete_without_cancellation() {
+        let (url, server) = spawn_icon_server(|mut stream| {
+            let delay = CANCELLATION_POLL_INTERVAL * 2;
+            thread::sleep(delay);
+            stream.write_all(PARTIAL_ICON_RESPONSE).unwrap();
+            thread::sleep(delay);
+            stream.write_all(b"}").unwrap();
+            assert_client_closed(stream);
+        });
+
+        let result = SystemNetworkAcquirer.fetch(
+            &url,
+            loopback_policy(Duration::from_secs(5)),
+            &OperationControl::new(),
+        );
+
+        server.join().unwrap();
+        assert_eq!(result.unwrap(), b"{}");
+    }
+
+    #[test]
+    fn stalled_http_headers_and_body_keep_their_network_timeout_errors() {
+        for stall_in_body in [false, true] {
+            let (url, server) = spawn_icon_server(move |mut stream| {
+                if stall_in_body {
+                    stream.write_all(PARTIAL_ICON_RESPONSE).unwrap();
+                }
+                assert_client_closed(stream);
+            });
+
+            let result = SystemNetworkAcquirer.fetch(
+                &url,
+                loopback_policy(Duration::from_secs(1)),
+                &OperationControl::new(),
+            );
+
+            server.join().unwrap();
+            let error = result.unwrap_err();
+            assert!(
+                matches!(
+                    (stall_in_body, &error),
+                    (false, NetworkError::TransportTimeout { .. })
+                        | (true, NetworkError::BodyRead { .. })
+                ),
+                "unexpected network timeout (stall_in_body={stall_in_body}): {error:?}"
+            );
+        }
+    }
+
+    fn spawn_icon_server(
+        serve: impl FnOnce(TcpStream) + Send + 'static,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let url = format!("http://{}/icons.json", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            serve(accept_icon_request(&listener));
+            let duplicate = listener.accept();
+            assert!(
+                matches!(&duplicate, Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+                "expected a single icon request, got {duplicate:?}"
+            );
+        });
+        (url, server)
+    }
+
+    fn accept_icon_request(listener: &TcpListener) -> TcpStream {
+        let fixture_timeout = Duration::from_secs(5);
+        let deadline = Instant::now() + fixture_timeout;
+        listener.set_nonblocking(true).unwrap();
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for icon request"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept icon request: {error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(fixture_timeout)).unwrap();
+        stream.set_write_timeout(Some(fixture_timeout)).unwrap();
+        let mut request = BufReader::new(&mut stream);
+        let mut line = String::new();
+        request.read_line(&mut line).unwrap();
+        assert!(
+            line.starts_with("GET /icons.json "),
+            "unexpected request {line:?}"
+        );
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(request.read_line(&mut line).unwrap(), 0);
+        }
+        stream
+    }
+
+    fn assert_client_closed(mut stream: TcpStream) {
+        match stream.read(&mut [0; 1]) {
+            Ok(0) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                ) => {}
+            result => panic!("client did not close the connection: {result:?}"),
+        }
+    }
+
+    fn assert_cancelled(error: NetworkError, reason: CancelReason) {
+        assert!(
+            matches!(&error, NetworkError::Cancelled(cancelled)
+                if cancelled.reason == reason && cancelled.phase == OperationPhase::Admission),
+            "expected {reason:?} cancellation at admission, got {error:?}"
+        );
     }
 
     #[test]
@@ -1141,6 +1556,7 @@ mod tests {
         let error = fetch_http_body_with(
             "https://public.example/start",
             public_policy(5, 1024),
+            &OperationControl::new(),
             &mut resolver,
             &mut transport,
         )
@@ -1171,6 +1587,7 @@ mod tests {
         let error = fetch_http_body_with(
             "https://one.example/start",
             public_policy(1, 1024),
+            &OperationControl::new(),
             &mut resolver,
             &mut transport,
         )
@@ -1204,6 +1621,7 @@ mod tests {
         let error = fetch_http_body_with(
             "https://one.example/start",
             public_policy(5, 1024),
+            &OperationControl::new(),
             &mut resolver,
             &mut transport,
         )
@@ -1224,6 +1642,7 @@ mod tests {
         let body = fetch_http_body_with(
             "https://cdn.example/packages/v1/start",
             public_policy(3, 1024),
+            &OperationControl::new(),
             &mut resolver,
             &mut transport,
         )
@@ -1250,6 +1669,7 @@ mod tests {
         let error = fetch_http_body_with(
             "https://mixed.example/icons.json",
             public_policy(3, 1024),
+            &OperationControl::new(),
             &mut resolver,
             &mut transport,
         )
@@ -1268,25 +1688,33 @@ mod tests {
     #[test]
     fn reads_only_one_byte_beyond_the_body_limit() {
         let mut resolver = FakeResolver::new([("cdn.example", vec![socket(PUBLIC_V4)])]);
-        let mut oversized = response(200, None, b"12345");
-        oversized.content_length = None;
-        let mut transport = FakeTransport::new([oversized]);
+        for tail in [b"34".as_slice(), b"345"] {
+            let mut response = response(200, None, b"");
+            response.content_length = None;
+            response.body = FakeBody(VecDeque::from([b"12".to_vec(), Vec::new(), tail.to_vec()]));
+            let mut transport = FakeTransport::new([response]);
 
-        let error = fetch_http_body_with(
-            "https://cdn.example/icons.json",
-            public_policy(0, 4),
-            &mut resolver,
-            &mut transport,
-        )
-        .expect_err("streaming limit must reject the fifth byte");
+            let result = fetch_http_body_with(
+                "https://cdn.example/icons.json",
+                public_policy(0, 4),
+                &OperationControl::new(),
+                &mut resolver,
+                &mut transport,
+            );
 
-        assert!(matches!(
-            error,
-            NetworkError::BodyTooLarge {
-                max_body_bytes: 4,
-                ..
+            if tail.len() == 2 {
+                assert_eq!(result.unwrap(), b"1234");
+            } else {
+                assert!(matches!(
+                    result.unwrap_err(),
+                    NetworkError::BodyTooLarge {
+                        max_body_bytes: 4,
+                        limit: "test_body_bytes",
+                        ..
+                    }
+                ));
             }
-        ));
+        }
     }
 
     #[test]
@@ -1302,6 +1730,7 @@ mod tests {
         let actual = fetch_http_body_with(
             "https://cdn.example/icons.json",
             policy,
+            &OperationControl::new(),
             &mut resolver,
             &mut transport,
         )
@@ -1361,6 +1790,7 @@ mod tests {
         let body = fetch_http_body_with(
             "http://127.0.0.1:8080/icons.json",
             policy,
+            &OperationControl::new(),
             &mut resolver,
             &mut transport,
         )
@@ -1371,6 +1801,7 @@ mod tests {
         let error = fetch_http_body_with(
             "http://224.0.0.1/icons.json",
             policy,
+            &OperationControl::new(),
             &mut resolver,
             &mut transport,
         )

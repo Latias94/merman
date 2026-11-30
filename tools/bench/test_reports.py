@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from bench import main as bench_main
 from merman_bench.workloads import STAGE_PHASES, main, write
-from merman_bench.report import FORMAT, add_report_parser, generate_report, render
+from merman_bench.report import FORMAT, add_report_parser, code_span, generate_report, render
 from merman_bench.report_surfaces import load_stages
 
 
@@ -55,6 +55,10 @@ class ReaderReportsTest(unittest.TestCase):
     def test_stage_revision_code_span_preserves_underscores(self):
         page = page_for(rust_stages=dict(revision="probe_revision", rows=[]))
         self.assertIn("The recorded build revision is `probe_revision`.", page)
+
+    def test_code_span_omits_empty_and_whitespace_only_values(self):
+        self.assertEqual(code_span(""), "")
+        self.assertEqual(code_span(" \t\n "), "")
 
     def test_published_markdown_replays_from_the_portable_receipt_alone(self):
         receipts = sorted(REPORTS.glob("*.json"))
@@ -350,8 +354,10 @@ class FrozenStageReceiptsTest(unittest.TestCase):
             binary = runner.name.encode()
             runner.write_bytes(binary)
             self.fingerprints[key] = sha256(binary).hexdigest()
-            write(runner.with_suffix(".json"), dict(git={"revision": self.revision},
-                                                   executable={"sha256": self.fingerprints[key]}))
+            git = {"revision": self.revision}
+            if runner == self.memory:
+                git.update(dirty=False, dirty_disposition="clean", dirty_entries=[])
+            write(runner.with_suffix(".json"), dict(git=git, executable={"sha256": self.fingerprints[key]}))
         self.clock_flags = ["--runner", str(self.clock)]
         self.memory_flags = ["--with-memory", "--memory-runner", str(self.memory)]
         self.clock_receipt = ["--runner-receipt", str(self.clock.with_suffix(".json"))]
@@ -419,6 +425,8 @@ class FrozenStageReceiptsTest(unittest.TestCase):
             (self.memory, "git", "revision", "f" * 40, "different Git revisions"),
             (self.clock, "git", "dirty", True, "dirty build receipt"),
             (self.clock, "git", "dirty_disposition", "explicitly_allowed", "dirty build receipt"),
+            (self.clock, "git", "dirty_disposition", None, "dirty build receipt"),
+            (self.memory, "git", "dirty_entries", [" M tracked.rs"], "dirty build receipt"),
             (self.clock, "executable", "sha256", "f" * 64, "digest differs"),
             (self.memory, "executable", "sha256", "f" * 64, "digest differs"),
         )

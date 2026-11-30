@@ -435,7 +435,6 @@
       panic("merman appearance requires a Merman theme preset or document")
     }
     let profile-layout = profile-field(profile, "layout")
-    let profile-layout-container-width = layout-container-width(profile-layout)
     let profile-environment = profile-field(profile, "environment")
     let profile-text-measurement = profile-field(profile, "text-measurement")
     let profile-math-renderer = profile-field(profile, "math-renderer")
@@ -514,9 +513,7 @@
     (
       binding_options: binding-options,
       infer_context_width: (
-        container-width == none
-          and profile-layout-container-width == none
-          and type(binding-options.layout) == dictionary
+        type(binding-options.layout) == dictionary
           and layout-container-width(binding-options.layout) == none
       ),
     )

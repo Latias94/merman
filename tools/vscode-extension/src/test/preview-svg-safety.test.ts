@@ -480,6 +480,24 @@ describe("preview SVG safety", () => {
     );
   });
 
+  it("uses the shared HTML and XML markup boundaries for preview SVG", () => {
+    assert.doesNotThrow(() => assertSelfContainedPreviewSvg(
+      '<svg xmlns:s="http://www.w3.org/2000/svg"><s:style>text{fill:red}</s:style><text><![CDATA[A & B]]></text></svg>',
+    ));
+    assert.throws(
+      () => assertSelfContainedPreviewSvg("<svg><!--> preview note --></svg>"),
+      /malformed comments/,
+    );
+    assert.throws(
+      () => assertSelfContainedPreviewSvg("<svg><?note preview?></svg>"),
+      /processing instructions/,
+    );
+    assert.throws(
+      () => assertSelfContainedPreviewSvg("<svg><foreignObject><div><![CDATA[Label]]></div></foreignObject></svg>"),
+      /CDATA outside/,
+    );
+  });
+
   it("accepts many ignorable chunks without recursive parsing", () => {
     const prefix = Array.from({ length: 2_000 }, (_, index) => `<!-- ${index} -->`).join("");
     assert.doesNotThrow(() => assertSelfContainedPreviewSvg(`${prefix}<svg><text>ok</text></svg>`));

@@ -69,6 +69,11 @@ export function prepareSvgForResponsivePreview(
   // XML also handles SVG roots with an explicit namespace prefix.
   const parsed = parseSvgRootAsHtml(parser, artifact.svg) ?? parseSvgRootAsXml(parser, artifact.svg);
   if (!parsed) return null;
+  prepareNavigableSvgForDomMount(
+    artifact.mountAdmission,
+    parsed.root,
+    parsed.root.ownerDocument
+  );
   const root = ownerDocument.importNode(parsed.root, true) as Element;
 
   const dimensions = resolveSvgDimensions(root);

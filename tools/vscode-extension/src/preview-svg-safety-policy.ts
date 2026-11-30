@@ -77,6 +77,9 @@ const SVG_ELEMENTS = new Set([
   "view",
 ]);
 
+const SVG_HTML_INTEGRATION_POINTS = new Set(["desc", "foreignobject", "title"]);
+const SVG_TAG_NAME = /^[A-Za-z][A-Za-z0-9_.-]*(?::[A-Za-z][A-Za-z0-9_.-]*)?$/u;
+
 const FOREIGN_OBJECT_LABEL_ELEMENTS = new Set([
   "a",
   "div",
@@ -388,6 +391,7 @@ class SvgSafetyScanner {
   private rootDepth = 0;
   private rootClosedAt: number | null = null;
   private foreignObjectDepth = 0;
+  private canSkipCdata = false;
   private embeddedImageEncodedBytes = 0;
   private embeddedImageBytes = 0;
   private embeddedImagePixels = 0;
@@ -421,13 +425,13 @@ class SvgSafetyScanner {
       if (this.rootClosedAt !== null) {
         throw this.error("malformed SVG output.");
       }
+      const tagName = tag.name.toLowerCase();
+      const elementName = localName(tagName);
       if (tag.kind === "end") {
-        const elementName = localName(tag.name);
         if (!this.sawRoot || this.elementStack.length === 0) {
           throw this.error("malformed SVG output.");
         }
-        const openElementName = this.elementStack.pop();
-        if (openElementName !== elementName) {
+        if (this.elementStack.pop() !== tagName) {
           throw this.error("malformed SVG output.");
         }
         this.stepStack.pop();
@@ -441,22 +445,28 @@ class SvgSafetyScanner {
         continue;
       }
 
-      const elementName = localName(tag.name);
+      const parentName = this.elementStack[this.elementStack.length - 1];
       const inForeignObject = this.foreignObjectDepth > 0;
       if (!this.sawRoot) {
         this.sawRoot = true;
         if (elementName !== "svg") {
           throw this.error("non-SVG output.");
         }
-        if (!tag.selfClosing) {
-          this.elementStack.push(elementName);
-          this.rootDepth = this.elementStack.length;
-        } else {
-          this.rootClosedAt = tag.end;
-        }
-      } else if (!tag.selfClosing) {
-        this.elementStack.push(elementName);
+        this.canSkipCdata = tagName === "svg";
+      }
+      if (
+        this.canSkipCdata &&
+        (inForeignObject || SVG_HTML_INTEGRATION_POINTS.has(parentName ?? "") ||
+          (tag.selfClosing && SVG_HTML_INTEGRATION_POINTS.has(tagName)))
+      ) {
+        // HTML can keep label elements open beyond the scanner's matching end tags.
+        this.canSkipCdata = false;
+      }
+      if (!tag.selfClosing) {
+        this.elementStack.push(tagName);
         this.rootDepth = this.elementStack.length;
+      } else if (this.rootDepth === 0) {
+        this.rootClosedAt = tag.end;
       }
       this.assertSafeElementName(elementName, inForeignObject);
       this.assertSafeAttributes(
@@ -502,12 +512,14 @@ class SvgSafetyScanner {
         if (styleEnd < 0) {
           throw this.error("malformed SVG output.");
         }
-        // Check the XML boundary before CSS normalization can discard source text.
-        const closingPrefix = "</style";
-        const afterName = this.source[styleEnd + closingPrefix.length] ?? "";
+        // Qualified names must match as written. Unprefixed HTML names ignore ASCII case.
+        const closingPrefix = `</${tag.name}`;
+        const matchesClosingPrefix = tag.name.includes(":")
+          ? this.source.startsWith(closingPrefix, styleEnd)
+          : matchesAsciiCaseInsensitive(this.source, styleEnd, closingPrefix.toLowerCase());
         if (
-          !matchesAsciiCaseInsensitive(this.source, styleEnd, closingPrefix) ||
-          (afterName !== ">" && !isWhitespace(afterName))
+          !matchesClosingPrefix ||
+          this.source[skipWhitespace(this.source, styleEnd + closingPrefix.length)] !== ">"
         ) {
           throw this.error("SVG style must contain text only.");
         }
@@ -549,16 +561,20 @@ class SvgSafetyScanner {
       }
 
       if (this.source.startsWith("<!--", start)) {
-        this.cursor = this.consumeUntil(start + 4, "-->");
+        this.cursor = this.consumeComment(start);
         continue;
       }
       if (this.source.startsWith("<?", start)) {
-        this.cursor = this.consumeUntil(start + 2, "?>");
-        continue;
+        throw this.error("SVG with unsupported processing instructions.");
       }
       if (this.source.startsWith("<![CDATA[", start)) {
         if (inStep) throw this.error("SVG with an invalid Step animation contract.");
-        this.cursor = this.consumeUntil(start + 9, "]]>");
+        if (!this.canSkipCdata || this.rootDepth === 0) {
+          throw this.error("SVG with CDATA outside unambiguous SVG content.");
+        }
+        const end = this.source.indexOf("]]>", start + 9);
+        if (end < 0) throw this.error("malformed SVG output.");
+        this.cursor = end + 3;
         continue;
       }
       if (this.source.startsWith("<!", start)) {
@@ -579,13 +595,13 @@ class SvgSafetyScanner {
       cursor += 1;
     }
 
-    cursor = skipWhitespace(this.source, cursor);
     const nameStart = cursor;
     while (cursor < this.source.length && !isNameTerminator(this.source[cursor] ?? "")) {
       cursor += 1;
     }
     const name = this.source.slice(nameStart, cursor);
-    if (!name) {
+    // Admit names that both the HTML tokenizer and XML qualified-name grammar recognize.
+    if (!SVG_TAG_NAME.test(name)) {
       throw this.error("malformed SVG output.");
     }
 
@@ -1018,19 +1034,25 @@ class SvgSafetyScanner {
         return;
       }
       if (this.source.startsWith("<!--", cursor)) {
-        cursor = this.consumeUntil(cursor + 4, "-->");
+        cursor = this.consumeComment(cursor);
         continue;
       }
       throw this.error("malformed SVG output.");
     }
   }
 
-  private consumeUntil(start: number, terminator: string): number {
-    const end = this.source.indexOf(terminator, start);
-    if (end < 0) {
-      throw this.error("malformed SVG output.");
+  private consumeComment(start: number): number {
+    const body = start + 4;
+    // Admit the comment grammar shared by XML and HTML before skipping its contents.
+    const end = this.source.indexOf("--", body);
+    if (
+      this.source[body] === ">" ||
+      this.source.startsWith("->", body) ||
+      end < 0 || this.source[end + 2] !== ">"
+    ) {
+      throw this.error("SVG with malformed comments.");
     }
-    return end + terminator.length;
+    return end + 3;
   }
 
   private error(suffix: string): Error {
@@ -2079,9 +2101,8 @@ function utf8LengthAtMost(value: string, limit: number): boolean {
 }
 
 function localName(name: string): string {
-  const lower = name.toLowerCase();
-  const separator = lower.lastIndexOf(":");
-  return separator >= 0 ? lower.slice(separator + 1) : lower;
+  const separator = name.lastIndexOf(":");
+  return separator >= 0 ? name.slice(separator + 1) : name;
 }
 
 function matchesAsciiCaseInsensitive(

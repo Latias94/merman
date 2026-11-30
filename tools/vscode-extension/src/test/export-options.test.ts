@@ -77,12 +77,12 @@ describe("export options", () => {
     const { args, env } = pngClipboardLaunch("darwin", imagePath);
     const script = args[1] ?? "";
 
-    assert.deepEqual(args, ["-e", script, imagePath]);
+    assert.deepEqual(args, ["-e", script, "--", imagePath]);
     assert.match(script, /^on run argv\b/);
     assert.match(script, /item 1 of argv/);
     assert.match(script, /«class PNGf»/);
     assert.ok(!script.includes(imagePath));
-    assert.deepEqual(pngClipboardLaunch("darwin", otherPath).args, ["-e", script, otherPath]);
+    assert.deepEqual(pngClipboardLaunch("darwin", otherPath).args, ["-e", script, "--", otherPath]);
     assert.equal(env, undefined);
   });
 
@@ -104,7 +104,7 @@ describe("export options", () => {
     assert.ok(process.env.MERMAN_PNG_CLIPBOARD_PATH === parentPath);
   });
 
-  it("registers the analysis resource limits as restricted workspace overrides", () => {
+  it("registers analysis and theme file settings as restricted workspace overrides", () => {
     const manifestPath = path.resolve(__dirname, "../../package.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
       capabilities: {
@@ -122,12 +122,14 @@ describe("export options", () => {
     for (const key of [
       "merman.analysis.resources.limits.max_document_diagrams",
       "merman.analysis.resources.limits.max_source_bytes",
+      "merman.analysis.site_config",
+      "merman.preview.themeFile",
     ]) {
       assert.ok(restrictedConfigurations.includes(key), key);
       const group = manifest.contributes.configuration.find(({ properties }) => key in properties);
       const setting = group?.properties[key];
       assert.equal(setting?.scope, "window", key);
-      assert.notEqual(setting?.restricted, false, key);
+      assert.equal(setting?.restricted, true, key);
     }
   });
 });
