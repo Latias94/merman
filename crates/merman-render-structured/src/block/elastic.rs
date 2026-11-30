@@ -183,7 +183,16 @@ struct Scope {
     rows: Vec<Row>,
     row_room: Vec<f64>,
     column_end: f64,
+    column_width: f64,
     top_inset: f64,
+}
+
+fn spanned_width(span: f64, unit: f64, padding: f64) -> f64 {
+    if span > 0.0 {
+        span * unit + (span - 1.0) * padding
+    } else {
+        0.0
+    }
 }
 
 impl Scope {
