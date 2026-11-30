@@ -250,6 +250,22 @@ fn frontmatter_config_edit_cancellable(
     else {
         return Ok(None);
     };
+    if let Some(authored_config) = order
+        .frontmatter
+        .as_ref()
+        .and_then(|fields| fields.value.get("config"))
+        .and_then(Value::as_object)
+    {
+        for (index, key) in authored_config.keys().enumerate() {
+            if index.is_multiple_of(128) {
+                cancellation.checkpoint()?;
+            }
+            if config.get(key).is_none() {
+                // A whole-frontmatter rewrite must preserve existing source configuration keys.
+                return Ok(None);
+            }
+        }
+    }
     let config = OrderedYaml::config(&config, &order);
     let new_fields = FrontmatterYaml {
         existing: None,
@@ -915,7 +931,7 @@ mod tests {
             serde_json::json!({ "value": "\u{a0}42" })
         );
         let source = concat!(
-            "---\nconfig:\n  custom:\n    authored:\n",
+            "---\nconfig:\n  flowchart:\n    authored:\n",
             "      quoted_true: 'true'\n",
             "      quoted_null: 'null'\n",
             "      quoted_number: '001'\n",
@@ -928,7 +944,7 @@ mod tests {
         );
         let source_map = SourceMap::new(source);
         let config = serde_json::json!({
-            "custom": { "authored": {
+            "flowchart": { "authored": {
                 "quoted_true": "true",
                 "quoted_null": "null",
                 "quoted_number": "001",
@@ -1266,6 +1282,17 @@ mod tests {
         let source_map = SourceMap::new(source);
 
         assert!(migration_fix(source, &source_map).is_none());
+    }
+
+    #[test]
+    fn init_directive_migration_preserves_source_excluded_from_config_admission() {
+        let source = "---\nconfig:\n  custom: keep\n---\n%%{ init: {theme: 'dark'} }%%\nflowchart TD\nA-->B\n";
+        let metadata = crate::test_support::capture_source_metadata(source).unwrap();
+        assert_eq!(
+            metadata.config.as_value(),
+            &serde_json::json!({"theme": "dark"})
+        );
+        assert!(migration_fix(source, &SourceMap::new(source)).is_none());
     }
 
     #[test]

@@ -46,6 +46,7 @@ pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_controll
     Ok(preprocess_source_capture_controlled(
         input,
         &registry_detector(registry),
+        &|key| registry.has_custom_id(key),
         diagram_type,
         directive_recovery,
         #[cfg(feature = "editor-facts")]
@@ -66,6 +67,7 @@ pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_evidence
     preprocess_source_capture_controlled(
         input,
         &registry_detector(registry),
+        &|key| registry.has_custom_id(key),
         diagram_type,
         directive_recovery,
         SourceConfigCaptureMode::Collect,

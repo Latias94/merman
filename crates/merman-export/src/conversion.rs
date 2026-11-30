@@ -10,6 +10,9 @@ use crate::{PdfFilterImageLimit, PdfFilterImagePlan};
 #[cfg(feature = "pdf")]
 const KRILLA_MAX_FILTER_SIDE_PX: f64 = 5000.0;
 
+// Both GIF backends retain gif's 50,000,000-byte limit for one RGBA frame.
+const MAX_GIF_FRAME_PIXELS: u64 = 50_000_000 / 4;
+
 pub(super) fn plan_svg_conversion(
     tree: &usvg::Tree,
     limits: SvgConversionLimits,
@@ -594,6 +597,16 @@ fn plan_embedded_images_in_group(
                                 max,
                             });
                         }
+                        if let usvg::ImageKind::GIF(data) = image.kind() {
+                            let frame_pixels = gif_first_frame_pixels(data, control)?;
+                            if frame_pixels > MAX_GIF_FRAME_PIXELS {
+                                return Err(ExportError::EmbeddedImageLimit {
+                                    limit_name: "max_pixels_per_image",
+                                    actual: frame_pixels,
+                                    max: MAX_GIF_FRAME_PIXELS,
+                                });
+                            }
+                        }
                     }
                 },
                 _ => {}
@@ -630,6 +643,53 @@ fn intrinsic_image_pixels(size: usvg::Size) -> Result<u64> {
     Ok((width as u64).saturating_mul(height as u64))
 }
 
+fn gif_first_frame_pixels(data: &[u8], control: &OperationControl) -> Result<u64> {
+    let (header, mut rest) = data
+        .split_first_chunk::<13>()
+        .ok_or(ExportError::SvgParse)?;
+    if !matches!(&header[..6], b"GIF87a" | b"GIF89a") {
+        return Err(ExportError::SvgParse);
+    }
+    let canvas_width = u32::from(u16::from_le_bytes([header[6], header[7]]));
+    let canvas_height = u32::from(u16::from_le_bytes([header[8], header[9]]));
+    let packed = header[10];
+    if packed & 0x80 != 0 {
+        let palette_bytes = 3_usize << ((packed & 0x07) + 1);
+        rest = rest.get(palette_bytes..).ok_or(ExportError::SvgParse)?;
+    }
+
+    // Only the first image descriptor is needed to bound the still image decoded by the codecs.
+    let frame = loop {
+        export_checkpoint(control)?;
+        match rest {
+            [0x2c, descriptor @ ..] => {
+                break descriptor.first_chunk::<9>().ok_or(ExportError::SvgParse)?;
+            }
+            [0x21, _, sub_blocks @ ..] => {
+                rest = sub_blocks;
+                loop {
+                    export_checkpoint(control)?;
+                    let (&len, tail) = rest.split_first().ok_or(ExportError::SvgParse)?;
+                    rest = tail.get(usize::from(len)..).ok_or(ExportError::SvgParse)?;
+                    if len == 0 {
+                        break;
+                    }
+                }
+            }
+            _ => return Err(ExportError::SvgParse),
+        }
+    };
+
+    let left = u32::from(u16::from_le_bytes([frame[0], frame[1]]));
+    let top = u32::from(u16::from_le_bytes([frame[2], frame[3]]));
+    let width = u32::from(u16::from_le_bytes([frame[4], frame[5]]));
+    let height = u32::from(u16::from_le_bytes([frame[6], frame[7]]));
+    if width == 0 || height == 0 || left + width > canvas_width || top + height > canvas_height {
+        return Err(ExportError::SvgParse);
+    }
+    Ok(u64::from(width) * u64::from(height))
+}
+
 pub(super) fn validate_embedded_image_limit(limit: EmbeddedImageLimit) -> Result<()> {
     if limit.max_bytes_per_image == Some(0)
         || limit.max_total_bytes == Some(0)
@@ -641,4 +701,94 @@ pub(super) fn validate_embedded_image_limit(limit: EmbeddedImageLimit) -> Result
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+
+    // A red 1x1 frame at (2, 1) in a 3x2 canvas, preceded by a standard GIF comment.
+    const TINY_GIF: &[u8] = b"GIF89a\x03\x00\x02\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00\
+        \x21\xfe\x04gif,\x00\x2c\x02\x00\x01\x00\x01\x00\x01\x00\x00\
+        \x02\x02\x44\x01\x00\x3b";
+
+    fn tiny_gif_svg() -> String {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(TINY_GIF);
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="6" height="2">
+                <image width="3" height="2" href="data:image/gif;base64,{encoded}"/>
+                <image x="3" width="3" height="2" href="data:image/gif;base64,{encoded}"/>
+            </svg>"#
+        )
+    }
+
+    #[test]
+    fn gif_preflight_checks_first_frame_and_charges_canvas_pixels() {
+        let control = OperationControl::new();
+        assert_eq!(gif_first_frame_pixels(TINY_GIF, &control).unwrap(), 1);
+        let tree = usvg::Tree::from_str(&tiny_gif_svg(), &usvg::Options::default()).unwrap();
+        let data = EmbeddedDataPlan::default();
+        let exact = EmbeddedImageLimit::new(None, None, Some(6), Some(12));
+        let plan = plan_embedded_images(&tree, exact, data, &control).unwrap();
+        assert_eq!(plan.raster_images, 2);
+        assert_eq!(plan.largest_raster_pixels, 6);
+        assert_eq!(plan.total_pixels, 12);
+
+        for (limit, limit_name, actual, max) in [
+            (
+                EmbeddedImageLimit::new(None, None, Some(5), None),
+                "max_pixels_per_image",
+                6,
+                5,
+            ),
+            (
+                EmbeddedImageLimit::new(None, None, Some(6), Some(11)),
+                "max_total_pixels",
+                12,
+                11,
+            ),
+        ] {
+            let error = plan_embedded_images(&tree, limit, data, &control).unwrap_err();
+            assert!(matches!(
+                error,
+                ExportError::EmbeddedImageLimit {
+                    limit_name: name,
+                    actual: seen,
+                    max: ceiling,
+                } if (name, seen, ceiling) == (limit_name, actual, max)
+            ));
+        }
+    }
+
+    #[cfg(any(feature = "png", feature = "jpeg"))]
+    #[test]
+    fn gif_raster_preserves_the_first_frame_color() {
+        let tree = usvg::Tree::from_str(&tiny_gif_svg(), &usvg::Options::default()).unwrap();
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(6, 2).unwrap();
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::identity(),
+            &mut pixmap.as_mut(),
+        );
+        assert!(
+            pixmap
+                .data()
+                .chunks_exact(4)
+                .any(|pixel| matches!(pixel, [255, 0, 0, 255]))
+        );
+    }
+
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn gif_pdf_metadata_matches_first_frame_samples() {
+        let image = krilla::image::Image::from_gif(TINY_GIF.into(), false).unwrap();
+        assert_eq!(image.size(), (1, 1));
+
+        let session = merman_render::environment::RenderEnvironment::deterministic()
+            .begin_session()
+            .unwrap();
+        let svg = merman_render::svg::finalize_resvg_svg(&tiny_gif_svg(), &session).unwrap();
+        assert!(crate::svg_to_pdf(&svg).unwrap().starts_with(b"%PDF-"));
+    }
 }

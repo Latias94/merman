@@ -219,6 +219,7 @@ pub(crate) fn preprocess_builtin_semantic_with_directive_recovery_controlled(
     Ok(preprocess_source_capture_controlled(
         input,
         &detector,
+        &|_| false,
         diagram_type,
         directive_recovery,
         #[cfg(feature = "editor-facts")]
@@ -241,6 +242,7 @@ pub(crate) fn preprocess_builtin_semantic_with_evidence_controlled(
     preprocess_source_capture_controlled(
         input,
         &detector,
+        &|_| false,
         diagram_type,
         DirectiveRecoveryMode::RecoverLine,
         if editor_demand.captures_rich() {
@@ -255,6 +257,7 @@ pub(crate) fn preprocess_builtin_semantic_with_evidence_controlled(
 fn preprocess_source_capture_controlled(
     input: &str,
     detector: &DiagramTypeDetector<'_>,
+    admits_extension: &dyn Fn(&str) -> bool,
     diagram_type: Option<&str>,
     directive_recovery: DirectiveRecoveryMode,
     #[cfg(feature = "editor-facts")] capture_mode: SourceConfigCaptureMode,
@@ -293,6 +296,7 @@ fn preprocess_source_capture_controlled(
     }
     let frontmatter = process_frontmatter_controlled(
         source.text(),
+        &|key| diagram_type == Some(key) || admits_extension(key),
         #[cfg(feature = "editor-facts")]
         capture_mode,
         control,

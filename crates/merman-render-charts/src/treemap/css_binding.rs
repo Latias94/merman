@@ -5,7 +5,7 @@ use merman_render_core::{
         config_css_number_or_string, config_string,
         config_theme_font_size_css_or_root_number_px_opt, selected_config_string,
     },
-    mermaid_style::visit_style_declaration_boundaries,
+    mermaid_style::{is_safe_css_interpolation_value, visit_style_declaration_boundaries},
     svg_css::PreparedCommonCss,
 };
 
@@ -39,34 +39,46 @@ impl TreemapCssBinding {
     ) -> Result<Self> {
         let root_font_size_px =
             config_theme_font_size_css_or_root_number_px_opt(config).unwrap_or(16.0);
-        let optional_color = |key: &str| config_string(config, &["themeVariables", key]);
+        let css_string = |path: &[&str]| {
+            config_string(config, path).filter(|value| is_safe_css_interpolation_value(value))
+        };
+        let optional_color = |key: &str| css_string(&["themeVariables", key]);
         let color =
             |key: &str, fallback: &str| optional_color(key).unwrap_or_else(|| fallback.to_owned());
         let style_option = |key: &str, fallback: &str| {
-            config_css_number_or_string(config, &["themeVariables", "treemap", key])
-                .or_else(|| config_css_number_or_string(config, &["treemap", key]))
+            let value_at = |path: &[&str]| {
+                config_css_number_or_string(config, path)
+                    .filter(|value| is_safe_css_interpolation_value(value))
+            };
+            value_at(&["themeVariables", "treemap", key])
+                .or_else(|| value_at(&["treemap", key]))
                 .unwrap_or_else(|| fallback.to_owned())
         };
 
         let text_color = color("textColor", "#333");
-        let title_color = selected_config_string(
-            config,
+        let selected_color = |paths: &[&'static str], fallback: &str| {
+            paths
+                .iter()
+                .find_map(|path| {
+                    selected_config_string(config, std::slice::from_ref(path))
+                        .map(|(_, value)| value)
+                        .filter(|value| is_safe_css_interpolation_value(value))
+                })
+                .unwrap_or(fallback)
+                .to_owned()
+        };
+        let title_color = selected_color(
             &[
                 "themeVariables.treemap.titleColor",
                 "treemap.titleColor",
                 "themeVariables.titleColor",
                 "themeVariables.textColor",
             ],
+            &text_color,
         );
-        let title_color =
-            title_color.map_or_else(|| text_color.clone(), |(_, value)| value.to_owned());
         let raw_theme_name =
             config_string(config, &["theme"]).unwrap_or_else(|| "default".to_owned());
         let theme_name = raw_theme_name.trim().to_ascii_lowercase();
-        let selected_color = |paths: &[&'static str], fallback: &str| {
-            selected_config_string(config, paths)
-                .map_or_else(|| fallback.to_owned(), |(_, value)| value.to_owned())
-        };
         let label_text_color = color("labelTextColor", "black");
         let label_text_is_calculated = label_text_color.trim() == "calculated";
         let scale_label_color = selected_color(
@@ -119,11 +131,11 @@ impl TreemapCssBinding {
             ),
             root_font_size_px,
             title_color,
-            label_color: config_string(config, &["themeVariables", "treemap", "labelColor"])
-                .or_else(|| config_string(config, &["treemap", "labelColor"]))
+            label_color: css_string(&["themeVariables", "treemap", "labelColor"])
+                .or_else(|| css_string(&["treemap", "labelColor"]))
                 .unwrap_or_else(|| text_color.clone()),
-            value_color: config_string(config, &["themeVariables", "treemap", "valueColor"])
-                .or_else(|| config_string(config, &["treemap", "valueColor"]))
+            value_color: css_string(&["themeVariables", "treemap", "valueColor"])
+                .or_else(|| css_string(&["treemap", "valueColor"]))
                 .unwrap_or_else(|| text_color.clone()),
             section_stroke_color: style_option("sectionStrokeColor", "black"),
             section_stroke_width: style_option("sectionStrokeWidth", "1"),

@@ -1,5 +1,5 @@
 use indexmap::IndexMap;
-use merman_markup::{sanitize::sanitize_text, url::format_url};
+use merman_markup::{sanitize::sanitize_text_controlled, url::format_url_with_checkpoints};
 use merman_model::warnings::{DiagramWarningFact, FLOWCHART_UNKNOWN_STYLE_TARGET_WARNING_RULE_ID};
 use merman_model::{OperationControl, OperationControlResult, config::MermaidConfig};
 use std::borrow::Cow;
@@ -143,8 +143,8 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                             self.control.checkpoint()?;
                         }
                         if let Some(tt) = &c.tooltip {
-                            self.tooltips
-                                .insert(id.clone(), sanitize_text(tt, self.config));
+                            let tooltip = sanitize_text_controlled(tt, self.config, self.control)?;
+                            self.tooltips.insert(id.clone(), tooltip);
                         }
                         if let Some(style) = vertex_css.get_mut(id).and_then(Option::as_mut) {
                             style.classes.push("clickable".to_string());
@@ -162,7 +162,10 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                                 if seen_vertex_ids.contains(id)
                                     && let Some(&idx) = self.node_index.get(id)
                                 {
-                                    self.nodes[idx].link = format_url(href, self.config);
+                                    self.nodes[idx].link =
+                                        format_url_with_checkpoints(href, self.config, || {
+                                            self.control.checkpoint()
+                                        })?;
                                     self.nodes[idx].link_target = target.clone();
                                 }
                             }

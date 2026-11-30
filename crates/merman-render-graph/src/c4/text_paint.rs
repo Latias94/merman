@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use merman_model::config::MermaidThemeId;
 use merman_model::families::c4::C4DiagramModel;
 use merman_model::presentation::PresentationConfig;
+use merman_render_core::mermaid_style::is_safe_css_interpolation_value;
+#[cfg(feature = "layout-shoal")]
 use merman_render_core::theme_svg::edge_label_background::{adaptive_text_ink, literal_fill};
 
 use super::C4DiagramLayout;
@@ -52,13 +54,14 @@ impl C4TextPaintPlan {
         let view = super::C4ConfigView::new(config.as_value());
         let native = typography.native_style().is_some();
         let config_color = |path: &str| {
-            config
-                .get_str(path)
-                .filter(|_| !native || config.explicit_config_owns_path(path))
+            config.get_str(path).filter(|value| {
+                (!native || config.explicit_config_owns_path(path))
+                    && is_safe_css_interpolation_value(value)
+            })
         };
         #[cfg(feature = "layout-shoal")]
         let owns_color =
-            |path| config.explicit_config_owns_path(path) && config.get_str(path).is_some();
+            |path| config.explicit_config_owns_path(path) && config_color(path).is_some();
         let dark_shoal = uses_shoal
             && !native
             && config
@@ -67,7 +70,9 @@ impl C4TextPaintPlan {
                 .is_some_and(MermaidThemeId::is_dark);
         let dark_color = |path| {
             if dark_shoal {
-                config.get_str(path)
+                config
+                    .get_str(path)
+                    .filter(|value| is_safe_css_interpolation_value(value))
             } else {
                 None
             }
@@ -94,14 +99,21 @@ impl C4TextPaintPlan {
                     message: format!("c4: missing prepared element style {}", shape.type_c4_shape),
                 })?;
             let text_path = format!("c4.{}_font_color", shape.type_c4_shape);
-            let background = source.bg_color.as_deref().unwrap_or(&defaults.background);
-            let text = source
+            let background = source
+                .bg_color
+                .as_deref()
+                .filter(|value| is_safe_css_interpolation_value(value))
+                .unwrap_or(&defaults.background);
+            let source_text = source
                 .font_color
                 .as_deref()
-                .or_else(|| config_color(&text_path));
-            let authored_text = source.font_color.is_some()
+                .filter(|value| is_safe_css_interpolation_value(value));
+            let text = source_text.or_else(|| config_color(&text_path));
+            #[cfg(feature = "layout-shoal")]
+            let authored_text = source_text.is_some()
                 || text.is_some() && config.explicit_config_owns_path(&text_path);
             let text = text.unwrap_or(&defaults.text);
+            #[cfg(feature = "layout-shoal")]
             let text = if uses_shoal
                 && !authored_text
                 && let (Some(backdrop), Some(ink)) = (literal_fill(background), literal_fill(text))
@@ -115,6 +127,7 @@ impl C4TextPaintPlan {
                 border: source
                     .border_color
                     .as_deref()
+                    .filter(|value| is_safe_css_interpolation_value(value))
                     .unwrap_or(&defaults.border)
                     .to_owned(),
                 text: text.to_owned(),
@@ -145,8 +158,14 @@ impl C4TextPaintPlan {
                     model.rels.get(index)
                 };
                 C4RelationPaintOverride {
-                    text: source.and_then(|source| source.text_color.clone()),
-                    line: source.and_then(|source| source.line_color.clone()),
+                    text: source
+                        .and_then(|source| source.text_color.as_deref())
+                        .filter(|value| is_safe_css_interpolation_value(value))
+                        .map(str::to_owned),
+                    line: source
+                        .and_then(|source| source.line_color.as_deref())
+                        .filter(|value| is_safe_css_interpolation_value(value))
+                        .map(str::to_owned),
                 }
             })
             .collect();
@@ -163,6 +182,7 @@ impl C4TextPaintPlan {
                     source_boundaries
                         .get(boundary.alias.as_str())
                         .and_then(|boundary| boundary.font_color.as_deref())
+                        .filter(|value| is_safe_css_interpolation_value(value))
                         .or_else(|| config_color("c4.boundary_font_color"))
                         .or(dark_text)
                         .unwrap_or_else(|| {

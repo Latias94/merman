@@ -120,6 +120,12 @@ impl DetectorRegistry {
         Arc::make_mut(&mut self.detectors).push(DetectorEntry::Scoped { id, detector });
     }
 
+    pub(crate) fn has_custom_id(&self, id: &str) -> bool {
+        self.detectors
+            .iter()
+            .any(|entry| !matches!(entry, DetectorEntry::Builtin(_)) && entry.id() == id)
+    }
+
     /// Detects a Mermaid diagram type after stripping front-matter, directives, and comments.
     pub fn detect_type(
         &self,

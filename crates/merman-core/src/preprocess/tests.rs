@@ -27,6 +27,7 @@ fn init_rewrite_uses_first_detector_namespace_without_scanning_the_diagram_tail(
     let capture = preprocess_source_capture_controlled(
         source,
         &detector,
+        &|_| false,
         Some("flowchart"),
         DirectiveRecoveryMode::Strict,
         SourceConfigCaptureMode::Collect,
@@ -93,6 +94,7 @@ fn frontmatter_collection_text_preserves_source_order() {
     assert_fields(
         process_frontmatter_controlled(
             &source,
+            &|_| false,
             #[cfg(feature = "editor-facts")]
             SourceConfigCaptureMode::Omit,
             &control,
@@ -101,9 +103,13 @@ fn frontmatter_collection_text_preserves_source_order() {
     );
     #[cfg(feature = "editor-facts")]
     {
-        let captured =
-            process_frontmatter_controlled(&source, SourceConfigCaptureMode::Collect, &control)
-                .unwrap();
+        let captured = process_frontmatter_controlled(
+            &source,
+            &|_| false,
+            SourceConfigCaptureMode::Collect,
+            &control,
+        )
+        .unwrap();
         assert!(captured.keys.is_empty());
         assert_fields(captured);
     }
@@ -406,6 +412,7 @@ fn captured_detection_panic_does_not_swallow_cancellation() {
     let result = preprocess_source_capture_controlled(
         "%%{init: {config: {htmlLabels: false}}}%%\nflowchart TD\nA-->B",
         &detector,
+        &|_| false,
         None,
         DirectiveRecoveryMode::Strict,
         SourceConfigCaptureMode::Collect,
@@ -726,6 +733,7 @@ fn capture_source_config(input: &str) -> PreprocessCaptureOutcome {
     preprocess_source_capture_controlled(
         input,
         &detector,
+        &|_| false,
         Some("flowchart-v2"),
         DirectiveRecoveryMode::RecoverLine,
         SourceConfigCaptureMode::Collect,

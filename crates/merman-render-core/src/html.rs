@@ -182,6 +182,31 @@ mod tests {
     }
 
     #[test]
+    fn configured_sanitizer_lists_charge_work_before_parsing_the_fragment() {
+        let config = merman_model::MermaidConfig::from_value(serde_json::json!({
+            "securityLevel": "loose",
+            "dompurifyConfig": { "ADD_TAGS": ["strong", "em"] },
+        }));
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 2)
+            .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        let parse_work = Cell::new(0);
+        let sink = HtmlSanitizeSink::new(4096, &meter, &parse_work, OperationPhase::Emit);
+        let result = merman_markup::sanitize::sanitize_xhtml_with_sink(
+            "<strong>label</strong>",
+            &config,
+            &sink,
+        );
+        assert!(matches!(
+            resolve_svg_fragment(result, &meter),
+            Err(crate::Error::ResourceLimitExceeded(error)) if error.limit == "max_layout_work_units"
+        ));
+        assert_eq!(meter.used(), 1);
+        assert_eq!(meter.projected_svg_bytes(), 0);
+    }
+
+    #[test]
     fn html5_ancestor_scans_obey_the_operation_work_budget() {
         for phase in [
             OperationPhase::Semantic,

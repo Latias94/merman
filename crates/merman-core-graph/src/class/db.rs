@@ -1,13 +1,17 @@
 use super::ast::{Action, RelationData};
 use indexmap::IndexMap;
-use merman_markup::{sanitize::sanitize_text, style, url::format_url};
-use merman_model::MermaidConfig;
+use merman_markup::{
+    sanitize::{sanitize_text, sanitize_text_controlled},
+    style,
+    url::format_url_with_checkpoints,
+};
 use merman_model::families::class::{
     self as class_typed, LINE_DOTTED, LINE_SOLID, MERMAID_DOM_ID_PREFIX, REL_AGGREGATION,
     REL_COMPOSITION, REL_DEPENDENCY, REL_EXTENSION, REL_LOLLIPOP, REL_NONE,
 };
 use merman_model::text::{GenericTypesPlan, is_ecmascript_whitespace, parse_generic_types};
 use merman_model::warnings::{CLASS_IGNORED_STATEMENT_WARNING_RULE_ID, DiagramWarningFact};
+use merman_model::{MermaidConfig, OperationControl, OperationControlResult};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -562,17 +566,29 @@ impl<'a> ClassDb<'a> {
         }
     }
 
-    fn set_tooltip(&mut self, ids: &str, tooltip: &str) {
+    fn set_tooltip(
+        &mut self,
+        ids: &str,
+        tooltip: &str,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
         for id in ids.split(',') {
             let (class_name, _) = self.split_class_name_and_type(id);
             if let Some(c) = self.classes.get_mut(&class_name) {
                 c.relation_endpoint_facade_candidate = false;
-                c.tooltip = Some(sanitize_text(tooltip, self.config));
+                c.tooltip = Some(sanitize_text_controlled(tooltip, self.config, control)?);
             }
         }
+        Ok(())
     }
 
-    fn set_link(&mut self, ids: &str, url: &str, target: Option<String>) {
+    fn set_link(
+        &mut self,
+        ids: &str,
+        url: &str,
+        target: Option<String>,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
         for id in ids.split(',') {
             let (class_name, _) = if id.as_bytes().first().is_some_and(u8::is_ascii_digit) {
                 self.split_class_name_and_type(&format!("{MERMAID_DOM_ID_PREFIX}{id}"))
@@ -581,12 +597,12 @@ impl<'a> ClassDb<'a> {
             };
             if let Some(c) = self.classes.get_mut(&class_name) {
                 c.relation_endpoint_facade_candidate = false;
-                c.link = format_url(url, self.config);
+                c.link = format_url_with_checkpoints(url, self.config, || control.checkpoint())?;
 
                 let final_target = if self.security_level == Some("sandbox") {
                     "_top".to_string()
                 } else if let Some(target) = target.as_deref() {
-                    sanitize_text(target, self.config)
+                    sanitize_text_controlled(target, self.config, control)?
                 } else {
                     "_blank".to_string()
                 };
@@ -594,6 +610,7 @@ impl<'a> ClassDb<'a> {
             }
         }
         self.set_css_class(ids, "clickable", None);
+        Ok(())
     }
 
     fn set_click_event(&mut self, ids: &str, function: &str, args: Option<String>) {
@@ -961,8 +978,9 @@ impl<'a> ClassDb<'a> {
         &mut self,
         action: Action,
         warning_facts: Option<&mut Vec<DiagramWarningFact>>,
-    ) -> std::result::Result<(), String> {
-        match action {
+        control: &OperationControl,
+    ) -> OperationControlResult<Result<(), String>> {
+        Ok(match action {
             Action::SetDirection(d) => {
                 self.set_direction(&d);
                 Ok(())
@@ -1018,11 +1036,11 @@ impl<'a> ClassDb<'a> {
                 Ok(())
             }
             Action::SetLink { id, url, target } => {
-                self.set_link(&id, &url, target);
+                self.set_link(&id, &url, target, control)?;
                 Ok(())
             }
             Action::SetTooltip { id, tooltip } => {
-                self.set_tooltip(&id, &tooltip);
+                self.set_tooltip(&id, &tooltip, control)?;
                 Ok(())
             }
             Action::SetClickEvent { id, function, args } => {
@@ -1073,7 +1091,7 @@ impl<'a> ClassDb<'a> {
                 }
                 Ok(())
             }
-        }
+        })
     }
 
     fn rebuild_namespace_memberships(&mut self) {

@@ -110,7 +110,7 @@ impl ClassSyntax {
             if index % 128 == 0 {
                 control.checkpoint()?;
             }
-            if let Err(message) = db.apply(action, warning_facts.as_deref_mut()) {
+            if let Err(message) = db.apply(action, warning_facts.as_deref_mut(), control)? {
                 return Ok(Err(ClassModelError::Db(message)));
             }
         }

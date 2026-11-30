@@ -6,21 +6,33 @@
 
 use crate::{OperationControl, OperationControlResult};
 use cssparser::{BasicParseErrorKind, ParseError, Parser, Token};
+use merman_model::text::is_xml_1_0_char;
 use serde_json::Value;
 
+#[derive(Clone, Copy)]
+enum ConfigLocation<'a> {
+    Root,
+    Section(&'a str),
+    Nested,
+}
+
 pub(super) fn filter(value: &mut Value, control: &OperationControl) -> OperationControlResult<()> {
-    let mut stack = vec![(value, false)];
-    while let Some((current, presentation)) = stack.pop() {
+    let mut stack = vec![(value, false, ConfigLocation::Root)];
+    while let Some((current, presentation, location)) = stack.pop() {
         control.checkpoint()?;
         match current {
             Value::Object(map) => {
+                let admits_css_values = |key: &str| {
+                    presentation
+                        || is_presentation_field(key)
+                        || is_family_paint_field(location, key)
+                };
                 let rejected = map
                     .iter()
                     .filter(|(key, child)| {
                         child.as_str().is_some_and(|value| {
                             rejects_source_string(value)
-                                || ((presentation || is_presentation_field(key))
-                                    && !is_css_value(value))
+                                || (admits_css_values(key) && !is_css_value(value))
                         })
                     })
                     .map(|(key, _)| key.clone())
@@ -31,7 +43,13 @@ pub(super) fn filter(value: &mut Value, control: &OperationControl) -> Operation
                     }
                 }
                 for (key, child) in map.iter_mut() {
-                    stack.push((child, presentation || is_presentation_field(key)));
+                    let child_location = match location {
+                        ConfigLocation::Root => ConfigLocation::Section(key),
+                        ConfigLocation::Section(_) | ConfigLocation::Nested => {
+                            ConfigLocation::Nested
+                        }
+                    };
+                    stack.push((child, admits_css_values(key), child_location));
                 }
             }
             Value::Array(items) => {
@@ -43,7 +61,7 @@ pub(super) fn filter(value: &mut Value, control: &OperationControl) -> Operation
                     }) {
                         *child = Value::Null;
                     } else {
-                        stack.push((child, presentation));
+                        stack.push((child, presentation, ConfigLocation::Nested));
                     }
                 }
             }
@@ -71,9 +89,37 @@ pub(crate) fn is_presentation_field(key: &str) -> bool {
         .any(|suffix| key.ends_with(suffix))
 }
 
+fn is_family_paint_field(location: ConfigLocation<'_>, key: &str) -> bool {
+    match location {
+        ConfigLocation::Section("radar") => matches!(key, "axisColor" | "graticuleColor"),
+        ConfigLocation::Section("treemap") => matches!(
+            key,
+            "titleColor"
+                | "labelColor"
+                | "valueColor"
+                | "sectionStrokeColor"
+                | "sectionStrokeWidth"
+                | "sectionFillColor"
+                | "leafStrokeColor"
+                | "leafStrokeWidth"
+                | "leafFillColor"
+        ),
+        ConfigLocation::Section("journey") => {
+            matches!(
+                key,
+                "titleColor" | "sectionColours" | "actorColours" | "sectionFills"
+            )
+        }
+        ConfigLocation::Section("c4") => key.ends_with("_color"),
+        _ => false,
+    }
+}
+
 fn is_css_value(value: &str) -> bool {
     if value.chars().any(|ch| {
-        matches!(ch, '<' | '>' | '&') || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+        !is_xml_1_0_char(ch)
+            || matches!(ch, '<' | '>' | '&')
+            || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
     }) || crate::entities::restore_mermaid_entity_spelling(value).as_ref() != value
     {
         return false;
@@ -154,6 +200,42 @@ fn is_value_function(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn chart_css_values_are_admitted_as_components() {
+        let mut config = json!({
+            "radar": {"axisColor": "red;", "graticuleColor": "rgb(1\r\n2\t3)"},
+            "treemap": {"sectionStrokeWidth": "2px;", "valueColor": "#123"},
+            "journey": {"sectionFills": ["red;", "#abc"], "titleColor": "bl\u{fffe}ue"},
+            "c4": {"person_bg_color": "#fff;", "relationship_line_color": "#777"}
+        });
+        filter(&mut config, &OperationControl::new()).unwrap();
+        assert_eq!(
+            config,
+            json!({
+                "radar": {"graticuleColor": "rgb(1\r\n2\t3)"},
+                "treemap": {"valueColor": "#123"},
+                "journey": {"sectionFills": [null, "#abc"]},
+                "c4": {"relationship_line_color": "#777"}
+            })
+        );
+    }
+
+    #[test]
+    fn family_paint_field_names_remain_literal_in_other_config() {
+        let expected = json!({
+            "treeView": {"filenameIcons": {
+                "palette_color": "mdi:palette",
+                "axisColor": "fa:bell",
+                "titleColor": "mdi:format-title"
+            }},
+            "treemap": {"metadata": {"labelColor": "Color: blue"}}
+        });
+        let mut config = expected.clone();
+        filter(&mut config, &OperationControl::new()).unwrap();
+        assert_eq!(config, expected);
+    }
 
     #[test]
     fn accepts_complete_literal_presentation_values() {

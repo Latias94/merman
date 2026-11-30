@@ -4,7 +4,7 @@ use super::{AgentflowAuthoredStyles, Declaration, ParseFailure, Parser};
 use crate::flowchart::{
     ClickAction, LinkStylePos, PresentationStatement, lex_presentation_statement,
 };
-use merman_markup::{sanitize::sanitize_text, url::format_url};
+use merman_markup::{sanitize::sanitize_text_controlled, url::format_url_with_checkpoints};
 use merman_model::SourceSpan;
 use merman_model::families::flowchart::FlowEdgeDefaults;
 use serde_json::{Map, Value};
@@ -229,15 +229,20 @@ impl Parser<'_> {
                         };
                         self.control.checkpoint().map_err(ParseFailure::Cancelled)?;
                         if let Some(tooltip) = &click.tooltip {
-                            self.authored
-                                .tooltips
-                                .insert(id.to_string(), sanitize_text(tooltip, self.config));
+                            let tooltip =
+                                sanitize_text_controlled(tooltip, self.config, self.control)
+                                    .map_err(ParseFailure::Cancelled)?;
+                            self.authored.tooltips.insert(id.to_owned(), tooltip);
                         }
                         self.assign_class(id, "clickable");
                         if let Some(node) = self.authored.nodes.get_mut(id) {
                             match &click.action {
                                 ClickAction::Link { href, target } => {
-                                    node.link = format_url(href, self.config);
+                                    node.link =
+                                        format_url_with_checkpoints(href, self.config, || {
+                                            self.control.checkpoint()
+                                        })
+                                        .map_err(ParseFailure::Cancelled)?;
                                     node.link_target = target.clone();
                                 }
                                 ClickAction::Callback => {

@@ -7,7 +7,8 @@ use merman_render_core::{
     Result,
     config::{config_diagram_look, config_string},
     mermaid_style::{
-        is_safe_browser_css_color_value, is_supported_css_color_value, parse_style_declaration,
+        is_safe_browser_css_color_value, is_safe_css_interpolation_value,
+        is_supported_css_color_value, parse_style_declaration,
     },
     number_format::canonical_number,
     resources::OperationWorkMeter,
@@ -133,6 +134,11 @@ fn intersection_text(
 mod tests {
     use super::*;
     use merman_model::families::venn::{VennStyleEntryModel, VennSubsetModel};
+    use merman_model::{OperationControl, OperationPhase};
+    use merman_render_core::{
+        Error,
+        resources::{RenderResourcePolicy, ResourceLimitId, ResourceLimitPhase},
+    };
     use serde_json::json;
 
     fn work_meter() -> OperationWorkMeter {
@@ -323,6 +329,83 @@ mod tests {
     }
 
     #[test]
+    fn style_scan_charges_each_value_in_layout_phase() {
+        let mut model = model();
+        let opacity = "0.4";
+        let incomplete_width = "calc(1px + 2px";
+        model.style_entries.push(VennStyleEntryModel {
+            targets: vec!["A".into()],
+            styles: [
+                ("fill-opacity".into(), opacity.into()),
+                ("stroke-width".into(), incomplete_width.into()),
+            ]
+            .into(),
+        });
+        let config = json!({});
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let layout = layout_venn_diagram_typed(&model, None, &config, policy).unwrap();
+        let prefix_work = 1 + (1 + opacity.len());
+        let scan_work = prefix_work + 1 + incomplete_width.len();
+        let total_work = scan_work + 1;
+        let metered = |maximum| {
+            OperationWorkMeter::new(
+                policy
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, maximum)
+                    .unwrap(),
+            )
+        };
+
+        let exact = metered(total_work);
+        let binding = VennCssBinding::resolve(&config, &model, &layout, &exact).unwrap();
+        assert_eq!(exact.used(), total_work);
+        assert_eq!(binding.circle(0).fill_opacity, opacity);
+        assert_eq!(
+            binding.circle(0).stroke_width,
+            canonical_number(5.0 * layout.scale).to_string()
+        );
+
+        let below = metered(scan_work - 1);
+        let error = VennCssBinding::resolve(&config, &model, &layout, &below).unwrap_err();
+        let Error::ResourceLimitExceeded(error) = error else {
+            panic!("expected Venn style scan work limit");
+        };
+        assert_eq!(error.limit, ResourceLimitId::MaxLayoutWorkUnits.as_str());
+        assert_eq!(error.phase, ResourceLimitPhase::LayoutModel);
+        assert_eq!(error.actual, scan_work);
+        assert_eq!(below.used(), prefix_work);
+
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(2);
+        let cancelled = OperationWorkMeter::new_with_control(policy, control);
+        assert!(matches!(
+            VennCssBinding::resolve(&config, &model, &layout, &cancelled),
+            Err(Error::Cancelled(error)) if error.phase == OperationPhase::Layout
+        ));
+        assert_eq!(cancelled.used(), prefix_work);
+    }
+
+    #[test]
+    fn title_color_admission_keeps_existing_fallbacks() {
+        let model = model();
+        let policy = RenderResourcePolicy::interactive();
+        let layout = layout_venn_diagram_typed(&model, None, &json!({}), policy).unwrap();
+        let multiline = "rgb(1\r\n2\t3)";
+        for (specific, general, expected) in [
+            (multiline, "#123456", multiline),
+            ("rgb(1 2 3", "#123456", "#123456"),
+            ("", "currentColor", "currentColor"),
+            ("rgb(1 2 3", "rgb(4 5 6", "#333"),
+        ] {
+            let config = json!({"themeVariables": {
+                "vennTitleTextColor": specific,
+                "titleColor": general,
+            }});
+            let binding = VennCssBinding::resolve(&config, &model, &layout, &work_meter()).unwrap();
+            assert_eq!(binding.title_color, expected);
+        }
+    }
+
+    #[test]
     fn default_roles_and_palette_match_mermaid_defaults() {
         let model = model();
         let layout = layout_venn_diagram_typed(
@@ -410,10 +493,11 @@ pub(in crate::venn) struct VennCssBinding {
 impl VennCssBinding {
     pub(super) fn title_color_source(config: &serde_json::Value) -> Option<(&'static str, String)> {
         config_string(config, &["themeVariables", "vennTitleTextColor"])
-            .filter(|color| !color.is_empty())
+            .filter(|color| !color.is_empty() && is_safe_css_interpolation_value(color))
             .map(|color| ("themeVariables.vennTitleTextColor", color))
             .or_else(|| {
                 config_string(config, &["themeVariables", "titleColor"])
+                    .filter(|color| is_safe_css_interpolation_value(color))
                     .map(|color| ("themeVariables.titleColor", color))
             })
     }
@@ -436,7 +520,10 @@ impl VennCssBinding {
         layout: &VennDiagramLayout,
         work_meter: &OperationWorkMeter,
     ) -> Result<Self> {
-        let option = |key: &str| config_string(config, &["themeVariables", key]);
+        let option = |key: &str| {
+            config_string(config, &["themeVariables", key])
+                .filter(|value| is_safe_css_interpolation_value(value))
+        };
         let dark = is_dark(&option("background").unwrap_or_else(|| "#f4f4f4".into()))?;
         let palette = (1..=8)
             .filter_map(|index| {
@@ -449,10 +536,13 @@ impl VennCssBinding {
         let mut styles = HashMap::<String, BTreeMap<String, String>>::new();
         for entry in &model.style_entries {
             work_meter.charge(1)?;
-            styles
-                .entry(entry.targets.join("|"))
-                .or_default()
-                .extend(entry.styles.clone());
+            let target_styles = styles.entry(entry.targets.join("|")).or_default();
+            for (key, value) in &entry.styles {
+                work_meter.charge(value.len().saturating_add(1))?;
+                if is_safe_css_interpolation_value(value) {
+                    target_styles.insert(key.clone(), value.clone());
+                }
+            }
         }
         let local_text = option("vennSetTextColor");
         let set_text_color = local_text

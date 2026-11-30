@@ -264,17 +264,17 @@ mod tests {
     }
 
     #[test]
-    fn scoped_css_escapes_style_terminators_after_tokenized_rewrite() {
+    fn scoped_css_escapes_xml_text_after_tokenized_rewrite() {
         let svg = r#"<svg id="diagram"><g/></svg>"#;
         let session = render_session();
         let out = SvgPipeline::parity()
             .with_postprocessor(ScopedCssPostprocessor::new(
-                r#".node { content: "</style"; }"#,
+                r#".node { content: "A < B & C"; }"#,
             ))
             .process_to_string(svg, &session)
             .unwrap();
 
-        assert!(out.contains(r#"content: "\3c /style";"#), "{out}");
+        assert!(out.contains(r#"content: "A &lt; B &amp; C";"#), "{out}");
         assert_eq!(out.matches("</style>").count(), 1, "{out}");
     }
 
