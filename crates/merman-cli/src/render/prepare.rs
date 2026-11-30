@@ -988,9 +988,9 @@ fn native_font_error(
             crate::error::safe_path(path),
             merman::normalize_terminal_diagnostic(&message)
         ))),
-        other if crate::error::is_requested_native_font_cancellation(&other) => {
-            merman::RenderError::from(other).into()
-        }
+        cancelled @ NativeFontError::Operation(merman::model::OperationLedgerError::Cancelled(
+            _,
+        )) => merman::RenderError::from(cancelled).into(),
         other => CliError::Io(std::io::Error::other(other)),
     }
 }
@@ -1229,10 +1229,10 @@ mod font_policy_tests {
 
         let expired = OperationControl::new().with_deadline(Duration::ZERO);
         let error = load_error(&expired);
-        assert_eq!(error.exit_code(), ExitCode::from(3));
+        assert_eq!(error.exit_code(), ExitCode::from(1));
         assert_eq!(
             error.to_string(),
-            "I/O error: operation cancelled during admission: deadline_exceeded"
+            "operation cancelled during admission: deadline_exceeded"
         );
 
         let limited = OperationControl::new();
