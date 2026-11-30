@@ -4,6 +4,7 @@ use crate::flat::{self, Expanded, acyclic::Orientation, run_packed_with_order, r
 use crate::scratch::capacity_bytes;
 use crate::work::{LayoutResult, Work};
 use crate::{Graph, LayoutDetail, LayoutOutput, Options};
+use std::mem::{swap, take};
 
 const MAX_BYTES: usize = 64 * 1024;
 
@@ -62,22 +63,40 @@ impl Entry {
             })
     }
 
-    fn swap_scratch(&mut self, g: &mut Expanded) {
-        use std::mem::swap;
-        // Routing a positioned leaf still needs its final ports and refined cross-axis state.
-        if !self
-            .prepared
+    fn has_position(&self) -> bool {
+        self.prepared
             .as_ref()
             .is_some_and(|p| p.positioned.is_some())
-        {
-            swap(&mut self.expanded.keep, &mut g.keep);
-            swap(&mut self.expanded.spine_ports, &mut g.spine_ports);
-            swap(&mut self.expanded.refine_scratch, &mut g.refine_scratch);
-        }
+    }
+
+    fn swap_work_buffers(&mut self, g: &mut Expanded) {
         swap(&mut self.expanded.order_scratch, &mut g.order_scratch);
         swap(&mut self.expanded.position_scratch, &mut g.position_scratch);
         swap(&mut self.expanded.routing_scratch, &mut g.routing_scratch);
         swap(&mut self.expanded.hub_scratch, &mut g.hub_scratch);
+    }
+}
+
+impl Expanded {
+    // A positioned leaf owns these buffers until routing consumes its final ports and
+    // refined coordinates. The caller can grow its own buffers in the meantime.
+    fn recycle_position_buffers(&mut self, donor: &mut Self) {
+        fn keep_larger<T: Default>(to: &mut T, from: &mut T, bytes: impl Fn(&T) -> usize) {
+            let buffer = take(from);
+            if bytes(&buffer) > bytes(to) {
+                *to = buffer;
+            }
+        }
+
+        keep_larger(&mut self.keep, &mut donor.keep, capacity_bytes);
+        keep_larger(&mut self.spine_ports, &mut donor.spine_ports, |ports| {
+            ports.retained_bytes()
+        });
+        keep_larger(
+            &mut self.refine_scratch,
+            &mut donor.refine_scratch,
+            |scratch| scratch.retained_bytes(),
+        );
     }
 }
 
@@ -116,11 +135,11 @@ impl LevelOrder {
         work.finish()?;
         let order_work = work.completed() - started;
         let graph = crate::adaptive::copy_graph(graph, work)?;
-        let component_cache = std::mem::take(&mut scratch.component_cache);
+        let component_cache = take(&mut scratch.component_cache);
         let mut entry = Box::new(Entry {
             key: reuse_key(options),
             graph,
-            expanded: std::mem::take(scratch),
+            expanded: take(scratch),
             prepared: Some(Prepared {
                 orientation,
                 rank_editor_choice: false,
@@ -131,14 +150,10 @@ impl LevelOrder {
             order_work,
         });
         scratch.component_cache = component_cache;
-        entry.swap_scratch(scratch);
         let result: LayoutResult<f64> = (|| {
             let g = &mut entry.expanded;
             let prepared = entry.prepared.as_mut().unwrap();
-            let offsets = [
-                std::mem::take(&mut g.source_offset),
-                std::mem::take(&mut g.target_offset),
-            ];
+            let offsets = [take(&mut g.source_offset), take(&mut g.target_offset)];
             let x = flat::position_component(
                 g,
                 component,
@@ -163,13 +178,17 @@ impl LevelOrder {
             // Subsequent routing may move dummy vertices. Real rectangles keep these extents.
             Ok(right - left)
         })();
-        entry.swap_scratch(scratch);
-        let width: f64 = result?;
-        if entry.bytes() > MAX_BYTES || !width.is_finite() {
-            return Ok(None);
+        entry.swap_work_buffers(scratch);
+        match result {
+            Ok(width) if width.is_finite() && entry.bytes() <= MAX_BYTES => {
+                self.0 = Some(entry);
+                Ok(Some(width))
+            }
+            result => {
+                scratch.recycle_position_buffers(&mut entry.expanded);
+                result.map(|_| None)
+            }
         }
-        self.0 = Some(entry);
-        Ok(Some(width))
     }
 
     pub(crate) fn draw(
@@ -179,13 +198,16 @@ impl LevelOrder {
         scratch: &mut Expanded,
         work: &mut Work<'_>,
     ) -> LayoutResult<(LayoutOutput, usize)> {
-        let fits = |entry: &Entry| {
-            entry.key == reuse_key(options)
-                && entry.expanded.rank.len() - entry.graph.nodes.len() <= options.caps.max_dummies
-        };
-        if let Some(mut entry) = self.0.take().filter(|entry| fits(entry)) {
-            work.visit(graph.nodes.len() + graph.edges.len() + graph.rank_constraints.len())?;
-            if entry.graph == *graph {
+        if let Some(mut entry) = self.0.take() {
+            let fits = entry.key == reuse_key(options)
+                && entry.expanded.rank.len() - entry.graph.nodes.len() <= options.caps.max_dummies;
+            let matches = if fits {
+                work.visit(graph.nodes.len() + graph.edges.len() + graph.rank_constraints.len())
+                    .map(|()| entry.graph == *graph)
+            } else {
+                Ok(false)
+            };
+            if matches == Ok(true) {
                 if let Some(prepared) = &mut entry.prepared
                     && prepared
                         .positioned
@@ -196,7 +218,10 @@ impl LevelOrder {
                     entry.expanded.source_offset = source;
                     entry.expanded.target_offset = target;
                 }
-                entry.swap_scratch(scratch);
+                if !entry.has_position() {
+                    entry.expanded.recycle_position_buffers(scratch);
+                }
+                entry.swap_work_buffers(scratch);
                 let result = run_packed_with_order(
                     graph,
                     options,
@@ -206,7 +231,10 @@ impl LevelOrder {
                     Some(&mut entry.prepared),
                     work,
                 );
-                entry.swap_scratch(scratch);
+                entry.swap_work_buffers(scratch);
+                if result.is_err() || !entry.has_position() {
+                    scratch.recycle_position_buffers(&mut entry.expanded);
+                }
                 let (drawing, _) = result?;
                 let shared = entry.order_work;
                 if entry.prepared.is_some() && entry.bytes() <= MAX_BYTES {
@@ -214,6 +242,8 @@ impl LevelOrder {
                 }
                 return Ok((drawing, shared));
             }
+            scratch.recycle_position_buffers(&mut entry.expanded);
+            matches?;
         }
         run_with_detail(graph, options, scratch, LayoutDetail::Geometry, work).map(|out| (out, 0))
     }
@@ -286,6 +316,55 @@ mod tests {
             .unwrap();
             assert_eq!(warm, cold);
         }
+    }
+
+    #[test]
+    fn a_width_probe_returns_large_order_buffers_without_charging_the_leaf_cache() {
+        let options = Options {
+            inline_labels: false,
+            ..Options::default()
+        };
+        let mut scratch = Expanded::default();
+        scratch.order_scratch.initial.reserve_exact(MAX_BYTES);
+        let before = scratch.order_scratch.retained_bytes();
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut cache = LevelOrder::default();
+
+        let width = cache
+            .body_width(&scene(), &options, &mut scratch, &mut work)
+            .unwrap();
+        assert!(width.is_some());
+        assert!(scratch.order_scratch.retained_bytes() >= before);
+    }
+
+    #[test]
+    fn drawing_a_positioned_leaf_keeps_shared_position_buffers_out_of_the_cache() {
+        let graph = scene();
+        let options = Options {
+            inline_labels: false,
+            ..Options::default()
+        };
+        let mut scratch = Expanded::default();
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut cache = LevelOrder::default();
+        assert!(
+            cache
+                .body_width(&graph, &options, &mut scratch, &mut work)
+                .unwrap()
+                .is_some()
+        );
+
+        // Other compound components can grow the shared buffers between the probe and draw.
+        scratch.keep.reserve_exact(2 * MAX_BYTES);
+        let capacity = scratch.keep.capacity();
+        let (_, shared_work) = cache
+            .draw(&graph, &options, &mut scratch, &mut work)
+            .unwrap();
+        assert!(shared_work > 0);
+        assert!(scratch.keep.capacity() >= capacity);
+        assert!(cache.0.is_some());
     }
 
     #[test]
