@@ -859,6 +859,10 @@ pub(super) fn place(
             continue;
         }
         let pair = [a.min(b), a.max(b)];
+        let has_composite = pair
+            .into_iter()
+            .any(|node| records[node].block_type == "composite");
+        let marker_gap = BlockEdgeMarkerGeometry::straight_gap(markers);
         let bands = match channels.entry(pair) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -875,6 +879,16 @@ pub(super) fn place(
                     gap,
                     caption[gap.axis as usize] + 2.0 * spacing.margin - length,
                 );
+            }
+            if has_composite
+                && edge.caption.is_none()
+                && !channel.bypass
+                && channel.caption_run.is_none()
+                && marker_gap > spacing.padding
+            {
+                // A straight exterior run can use the authored gap if only the marker ink fits.
+                // Turn leads and labels use the existing larger channel reservation below.
+                reserve(&mut gaps, channel.gap, marker_gap - channel.room);
             }
             uses.entry(channel.gap).or_default().push(GapUse {
                 across: channel.across,
