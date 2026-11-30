@@ -12,7 +12,7 @@ import binascii
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from itertools import combinations, pairwise
+from itertools import chain, combinations, pairwise
 import json
 import math
 import os
@@ -450,10 +450,10 @@ def rect_box(element):
     return (x, y, x + width, y + height) if width > 0 and height > 0 else None
 
 
-def rect_radii(element, box):
+def rect_radii(element, box=None):
     rx = length(element.get("rx", element.get("ry", "0")))
     ry = length(element.get("ry", element.get("rx", "0")))
-    if rx is None or ry is None:
+    if box is None or rx is None or ry is None:
         return rx, ry
     return min(rx, (box[2] - box[0]) / 2), min(ry, (box[3] - box[1]) / 2)
 
@@ -519,6 +519,21 @@ def clip_is_rectangular(contour):
     return len(points) == 4 and points == set(geo.rectangle(geo.bounds(points)))
 
 
+def legacy_rough_hachure(item, backing):
+    # Older Flow SVGs used a dedicated hatch clip. Older Class SVGs used an
+    # unstyled 1.5-unit path with a generated opacity presentation attribute.
+    if (not backing or backing[-1].parent is not item.parent or item.paint["fill"] != "none"
+            or item.paint["stroke-dasharray"] not in {"0 0", "0,0"}):
+        return False
+    clip = url_id(item.local.get("clip-path", ""))
+    if clip and re.search(r"-rough-fill-[0-9]+$", clip):
+        return True
+    if "style" in item.element.attrib or item.element.get("stroke-width") != "1.5":
+        return False
+    alpha = opacity(item.element.get("stroke-opacity", "1"))
+    return alpha is not None and 0 < alpha <= .15
+
+
 class Scene:
     def __init__(self, root, report):
         self.root = root
@@ -535,6 +550,7 @@ class Scene:
         self.labels = []
         self.label_plates = []
         self.nodes = []
+        self.compact_node_rects = []
         self.shadows = []
         self.surfaces = []
         self.has_node_depth = False
@@ -691,6 +707,8 @@ class Scene:
             self.nodes.append(item.node)
         if not item.visible:
             return
+        if tag == "rect" and item.node is None and parent and parent.element.get("data-scene-role") == "node":
+            self.compact_node_rects.append(item)
         if tag == "rect" and THEME_PLATE in classes:
             self.label_plates.append(item)
         item.title = parent.title if parent else None
@@ -862,9 +880,7 @@ class Scene:
         if item.tag == "path":
             if classes & {"er-hand-drawn-outline", "merman-rough-outline"}:
                 node.outlines.append(item)
-            elif ("merman-rough-hachure" in classes or
-                  (item.paint["fill"] == "none" and item.paint["stroke-dasharray"] in {"0 0", "0,0"}
-                   and "stroke-opacity" in item.local)):
+            elif "merman-rough-hachure" in classes or legacy_rough_hachure(item, node.backing):
                 node.hatches.append(item)
         node.bodies.append(item)
 
@@ -1559,11 +1575,27 @@ def is_stadium_path(path, box):
                for a, b in pairwise(path) for point in (a, geo.lerp(a, b, .5)))
 
 
+def is_stadium_rect(element, box):
+    width, height = box[2] - box[0], box[3] - box[1]
+    if abs(width - height) <= geo.FLATNESS:
+        return False
+    radius = min(width, height) / 2
+    rx, ry = rect_radii(element, box)
+    if rx is None or ry is None or min(rx, ry) <= 0:
+        return False
+    if max(abs(rx - radius), abs(ry - radius)) <= geo.EPSILON:
+        return True
+    # The renderer writes both radii from height, even when SVG clamps rx on a tall body.
+    raw_x, raw_y = rect_radii(element)
+    return height > width and max(abs(raw_x - height / 2), abs(raw_y - height / 2)) <= geo.EPSILON
+
+
 def check_sizes(scene, bodies, stadium_ids):
     report = scene.report
     infer_stadium = report.diagram in (None, "flowchart", "flowchart-v2", "flowchart-elk", "agentflow", "swimlane", "block")
-    for node, parts in bodies.items():
-        item = node.item
+    nodes = ((node.item, parts) for node, parts in bodies.items())
+    compact = ((rect, ((rect, scene.shape(rect)),)) for rect in scene.compact_node_rects)
+    for item, parts in chain(nodes, compact):
         junction = "architecture-junction" in item.classes
         stadium = (item.element.get("data-merman-shape") == "stadium"
                    or "stadium" in item.classes or item.name in stadium_ids)
@@ -1580,11 +1612,7 @@ def check_sizes(scene, bodies, stadium_ids):
         if shape_item.tag == "rect":
             box = rect_box(shape_item.element)
             if not (junction or stadium):
-                width, height = box[2] - box[0], box[3] - box[1]
-                radius = min(width, height) / 2
-                has_rails = abs(width - height) > geo.FLATNESS
-                stadium = has_rails and all(r is not None and r > 0 and abs(r - radius) <= geo.EPSILON
-                                            for r in rect_radii(shape_item.element, box))
+                stadium = is_stadium_rect(shape_item.element, box)
         else:
             if not (junction or stadium) and (shape_item.tag != "path" or len(shape.contours) != 1):
                 continue
@@ -1688,28 +1716,63 @@ def is_open_interior_stroke(path, outline, work):
     return inside
 
 
-def unbacked_outer_contours(paths, work):
-    """Find strokes that reach the exterior and enclose a common body core."""
-    work.charge(sum(map(len, paths)))
-    boxes = [geo.bounds(path) for path in paths]
-    # The union and the four-side comparison each visit every box.
-    work.charge(2 * len(boxes))
-    extent = geo.union_bounds(boxes)
-    center = geo.lerp(extent[:2], extent[2:], .5)
-    short_side = min(extent[2] - extent[0], extent[3] - extent[1])
-    drift = min(ROUGH_OUTLINE_DRIFT, max(geo.FLATNESS, short_side / 4))
-    contours = {}
-    for index, (path, box) in enumerate(zip(paths, boxes)):
-        # Inset decoration can have a similar size without reaching any exterior side.
-        insets = [abs(a - b) for a, b in zip(box, extent)]
-        if max(insets) > drift or min(insets) > geo.FLATNESS:
-            continue
+def rough_outline_drift(box):
+    short_side = min(box[2] - box[0], box[3] - box[1])
+    return min(ROUGH_OUTLINE_DRIFT, max(geo.FLATNESS, short_side / 4))
+
+
+def unbacked_outer_contours(paths, gaps, matrix, stroke_radius, work):
+    """Find passes around the same body using their painted footprints."""
+    a, b = matrix[:2]
+    scale = math.hypot(a, b)
+    axis = (a / scale, b / scale) if b else None
+    candidates = {}
+    for index, (path, gap) in enumerate(zip(paths, gaps)):
         work.charge(len(path))
+        if axis:
+            # Compare extents along the node's axes while keeping gap lengths in root units.
+            work.charge(len(path))
+            path = tuple((geo.dot(axis, point), geo.cross(axis, point)) for point in path)
         contour = geo.Fill((path,))
-        if not contour.contains(center, work, boundary=False):
+        box = contour.box
+        if box is None or box_area(box) == 0:
             continue
-        work.charge(len(contour.sides))
-        if all(geo.distance_to_segment(center, a, b) > drift for a, b, _ in contour.sides):
+        center = geo.lerp(box[:2], box[2:], .5)
+        drift = rough_outline_drift(box)
+        if any(geo.distance_to_segment(center, a, b) <= drift for a, b in pairwise(path)):
+            continue
+        encloses_center = contour.contains(center, work, boundary=False)
+        # Missing adjacent sides can put the implicit closing chord through the core.
+        if encloses_center or (gap > ROUGH_OUTLINE_GAP and
+                               geo.distance_to_segment(center, path[0], path[-1]) <= drift):
+            candidates[index] = contour, encloses_center
+    if not candidates:
+        return {}
+
+    # A short stray stroke can protrude beyond every pass without changing the body's extent.
+    work.charge(3 * len(candidates))
+    principal, encloses_center = max(candidates.values(), key=lambda entry: (box_area(entry[0].box), entry[1]))
+    extent = principal.box
+    drift = rough_outline_drift(extent)
+    if not encloses_center:
+        width, height = extent[2] - extent[0], extent[3] - extent[1]
+        # Equally sized disconnected corners alone do not establish a common body.
+        for candidate, enclosed in candidates.values():
+            x0, y0, x1, y1 = candidate.box
+            if (not enclosed and max(abs(width - (x1 - x0)), abs(height - (y1 - y0))) <= 2 * drift
+                    and not geo.boxes_touch(candidate.box, extent, drift)):
+                return {}
+
+    contours = {}
+    for index, (contour, _) in candidates.items():
+        x0, y0, x1, y1 = contour.box
+        insets = (x0 - extent[0], y0 - extent[1], extent[2] - x1, extent[3] - y1)
+        # A fully inset pass can still paint the exterior. More deeply inset paths
+        # can be independent decorations such as a second ring.
+        if max(map(abs, insets)) <= drift and min(insets) <= stroke_radius + geo.FLATNESS:
+            if axis:
+                work.charge(len(paths[index]))
+                contour = geo.Fill((paths[index],))
             contours[index] = contour
     return contours
 
@@ -1728,8 +1791,12 @@ def unpainted_outline_gap(path, contour, gap, fragments, work):
             continue
         direct = max(math.dist(start, a), math.dist(end, b))
         reverse = max(math.dist(start, b), math.dist(end, a))
-        if min(direct, reverse) <= geo.FLATNESS and not any(
-            geo.line_in_region(p, q, (contour,), work, boundary=False) for p, q in pairwise(fragment)
+        # A shallow inward bow can join the seam within normal outline drift.
+        if min(direct, reverse) <= geo.FLATNESS and all(
+            geo.distance_to_segment(point, start, end) <= ROUGH_OUTLINE_DRIFT
+            for p, q in pairwise(fragment)
+            for inside in geo.line_in_region(p, q, (contour,), work, boundary=False)
+            for point in inside
         ):
             return 0.0
 
@@ -1747,16 +1814,17 @@ def check_outline_subpaths(scene, node, item, paths):
     infer = item not in node.outlines and len(paths) > 1
     gaps = [math.dist(path[0], path[-1]) for path in paths]
     if infer:
-        contours = unbacked_outer_contours(paths, work)
+        stroke_radius = (length(item.paint["stroke-width"]) or 0) * max_linear_scale(item.matrix) / 2
+        contours = unbacked_outer_contours(paths, gaps, item.matrix, stroke_radius, work)
         closed_outlines = [contour for index, contour in contours.items() if gaps[index] <= geo.EPSILON]
         fragments = [path for index, path in enumerate(paths) if index not in contours and gaps[index] > geo.EPSILON]
     for index, (path, gap) in enumerate(zip(paths, gaps)):
         if infer:
-            if gap > geo.FLATNESS and any(is_open_interior_stroke(path, outline, work) for outline in closed_outlines):
-                report.skip("outline_closure", "Open interior stroke joins the closed outline")
-                continue
             if index not in contours:
-                report.skip("outline_closure", "SVG does not identify this subpath as an outer contour")
+                if gap > geo.FLATNESS and any(is_open_interior_stroke(path, outline, work) for outline in closed_outlines):
+                    report.skip("outline_closure", "Open interior stroke joins the closed outline")
+                else:
+                    report.skip("outline_closure", "SVG does not identify this subpath as an outer contour")
                 continue
             if gap > ROUGH_OUTLINE_GAP and fragments:
                 gap = unpainted_outline_gap(path, contours[index], gap, fragments, work)
@@ -1779,7 +1847,11 @@ def check_hand_drawn(scene, bodies):
             # Sketch paths can contain two strokes per side. Only select a path
             # spanning the whole body, excluding inner separators and hatch strokes.
             for item in node.bodies:
-                if item.tag != "path" or item in node.hatches or paint_alpha(item.paint["stroke"]) == 0:
+                if item.tag != "path" or item in node.hatches:
+                    continue
+                stroke = known_product(paint_alpha(item.paint["stroke"]),
+                                       opacity(item.paint["stroke-opacity"]), item.opacity)
+                if stroke == 0:
                     continue
                 shape = scene.shape(item)
                 if shape and shape.box and max(abs(a - b) for a, b in zip(shape.box, principal)) <= 3:

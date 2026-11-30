@@ -70,7 +70,7 @@ pub(super) fn write_class_rough_hatch(
     if hatch_opacity > 0.0 {
         let _ = write!(
             out,
-            r#"<path d="{}" stroke="{}" stroke-opacity="{}" stroke-width="{CLASS_HATCH_STROKE_WIDTH}" fill="none" stroke-dasharray="0 0"/>"#,
+            r#"<path class="merman-rough-hachure" d="{}" stroke="{}" stroke-opacity="{}" stroke-width="{CLASS_HATCH_STROKE_WIDTH}" fill="none" stroke-dasharray="0 0"/>"#,
             escape_attr_display(d),
             escape_attr_display(stroke),
             fmt(hatch_opacity),

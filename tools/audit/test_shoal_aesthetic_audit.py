@@ -363,6 +363,7 @@ class AuditTest(unittest.TestCase):
         for shape in (
             '<rect width="80" height="100" rx="40" ry="40"/>',
             '<rect width="80" height="100" rx="56" ry="40"/>',
+            '<rect width="80" height="100" rx="50" ry="50"/>',
             '<path d="M0 40 A40 40 0 0 1 80 40 V60 A40 40 0 0 1 0 60 Z"/>',
         ):
             with self.subTest(shape=shape):
@@ -375,6 +376,14 @@ class AuditTest(unittest.TestCase):
                 coverage = report["coverage"]["A07"]["checks"]
                 self.assertEqual(coverage["stadium_height"]["evaluated"], 1)
                 self.assertEqual(coverage["stadium_proportion"]["evaluated"], 1)
+
+    def test_native_compact_checks_stadium_rects_in_the_node_layer(self):
+        rect = '<rect width="80" height="100" rx="50" ry="50"/>'
+        report = self.audit(f'<g data-scene-role="depth">{rect}</g>'
+                            f'<g data-scene-role="node">{rect}<text>Terminal</text></g>')
+        self.assertEqual({i["code"] for i in report["issues"]},
+                         {"STADIUM_PROPORTION", "OVERSIZED_STADIUM"})
+        self.assertEqual(report["coverage"]["A07"]["checks"]["stadium_height"]["evaluated"], 1)
 
     def test_standalone_stadiums_exclude_other_rounded_bodies(self):
         for shape in (
@@ -397,6 +406,12 @@ class AuditTest(unittest.TestCase):
                 report = self.audit(node, f'aria-roledescription="{diagram}"')
                 proportion = report["coverage"]["A07"]["checks"]["stadium_proportion"]
                 self.assertEqual(proportion["evaluated"], int(applies))
+
+    def test_stadium_metadata_identifies_a_body_without_inferable_caps(self):
+        node = ('<g class="node" data-merman-shape="stadium" id="terminal">'
+                '<path class="label-container" d="M0 0 H80 V100 H0 Z"/></g>')
+        self.assertEqual(self.codes(node, 'aria-roledescription="swimlane"'),
+                         {"STADIUM_PROPORTION", "OVERSIZED_STADIUM"})
 
     def test_style_paint_and_both_ends_of_thick_marker_range(self):
         for width in (6, 7, 30, 31):
@@ -481,8 +496,8 @@ class AuditTest(unittest.TestCase):
     def test_visible_hatching_uses_all_backing_paths(self):
         backing = ('<path class="merman-rough-backing" d="M0 0 H20 V20 H0 Z"/>'
                    '<path class="merman-rough-backing" d="M20 0 H40 V20 H20 Z"/>')
-        hatch = ('<path d="M10 10 L45 15" fill="none" stroke="black" stroke-dasharray="0 0" '
-                 'style="stroke-opacity:.15"/>')
+        hatch = ('<path class="merman-rough-hachure" d="M10 10 L45 15" fill="none" '
+                 'stroke="black" style="stroke-opacity:.15"/>')
         node = '<g class="rough-node" data-look="handDrawn">'
         self.assertIn("HATCH_OUTSIDE_BACKING", self.codes(node + backing + hatch + '</g>'))
         self.assertNotIn("HATCH_OUTSIDE_BACKING", self.codes(
@@ -512,6 +527,34 @@ class AuditTest(unittest.TestCase):
         coverage = report["coverage"]["A10"]["checks"]
         self.assertEqual(coverage["hatch_bounds"]["evaluated"], 1)
         self.assertEqual(coverage["outline_closure"]["evaluated"], 1)
+
+    def test_legacy_flow_hatch_is_identified_by_its_backing_clip(self):
+        report = self.audit('<defs><clipPath id="A-rough-fill-0"><path d="M0 0 H40 V20 H0 Z"/>'
+                            '</clipPath></defs><g class="rough-node" data-look="handDrawn">'
+                            '<path class="merman-rough-backing" d="M0 0 H40 V20 H0 Z"/>'
+                            '<path d="M-3 10 L42 11" fill="none" stroke="black" stroke-dasharray="0 0" '
+                            'clip-path="url(#A-rough-fill-0)" style="stroke-opacity:.15"/>'
+                            '<path d="M0 0 H40 V20 H0 Z" fill="none" stroke="black"/></g>',
+                            'aria-roledescription="flowchart-v2"')
+        self.assertEqual(report["issues"], [])
+        coverage = report["coverage"]["A10"]["checks"]
+        self.assertEqual(coverage["hatch_bounds"]["evaluated"], 1)
+        self.assertEqual(coverage["outline_closure"]["evaluated"], 1)
+
+    def test_class_outline_with_authored_stroke_opacity_is_not_a_hatch(self):
+        for alpha in (0.7, 0.15, 0):
+            with self.subTest(alpha=alpha):
+                report = self.audit('<g class="rough-node" id="class-box"><g class="basic label-container outer-path">'
+                                    '<path class="merman-rough-backing" d="M0 0 H40 V20 H0 Z"/>'
+                                    '<path class="merman-rough-hachure" d="M1 10 L10 1" fill="none" stroke="black"/>'
+                                    '<path id="outline" d="M-2.5 0 H40 V20 H0" fill="none" stroke="black" '
+                                    f'stroke-width="1.5" stroke-dasharray="0 0" style="stroke-opacity:{alpha}"/>'
+                                    '</g></g>', 'aria-roledescription="classDiagram"')
+                expected = [("OPEN_ROUGH_OUTLINE", ["class-box", "outline"])] if alpha else []
+                self.assertEqual([(i["code"], i["elements"]) for i in report["issues"]], expected)
+                coverage = report["coverage"]["A10"]["checks"]
+                self.assertEqual(coverage["hatch_bounds"]["evaluated"], 1)
+                self.assertEqual(coverage["outline_closure"]["evaluated"], int(bool(alpha)))
 
     def test_rough_outlines_detect_a_large_open_subpath_in_either_order(self):
         small = "M5 5 H7 V7 H5 Z"
@@ -544,6 +587,38 @@ class AuditTest(unittest.TestCase):
                 coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
                 self.assertEqual((coverage["evaluated"], coverage["skipped"]), (2, 0))
 
+    def test_rough_unbacked_outer_pass_cannot_be_skipped_as_interior(self):
+        report = self.audit('<g class="node" data-look="handDrawn">'
+                            '<path class="outer-path" stroke="black" fill="none" '
+                            'd="M0 0 H100 V50 H0 Z M0 0 L99 1 V49 L0 50"/></g>')
+        self.assertEqual([(i["code"], i["measurements"]) for i in report["issues"]],
+                         [("OPEN_ROUGH_OUTLINE", {"subpath": 2, "gap": 50.0})])
+        coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+        self.assertEqual((coverage["evaluated"], coverage["skipped"]), (2, 0))
+
+    def test_rough_unbacked_damaged_outlines_keep_their_own_footprint(self):
+        for paths, subpath, gap, evaluated in (
+            ("M0 0 H100 V50 H0 Z M.5 .5 H99.5 V49.5 H.5", 2, 49.0, 2),
+            ("M0 0 H100 V50 H0 Z M0 0 H100 V50", 2, round(math.hypot(100, 50), 3), 2),
+            ("M0 0 H100 V50 M5 5 H7 V7 H5 Z", 1, round(math.hypot(100, 50), 3), 1),
+            ("M90 20 H120 V21 M0 0 H100 V50 H0", 2, 50.0, 1),
+        ):
+            with self.subTest(paths=paths):
+                report = self.audit('<g class="node" data-look="handDrawn">'
+                                    '<path class="outer-path" stroke="black" fill="none" '
+                                    f'd="{paths}"/></g>')
+                self.assertEqual([(i["code"], i["measurements"]) for i in report["issues"]],
+                                 [("OPEN_ROUGH_OUTLINE", {"subpath": subpath, "gap": gap})])
+                self.assertEqual(report["coverage"]["A10"]["checks"]["outline_closure"]["evaluated"],
+                                 evaluated)
+
+    def test_rough_unbacked_outline_missing_two_sides_is_detected_after_rotation(self):
+        report = self.audit('<g class="node" data-look="handDrawn" transform="translate(10 20) rotate(35)">'
+                            '<path class="outer-path" stroke="black" fill="none" '
+                            'd="M0 0 H100 V50 H0 Z M0 0 H100 V50"/></g>')
+        self.assertEqual([(i["code"], i["measurements"]) for i in report["issues"]],
+                         [("OPEN_ROUGH_OUTLINE", {"subpath": 2, "gap": 111.803})])
+
     def test_rough_unbacked_interior_strokes_do_not_replace_the_outline(self):
         report = self.audit('<g class="node" data-look="handDrawn">'
                             '<path class="outer-path" stroke="black" fill="none" '
@@ -558,6 +633,7 @@ class AuditTest(unittest.TestCase):
             ("M0 25 V0 M0 25 V50", []),
             ("M0 50 V26 M0 25 V0", []),
             ("M0 50 Q-2 25 0 0", []),
+            ("M0 50 Q.5 25 0 0", []),
             ("M0 50 V45 M0 5 V0", [40.0]),
             ("M0 50 V45 L10 25 L0 5 V0", [50.0]),
         ):
