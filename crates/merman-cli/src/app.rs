@@ -879,6 +879,7 @@ mod tests {
     #[cfg(feature = "network-icons")]
     struct FixtureNetwork {
         calls: Arc<AtomicUsize>,
+        cancel: Option<merman::CancelReason>,
     }
 
     #[cfg(feature = "network-icons")]
@@ -887,8 +888,17 @@ mod tests {
             &mut self,
             _raw_url: &str,
             _policy: crate::network::NetworkPolicy,
+            control: &merman::OperationControl,
         ) -> Result<Vec<u8>, crate::network::NetworkError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            match self.cancel {
+                Some(merman::CancelReason::Requested) => control.cancel(),
+                Some(merman::CancelReason::DeadlineExceeded) => {
+                    assert!(control.set_deadline(std::time::Duration::ZERO));
+                }
+                None => {}
+            }
+            control.checkpoint_at(merman::OperationPhase::Admission)?;
             Ok(br#"{"prefix":"test","icons":{"rocket":{"body":"<path data-injected-network=\"true\"/>"}}}"#.to_vec())
         }
     }
@@ -1466,38 +1476,56 @@ mod tests {
     #[cfg(feature = "network-icons")]
     #[test]
     fn injected_network_acquirer_drives_the_icon_workflow() {
-        let network_calls = Arc::new(AtomicUsize::new(0));
-        let (stdout, stdout_bytes) = capture();
-        let (stderr, stderr_bytes) = capture();
-        let mut execution = execution(
-            Cursor::new(b"flowchart TD\nA@{ icon: \"test:rocket\", label: \"Rocket\" }\n".to_vec()),
-            stdout,
-            stderr,
-        );
-        execution.network = Box::new(FixtureNetwork {
-            calls: Arc::clone(&network_calls),
-        });
-        let app = CliApp {
-            process: snapshot(
-                &[
-                    "render",
-                    "--format",
-                    "svg",
-                    "--allow-network",
-                    "--icon-pack-source",
-                    "test#https://example.com/icons.json",
-                    "-",
-                ],
-                Ok(PathBuf::from(".")),
-                false,
-            ),
-            execution,
-        };
+        for (cancel, exit_status) in [
+            (None, 0),
+            (Some(merman::CancelReason::Requested), 130),
+            (Some(merman::CancelReason::DeadlineExceeded), 1),
+        ] {
+            let network_calls = Arc::new(AtomicUsize::new(0));
+            let (stdout, stdout_bytes) = capture();
+            let (stderr, stderr_bytes) = capture();
+            let mut execution = execution(
+                Cursor::new(
+                    b"flowchart TD\nA@{ icon: \"test:rocket\", label: \"Rocket\" }\n".to_vec(),
+                ),
+                stdout,
+                stderr,
+            );
+            execution.network = Box::new(FixtureNetwork {
+                calls: Arc::clone(&network_calls),
+                cancel,
+            });
+            let app = CliApp {
+                process: snapshot(
+                    &[
+                        "render",
+                        "--format",
+                        "svg",
+                        "--allow-network",
+                        "--icon-pack-source",
+                        "test#https://example.com/icons.json",
+                        "-",
+                    ],
+                    Ok(PathBuf::from(".")),
+                    false,
+                ),
+                execution,
+            };
 
-        assert_eq!(app.execute(), ExitCode::SUCCESS);
-        assert_eq!(network_calls.load(Ordering::SeqCst), 1);
-        assert!(bytes(&stdout_bytes).contains("data-injected-network"));
-        assert!(bytes(&stderr_bytes).is_empty());
+            assert_eq!(app.execute(), ExitCode::from(exit_status));
+            assert_eq!(network_calls.load(Ordering::SeqCst), 1);
+            let stdout = bytes(&stdout_bytes);
+            let stderr = bytes(&stderr_bytes);
+            if let Some(reason) = cancel {
+                assert!(stdout.is_empty());
+                assert!(
+                    stderr.contains(&format!("operation cancelled during admission: {reason}"))
+                );
+            } else {
+                assert!(stdout.contains("data-injected-network"));
+                assert!(stderr.is_empty());
+            }
+        }
     }
 
     #[cfg(feature = "svg")]
