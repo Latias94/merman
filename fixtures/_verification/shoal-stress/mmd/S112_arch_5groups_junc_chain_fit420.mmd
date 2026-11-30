@@ -1,0 +1,25 @@
+---
+config:
+  layout: shoal
+---
+architecture-beta
+  group g1(cloud)[Edge]
+    service e1(internet)[CDN] in g1
+  group g2(server)[Core]
+    service c1(server)[API] in g2
+    junction j1 in g2
+    junction j2 in g2
+    service c2(server)[Worker] in g2
+  group g3(database)[Data]
+    service d1(database)[PG] in g3
+  group g4(disk)[Archive]
+    service a1(disk)[S3] in g4
+  group g5(cloud)[Isolated Ops]
+    service o1(server)[Metrics] in g5
+  e1:R -[https]-> L:c1
+  c1:R -- L:j1
+  j1:R -- L:j2
+  j2:R -- L:c2
+  c2:R -[sql]-> L:d1
+  d1:R -[dump]-> L:a1
+  c1:T -[self]-> R:c1

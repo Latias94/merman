@@ -89,12 +89,16 @@ class StressMatrixTests(unittest.TestCase):
         manifest = json.loads((matrix.CORPUS / "manifest.json").read_text(encoding="utf-8"))
         cases = manifest["cases"]
         stress_cases = {f"S{number}" for number in range(41, 99)} - {"S49", "S65", "S80"}
-        stress_cases |= {"S49a", "S49b", "S65a", "S65b", "S80a", "S80b", "S114"}
+        stress_cases |= {"S49a", "S49b", "S65a", "S65b", "S80a", "S80b"}
+        stress_cases |= {
+            "S101", "S102", "S104", "S105", "S106", "S107", "S108", "S109",
+            "S111", "S112", "S114", "S115", "S116", "S117", "S118",
+        }
         repros = {"R1", "R1b", "R1c", "R1d", "R2", "R2b", "R3", "R4c", "R5"}
-        self.assertEqual(cases.keys(), stress_cases | repros | {"c4_8b_64c"})
+        self.assertEqual(cases.keys(), stress_cases | repros | {"P01", "P10", "c4_8b_64c"})
         self.assertEqual(
             set(manifest["constrained"]),
-            {"S43", "S64", "S65b", "S68", "S71", "S88", "S90", "S96", "c4_8b_64c"},
+            {"S43", "S64", "S65b", "S68", "S71", "S88", "S90", "S96", "S105", "P01", "c4_8b_64c"},
         )
         self.assertTrue(all((matrix.CORPUS / case["input"]).is_file() for case in cases.values()))
         for first, second in (("S46", "S84"), ("S49a", "S49b"), ("R2", "R2b")):
@@ -105,7 +109,9 @@ class StressMatrixTests(unittest.TestCase):
             for case_id, case in cases.items()
             if "--fit-width" in case["args"] and not case.get("fit_width_best_effort")
         }
-        self.assertEqual(hard_widths, {"S41": "420", "S42": "480", "S44": "420", "S92": "420"})
+        self.assertEqual(hard_widths, {
+            "S41": "420", "S42": "480", "S44": "420", "S92": "420", "S106": "500", "S117": "420",
+        })
 
     def test_corpus_requires_stadium_coverage_for_all_witnesses(self):
         cases = json.loads((matrix.CORPUS / "manifest.json").read_text(encoding="utf-8"))["cases"]

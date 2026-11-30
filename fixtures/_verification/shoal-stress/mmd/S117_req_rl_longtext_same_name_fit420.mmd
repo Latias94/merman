@@ -1,0 +1,31 @@
+---
+config:
+  layout: shoal
+---
+requirementDiagram
+  direction RL
+  requirement Auth {
+    id: REQ-001
+    text: Must enforce hardware-backed WebAuthn MFA for all privileged administrative sessions across every production region
+    risk: high
+    verifymethod: test
+  }
+  element Auth {
+    type: service
+    docref: auth/webauthn.rs
+  }
+  functionalRequirement AuditTrail {
+    id: REQ-002
+    text: Every state transition must emit a tamper-evident signed audit record within 50 milliseconds
+    risk: medium
+    verifymethod: demonstration
+  }
+  designConstraint ZeroUnsafe {
+    id: REQ-003
+    text: Kernel layout crate must forbid unsafe code and maintain deterministic bounded work
+    risk: low
+    verifymethod: analysis
+  }
+  Auth - contains -> AuditTrail
+  AuditTrail - derives -> ZeroUnsafe
+  Auth - satisfies -> AuditTrail

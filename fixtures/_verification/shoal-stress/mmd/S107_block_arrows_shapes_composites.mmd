@@ -1,0 +1,22 @@
+---
+config:
+  layout: shoal
+---
+block-beta
+  columns 3
+  flow<["Deploy Pipeline"]>(right):3
+  block:svc["Backend Services"]:2
+    A["API Gateway & Auth Service"] B((("A<br/>B")))
+  end
+  C[("Primary<br/>Postgres")]
+  D>"Notched Odd"]
+  E<["BiDir"]>(left, right)
+  F<["Vert"]>(up, down)
+  A --> svc
+  svc --> C
+  C --> B
+  D -- "L1" --> D
+  D -- "L2" --> D
+  D -- "L3" --> D
+  D -- "next" --> E
+  E -- "up" --> C

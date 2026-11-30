@@ -1,0 +1,22 @@
+---
+config:
+  layout: shoal
+---
+flowchart BT
+  Root[Origin] --> G1A
+  Root ~~~ G2A
+  subgraph G1[Ingestion Pipeline]
+    direction RL
+    G1A[Parse] --> F1@{ shape: fork }
+    F1 --> OK{OK?}
+    F1 --> Audit[Audit Log]
+    OK -->|yes| G1B[Enrich]
+    OK -->|retry| G1A
+  end
+  subgraph G2[Delivery]
+    direction TB
+    G2A[Stage] --> G2B[Publish]
+    G2B -->|ack| G2A
+  end
+  G1B -->|batch| G2A
+  G2B -->|feedback| Root
