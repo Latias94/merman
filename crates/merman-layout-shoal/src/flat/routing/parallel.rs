@@ -53,7 +53,7 @@ pub(super) fn balance(
     side_ports: &[[Option<SidePort>; 2]],
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<[f64; 2]>> {
-    if !g.has_parallel_links {
+    if !g.has_local_parallel_links {
         return Ok(Vec::new());
     }
     work.visit(g.direct.len())?;

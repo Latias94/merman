@@ -56,8 +56,10 @@ impl Case {
             nodes,
             ..Default::default()
         };
+        let mut pairs = std::collections::HashSet::new();
         for (i, chain) in chains.iter().enumerate() {
             let (from, to) = (chain[0], *chain.last().unwrap());
+            g.has_parallel_links |= !pairs.insert((from, to));
             c.links.push(Link {
                 from,
                 to,

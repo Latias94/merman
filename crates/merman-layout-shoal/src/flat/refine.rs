@@ -209,7 +209,14 @@ impl<'a> Geometry<'a> {
             }
         }
         let mut start = 0;
-        clear_reserve(chain_ids, g.chains.len())?;
+        clear_reserve(
+            chain_ids,
+            if g.has_parallel_links {
+                g.chains.len()
+            } else {
+                0
+            },
+        )?;
         for (i, chain) in g.chains.iter().enumerate() {
             work.visit(chain.len())?;
             if g.direct[i] {
@@ -286,7 +293,7 @@ impl<'a> Geometry<'a> {
                     s.data.free[v][side] += 1;
                 }
             }
-            if chain.len() > 2 {
+            if g.has_parallel_links && chain.len() > 2 {
                 chain_ids.push(i);
             }
             start = last + 1;

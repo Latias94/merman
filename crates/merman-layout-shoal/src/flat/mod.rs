@@ -180,6 +180,7 @@ pub(crate) struct Expanded {
     inline_labels: Vec<label_place::InlineLabel>,
     direct: Vec<bool>,
     has_parallel_links: bool,
+    has_local_parallel_links: bool,
     exterior_lanes: Vec<order::ExteriorLane>,
     separated_proxies: Vec<(u32, u32)>,
     pred: Csr,
