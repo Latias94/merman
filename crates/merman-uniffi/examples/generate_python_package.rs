@@ -107,16 +107,29 @@ fn generate(args: Args) -> Result<(), Box<dyn std::error::Error>> {
 
     let module_dir = args.package_dir.join("src").join("merman");
     fs::create_dir_all(&module_dir)?;
+    let generated_dir = tempfile::tempdir_in(&module_dir)?;
 
     uniffi::generate(uniffi::GenerateOptions {
         languages: vec![uniffi::TargetLanguage::Python],
         source: utf8_path(&metadata_library).into(),
-        out_dir: utf8_path(&module_dir).into(),
+        out_dir: utf8_path(generated_dir.path()).into(),
         config_override: None,
         format: false,
         crate_filter: Some("merman_uniffi".to_string()),
         metadata_no_deps: false,
     })?;
+
+    // Publish only the guarded module so a template change cannot leave unchecked bindings.
+    let binding = generated_dir.path().join("merman_uniffi.py");
+    let source = fs::read_to_string(&binding)?;
+    let guarded = python_source_with_api_checksum_guard(&source).map_err(|error| {
+        format!(
+            "unexpected UniFFI Python output in {}: {error}",
+            binding.display()
+        )
+    })?;
+    fs::write(&binding, guarded)?;
+    fs::rename(binding, module_dir.join("merman_uniffi.py"))?;
 
     ensure_init_file(&module_dir)?;
 
@@ -129,6 +142,53 @@ fn generate(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     println!("generated Python UniFFI module in {}", module_dir.display());
     println!("copied native library to {}", copied_cdylib.display());
     Ok(())
+}
+
+fn python_source_with_api_checksum_guard(source: &str) -> Result<String, &'static str> {
+    const CHECKSUM_CALL: &str = "_uniffi_check_api_checksums(_UniffiLib)";
+    const DISABLED_CALL: &str = "# _uniffi_check_api_checksums(_UniffiLib)";
+    const CALLBACK_SYMBOL_PREFIX: &str = "uniffi_merman_uniffi_fn_init_callback_vtable_";
+
+    // UniFFI 0.32.2 leaves this call commented at the end of the ctypes declarations.
+    let (before, after) = source
+        .split_once(DISABLED_CALL)
+        .filter(|(before, after)| {
+            before.ends_with("\n_uniffi_check_contract_api_version(_UniffiLib)\n")
+                && after.starts_with('\n')
+        })
+        .ok_or("expected one disabled API checksum call immediately after the contract check")?;
+    if source.matches("_uniffi_check_api_checksums").count() != 2
+        || !before.contains(
+            "\ndef _uniffi_check_api_checksums(lib):\n    if lib.uniffi_merman_uniffi_checksum_",
+        )
+    {
+        return Err(
+            "expected a generated API checksum checker with native probes and one call site",
+        );
+    }
+
+    fn after_symbol(tail: &str) -> &str {
+        tail.trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+    }
+
+    let uses_callback_before_check = before.lines().any(|line| {
+        line.split_once(CALLBACK_SYMBOL_PREFIX)
+            .is_some_and(|(receiver, tail)| {
+                receiver != "_UniffiLib."
+                    || !matches!(after_symbol(tail), ".argtypes = (" | ".restype = None")
+            })
+    });
+    let registers_callback_after_check = after.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix("_UniffiLib.")
+            .and_then(|call| call.strip_prefix(CALLBACK_SYMBOL_PREFIX))
+            .is_some_and(|tail| after_symbol(tail).starts_with('('))
+    });
+    if uses_callback_before_check || !registers_callback_after_check {
+        return Err("expected native callback registration after the API checksum call");
+    }
+
+    Ok(format!("{before}{CHECKSUM_CALL}{after}"))
 }
 
 fn ensure_init_file(module_dir: &Path) -> io::Result<()> {
@@ -269,6 +329,90 @@ fn print_usage() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const UNIFFI_PYTHON_SOURCE: &str = r#"import ctypes
+
+def _uniffi_check_api_checksums(lib):
+    if lib.uniffi_merman_uniffi_checksum_func_sample() != 123:
+        raise InternalError("API checksum mismatch")
+
+_UniffiLib = _uniffi_load_indirect()
+_UniffiLib.uniffi_merman_uniffi_fn_init_callback_vtable_mermantextmeasurer.argtypes = (
+    ctypes.c_void_p,
+)
+_UniffiLib.uniffi_merman_uniffi_fn_init_callback_vtable_mermantextmeasurer.restype = None
+
+_uniffi_check_contract_api_version(_UniffiLib)
+# _uniffi_check_api_checksums(_UniffiLib)
+
+class _UniffiTraitImplMermanTextMeasurerImpl:
+    _UniffiLib.uniffi_merman_uniffi_fn_init_callback_vtable_mermantextmeasurer(ctypes.byref(_uniffi_vtable))
+"#;
+
+    #[test]
+    fn python_generator_enables_the_api_checksum_call_in_place() {
+        let guarded = python_source_with_api_checksum_guard(UNIFFI_PYTHON_SOURCE)
+            .expect("guard the generated Python bindings");
+
+        assert_eq!(
+            guarded,
+            UNIFFI_PYTHON_SOURCE.replace(
+                "# _uniffi_check_api_checksums(_UniffiLib)",
+                "_uniffi_check_api_checksums(_UniffiLib)",
+            ),
+        );
+    }
+
+    #[test]
+    fn python_generator_rejects_unexpected_api_checksum_or_callback_shapes() {
+        let disabled_call = "# _uniffi_check_api_checksums(_UniffiLib)";
+        let active_call = "_uniffi_check_api_checksums(_UniffiLib)";
+        let callback = "_UniffiLib.uniffi_merman_uniffi_fn_init_callback_vtable_mermantextmeasurer(ctypes.byref(_uniffi_vtable))";
+
+        for (case, source) in [
+            (
+                "missing call",
+                UNIFFI_PYTHON_SOURCE.replace(disabled_call, ""),
+            ),
+            (
+                "misplaced call",
+                UNIFFI_PYTHON_SOURCE.replace(disabled_call, &format!("\n{disabled_call}")),
+            ),
+            (
+                "duplicate call",
+                UNIFFI_PYTHON_SOURCE
+                    .replace(disabled_call, &format!("{disabled_call}\n{disabled_call}")),
+            ),
+            (
+                "already active call",
+                UNIFFI_PYTHON_SOURCE.replace(disabled_call, active_call),
+            ),
+            (
+                "extra active call",
+                UNIFFI_PYTHON_SOURCE.replace(
+                    disabled_call,
+                    &format!("{disabled_call}\n_uniffi_check_api_checksums( _UniffiLib )"),
+                ),
+            ),
+            (
+                "missing checker",
+                UNIFFI_PYTHON_SOURCE.replace("def _uniffi_check_api_checksums", "def other_check"),
+            ),
+            (
+                "missing callback",
+                UNIFFI_PYTHON_SOURCE.replace(callback, "pass"),
+            ),
+            (
+                "early callback",
+                format!("registered = {callback}\n{UNIFFI_PYTHON_SOURCE}"),
+            ),
+        ] {
+            assert!(
+                python_source_with_api_checksum_guard(&source).is_err(),
+                "{case}"
+            );
+        }
+    }
 
     #[test]
     fn arguments_separate_metadata_source_from_runtime_library() {
