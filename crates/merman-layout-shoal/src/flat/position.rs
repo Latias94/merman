@@ -855,6 +855,10 @@ pub(super) struct PositionScratch {
 }
 
 impl PositionScratch {
+    pub(super) fn spine_buffer(&mut self) -> &mut SpinePorts {
+        &mut self.ports.spine
+    }
+
     pub(super) fn swap_temporaries(&mut self, other: &mut Self) {
         use std::mem::swap;
 

@@ -101,7 +101,7 @@ fn apply(drawing: &mut Drawing, c: &Component, graph: &Graph, options: &Options)
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
     work.charge(10_000).unwrap();
-    let result = bundle(drawing, c, graph, options, &mut work).unwrap();
+    let result = bundle(drawing, c, graph, options, None, &mut work).unwrap();
     work.finish().unwrap();
     result
 }
@@ -222,6 +222,51 @@ fn a_compound_hub_bundles_branches_with_an_opposite_local_stem() {
 }
 
 #[test]
+fn a_side_marker_cannot_overlap_the_opposite_stem_marker() {
+    let stem = Contact {
+        at: Point { x: 40.0, y: 0.0 },
+        side: Side::Top,
+        node: 0,
+        marker: MarkerMetrics {
+            length: 10.0,
+            width: 12.0,
+        },
+        inset: 0.0,
+    };
+    let tip = Contact {
+        at: Point { x: 42.0, y: 2.0 },
+        side: Side::Right,
+        ..stem
+    };
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let walls = Bvh::build_with_work(
+        vec![Wall {
+            bounds: stem.marker_box().unwrap(),
+            owner: Owner::Marker { edge: 0, end: 1 },
+        }],
+        |wall| wall.bounds,
+        &mut work,
+    )
+    .unwrap();
+    let scene = Scene {
+        walls,
+        ends: vec![[stem, stem]],
+        faces: Vec::new(),
+    };
+    let mut obstacles = Obstacles {
+        scene: &scene,
+        hub: 0,
+        shafts: &[],
+        stem: Some(0),
+    };
+    let paint = tip.marker_box().unwrap();
+    assert!(!obstacles.clear(paint, Some(tip), &mut work).unwrap());
+    obstacles.stem = None;
+    assert!(obstacles.clear(paint, Some(tip), &mut work).unwrap());
+}
+
+#[test]
 fn sparse_scene_can_exceed_the_old_wall_count_cutoff() {
     let (mut graph, mut c, mut drawing) = fixture(false, None);
     for i in 0..44_000 {
@@ -249,7 +294,7 @@ fn sparse_scene_can_exceed_the_old_wall_count_cutoff() {
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
     work.charge(1_600_000).unwrap();
-    assert!(bundle(&mut drawing, &c, &graph, &options, &mut work).unwrap());
+    assert!(bundle(&mut drawing, &c, &graph, &options, None, &mut work).unwrap());
     assert_bus_points(&drawing, &before, false);
 }
 
@@ -561,7 +606,7 @@ fn declined_optional_work_keeps_every_route() {
         bus_routing: true,
         ..Options::default()
     };
-    assert!(!bundle(&mut drawing, &c, &graph, &options, &mut work).unwrap());
+    assert!(!bundle(&mut drawing, &c, &graph, &options, None, &mut work).unwrap());
     assert_eq!(drawing.edges, before);
 }
 

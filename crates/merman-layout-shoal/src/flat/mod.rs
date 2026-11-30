@@ -979,7 +979,7 @@ fn solve_component(
             hub::spread_with_scratch(&mut drawing, c, graph, options, &mut g.hub_scratch, work)?;
         }
         let compress_shared =
-            folded_component || bus::bundle(&mut drawing, c, graph, options, work)?;
+            folded_component || bus::bundle(&mut drawing, c, graph, options, None, work)?;
         if !label_gaps.is_empty() {
             let placement = label_place::place(
                 &mut drawing,

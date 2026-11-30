@@ -655,6 +655,7 @@ impl Proposal {
         route.points = self.points;
         route.label_center = self.label;
         route.corridor_clearance = 0.0;
+        route.shared_bus = false;
     }
 
     fn length(&self) -> f64 {

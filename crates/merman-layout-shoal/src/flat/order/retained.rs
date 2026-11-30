@@ -104,6 +104,11 @@ impl Expanded {
             ports.retained_bytes()
         });
         keep_larger(
+            self.position_scratch.spine_buffer(),
+            donor.position_scratch.spine_buffer(),
+            |ports| ports.retained_bytes(),
+        );
+        keep_larger(
             &mut self.refine_scratch,
             &mut donor.refine_scratch,
             |scratch| scratch.retained_bytes(),
@@ -379,6 +384,41 @@ mod tests {
         assert!(shared_work > 0);
         assert!(scratch.keep.capacity() >= capacity);
         assert!(cache.0.is_some());
+    }
+
+    #[test]
+    fn redoing_position_returns_the_borrowed_spine_buffer() {
+        let graph = scene();
+        let wide = Options {
+            inline_labels: false,
+            ..Options::default()
+        };
+        let mut tight = wide;
+        tight.spacing.node *= 0.5;
+        let mut scratch = Expanded::default();
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let mut cache = LevelOrder::default();
+        assert!(
+            cache
+                .body_width(&graph, &wide, &mut scratch, &mut work)
+                .unwrap()
+                .is_some()
+        );
+
+        scratch.spine_ports.reserve_for_test(MAX_BYTES);
+        let bytes = scratch.spine_ports.retained_bytes();
+        assert!(bytes > MAX_BYTES);
+        let (_, order_work) = cache.draw(&graph, &tight, &mut scratch, &mut work).unwrap();
+        assert!(order_work > 0);
+        assert!(cache.0.is_some());
+        assert!(
+            scratch
+                .spine_ports
+                .retained_bytes()
+                .max(scratch.position_scratch.spine_buffer().retained_bytes())
+                >= bytes
+        );
     }
 
     #[test]
