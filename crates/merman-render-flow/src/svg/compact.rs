@@ -1,6 +1,6 @@
 //! NativeCompact projection of prepared Flowchart paint.
 
-use std::{borrow::Cow, ops::Range};
+use std::ops::Range;
 
 use kurbo::{Rect, Vec2};
 use merman_markup::theme_color::ThemeColor;
@@ -71,8 +71,6 @@ use nodes::PreparedNodes;
 use order::ProjectionOrder;
 
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
-const END_MARKER: SceneMarkerRef = SceneMarkerRef(0);
-const START_MARKER: SceneMarkerRef = SceneMarkerRef(1);
 const DOTTED_DASH: [f64; 2] = [2.0, 2.0];
 const SVG_DEFAULT_MITER_LIMIT: f64 = 4.0;
 
@@ -362,7 +360,8 @@ struct EdgeSpan {
 struct EdgeMarkers<'a> {
     mode: (MarkerStyle, bool),
     commands: [Option<&'a [ScenePathCommand]>; 2],
-    definitions: Cow<'a, [SceneMarker<'a>]>,
+    base_color: SceneColor,
+    definitions: Vec<SceneMarker<'a>>,
     variants: FxHashMap<(Option<[u8; 4]>, bool, FlowchartPointMarkerWidth), SceneMarkerRef>,
 }
 
@@ -370,12 +369,13 @@ impl<'a> EdgeMarkers<'a> {
     fn new(
         mode: (MarkerStyle, bool),
         commands: [Option<&'a [ScenePathCommand]>; 2],
-        defaults: &'a [SceneMarker<'a>],
+        base_color: SceneColor,
     ) -> Self {
         Self {
             mode,
             commands,
-            definitions: Cow::Borrowed(defaults),
+            base_color,
+            definitions: Vec::new(),
             variants: FxHashMap::default(),
         }
     }
@@ -390,17 +390,7 @@ impl<'a> EdgeMarkers<'a> {
         if !enabled {
             return Ok(None);
         }
-        let fallback = if start { START_MARKER } else { END_MARKER };
-        let base_color = self
-            .definitions
-            .get(fallback.0)
-            .and_then(|marker| marker.paint.stroke)
-            .ok_or_else(|| invalid("missing compact edge marker stroke"))?
-            .color;
-        let adapted = adapted.filter(|&color| solid_color(color) != base_color);
-        if adapted.is_none() && width == FlowchartPointMarkerWidth::default() {
-            return Ok(Some(fallback));
-        }
+        let adapted = adapted.filter(|&color| solid_color(color) != self.base_color);
         let key = (adapted.map(|color| color.channels()), start, width);
         if let Some(&marker) = self.variants.get(&key) {
             return Ok(Some(marker));
@@ -409,10 +399,9 @@ impl<'a> EdgeMarkers<'a> {
         self.variants
             .try_reserve(1)
             .map_err(|_| invalid("compact edge marker capacity"))?;
-        let definitions = self.definitions.to_mut();
-        reserve(definitions, 1)?;
-        definitions.push(compact_point_marker(
-            adapted.map_or(base_color, solid_color),
+        reserve(&mut self.definitions, 1)?;
+        self.definitions.push(compact_point_marker(
+            adapted.map_or(self.base_color, solid_color),
             start,
             self.mode,
             width,
@@ -926,26 +915,10 @@ fn render_scene(
         .filter(|_| marker_count == 2)
         .map(|commands| mirrored_arrow_commands(commands, start_viewport.view_box[0], meter))
         .transpose()?;
-    let defaults = [
-        compact_point_marker(
-            line_color,
-            false,
-            marker_mode,
-            Default::default(),
-            end_commands,
-        ),
-        compact_point_marker(
-            line_color,
-            true,
-            marker_mode,
-            Default::default(),
-            start_commands.as_deref(),
-        ),
-    ];
     let mut markers = EdgeMarkers::new(
         marker_mode,
         [end_commands, start_commands.as_deref()],
-        &defaults[..marker_count],
+        line_color,
     );
     let mut overlays = Vec::new();
     if !clips.is_empty() {
@@ -1142,16 +1115,11 @@ mod tests {
     fn shoal_compact_reuses_the_default_marker_for_a_matching_surface_layer() {
         let default = Color::rgb(12, 34, 56);
         let light = Color::rgb(255, 255, 255);
-        let defaults = [false, true].map(|start| {
-            compact_point_marker(
-                solid_color(default),
-                start,
-                (MarkerStyle::Classic, true),
-                Default::default(),
-                None,
-            )
-        });
-        let mut markers = EdgeMarkers::new((MarkerStyle::Classic, true), [None; 2], &defaults);
+        let mut markers = EdgeMarkers::new(
+            (MarkerStyle::Classic, true),
+            [None; 2],
+            solid_color(default),
+        );
         let mut marker = |start, paint| {
             markers
                 .reference(true, start, Default::default(), paint)
@@ -1160,10 +1128,11 @@ mod tests {
                 .0
         };
         for start in [false, true] {
-            assert_eq!(marker(start, None), usize::from(start));
-            assert_eq!(marker(start, Some(default)), usize::from(start));
-            assert_eq!(marker(start, Some(light)), 2 + usize::from(start));
-            assert_eq!(marker(start, Some(light)), 2 + usize::from(start));
+            let neutral = marker(start, None);
+            assert_eq!(marker(start, Some(default)), neutral);
+            let adapted = marker(start, Some(light));
+            assert_ne!(adapted, neutral);
+            assert_eq!(marker(start, Some(light)), adapted);
         }
         assert_eq!(markers.definitions.len(), 4);
     }
