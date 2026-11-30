@@ -1,12 +1,13 @@
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path};
 
 use merman::{
     OperationControl, RenderError, RenderOutput, RenderRequest, Renderer, ResourceLimitCause,
     SourcePresentationConfig, SvgEnvironment, SvgRequest,
     svg::{
-        RenderCapability, RenderCapabilityPolicy, ResourceLimitId, SvgOutputPolicy,
-        SvgPipelinePreset,
+        RenderCapability, RenderCapabilityPolicy, RenderResourcePolicy, ResourceLimitId,
+        SvgOutputPolicy, SvgPipelinePreset,
     },
 };
 use serde_json::Value;
@@ -18,6 +19,12 @@ use crate::options::{Options, PipelineMode, SanitizeMode, ThemeMode};
 pub(crate) enum RenderedDiagram {
     Single(String),
     RustdocTheme { light: String, dark: String },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DiagramOrigin {
+    Inline,
+    Include,
 }
 
 pub(crate) fn source_preview(source: &str) -> String {
@@ -41,6 +48,7 @@ pub(crate) fn render_mermaid_diagram(
     index: usize,
     options: &Options,
     namespace: &str,
+    origin: DiagramOrigin,
 ) -> Result<RenderedDiagram> {
     let base_id = match &options.id_prefix {
         Some(prefix) => format!("{prefix}-{namespace}-{index}"),
@@ -55,6 +63,7 @@ pub(crate) fn render_mermaid_diagram(
                 &format!("{base_id}-light"),
                 Some("default"),
                 "rustdoc light theme",
+                origin,
             )?;
             let dark = render_mermaid_svg(
                 source,
@@ -63,15 +72,25 @@ pub(crate) fn render_mermaid_diagram(
                 &format!("{base_id}-dark"),
                 Some("dark"),
                 "rustdoc dark theme",
+                origin,
             )?;
             Ok(RenderedDiagram::RustdocTheme { light, dark })
         }
         ThemeMode::Mermaid => {
-            let svg = render_mermaid_svg(source, index, options, &base_id, None, "Mermaid theme")?;
+            let svg = render_mermaid_svg(
+                source,
+                index,
+                options,
+                &base_id,
+                None,
+                "Mermaid theme",
+                origin,
+            )?;
             Ok(RenderedDiagram::Single(svg))
         }
         ThemeMode::Fixed(theme) => {
-            let svg = render_mermaid_svg(source, index, options, &base_id, Some(theme), theme)?;
+            let svg =
+                render_mermaid_svg(source, index, options, &base_id, Some(theme), theme, origin)?;
             Ok(RenderedDiagram::Single(svg))
         }
     }
@@ -84,6 +103,7 @@ fn render_mermaid_svg(
     diagram_id: &str,
     site_theme: Option<&str>,
     context: &str,
+    origin: DiagramOrigin,
 ) -> Result<String> {
     let resources = options.resource_policy()?;
     let mut engine = merman::MermaidEngine::new();
@@ -154,8 +174,12 @@ fn render_mermaid_svg(
                 }
                 _ => "",
             };
+            let diagnostic = match origin {
+                DiagramOrigin::Inline => err.to_string(),
+                DiagramOrigin::Include => include_render_diagnostic(&err),
+            };
             Error::new(format!(
-                "failed to render Mermaid diagram #{} for rustdoc ({context}): {err}{hint}",
+                "failed to render Mermaid diagram #{} for rustdoc ({context}): {diagnostic}{hint}",
                 index + 1
             ))
         })?;
@@ -170,17 +194,162 @@ fn render_mermaid_svg(
     })
 }
 
-pub(crate) fn read_include_mmd(path: &str) -> Result<String> {
+fn include_render_diagnostic(error: &RenderError) -> String {
+    if let RenderError::Svg(error) = error
+        && let Some(capability) = error.missing_capability()
+    {
+        return format!("render session lacks capability `{capability}` for the included diagram");
+    }
+    match error {
+        RenderError::NoDiagram
+        | RenderError::Cancelled(_)
+        | RenderError::ResourceLimitExceeded(_) => error.to_string(),
+        RenderError::Parse(error) if error.is_resource_limit() => {
+            "resource limit exceeded while parsing the Mermaid include".to_owned()
+        }
+        RenderError::Parse(error) => {
+            let details = error.terminal_diagnostic_details();
+            if details.code == "merman.parse.unsupported_diagram"
+                && let Some(diagram_type) = details.diagram_type.as_deref()
+                && let Some(family) = merman::diagram_family_capabilities().iter().find(|family| {
+                    family.diagram_type == diagram_type
+                        && !family.has_semantic_parser
+                        && !family.has_render_parser
+                })
+                && let Some(selector) = merman::diagram_family_selectors()
+                    .iter()
+                    .find(|selector| selector.logical_family_kind == family.logical_family_kind)
+            {
+                return format!(
+                    "Unsupported diagram type: {}. Enable the `{}` or `all-diagrams` Cargo feature on the `merman-rustdoc` dependency.",
+                    family.diagram_type, selector.feature
+                );
+            }
+            "failed to parse the included Mermaid source".to_owned()
+        }
+        _ => "the included Mermaid source could not be rendered".to_owned(),
+    }
+}
+
+pub(crate) fn read_include_mmd(path: &str, options: &Options) -> Result<String> {
     let base = std::env::var_os("CARGO_MANIFEST_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let full_path = base.join(path);
-    fs::read_to_string(&full_path).map_err(|err| {
+        .filter(|base| !base.is_empty())
+        .ok_or_else(|| Error::new("Mermaid includes require CARGO_MANIFEST_DIR"))?;
+    read_include_mmd_at(Path::new(&base), path, options.resource_policy()?)
+}
+
+fn read_include_mmd_at(base: &Path, path: &str, policy: RenderResourcePolicy) -> Result<String> {
+    let relative = relative_include_path(path)?;
+    let root =
+        fs::canonicalize(base).map_err(|err| include_io_error("resolve the root of", err))?;
+    let canonical =
+        fs::canonicalize(root.join(relative)).map_err(|err| include_io_error("resolve", err))?;
+    if !canonical.starts_with(&root) {
+        return Err(Error::new(
+            "Mermaid include must stay within the crate root",
+        ));
+    }
+
+    let max_bytes = policy
+        .value(ResourceLimitId::MaxSourceBytes)
+        .map(|limit| limit as u64);
+    let metadata =
+        fs::symlink_metadata(&canonical).map_err(|err| include_io_error("inspect", err))?;
+    check_include_metadata(&metadata, max_bytes)?;
+    let file = File::open(&canonical).map_err(|err| include_io_error("open", err))?;
+    let metadata = file
+        .metadata()
+        .map_err(|err| include_io_error("inspect", err))?;
+    check_include_metadata(&metadata, max_bytes)?;
+
+    let read_ceiling = max_bytes.map_or(u64::MAX, |max| max.saturating_add(1));
+    let mut bytes = Vec::new();
+    file.take(read_ceiling)
+        .read_to_end(&mut bytes)
+        .map_err(|err| include_io_error("read", err))?;
+    check_include_size(bytes.len() as u64, max_bytes)?;
+    String::from_utf8(bytes).map_err(|error| {
         Error::new(format!(
-            "failed to read Mermaid include `{path}` at `{}`: {err}",
-            full_path.display()
+            "Mermaid include is not valid UTF-8 (invalid byte sequence at offset {})",
+            error.utf8_error().valid_up_to()
         ))
     })
+}
+
+fn relative_include_path(path: &str) -> Result<&Path> {
+    let invalid =
+        || Error::new("Mermaid include must be a relative file path within the crate root");
+    // Recognize Windows roots even on Unix. Keep native relative path spelling for ordinary names.
+    if path.starts_with('\\')
+        || matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
+        || path.contains('\0')
+        || (cfg!(windows) && path.contains(':'))
+    {
+        return Err(invalid());
+    }
+    let path = Path::new(path);
+    let mut depth = 0usize;
+    for component in path.components() {
+        match component {
+            #[cfg(windows)]
+            Component::Normal(name) if is_windows_device_name(name) => return Err(invalid()),
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir if depth > 0 => depth -= 1,
+            _ => return Err(invalid()),
+        }
+    }
+    if depth == 0 {
+        return Err(invalid());
+    }
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn is_windows_device_name(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return true;
+    };
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+}
+
+fn check_include_metadata(metadata: &fs::Metadata, max_bytes: Option<u64>) -> Result<()> {
+    if !metadata.is_file() {
+        return Err(Error::new("Mermaid include must be a regular file"));
+    }
+    check_include_size(metadata.len(), max_bytes)
+}
+
+fn check_include_size(bytes: u64, max_bytes: Option<u64>) -> Result<()> {
+    if let Some(max) = max_bytes
+        && bytes > max
+    {
+        return Err(Error::new(format!(
+            "Mermaid include exceeds `{}`: observed {bytes} bytes, maximum {max}",
+            ResourceLimitId::MaxSourceBytes.as_str()
+        )));
+    }
+    Ok(())
+}
+
+fn include_io_error(action: &str, error: io::Error) -> Error {
+    Error::new(format!(
+        "failed to {action} Mermaid include: {}",
+        error.kind()
+    ))
 }
 
 pub(crate) fn stable_hash(bytes: &[u8]) -> u64 {
@@ -190,6 +359,146 @@ pub(crate) fn stable_hash(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     hash
+}
+
+#[cfg(test)]
+mod include_tests {
+    use super::*;
+
+    #[test]
+    fn rustdoc_include_paths_stay_relative_to_the_crate() {
+        for path in [
+            "tests/diagram.mmd",
+            "./diagram.mmd",
+            "tests/../diagram.mmd",
+            "tests/流程.mmd",
+        ] {
+            assert_eq!(relative_include_path(path).unwrap(), Path::new(path));
+        }
+        for path in [
+            "",
+            ".",
+            "tests/..",
+            "../notes.mmd",
+            "tests/../../notes.mmd",
+            "/notes.mmd",
+            r"\notes.mmd",
+            r"C:notes.mmd",
+            r"C:\notes.mmd",
+            "notes\0.mmd",
+        ] {
+            assert!(relative_include_path(path).is_err(), "{path:?}");
+        }
+        #[cfg(windows)]
+        for path in ["fixtures/AUX.mmd", "fixtures/lpt².mmd", "fixtures/CONIN$"] {
+            assert!(relative_include_path(path).is_err(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn rustdoc_include_checks_files_limits_and_utf8() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path();
+        let fixtures = base.join("fixtures");
+        fs::create_dir(&fixtures).unwrap();
+        let contents = "\u{FEFF}flowchart TD\r\nA[流程] --> B\r\n";
+        fs::write(fixtures.join("diagram.mmd"), contents).unwrap();
+        fs::write(fixtures.join("invalid.mmd"), [b'a', 0xff]).unwrap();
+        let policy = RenderResourcePolicy::trusted_native();
+        let exact = policy
+            .with_limit(ResourceLimitId::MaxSourceBytes, contents.len())
+            .unwrap();
+        let below = policy
+            .with_limit(ResourceLimitId::MaxSourceBytes, contents.len() - 1)
+            .unwrap();
+
+        assert_eq!(
+            read_include_mmd_at(base, "./fixtures/diagram.mmd", exact).unwrap(),
+            contents
+        );
+        assert_eq!(
+            read_include_mmd_at(base, "fixtures/../fixtures/diagram.mmd", exact).unwrap(),
+            contents
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            read_include_mmd_at(base, r"fixtures\diagram.mmd", exact).unwrap(),
+            contents
+        );
+        assert!(
+            read_include_mmd_at(base, "fixtures/diagram.mmd", below)
+                .unwrap_err()
+                .to_string()
+                .contains("max_source_bytes")
+        );
+        assert!(
+            read_include_mmd_at(base, "fixtures/invalid.mmd", exact)
+                .unwrap_err()
+                .to_string()
+                .contains("UTF-8 (invalid byte sequence at offset 1)")
+        );
+        assert!(
+            read_include_mmd_at(base, "fixtures", exact)
+                .unwrap_err()
+                .to_string()
+                .contains("regular file")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustdoc_include_resolves_symlinks_within_the_crate() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("crate");
+        fs::create_dir(&root).unwrap();
+        let local = root.join("diagram.mmd");
+        let neighbor = directory.path().join("neighbor.mmd");
+        let content = "flowchart TD\nA-->B\n";
+        fs::write(&local, content).unwrap();
+        fs::write(&neighbor, content).unwrap();
+        std::os::unix::fs::symlink(&local, root.join("local.mmd")).unwrap();
+        std::os::unix::fs::symlink(&neighbor, root.join("neighbor.mmd")).unwrap();
+        let policy = RenderResourcePolicy::trusted_native();
+
+        assert_eq!(
+            read_include_mmd_at(&root, "local.mmd", policy).unwrap(),
+            content
+        );
+        let error = read_include_mmd_at(&root, "neighbor.mmd", policy).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Mermaid include must stay within the crate root"
+        );
+    }
+
+    #[test]
+    fn rustdoc_include_errors_omit_path_and_source_details() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = "fixture-does-not-exist.mmd";
+        let error = read_include_mmd_at(
+            directory.path(),
+            missing,
+            RenderResourcePolicy::trusted_native(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("failed to resolve Mermaid include"),
+            "{error}"
+        );
+        assert!(!error.contains(missing), "{error}");
+        assert!(
+            !error.contains(directory.path().to_str().unwrap()),
+            "{error}"
+        );
+
+        let marker = "inert diagnostic fixture";
+        let error = RenderError::Svg(merman::svg::RenderError::InvalidModel {
+            message: marker.to_owned(),
+        });
+        assert!(error.to_string().contains(marker));
+        assert!(!include_render_diagnostic(&error).contains(marker));
+    }
 }
 
 #[cfg(all(
@@ -204,7 +513,13 @@ mod tests {
     use super::*;
 
     fn render(source: &str, index: usize, options: Options) -> Result<RenderedDiagram> {
-        render_mermaid_diagram(source, index, &options, "merman-rustdoc-test")
+        render_mermaid_diagram(
+            source,
+            index,
+            &options,
+            "merman-rustdoc-test",
+            DiagramOrigin::Inline,
+        )
     }
 
     #[cfg(feature = "diagram-flowchart")]
