@@ -43,6 +43,11 @@ fn push_node(
             .as_ref()
             .and_then(|value| json_f64(value.as_value()))
             .unwrap_or(0.0);
+        if own_value < 0.0 {
+            return Err(Error::InvalidModel {
+                message: "Treemap weights must be nonnegative".to_owned(),
+            });
+        }
         let css_compiled_styles =
             clone_styles_with_work(model.compiled_styles(record_id), work_meter)?;
         let idx = nodes.len();
