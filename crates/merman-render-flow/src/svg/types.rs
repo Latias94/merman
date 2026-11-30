@@ -7,6 +7,7 @@ use super::FlowchartEdgeStylePlan;
 use super::render_input::FlowchartRenderEdgeRef;
 use super::*;
 pub(in crate::svg) use crate::graph::FlowchartRootOffsets;
+use crate::projection::{FlowchartEdgeKey, FlowchartEdgeOwners};
 use indexmap::IndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -23,33 +24,30 @@ pub enum FlowchartLayoutEdgeRef<'a> {
 }
 
 impl<'a> FlowchartLayoutEdgeRef<'a> {
+    fn from_layout_slot(layout: FlowchartSvgLayout<'a>, index: usize) -> Self {
+        #[cfg(feature = "layout-shoal")]
+        if let Some(edges) = layout.route_contract.flowchart_svg_edges() {
+            return Self::Projected(&edges[index]);
+        }
+        #[cfg(feature = "layout-layered")]
+        if let FlowchartSvgRoute::Layered(layered) = layout.route_contract {
+            return Self::Layered {
+                edge: &layout.edges[index],
+                route: &layered.edges[index],
+            };
+        }
+        Self::Materialized(&layout.edges[index])
+    }
+
     pub(super) fn in_layout_order(
         layout: FlowchartSvgLayout<'a>,
-    ) -> impl ExactSizeIterator<Item = (crate::projection::FlowchartEdgeKey, Self)> + 'a {
-        #[cfg(feature = "layout-shoal")]
-        let projected = layout.route_contract.flowchart_svg_edges();
+    ) -> impl ExactSizeIterator<Item = (FlowchartEdgeKey, Self)> + 'a {
         // Paint preparation validates the row count before iterating the owners.
         layout
             .edge_owners
             .iter()
             .enumerate()
-            .map(move |(index, key)| {
-                #[cfg(feature = "layout-shoal")]
-                if let Some(edges) = projected {
-                    return (key, Self::Projected(&edges[index]));
-                }
-                #[cfg(feature = "layout-layered")]
-                if let FlowchartSvgRoute::Layered(layered) = layout.route_contract {
-                    return (
-                        key,
-                        Self::Layered {
-                            edge: &layout.edges[index],
-                            route: &layered.edges[index],
-                        },
-                    );
-                }
-                (key, Self::Materialized(&layout.edges[index]))
-            })
+            .map(move |(index, key)| (key, Self::from_layout_slot(layout, index)))
     }
 
     pub fn points(self) -> &'a [merman_render_core::LayoutPoint] {
@@ -80,6 +78,131 @@ impl<'a> FlowchartLayoutEdgeRef<'a> {
             #[cfg(feature = "layout-shoal")]
             Self::Projected(_) => None,
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FlowchartEdgeSlot {
+    render: usize,
+    layout: usize,
+}
+
+pub(super) struct FlowchartEdgeSlots(Option<FxHashMap<FlowchartEdgeKey, FlowchartEdgeSlot>>);
+
+impl FlowchartEdgeSlots {
+    pub(super) fn bind(
+        owners: &FlowchartEdgeOwners,
+        owners_in_semantic_order: bool,
+        render_keys: impl ExactSizeIterator<Item = FlowchartEdgeKey> + Clone,
+    ) -> Result<Self> {
+        // Layout validation proves the ordered case has exactly the regular keys 0..len.
+        if owners_in_semantic_order
+            && render_keys.len() == owners.len()
+            && render_keys
+                .clone()
+                .enumerate()
+                .all(|(index, key)| key == FlowchartEdgeKey::new(index))
+        {
+            return Ok(Self(None));
+        }
+
+        let mut slots = FxHashMap::with_capacity_and_hasher(render_keys.len(), Default::default());
+        for (render, key) in render_keys.enumerate() {
+            if slots
+                .insert(key, FlowchartEdgeSlot { render, layout: 0 })
+                .is_some()
+            {
+                return Err(Error::InvalidModel {
+                    message: format!("duplicate Flowchart render edge occurrence {key:?}"),
+                });
+            }
+        }
+        let mismatch = || Error::InvalidModel {
+            message: "Flowchart render occurrences do not match the prepared layout".to_owned(),
+        };
+        if slots.len() != owners.len() {
+            return Err(mismatch());
+        }
+        // The validated layout keys are unique. With matching lengths every entry is bound
+        // once, or the first missing owner yields the original mismatch error.
+        for (layout, key) in owners.iter().enumerate() {
+            slots.get_mut(&key).ok_or_else(mismatch)?.layout = layout;
+        }
+        Ok(Self(Some(slots)))
+    }
+
+    fn get(&self, key: FlowchartEdgeKey) -> Option<FlowchartEdgeSlot> {
+        match &self.0 {
+            Some(slots) => slots.get(&key).copied(),
+            None if key.self_loop_segment_order().is_none() => {
+                let index = key.semantic_index();
+                Some(FlowchartEdgeSlot {
+                    render: index,
+                    layout: index,
+                })
+            }
+            None => None,
+        }
+    }
+
+    pub(super) fn render_edge<'a>(
+        &self,
+        key: FlowchartEdgeKey,
+        edges: &[FlowchartRenderEdgeRef<'a>],
+    ) -> Option<FlowchartRenderEdgeRef<'a>> {
+        edges.get(self.get(key)?.render).copied()
+    }
+}
+
+#[cfg(test)]
+mod edge_slot_tests {
+    use super::*;
+
+    #[test]
+    fn binds_ordered_and_split_occurrences_in_both_orders() {
+        let zero = FlowchartEdgeKey::new(0);
+        let one = FlowchartEdgeKey::new(1);
+        let first = FlowchartEdgeKey::self_loop_segment(2, 0);
+        let middle = FlowchartEdgeKey::self_loop_segment(2, 1);
+        let last = FlowchartEdgeKey::self_loop_segment(2, 2);
+        let owners = FlowchartEdgeOwners::new(vec![zero, one]);
+        let dense = FlowchartEdgeSlots::bind(&owners, true, [zero, one].into_iter()).unwrap();
+        assert!(dense.0.is_none());
+        let slot = dense.get(one).unwrap();
+        assert_eq!((slot.render, slot.layout), (1, 1));
+        assert!(dense.get(middle).is_none());
+
+        let reordered = FlowchartEdgeSlots::bind(&owners, true, [one, zero].into_iter()).unwrap();
+        let slot = reordered.get(zero).unwrap();
+        assert_eq!((slot.render, slot.layout), (1, 0));
+
+        let owners = FlowchartEdgeOwners::new(vec![one, first, middle, last]);
+        let sparse =
+            FlowchartEdgeSlots::bind(&owners, false, [first, last, middle, one].into_iter())
+                .unwrap();
+        for (key, render, layout) in [(one, 3, 0), (first, 0, 1), (middle, 2, 2), (last, 1, 3)] {
+            let slot = sparse.get(key).unwrap();
+            assert_eq!((slot.render, slot.layout), (render, layout));
+        }
+        assert!(sparse.get(zero).is_none());
+    }
+
+    #[test]
+    fn duplicate_render_occurrence_precedes_missing_layout_binding() {
+        let zero = FlowchartEdgeKey::new(0);
+        let one = FlowchartEdgeKey::new(1);
+        let other = FlowchartEdgeKey::new(2);
+        let owners = FlowchartEdgeOwners::new(vec![zero, one]);
+        assert!(matches!(
+            FlowchartEdgeSlots::bind(&owners, true, [other, other, zero].into_iter()),
+            Err(Error::InvalidModel { message })
+                if message == format!("duplicate Flowchart render edge occurrence {other:?}")
+        ));
+        assert!(matches!(
+            FlowchartEdgeSlots::bind(&owners, true, [zero, other].into_iter()),
+            Err(Error::InvalidModel { message })
+                if message == "Flowchart render occurrences do not match the prepared layout"
+        ));
     }
 }
 
@@ -133,10 +256,7 @@ pub struct FlowchartRenderCtx<'a> {
     pub(in crate::svg) trace_collector:
         Option<&'a merman_render_core::svg_edge_parity::trace::FlowchartEdgeTraceCollector>,
     pub(in crate::svg) edge_order: Vec<FlowchartRenderEdgeRef<'a>>,
-    pub(in crate::svg) edges_by_key: FxHashMap<
-        crate::projection::FlowchartEdgeKey,
-        &'a merman_model::families::flowchart::FlowEdge,
-    >,
+    pub(in crate::svg) edge_slots: FlowchartEdgeSlots,
     pub(in crate::svg) nodes_by_id:
         FxHashMap<&'a str, &'a merman_model::families::flowchart::FlowNode>,
     pub(in crate::svg) subgraphs_by_id:
@@ -147,8 +267,6 @@ pub struct FlowchartRenderCtx<'a> {
     pub(in crate::svg) recursive_clusters: FxHashSet<&'a str>,
     pub(in crate::svg) parent: FxHashMap<&'a str, &'a str>,
     pub(in crate::svg) layout_nodes_by_id: FxHashMap<&'a str, &'a LayoutNode>,
-    pub layout_edges_by_key:
-        FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartLayoutEdgeRef<'a>>,
     pub(in crate::svg) layout_clusters_by_id: FxHashMap<&'a str, &'a LayoutCluster>,
     pub(in crate::svg) elk_cluster_geometry:
         FxHashMap<&'a str, super::cluster_geometry::FlowchartElkClusterGeometry>,
@@ -167,6 +285,12 @@ pub struct FlowchartRenderCtx<'a> {
 }
 
 impl<'a> FlowchartRenderCtx<'a> {
+    pub fn layout_edge(&self, key: FlowchartEdgeKey) -> Option<FlowchartLayoutEdgeRef<'a>> {
+        let slot = self.edge_slots.get(key)?.layout;
+        (slot < self.layout.edge_owners.len())
+            .then(|| FlowchartLayoutEdgeRef::from_layout_slot(self.layout, slot))
+    }
+
     pub(in crate::svg) fn curly_brace_paint(&self) -> CurlyBracePaint {
         #[cfg(feature = "layout-shoal")]
         if self.compatibility.look.is_hand_drawn() && self.layout.route_contract.is_canonical_axis()

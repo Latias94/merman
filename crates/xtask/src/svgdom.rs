@@ -1960,6 +1960,99 @@ fn preserves_flowchart_identity_attribute(
     }
 }
 
+// Mermaid 12.4 paints no line when an empty Gantt has no time domain, but still serializes
+// the line and its NaN X coordinates. Ignore only that reference-only empty overlay.
+fn empty_gantt_today_overlay(
+    root: roxmltree::Node<'_, '_>,
+    group: roxmltree::Node<'_, '_>,
+) -> bool {
+    if !root.has_tag_name("svg")
+        || root.attribute("aria-roledescription") != Some("gantt")
+        || !group.has_tag_name("g")
+        || group.attribute("class") != Some("today")
+        || group.attributes().len() != 1
+    {
+        return false;
+    }
+    let mut children = group.children().filter(roxmltree::Node::is_element);
+    let Some(line) = children.next() else {
+        return false;
+    };
+    line.has_tag_name("line")
+        && children.next().is_none()
+        && line.attribute("class") == Some("today")
+        && line.attribute("x1") == Some("NaN")
+        && line.attribute("x2") == Some("NaN")
+        && ["y1", "y2"].iter().all(|name| {
+            line.attribute(*name)
+                .and_then(|number| number.parse::<f64>().ok())
+                .is_some_and(f64::is_finite)
+        })
+        && line
+            .attributes()
+            .all(|attr| matches!(attr.name(), "class" | "x1" | "x2" | "y1" | "y2" | "style"))
+        && !group
+            .descendants()
+            .any(|node| node.is_text() && node.text().is_some_and(|text| !text.trim().is_empty()))
+        && !line.children().any(|node| node.is_element())
+        && !root.descendants().any(|node| {
+            node.attribute("class")
+                .is_some_and(|class| class.split_ascii_whitespace().any(|part| part == "task"))
+        })
+}
+
+fn upstream_gantt_milestone_transform(
+    node: roxmltree::Node<'_, '_>,
+    pivot: &str,
+) -> Option<String> {
+    if !node.has_tag_name("rect")
+        || !has_class_token(node, "task")
+        || !has_class_token(node, "milestone")
+        || node.attribute("transform").is_some()
+        || node.attribute("style").is_some()
+    {
+        return None;
+    }
+    let root = node.document().root_element();
+    if !root.has_tag_name("svg")
+        || root.attribute("aria-roledescription") != Some("gantt")
+        || node
+            .ancestors()
+            .skip(1)
+            .take_while(|ancestor| *ancestor != root)
+            .any(|ancestor| ancestor.has_tag_name("svg") || ancestor.has_tag_name("foreignObject"))
+    {
+        return None;
+    }
+    let id = root.attribute("id")?;
+    let css = root
+        .children()
+        .find(|child| child.has_tag_name("style"))?
+        .text()?;
+    let selector = format!("#{id} .milestone{{");
+    let (_, rule) = css.split_once(&selector)?;
+    if !rule.starts_with("transform:rotate(45deg) scale(0.8,0.8);}") || rule.contains(&selector) {
+        return None;
+    }
+    let coord = |raw: &str| raw.parse::<f64>().ok().filter(|v| v.is_finite());
+    let mut components = pivot.split_ascii_whitespace();
+    let x = coord(components.next()?.strip_suffix("px")?)?;
+    let y = coord(components.next()?.strip_suffix("px")?)?;
+    let center = |position, size| {
+        Some(coord(node.attribute(position)?)? + coord(node.attribute(size)?)? / 2.0)
+    };
+    if components.next().is_some()
+        || (center("x", "width")? - x).abs() > 1e-8
+        || (center("y", "height")? - y).abs() > 1e-8
+    {
+        return None;
+    }
+    Some(format!(
+        "translate({x} {y}) rotate(45) scale(0.8) translate({} {})",
+        -x, -y
+    ))
+}
+
 fn build_node(
     n: roxmltree::Node<'_, '_>,
     mode: DomMode,
@@ -2304,13 +2397,22 @@ fn build_node(
             None
         };
         for a in n.attributes() {
-            let key = a.name().to_string();
+            let mut key = a.name().to_string();
             let mut val = match (a.namespace(), a.name(), c4_shape_id.as_deref()) {
                 (None, "data-et" | "data-id", Some(_)) => continue,
                 (None, "id", Some(id)) => id,
                 _ => a.value(),
             }
             .to_string();
+
+            if upstream
+                && mode != DomMode::Strict
+                && key == "transform-origin"
+                && let Some(transform) = upstream_gantt_milestone_transform(n, &val)
+            {
+                key = "transform".to_owned();
+                val = transform;
+            }
 
             if mode != DomMode::Strict
                 && (val == "0" || (upstream && val == "NaN"))
@@ -2688,6 +2790,9 @@ fn build_node(
     } else {
         // Non-strict modes treat text as non-semantic and only track element structure.
         for c in n.children().filter(|c| c.is_element()) {
+            if upstream && empty_gantt_today_overlay(n, c) {
+                continue;
+            }
             children.push(build_node(
                 c,
                 mode,
@@ -5126,6 +5231,79 @@ mod tests {
             arrow.attrs.get("transform").map(|s| s.as_str()),
             Some("<geom>")
         );
+    }
+
+    #[test]
+    fn gantt_projects_only_the_selected_upstream_milestone_transform() {
+        let upstream = r##"<svg id="gantt" aria-roledescription="gantt"><style>#gantt .milestone{transform:rotate(45deg) scale(0.8,0.8);}</style><g><rect class="task milestone" x="50" y="10" width="20" height="20" transform-origin="60px 20px"/></g></svg>"##;
+        let local = upstream
+            .replace(
+                "#gantt .milestone{transform:rotate(45deg) scale(0.8,0.8);}",
+                "",
+            )
+            .replace(
+                r#"transform-origin="60px 20px""#,
+                r#"transform="translate(60 20) rotate(45) scale(0.8) translate(-60 -20)""#,
+            );
+        let moved = upstream.replace("60px 20px", "61px 20px");
+        let unspecified = upstream.replace("rotate(45deg)", "rotate(46deg)");
+        let mut candidate = ParsedSvgDom::parse_normalized(&local).unwrap();
+        for mode in [DomMode::Structure, DomMode::Parity, DomMode::ParityRoot] {
+            let mut legacy = ParsedSvgDom::parse_upstream_normalized(upstream).unwrap();
+            assert_eq!(
+                legacy.signature_for_mode(mode, 3),
+                candidate.signature_for_mode(mode, 3)
+            );
+            assert_ne!(
+                legacy.signature_for_mode(DomMode::Strict, 3),
+                candidate.signature_for_mode(DomMode::Strict, 3)
+            );
+            for unmatched in [&moved, &unspecified] {
+                let mut understood = ParsedSvgDom::parse_upstream_normalized(unmatched).unwrap();
+                assert_ne!(
+                    understood.signature_for_mode(mode, 3),
+                    candidate.signature_for_mode(mode, 3)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gantt_omits_only_the_unpainted_upstream_today_overlay() {
+        let absent = r#"<svg aria-roledescription="gantt"></svg>"#;
+        let legacy = absent.replace(
+            "</svg>",
+            r#"<g class="today"><line class="today" x1="NaN" x2="NaN" y1="25" y2="75"/></g></svg>"#,
+        );
+        let observed = legacy.replace("</svg>", r#"<rect class="task example" width="16"/></svg>"#);
+        let different_id = legacy.replace("<line ", "<line id=\"author\" ");
+        for mode in [DomMode::Structure, DomMode::Parity, DomMode::ParityRoot] {
+            let mut expected = ParsedSvgDom::parse_upstream_normalized(&legacy).unwrap();
+            let mut local = ParsedSvgDom::parse_normalized(absent).unwrap();
+            assert_eq!(
+                expected.signature_for_mode(mode, 3),
+                local.signature_for_mode(mode, 3)
+            );
+            let mut malformed = ParsedSvgDom::parse_normalized(&legacy).unwrap();
+            assert_ne!(
+                malformed.signature_for_mode(mode, 3),
+                local.signature_for_mode(mode, 3)
+            );
+            for other in [&observed, &different_id] {
+                let mut retained = ParsedSvgDom::parse_upstream_normalized(other).unwrap();
+                assert!(
+                    retained
+                        .signature_for_mode(mode, 3)
+                        .children
+                        .iter()
+                        .any(|child| child.name == "g")
+                );
+            }
+            assert_ne!(
+                expected.signature_for_mode(DomMode::Strict, 3),
+                local.signature_for_mode(DomMode::Strict, 3)
+            );
+        }
     }
 
     #[test]

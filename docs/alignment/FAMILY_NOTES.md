@@ -72,6 +72,17 @@ named offsets supplied in color slots remain strings. The SVG renderer applies
 `parseInt(String(offset))` to both forms before positioning labels; a numeric `1e21` therefore
 becomes an offset of `1`, while an unconverted decimal string retains its full integer prefix.
 
+Shoal places cards above child boundaries in mixed scopes, including with automatic columns.
+Relationship offsets request a caption position near the routed shaft and leave the card grid
+and route geometry independent of that request. Shoal uses its regular placement when the
+requested position collides with ink or is too far from its shaft.
+
+Deployment nodes use solid outlines, and logical boundaries use dashed outlines. External cards
+have dashed outlines in Shoal and with Theme v2. These modes render relationship links using the
+shared sanitized SVG navigation policy and emit descriptions as SVG titles, including on
+uncaptioned relationships. The classic Mermaid-compatible renderer emits shafts and text as
+siblings, with relationship links and descriptions retained in the semantic model.
+
 Owners: [C4 parser](../../crates/merman-core-graph/src/c4/parse.rs),
 [C4 layout](../../crates/merman-render-graph/src/c4/layout.rs),
 [relation geometry tests](../../crates/merman-render/tests/c4_relation_geometry_test.rs), and
@@ -511,7 +522,12 @@ truncate their target field and clamp the day. Invalid JavaScript Date results, 
 month-end calculation used by calendar setters, keep the task's start as its end. Exclusion shading
 stops at the sixth local-calendar anniversary. Section names that are canonical JavaScript array
 indices enumerate numerically before other names; compact row packing follows that order without
-changing authored semantic order.
+changing authored semantic order. Vertical markers and their captions use the rendered row
+extent, including compact row packing. Milestone squares carry their centered rotation and scale
+in SVG geometry. The DOM comparator projects the pinned Mermaid milestone CSS and centered pivot
+into the equivalent transform. An empty schedule omits its today line. For the pinned upstream
+renderer, only the empty Gantt overlay with two invalid X coordinates is excluded from comparison.
+Authored today-marker colors retain CSS hash tokens and commas inside function values.
 Custom tick intervals retain Mermaid's estimated 10,000-tick admission rule. Generated ticks,
 calendar-day filtering and excluded-day inspection consume the operation work budget and report a
 resource error when exhausted. Filtered day ranges admit their minimum scan work before retaining ticks.
@@ -858,10 +874,11 @@ Owners: [layout](../../crates/merman-render-charts/src/radar/layout.rs),
 ## Railroad
 
 `railroad`, `railroadEbnf`, `railroadAbnf`, and `railroadPeg` share typed layout and rendering.
-Parsed `compactMode`, `showMarkers`, repetition separators, and maximum repetition metadata do
-not gain drawing effects that the selected upstream renderer omits. Browser text-bbox differences
-belong to the shared root diagnostic boundary; fixed width floors and fixture-specific roots are
-not valid substitutes for measurement.
+Mermaid compatibility follows the selected renderer for `compactMode`, `showMarkers`, repetition
+separators, and repeat tracks. Theme v2 places measured counts below the return track for exact,
+bounded, and higher-minimum ABNF repetitions. Choice tracks fit the vertical arc radius to the gap
+available between the rule baseline and each branch. Browser text-bbox differences belong to the
+shared root diagnostic boundary.
 
 Owners: [Railroad layout](../../crates/merman-render-structured/src/railroad/layout.rs),
 [parser tests](../../crates/merman-core/src/tests/railroad.rs), and
@@ -883,6 +900,12 @@ residual; its exact local signature was renewed after this correction changed on
 rectangle's vertical position and height. Input, upstream SVG, admitted modes and normalization
 remain unchanged. Its differing actor measurements and overall canvas are still bounded residuals,
 not evidence of pixel-identical output.
+
+A destruction signal without mirrored actors terminates at the lifeline instead of reserving an
+invisible actor footer. A visible self-destruction footer sits below the return path. Native Theme
+v2 diagram titles use centered measured lines above the actor row in Full and Compact SVG.
+Native participants also reserve measured spans for non-adjacent messages and shared notes.
+Self-message labels reserve both adjacent gaps, including the loop's reach on the return side.
 
 Participant `properties.icon` fragment references follow the selected output security mode.
 Strict-like SVG omits the icon nodes that Mermaid's final sanitizer removes; loose parity SVG
@@ -947,6 +970,10 @@ tooling skip, never a comparator allowance. Owners:
 [browser-text comparator](../../crates/xtask/src/cmd/compare/browser_text_layout.rs).
 
 ## State
+
+Shoal can turn horizontal State diagrams in a narrow `FitWidth` layout. Fork and join
+bars follow the resulting flow axis, and note wrappers preserve the authored side of
+their hosts. The width trial reserves the State viewport margin and the selected canvas inset.
 
 State IDs, descriptions, style payloads and corresponding editor selections use the selected
 ECMAScript trim set. Literal NEL remains part of an identity and its relationship, note and link

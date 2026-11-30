@@ -1,8 +1,7 @@
 //! Class Dagre diagnostics with the render facade's text measurement policy.
 
-use super::ClassDiagramModel;
+use super::{ClassDiagramModel, INTERFACE_TEXT_LAYOUT};
 use crate::Result;
-use crate::graph_label::FAMILY_CREATE_TEXT_LAYOUT;
 use crate::text::TextMeasurer;
 use merman_model::presentation::PresentationConfig;
 use merman_render_graph::class::debug_build_class_dagre_graph;
@@ -20,5 +19,5 @@ pub fn debug_build_class_diagram_dagre_graph(
     effective_config: &PresentationConfig,
     measurer: &dyn TextMeasurer,
 ) -> Result<DagreDebugGraph> {
-    debug_build_class_dagre_graph(model, effective_config, measurer, FAMILY_CREATE_TEXT_LAYOUT)
+    debug_build_class_dagre_graph(model, effective_config, measurer, INTERFACE_TEXT_LAYOUT)
 }

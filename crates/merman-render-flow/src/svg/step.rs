@@ -32,10 +32,7 @@ pub(super) fn prepare_step_badges<'a>(
         let Some(entry) = cache.get(&edge.key) else {
             continue;
         };
-        if let Some(label) = ctx
-            .layout_edges_by_key
-            .get(&edge.key)
-            .and_then(|edge| edge.label())
+        if let Some(label) = ctx.layout_edge(edge.key).and_then(|edge| edge.label())
             && let Some(point) = labels.position(edge.key)
         {
             placement.push_box_obstacle(

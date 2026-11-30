@@ -52,6 +52,10 @@ impl FlowchartNativeStyle {
         }
     }
 
+    pub(crate) fn uses_node_ordinal_palette(&self) -> bool {
+        self.node_ordinal_palette
+    }
+
     pub fn node_colors(
         &self,
         shape: Option<FlowchartShape>,

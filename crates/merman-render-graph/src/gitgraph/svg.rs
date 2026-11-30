@@ -26,8 +26,13 @@ use super::{
     GitGraphCommitLayout, GitGraphCssBinding, GitGraphDiagramLayout, GitGraphNativeStyle,
     GitGraphTypographyThemePlan,
     layout::{
-        REDUX_BRANCH_LABEL_PADDING_Y, gitgraph_branch_label_rows, gitgraph_lr_branch_spine_y,
-        resolve_gitgraph_title,
+        COMMIT_RADIUS, REDUX_BRANCH_LABEL_PADDING_Y, gitgraph_branch_label_rows,
+        gitgraph_lr_branch_spine_y, resolve_gitgraph_title,
+    },
+    tags::{
+        GitGraphTagSize, LR_TAG_OFFSET, PADDING_X as PX, PADDING_Y as PY, TAG_STACK_STEP,
+        VERTICAL_TAG_TRANSLATION, gitgraph_commit_tag_label_height_px,
+        gitgraph_commit_tag_label_width_px,
     },
     typography::{gitgraph_commit_label_is_visible, gitgraph_tags_in_output_order},
 };
@@ -508,34 +513,6 @@ fn write_gitgraph_native_css(
     out.checkpoint()
 }
 
-fn gitgraph_commit_tag_label_width_px(
-    measurer: &dyn TextMeasurer,
-    text: &str,
-    style: &TextStyle,
-) -> f64 {
-    measurer
-        .measure_svg_raw_text_bbox_width_px(text, style)
-        .max(0.0)
-}
-
-fn gitgraph_commit_tag_label_height_px(
-    measurer: &dyn TextMeasurer,
-    text: &str,
-    style: &TextStyle,
-) -> f64 {
-    if text.trim_end().is_empty() {
-        return 0.0;
-    }
-    if style.font_size <= 10.0 {
-        return measurer
-            .measure_svg_simple_text_bbox_height_px(text, style)
-            .max(0.0);
-    }
-    measurer
-        .measure_svg_tspan_text_bbox_height_px(text, style)
-        .max(0.0)
-}
-
 fn include_gitgraph_label_ink(
     bounds: &mut Option<Bounds>,
     measurer: &dyn TextMeasurer,
@@ -627,9 +604,6 @@ fn render_gitgraph_diagram_svg_with_accessibility(
     measurer: &dyn TextMeasurer,
     context: &GitGraphSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
-    const PX: f64 = 4.0;
-    const PY: f64 = 2.0;
-
     fn include_gitgraph_branch_line_bounds(
         bounds: &mut Bounds,
         layout: &GitGraphDiagramLayout,
@@ -988,7 +962,11 @@ fn render_gitgraph_diagram_svg_with_accessibility(
         let id = escape_attr(&c.id);
 
         if commit_kind == GitGraphCommitKind::Highlight {
-            let outer_half_size = if use_redux_geometry { 7.0 } else { 10.0 };
+            let outer_half_size = if use_redux_geometry {
+                7.0
+            } else {
+                COMMIT_RADIUS
+            };
             let inner_half_size = if use_redux_geometry { 4.0 } else { 6.0 };
             let _ = write!(
                 &mut out,
@@ -1011,7 +989,11 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                 type_class = type_class
             );
         } else if commit_kind == GitGraphCommitKind::CherryPick {
-            let outer_radius = if use_redux_geometry { 7.0 } else { 10.0 };
+            let outer_radius = if use_redux_geometry {
+                7.0
+            } else {
+                COMMIT_RADIUS
+            };
             let inner_radius = if use_redux_geometry { 2.5 } else { 2.75 };
             let native_ink = native.map(|theme| theme.data.ink(idx).to_string());
             let native_detail = native.map(|theme| theme.node.to_string());
@@ -1075,7 +1057,11 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                 type_class = type_class
             );
         } else {
-            let r = if use_redux_geometry { 7.0 } else { 10.0 };
+            let r = if use_redux_geometry {
+                7.0
+            } else {
+                COMMIT_RADIUS
+            };
             let _ = write!(
                 &mut out,
                 r#"<circle cx="{x}" cy="{y}" r="{r}" class="commit {id} commit{idx}"/>"#,
@@ -1215,47 +1201,67 @@ fn render_gitgraph_diagram_svg_with_accessibility(
         }
 
         if !c.tags.is_empty() {
-            let mut max_w: f64 = 0.0;
-            let mut max_h: f64 = 0.0;
+            let mut stack_size = GitGraphTagSize::default();
             let mut tags = Vec::with_capacity(c.tags.len());
             for tag_value in gitgraph_tags_in_output_order(c) {
-                let bbox_w =
-                    gitgraph_commit_tag_label_width_px(measurer, tag_value, &tag_label_style);
-                let bbox_h =
-                    gitgraph_commit_tag_label_height_px(measurer, tag_value, &tag_label_style);
-                max_w = max_w.max(bbox_w.max(0.0));
-                max_h = max_h.max(bbox_h.max(0.0));
-                tags.push((tag_value, bbox_w));
+                let size = typography_theme
+                    .native_tag_size(tag_value)
+                    .unwrap_or_else(|| {
+                        GitGraphTagSize::measure(measurer, tag_value, &tag_label_style)
+                    });
+                stack_size = stack_size.union(size);
+                tags.push((tag_value, size.width));
             }
 
+            let vertical = direction == "TB" || direction == "BT";
+            let max_w = stack_size.width;
+            let h2 = stack_size.height / 2.0;
+            let stack_step = native.map_or(TAG_STACK_STEP, |theme| {
+                stack_size.stack_step(theme.stroke_width)
+            });
+            let lr_vertical_offset = native.map_or(LR_TAG_OFFSET, |theme| {
+                stack_size.lr_vertical_offset(theme.stroke_width)
+            });
             for (i, (tag_value, bbox_w)) in tags.into_iter().enumerate() {
-                let y_off = i as f64 * 20.0;
-                let h2 = max_h / 2.0;
-                let ly = c.y - 19.2 - y_off;
+                let y_off = i as f64 * stack_step;
 
-                if direction == "TB" || direction == "BT" {
-                    let y_origin = c.pos + y_off;
-                    let points = format!(
-                        "{} {} {} {} {} {} {} {} {} {} {} {}",
-                        fmt(c.x),
-                        fmt(y_origin + 2.0),
-                        fmt(c.x),
-                        fmt(y_origin - 2.0),
-                        fmt(c.x + 10.0),
-                        fmt(y_origin - h2 - 2.0),
-                        fmt(c.x + 10.0 + max_w + 4.0),
-                        fmt(y_origin - h2 - 2.0),
-                        fmt(c.x + 10.0 + max_w + 4.0),
-                        fmt(y_origin + h2 + 2.0),
-                        fmt(c.x + 10.0),
-                        fmt(y_origin + h2 + 2.0)
+                if vertical {
+                    // Native tags stay below the horizontal departure from the commit.
+                    let y_origin = if native.is_some() {
+                        c.pos
+                    } else {
+                        c.pos + y_off
+                    };
+                    let translation = native.map_or(
+                        vec2(VERTICAL_TAG_TRANSLATION, VERTICAL_TAG_TRANSLATION),
+                        |theme| stack_size.native_vertical_translation(theme, c.y - c.pos, i),
                     );
-                    let poly_t =
-                        format!("translate(12,12) rotate(45, {},{})", fmt(c.x), fmt(c.pos));
-                    let hole_t =
-                        format!("translate(12,12) rotate(45, {},{})", fmt(c.x), fmt(c.pos));
-                    let text_t =
-                        format!("translate(14,14) rotate(45, {},{})", fmt(c.x), fmt(c.pos));
+                    let mut points = String::new();
+                    for (index, point) in stack_size
+                        .vertical_outline(point2(c.x, y_origin))
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if index > 0 {
+                            points.push(' ');
+                        }
+                        let _ = write!(points, "{} {}", fmt(point.x), fmt(point.y));
+                    }
+                    let poly_t = format!(
+                        "translate({},{}) rotate(45, {},{})",
+                        fmt(translation.x),
+                        fmt(translation.y),
+                        fmt(c.x),
+                        fmt(c.pos)
+                    );
+                    let text_translation = translation + vec2(PY, PY);
+                    let text_t = format!(
+                        "translate({},{}) rotate(45, {},{})",
+                        fmt(text_translation.x),
+                        fmt(text_translation.y),
+                        fmt(c.x),
+                        fmt(c.pos)
+                    );
 
                     let _ = write!(
                         &mut out,
@@ -1268,7 +1274,7 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                         r#"<circle cy="{cy}" cx="{cx}" r="1.5" class="tag-hole" transform="{t}"/>"#,
                         cy = fmt(y_origin),
                         cx = fmt(c.x + PX / 2.0),
-                        t = escape_attr(&hole_t)
+                        t = escape_attr(&poly_t)
                     );
                     let _ = write!(
                         &mut out,
@@ -1285,14 +1291,21 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                         &tag_label_style,
                         point2(c.x + 5.0, y_origin + 3.0),
                         bbox_w,
-                        gitgraph_label_rotation(45.0, point2(c.x, c.pos), vec2(14.0, 14.0)),
+                        gitgraph_label_rotation(45.0, point2(c.x, c.pos), text_translation),
                     );
                 } else {
+                    let ly = c.y - lr_vertical_offset - y_off;
+                    let text_y = c.y - 16.0 - y_off - (lr_vertical_offset - LR_TAG_OFFSET);
+                    let tip_x = if native.is_some() {
+                        c.pos - stack_size.lr_tip_offset()
+                    } else {
+                        c.pos - max_w / 2.0 - PX / 2.0
+                    };
                     let points = format!(
                         "{} {} {} {} {} {} {} {} {} {} {} {}",
-                        fmt(c.pos - max_w / 2.0 - PX / 2.0),
+                        fmt(tip_x),
                         fmt(ly + PY),
-                        fmt(c.pos - max_w / 2.0 - PX / 2.0),
+                        fmt(tip_x),
                         fmt(ly - PY),
                         fmt(c.pos_with_offset - max_w / 2.0 - PX),
                         fmt(ly - h2 - PY),
@@ -1317,7 +1330,7 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                     let _ = write!(
                         &mut out,
                         r#"<text y="{y}" class="tag-label" x="{x}">{txt}</text>"#,
-                        y = fmt(c.y - 16.0 - y_off),
+                        y = fmt(text_y),
                         x = fmt(c.pos_with_offset - bbox_w / 2.0),
                         txt = escape_xml(tag_value)
                     );
@@ -1326,7 +1339,7 @@ fn render_gitgraph_diagram_svg_with_accessibility(
                         measurer,
                         tag_value,
                         &tag_label_style,
-                        point2(c.pos_with_offset - bbox_w / 2.0, c.y - 16.0 - y_off),
+                        point2(c.pos_with_offset - bbox_w / 2.0, text_y),
                         bbox_w,
                         Transform2D::identity(),
                     );
@@ -1340,7 +1353,7 @@ fn render_gitgraph_diagram_svg_with_accessibility(
 
     let title_top_margin =
         config_f64(effective_config, &["gitGraph", "titleTopMargin"]).unwrap_or(25.0);
-    let title_y = -title_top_margin;
+    let mut title_y = -title_top_margin;
 
     out.push_str("</svg>\n");
     out.checkpoint()?;
@@ -1371,6 +1384,10 @@ fn render_gitgraph_diagram_svg_with_accessibility(
             &title_style,
             svg_title_bbox_vertical_extents_px(&title_style),
         );
+        if let Some(native) = native {
+            let paint_overhang = native.stroke_width.max(native.connector_width) / 2.0;
+            title_y = b.min_y - paint_overhang - title_top_margin.max(0.0) - descent;
+        }
         let title_min_x = title_anchor_x - title_left;
         let title_max_x = title_anchor_x + title_right;
         b.min_x = b.min_x.min(title_min_x);

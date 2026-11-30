@@ -11,6 +11,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 #[cfg(test)]
 use std::cell::Cell;
+use std::fmt;
+use std::str::Utf8Error;
 use std::sync::Arc;
 
 mod output_plan;
@@ -299,7 +301,7 @@ impl<'a> BindingOperationRequest<'a> {
 pub struct BindingOperationResult {
     operation: BindingOperationKind,
     media_type: &'static str,
-    data: Vec<u8>,
+    data: BindingOperationData,
     metadata: BindingOperationMetadata,
 }
 
@@ -316,7 +318,13 @@ impl BindingOperationResult {
 
     #[must_use]
     pub fn data(&self) -> &[u8] {
-        &self.data
+        self.data.as_bytes()
+    }
+
+    /// Borrows the result as text, validating UTF-8 only for byte-backed output.
+    #[doc(hidden)]
+    pub fn data_text(&self) -> Result<&str, Utf8Error> {
+        self.data.as_text()
     }
 
     #[must_use]
@@ -331,7 +339,7 @@ impl BindingOperationResult {
 
     #[must_use]
     pub fn into_data(self) -> Vec<u8> {
-        self.data
+        self.data.into_bytes()
     }
 
     #[must_use]
@@ -343,7 +351,12 @@ impl BindingOperationResult {
         Vec<u8>,
         BindingOperationMetadata,
     ) {
-        (self.operation, self.media_type, self.data, self.metadata)
+        (
+            self.operation,
+            self.media_type,
+            self.data.into_bytes(),
+            self.metadata,
+        )
     }
 }
 
@@ -353,7 +366,7 @@ pub(crate) struct BindingOperationOutput {
     details: BindingOperationDetails,
 }
 
-#[derive(Debug)]
+#[derive(Clone)]
 enum BindingOperationData {
     Bytes(Vec<u8>),
     #[cfg(feature = "svg")]
@@ -361,12 +374,48 @@ enum BindingOperationData {
 }
 
 impl BindingOperationData {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            #[cfg(feature = "svg")]
+            Self::Svg(svg) => svg.as_bytes(),
+        }
+    }
+
     fn into_bytes(self) -> Vec<u8> {
         match self {
             Self::Bytes(bytes) => bytes,
             #[cfg(feature = "svg")]
             Self::Svg(svg) => svg.into_bytes(),
         }
+    }
+
+    fn as_text(&self) -> Result<&str, Utf8Error> {
+        match self {
+            Self::Bytes(bytes) => std::str::from_utf8(bytes),
+            #[cfg(feature = "svg")]
+            Self::Svg(svg) => Ok(svg),
+        }
+    }
+
+    fn into_text(self) -> Result<String, Utf8Error> {
+        match self {
+            Self::Bytes(bytes) => String::from_utf8(bytes).map_err(|error| error.utf8_error()),
+            #[cfg(feature = "svg")]
+            Self::Svg(svg) => Ok(svg),
+        }
+    }
+}
+
+impl fmt::Debug for BindingOperationData {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_bytes(), formatter)
+    }
+}
+
+impl PartialEq for BindingOperationData {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
     }
 }
 
@@ -1175,6 +1224,22 @@ impl BindingEngine {
             .map(BindingOperationExecution::into_data)
     }
 
+    /// Executes a data-only request and projects its output to owned UTF-8 for the transport.
+    /// `invalid_utf8` classifies invalid producer bytes after successful operation execution.
+    #[doc(hidden)]
+    pub fn execute_data_text_with_decoded_options<'a>(
+        &self,
+        request: BindingOperationRequest<'a>,
+        options: Option<DecodedOperationOptions<'a>>,
+        invalid_utf8: impl FnOnce(Utf8Error) -> BindingError,
+    ) -> Result<String, BindingError> {
+        self.execute_request(request, options, false)?
+            .output
+            .data
+            .into_text()
+            .map_err(invalid_utf8)
+    }
+
     /// Executes data-only SVG as owned text using options already decoded by the transport.
     #[cfg(feature = "svg")]
     #[doc(hidden)]
@@ -1349,13 +1414,13 @@ pub(crate) fn operation_result(
     output: BindingOperationOutput,
 ) -> Result<BindingOperationResult, BindingError> {
     let BindingOperationOutput { data, details } = output;
-    let data = data.into_bytes();
-    let byte_length = u64::try_from(data.len()).map_err(|_| {
+    let data_bytes = data.as_bytes();
+    let byte_length = u64::try_from(data_bytes.len()).map_err(|_| {
         BindingError::internal("operation result byte length exceeds unsigned 64-bit range")
     })?;
     #[cfg(feature = "svg")]
     let svg_viewport = if operation.key() == OperationKey::Svg {
-        crate::svg_viewport::from_svg(&data)?
+        crate::svg_viewport::from_svg(data_bytes)?
     } else {
         None
     };

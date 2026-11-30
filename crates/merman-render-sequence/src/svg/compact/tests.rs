@@ -238,6 +238,42 @@ fn compact_title_reuses_prepared_host_measurements_without_replay() {
 }
 
 #[test]
+fn compact_native_title_uses_prepared_centered_lines() {
+    let title = "A long sequence title that keeps its full text clear of the diagram participants";
+    let source = format!(
+        "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\ntitle {title}\nA->>A: Retry\n"
+    );
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Prism, None)
+        .unwrap();
+    let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::interactive()));
+    with_pair(&source, meter, Some(&theme), None, |request, policy| {
+        let svg = render_compact(&request, policy).unwrap();
+        let doc = Document::parse(&svg).unwrap();
+        let lines: Vec<_> = doc
+            .descendants()
+            .filter(|node| {
+                node.has_tag_name("text")
+                    && node.parent().is_some_and(|parent| {
+                        parent.attribute("data-scene-role") == Some("annotation")
+                    })
+            })
+            .collect();
+        let prepared = request.prepared.diagram_title_lines();
+        assert!(prepared.len() > 1);
+        assert_eq!(lines.len(), prepared.len());
+        for (node, line) in lines.into_iter().zip(prepared) {
+            assert_eq!(node.text(), Some(line.text.as_str()));
+            assert_eq!(node.attribute("text-anchor"), Some("middle"));
+            for (name, expected) in [("x", line.x), ("y", line.y)] {
+                let actual: f64 = node.attribute(name).unwrap().parse().unwrap();
+                assert!((actual - expected).abs() < 0.000_01);
+            }
+        }
+    });
+}
+
+#[test]
 fn compact_numbered_title_obeys_exact_scene_limits_and_emit_cancellation() {
     let source = "\
 ---

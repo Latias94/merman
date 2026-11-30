@@ -12,6 +12,8 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 const DEFERRED_ROOT_ATTRIBUTE_VALUE: &str = "";
+const SVG_TYPOGRAPHY_DEFAULTS: &str =
+    "letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DiagramBounds {
@@ -381,6 +383,7 @@ pub struct RootViewportContext<'a> {
     family: DiagramFamilyId,
     diagram_id: RootDiagramId<'a>,
     canvas_padding: f64,
+    isolate_typography: bool,
 }
 
 impl<'a> RootViewportContext<'a> {
@@ -389,12 +392,33 @@ impl<'a> RootViewportContext<'a> {
             family,
             diagram_id: diagram_id.into(),
             canvas_padding: 0.0,
+            isolate_typography: false,
         }
     }
 
     pub fn with_canvas_padding(mut self, padding: f64) -> Self {
         self.canvas_padding = padding;
         self
+    }
+
+    /// Resets inherited properties that can change the geometry of premeasured native labels.
+    pub fn with_isolated_typography(mut self) -> Self {
+        self.isolate_typography = true;
+        self
+    }
+
+    fn root_style<'style>(
+        &self,
+        style: Option<&'style str>,
+        properties: &[(&str, &str)],
+    ) -> Result<Option<Cow<'style, str>>> {
+        let style = with_custom_properties(style, properties)?;
+        if !self.isolate_typography {
+            return Ok(style);
+        }
+        let mut style = style.unwrap_or_default();
+        style.to_mut().push_str(SVG_TYPOGRAPHY_DEFAULTS);
+        Ok(Some(style))
     }
 
     pub fn begin_document(
@@ -438,10 +462,11 @@ impl<'a> RootViewportContext<'a> {
         let fixed_style = if responsive {
             None
         } else {
-            with_custom_properties(None, chrome.custom_properties)?
+            self.root_style(None, chrome.custom_properties)?
         };
-        let deferred_style_suffix =
-            with_custom_properties(Some("px;"), chrome.custom_properties)?.unwrap_or_default();
+        let deferred_style_suffix = self
+            .root_style(Some("px;"), chrome.custom_properties)?
+            .unwrap_or_default();
         let style_placement = if responsive {
             chrome.dom.responsive_style_placement
         } else {
@@ -660,7 +685,7 @@ impl<'a> RootViewportContext<'a> {
             });
         }
         let viewbox_attr = plan.view_box.map(ViewBox::attr);
-        let style = with_custom_properties(plan.style.as_deref(), chrome.custom_properties)?;
+        let style = self.root_style(plan.style.as_deref(), chrome.custom_properties)?;
         let width = match plan.width.as_deref() {
             None => SvgRootWidth::None,
             Some("100%") => SvgRootWidth::Percent100,
@@ -1600,6 +1625,43 @@ mod tests {
                 let resolved = document.complete(resolved).unwrap();
                 assert_eq!(deferred.svg, resolved.svg);
             }
+        }
+    }
+
+    #[test]
+    fn native_typography_defaults_survive_deferred_sizing_and_custom_properties() {
+        let diagram_id = "reactive-diagram";
+        let context =
+            computed_context(DiagramFamilyId::FLOWCHART, diagram_id).with_isolated_typography();
+        for use_max_width in [false, true] {
+            let chrome = || {
+                let mut chrome = RootChrome::new(diagram_id, "flowchart");
+                chrome.custom_properties = &[("--label-tone", "black")];
+                chrome
+            };
+            let spec = RootViewportSpec::mermaid(
+                DiagramBounds::from_view_box(0.0, 0.0, 80.0, 40.0),
+                use_max_width,
+            );
+            let mut deferred = String::new();
+            let document = context
+                .begin_document(
+                    &mut deferred,
+                    DeferredRootSpec::mermaid(use_max_width),
+                    chrome(),
+                )
+                .unwrap();
+            context
+                .finish_document(&mut deferred, document, spec)
+                .unwrap();
+
+            let mut resolved = String::new();
+            context.write_open(&mut resolved, spec, chrome()).unwrap();
+            assert_eq!(deferred, resolved);
+            assert!(resolved.contains(
+                r#"--label-tone: black;letter-spacing:normal;word-spacing:normal;text-transform:none;direction:ltr;""#
+            ));
+            assert_eq!(resolved.contains("max-width: 80px;"), use_max_width);
         }
     }
 

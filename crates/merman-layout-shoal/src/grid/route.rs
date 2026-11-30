@@ -6,7 +6,7 @@ mod comb;
 mod gutters;
 mod runways;
 
-use gutters::{GutterSpan, LaneUse, card_channel, gutter_route, simple_candidate};
+use gutters::{CardSkip, GutterSpan, LaneUse, card_channel, gutter_route, simple_candidate};
 
 use super::*;
 use crate::geom::Bounds;
@@ -38,6 +38,7 @@ struct Site {
     at: Point,
     lane: FaceLane,
     aligned_dist: Option<f64>,
+    perimeter_nudge: Option<f64>,
     target_depth: f64,
     projected_contact: Option<(usize, [f64; 2])>,
     straight: bool,
@@ -69,6 +70,7 @@ struct Part {
     from: End,
     to: End,
     labels: [Option<Size>; 3],
+    card_skip: Option<CardSkip>,
 }
 
 #[derive(Clone, Copy)]
@@ -255,6 +257,7 @@ impl Plan {
                     at: Point::default(),
                     lane: FaceLane::default(),
                     aligned_dist,
+                    perimeter_nudge: None,
                     target_depth: (from.x - other.x).abs(),
                     projected_contact: None,
                     straight: false,
@@ -300,6 +303,7 @@ impl Plan {
                         from,
                         to,
                         labels: [None; 3],
+                        card_skip: None,
                     },
                 )?);
             }
@@ -367,6 +371,7 @@ impl Plan {
                         at: Point::default(),
                         lane: FaceLane::default(),
                         aligned_dist: None,
+                        perimeter_nudge: None,
                         target_depth: 0.0,
                         projected_contact,
                         straight: false,
@@ -387,6 +392,7 @@ impl Plan {
                         from,
                         to,
                         labels: [None; 3],
+                        card_skip: None,
                     },
                 )?);
                 terminal = End {
@@ -398,6 +404,20 @@ impl Plan {
             contacts[end] = terminal;
         }
         let [from, to] = contacts;
+        let card_skip = if card_grid && !from.inner && !to.inner {
+            let ends = contacts.map(|end| {
+                let site = self.sites[end.site];
+                (rect(context.drawing, site.owner), site.side)
+            });
+            CardSkip::between(ends, gutters.tracks(scope), work)?
+        } else {
+            None
+        };
+        if let Some(direction) = card_skip.and_then(CardSkip::perimeter_direction) {
+            for end in contacts {
+                self.sites[end.site].perimeter_nudge = Some(direction);
+            }
+        }
         steps.push(self.leg(
             scope,
             Part {
@@ -405,6 +425,7 @@ impl Plan {
                 from,
                 to,
                 labels: [spec.label, spec.start_label, spec.end_label],
+                card_skip,
             },
         )?);
         steps[incoming..].reverse();
@@ -746,8 +767,8 @@ impl Routing<'_> {
                 && first.scope != self.hierarchy.root();
             // When multiple collinear edges share a node face (e.g., Admin and User both
             // targeting Inventory:L), the farther edge must detour around the closer one.
-            // Nudge the farther edge toward the open scope interior so it takes the side port
-            // matching its detour gutter instead of crossing the direct neighbor's straight line.
+            // Nudge the farther edge toward its open gutter so it does not cross the
+            // direct neighbor's straight approach.
             if on_node && count >= 2 {
                 work.visit(next - cursor)?;
                 let min_dist = indices[cursor..next]
@@ -769,8 +790,11 @@ impl Routing<'_> {
                             && let Some(dist) = site.aligned_dist
                             && dist > min_dist + 1.0
                         {
-                            let scope_center = cross(first.side, self.bounds(site.scope).center());
-                            let dir = if center <= scope_center { 1.0 } else { -1.0 };
+                            let dir = site.perimeter_nudge.unwrap_or_else(|| {
+                                let scope_center =
+                                    cross(first.side, self.bounds(site.scope).center());
+                                if center <= scope_center { 1.0 } else { -1.0 }
+                            });
                             site.preferred = center + dir * 2.0;
                             nudged = true;
                         }
@@ -1593,9 +1617,26 @@ pub(crate) fn draw(
                     }),
                     runways: None,
                 };
+                let guarded_span = GutterSpan {
+                    runways: runways.as_ref().map(|runways| (runways, part.edge)),
+                    ..gutter_span
+                };
                 let early_gutters = card_grid && position(start.0) != position(end.0);
                 let labelled = part.labels.iter().any(Option::is_some);
                 has_captions |= labelled;
+                let skip_channel = if early_gutters && let Some(skip) = part.card_skip {
+                    skip.route(
+                        &router,
+                        guarded_span,
+                        scope_bounds,
+                        &lanes,
+                        options.spacing.port_pitch,
+                        work,
+                    )?
+                } else {
+                    None
+                };
+                let runways_checked = skip_channel.is_some();
                 let caption_channel = if caption_corridors.is_empty() {
                     None
                 } else {
@@ -1609,9 +1650,10 @@ pub(crate) fn draw(
                         work,
                     )?
                 };
-                let mut lane_checked = caption_channel.is_some();
-                let mut shortcut = if caption_channel.is_some() {
-                    caption_channel
+                let ready = skip_channel.or(caption_channel);
+                let mut lane_checked = ready.is_some();
+                let mut shortcut = if ready.is_some() {
+                    ready
                 } else if !labelled
                     && let Some(fan) = fan_channel(
                         &router,
@@ -1641,7 +1683,10 @@ pub(crate) fn draw(
                 } else {
                     None
                 };
-                if early_gutters && let Some(path) = shortcut.as_deref() {
+                if early_gutters
+                    && !lane_checked
+                    && let Some(path) = shortcut.as_deref()
+                {
                     lane_checked = lanes.vacant(path, work)?;
                 }
                 if early_gutters
@@ -1692,7 +1737,8 @@ pub(crate) fn draw(
                 .ok_or(LayoutError::InvalidInput(
                     "no clear orthogonal channel in grid scope",
                 ))?;
-                if let Some(runways) = &runways
+                if !runways_checked
+                    && let Some(runways) = &runways
                     && let runways::Blockage::Middle(blocker) =
                         runways.blockage(part.edge, gutter_span.contacts, &middle, work)?
                 {
@@ -1712,13 +1758,9 @@ pub(crate) fn draw(
                         Some(path)
                     } else {
                         let tracks = gutters.tracks(scope);
-                        let guarded = GutterSpan {
-                            runways: Some((runways, part.edge)),
-                            ..gutter_span
-                        };
                         match card_channel(
                             &router,
-                            guarded,
+                            guarded_span,
                             scope_bounds,
                             tracks,
                             &lanes,
@@ -1726,7 +1768,9 @@ pub(crate) fn draw(
                             work,
                         )? {
                             Some(path) => Some(path),
-                            None => gutter_route(&router, guarded, scope_bounds, tracks, work)?,
+                            None => {
+                                gutter_route(&router, guarded_span, scope_bounds, tracks, work)?
+                            }
                         }
                     };
                     // Keep the wall-clear route when no bounded candidate clears the runways.
@@ -1740,10 +1784,7 @@ pub(crate) fn draw(
                     && let Some(path) = lanes.separate(
                         &middle,
                         &router,
-                        GutterSpan {
-                            runways: runways.as_ref().map(|runways| (runways, part.edge)),
-                            ..gutter_span
-                        },
+                        guarded_span,
                         [
                             !junction_wire
                                 && part.from.inner
@@ -2074,6 +2115,7 @@ mod tests {
             at,
             lane: FaceLane::default(),
             aligned_dist: None,
+            perimeter_nudge: None,
             target_depth: 0.0,
             projected_contact: None,
             straight: false,

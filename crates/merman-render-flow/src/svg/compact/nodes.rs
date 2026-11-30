@@ -319,8 +319,7 @@ pub(super) fn admit_shoal_rectangle_contacts(
         return Ok(());
     };
     let Some((first, last)) = ctx
-        .layout_edges_by_key
-        .get(&key)
+        .layout_edge(key)
         .and_then(|edge| edge.points().first().zip(edge.points().last()))
     else {
         return Ok(());

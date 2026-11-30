@@ -197,6 +197,7 @@ fn push_element(
         "terminal" => "railroad-terminal",
         "nonterminal" => "railroad-nonterminal",
         "special" => "railroad-special",
+        "repeat-count" => "railroad-special railroad-repeat-count",
         _ => "railroad-group",
     };
     let _ = write!(out, r#"<g class="{}""#, class);
@@ -212,6 +213,7 @@ fn push_element(
                 radius = fmt(terminal_radius),
             );
         }
+        "repeat-count" => {}
         _ => {
             let _ = write!(
                 out,

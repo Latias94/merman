@@ -2158,10 +2158,8 @@ fn runtime_catalog_is_the_flat_artifact_owned_contract() {
         serde_json::json!(source_operation_ids)
     );
 
-    let expected_digest = format!(
-        "sha256:{}",
-        data_encoding::HEXLOWER.encode_display(&Sha256::digest(catalog_bytes))
-    );
+    let mut expected_digest = String::from("sha256:");
+    merman::model::push_hex_lower(&mut expected_digest, &Sha256::digest(catalog_bytes));
     let reported_digest = unsafe {
         std::slice::from_raw_parts(
             api.capability_catalog_digest.data,

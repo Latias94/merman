@@ -268,7 +268,6 @@ pub fn render_state_diagram_svg_model(
     //
     // Keep the top-level origin at (0,0) and derive `viewBox` / `max-width` later from the emitted
     // SVG bounds approximation (see below).
-    let viewport_padding = 8.0;
     let origin_x = 0.0;
     let origin_y = 0.0;
 
@@ -762,7 +761,7 @@ pub fn render_state_diagram_svg_model(
         paint_bounds.min_y,
         paint_bounds.max_x,
         paint_bounds.max_y,
-        viewport_padding,
+        crate::state::STATE_VIEWPORT_PADDING,
     );
 
     let root_document = root_context.finish_document(

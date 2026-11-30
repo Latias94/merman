@@ -11,7 +11,8 @@ pub use html_text::{
 pub use typography::{TextStyleCascade, root_dependent_font_size, source_font_size_after_style};
 
 use cssparser::{
-    BasicParseErrorKind, Delimiter, ParseError, Parser, SourcePosition, Token, parse_important,
+    BasicParseErrorKind, Delimiter, Delimiters, ParseError, Parser, SourcePosition, Token,
+    parse_important,
 };
 
 /// A declaration value that is invalid for the requested CSS length property.
@@ -450,15 +451,37 @@ pub fn visit_parsed_style_declarations<'a>(
 pub fn visit_style_declaration_boundaries_with_checkpoints<'a, E>(
     declaration_list: &'a str,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
+    visit: impl FnMut(StyleDeclarationBoundary<'a>) -> Result<bool, E>,
+) -> Result<(), E> {
+    visit_declaration_boundaries(declaration_list, Delimiter::Semicolon, checkpoint, visit)
+}
+
+/// Mermaid directives allow top-level commas between CSS declarations. Commas inside CSS
+/// functions, strings, and escaped tokens still belong to the declaration value.
+pub fn visit_comma_separated_style_declarations<'a, E>(
+    declaration_list: &'a str,
+    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    visit: impl FnMut(StyleDeclarationBoundary<'a>) -> Result<bool, E>,
+) -> Result<(), E> {
+    visit_declaration_boundaries(
+        declaration_list,
+        Delimiter::Comma | Delimiter::Semicolon,
+        checkpoint,
+        visit,
+    )
+}
+
+fn visit_declaration_boundaries<'a, E>(
+    declaration_list: &'a str,
+    delimiters: Delimiters,
+    checkpoint: &mut impl FnMut() -> Result<(), E>,
     mut visit: impl FnMut(StyleDeclarationBoundary<'a>) -> Result<bool, E>,
 ) -> Result<(), E> {
     let mut parser = Parser::new(declaration_list);
     while !parser.is_exhausted() {
         checkpoint()?;
         let start = parser.position();
-        let _ = parser.parse_until_after(Delimiter::Semicolon, |_declaration| {
-            Ok::<_, ParseError<()>>(())
-        });
+        let _ = parser.parse_until_after(delimiters, |_declaration| Ok::<_, ParseError<()>>(()));
         let raw = parser.slice(start..parser.position()).trim();
         if raw.is_empty() {
             continue;

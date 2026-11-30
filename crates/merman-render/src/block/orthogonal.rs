@@ -27,12 +27,13 @@ use merman_render_structured::block::{
 };
 use merman_theme_contract::v2::EdgeStyle;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::ControlFlow,
     sync::Arc,
 };
 
 mod captions;
+mod containment;
 mod facing;
 mod fallback;
 mod loops;
@@ -48,11 +49,16 @@ struct EdgePlacement {
     occurrence: usize,
     index: usize,
     bodies: [u32; 2],
+    enclosing_slot: Option<usize>,
 }
 
 impl EdgePlacement {
     fn is_loop(self) -> bool {
         self.bodies[0] == self.bodies[1]
+    }
+
+    fn enclosure(self) -> Option<u32> {
+        self.enclosing_slot.map(|slot| self.bodies[slot])
     }
 }
 
@@ -120,12 +126,76 @@ impl Wall {
             return false;
         }
         let contact = knot_point(terminal.contact);
-        match terminal.side {
+        match terminal.direction() {
             Side::Top => self.rect.y0 >= contact.y,
             Side::Right => self.rect.x1 <= contact.x,
             Side::Bottom => self.rect.y1 <= contact.y,
             Side::Left => self.rect.x0 >= contact.x,
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct WallSearch<'a> {
+    walls: &'a [Wall],
+    indexed: Option<&'a Bvh<Wall>>,
+}
+
+impl<'a> WallSearch<'a> {
+    fn scan(walls: &'a [Wall]) -> Self {
+        Self {
+            walls,
+            indexed: None,
+        }
+    }
+
+    fn build(walls: &[Wall], work: &mut OperationLayoutWorkControl) -> Result<Bvh<Wall>> {
+        work.charge_adapter(walls.len())?;
+        Bvh::build_controlled(walls.to_vec(), |wall| rect_bounds(wall.rect), work)
+            .map_err(|error| work.map_shoal_error(error))
+    }
+
+    fn with_index(walls: &'a [Wall], index: &'a Bvh<Wall>) -> Self {
+        // The tree indexes the unchanged prefix. Terminal selection can append fallback
+        // footprints between requests without rebuilding the shared obstacles.
+        Self {
+            walls,
+            indexed: Some(index),
+        }
+    }
+
+    fn clear(
+        self,
+        region: Rect,
+        outset: f64,
+        mut blocks: impl FnMut(&Wall) -> bool,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<bool> {
+        let prefix = if let Some(index) = self.indexed {
+            let hit = index.visit(|entry| -> Result<_> {
+                work.charge_adapter(1)?;
+                Ok(match entry {
+                    BvhEntry::Node(Bounds {
+                        x: [x0, x1],
+                        y: [y0, y1],
+                    }) => {
+                        let halo = Rect::new(x0, y0, x1, y1).inflate(outset, outset);
+                        ControlFlow::Continue(intersects(region, halo))
+                    }
+                    BvhEntry::Item(wall) if blocks(wall) => ControlFlow::Break(()),
+                    BvhEntry::Item(_) => ControlFlow::Continue(true),
+                })
+            })?;
+            if hit.is_break() {
+                return Ok(false);
+            }
+            index.into_iter().len()
+        } else {
+            0
+        };
+        let tail = &self.walls[prefix..];
+        work.charge_adapter(tail.len())?;
+        Ok(!tail.iter().any(blocks))
     }
 }
 
@@ -135,6 +205,7 @@ struct Terminal {
     anchor: RoutePoint,
     reference: Point,
     marker: Option<BlockEdgeMarkerGeometry>,
+    inward: bool,
 }
 
 type Anchor = (RoutePoint, Side);
@@ -147,6 +218,7 @@ impl Terminal {
         marker: Option<BlockEdgeMarkerGeometry>,
         margin: f64,
         across: Option<f64>,
+        inward: bool,
     ) -> Option<Self> {
         if !bounds.is_finite() {
             return None;
@@ -155,7 +227,21 @@ impl Terminal {
         let across = across.unwrap_or_else(|| across_coordinate(center, side));
         let contact = to_point(&shape.face_contact(side, across)?);
         let normal = normal(side);
-        if let Some(marker) = marker {
+        if inward {
+            let BlockShapeBoundary::Rectangle {
+                kind: BlockRectangleKind::Composite,
+                radius,
+                ..
+            } = shape.boundary
+            else {
+                return None;
+            };
+            let [lo, hi] = face_span(bounds, side);
+            let inset = radius + marker.map_or(0.0, |mark| mark.routing.width / 2.0) + margin;
+            if !((lo + inset)..=(hi - inset)).contains(&across) {
+                return None;
+            }
+        } else if let Some(marker) = marker {
             let [lo, hi] = face_span(bounds, side);
             let inset = marker.routing.width / 2.0 + margin;
             let face = match side {
@@ -170,8 +256,14 @@ impl Terminal {
             }
         }
         let marker_metrics = marker.map(|marker| marker.routing).unwrap_or_default();
-        let reference = contact + normal * marker_metrics.trim;
-        let anchor = Self::on_runway(contact, bounds, side, margin, runway(marker));
+        let reference = contact
+            + normal
+                * if inward {
+                    -marker_metrics.trim
+                } else {
+                    marker_metrics.trim
+                };
+        let anchor = Self::on_runway(contact, bounds, side, margin, runway(marker), inward);
         if !contact.is_finite() || !anchor.is_finite() || contact == center || contact == anchor {
             return None;
         }
@@ -181,10 +273,18 @@ impl Terminal {
             anchor: RoutePoint::new(anchor.x, anchor.y, side.axis()),
             reference,
             marker,
+            inward,
         })
     }
 
-    fn on_runway(contact: Point, bounds: Rect, side: Side, margin: f64, depth: f64) -> Point {
+    fn on_runway(
+        contact: Point,
+        bounds: Rect,
+        side: Side,
+        margin: f64,
+        depth: f64,
+        inward: bool,
+    ) -> Point {
         // The router reconstructs high bounds from origin and extent. Start every
         // terminal at the same normal coordinate regardless of contour setback.
         let face = match side {
@@ -193,7 +293,11 @@ impl Terminal {
             Side::Bottom => bounds.y0 + bounds.height(),
             Side::Left => -bounds.x0,
         };
-        let plane = (face + (depth + margin)).next_up();
+        let plane = if inward {
+            (face - (depth + margin)).next_down()
+        } else {
+            (face + (depth + margin)).next_up()
+        };
         match side {
             Side::Top => Point::new(contact.x, -plane),
             Side::Right => Point::new(plane, contact.y),
@@ -203,13 +307,20 @@ impl Terminal {
     }
 
     fn align_runway(&mut self, bounds: Rect, margin: f64, depth: f64) {
-        let point = Self::on_runway(knot_point(self.contact), bounds, self.side, margin, depth);
+        let point = Self::on_runway(
+            knot_point(self.contact),
+            bounds,
+            self.side,
+            margin,
+            depth,
+            self.inward,
+        );
         self.anchor = RoutePoint::new(point.x, point.y, self.side.axis());
     }
 
     fn marker_bounds(&self) -> Option<Rect> {
         self.marker
-            .map(|marker| marker_bounds(marker, self.reference, normal(self.side)))
+            .map(|marker| marker_bounds(marker, self.reference, normal(self.direction())))
     }
 
     fn lead_bounds(&self) -> Rect {
@@ -217,7 +328,15 @@ impl Terminal {
     }
 
     fn anchor(&self) -> Anchor {
-        (self.anchor, self.side)
+        (self.anchor, self.direction())
+    }
+
+    fn direction(&self) -> Side {
+        if self.inward {
+            opposite(self.side)
+        } else {
+            self.side
+        }
     }
 
     fn port_band(&self, margin: f64) -> Bounds {
@@ -231,36 +350,40 @@ impl Terminal {
 
     fn clear(
         &self,
-        walls: &[Wall],
+        walls: WallSearch<'_>,
         node: u32,
         margin: f64,
         lead_pitch: f64,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
-        work.charge_adapter(walls.len())?;
         let lead = self.lead_bounds();
         let marker = self.marker_bounds();
-        Ok(walls.iter().all(|wall| {
-            // Inflation alone can cover a zero-padding port. The entire measured text
-            // box must lie behind the actual outline contact to clear that owner's lead.
-            if wall.owner == ObstacleOwner::Node(node) || wall.text_behind(node, self) {
-                return true;
-            }
-            let blocked = wall.rect.inflate(margin, margin);
-            let close_parallel = matches!(wall.owner, ObstacleOwner::EdgeLabel(_))
-                && match self.side.axis() {
-                    Axis::Horizontal if wall.rect.height() == 0.0 => {
-                        intersects(lead, wall.rect.inflate(0.0, lead_pitch))
-                    }
-                    Axis::Vertical if wall.rect.width() == 0.0 => {
-                        intersects(lead, wall.rect.inflate(lead_pitch, 0.0))
-                    }
-                    _ => false,
-                };
-            !close_parallel
-                && !intersects(lead, blocked)
-                && marker.is_none_or(|marker| !intersects(marker, blocked))
-        }))
+        walls.clear(
+            marker.map_or(lead, |marker| lead.union(marker)),
+            margin.max(lead_pitch),
+            |wall| {
+                // Inflation alone can cover a zero-padding port. The entire measured text
+                // box must lie behind the actual outline contact to clear that owner's lead.
+                if wall.owner == ObstacleOwner::Node(node) || wall.text_behind(node, self) {
+                    return false;
+                }
+                let blocked = wall.rect.inflate(margin, margin);
+                let close_parallel = matches!(wall.owner, ObstacleOwner::EdgeLabel(_))
+                    && match self.side.axis() {
+                        Axis::Horizontal if wall.rect.height() == 0.0 => {
+                            intersects(lead, wall.rect.inflate(0.0, lead_pitch))
+                        }
+                        Axis::Vertical if wall.rect.width() == 0.0 => {
+                            intersects(lead, wall.rect.inflate(lead_pitch, 0.0))
+                        }
+                        _ => false,
+                    };
+                close_parallel
+                    || intersects(lead, blocked)
+                    || marker.is_some_and(|marker| intersects(marker, blocked))
+            },
+            work,
+        )
     }
 }
 
@@ -304,18 +427,24 @@ impl LabelPass {
 
     fn clear(
         self,
-        walls: &[Wall],
+        walls: WallSearch<'_>,
         edge: usize,
         margin: f64,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
-        work.charge_adapter(walls.len())?;
         let bridge = self.bridge();
-        Ok(bridge.is_finite()
-            && walls.iter().all(|wall| {
-                wall.owner == ObstacleOwner::EdgeLabel(edge)
-                    || !intersects(bridge, wall.rect.inflate(margin, margin))
-            }))
+        if !bridge.is_finite() {
+            return Ok(false);
+        }
+        walls.clear(
+            bridge,
+            margin,
+            |wall| {
+                wall.owner != ObstacleOwner::EdgeLabel(edge)
+                    && intersects(bridge, wall.rect.inflate(margin, margin))
+            },
+            work,
+        )
     }
 
     fn bridge(self) -> Rect {
@@ -349,7 +478,7 @@ impl Request {
 
     fn clear(
         &self,
-        walls: &[Wall],
+        walls: WallSearch<'_>,
         reserved: &Reservations,
         margin: f64,
         work: &mut OperationLayoutWorkControl,
@@ -404,7 +533,7 @@ impl Request {
         SolvedRequest {
             request: self,
             points,
-            facing_lane: false,
+            reserved_shaft: false,
         }
     }
 }
@@ -412,7 +541,7 @@ impl Request {
 struct SolvedRequest {
     request: Request,
     points: Vec<RoutePoint>,
-    facing_lane: bool,
+    reserved_shaft: bool,
 }
 
 impl SolvedRequest {
@@ -448,7 +577,7 @@ impl SolvedRequest {
         let markers = (marker(a), marker(b));
         let painted = route_paint::RoutePaintRequest {
             points: &self.points,
-            sides: (a.side, b.side),
+            sides: (a.direction(), b.direction()),
             style,
             markers,
             curve_terminals: CurveTerminals::Fixed,
@@ -497,9 +626,28 @@ fn normal(side: Side) -> Vec2 {
     }
 }
 
+fn opposite(side: Side) -> Side {
+    match side {
+        Side::Top => Side::Bottom,
+        Side::Right => Side::Left,
+        Side::Bottom => Side::Top,
+        Side::Left => Side::Right,
+    }
+}
+
 fn shape_box(shape: &BlockShapeGeometry) -> Rect {
     let (x0, y0, x1, y1) = shape.rendered_extents();
     Rect::new(x0, y0, x1, y1)
+}
+
+fn is_composite(shape: &BlockShapeGeometry) -> bool {
+    matches!(
+        shape.boundary,
+        BlockShapeBoundary::Rectangle {
+            kind: BlockRectangleKind::Composite,
+            ..
+        }
+    )
 }
 
 fn across_coordinate(point: Point, side: Side) -> f64 {
@@ -652,7 +800,7 @@ fn backtracking_ends((a, a_side): Anchor, (b, b_side): Anchor) -> usize {
 fn has_clear_elbow(
     (a, a_side): Anchor,
     (b, b_side): Anchor,
-    walls: &[Wall],
+    walls: WallSearch<'_>,
     margin: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<bool> {
@@ -661,12 +809,16 @@ fn has_clear_elbow(
         if (elbow - a).dot(normal(a_side)) < 0.0 || (elbow - b).dot(normal(b_side)) < 0.0 {
             continue;
         }
-        work.charge_adapter(walls.len())?;
         let legs = [Rect::from_points(a, elbow), Rect::from_points(elbow, b)];
-        if walls.iter().all(|wall| {
-            let halo = wall.rect.inflate(margin, margin);
-            legs.iter().all(|&leg| !intersects(leg, halo))
-        }) {
+        if walls.clear(
+            legs[0].union(legs[1]),
+            margin,
+            |wall| {
+                let halo = wall.rect.inflate(margin, margin);
+                legs.iter().any(|&leg| intersects(leg, halo))
+            },
+            work,
+        )? {
             return Ok(true);
         }
     }
@@ -804,7 +956,7 @@ fn spread_face_terminals(
     requests: &mut [Request],
     shapes: &[BlockShapeGeometry],
     bounds: &[Rect],
-    walls: &[Wall],
+    walls: WallSearch<'_>,
     margin: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
@@ -813,6 +965,10 @@ fn spread_face_terminals(
     work.charge_adapter(work.checked_mul(count, levels)?)?;
     let mut endpoints = Vec::with_capacity(count);
     for (request, edge) in requests.iter().enumerate() {
+        // An inset port must retain the lead that was checked inside its enclosure.
+        if edge.placement.enclosure().is_some() {
+            continue;
+        }
         for (slot, end) in edge.ends.iter().enumerate() {
             let peer = &shapes[edge.placement.bodies[1 - slot] as usize].allocated;
             let peer = edge
@@ -890,7 +1046,7 @@ fn spread_face_terminals(
             let request = &requests[end.request];
             let marker = request.ends[end.slot].marker;
             if let Some(mut terminal) =
-                Terminal::new(shape, bounds, end.side, marker, margin, Some(across))
+                Terminal::new(shape, bounds, end.side, marker, margin, Some(across), false)
             {
                 terminal.align_runway(bounds, margin, depth);
                 if !terminal.clear(walls, end.node, margin, parallel_spacing(margin), work)? {
@@ -924,6 +1080,7 @@ fn fixed_walls(
     model: &BlockDiagramRenderModel,
     layout: &BlockDiagramLayout,
     bounds: &[Rect],
+    padding: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<Vec<Wall>>> {
     work.charge_adapter(model.blocks_flat.len())?;
@@ -937,13 +1094,7 @@ fn fixed_walls(
     {
         work.charge_adapter(1)?;
         let body = u32::try_from(index).map_err(|_| work.record_arithmetic_overflow())?;
-        if !matches!(
-            shape.boundary,
-            BlockShapeBoundary::Rectangle {
-                kind: BlockRectangleKind::Composite,
-                ..
-            }
-        ) {
+        if !is_composite(shape) {
             walls.push(Wall {
                 rect: bounds[index],
                 owner: ObstacleOwner::Node(body),
@@ -954,9 +1105,12 @@ fn fixed_walls(
             && let Some(width) = node.label_width.filter(|&w| w > 0.0)
             && let Some(height) = node.label_height.filter(|&h| h > 0.0)
         {
-            let x = node.x + shape.label_offset_x(source.block_type);
+            let offset = shape.label_offset(source.block_type, height, Some(padding));
             walls.push(Wall {
-                rect: Rect::from_center_size((x, node.y), (width, height)),
+                rect: Rect::from_center_size(
+                    (node.x + offset.x, node.y + offset.y),
+                    (width, height),
+                ),
                 owner: ObstacleOwner::GroupTitle(body),
             });
         }
@@ -991,11 +1145,68 @@ fn active_caption_wall(
 }
 
 fn solve_requests(
+    requests: Vec<Request>,
+    walls: &[Wall],
+    (edge_sep, route_style): (f64, RouteStyle),
+    prefer_node_clearance: bool,
+    frames: &[Rect],
+    solved: &mut [Option<SolvedRequest>],
+    work: &mut OperationLayoutWorkControl,
+) -> Result<()> {
+    if frames.is_empty()
+        || requests
+            .iter()
+            .all(|request| request.placement.enclosure().is_none())
+    {
+        return solve_batch(
+            requests,
+            walls,
+            (edge_sep, route_style),
+            prefer_node_clearance,
+            None,
+            solved,
+            work,
+        );
+    }
+    let mut batches = BTreeMap::<_, Vec<_>>::new();
+    work.charge_adapter(work.checked_add(walls.len(), work.checked_mul(requests.len(), 3)?)?)?;
+    let mut shared_walls = walls.to_vec();
+    shared_walls.extend(requests.iter().flat_map(Request::marker_walls).flatten());
+    for request in requests {
+        batches
+            .entry(request.placement.enclosure())
+            .or_default()
+            .push(request);
+    }
+    for (enclosure, requests) in batches {
+        let frame = enclosure.map(|body| {
+            let rect = frames[body as usize];
+            Obstacle {
+                x: rect.x0,
+                y: rect.y0,
+                width: rect.width(),
+                height: rect.height(),
+            }
+        });
+        solve_batch(
+            requests,
+            &shared_walls,
+            (edge_sep, route_style),
+            prefer_node_clearance,
+            frame,
+            solved,
+            work,
+        )?;
+    }
+    Ok(())
+}
+
+fn solve_batch(
     mut requests: Vec<Request>,
     walls: &[Wall],
-    edge_sep: f64,
-    route_style: RouteStyle,
+    (edge_sep, route_style): (f64, RouteStyle),
     prefer_node_clearance: bool,
+    frame: Option<Obstacle>,
     solved: &mut [Option<SolvedRequest>],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
@@ -1011,13 +1222,7 @@ fn solve_requests(
         if requests.is_empty() {
             break;
         }
-        work.charge_adapter(work.checked_add(walls.len(), work.checked_mul(requests.len(), 2)?)?)?;
-        let obstacles: Vec<_> = walls
-            .iter()
-            .copied()
-            .chain(requests.iter().flat_map(Request::marker_walls).flatten())
-            .map(|wall| wall.obstacle(node_outset))
-            .collect();
+        let obstacles = span_obstacles(walls, &requests, node_outset, work)?;
         let spans: Vec<_> = requests.iter().flat_map(Request::spans).collect();
         work.charge_adapter(solved.len())?;
         let tracks: Vec<_> = solved
@@ -1027,7 +1232,7 @@ fn solve_requests(
             .collect();
         let mut paths = route_separated_spans(
             &obstacles,
-            None,
+            frame,
             edge_sep,
             (pitch, &tracks),
             &spans,
@@ -1064,6 +1269,51 @@ fn solve_requests(
     Ok(())
 }
 
+fn span_obstacles(
+    walls: &[Wall],
+    requests: &[Request],
+    node_outset: f64,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<Vec<Obstacle>> {
+    let count = work.checked_add(walls.len(), work.checked_mul(requests.len(), 2)?)?;
+    work.charge_adapter(work.checked_add(count, walls.len())?)?;
+    let bounds_of = |r: Obstacle| rect_bounds(Rect::new(r.x, r.y, r.x + r.width, r.y + r.height));
+    let bodies: HashMap<_, _> = walls
+        .iter()
+        .filter_map(|wall| match wall.owner {
+            ObstacleOwner::Node(node) => Some((node, bounds_of(wall.obstacle(node_outset)))),
+            _ => None,
+        })
+        .collect();
+    let mut seen = HashSet::with_capacity(count);
+    let mut obstacles = Vec::with_capacity(count);
+    for wall in walls
+        .iter()
+        .copied()
+        .chain(requests.iter().flat_map(Request::marker_walls).flatten())
+    {
+        let obstacle = wall.obstacle(node_outset);
+        let bounds = bounds_of(obstacle);
+        // A node and an enclosed caption give the same exclusion region as the node alone.
+        // Both receive the same halo in the span router. Terminal and paint checks still use
+        // the separate caption wall so a lead on its own body cannot run through the text.
+        if let ObstacleOwner::GroupTitle(node) = wall.owner
+            && let Some(body) = bodies.get(&node)
+            && body.x[0] <= bounds.x[0]
+            && bounds.x[1] <= body.x[1]
+            && body.y[0] <= bounds.y[0]
+            && bounds.y[1] <= body.y[1]
+        {
+            continue;
+        }
+        if seen.insert([obstacle.x, obstacle.y, obstacle.width, obstacle.height].map(f64::to_bits))
+        {
+            obstacles.push(obstacle);
+        }
+    }
+    Ok(obstacles)
+}
+
 pub(super) fn prepare(
     model: &BlockDiagramRenderModel,
     layout: &mut BlockDiagramLayout,
@@ -1095,21 +1345,35 @@ pub(super) fn prepare(
         return Ok(Vec::new());
     }
     work.charge_adapter(model.edges.len())?;
-    let placements: Vec<_> = model
+    let mut placements: Vec<_> = model
         .edges
         .iter()
         .enumerate()
         .filter_map(|(occurrence, edge)| {
+            let nodes = [
+                *bodies.get(edge.start.as_str())?,
+                *bodies.get(edge.end.as_str())?,
+            ];
             Some(EdgePlacement {
                 occurrence,
                 index: *edge_indices.get(edge.id.as_str())?,
-                bodies: [
-                    *bodies.get(edge.start.as_str())?,
-                    *bodies.get(edge.end.as_str())?,
-                ],
+                bodies: nodes,
+                enclosing_slot: None,
             })
         })
         .collect();
+    let is_composite_body = |body: u32| is_composite(&layout.shape_geometries[body as usize]);
+    if placements
+        .iter()
+        .any(|placement| placement.bodies.into_iter().any(is_composite_body))
+    {
+        let ancestry = containment::ancestry(model, &bodies, &mut work)?;
+        work.charge_adapter(placements.len())?;
+        for placement in &mut placements {
+            placement.enclosing_slot = containment::enclosing_slot(&ancestry, placement.bodies)
+                .filter(|&slot| is_composite_body(placement.bodies[slot]));
+        }
+    }
     let edge_style = typography.native().map(|style| style.form.edge_style);
     let route_style = match edge_style {
         None | Some(EdgeStyle::Curved) => RouteStyle::Rounded(CORNER_RADIUS),
@@ -1123,7 +1387,8 @@ pub(super) fn prepare(
             Ok(shape_box(shape))
         })
         .collect::<Result<Vec<_>>>()?;
-    let Some(mut walls) = fixed_walls(model, layout, &bounds, &mut work)? else {
+    let Some(mut walls) = fixed_walls(model, layout, &bounds, typography.padding(), &mut work)?
+    else {
         return Ok(Vec::new());
     };
     let stroke_width = typography
@@ -1136,6 +1401,20 @@ pub(super) fn prepare(
         return Ok(Vec::new());
     }
     let margin = edge_sep / 2.0;
+    let frames: Vec<_> = if placements
+        .iter()
+        .any(|placement| placement.enclosure().is_some())
+    {
+        work.charge_adapter(bounds.len())?;
+        layout
+            .shape_geometries
+            .iter()
+            .zip(&bounds)
+            .map(|(shape, &rect)| containment::frame(shape, rect, margin))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let node_wall_count = walls.len();
     work.charge_adapter(work.checked_mul(model.edges.len(), 2)?)?;
     let mut captions = vec![None; model.edges.len()];
@@ -1194,14 +1473,23 @@ pub(super) fn prepare(
     )?;
     let choose_request = |placement: EdgePlacement,
                           label: Option<&LayoutLabel>,
-                          walls: &[Wall],
+                          walls: WallSearch<'_>,
                           reserved: Option<&Reservations>,
                           repairing: bool,
                           work: &mut OperationLayoutWorkControl|
      -> Result<Option<Request>> {
         let EdgePlacement {
-            occurrence, bodies, ..
+            occurrence,
+            bodies,
+            enclosing_slot,
+            ..
         } = placement;
+        let frame = placement.enclosure().map(|body| frames[body as usize]);
+        if let (Some(frame), Some(label)) = (frame, label)
+            && !containment::encloses(frame, label_box(label).inflate(margin, margin))
+        {
+            return Ok(None);
+        }
         let edge = &model.edges[occurrence];
         let centers = bodies.map(|i| {
             let shape = &layout.shape_geometries[i as usize];
@@ -1219,15 +1507,20 @@ pub(super) fn prepare(
                 Rect::from_center_size((slot.x, slot.y), (slot.width, slot.height))
             })
         };
-        let facing = facing_sides(
-            [targets[0] - centers[0], targets[1] - centers[1]],
-            face_preference,
-            label.is_some(),
-        );
+        let facing = if frame.is_some() {
+            [None; 2]
+        } else {
+            facing_sides(
+                [targets[0] - centers[0], targets[1] - centers[1]],
+                face_preference,
+                label.is_some(),
+            )
+        };
         let mut label_passes = Vec::new();
         if let Some(label) = label {
             for pass in LabelPass::candidates(label, centers, margin) {
-                if pass.clear(walls, occurrence, margin, work)?
+                if frame.is_none_or(|frame| containment::encloses(frame, pass.bridge()))
+                    && pass.clear(walls, occurrence, margin, work)?
                     && reserved.map_or(Ok(true), |reserved| {
                         reserved.clear_box(pass.bridge().inflate(margin, margin), work)
                     })?
@@ -1246,12 +1539,14 @@ pub(super) fn prepare(
             let shape = &layout.shape_geometries[node as usize];
             let bounds = bounds[slot];
             let marker = edge_marker_geometry(edge, slot == 0);
+            let inward = enclosing_slot == Some(slot);
             let half_width = marker.map_or(0.0, |marker| marker.routing.width / 2.0);
             let inset = (half_width + margin).max(minimum_pitch(margin) / 2.0);
             let pitch = (2.0 * half_width + margin).max(minimum_pitch(margin));
-            let title = if reserved.is_some() {
-                work.charge_adapter(walls.len())?;
+            let title = if reserved.is_some() || inward {
+                work.charge_adapter(walls.walls.len())?;
                 walls
+                    .walls
                     .iter()
                     .find(|wall| wall.owner == ObstacleOwner::GroupTitle(node))
                     .map(|wall| wall.rect.inflate(margin, margin))
@@ -1280,13 +1575,14 @@ pub(super) fn prepare(
                 });
                 let center = across_coordinate(centers[slot], side);
                 let contacts = std::iter::once(center)
+                    .chain(frame.map(|_| across_coordinate(targets[slot], side)))
                     .chain(retry)
                     .chain(shoulders.into_iter().flatten())
                     .chain(beside_text.into_iter().flatten());
                 // The center, pitch stencil, and shoulders can coincide on narrow faces.
                 // Query each distinct contact before checking its marker and both elbows.
-                // One center, seven pitch samples, and two positions for each auxiliary pair.
-                let mut tried = [0.0; 1 + 7 + 2 + 2];
+                // Center and peer projection, seven pitch samples, and two auxiliary pairs.
+                let mut tried = [0.0; 2 + 7 + 2 + 2];
                 for (index, across) in contacts.enumerate() {
                     if tried[..index].contains(&across) {
                         continue;
@@ -1294,7 +1590,8 @@ pub(super) fn prepare(
                     tried[index] = across;
                     work.charge_adapter(contact_work(shape))?;
                     if let Some(terminal) =
-                        Terminal::new(shape, bounds, side, marker, margin, Some(across))
+                        Terminal::new(shape, bounds, side, marker, margin, Some(across), inward)
+                        && frame.is_none_or(|frame| frame.contains(knot_point(terminal.anchor)))
                         && terminal.clear(walls, node, margin, parallel_spacing(margin), work)?
                         && reserved.map_or(Ok(true), |reserved| {
                             reserved.clear(&terminal, node, margin, work)
@@ -1379,13 +1676,21 @@ pub(super) fn prepare(
             }
         }))
     };
+    let fixed_index = WallSearch::build(&walls, &mut work)?;
     let mut requests = Vec::new();
     let mut candidate = vec![false; model.edges.len()];
     for &placement in &placements {
         work.charge_adapter(1)?;
         if !placement.is_loop()
             && solved[placement.occurrence].is_none()
-            && let Some(request) = choose_request(placement, None, &walls, None, false, &mut work)?
+            && let Some(request) = choose_request(
+                placement,
+                None,
+                WallSearch::with_index(&walls, &fixed_index),
+                None,
+                false,
+                &mut work,
+            )?
         {
             candidate[placement.occurrence] = true;
             requests.push(request);
@@ -1403,14 +1708,19 @@ pub(super) fn prepare(
         &mut requests,
         &layout.shape_geometries,
         &bounds,
-        &seating_walls,
+        WallSearch::with_index(&seating_walls, &fixed_index),
         margin,
         &mut work,
     )?;
     let mut admitted = Vec::new();
     let mut rejected = Vec::new();
     for request in requests {
-        if request.clear(&seating_walls, &reserved, margin, &mut work)? {
+        if request.clear(
+            WallSearch::with_index(&seating_walls, &fixed_index),
+            &reserved,
+            margin,
+            &mut work,
+        )? {
             reserved.reserve(&request, margin, &mut work)?;
             admitted.push(request);
         } else {
@@ -1421,7 +1731,7 @@ pub(super) fn prepare(
         if let Some(request) = choose_request(
             original.placement,
             None,
-            &seating_walls,
+            WallSearch::with_index(&seating_walls, &fixed_index),
             Some(&reserved),
             false,
             &mut work,
@@ -1450,9 +1760,9 @@ pub(super) fn prepare(
     solve_requests(
         direct,
         &seating_walls,
-        edge_sep,
-        route_style,
+        (edge_sep, route_style),
         false,
+        &frames,
         &mut solved,
         &mut work,
     )?;
@@ -1462,16 +1772,16 @@ pub(super) fn prepare(
         solved
             .iter()
             .flatten()
-            .filter(|route| !route.facing_lane)
+            .filter(|route| !route.reserved_shaft)
             .flat_map(|route| route.request.marker_walls())
             .flatten(),
     );
     solve_requests(
         bypasses,
         &seating_walls,
-        edge_sep,
-        route_style,
+        (edge_sep, route_style),
         true,
+        &frames,
         &mut solved,
         &mut work,
     )?;
@@ -1521,7 +1831,7 @@ pub(super) fn prepare(
                 .into_iter()
                 .flatten()
         }));
-        for route in solved.iter().flatten().filter(|route| route.facing_lane) {
+        for route in solved.iter().flatten().filter(|route| route.reserved_shaft) {
             work.charge_adapter(route.points.len())?;
             walls.extend(route.shafts());
         }
@@ -1540,6 +1850,7 @@ pub(super) fn prepare(
         if placement.is_loop() || captions[occurrence].is_some() {
             continue;
         }
+        let frame = placement.enclosure().map(|body| frames[body as usize]);
         let edge = &layout.edges[placement.index];
         if let Some(route) = &solved[occurrence] {
             let Some(label) = &edge.label else { continue };
@@ -1549,7 +1860,7 @@ pub(super) fn prepare(
                 occurrence,
                 &label_walls,
                 &shafts,
-                margin,
+                (margin, frame),
                 &mut work,
             )? {
                 label_walls.push(Wall::label(&caption, occurrence));
@@ -1575,12 +1886,18 @@ pub(super) fn prepare(
                 reserved.reserve(&route.request, margin, &mut work)?;
             }
         }
-        let caption = captions::seat(edge, placement, &bounds, &repair_walls, margin, &mut work)?;
+        let caption = captions::seat(edge, placement, &bounds, &repair_walls, margin, &mut work)?
+            .filter(|label| {
+                frame.is_none_or(|frame| {
+                    containment::encloses(frame, label_box(label).inflate(margin, margin))
+                })
+            });
         let label = caption.as_ref().or(edge.label.as_ref());
+        let repair_index = WallSearch::build(&repair_walls, &mut work)?;
         if let Some(request) = choose_request(
             placement,
             label,
-            &repair_walls,
+            WallSearch::with_index(&repair_walls, &repair_index),
             Some(&reserved),
             true,
             &mut work,
@@ -1590,9 +1907,9 @@ pub(super) fn prepare(
             solve_requests(
                 vec![request],
                 &repair_walls,
-                edge_sep,
-                route_style,
+                (edge_sep, route_style),
                 grid[occurrence].blocked,
+                &frames,
                 &mut solved,
                 &mut work,
             )?;

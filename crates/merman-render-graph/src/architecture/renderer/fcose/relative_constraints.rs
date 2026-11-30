@@ -56,6 +56,22 @@ struct SpatialPlan {
     constraint_count: usize,
 }
 
+impl SpatialPlan {
+    fn prune_outputless_subtrees(&mut self) {
+        // Every arc advances to a later BFS vertex. Visit targets before their sources so
+        // an empty range rules out any further output from that target.
+        for vertex in (0..self.forward.len()).rev() {
+            let range = self.forward[vertex].clone();
+            if self.arcs[range.clone()]
+                .iter()
+                .all(|arc| arc.endpoints.is_none() && self.forward[arc.target].is_empty())
+            {
+                self.forward[vertex].end = range.start;
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct RelativeConstraintPlan {
     spatial: Vec<SpatialPlan>,
@@ -213,9 +229,9 @@ impl RelativeConstraintPlan {
     }
 
     /// Replays the plan after the caller admits `checked_materialization_work_units`.
-    pub(super) fn materialize(&self, gap: f64) -> Option<Vec<IndexedRelativePlacementConstraint>> {
+    pub(super) fn materialize(self, gap: f64) -> Option<Vec<IndexedRelativePlacementConstraint>> {
         let mut relative = Vec::with_capacity(self.constraint_count);
-        for spatial in &self.spatial {
+        for mut spatial in self.spatial {
             if spatial.constraint_count == 0 {
                 continue;
             }
@@ -233,6 +249,11 @@ impl RelativeConstraintPlan {
             );
             let output = &mut relative[output_start..output_end];
             let mut cursors = spatial.layer_offsets.clone();
+            // Every expanded entry except the root has an incoming arc. When they all emit,
+            // no nonempty range can be pruned.
+            if spatial.constraint_count != spatial.queue_entry_count - 1 {
+                spatial.prune_outputless_subtrees();
+            }
             let mut stack = vec![spatial.forward[0].clone()];
             let mut replayed_entries = 1;
 
@@ -259,7 +280,7 @@ impl RelativeConstraintPlan {
                 }
             }
 
-            debug_assert_eq!(replayed_entries, spatial.queue_entry_count);
+            debug_assert!(replayed_entries <= spatial.queue_entry_count);
             debug_assert!(
                 cursors.into_iter().eq(spatial
                     .layer_offsets
@@ -314,12 +335,11 @@ mod tests {
         let plan =
             RelativeConstraintPlan::checked_new(&spatial_maps, &node_index_by_id, &declared_pairs)
                 .expect("relative constraint plan");
+        assert_eq!(plan.constraint_count(), 9);
         let constraints = plan
             .materialize(120.0)
             .expect("relative constraints materialize");
-
-        assert_eq!(plan.constraint_count(), 9);
-        assert_eq!(constraints.len(), plan.constraint_count());
+        assert_eq!(constraints.len(), 9);
 
         assert_eq!(
             constraints
@@ -337,6 +357,66 @@ mod tests {
                 (Some((6, 3)), None),
                 (None, Some((6, 4))),
             ],
+        );
+    }
+
+    #[test]
+    fn architecture_relative_replay_prunes_only_outputless_subtrees() {
+        let spatial_map = [
+            ("a", (0, 0)),
+            ("b", (1, 0)),
+            ("c", (2, 0)),
+            ("d", (0, 1)),
+            ("e", (1, 1)),
+            ("f", (2, 1)),
+            ("g", (0, 2)),
+            ("h", (1, 2)),
+            ("i", (2, 2)),
+        ]
+        .into_iter()
+        .collect::<indexmap::IndexMap<_, _>>();
+        let node_index_by_id = spatial_map
+            .keys()
+            .enumerate()
+            .map(|(index, &id)| (id, index))
+            .collect::<rustc_hash::FxHashMap<_, _>>();
+        // Both paths to e use declared pairs to reach auto rows. Other continuations are silent.
+        let declared_pairs = rustc_hash::FxHashSet::from_iter([
+            (3, 0),
+            (1, 2),
+            (1, 4),
+            (3, 4),
+            (3, 6),
+            (2, 5),
+            (6, 7),
+            (5, 8),
+            (7, 8),
+        ]);
+        let plan =
+            RelativeConstraintPlan::checked_new(&[spatial_map], &node_index_by_id, &declared_pairs)
+                .expect("mixed relative constraint plan");
+        assert_eq!(plan.queue_entry_count, 19);
+        assert_eq!(plan.checked_materialization_work_units(), Some(157));
+
+        let gap = -0.0_f64;
+        let constraints = plan.materialize(gap).expect("relative constraints");
+        assert_eq!(
+            constraints
+                .iter()
+                .map(|row| (row.left.zip(row.right), row.top.zip(row.bottom)))
+                .collect::<Vec<_>>(),
+            [
+                (Some((0, 1)), None),
+                (Some((4, 5)), None),
+                (None, Some((7, 4))),
+                (Some((4, 5)), None),
+                (None, Some((7, 4))),
+            ],
+        );
+        assert!(
+            constraints
+                .iter()
+                .all(|row| row.gap.to_bits() == gap.to_bits())
         );
     }
 
@@ -476,11 +556,12 @@ mod tests {
                     &declared_pairs,
                 )
                 .expect("3x3 relative plan should fit");
+                let constraint_count = plan.constraint_count();
                 let materialized = plan
                     .materialize(120.0)
                     .expect("3x3 relative constraints materialize");
                 assert_eq!(
-                    plan.constraint_count(),
+                    constraint_count,
                     materialized.len(),
                     "constraint count mismatch for mask {mask:#011b}",
                 );

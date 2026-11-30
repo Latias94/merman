@@ -301,6 +301,118 @@ fn native_sequence_paints_control_frames_and_measures_actor_labels_with_the_them
 }
 
 #[test]
+fn native_sequence_title_wraps_above_and_centers_on_the_actor_span() {
+    let title = "A long sequence title that keeps its full text clear of the diagram participants";
+    let svg = render(
+        &format!("sequenceDiagram\ntitle {title}\nparticipant A\nA->>A: Retry\n"),
+        json!({}),
+        Some(&native_fixture()),
+        RenderEnvironment::deterministic(),
+    );
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let root = doc.root_element();
+    let view_box: Vec<f64> = root
+        .attribute("viewBox")
+        .unwrap()
+        .split_ascii_whitespace()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    let actor = doc
+        .descendants()
+        .find(|node| node.has_tag_name("rect") && has_class(*node, "actor-top"))
+        .unwrap();
+    let y = |node: roxmltree::Node<'_, '_>| node.attribute("y").unwrap().parse::<f64>().unwrap();
+    let lines: Vec<_> = root
+        .children()
+        .filter(|node| node.has_tag_name("text") && node.attribute("fill") == Some("#154567"))
+        .collect();
+    assert!(lines.len() >= 2);
+    assert!(
+        lines
+            .iter()
+            .all(|line| line.attribute("text-anchor") == Some("middle"))
+    );
+    let middle = view_box[0] + view_box[2] / 2.0;
+    for &line in &lines {
+        let x: f64 = line.attribute("x").unwrap().parse().unwrap();
+        assert!((x - middle).abs() <= 4.0, "{x} vs {middle}");
+        assert!(view_box[1] < y(line) && y(line) < y(actor));
+    }
+    assert!(lines.windows(2).all(|p| y(p[0]) < y(p[1])));
+    assert_eq!(
+        lines
+            .iter()
+            .filter_map(|node| node.text())
+            .collect::<Vec<_>>()
+            .join(" "),
+        title
+    );
+}
+
+#[test]
+fn native_sequence_reserves_long_signal_note_and_self_message_spans() {
+    let prose = "Validate every journal and its verification summary before committing the replacement projection";
+    let actors = "participant A\nparticipant Unused\nparticipant B\nparticipant C\n";
+    let render_case = |body: String| {
+        render_with_layout(
+            &format!("sequenceDiagram\n{actors}{body}\n"),
+            json!({"sequence": {"hideUnusedParticipants": true, "wrap": false}}),
+            Some(&native_fixture()),
+            RenderEnvironment::deterministic(),
+        )
+        .1
+    };
+    let actors_for = |layout: &SequenceDiagramLayout| {
+        let actor = |id: &str| {
+            let node = layout.nodes.iter().find(|node| node.id == id).unwrap();
+            (node.x, node.width)
+        };
+        [
+            actor("actor-top-A"),
+            actor("actor-top-B"),
+            actor("actor-top-C"),
+        ]
+    };
+    let short = render_case("A->>B: Ping\nA->>C: Commit".to_owned());
+    let [(short_a, _), _, (short_c, _)] = actors_for(&short);
+    let long = render_case(format!("A->>B: Ping\nA->>C: {prose}"));
+    let [(a, _), _, (c, _)] = actors_for(&long);
+    let signal = long
+        .edges
+        .iter()
+        .find(|edge| edge.id.starts_with("msg-") && edge.to == "C")
+        .unwrap();
+    let label = signal.label.as_ref().unwrap();
+    assert!(c - a > short_c - short_a + 100.0);
+    assert!(label.x - label.width / 2.0 > a && label.x + label.width / 2.0 < c);
+
+    let note = render_case(format!(
+        "A->>B: Ping\nB->>C: Commit\nNote over A,C: {prose}"
+    ));
+    let [(a, _), _, (c, _)] = actors_for(&note);
+    let note_box = note
+        .nodes
+        .iter()
+        .find(|node| node.id.starts_with("note-"))
+        .unwrap();
+    assert!(c - a > short_c - short_a + 100.0);
+    assert!(note_box.x - note_box.width / 2.0 < a && note_box.x + note_box.width / 2.0 > c);
+
+    let self_call = render_case(format!("A->>B: Start\nB->>B: {prose}\nB->>C: Stored"));
+    let [(a, a_width), _, (c, c_width)] = actors_for(&self_call);
+    let label = self_call
+        .edges
+        .iter()
+        .find(|edge| edge.id.starts_with("msg-") && edge.from == "B" && edge.to == "B")
+        .unwrap()
+        .label
+        .as_ref()
+        .unwrap();
+    assert!(label.x - label.width / 2.0 > a + a_width / 2.0);
+    assert!(label.x + label.width / 2.0 < c - c_width / 2.0);
+}
+
+#[test]
 fn studio_sequence_paints_nested_block_backgrounds_over_their_parents() {
     let theme = NativeTheme::new(
         ThemeCompiler::new()

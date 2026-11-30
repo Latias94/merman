@@ -63,7 +63,6 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
-data-encoding.workspace = true
 merman-core = { workspace = true, features = ["diagram-block", "presentation"] }
 merman-render-core = { workspace = true, features = ["test-support", "text-layout"] }
 merman-theme-contract = { workspace = true, features = ["presets"] }

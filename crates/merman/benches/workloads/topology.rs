@@ -1,3 +1,4 @@
+use merman::model::hex_lower;
 use merman::svg::{RenderCapability, RenderResourcePolicy, ResourceLimitId};
 use merman::{
     OperationControl, RenderError, RenderOutput, RenderRequest, Renderer, ResourceLimitCause,
@@ -65,7 +66,7 @@ fn layout_signature(bytes: &[u8], nodes: usize, edges: usize) -> Result<Outcome<
         }
     }
     Ok(Outcome::Accepted(Geometry {
-        sha256: data_encoding::HEXLOWER.encode(&Sha256::digest(bytes)),
+        sha256: hex_lower(&Sha256::digest(bytes)),
         bytes: bytes.len(),
         nodes,
         edges,
@@ -130,7 +131,7 @@ fn svg_outcome(
         return Err("topology workload requires the default ELK backend".into());
     }
     Ok(Outcome::Accepted(Svg {
-        sha256: data_encoding::HEXLOWER.encode(&Sha256::digest(svg.svg().as_bytes())),
+        sha256: hex_lower(&Sha256::digest(svg.svg().as_bytes())),
         bytes: svg.svg().len(),
         layout_work_units: svg.evidence().layout_work_units(),
     }))

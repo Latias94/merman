@@ -24,12 +24,6 @@ mod class;
 pub(crate) use class::class_canonical_marker;
 #[cfg(all(test, feature = "all-diagrams"))]
 mod css;
-#[cfg(any(
-    feature = "diagram-flowchart",
-    feature = "diagram-swimlane",
-    feature = "diagram-agentflow"
-))]
-pub(crate) use flowchart::{FlowchartRenderConfig, prepare_flowchart_render_config};
 #[cfg(feature = "diagram-cynefin")]
 mod cynefin;
 #[cfg(feature = "diagram-er")]
@@ -57,9 +51,7 @@ pub(crate) use flowchart::flowchart_marker_metrics;
     feature = "diagram-swimlane",
     feature = "diagram-agentflow"
 ))]
-pub(crate) use flowchart::{
-    FlowchartEdgeStylePlan, FlowchartNodeLayoutView, FlowchartPreparedNodes,
-};
+pub(crate) use flowchart::{FlowchartEdgeStylePlan, FlowchartNodeLayoutView};
 #[cfg(feature = "diagram-gantt")]
 mod gantt;
 #[cfg(all(test, feature = "diagram-info"))]
@@ -523,12 +515,13 @@ impl<'a> SvgExecution<'a> {
         family: crate::DiagramFamilyId,
         diagram_id: SvgDiagramId<'execution>,
     ) -> root_svg::RootViewportContext<'execution> {
-        let padding = self
-            .family
-            .session()
-            .native_theme()
-            .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
-        root_svg::RootViewportContext::new(family, diagram_id).with_canvas_padding(padding)
+        let viewport = root_svg::RootViewportContext::new(family, diagram_id);
+        match self.family.session().native_theme() {
+            Some(theme) => viewport
+                .with_canvas_padding(theme.resolved().canvas().padding_px)
+                .with_isolated_typography(),
+            None => viewport,
+        }
     }
 
     fn finish_diagram_id_projection(&self) -> Result<()> {

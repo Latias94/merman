@@ -445,6 +445,8 @@ impl NodeSpec {
 pub struct GroupSpec {
     pub parent: Option<GroupId>,
     pub direction: Option<Direction>,
+    /// Optional direction for this scope when FitWidth turns the root vertical.
+    pub width_turn_direction: Option<Direction>,
     pub padding: Insets,
     pub title: Option<Size>,
     pub title_position: TitlePosition,

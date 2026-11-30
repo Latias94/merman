@@ -570,7 +570,7 @@ Refresh workspace package versions in the governed dependency paths in
 review dates, and exit conditions. Run `python3 scripts/verify_rustsec_exceptions.py` to check those
 paths against the new lockfile.
 
-The gate discovers workspace members and validates their inherited package versions, internal workspace dependency requirements, `Cargo.lock`, Web package and lock metadata, the Playground's local Web lock, the fuzz-workspace lock, Python's PEP 440 projection, and Android and Flutter manifests. For a prerelease, every coupled root workspace dependency must use the exact Cargo requirement `=X.Y.Z-alpha.N`, `=X.Y.Z-beta.N`, or `=X.Y.Z-rc.N`; stable releases continue to use the ordinary compatible requirement. This permits intentional alpha API breaks without allowing a fresh Cargo resolution to mix sibling release lines.
+The gate discovers workspace members and validates their inherited package versions, internal workspace dependency requirements, `Cargo.lock`, Web package and lock metadata, the Playground's local Web lock, the fuzz-workspace lock, Python's PEP 440 projection, and Android and Flutter manifests. Every coupled root workspace dependency uses an exact Cargo requirement for a prerelease. In stable releases, dependencies listed in `workspace.metadata.merman-release.exact-version-packages` also use an exact requirement to keep the internal Core and Render SPI on the same version. Other coupled dependencies use the ordinary compatible requirement in stable releases.
 
 `cargo check --locked` is not sufficient evidence for a prerelease. The release gates also create
 fresh consumers without a copied lockfile. The current candidate selects `ascii`, `svg`,

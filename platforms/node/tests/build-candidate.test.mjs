@@ -12,8 +12,8 @@ import {
   collectLocalInputEntries,
   resolveCandidateRuntimeContract,
   resolveCandidateRecipe,
+  resolveCargoClosure,
   validateCandidateBuildHost,
-  validateCandidateCargoMetadata,
   validateCandidatePackageVersions,
 } from "../scripts/build-candidate.mjs";
 import { readLocalLayoutFlag } from "../scripts/local-layout.mjs";
@@ -331,12 +331,18 @@ test("candidate Cargo packages stay aligned with the private package surface ver
 });
 
 test("real locked Cargo metadata and tree match the default and local candidate recipes", () => {
+  const allocatorNames = ["libmimalloc-sys", "mimalloc"];
   for (const localLayout of [null, "shoal", "grid", "layered"]) {
     for (const [candidate, target] of [["node-wasm", null], ["napi", "linux-x64-gnu"]]) {
       const recipe = resolveCandidateRecipe(candidate, target, { localLayout });
-      assert.equal(validateCandidateCargoMetadata(recipe), PACKAGE_VERSION);
+      const { packages } = resolveCargoClosure(recipe);
+      assert.equal(packages.some(({ name }) => allocatorNames.includes(name)), false);
     }
   }
+  const windows = resolveCandidateRecipe("napi", "win32-x64-msvc");
+  const { packages } = resolveCargoClosure(windows);
+  const allocatorPackages = packages.filter(({ name }) => allocatorNames.includes(name));
+  assert.deepEqual(allocatorPackages.map(({ name }) => name), allocatorNames);
 });
 
 async function readJson(file) {

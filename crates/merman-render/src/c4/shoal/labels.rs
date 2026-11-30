@@ -22,6 +22,7 @@ pub(super) struct PlacedRelationLabel {
     pub(super) ink: Rect,
     pub(super) cutout: Rect,
     pub(super) reference: Option<Box<C4TextBlockLayout>>,
+    preferred_offset: Vec2,
 }
 
 impl PlacedRelationLabel {
@@ -33,8 +34,7 @@ impl PlacedRelationLabel {
     }
 }
 
-/// Bounds relative to the common SVG text origin. Authored offsets are limited to the
-/// local caption allowance so a relationship can still use the compact grid's gutters.
+/// Bounds relative to the common SVG text origin and the author's preferred displacement.
 #[derive(Clone, Copy)]
 pub(super) struct RelationLabel {
     ink: Rect,
@@ -55,24 +55,14 @@ impl RelationLabel {
     }
 
     pub(super) fn size(&self, shaft_outset: f64) -> Size {
-        let [side_room, vertical_room] = self.room();
         Size {
-            width: self.ink.width() + 2.0 * (side_room + shaft_outset),
-            height: self.ink.height() + 2.0 * (vertical_room + shaft_outset),
+            width: self.ink.width() + 2.0 * shaft_outset,
+            height: self.ink.height() + 2.0 * shaft_outset,
         }
     }
 
-    fn room(&self) -> [f64; 2] {
-        [
-            self.offset.x.abs().min(SHAFT_CLEARANCE),
-            self.offset.y.abs().min(SHAFT_CLEARANCE),
-        ]
-    }
-
     pub(super) fn place(&self, center: Point) -> PlacedRelationLabel {
-        let [x, y] = self.room();
-        let origin = center - self.ink.center().to_vec2()
-            + Vec2::new(self.offset.x.clamp(-x, x), self.offset.y.clamp(-y, y));
+        let origin = center - self.ink.center().to_vec2();
         PlacedRelationLabel {
             origin: LayoutPoint {
                 x: origin.x,
@@ -81,6 +71,7 @@ impl RelationLabel {
             ink: self.ink + origin.to_vec2(),
             cutout: self.cutout + origin.to_vec2(),
             reference: None,
+            preferred_offset: self.offset,
         }
     }
 }
@@ -287,15 +278,28 @@ impl<'a> ShaftIndex<'a> {
         edge: usize,
         caption: Rect,
         anchor_distance: Option<f64>,
+        max_distance: Option<f64>,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
         let center = caption.center();
         let guard = caption.inflate(self.stroke_outset, self.stroke_outset);
+        if max_distance.is_some_and(|limit| {
+            !self.shafts[edge]
+                .bounds
+                .inflate(limit, limit)
+                .contains(center)
+        }) {
+            return Ok(true);
+        }
         let mut exact = anchor_distance.is_none();
-        let mut reach = match anchor_distance {
+        let distance = match anchor_distance {
             Some(distance) => distance,
             None => self.host_distance(edge, center, work)?,
-        } + OWNERSHIP_CLEARANCE;
+        };
+        if max_distance.is_some_and(|limit| distance > limit) {
+            return Ok(true);
+        }
+        let mut reach = distance + OWNERSHIP_CLEARANCE;
         if !reach.is_finite() {
             return Ok(true);
         }
@@ -335,23 +339,36 @@ pub(super) fn reseat(
     let mut needs_seat = false;
     let mut placed = BoundsIndex::default();
     for (edge, route) in routes.iter_mut().enumerate() {
-        if let Some(label) = &route.label {
-            let ink = bounds(label.ink);
-            route.seated = route.seated
-                && horizontal
-                    .is_none_or(|[left, right]| left <= label.ink.x0 && label.ink.x1 <= right)
-                && hard_overlap(&hard, label.ink, work)?.is_none()
-                && !placed
-                    .any_overlap(ink, work)
-                    .map_err(|error| work.map_shoal_error(error))?
-                && !shafts.blocks_caption(edge, label.ink, None, work)?;
-            if route.seated {
-                placed
-                    .insert(ink, work)
-                    .map_err(|error| work.map_shoal_error(error))?;
+        let Some(label) = &mut route.label else {
+            continue;
+        };
+        let scene = SeatScene {
+            hard: &hard,
+            placed: &placed,
+            shafts,
+            horizontal,
+        };
+        let offset = label.preferred_offset;
+        let mut shifted = false;
+        if offset != Vec2::ZERO {
+            // Reserve only the measured text in the grid. A caption may already sit beside
+            // its shaft, so allow one caption footprint of reach for the authored seat.
+            work.charge_adapter(1)?;
+            let clearance = shafts.stroke_outset + SHAFT_CLEARANCE;
+            let reach = label.ink.width().hypot(label.ink.height()) + clearance;
+            let candidate = label.ink + offset;
+            if candidate.is_finite() && scene.can_seat(edge, candidate, Some(reach), work)? {
+                label.translate(offset);
+                shifted = true;
             }
-            needs_seat |= !route.seated;
         }
+        route.seated = shifted || route.seated && scene.can_seat(edge, label.ink, None, work)?;
+        if route.seated {
+            placed
+                .insert(bounds(label.ink), work)
+                .map_err(|error| work.map_shoal_error(error))?;
+        }
+        needs_seat |= !route.seated;
     }
     if !needs_seat {
         return Ok(false);
@@ -469,6 +486,26 @@ struct SeatScene<'a> {
 }
 
 impl SeatScene<'_> {
+    fn can_seat(
+        &self,
+        edge: usize,
+        ink: Rect,
+        max_distance: Option<f64>,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<bool> {
+        Ok(self
+            .horizontal
+            .is_none_or(|[left, right]| left <= ink.x0 && ink.x1 <= right)
+            && hard_overlap(self.hard, ink, work)?.is_none()
+            && !self
+                .placed
+                .any_overlap(bounds(ink), work)
+                .map_err(|error| work.map_shoal_error(error))?
+            && !self
+                .shafts
+                .blocks_caption(edge, ink, None, max_distance, work)?)
+    }
+
     fn find_seat(
         &self,
         edge: usize,
@@ -512,7 +549,7 @@ impl SeatScene<'_> {
                 .map_err(|error| work.map_shoal_error(error))?
                 || self
                     .shafts
-                    .blocks_caption(edge, caption, Some(host_distance), work)?
+                    .blocks_caption(edge, caption, Some(host_distance), None, work)?
             {
                 return Ok(None);
             }
@@ -696,6 +733,7 @@ mod tests {
                 ink,
                 cutout: ink,
                 reference: None,
+                preferred_offset: Vec2::ZERO,
             }),
             seated: true,
         }
@@ -723,7 +761,11 @@ mod tests {
         assert!(!reseat(&mut routes, &shafts, Vec::new(), None, &mut work).unwrap());
         let caption = routes[0].label.as_ref().unwrap().ink;
         assert_ne!(caption, ink);
-        assert!(!shafts.blocks_caption(0, caption, None, &mut work).unwrap());
+        assert!(
+            !shafts
+                .blocks_caption(0, caption, None, None, &mut work)
+                .unwrap()
+        );
     }
 
     #[test]
@@ -733,14 +775,26 @@ mod tests {
         let shafts = ShaftIndex::new(&paths, 0.5, &mut work).unwrap();
         let first = Rect::new(2.0, -3.0, 6.0, 7.0);
         let second = Rect::new(2.0, 5.0, 6.0, 15.0);
-        assert!(!shafts.blocks_caption(0, first, None, &mut work).unwrap());
-        assert!(!shafts.blocks_caption(1, second, None, &mut work).unwrap());
+        assert!(
+            !shafts
+                .blocks_caption(0, first, None, None, &mut work)
+                .unwrap()
+        );
+        assert!(
+            !shafts
+                .blocks_caption(1, second, None, None, &mut work)
+                .unwrap()
+        );
         let mut routes = [initial_caption(first), initial_caption(second)];
 
         assert!(!reseat(&mut routes, &shafts, Vec::new(), None, &mut work).unwrap());
         let [first, second] = routes.map(|route| route.label.unwrap().ink);
         assert_eq!(first.intersect(second).area(), 0.0);
-        assert!(!shafts.blocks_caption(1, second, None, &mut work).unwrap());
+        assert!(
+            !shafts
+                .blocks_caption(1, second, None, None, &mut work)
+                .unwrap()
+        );
     }
 
     #[test]

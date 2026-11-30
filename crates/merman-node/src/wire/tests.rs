@@ -158,7 +158,7 @@ fn direct_svg_response_matches_escaped_envelope_and_field_limits() {
     escaped.push_str(&"x".repeat(remaining % 6));
     assert_eq!(direct_svg_response(escaped.clone()).unwrap(), escaped);
     assert_eq!(
-        success_data_envelope(operation, escaped.as_bytes().to_vec(), None)
+        success_data_envelope(operation, &escaped, None)
             .unwrap()
             .len(),
         max_wire_bytes
@@ -178,13 +178,28 @@ fn direct_svg_response_matches_escaped_envelope_and_field_limits() {
         ("\0".repeat(max_field_bytes + 1), "field limit"),
     ] {
         let direct = direct_svg_response(data.clone()).unwrap_err();
-        let legacy = success_data_envelope(operation, data.into_bytes(), None).unwrap_err();
-        assert_eq!(direct.status(), legacy.status());
-        assert_eq!(direct.message(), legacy.message());
+        let wire = success_data_envelope(operation, &data, None).unwrap_err();
+        assert_eq!(direct.status(), wire.status());
+        assert_eq!(direct.message(), wire.message());
         assert!(direct.message().contains(expected), "{direct:?}");
     }
-    let non_utf8 = success_data_envelope(operation, vec![0xff], None).unwrap_err();
-    assert!(non_utf8.message().contains("non-UTF-8"), "{non_utf8:?}");
+}
+
+#[test]
+fn byte_backed_utf8_failure_is_a_producer_error() {
+    use merman_bindings_core::{BindingErrorKind, BindingStatus, OperationKey};
+
+    let owned = String::from_utf8(vec![b'x', 0xff]).unwrap_err();
+    let borrowed = std::str::from_utf8(owned.as_bytes()).unwrap_err();
+    assert_eq!(borrowed.to_string(), owned.to_string());
+    let error = super::response_data_utf8_error(OperationKey::SemanticJson, borrowed);
+    assert_eq!(error.status(), BindingStatus::InternalError);
+    assert_eq!(error.kind(), BindingErrorKind::Generic);
+    assert_eq!(error.capability_id(), None);
+    assert_eq!(
+        error.message(),
+        "Node static-SVG candidate received non-UTF-8 output for `semantic-json`: invalid utf-8 sequence of 1 bytes from index 1",
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]

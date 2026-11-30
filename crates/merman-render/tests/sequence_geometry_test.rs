@@ -369,6 +369,80 @@ fn sequence_participant_boxes_and_title_share_svg_placements() {
 }
 
 #[test]
+fn sequence_destroy_without_mirroring_reaches_the_lifeline() {
+    for (message, terminal, offset) in [("A--xB", "y2", "x2"), ("B-->>A", "y1", "x1")] {
+        let (layout, svg) = render(&format!(
+            "---\nconfig:\n  sequence:\n    mirrorActors: false\n---\nsequenceDiagram\n\
+             participant A\nparticipant B\n{message}: Ping\ndestroy B\n{message}: Close\n"
+        ));
+        let layout: SequenceDiagramLayout = serde_json::from_value(layout).unwrap();
+        let line = layout.edges.iter().find(|e| e.id == "lifeline-B").unwrap();
+        let end = line.points.last().unwrap();
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let mut signals = doc
+            .descendants()
+            .filter(|n| n.attribute("data-et") == Some("message"));
+        let normal = signals.next().unwrap();
+        let destruction = signals.next().unwrap();
+        near(number(destruction, terminal), end.y);
+        near(number(destruction, offset), number(normal, offset));
+        assert!(doc.descendants().any(|n| {
+            n.has_tag_name("line")
+                && n.attribute("x1").is_some()
+                && n.attribute("x2").is_some()
+                && number(n, "x1") == end.x
+                && number(n, "x2") == end.x
+                && number(n, "y2") == end.y
+        }));
+    }
+}
+
+#[test]
+fn sequence_self_destroy_uses_its_return_and_clears_a_visible_footer() {
+    for right_angles in [false, true] {
+        for mirror in [false, true] {
+            let (layout, svg) = render(&format!(
+                "---\nconfig:\n  sequence:\n    mirrorActors: {mirror}\n    rightAngles: {right_angles}\n---\n\
+                 sequenceDiagram\nparticipant A\ndestroy A\nA--xA: Shutdown\n"
+            ));
+            let layout: SequenceDiagramLayout = serde_json::from_value(layout).unwrap();
+            let footer = layout
+                .nodes
+                .iter()
+                .find(|n| n.id == "actor-bottom-A")
+                .unwrap();
+            let doc = roxmltree::Document::parse(&svg).unwrap();
+            let path = doc
+                .descendants()
+                .find(|n| n.has_tag_name("path") && n.attribute("data-et") == Some("message"))
+                .unwrap();
+            let coords: Vec<f64> = path
+                .attribute("d")
+                .unwrap()
+                .split(|c: char| c.is_whitespace() || matches!(c, ',' | 'M' | 'C' | 'H' | 'V'))
+                .filter_map(|s| s.parse().ok())
+                .collect();
+            let end_y = if right_angles {
+                coords[coords.len() - 2]
+            } else {
+                *coords.last().unwrap()
+            };
+            let footer_y = footer.y - footer.height / 2.0;
+            let lifeline = layout.edges.iter().find(|e| e.id == "lifeline-A").unwrap();
+            near(footer_y, lifeline.points.last().unwrap().y);
+            if mirror {
+                assert!(footer.height > 0.0 && footer_y > end_y + 4.5);
+            } else {
+                assert_eq!(footer.height, 0.0);
+                near(footer_y, end_y);
+                let bounds = layout.bounds.unwrap();
+                assert!(bounds.max_y >= end_y + 4.5);
+            }
+        }
+    }
+}
+
+#[test]
 fn sequence_empty_geometry_fields_are_absent_and_legacy_layouts_still_deserialize() {
     let (plain, _) = render("sequenceDiagram\nA->>B: hello\n");
     for field in ["frames", "activations", "boxes", "title"] {

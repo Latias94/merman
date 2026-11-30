@@ -3,7 +3,7 @@ mod trails;
 pub(super) use trails::Trails;
 
 use super::visibility::Node;
-use super::{OrthoRequest, OrthoSegment, at, axis_id, other_axis, project, reset};
+use super::{OrthoRequest, OrthoSegment, at, axis_id, other_axis, project};
 use crate::model::{Axis, Point, RoutePoint, Side};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError, push, reserved};
 use std::{cmp::Reverse, collections::BinaryHeap};
@@ -148,6 +148,7 @@ const UNREACHED: Best = Best {
 #[derive(Default)]
 pub(super) struct Search {
     best: Vec<Best>,
+    reached: Vec<usize>,
     queue: BinaryHeap<Reverse<(u64, u64, usize)>>,
     chain: Vec<Point>,
 }
@@ -166,7 +167,7 @@ impl Search {
             .len()
             .checked_mul(2)
             .ok_or(WorkError::ArithmeticOverflow)?;
-        reset(&mut self.best, states, UNREACHED, work)?;
+        self.clear_states(states, work)?;
         self.queue.clear();
         let end = nodes[target].at;
         let first_axis = request.start_side.map(Side::axis);
@@ -175,6 +176,7 @@ impl Search {
         for axis in AXES {
             if first_axis.is_none_or(|expected| axis == expected) {
                 let state = source * 2 + axis_id(axis);
+                push(&mut self.reached, state)?;
                 self.best[state].cost = 0.0;
                 self.enqueue(
                     state,
@@ -219,7 +221,10 @@ impl Search {
                 if next == target {
                     price += turn(Some(axis), final_axis);
                 }
-                if price >= self.best[next_state].cost || price >= cutoff {
+                let remaining = lower_bound(to, end, Some(axis), final_axis);
+                // A trail can only add cost. Skip its lookup when even the obstacle-free
+                // continuation cannot improve the shortcut.
+                if price >= self.best[next_state].cost || price + remaining >= cutoff {
                     continue;
                 }
                 // A straight leg split by a lattice vertex still crosses exactly once.
@@ -228,8 +233,11 @@ impl Search {
                 if price >= self.best[next_state].cost {
                     continue;
                 }
-                let estimate = price + lower_bound(to, end, Some(axis), final_axis);
+                let estimate = price + remaining;
                 if estimate < cutoff {
+                    if self.best[next_state].cost == f64::INFINITY {
+                        push(&mut self.reached, next_state)?;
+                    }
                     self.best[next_state] = Best {
                         cost: price,
                         parent: Some(state),
@@ -240,6 +248,26 @@ impl Search {
             }
         }
         Ok(None)
+    }
+
+    fn clear_states(&mut self, states: usize, work: &mut Work<'_>) -> LayoutResult<()> {
+        let additional = states.saturating_sub(self.best.len());
+        work.charge(
+            self.reached
+                .len()
+                .checked_add(additional)
+                .ok_or(WorkError::ArithmeticOverflow)?,
+        )?;
+        if additional > 0 {
+            self.best
+                .try_reserve(additional)
+                .map_err(|_| LayoutError::AllocationLimit)?;
+            self.best.resize(states, UNREACHED);
+        }
+        for state in self.reached.drain(..) {
+            self.best[state] = UNREACHED;
+        }
+        Ok(())
     }
 
     fn enqueue(

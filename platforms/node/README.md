@@ -162,6 +162,7 @@ The N-API build uses the root workspace's `native-sdk` profile. Node-WASM uses t
 profile. Both default builds select `all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math,svg`
 and their own transport with Cargo defaults disabled. The build receipt records the selected
 Cargo profile, features, and the digest of the root `Cargo.lock`.
+On Windows x64 MSVC, `transport-napi` selects mimalloc for Rust allocations in the addon.
 
 Building the Node-WASM candidate requires `wasm-pack 0.15.1` and Binaryen `version_133`.
 Put that release's `wasm-opt` on `PATH` before running the build owner, as CI, release preflight,

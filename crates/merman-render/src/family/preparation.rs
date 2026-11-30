@@ -1,6 +1,13 @@
 use super::*;
 
 #[cfg(any(
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-agentflow"
+))]
+use merman_render_flow::preparation::{FlowchartLayoutInputs, FlowchartPreparation};
+
+#[cfg(any(
     feature = "diagram-kanban",
     feature = "diagram-sequence",
     feature = "diagram-usecase"
@@ -74,141 +81,46 @@ fn prepare_flowchart_artifact<'parsed, L>(
     swimlane: bool,
     preparation: FamilyPreparation,
     layout_view: impl for<'a> Fn(&'a L) -> crate::svg::FlowchartNodeLayoutView<'a>,
-    layout: impl Fn(
-        &diagrams::flowchart::FlowchartModel,
-        &diagrams::flowchart::FlowchartRenderContext,
-        &crate::flowchart::FlowchartClassDefinitions<'_>,
-        Option<&crate::flowchart::FlowchartSvgLabelSidecarBuilder>,
-        &crate::svg::FlowchartEdgeStylePlan,
-        &crate::flowchart::FlowchartPreparedTheme,
-        bool,
-    ) -> std::result::Result<L, FlowchartLayoutFailure>,
+    layout: impl Fn(FlowchartLayoutInputs<'_>, bool) -> std::result::Result<L, FlowchartLayoutFailure>,
 ) -> Result<Box<FlowchartFamilyArtifact<'parsed, L>>> {
-    let native = execution.native_family_theme();
-    let work_meter = execution.work_meter();
-    let class_defs = crate::flowchart::FlowchartClassDefinitions::new(&semantic.class_defs);
-    let grid = execution.layout_backend() == GraphLayoutBackend::Grid;
-    let label_rect = swimlane || grid;
+    let session = execution.family.session();
     let prepare_svg_labels = match preparation {
         FamilyPreparation::Layout | FamilyPreparation::Render => true,
         #[cfg(all(test, feature = "all-diagrams"))]
         FamilyPreparation::RenderWithoutFlowchartSvgLabels => false,
     };
-    // Each layout attempt owns its retained labels and typography. Discarding a failed attempt
-    // releases those leases while leaving all consumed work on the same operation meter.
-    let attempt = |dagre_fallback| {
-        let edge_style_plan = crate::svg::FlowchartEdgeStylePlan::prepare_with_class_definitions(
-            &semantic,
-            effective_config,
-            label_rect,
-            &class_defs,
-            work_meter.as_ref(),
-        )?;
-        let prepared_theme = {
-            #[cfg(feature = "benchmark-stages")]
-            let _stage = merman_model::benchmark_stages::enter(
-                merman_model::benchmark_stages::Stage::ThemePrepare,
-            );
-            crate::flowchart::FlowchartPreparedTheme::resolve(
-                effective_config,
-                native,
-                execution.family.session().canvas_background(),
-            )
-        };
-        let edge_style_plan = edge_style_plan
-            .with_typography_work_meter(Arc::clone(&work_meter))
-            .with_resolved_stroke_widths(
-                &semantic,
-                &prepared_theme.compatibility,
-                work_meter.as_ref(),
-            )?;
-        let base_typography = native.map_or_else(
-            || crate::flowchart::FlowchartBaseTypographyPlan::resolve(effective_config),
-            |theme| crate::flowchart::FlowchartBaseTypographyPlan::native(&theme.typography),
-        );
-        let labels = prepare_svg_labels.then(|| {
-            crate::flowchart::FlowchartSvgLabelSidecarBuilder::new_with_work_meter(Arc::clone(
-                &work_meter,
-            ))
-            .with_base_typography(base_typography)
-            .with_native_density(native.map(|theme| theme.form.density))
-            .with_prepared_math_backend(execution.math_backend(), &prepared_theme.compatibility)
-        });
-        let layout = layout(
-            &semantic,
-            &render_context,
-            &class_defs,
-            labels.as_ref(),
-            &edge_style_plan,
-            &prepared_theme,
-            dagre_fallback,
-        )?;
-        Ok::<_, FlowchartLayoutFailure>((layout, edge_style_plan, prepared_theme, labels))
-    };
-    let prepared = attempt(false);
-    #[cfg(feature = "layout-layered")]
-    let prepared = match prepared {
-        Err(FlowchartLayoutFailure::Layered(error)) if error.is_recoverable() => {
-            let session = execution.family.session();
+    let (layout, paint) = FlowchartPreparation {
+        model: &semantic,
+        render_context: &render_context,
+        effective_config,
+        native_theme: execution.native_family_theme(),
+        canvas_background: session.canvas_background(),
+        math_backend: execution.math_backend(),
+        work_meter: session.work_meter(),
+        grid: execution.layout_backend() == GraphLayoutBackend::Grid,
+        swimlane,
+        prepare_svg_labels,
+        prepare_node_paint: preparation != FamilyPreparation::Layout,
+    }
+    .prepare(layout_view, layout, |_error| {
+        #[cfg(feature = "layout-layered")]
+        if let FlowchartLayoutFailure::Layered(error) = _error
+            && error.is_recoverable()
+        {
             session.checkpoint(OperationPhase::Layout)?;
             if !session.supports_capability(crate::RenderCapability::LayoutDagre) {
                 return Err(
                     GraphLayoutBackend::Dagre.unavailable_for(execution.family_id().as_str())
                 );
             }
-            attempt(true)
+            return Ok(true);
         }
-        result => result,
-    };
-    let (layout, edge_style_plan, prepared_theme, svg_label_sidecar) = prepared?;
-    let svg_label_sidecar = svg_label_sidecar
-        .map(crate::flowchart::FlowchartSvgLabelSidecarBuilder::finish)
-        .unwrap_or_default();
-    if let Some(error) = svg_label_sidecar.prepared_work_error().cloned() {
-        return Err(error.into());
-    }
-    if let Some(error) = svg_label_sidecar.prepared_resource_error().cloned() {
-        return Err(error.into());
-    }
-    let node_layout = layout_view(&layout);
-    let uses_elk = node_layout.uses_elk_adapter_dom();
-    let mut render_config = crate::svg::prepare_flowchart_render_config(
-        &semantic,
-        effective_config,
-        &prepared_theme.compatibility,
-        uses_elk,
-        svg_label_sidecar.base_typography(),
-    );
-    if let Some(native) = &prepared_theme.native {
-        render_config.apply_native(native, &semantic, effective_config, uses_elk);
-    }
-    let terminal_base = if grid && render_config.node_html_labels {
-        &render_config.html_label_text_style
-    } else {
-        &render_config.text_style
-    };
-    edge_style_plan.bind_terminal_typography(terminal_base, label_rect)?;
-    let prepare_node_paint = preparation != FamilyPreparation::Layout;
-    let prepared_nodes = crate::svg::FlowchartPreparedNodes::prepare(
-        &semantic,
-        &render_context,
-        &class_defs,
-        node_layout,
-        &svg_label_sidecar,
-        effective_config,
-        &prepared_theme,
-        &render_config,
-        &work_meter,
-        prepare_node_paint,
-    )?;
+        Ok(false)
+    })?;
     Ok(Box::new(FlowchartFamilyArtifact {
         pair: FamilyPair::new(semantic, layout),
         render_context,
-        edge_style_plan,
-        prepared_theme,
-        prepared_nodes: prepare_node_paint.then_some(prepared_nodes),
-        render_config,
-        svg_label_sidecar,
+        paint,
     }))
 }
 
@@ -232,18 +144,18 @@ fn prepare_projected_flowchart<'parsed>(
         false,
         preparation,
         crate::model::FlowchartLayout::node_layout_view,
-        |model, context, classes, labels, styles, _prepared_theme, _dagre_fallback| {
+        |inputs, _dagre_fallback| {
             #[cfg(all(feature = "layout-layered", feature = "layout-dagre"))]
             if _dagre_fallback {
                 let mut layout = crate::flowchart::dagre::layout(
-                    model,
-                    context,
-                    classes,
+                    inputs.model,
+                    inputs.render_context,
+                    inputs.class_defs,
                     config,
                     execution.text_measurer(),
                     execution.math_renderer(),
-                    labels,
-                    styles,
+                    inputs.labels,
+                    inputs.edge_style_plan,
                     execution.work_meter(),
                 )?;
                 layout.route_contract = crate::graph_layout::RouteContract::LayeredDagreFallback;
@@ -252,20 +164,26 @@ fn prepare_projected_flowchart<'parsed>(
             #[cfg(feature = "layout-layered")]
             if execution.layout_backend() == GraphLayoutBackend::Layered {
                 return crate::flowchart::layered_layout(
-                    model, context, classes, config, execution, labels, styles,
+                    inputs.model,
+                    inputs.render_context,
+                    inputs.class_defs,
+                    config,
+                    execution,
+                    inputs.labels,
+                    inputs.edge_style_plan,
                 )
                 .map_err(FlowchartLayoutFailure::Layered);
             }
             crate::layout_flowchart_typed_with_render_labels_by_engine(
-                model,
-                context,
-                classes,
+                inputs.model,
+                inputs.render_context,
+                inputs.class_defs,
                 config,
                 execution,
-                labels,
-                styles,
+                inputs.labels,
+                inputs.edge_style_plan,
                 #[cfg(feature = "layout-shoal")]
-                _prepared_theme,
+                inputs.theme,
                 preparation != FamilyPreparation::Layout,
             )
             .map_err(FlowchartLayoutFailure::Render)
@@ -523,14 +441,14 @@ fn prepare_flowchart_family<'parsed>(
                 true,
                 preparation,
                 crate::model::SwimlaneLayout::node_layout_view,
-                |model, render_context, _, svg_label_sidecar, edge_style_plan, _, _| {
+                |inputs, _| {
                     crate::swimlane::layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
-                        model,
-                        render_context,
+                        inputs.model,
+                        inputs.render_context,
                         &meta.effective_config,
                         execution,
-                        svg_label_sidecar,
-                        edge_style_plan,
+                        inputs.labels,
+                        inputs.edge_style_plan,
                     )
                     .map_err(FlowchartLayoutFailure::Render)
                 },

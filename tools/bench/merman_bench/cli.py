@@ -186,16 +186,6 @@ def wait_for_exit(process):
     }
 
 
-def query_windows_job(job, information_class, counters):
-    import ctypes
-    from ctypes import wintypes
-
-    query = job.kernel.QueryInformationJobObject
-    query.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]
-    query.restype = wintypes.BOOL
-    return query(job.handle, information_class, ctypes.byref(counters), ctypes.sizeof(counters), None)
-
-
 def windows_job_cpu(job):
     import ctypes
     from ctypes import wintypes
@@ -213,37 +203,13 @@ def windows_job_cpu(job):
         ]
 
     counters = Accounting()
-    if not query_windows_job(job, 1, counters):
+    if not job.query(1, counters):
         raise ctypes.WinError(ctypes.get_last_error())
     return {
         "user_cpu_ms": counters.user / 10_000,
         "system_cpu_ms": counters.kernel / 10_000,
         "job_processes": counters.processes,
     }
-
-
-def windows_job_peak_commit(job):
-    """Read PeakJobMemoryUsed from JOBOBJECT_EXTENDED_LIMIT_INFORMATION."""
-    import ctypes
-    from ctypes import wintypes
-
-    class BasicLimits(ctypes.Structure):
-        _fields_ = [
-            ("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64), ("flags", wintypes.DWORD),
-            ("min_working_set", ctypes.c_size_t), ("max_working_set", ctypes.c_size_t),
-            ("process_limit", wintypes.DWORD), ("affinity", ctypes.c_size_t),
-            ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD),
-        ]
-
-    class ExtendedLimits(ctypes.Structure):
-        _fields_ = [
-            ("basic", BasicLimits), ("io_counters", ctypes.c_uint64 * 6),
-            ("process_memory_limit", ctypes.c_size_t), ("job_memory_limit", ctypes.c_size_t),
-            ("peak_process_memory", ctypes.c_size_t), ("peak_job_memory", ctypes.c_size_t),
-        ]
-
-    limits = ExtendedLimits()
-    return limits.peak_job_memory if query_windows_job(job, 9, limits) else None
 
 
 def invoke(command, timeout, run_dir, executor):
@@ -289,7 +255,7 @@ def invoke(command, timeout, run_dir, executor):
                 elapsed = (time.perf_counter_ns() - start) / 1e6
                 if job:
                     resources.update(windows_job_cpu(job))
-                    resources["peak_job_commit_bytes"] = windows_job_peak_commit(job)
+                    resources["peak_job_commit_bytes"] = job.peak_commit_bytes()
                 status = "exit_error" if process.returncode else "ok"
                 if timed_out:
                     status = "timeout"

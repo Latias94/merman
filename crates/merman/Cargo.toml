@@ -416,7 +416,6 @@ thiserror.workspace = true
 dhat = { version = "0.3.3", optional = true }
 
 [dev-dependencies]
-data-encoding.workspace = true
 base64.workspace = true
 criterion = "0.8.2"
 merman-ascii-test-contracts = { path = "../merman-ascii-test-contracts" }

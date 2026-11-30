@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 #[test]
 fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marker_styles() {
+    let stroke_width = |id: &str| if id == "wide" { 8.0 } else { 1.0 };
     let model = UsecaseDiagramModel {
         direction: "LR".into(),
         nodes: ["A", "B", "C", "D", "E", "F"]
@@ -35,6 +36,8 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
             ("crossing", "A", "B", None),
             ("middle", "C", "D", Some("middle")),
             ("tip", "E", "F", Some("tip")),
+            ("wide", "A", "B", None),
+            ("narrow", "A", "B", None),
         ]
         .map(|(id, from, to, label)| UsecaseRelationship {
             id: id.into(),
@@ -42,7 +45,11 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
             source: from.into(),
             target: to.into(),
             relationship_type: UsecaseRelationshipType::Association,
-            arrow_type: UsecaseArrowType::Point,
+            arrow_type: if matches!(id, "wide" | "narrow") {
+                UsecaseArrowType::Line
+            } else {
+                UsecaseArrowType::Point
+            },
             label: label.map(str::to_owned),
             label_type: Some(UsecaseLabelType::Text),
             dotted: false,
@@ -50,12 +57,12 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
             classes: Vec::new(),
             animate: false,
             animation: None,
-            styles: if id == "crossing" {
-                ["opacity:0.35", "visibility:hidden", "stroke:#881133"]
+            styles: match id {
+                "crossing" => ["opacity:0.35", "visibility:hidden", "stroke:#881133"]
                     .map(str::to_owned)
-                    .into()
-            } else {
-                Vec::new()
+                    .into(),
+                "wide" | "narrow" => vec![format!("stroke-width:{}px", stroke_width(id))],
+                _ => Vec::new(),
             },
         })
         .into(),
@@ -70,10 +77,13 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
     let operation = RuntimePolicy::deterministic().begin_operation().unwrap();
     let diagram_id = SvgId::new("usecase-caption-test").unwrap();
     let measurer = DeterministicTextMeasurer::default();
+    let caption_bottom = 22.0;
+    // Both centerlines clear the middle caption. Only the wider stroke reaches it.
+    let grazing_y = caption_bottom + 2.0;
     for (fill, panels, cutout) in [
-        (Some("transparent"), [false; 3], true),
-        (None, [false, true, true], true),
-        (Some("#ffffff"), [false, true, true], false),
+        (Some("transparent"), [false; 5], true),
+        (None, [false, true, true, false, false], true),
+        (Some("#ffffff"), [false, true, true, false, false], false),
     ] {
         let mut config = json!({"layout":"shoal", "look":"classic", "htmlLabels":false});
         if let Some(fill) = fill {
@@ -86,6 +96,8 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
             [point(0.0, 20.0), point(100.0, 20.0)],
             [point(30.0, 0.0), point(30.0, 40.0)],
             [point(94.0, 0.0), point(94.0, 40.0)],
+            [point(0.0, grazing_y), point(40.0, grazing_y)],
+            [point(0.0, grazing_y), point(40.0, grazing_y)],
         ];
         let (prepared, (), ()) = UsecasePreparation {
             model: &model,
@@ -115,7 +127,11 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
                         } else {
                             30.0
                         },
-                        y: 20.0,
+                        y: if label.text == "tip" {
+                            20.0
+                        } else {
+                            caption_bottom - label.metrics.height / 2.0
+                        },
                         width: label.metrics.width,
                         height: label.metrics.height,
                     });
@@ -151,6 +167,7 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
                             (points[1].x, points[1].y),
                         )
                         .inflate(6.0, 6.0),
+                        stroke_radius: stroke_width(&edge.id) / 2.0,
                     })
                     .collect(),
             ))
@@ -176,10 +193,23 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
                 .into_string_for(DiagramFamilyId::USECASE)
                 .unwrap();
         let document = roxmltree::Document::parse(&svg).unwrap();
-        let shaft = document
-            .descendants()
-            .find(|node| node.attribute("data-id") == Some("crossing"))
-            .unwrap();
+        let shaft = |id| {
+            document
+                .descendants()
+                .find(|node| node.attribute("data-id") == Some(id))
+                .unwrap()
+        };
+        for (id, cuts_caption) in [("wide", cutout), ("narrow", false)] {
+            let path = shaft(id);
+            let expected_style = format!("stroke-width:{}px !important;", stroke_width(id));
+            assert!(path.attribute("style").unwrap().contains(&expected_style));
+            assert_eq!(
+                path.attribute("clip-path").is_some(),
+                cuts_caption,
+                "{id}, {fill:?}"
+            );
+        }
+        let shaft = shaft("crossing");
         if cutout {
             let id = shaft
                 .attribute("clip-path")

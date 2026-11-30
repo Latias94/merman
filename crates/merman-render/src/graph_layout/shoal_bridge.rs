@@ -23,6 +23,13 @@ use super::ir::{Endpoint, Marker, Size};
 #[path = "kernel_bench.rs"]
 mod kernel_bench;
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ScopeHints<'a> {
+    pub(crate) split_incoming_ports: &'a [usize],
+    pub(crate) width_turn_group_directions: &'a [(u32, shoal::Direction)],
+    pub(crate) adaptive_centered_titles: bool,
+}
+
 #[allow(
     dead_code,
     reason = "The shared layered placement solver calls this bridge."
@@ -30,13 +37,12 @@ mod kernel_bench;
 pub(crate) fn solve(
     measured: &MeasuredGraph,
     placement: Placement<'_>,
-    split_incoming_ports: &[usize],
-    adaptive_centered_titles: bool,
+    hints: ScopeHints<'_>,
     scratch: &mut shoal::LayoutScratch,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<super::ir::SolvedGraph> {
     let mut options = placement.options_for(measured);
-    options.group_policy.adaptive_centered_titles = adaptive_centered_titles;
+    options.group_policy.adaptive_centered_titles = hints.adaptive_centered_titles;
     #[cfg(all(
         test,
         feature = "diagram-flowchart",
@@ -45,9 +51,9 @@ pub(crate) fn solve(
     ))]
     kernel_bench::capture(measured, options);
     let mut graph = project_input(measured, &placement, work)?;
-    if !split_incoming_ports.is_empty() {
-        work.charge_adapter(split_incoming_ports.len())?;
-        for &index in split_incoming_ports {
+    if !hints.split_incoming_ports.is_empty() {
+        work.charge_adapter(hints.split_incoming_ports.len())?;
+        for &index in hints.split_incoming_ports {
             work.charge_adapter(0)?;
             let node = graph
                 .nodes
@@ -57,6 +63,22 @@ pub(crate) fn solve(
                         .into(),
                 })?;
             node.split_incoming_ports = true;
+        }
+    }
+    if !hints.width_turn_group_directions.is_empty() {
+        work.charge_adapter(hints.width_turn_group_directions.len())?;
+        for &(index, direction) in hints.width_turn_group_directions {
+            work.charge_adapter(0)?;
+            let group =
+                graph
+                    .groups
+                    .get_mut(index as usize)
+                    .ok_or_else(|| crate::Error::InvalidModel {
+                        message:
+                            "Shoal width-turn direction does not match a measured group occurrence"
+                                .into(),
+                    })?;
+            group.width_turn_direction = Some(direction);
         }
     }
     let solved = crate::layout_work::measure_layout_solve!(shoal::layout_geometry_with_control(

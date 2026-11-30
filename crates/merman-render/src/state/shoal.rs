@@ -13,7 +13,7 @@ use super::{
 use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance, theme_routing_style};
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
-    Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Rect,
+    Axis, Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Rect,
     RoutePoint, Side, Size, SolvedGraph, TitlePosition, direction_from_rank,
 };
 use crate::graph_layout::placement::layered as placement;
@@ -22,10 +22,10 @@ use crate::model::{
     Bounds, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, StateDiagramLayout,
 };
 use crate::text::TextMeasurer;
-use crate::{Error, LayoutExecution, Result};
+use crate::{Error, LayoutAdaptation, LayoutExecution, Result};
 use kurbo::Insets;
 use merman_model::families::state::StateDiagramRenderEdge;
-use merman_render_graph::state::note_group_container;
+use merman_render_graph::state::{STATE_VIEWPORT_PADDING, note_group_container};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -44,6 +44,8 @@ struct MeasuredState<'a> {
     edges: Vec<&'a StateDiagramRenderEdge>,
     profiles: Vec<ShapePortProfile>,
     terminal_nodes: Vec<usize>,
+    flow_relative_nodes: Vec<(usize, Axis)>,
+    width_turn_group_directions: Vec<(u32, Direction)>,
 }
 
 pub(super) fn layout_state_diagram_shoal(
@@ -55,12 +57,19 @@ pub(super) fn layout_state_diagram_shoal(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(StateDiagramLayout, CanonicalRoutes)> {
     validate_state_parent_cycles(model)?;
-    let input = measure(
+    let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
+    let canvas_padding = execution
+        .family
+        .session()
+        .native_theme()
+        .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
+    let mut input = measure(
         model,
         effective_config,
         style_plan,
         label_sidecar,
         execution.text_measurer(),
+        fit_width,
         work,
     )?;
     let (mut solved, placement) = placement::solve(
@@ -70,10 +79,19 @@ pub(super) fn layout_state_diagram_shoal(
         Some(execution),
         placement::Constraints {
             split_incoming_ports: &input.terminal_nodes,
+            flow_relative_nodes: &input.flow_relative_nodes,
+            width_turn_group_directions: &input.width_turn_group_directions,
+            allow_turn: true,
+            viewport_x_outset: STATE_VIEWPORT_PADDING + canvas_padding,
             ..Default::default()
         },
         work,
     )?;
+    work.charge_adapter(input.flow_relative_nodes.len())?;
+    for &(index, _) in &input.flow_relative_nodes {
+        let rect = solved.nodes[index];
+        input.profiles[index] = ShapePortProfile::rectangle(rect.width, rect.height);
+    }
     regions::stretch(&input, &mut solved, work)?;
     let mut routes = CanonicalRoutes::from_solved(
         &input.graph,
@@ -103,6 +121,7 @@ fn measure<'a>(
     style_plan: &StateStylePlan,
     sidecar: Option<&StateLabelSidecarBuilder>,
     measurer: &dyn TextMeasurer,
+    fit_width: bool,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<MeasuredState<'a>> {
     let hidden = state_hidden_prefixes(model);
@@ -248,8 +267,21 @@ fn measure<'a>(
             measured.parent = Some(wrapper);
         }
     }
+    let width_turn_candidates =
+        fit_width && matches!(graph.direction, Direction::Left | Direction::Right);
+    let mut width_turn_group_directions = Vec::new();
+    if width_turn_candidates {
+        work.charge_adapter(note_groups.len())?;
+        width_turn_group_directions
+            .try_reserve_exact(note_groups.len())
+            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+    }
     for &wrapper in note_groups.values() {
         work.charge_adapter(0)?;
+        if width_turn_candidates {
+            // The left/right note relation is horizontal after the outer flow turns vertical.
+            width_turn_group_directions.push((wrapper, Direction::Right));
+        }
         // State encodes `left of` as note -> owner and `right of` as owner -> note.
         let wrapper = &mut graph.groups[wrapper as usize];
         let outer = wrapper.parent.map_or(graph.direction, |parent| {
@@ -347,6 +379,7 @@ fn measure<'a>(
     }
     let mut profiles = Vec::with_capacity(leaves.len());
     let mut terminal_nodes = Vec::new();
+    let mut flow_relative_nodes = Vec::new();
     let (face, perpendicular) = match graph.direction {
         Direction::Down | Direction::Up => (Side::Top, Side::Left),
         Direction::Right | Direction::Left => (Side::Left, Side::Top),
@@ -369,6 +402,21 @@ fn measure<'a>(
             let direction = semantic_parent.map_or(graph.direction, |group| {
                 group_directions[group as usize].unwrap_or(graph.direction)
             });
+            if width_turn_candidates {
+                let local_direction = parent
+                    .filter(|&group| groups[group as usize].node.shape == "noteGroup")
+                    .and_then(|group| graph.groups[group as usize].direction)
+                    .unwrap_or(direction);
+                work.charge_adapter(1)?;
+                flow_relative_nodes.try_reserve(1).map_err(|_| {
+                    work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+                })?;
+                let axis = match local_direction {
+                    Direction::Left | Direction::Right => Axis::Horizontal,
+                    Direction::Down | Direction::Up => Axis::Vertical,
+                };
+                flow_relative_nodes.push((slot, axis));
+            }
             let [outgoing, incoming] = bar_degrees[slot];
             let degree = outgoing.max(incoming);
             let (width, height) = state_fork_join_painted_dimensions(direction);
@@ -410,6 +458,8 @@ fn measure<'a>(
         edges,
         profiles,
         terminal_nodes,
+        flow_relative_nodes,
+        width_turn_group_directions,
     })
 }
 

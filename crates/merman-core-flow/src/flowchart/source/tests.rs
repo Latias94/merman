@@ -71,6 +71,53 @@ B[Following statement]
     assert_eq!(model.nodes[1].label.as_deref(), Some("Following statement"));
 }
 
+#[test]
+fn flowchart_link_style_preserves_css_escaped_line_endings() {
+    for line_ending in ["\n", "\r\n"] {
+        let declaration = format!("d:path(\"M0,\\{line_ending}0H30\")");
+        let source = format!(
+            "flowchart TD\nA-->B\nlinkStyle 0 {declaration}, stroke:red; B[After semicolon]\n"
+        );
+        let model = parse_ast(&source)
+            .into_model(
+                "flowchart-v2",
+                &MermaidConfig::empty_object(),
+                None,
+                None,
+                &OperationControl::new(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            model.edges[0].style,
+            [declaration.as_str(), " stroke:red", "fill:none"]
+        );
+        assert_eq!(model.nodes.len(), 2);
+        assert_eq!(model.nodes[1].label.as_deref(), Some("After semicolon"));
+    }
+}
+
+#[test]
+fn flowchart_link_style_stops_at_an_unescaped_line_ending() {
+    for declaration in [r#"font-family:"Unclosed"#, r#"font-family:"Unclosed\\"#] {
+        let source =
+            format!("flowchart TD\nA-->B\nlinkStyle 0 {declaration}\nB[\"After newline\"]\n");
+        let model = parse_ast(&source)
+            .into_model(
+                "flowchart-v2",
+                &MermaidConfig::empty_object(),
+                None,
+                None,
+                &OperationControl::new(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(model.edges[0].style, [declaration, "fill:none"]);
+        assert_eq!(model.nodes.len(), 2);
+        assert_eq!(model.nodes[1].label.as_deref(), Some("After newline"));
+    }
+}
+
 #[cfg(feature = "presentation")]
 #[test]
 fn grid_presentation_freezes_vertex_and_group_owners() {
@@ -455,6 +502,43 @@ fn flowchart_source_strips_prototype_keys_from_subgraph_metadata() {
         group.metadata.as_ref(),
         Some(&json!({"algorithm": "elk.box", "details": [{"note": "kept"}]}))
     );
+}
+
+#[test]
+fn shape_data_free_collection_replays_statement_and_chain_checkpoints() {
+    use merman_model::{CancelReason, OperationPhase};
+
+    let targets = (0..127)
+        .map(|index| format!("n{index}"))
+        .collect::<Vec<_>>()
+        .join(" & ");
+    let grouped = format!(
+        "swimlane-beta LR\nsubgraph lane\n{}A[\"literal @{{data}}\"] e@--> B --> {targets}\nB & C\nend\n",
+        "P\n".repeat(125),
+    );
+    let cancelled = OperationCancelled {
+        phase: OperationPhase::Semantic,
+        reason: CancelReason::Requested,
+    };
+    // The grouped case has 129 walk events and chains of 129 and 2 nodes.
+    let cases = [("flowchart TB\n", false, 1), (grouped.as_str(), true, 6)];
+    for (source, use_grid, checkpoints) in cases {
+        let ast = parse_ast(source);
+        assert_eq!(ast.shape_data_free_checkpoint_count(), Some(checkpoints));
+        for budget in 0..=checkpoints {
+            let control = OperationControl::new().for_phase(OperationPhase::Semantic);
+            control.cancel_after_checkpoints(budget);
+            let result = prepare_flowchart_shape_data(&ast, use_grid, &control)
+                .map(|documents| documents.len());
+            let expected = if budget < checkpoints {
+                Err(cancelled)
+            } else {
+                Ok(0)
+            };
+            assert_eq!(result, expected, "checkpoint budget {budget}");
+            assert_eq!(control.checkpoint(), Err(cancelled));
+        }
+    }
 }
 
 #[test]
