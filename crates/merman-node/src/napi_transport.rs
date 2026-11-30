@@ -8,6 +8,10 @@ use std::sync::Arc;
 
 use crate::wire;
 
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[napi(js_name = "NativeEngine")]
 pub struct NativeEngine {
     engine: Option<Arc<BindingEngine>>,

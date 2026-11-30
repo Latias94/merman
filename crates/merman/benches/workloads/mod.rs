@@ -2,6 +2,7 @@
 
 mod topology;
 
+use merman::model::hex_lower;
 use merman::svg::{RenderResourcePolicy, RenderResourceProfile, SvgGeneration, SvgPipeline};
 use merman::{
     MermaidEngine, OperationControl, ParseOptions, PresentationArtifact, RenderOutput,
@@ -138,7 +139,7 @@ fn execute(
 }
 
 fn identity(bytes: &[u8]) -> Value {
-    json!({"bytes": bytes.len(), "sha256": data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))})
+    json!({"bytes": bytes.len(), "sha256": hex_lower(&Sha256::digest(bytes))})
 }
 
 impl Product {
@@ -291,7 +292,7 @@ impl Trial<'_> {
         };
         let mut receipt = json!({
             "diagram_id": input.diagram_id, "family": family.as_str(),
-            "source_sha256": data_encoding::HEXLOWER.encode(&Sha256::digest(input.source.as_bytes())),
+            "source_sha256": hex_lower(&Sha256::digest(input.source.as_bytes())),
             "required_capabilities": required.iter().map(|c| c.id()).collect::<Vec<_>>(),
         });
         if let Some(work_units) = work_units {
@@ -513,7 +514,7 @@ pub(super) fn run(
         harness.update((file.len() as u64).to_le_bytes());
         harness.update(file);
     }
-    row["harness_sha256"] = json!(data_encoding::HEXLOWER.encode(&harness.finalize()));
+    row["harness_sha256"] = json!(hex_lower(&harness.finalize()));
     println!("{row}");
     Ok(())
 }

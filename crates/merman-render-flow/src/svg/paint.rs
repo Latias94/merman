@@ -97,6 +97,7 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
 
     let diagram_id = services.diagram_id;
 
+    let owners_in_semantic_order = owner_occurrences.is_none();
     let FlowchartRenderInputs {
         mut render_edges,
         extra_nodes,
@@ -142,25 +143,11 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
     // internal reordering. `render_edges` already reflects the source-backed ordering rules.
     let edge_order: Vec<FlowchartRenderEdgeRef<'_>> =
         render_edges.iter().map(|edge| edge.as_ref()).collect();
-    let mut edges_by_key =
-        FxHashMap::with_capacity_and_hasher(edge_order.len(), Default::default());
-    for edge in &edge_order {
-        if edges_by_key.insert(edge.key, edge.edge).is_some() {
-            return Err(merman_render_core::Error::InvalidModel {
-                message: format!("duplicate Flowchart render edge occurrence {:?}", edge.key),
-            });
-        }
-    }
-    if edges_by_key.len() != layout.edge_owners.len()
-        || layout
-            .edge_owners
-            .iter()
-            .any(|key| !edges_by_key.contains_key(&key))
-    {
-        return Err(merman_render_core::Error::InvalidModel {
-            message: "Flowchart render occurrences do not match the prepared layout".to_string(),
-        });
-    }
+    let edge_slots = FlowchartEdgeSlots::bind(
+        layout.edge_owners,
+        owners_in_semantic_order,
+        edge_order.iter().map(|edge| edge.key),
+    )?;
 
     let swimlane_direction = swimlane_layout.map(|layout| layout.direction);
     let swimlane_lanes_by_id: FxHashMap<&str, &merman_render_core::SwimlaneLaneLayout> =
@@ -175,8 +162,8 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
             .flat_map(|layout| layout.edges.iter().zip(layout.edge_owners.iter()))
             .filter_map(|(layout_edge, owner)| {
                 let label_node_id = layout_edge.label_node_id.as_deref()?;
-                let edge = edges_by_key.get(&owner).copied()?;
-                Some((label_node_id, FlowchartRenderEdgeRef { key: owner, edge }))
+                let edge = edge_slots.render_edge(owner, &edge_order)?;
+                Some((label_node_id, edge))
             })
             .collect();
     let mut subgraphs_by_id: FxHashMap<&str, &merman_model::families::flowchart::FlowSubgraph> =
@@ -238,10 +225,6 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         layout_nodes_by_id.insert(n.id.as_str(), n);
     }
 
-    let mut layout_edges_by_key =
-        FxHashMap::with_capacity_and_hasher(layout.edge_owners.len(), Default::default());
-    layout_edges_by_key.extend(FlowchartLayoutEdgeRef::in_layout_order(layout));
-
     let mut layout_clusters_by_id: FxHashMap<&str, &LayoutCluster> =
         FxHashMap::with_capacity_and_hasher(layout.clusters.len(), Default::default());
     for c in layout.clusters {
@@ -268,7 +251,7 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
     }
     let mut ctx = FlowchartRenderCtx {
         prepared_nodes,
-        edges_by_key,
+        edge_slots,
         model,
         diagram_id,
         diagram_type,
@@ -314,7 +297,6 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         recursive_clusters,
         parent,
         layout_nodes_by_id,
-        layout_edges_by_key,
         layout_clusters_by_id,
         elk_cluster_geometry: FxHashMap::default(),
         swimlane_direction,
@@ -356,7 +338,7 @@ pub(super) fn charged_edge_route_request<'a>(
         origin_y: offsets.origin_y,
         trace_enabled: false,
     };
-    if let Some(layout_edge) = ctx.layout_edges_by_key.get(&edge.key) {
+    if let Some(layout_edge) = ctx.layout_edge(edge.key) {
         ctx.work_meter
             .charge_work(layout_edge.points().len().max(2), edge_paint_phase(ctx))?;
     }
@@ -720,7 +702,7 @@ impl FlowchartEdgeLabels {
             {
                 continue;
             }
-            let Some(&layout_edge) = ctx.layout_edges_by_key.get(&edge.key) else {
+            let Some(layout_edge) = ctx.layout_edge(edge.key) else {
                 continue;
             };
             let root = hierarchy.edge_root(edge.key)?.unwrap_or("");

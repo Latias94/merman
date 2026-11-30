@@ -1,5 +1,4 @@
 use super::*;
-use merman_render_flow::svg::FlowchartSvgModelRequest;
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub(in crate::svg::parity) fn render_swimlane_svg_artifact(
@@ -8,23 +7,13 @@ pub(in crate::svg::parity) fn render_swimlane_svg_artifact(
     options: &SvgExecution<'_>,
 ) -> Result<root_svg::RootedSvg> {
     let layout = artifact.pair().layout();
-    let model = artifact.pair().semantic();
     let flowchart_layout = adapt_swimlane_layout(layout);
     merman_render_flow::svg::render_parity(
-        FlowchartSvgModelRequest {
-            layout: svg_layout(&flowchart_layout),
-            swimlane_layout: Some(swimlane_svg_layout(layout)),
-            model,
-            render_context: artifact.render_context(),
-            effective_config: &metadata.effective_config,
-            diagram_type: metadata.diagram_type.as_str(),
-            diagram_title: metadata.title.as_deref(),
-            svg_label_sidecar: artifact.svg_label_sidecar(),
-            edge_style_plan: artifact.edge_style_plan(),
-            prepared_theme: artifact.prepared_theme(),
-            prepared_nodes: artifact.prepared_nodes()?,
-            render_config: artifact.render_config(),
-        },
+        artifact.svg_request(
+            metadata,
+            svg_layout(&flowchart_layout),
+            Some(swimlane_svg_layout(layout)),
+        )?,
         &svg_services(options),
     )
 }
@@ -36,23 +25,13 @@ pub(in crate::svg::parity) fn swimlane_edge_geometry(
     options: &SvgExecution<'_>,
 ) -> Result<Vec<crate::model::EdgePaintGeometry>> {
     let layout = artifact.pair().layout();
-    let model = artifact.pair().semantic();
     let flowchart_layout = adapt_swimlane_layout(layout);
     merman_render_flow::svg::edge_geometry(
-        FlowchartSvgModelRequest {
-            layout: svg_layout(&flowchart_layout),
-            swimlane_layout: Some(swimlane_svg_layout(layout)),
-            model,
-            render_context: artifact.render_context(),
-            effective_config: &metadata.effective_config,
-            diagram_type: metadata.diagram_type.as_str(),
-            diagram_title: metadata.title.as_deref(),
-            svg_label_sidecar: artifact.svg_label_sidecar(),
-            edge_style_plan: artifact.edge_style_plan(),
-            prepared_theme: artifact.prepared_theme(),
-            prepared_nodes: artifact.prepared_nodes()?,
-            render_config: artifact.render_config(),
-        },
+        artifact.svg_request(
+            metadata,
+            svg_layout(&flowchart_layout),
+            Some(swimlane_svg_layout(layout)),
+        )?,
         &svg_services(options),
     )
 }

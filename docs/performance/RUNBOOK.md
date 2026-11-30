@@ -867,9 +867,11 @@ Successful SVG bytes are unchanged by this policy choice. The full/stress suites
 nested-Class controls; the canary, quick, standard, and cross-family selections are unchanged.
 
 Windows uses a Job Object with a gated launcher for descendant cleanup and reads the target
-process's actual peak working set while its handle remains open. The legacy
-`maximum_resident_set_size_bytes` field is labeled `windows-peak-working-set` in that lane;
-do not compare it directly with Linux/macOS RSS. Outer elapsed time includes launcher overhead.
+process's peak working set while its handle remains open. In this lane,
+`maximum_resident_set_size_bytes` is labeled `windows-peak-working-set`. `peak_job_commit_bytes`
+reports the Job Object's peak committed bytes across the launcher, target, and admitted
+descendants. The two fields use different Windows counters. Compare memory within the same
+platform and counter scope. Outer elapsed time includes launcher overhead.
 
 The source probe owns the closed corpus and registered headroom rule. The wrapper must bind five
 byte-identical full reports, isolated semantic/layout/SVG/end-to-end paths, the exact corpus

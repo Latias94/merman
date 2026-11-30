@@ -934,15 +934,21 @@ ${crossed ? "T --> n0\n" : ""}`;
     assert.match(fanOutSvg, /<svg\b/);
     assert.equal(fanOutSvg.match(/\bclass="node(?:\s|")/g)?.length, 182);
 
+    const crossedFanOut = forcedElkFanOut(44, true);
+    assert.match(api.renderSvg(crossedFanOut), /<svg\b/);
+
+    const maxLayoutWorkUnits = 1;
     assert.throws(
-      () => api.renderSvg(forcedElkFanOut(44, true)),
+      () => api.renderSvg(crossedFanOut, {
+        resources: { limits: { max_layout_work_units: maxLayoutWorkUnits } },
+      }),
       (error) => {
         assert.equal(error.code_name, "MERMAN_RESOURCE_LIMIT_EXCEEDED");
         const resource = error.details.resource;
         assert.equal(resource.limit_id, "max_layout_work_units");
         assert.equal(resource.phase, "layout_model");
         assert.equal(resource.cause, "ceiling");
-        assert.equal(resource.max, 14_100_000);
+        assert.equal(resource.max, maxLayoutWorkUnits);
         return true;
       },
     );

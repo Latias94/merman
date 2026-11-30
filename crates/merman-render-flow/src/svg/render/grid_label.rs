@@ -42,8 +42,7 @@ pub(super) fn write_grid_edge_label_nodes(
             continue;
         }
         let Some(label) = ctx
-            .layout_edges_by_key
-            .get(&edge.key)
+            .layout_edge(edge.key)
             .and_then(|layout_edge| layout_edge.label())
         else {
             continue;

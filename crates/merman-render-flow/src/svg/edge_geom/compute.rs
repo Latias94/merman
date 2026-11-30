@@ -16,7 +16,7 @@ pub(in crate::svg) fn prepare_edge_route(
         trace_enabled: _,
     } = request;
 
-    let le = ctx.layout_edges_by_key.get(&key)?.materialized()?;
+    let le = ctx.layout_edge(key)?.materialized()?;
     let mut label = ctx.uses_elk_adapter_dom.then(|| le.label.clone()).flatten();
     if let Some(label) = label.as_mut() {
         label.x += ctx.tx - origin_x;
@@ -314,7 +314,7 @@ pub(in crate::svg) fn finish_edge_route(
     measure_neo_length: bool,
 ) -> Option<FlowchartEdgePathGeom> {
     let ctx = request.ctx;
-    let le = ctx.layout_edges_by_key.get(&request.key)?.materialized()?;
+    let le = ctx.layout_edge(request.key)?.materialized()?;
     let PreparedEdgePaint {
         curve,
         points_after_intersect_for_trace,
@@ -409,7 +409,7 @@ pub(in crate::svg) fn dagre_linear_painted_route(
         return None;
     }
     let route = prepare_edge_route(request, scratch)?;
-    let le = ctx.layout_edges_by_key.get(&request.key)?.materialized()?;
+    let le = ctx.layout_edge(request.key)?.materialized()?;
     let prepared = prepare_edge_paint(request, le, route, scratch);
     let shaft = LinearPaintedRoute::from_line_data(prepared.curve.into_linear_points()?)?;
     #[cfg(feature = "native-compact")]
@@ -437,7 +437,7 @@ pub(in crate::svg) fn elk_straight_painted_route(
     scratch: &mut FlowchartEdgeDataPointsScratch,
 ) -> Option<LinearPaintedRoute> {
     let ctx = request.ctx;
-    let le = ctx.layout_edges_by_key.get(&request.key)?.materialized()?;
+    let le = ctx.layout_edge(request.key)?.materialized()?;
     if le.from_cluster.is_some() || le.to_cluster.is_some() {
         return None;
     }

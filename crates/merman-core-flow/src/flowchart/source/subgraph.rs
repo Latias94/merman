@@ -221,7 +221,7 @@ fn push_statement_items(
     match stmt {
         Stmt::Chain {
             node_groups,
-            edge_groups,
+            edge_segments,
         } => {
             // Mermaid FlowDB's subgraph membership list is based on the Jison
             // `vertexStatement.nodes` shape, which prepends each later group while
@@ -229,7 +229,7 @@ fn push_statement_items(
             //
             // For node-only group statements (e.g. `A & B`), there are no edges and the list
             // preserves the input order.
-            if edge_groups.is_empty() {
+            if edge_segments.is_empty() {
                 for (index, n) in node_groups.iter().flatten().enumerate() {
                     if index % 128 == 0 {
                         control.checkpoint()?;

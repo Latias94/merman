@@ -1461,6 +1461,27 @@ fn class_layout_notes_precede_lollipop_interfaces_in_pinned_source_order() {
     );
 }
 
+#[cfg(all(feature = "diagram-class", feature = "layout-dagre"))]
+#[test]
+fn class_html_interface_uses_intrinsic_image_policy() {
+    let label = concat!(
+        "<img src='data:image/gif;base64,",
+        "R0lGODlhAgABAIAAAAAAAP///yH5BAEAAAAALAAAAAACAAEAAAICBAoAOw=='>",
+    );
+    let source = format!(
+        "---\nconfig:\n  layout: dagre\n  look: classic\n  htmlLabels: true\n---\nclassDiagram\nA --() `{label}`\n"
+    );
+    let layout = layout_class_with_dagre(&source, &RenderEnvironment::deterministic());
+    let interface = layout
+        .nodes
+        .iter()
+        .find(|node| node.id == "interface0")
+        .unwrap();
+
+    // The interface displays the 2:1 image at 80px wide.
+    assert_eq!((interface.width, interface.height), (80.0, 40.0));
+}
+
 #[test]
 fn class_layout_note_edge_ids_use_declaration_index_and_precede_relations() {
     let (layout, parsed) = layout_class_text(

@@ -4,6 +4,7 @@ import io
 import json
 from contextlib import redirect_stdout
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -614,6 +615,48 @@ class CliWorkloadContractsTest(unittest.TestCase):
                 invoke.assert_not_called()
             self.assertEqual(code, 2)
             self.assertIn("source_sha256 mismatch", json.loads(stdout.getvalue())["error"])
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js for the mmdc launcher")
+    def test_cli_keeps_completed_sample_when_the_command_entry_changes(self):
+        svg = '<svg viewBox="0 0 20 10"><text>Start</text><text>End</text></svg>'
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp).resolve()
+            plan_path = directory / "plan.json"
+            bench.write(plan_path, plan(names=["small-svg"]))
+            script = directory / "fake mmdc.cjs"
+            script.write_text(
+                'const { appendFileSync, writeFileSync } = require("node:fs");\n'
+                'const args = process.argv.slice(2);\n'
+                'if (args[0] === "--version") {\n'
+                '    console.log("1.2.3");\n'
+                '} else {\n'
+                f'    writeFileSync(args[args.indexOf("-o") + 1], {json.dumps(svg)});\n'
+                '    appendFileSync(__filename, "\\n// changed during render\\n");\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            run = subprocess.run(
+                [sys.executable, "-B", str(bench.HERE / "bench.py"), "cli",
+                 "--plan", str(plan_path), "--engine", "mmdc", "--binary", str(script),
+                 "--output-dir", str(directory), "--samples", "1", "--timeout-seconds", "10"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr or run.stdout)
+            receipt = json.loads(run.stdout)
+            identity = receipt["artifact_identity"]
+            self.assertEqual(identity["status"], "unknown")
+            self.assertIn("Command file changed", identity["reason"])
+            self.assertIn(str(script), identity["reason"])
+            self.assertEqual([file["role"] for file in identity["files"]], ["executable"])
+            self.assertEqual(receipt["version"], "1.2.3")
+            self.assertEqual((receipt["status"], receipt["completed"], receipt["failed"]), ("ok", 1, 0))
+            (scenario,) = receipt["scenarios"]
+            (batch,) = scenario["batches"]
+            (result,) = batch["results"]
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(result["sha256"], bench.digest(svg.encode()))
+            self.assertGreater(result["elapsed_ms"], 0)
+            self.assertEqual(scenario["batch_samples_ms"], [batch["wall_ms"]])
 
 
 class WorkloadSvgTests(unittest.TestCase):

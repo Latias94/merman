@@ -95,7 +95,7 @@ impl BarycenterPortDistributor {
         }
 
         self.update_node_positions(order, current_index);
-        let free_layer = order[current_index].clone();
+        let free_layer = &order[current_index];
         let side = if forward {
             PortSide::West
         } else {
@@ -108,13 +108,13 @@ impl BarycenterPortDistributor {
             } else {
                 current_index + 1
             };
-            let fixed_layer = order[fixed_layer_index].clone();
+            let fixed_layer = &order[fixed_layer_index];
 
-            self.calculate_port_ranks(graph, &fixed_layer, port_type_for(forward));
-            for node in &free_layer {
+            self.calculate_port_ranks(graph, fixed_layer, port_type_for(forward));
+            for &node in free_layer {
                 self.distribute_ports_with_work_control(
                     graph,
-                    *node,
+                    node,
                     side,
                     order,
                     work_control,
@@ -122,12 +122,12 @@ impl BarycenterPortDistributor {
                 )?;
             }
 
-            self.calculate_port_ranks(graph, &free_layer, port_type_for(!forward));
-            for node in &fixed_layer {
-                if graph.layerless_nodes[*node].nested_graph.is_none() {
+            self.calculate_port_ranks(graph, free_layer, port_type_for(!forward));
+            for &node in fixed_layer {
+                if graph.layerless_nodes[node].nested_graph.is_none() {
                     self.distribute_ports_with_work_control(
                         graph,
-                        *node,
+                        node,
                         side.opposed(),
                         order,
                         work_control,
@@ -136,10 +136,10 @@ impl BarycenterPortDistributor {
                 }
             }
         } else {
-            for node in &free_layer {
+            for &node in free_layer {
                 self.distribute_ports_with_work_control(
                     graph,
-                    *node,
+                    node,
                     side,
                     order,
                     work_control,

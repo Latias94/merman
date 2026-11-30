@@ -42,6 +42,14 @@ pub use semantic::{ParsedSemanticDiagram, SemanticDiagramModel, SemanticMetadata
 /// Compatibility ceiling for nested Mermaid diagram structures.
 pub const MAX_DIAGRAM_NESTING_DEPTH: usize = 256;
 
+/// Encodes bytes as lowercase hexadecimal, preserving leading zeroes.
+#[doc(hidden)]
+pub fn hex_lower(bytes: &[u8]) -> String {
+    let mut output = String::new();
+    push_hex_lower(&mut output, bytes);
+    output
+}
+
 /// Appends a lowercase hexadecimal representation, preserving leading zeroes.
 #[doc(hidden)]
 pub fn push_hex_lower(output: &mut String, bytes: &[u8]) {

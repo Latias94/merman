@@ -13,12 +13,13 @@ mod svg_emit;
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 mod swimlane;
 
-pub(crate) use merman_render_flow::layout_config::{
-    FlowchartRenderConfig, prepare_flowchart_render_config,
-};
-pub(crate) use merman_render_flow::node_inventory::{
-    FlowchartNodeLayoutView, FlowchartPreparedNodes,
-};
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+use merman_render_flow::layout_config::FlowchartRenderConfig;
+#[cfg(all(test, feature = "diagram-flowchart"))]
+use merman_render_flow::layout_config::prepare_flowchart_render_config;
+pub(crate) use merman_render_flow::node_inventory::FlowchartNodeLayoutView;
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+use merman_render_flow::node_inventory::FlowchartPreparedNodes;
 pub(crate) use merman_render_flow::style::FlowchartEdgeStylePlan;
 #[cfg(all(test, feature = "layout-shoal"))]
 pub(crate) use merman_render_flow::svg::flowchart_marker_metrics;

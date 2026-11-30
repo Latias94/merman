@@ -176,10 +176,7 @@ pub(in crate::svg) fn prepare_flowchart_rendered_bounds<'data>(
     }
 
     Ok(b.unwrap_or({
-        if layout.nodes.is_empty()
-            && ctx.layout_edges_by_key.is_empty()
-            && layout.clusters.is_empty()
-        {
+        if layout.nodes.is_empty() && layout.edge_owners.is_empty() && layout.clusters.is_empty() {
             Bounds {
                 min_x: 0.0,
                 min_y: 0.0,
@@ -253,7 +250,7 @@ pub(in crate::svg) fn prepare_flowchart_viewbox_bounds<'data>(
         ctx.work_meter.charge(render_edges.len())?;
         for edge in render_edges {
             let key = edge.as_ref().key;
-            let Some(&layout_edge) = ctx.layout_edges_by_key.get(&key) else {
+            let Some(layout_edge) = ctx.layout_edge(key) else {
                 continue;
             };
             let Some(label) = layout_edge.label() else {

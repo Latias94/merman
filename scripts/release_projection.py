@@ -61,9 +61,9 @@ class ReleaseProjectionError(ValueError):
     """The release projection graph is malformed or cannot be updated safely."""
 
 
-def workspace_dependency_requirement(release: ReleaseVersion) -> str:
+def workspace_dependency_requirement(release: ReleaseVersion, *, exact: bool = False) -> str:
     """Return the Cargo requirement used between coupled workspace packages."""
-    if release.kind == "prerelease":
+    if exact or release.kind == "prerelease":
         return f"={release.canonical}"
     return release.canonical
 
@@ -95,6 +95,7 @@ class VerificationResult:
 class WorkspaceCatalog:
     authority: ReleaseVersion
     coupled_packages: Mapping[str, Path]
+    exact_version_packages: frozenset[str]
     independent_packages: Mapping[str, tuple[Path, str]]
     member_manifests: tuple[Path, ...]
     root_data: Mapping[str, Any]
@@ -222,6 +223,17 @@ def _string(value: Any, label: str) -> str:
     return value
 
 
+def _release_package_names(metadata: Mapping[str, Any], key: str) -> frozenset[str]:
+    names = metadata.get(key)
+    label = f"Cargo.toml workspace.metadata.merman-release.{key}"
+    if not isinstance(names, list) or not all(isinstance(name, str) and name for name in names):
+        raise ReleaseProjectionError(f"{label} must be a string array")
+    unique = frozenset(names)
+    if len(unique) != len(names):
+        raise ReleaseProjectionError(f"{label} must contain unique package names")
+    return unique
+
+
 def load_workspace_catalog(view: RepositoryView) -> WorkspaceCatalog:
     root_data = view.toml(ROOT_MANIFEST)
     workspace = _mapping(root_data.get("workspace"), "Cargo.toml [workspace]")
@@ -237,19 +249,8 @@ def load_workspace_catalog(view: RepositoryView) -> WorkspaceCatalog:
         metadata.get("merman-release"),
         "Cargo.toml [workspace.metadata.merman-release]",
     )
-    independent_raw = release_metadata.get("independent-packages")
-    if not isinstance(independent_raw, list) or not all(
-        isinstance(name, str) and name for name in independent_raw
-    ):
-        raise ReleaseProjectionError(
-            "Cargo.toml workspace.metadata.merman-release.independent-packages "
-            "must be a string array"
-        )
-    independent = set(independent_raw)
-    if len(independent) != len(independent_raw):
-        raise ReleaseProjectionError(
-            "Cargo.toml independent package declarations must be unique"
-        )
+    independent = _release_package_names(release_metadata, "independent-packages")
+    exact_version_packages = _release_package_names(release_metadata, "exact-version-packages")
     members = workspace.get("members")
     if not isinstance(members, list) or not members:
         raise ReleaseProjectionError("Cargo.toml workspace.members must be a non-empty array")
@@ -301,10 +302,17 @@ def load_workspace_catalog(view: RepositoryView) -> WorkspaceCatalog:
             "independent package declarations are not workspace members: "
             + ", ".join(sorted(unknown_independent))
         )
+    unknown_exact_version = exact_version_packages - coupled.keys()
+    if unknown_exact_version:
+        raise ReleaseProjectionError(
+            "exact-version-packages must name coupled workspace packages: "
+            + ", ".join(sorted(unknown_exact_version))
+        )
 
     return WorkspaceCatalog(
         authority=authority,
         coupled_packages=coupled,
+        exact_version_packages=exact_version_packages,
         independent_packages=independent_packages,
         member_manifests=tuple(member_manifests),
         root_data=root_data,
@@ -387,8 +395,6 @@ def _collect_workspace_dependency_versions(
     }
     inherited_by_package: dict[str, str] = {}
     projected_independent: dict[str, str] = {}
-    coupled_requirement = workspace_dependency_requirement(catalog.authority)
-
     for dependency_key, raw_spec in dependencies.items():
         if not isinstance(raw_spec, dict) or "path" not in raw_spec:
             continue
@@ -437,7 +443,9 @@ def _collect_workspace_dependency_versions(
             VersionObservation(
                 f"Cargo workspace dependency {dependency_key}",
                 ROOT_MANIFEST,
-                coupled_requirement,
+                workspace_dependency_requirement(
+                    catalog.authority, exact=package_name in catalog.exact_version_packages
+                ),
                 actual,
             )
         )
@@ -1269,13 +1277,16 @@ def _prepare_cargo_versions(root: Path, release: ReleaseVersion) -> None:
     for dependency_key, spec in dependencies.items():
         if not isinstance(spec, dict) or not isinstance(spec.get("path"), str):
             continue
-        if (root / spec["path"]).resolve() in coupled_dirs:
+        package_name = coupled_dirs.get((root / spec["path"]).resolve())
+        if package_name is not None:
             root_text = _replace_toml_inline_string(
                 root_text,
                 "workspace.dependencies",
                 dependency_key,
                 "version",
-                workspace_dependency_requirement(release),
+                workspace_dependency_requirement(
+                    release, exact=package_name in catalog.exact_version_packages
+                ),
             )
     _write_relative(root, ROOT_MANIFEST, root_text)
 

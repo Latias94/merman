@@ -391,12 +391,19 @@ impl FlowchartPreparedNodes {
         let input =
             FlowchartNodeInventoryInput::prepare(model, render_context, layout, &helper_ids, work);
         let schedule = prepare_flowchart_node_root_schedule(&input)?;
-        let ordinals = flowchart_node_theme_ordinals(
-            &model.nodes,
-            &model.subgraphs,
-            render_context,
-            use_projected_edges,
-        );
+        let uses_theme_ordinals = prepare_paint
+            && prepared_theme
+                .native
+                .as_ref()
+                .is_some_and(|native| native.uses_node_ordinal_palette());
+        let ordinals = uses_theme_ordinals.then(|| {
+            flowchart_node_theme_ordinals(
+                &model.nodes,
+                &model.subgraphs,
+                render_context,
+                use_projected_edges,
+            )
+        });
         let mut render_model = FlowchartRenderModelRef::new(model, render_context);
         if canonical {
             render_model = render_model.with_shoal_svg_text(
@@ -529,7 +536,9 @@ impl FlowchartPreparedNodes {
                 terminal_shape,
                 &structural,
                 source_text_style,
-                ordinals.get(id.as_str()).copied(),
+                ordinals
+                    .as_ref()
+                    .and_then(|ordinals| ordinals.get(id.as_str()).copied()),
                 &occurrence_inputs,
                 work,
             )?;

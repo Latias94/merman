@@ -40,8 +40,8 @@ pub(in crate::svg) fn missing_section_label_position(
     if !ctx.uses_elk_adapter_dom || !points.is_empty() {
         return None;
     }
-    let source = ctx.edges_by_key.get(&key)?;
-    let points = missing_section_points(ctx, source, origin_x, origin_y)?;
+    let source = ctx.edge_slots.render_edge(key, &ctx.edge_order)?;
+    let points = missing_section_points(ctx, source.edge, origin_x, origin_y)?;
     let first = points.first()?;
     let last = points.last()?;
     Some(merman_render_core::LayoutPoint {

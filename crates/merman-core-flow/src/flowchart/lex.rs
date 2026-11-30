@@ -181,8 +181,13 @@ impl Iterator for StyleSeparators<'_> {
 fn closing_style_quote(bytes: &[u8], delimiter: u8) -> Option<usize> {
     let mut escaped = false;
     for (index, &byte) in bytes.iter().enumerate() {
-        if matches!(byte, b'\r' | b'\n') {
-            return None;
+        match (delimiter, escaped, byte) {
+            // The double-quoted directive payload accepts escaped line endings. Keep
+            // the escape active through the LF of a continued CRLF.
+            (b'"', true, b'\r') if bytes.get(index + 1) == Some(&b'\n') => continue,
+            (b'"', true, b'\n') => {}
+            (_, _, b'\r' | b'\n') => return None,
+            _ => {}
         }
         if !std::mem::take(&mut escaped) {
             if byte == delimiter {

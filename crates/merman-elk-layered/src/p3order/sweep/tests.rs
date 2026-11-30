@@ -394,14 +394,76 @@ fn hierarchical_sweep_saves_currently_best_snapshot_not_current_order() {
     sweep.set_currently_best_node_orders(&graph);
     sweep.infos[0].current_node_order[0] = vec![1, 0];
 
-    sweep.save_all_node_orders_of_changed_graphs(&graph);
+    sweep.save_all_node_orders_of_changed_graphs(&BarycenterSweepAllowance::Prepaid);
 
+    assert!(sweep.infos[0].currently_best_node_and_port_order.is_some());
     assert_eq!(
         sweep.infos[0]
             .best_node_and_port_order
             .as_ref()
             .map(|copy| copy.node_order.as_slice()),
         Some([vec![0, 1]].as_slice())
+    );
+}
+
+#[test]
+fn single_graph_sweep_moves_successive_winners_and_preserves_best_on_loss() {
+    let mut graph = LGraph::new("root", LayeredOptions::default());
+    for (index, id) in ["A", "B"].into_iter().enumerate() {
+        graph.layerless_nodes.push(LNode::new(id, 10.0, 10.0, None));
+        graph.set_node_layer(index, 0);
+    }
+    let reorder = ReorderNodePortsWorkContext::new(&graph).unwrap();
+    let mut sweep = HierarchySweep::new(&mut graph, CrossMinType::Barycenter);
+    sweep.save_all_node_orders_of_changed_graphs(&BarycenterSweepAllowance::Deferred {
+        scan: 0,
+        reorder: &reorder,
+    });
+    assert!(
+        sweep.infos[0]
+            .get_best_sweep(CrossMinType::Barycenter)
+            .is_none()
+    );
+
+    let computed = BarycenterSweepAllowance::Computed {
+        first_layer: 0,
+        sweep: 0,
+    };
+    sweep.changed.insert(0);
+    for order in [[0, 1], [1, 0]] {
+        sweep.infos[0].current_node_order[0].copy_from_slice(&order);
+        sweep.set_currently_best_node_orders(&graph);
+        let captured = sweep.infos[0]
+            .currently_best_node_and_port_order
+            .as_ref()
+            .unwrap();
+        let storage = captured.node_order[0].as_ptr();
+
+        sweep.save_all_node_orders_of_changed_graphs(&computed);
+
+        let info = &sweep.infos[0];
+        let best = info.get_best_sweep(CrossMinType::Barycenter).unwrap();
+        assert!(info.currently_best_node_and_port_order.is_none());
+        assert_eq!(best.node_order[0], order);
+        assert_eq!(best.node_order[0].as_ptr(), storage);
+    }
+
+    // A losing attempt captures another order without promoting it.
+    sweep.infos[0].current_node_order[0].copy_from_slice(&[0, 1]);
+    sweep.set_currently_best_node_orders(&graph);
+    let info = &sweep.infos[0];
+    assert_eq!(
+        info.currently_best_node_and_port_order
+            .as_ref()
+            .unwrap()
+            .node_order[0],
+        [0, 1]
+    );
+    assert_eq!(
+        info.get_best_sweep(CrossMinType::Barycenter)
+            .unwrap()
+            .node_order[0],
+        [1, 0]
     );
 }
 
@@ -447,7 +509,9 @@ fn barycenter_orders_free_layer_by_fixed_layer_port_ranks() {
         BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &order);
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), port_distributor);
 
-    heuristic.minimize_crossings(&graph, &mut order, 1, true, false);
+    heuristic
+        .minimize_crossings(&graph, &mut order, 1, true, false, &mut None)
+        .unwrap();
 
     assert_eq!(order[1], vec![right, left]);
 }
@@ -511,7 +575,9 @@ fn forced_model_order_clears_relations_after_each_insertion_sort() {
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), port_distributor);
     for _ in 0..2 {
         let mut layer = vec![0, 1];
-        heuristic.insertion_sort_by_model_order(&graph, &mut layer);
+        heuristic
+            .insertion_sort_by_model_order(&graph, &mut layer, &mut None)
+            .unwrap();
         assert_eq!(layer, [0, 1]);
         assert!(heuristic.relations.is_clear());
     }
@@ -560,7 +626,9 @@ fn forced_model_order_keeps_real_nodes_in_input_order() {
         BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &order);
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), port_distributor);
 
-    heuristic.minimize_crossings(&graph, &mut order, 1, true, false);
+    heuristic
+        .minimize_crossings(&graph, &mut order, 1, true, false, &mut None)
+        .unwrap();
 
     assert_eq!(order[1], vec![left, right]);
 }
@@ -593,9 +661,232 @@ fn forced_model_order_still_places_dummy_nodes_by_barycenter() {
     heuristic.state_mut(2).barycenter = Some(1.0);
     let mut layer = order[0].clone();
 
-    heuristic.insertion_sort_by_model_order(&graph, &mut layer);
+    let mut work = SweepWorkTrace::new(usize::MAX);
+    heuristic
+        .insertion_sort_by_model_order(&graph, &mut layer, &mut Some(&mut work))
+        .unwrap();
 
     assert_eq!(layer, vec![1, 0, 2]);
+}
+
+struct SweepWorkTrace {
+    remaining: usize,
+    checks: Vec<usize>,
+    charges: Vec<usize>,
+    cancel_on_poll: bool,
+    refuse_charge: bool,
+}
+
+impl SweepWorkTrace {
+    fn new(remaining: usize) -> Self {
+        Self {
+            remaining,
+            checks: Vec::new(),
+            charges: Vec::new(),
+            cancel_on_poll: false,
+            refuse_charge: false,
+        }
+    }
+}
+
+impl WorkControl for SweepWorkTrace {
+    fn check(&mut self, units: usize) -> Result<(), WorkError> {
+        self.checks.push(units);
+        if units > self.remaining || (self.cancel_on_poll && units == 0) {
+            return Err(WorkError::Interrupted);
+        }
+        Ok(())
+    }
+
+    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        if self.refuse_charge {
+            return Err(WorkError::Interrupted);
+        }
+        self.remaining = self
+            .remaining
+            .checked_sub(units)
+            .ok_or(WorkError::Interrupted)?;
+        self.charges.push(units);
+        Ok(())
+    }
+}
+
+#[test]
+fn forced_insertion_admits_placements_without_leaving_a_hole() {
+    let mut graph = LGraph::new("forced-insertion", LayeredOptions::default());
+    for (index, id) in ["first", "second", "third"].into_iter().enumerate() {
+        graph
+            .layerless_nodes
+            .push(LNode::new(id, 10.0, 10.0, Some(index)));
+        graph.set_node_layer(index, 0);
+    }
+    let distributor = BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &[]);
+    let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), distributor);
+
+    // Comparison, relation and placement for the first insertion. The second insertion
+    // compares twice, adds two relations, and places the node across two predecessors.
+    const CHARGES: [usize; 8] = [1, 2, 2, 1, 2, 1, 7, 3];
+    for (limit, paid, last_check, expected) in [
+        (8, 5, 1, [1, 2, 0]),
+        (18, 7, 3, [1, 2, 0]),
+        (19, 8, 3, [0, 1, 2]),
+    ] {
+        let mut layer = [2, 1, 0];
+        let mut work = SweepWorkTrace::new(limit);
+        let result =
+            heuristic.insertion_sort_by_model_order(&graph, &mut layer, &mut Some(&mut work));
+        assert_eq!(
+            result,
+            if paid == CHARGES.len() {
+                Ok(())
+            } else {
+                Err(WorkError::Interrupted)
+            }
+        );
+        assert_eq!(layer, expected);
+        assert_eq!(work.charges.as_slice(), &CHARGES[..paid]);
+        assert_eq!(work.checks.last(), Some(&last_check));
+        assert!(heuristic.relations.is_clear());
+    }
+}
+
+#[test]
+fn forced_relation_work_polls_before_atomic_publication() {
+    use std::cmp::Ordering::{Greater, Less};
+
+    let graph = LGraph::new("forced-relation", LayeredOptions::default());
+    let distributor = BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &[]);
+    let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), distributor);
+    for index in (0..64).chain(65..129) {
+        heuristic.relations.update(index, index + 1);
+    }
+    let before = heuristic.relations.facts();
+    const FLOOR: usize = 4 + 2 * (65 + 130) + 2;
+    const PRICE: usize = FLOOR + 65 * 65;
+    let mut cancelled = SweepWorkTrace::new(PRICE);
+    cancelled.cancel_on_poll = true;
+    assert_eq!(
+        heuristic.update_model_order_associations(64, 65, Less, &mut Some(&mut cancelled)),
+        Err(WorkError::Interrupted)
+    );
+    assert_eq!(cancelled.checks, [FLOOR, 0]);
+    assert!(cancelled.charges.is_empty());
+    assert_eq!(heuristic.relations.facts(), before);
+
+    let mut refused = SweepWorkTrace::new(PRICE);
+    refused.refuse_charge = true;
+    assert_eq!(
+        heuristic.update_model_order_associations(64, 65, Less, &mut Some(&mut refused)),
+        Err(WorkError::Interrupted)
+    );
+    assert_eq!(refused.checks, [FLOOR, 0, 0, PRICE]);
+    assert!(refused.charges.is_empty());
+    assert_eq!(heuristic.relations.facts(), before);
+
+    let mut exact = SweepWorkTrace::new(PRICE);
+    heuristic
+        .update_model_order_associations(64, 65, Less, &mut Some(&mut exact))
+        .unwrap();
+    assert_eq!(exact.charges, [PRICE]);
+    assert_eq!(exact.remaining, 0);
+    assert_eq!(heuristic.transitive_ordering(0, 129), Some(Greater));
+}
+
+#[test]
+fn forced_wide_layer_fits_public_single_graph_sweeps() {
+    use crate::options::LayeringStrategy;
+    use crate::pipeline::{
+        PipelineError, ProcessorKind,
+        execute_ported_compound_processors_until_processor_with_work_control,
+        execute_processors_until_processor_with_work_control,
+    };
+
+    const WIDTH: usize = 43;
+    const INTERACTIVE: usize = 14_100_000;
+    let sink = "sink";
+    for handling in [
+        HierarchyHandling::IncludeChildren,
+        HierarchyHandling::SeparateChildren,
+    ] {
+        let mut nodes = vec![node(sink)];
+        let mut edges = Vec::new();
+        for leaf in 0..WIDTH {
+            let id = format!("leaf-{leaf}");
+            nodes.push(node(&id));
+            edges.push(edge(&format!("into-sink-{leaf}"), &id, sink));
+        }
+        let input = ElkInputGraph {
+            id: "forced-wide-layer".into(),
+            options: LayeredOptions {
+                hierarchy_handling: handling,
+                layering_strategy: LayeringStrategy::LongestPath,
+                consider_model_order_strategy: OrderingStrategy::None,
+                force_node_model_order: true,
+                random_seed: 31,
+                ..LayeredOptions::mermaid_flowchart_defaults(ElkDirection::Right)
+            },
+            nodes,
+            edges,
+        };
+        let run = |graph: &mut LGraph, processor, work: &mut dyn WorkControl| match handling {
+            HierarchyHandling::IncludeChildren => {
+                execute_ported_compound_processors_until_processor_with_work_control(
+                    graph, processor, work,
+                )
+                .map(|_| ())
+            }
+            _ => execute_processors_until_processor_with_work_control(graph, processor, work)
+                .map(|_| ()),
+        };
+        let original = import_graph(&input).unwrap();
+        let sweep = ProcessorKind::LayerSweepCrossingMinimizerBarycenter;
+        let mut before_sweep = original.clone();
+        let mut prefix = SweepWorkTrace::new(INTERACTIVE);
+        run(
+            &mut before_sweep,
+            ProcessorKind::PortListSorter,
+            &mut prefix,
+        )
+        .unwrap();
+        let mut ample = original.clone();
+        let mut measured = SweepWorkTrace::new(INTERACTIVE);
+        run(&mut ample, sweep, &mut measured).unwrap();
+        assert_eq!(
+            ample.layers.iter().map(|layer| layer.nodes.len()).max(),
+            Some(WIDTH)
+        );
+        let sweep_charges = measured
+            .charges
+            .strip_prefix(prefix.charges.as_slice())
+            .unwrap();
+        // The first pair registers a relation in both directions between two unseen nodes.
+        assert!(sweep_charges.windows(3).any(|charges| charges == [1, 2, 1]));
+        let required = INTERACTIVE - measured.remaining;
+        assert!(required > 0);
+
+        let mut below = SweepWorkTrace::new(required - 1);
+        assert_eq!(
+            run(&mut original.clone(), sweep, &mut below),
+            Err(PipelineError::Work(WorkError::Interrupted))
+        );
+        let mut actual = original;
+        let mut exact = SweepWorkTrace::new(required);
+        run(&mut actual, sweep, &mut exact).unwrap();
+        assert_eq!(exact.remaining, 0);
+        assert_eq!(actual, ample);
+
+        if handling == HierarchyHandling::IncludeChildren {
+            let mut prepaid_work = SweepWorkTrace::new(0);
+            minimize_crossings_layer_sweep_hierarchical_with_work_control(
+                &mut before_sweep,
+                CrossMinType::Barycenter,
+                &mut prepaid_work,
+            )
+            .unwrap();
+            assert!(prepaid_work.charges.iter().all(|&units| units == 0));
+            assert_eq!(before_sweep, ample);
+        }
+    }
 }
 
 #[test]
@@ -1317,7 +1608,9 @@ fn forster_constraints_restore_successor_order_after_barycenter_sort() {
         BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &order);
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), port_distributor);
 
-    heuristic.minimize_crossings(&graph, &mut order, 1, true, false);
+    heuristic
+        .minimize_crossings(&graph, &mut order, 1, true, false, &mut None)
+        .unwrap();
 
     assert_eq!(order[1], vec![a, b]);
 }
@@ -1471,4 +1764,44 @@ fn one_sided_greedy_switch_reduces_between_layer_crossings() {
 
     assert_eq!(before, 1);
     assert_eq!(after, 0);
+}
+
+#[test]
+fn greedy_switch_rebuilds_adjacency_for_an_owner_in_a_foreign_row() {
+    let mut graph = import_graph(&ElkInputGraph {
+        id: "foreign-row".into(),
+        options: LayeredOptions::default(),
+        nodes: ["P", "Q", "A", "B", "M", "D"]
+            .into_iter()
+            .map(node)
+            .collect(),
+        edges: vec![
+            edge("q-a", "Q", "A"),
+            edge("p-b", "P", "B"),
+            edge("a-m", "A", "M"),
+            edge("b-d", "B", "D"),
+        ],
+    })
+    .unwrap();
+    for (index, rank) in [0, 0, 1, 1, 1, 2].into_iter().enumerate() {
+        graph.set_node_layer(index, rank);
+        for port in &mut graph.layerless_nodes[index].ports {
+            port.set_side(match port.port_type {
+                PortType::Input => PortSide::West,
+                PortType::Output => PortSide::East,
+            });
+        }
+    }
+    // M uses row 1 as its west neighbor even though it also appears in that row.
+    graph.layerless_nodes[4].layer_index = Some(2);
+    let mut order: Vec<_> = graph
+        .layers
+        .iter()
+        .map(|layer| layer.nodes.clone())
+        .collect();
+    let mut heuristic = GreedySwitchHeuristic::new(CrossMinType::OneSidedGreedySwitch);
+
+    assert!(heuristic.minimize_crossings(&graph, &mut order, 1, true));
+    // The A/M comparison ties after the first swap changes the west position M reads.
+    assert_eq!(order[1], [3, 2, 4]);
 }

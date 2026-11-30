@@ -1,7 +1,9 @@
 use merman_render_flow::class_style;
+#[cfg(any(feature = "layout-shoal", all(test, feature = "layout-elk")))]
 use merman_render_flow::layout_config as config;
 #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
 use merman_render_flow::style::FlowchartEdgeStylePlan;
+#[cfg(feature = "layout-shoal")]
 pub(crate) use merman_render_flow::theme as native_theme;
 #[cfg(test)]
 mod bpmn_layout_tests;
@@ -26,11 +28,14 @@ pub(crate) use class_style::FlowchartClassDefinitions;
 pub(crate) use merman_render_flow::projection::{
     FlowchartEdgeOwners, FlowchartRenderModelRef, project_flowchart_edge,
 };
-pub(crate) use native_theme::FlowchartPreparedTheme;
+#[cfg(any(
+    feature = "layout-shoal",
+    all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane"))
+))]
+pub(crate) use merman_render_flow::theme::FlowchartPreparedTheme;
 
 #[cfg(feature = "layout-shoal")]
 pub(crate) use crate::graph_label::flowchart_label_is_empty_for_render;
-pub(crate) use config::FlowchartBaseTypographyPlan;
 #[cfg(feature = "layout-shoal")]
 pub(crate) use config::FlowchartLayoutSettings;
 #[cfg(all(test, feature = "all-diagrams"))]
@@ -68,9 +73,9 @@ pub(crate) use merman_render_flow::svg_label::FlowchartPreparedLabelResolution;
 pub(crate) use merman_render_flow::svg_label::FlowchartSvgLabelOwner;
 #[cfg(all(test, feature = "all-diagrams"))]
 pub(crate) use merman_render_flow::svg_label::FlowchartSvgLabelRenderPlan;
-pub(crate) use merman_render_flow::svg_label::{
-    FlowchartSvgLabelSidecar, FlowchartSvgLabelSidecarBuilder,
-};
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+pub(crate) use merman_render_flow::svg_label::FlowchartSvgLabelSidecar;
+pub(crate) use merman_render_flow::svg_label::FlowchartSvgLabelSidecarBuilder;
 
 #[cfg(feature = "layout-grid")]
 pub(crate) fn grid_layout(

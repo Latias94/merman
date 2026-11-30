@@ -34,7 +34,8 @@ diagram-class = [
     "dep:base64", "dep:indexmap", "dep:kurbo", "dep:merman-markup", "dep:merman-model", "dep:merman-render-core",
     "dep:merman-theme-contract", "dep:roughr", "dep:rustc-hash", "dep:ryu-js", "dep:serde", "dep:serde_json",
     "merman-markup/html", "merman-model/diagram-class", "merman-render-core/euclid-geometry",
-    "merman-render-core/graph-layout", "merman-render-core/markdown-labels", "merman-render-core/math-labels",
+    "merman-render-core/graph-layout", "merman-render-core/inline-raster-size",
+    "merman-render-core/markdown-labels", "merman-render-core/math-labels",
     "merman-render-core/resources-class", "merman-render-core/root-svg", "merman-render-core/rough-svg", "merman-render-core/styled-html-labels",
     "merman-render-core/svg-edge-parity",
 ]
@@ -55,7 +56,8 @@ diagram-git-graph = [
 diagram-mindmap = [
     "dep:base64", "dep:merman-markup", "dep:merman-model", "dep:merman-render-core",
     "dep:merman-theme-contract", "dep:rustc-hash", "dep:serde", "dep:serde_json", "merman-markup/html",
-    "merman-model/diagram-mindmap", "merman-render-core/layout-swimlane", "merman-render-core/markdown-labels", "merman-render-core/math-labels",
+    "merman-model/diagram-mindmap", "merman-render-core/inline-raster-size",
+    "merman-render-core/layout-swimlane", "merman-render-core/markdown-labels", "merman-render-core/math-labels",
     "merman-render-core/native-typography", "merman-render-core/root-svg",
     "merman-render-core/styled-html-labels", "merman-render-core/svg-edge-parity",
 ]

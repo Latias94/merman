@@ -11,6 +11,7 @@ compile_error!("the Node candidates require the static layout-dagre capability r
 compile_error!("the Node candidates require the static layout-elk capability recipe");
 
 use std::borrow::Cow;
+use std::str::Utf8Error;
 use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -183,13 +184,14 @@ fn execute_wire_inner(
         .map_err(BindingError::cancelled)?;
     let operation_request = operation_request.with_control(control);
     if request.include_metadata {
-        success_envelope(engine.execute_with_decoded_options(operation_request, options)?)
+        success_envelope(&engine.execute_with_decoded_options(operation_request, options)?)
     } else {
-        success_data_envelope(
-            operation.key(),
-            engine.execute_data_with_decoded_options(operation_request, options)?,
-            None,
-        )
+        let key = operation.key();
+        let data =
+            engine.execute_data_text_with_decoded_options(operation_request, options, |error| {
+                response_data_utf8_error(key, error)
+            })?;
+        success_data_envelope(key, &data, None)
     }
 }
 
@@ -232,12 +234,13 @@ pub(crate) fn error_envelope(error: &BindingError) -> String {
 }
 
 fn success_envelope(
-    result: merman_bindings_core::BindingOperationResult,
+    result: &merman_bindings_core::BindingOperationResult,
 ) -> Result<String, BindingError> {
     let contract = node_wire_contract();
-    let (operation, media_type, data, metadata) = result.into_parts();
+    let operation = result.operation();
+    let media_type = result.media_type();
     let operation_id = operation.operation_id();
-    let data_length = u64::try_from(data.len()).map_err(|_| {
+    let data_length = u64::try_from(result.data().len()).map_err(|_| {
         BindingError::internal("Node response data length exceeds the unsigned 64-bit range")
     })?;
     ensure_field(
@@ -252,6 +255,7 @@ fn success_envelope(
         contract.fields.media_type_utf8_bytes,
     )
     .map_err(producer_error)?;
+    let metadata = result.metadata();
     if metadata.version() != BINDING_OPERATION_SCHEMA_VERSION
         || metadata.operation_id() != operation_id
         || metadata.media_type() != media_type
@@ -263,48 +267,48 @@ fn success_envelope(
         ));
     }
 
-    let metadata_json = String::from_utf8(metadata.into_json_bytes()).map_err(|error| {
+    let metadata_json = std::str::from_utf8(metadata.json_bytes()).map_err(|error| {
         BindingError::internal(format!("binding metadata was not UTF-8: {error}"))
     })?;
     ensure_field(
-        &metadata_json,
+        metadata_json,
         "response metadata_json",
         contract.fields.metadata_json_utf8_bytes,
     )
     .map_err(producer_error)?;
     deserialize_bounded_json::<Value>(
-        &metadata_json,
+        metadata_json,
         "nested operation metadata",
         contract.documents.metadata,
     )
     .map_err(producer_error)?;
 
-    success_data_envelope(operation.key(), data, Some(&metadata_json))
+    let key = operation.key();
+    let data = result
+        .data_text()
+        .map_err(|error| response_data_utf8_error(key, error))?;
+    success_data_envelope(key, data, Some(metadata_json))
 }
 
 fn success_data_envelope(
     operation: OperationKey,
-    data: Vec<u8>,
+    data: &str,
     metadata_json: Option<&str>,
 ) -> Result<String, BindingError> {
-    let data = response_data_text(operation, data)?;
+    validate_response_data_field(data)?;
     serialize_bounded_json(
-        &SuccessEnvelope::new(operation, &data, metadata_json),
+        &SuccessEnvelope::new(operation, data, metadata_json),
         "response",
         node_wire_contract().documents.response,
     )
     .map_err(producer_error)
 }
 
-fn response_data_text(operation: OperationKey, data: Vec<u8>) -> Result<String, BindingError> {
-    let data = String::from_utf8(data).map_err(|error| {
-        let operation_id = operation.id();
-        BindingError::internal(format!(
-            "Node static-SVG candidate received non-UTF-8 output for `{operation_id}`: {error}"
-        ))
-    })?;
-    validate_response_data_field(&data)?;
-    Ok(data)
+fn response_data_utf8_error(operation: OperationKey, error: Utf8Error) -> BindingError {
+    let operation_id = operation.id();
+    BindingError::internal(format!(
+        "Node static-SVG candidate received non-UTF-8 output for `{operation_id}`: {error}"
+    ))
 }
 
 fn validate_response_data_field(data: &str) -> Result<(), BindingError> {
