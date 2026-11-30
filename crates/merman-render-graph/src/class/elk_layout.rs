@@ -10,6 +10,7 @@ use super::{
 };
 use merman_layout_elk as elk;
 use merman_model::presentation::PresentationConfig;
+use merman_render_core::config::{ConfigLookup, config_bool};
 use merman_render_core::elk_adapter::{
     self,
     arrowheads::{Arrowhead, EdgeArrowheads},
@@ -24,7 +25,6 @@ use merman_render_core::text::{TextMeasurer, html_label_layout::CreateTextLayout
 use merman_render_core::{
     Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result,
 };
-use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod terminals;
@@ -66,7 +66,7 @@ pub fn layout(
         namespace_padding: settings.namespace_padding,
         title_margin_top: settings.title_margin_top,
         title_margin_bottom: settings.title_margin_bottom,
-        effective_config: effective_config.as_value(),
+        effective_config,
     };
     let mut elk_graph = class_measured_to_elk_graph(&measured, &settings, &mut Some(work_control))?;
     let orientation = orient_class_elk_graph(
@@ -103,7 +103,7 @@ pub fn layout(
 fn orient_class_elk_graph<'a>(
     graph: &'a mut elk::Graph,
     measured: &MeasuredClassDiagram,
-    config: &Value,
+    config: &(impl ConfigLookup + ?Sized),
     work: &mut Option<&mut OperationLayoutWorkControl>,
 ) -> Result<feedback_edges::FeedbackOrientation<'a>> {
     feedback_edges::orient_feedback_edges_with_arrowheads(graph, config, work, |index, _| {
@@ -126,7 +126,7 @@ struct ClassElkLayoutSettings<'a> {
     namespace_padding: f64,
     title_margin_top: f64,
     title_margin_bottom: f64,
-    effective_config: &'a Value,
+    effective_config: &'a PresentationConfig,
 }
 
 fn class_measured_to_elk_graph(
@@ -237,12 +237,7 @@ fn class_measured_to_elk_graph(
             inside_self_loops_yo: false,
         })
         .collect();
-    if settings
-        .effective_config
-        .pointer("/elk/keepEntryNodeOnTop")
-        .and_then(Value::as_bool)
-        != Some(false)
-    {
+    if config_bool(settings.effective_config, &["elk", "keepEntryNodeOnTop"]) != Some(false) {
         elk_adapter::apply_cyclic_entry_constraints(
             &mut nodes,
             graph
@@ -488,12 +483,7 @@ fn class_layout_from_elk(
         Some(work) => work.charge_adapter(units),
         None => Ok(()),
     };
-    if settings
-        .effective_config
-        .pointer("/elk/straightenEdges")
-        .and_then(Value::as_bool)
-        != Some(false)
-    {
+    if config_bool(settings.effective_config, &["elk", "straightenEdges"]) != Some(false) {
         elk_terminal_jogs::straighten_edge_terminals(&mut edges, &mut charge)?;
     }
     for (edge, placed) in edges.iter_mut().zip(&placed_terminals) {

@@ -1,3 +1,4 @@
+use merman_render_core::config::ConfigLookup;
 use serde_json::Value;
 
 /// Raw browser paint slots bound before Class measurement and SVG emission.
@@ -18,26 +19,20 @@ pub(crate) struct ClassCssThemeBinding {
 }
 
 impl ClassCssThemeBinding {
-    pub(crate) fn resolve(config: &Value) -> Self {
+    pub(crate) fn resolve(config: &(impl ConfigLookup + ?Sized)) -> Self {
+        let theme_variables = config.get("themeVariables").unwrap_or(&Value::Null);
         let token = |key: &str, fallback: &str| {
-            merman_render_core::config::config_string(config, &["themeVariables", key])
+            merman_render_core::config::config_string(theme_variables, &[key])
                 .unwrap_or_else(|| fallback.to_string())
         };
         let paint = |paths: &[&'static str], fallback: &str| {
-            merman_render_core::config::selected_config_string(config, paths)
+            merman_render_core::config::selected_config_string(theme_variables, paths)
                 .map_or(fallback, |(_, value)| value)
                 .to_owned()
         };
-        let class_text = paint(
-            &[
-                "themeVariables.classText",
-                "themeVariables.primaryTextColor",
-                "themeVariables.textColor",
-            ],
-            "#333",
-        );
+        let class_text = paint(&["classText", "primaryTextColor", "textColor"], "#333");
         let class_group_text =
-            merman_render_core::config::config_string(config, &["themeVariables", "nodeBorder"])
+            merman_render_core::config::config_string(theme_variables, &["nodeBorder"])
                 .unwrap_or_else(|| class_text.clone());
         let palette_look = config
             .get("look")
@@ -57,8 +52,8 @@ impl ClassCssThemeBinding {
             config.get("theme").and_then(Value::as_str),
             Some("redux-color" | "redux-dark-color")
         ) {
-            let backgrounds = config
-                .pointer("/themeVariables/bkgColorArray")
+            let backgrounds = theme_variables
+                .get("bkgColorArray")
                 .and_then(Value::as_array)
                 .filter(|colors| !colors.is_empty());
             let color = |value: &Value| {
@@ -67,8 +62,8 @@ impl ClassCssThemeBinding {
                     .map(|value| value.trim().to_owned())
                     .unwrap_or_else(|| value.to_string())
             };
-            config
-                .pointer("/themeVariables/borderColorArray")
+            theme_variables
+                .get("borderColorArray")
                 .and_then(Value::as_array)
                 .map(|borders| {
                     borders
@@ -95,17 +90,8 @@ impl ClassCssThemeBinding {
             class_group_text,
             text_color: token("textColor", &class_text),
             main_bkg: token("mainBkg", "#ECECFF"),
-            node_default_fill: paint(
-                &["themeVariables.mainBkg", "themeVariables.primaryColor"],
-                "#ECECFF",
-            ),
-            node_default_stroke: paint(
-                &[
-                    "themeVariables.nodeBorder",
-                    "themeVariables.primaryBorderColor",
-                ],
-                "#9370DB",
-            ),
+            node_default_fill: paint(&["mainBkg", "primaryColor"], "#ECECFF"),
+            node_default_stroke: paint(&["nodeBorder", "primaryBorderColor"], "#9370DB"),
             node_border: token("nodeBorder", "#9370DB"),
             palette,
             palette_look,

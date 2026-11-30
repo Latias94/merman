@@ -61,7 +61,10 @@ impl NativeRenderConfig {
     fn borrows_sections(family: DiagramFamilyId) -> bool {
         matches!(
             family,
-            DiagramFamilyId::ARCHITECTURE | DiagramFamilyId::GANTT | DiagramFamilyId::SEQUENCE
+            DiagramFamilyId::ARCHITECTURE
+                | DiagramFamilyId::CLASS
+                | DiagramFamilyId::GANTT
+                | DiagramFamilyId::SEQUENCE
         )
     }
 

@@ -99,7 +99,7 @@ pub fn layout(
             label: edge.label,
         });
     }
-    let prepared = prepare_grid(&input.items, &edges, config.as_value().get("grid"), work)?;
+    let prepared = prepare_grid(&input.items, &edges, config.get("grid"), work)?;
     let routes = prepared.route_edges(work)?;
     if routes.len() != edges.len() {
         return Err(invalid_projection("route count differs from edge count"));
