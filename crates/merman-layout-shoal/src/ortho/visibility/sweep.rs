@@ -5,7 +5,8 @@ use super::Bounds;
 use crate::model::Axis;
 use crate::ortho::{OrthoSegment, axis_id, reset, sort, zero};
 use crate::work::{LayoutResult, Work, WorkError, filled, push, reserved};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::hash::Hash;
 
 const MAX_DIRECT_TRACE_RECTS: usize = 16;
 
@@ -124,14 +125,23 @@ fn append_run(
         run.min.to_bits(),
         run.max.to_bits(),
     );
-    if !known.contains(&key) {
-        known
-            .try_reserve(1)
-            .map_err(|_| crate::LayoutError::AllocationLimit)?;
-        known.insert(key);
+    if insert_distinct(known, key)? {
         push(lines, run)?;
     }
     Ok(())
+}
+
+fn insert_distinct<T: Eq + Hash>(set: &mut HashSet<T>, key: T) -> LayoutResult<bool> {
+    // Check for an existing key before growing a full table. When a bucket is
+    // already available, insert performs the only lookup and cannot grow.
+    if set.len() == set.capacity() {
+        if set.contains(&key) {
+            return Ok(false);
+        }
+        set.try_reserve(1)
+            .map_err(|_| crate::LayoutError::AllocationLimit)?;
+    }
+    Ok(set.insert(key))
 }
 
 struct Block {
@@ -183,10 +193,7 @@ fn trace(
             seed.corner,
             seed.outward,
         );
-        if !seen.contains(&key) {
-            seen.try_reserve(1)
-                .map_err(|_| crate::LayoutError::AllocationLimit)?;
-            seen.insert(key);
+        if insert_distinct(&mut seen, key)? {
             seeds[write] = seed;
             write += 1;
         }
@@ -237,11 +244,17 @@ fn trace_swept(
     let mut fixed = Vec::new();
     for seed in seeds.iter() {
         work.visit(1)?;
-        if !ordinates.contains_key(&seed.fixed.to_bits()) {
+        let bits = seed.fixed.to_bits();
+        if ordinates.len() == ordinates.capacity() {
+            if ordinates.contains_key(&bits) {
+                continue;
+            }
             ordinates
                 .try_reserve(1)
                 .map_err(|_| crate::LayoutError::AllocationLimit)?;
-            ordinates.insert(seed.fixed.to_bits(), 0);
+        }
+        if let Entry::Vacant(entry) = ordinates.entry(bits) {
+            entry.insert(0);
             push(&mut fixed, seed.fixed)?;
         }
     }
