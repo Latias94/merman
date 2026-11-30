@@ -5,18 +5,20 @@ use merman_render_core::{
     mermaid_style::visit_parsed_style_declarations, resources::ResourceLimitPhase,
     rough_svg::constrained_rough_edge_path, svg_bounds::svg_path_bounds_from_d,
 };
-use merman_render_graph::usecase::{UsecaseEdgePlan, UsecasePaintedEdge};
+use merman_render_graph::usecase::UsecasePaintedEdge;
 use roughr::core::{RoughJsSeed, RoughMathRandom, RoughRandomness};
 use serde_json::Value;
 
-fn stroke_width(plan: &UsecaseEdgePlan, default_width: f64) -> f64 {
-    let mut width = None;
-    visit_parsed_style_declarations(&plan.source_style, |declaration| {
-        if declaration.property() == "stroke-width" {
-            width = declaration.svg_number_or_px();
+fn stroke_width(source_style: &str, default_width: f64) -> f64 {
+    let mut width = default_width;
+    visit_parsed_style_declarations(source_style, |declaration| {
+        if declaration.property() == "stroke-width"
+            && let Some(value) = declaration.svg_number_or_px()
+        {
+            width = value;
         }
     });
-    width.unwrap_or(default_width).max(0.0)
+    width.max(0.0)
 }
 
 pub(super) fn prepare_edges(
@@ -45,7 +47,7 @@ pub(super) fn prepare_edges(
     let mut path_bytes = 0usize;
     for (edge, plan) in prepared.layout().edges.iter().zip(&measured.edges) {
         options.checkpoint_emit()?;
-        let width = stroke_width(plan, measured.connector_width());
+        let width = stroke_width(&plan.source_style, measured.connector_width());
         let stroke_radius = width / 2.0;
         meter.charge(edge.points.len())?;
         let geometry = routes.paint(edge, Vec2::ZERO, stroke_radius, style, meter)?;
@@ -104,4 +106,35 @@ pub(super) fn prepare_edges(
         });
     }
     Ok(Some(painted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stroke_width;
+
+    #[test]
+    fn stroke_width_keeps_the_last_valid_declaration() {
+        let default_width = 1.5;
+        for (source_style, expected) in [
+            (
+                "stroke-width:6px !important;STROKE-WIDTH:-2px !important;",
+                6.0,
+            ),
+            (
+                "stroke-width:6px !important;STROKE-WIDTH:invalid !important;",
+                6.0,
+            ),
+            (
+                "stroke-width:6px !important;STROKE-WIDTH:2 !important;",
+                2.0,
+            ),
+            (
+                "stroke-width:6px !important;STROKE-WIDTH:0px !important;",
+                0.0,
+            ),
+            ("stroke-width:invalid !important;", default_width),
+        ] {
+            assert_eq!(stroke_width(source_style, default_width), expected);
+        }
+    }
 }
