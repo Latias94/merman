@@ -344,6 +344,7 @@ pub struct NodeSpec {
     pub(crate) boundary: Option<crate::flat::BoundaryRank>,
     pub(crate) pin: i8,
     pub(crate) group_proxy: bool,
+    pub(crate) compound_contact: bool,
 }
 
 impl NodeSpec {
@@ -367,6 +368,7 @@ impl NodeSpec {
             boundary: None,
             pin: 0,
             group_proxy: false,
+            compound_contact: false,
         }
     }
 
@@ -396,6 +398,10 @@ impl NodeSpec {
             return None;
         }
         self.order_hint.map(|hint| hint.rank)
+    }
+
+    pub(crate) fn allows_local_routing(&self) -> bool {
+        !self.group_proxy && self.boundary.is_none() && !self.compound_contact
     }
 
     pub(crate) fn editor_order_hint(&self) -> Option<OrderHint> {

@@ -529,19 +529,43 @@ fn plan(
     let mut edits = Vec::new();
     for hub in 0..count as u32 {
         work.visit(1)?;
+        if !c.nodes[hub as usize].allows_local_routing() {
+            continue;
+        }
         let [input, output] = [incoming.at(hub), outgoing.at(hub)];
         let (ids, end, hub_face, leaf_face, sign) = match (input, output) {
-            (ids, []) if ids.len() >= MIN_DEGREE => (ids, 1, Side::Top, Side::Bottom, -1.0),
-            ([], ids) if ids.len() >= MIN_DEGREE => (ids, 0, Side::Bottom, Side::Top, 1.0),
+            (ids, [] | [_]) if ids.len() >= MIN_DEGREE => (ids, 1, Side::Top, Side::Bottom, -1.0),
+            ([] | [_], ids) if ids.len() >= MIN_DEGREE => (ids, 0, Side::Bottom, Side::Top, 1.0),
             _ => continue,
         };
+        // A local hub may have a single stem on its opposite face.
+        let stem = if end == 0 { input } else { output };
+        if let [stem] = stem {
+            let i = *stem as usize;
+            let Some(link) = c.links.get(i) else { continue };
+            let route = &drawing.edges[i].1;
+            let (peer, actual, expected) = if end == 0 {
+                (link.from, route.ports.1, Side::Top)
+            } else {
+                (link.to, route.ports.0, Side::Bottom)
+            };
+            if route.reversed_for_ranking
+                || actual != expected
+                || !c.nodes[peer as usize].allows_local_routing()
+            {
+                continue;
+            }
+        }
         let mut eligible = true;
         for &id in ids {
             work.visit(1)?;
             let i = id as usize;
             let (id, edge) = &drawing.edges[i];
             let spec = &graph.edges[*id as usize];
-            eligible &= !edited[i]
+            let link = c.links[i];
+            let leaf = if end == 0 { link.to } else { link.from };
+            eligible &= c.nodes[leaf as usize].allows_local_routing()
+                && !edited[i]
                 && !edge.reversed_for_ranking
                 && spec.label.is_none()
                 && spec.start_label.is_none()
@@ -665,9 +689,7 @@ pub(super) fn bundle(
     if !options.bus_routing
         || options.routing != RoutingStyle::Orthogonal
         || c.links.len() < MIN_DEGREE
-        || c.boundaries
         || c.pinned
-        || c.group_proxies
     {
         return Ok(false);
     }

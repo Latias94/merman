@@ -394,6 +394,18 @@ fn measure(
                 &dummies,
             )?,
         ];
+        // Local route polish can move ports only when no incident leg needs a seam stitch.
+        let member = ends.map(|end| match end {
+            End::Item {
+                slot, child: None, ..
+            } if !graph.nodes[slot].group_proxy => Some(slot),
+            _ => None,
+        });
+        if member.contains(&None) {
+            for slot in member.into_iter().flatten() {
+                graph.nodes[slot].compound_contact = true;
+            }
+        }
         let wire = Wire {
             ends,
             spec,

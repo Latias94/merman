@@ -192,6 +192,36 @@ fn default_layout_bundles_six_unlabelled_orthogonal_branches() {
 }
 
 #[test]
+fn a_compound_hub_bundles_branches_with_an_opposite_local_stem() {
+    let (mut graph, _, _) = fixture(false, None);
+    let parent = crate::GroupId(0);
+    graph.groups.push(crate::GroupSpec::new(0));
+    for node in &mut graph.nodes {
+        node.parent = Some(parent);
+    }
+    let mut client = NodeSpec::new(graph.nodes[0].size, graph.nodes.len() as u32);
+    let client_id = NodeId(client.seq);
+    client.parent = Some(parent);
+    graph.nodes.push(client);
+    graph
+        .edges
+        .push(EdgeSpec::new(client_id.into(), NodeId(0).into()));
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        ..Options::default()
+    };
+    let drawing = crate::layout(&graph, &options).unwrap();
+    assert!(drawing.edges[..FAN_SIZE].iter().all(|edge| edge.shared_bus));
+    assert!(!drawing.edges[FAN_SIZE].shared_bus);
+
+    // A boundary-facing stem keeps the hub's own contacts under the stitch solver.
+    graph.nodes[client_id.0 as usize].parent = None;
+    let drawing = crate::layout(&graph, &options).unwrap();
+    assert!(drawing.edges.iter().all(|edge| !edge.shared_bus));
+    assert_eq!(drawing.border_stitches.len(), 1);
+}
+
+#[test]
 fn sparse_scene_can_exceed_the_old_wall_count_cutoff() {
     let (mut graph, mut c, mut drawing) = fixture(false, None);
     for i in 0..44_000 {
