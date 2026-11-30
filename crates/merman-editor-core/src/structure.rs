@@ -3,9 +3,11 @@ use crate::types::{DocumentUri, Position, Range};
 use merman_analysis::{ByteSpan, FenceTextIndexSource, SourceMap};
 use merman_core::{
     EditorExpectedSyntaxKind, EditorRenamePolicy, EditorSemanticKind, EditorSemanticSymbol,
+    preprocess::locate_frontmatter_block_controlled,
 };
-use merman_model::SourceSpan;
 use merman_model::family::{DiagramFamilyId, diagram_type_family_id};
+use merman_model::text::is_ecmascript_whitespace;
+use merman_model::{OperationControl, SourceSpan};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -215,6 +217,17 @@ pub fn folding_ranges(snapshot: &DocumentSnapshot) -> Vec<EditorFoldingRange> {
             );
         }
 
+        if let Some(opening) = FrontmatterOpening::at_start(fence.text())
+            && let Some(span) = opening.closed_span(fence)
+        {
+            push_folding_span(
+                &mut ranges,
+                snapshot.source_map(),
+                fence.text_index().source(),
+                absolute_span(fence, span),
+            );
+        }
+
         for child in outline_children(fence) {
             push_folding_span(
                 &mut ranges,
@@ -228,6 +241,61 @@ pub fn folding_ranges(snapshot: &DocumentSnapshot) -> Vec<EditorFoldingRange> {
     ranges.sort_by(|left, right| compare_range(&left.range, &right.range));
     ranges.dedup_by(|left, right| left.range == right.range);
     ranges
+}
+
+pub(super) struct FrontmatterOpening<'a> {
+    pub(super) indent: &'a str,
+    pub(super) body_start: usize,
+    start: usize,
+}
+
+impl<'a> FrontmatterOpening<'a> {
+    pub(super) fn at_start(source: &'a str) -> Option<Self> {
+        let text = source.strip_prefix('\u{feff}').unwrap_or(source);
+        let marker = text.trim_start_matches(is_frontmatter_space);
+        let after_marker = marker
+            .strip_prefix("---")?
+            .trim_start_matches(is_frontmatter_space);
+        let body = after_marker
+            .strip_prefix("\r\n")
+            .or_else(|| after_marker.strip_prefix(['\r', '\n']))?;
+
+        Some(Self {
+            indent: &text[..text.len() - marker.len()],
+            body_start: source.len() - body.len(),
+            start: source.len() - text.len(),
+        })
+    }
+
+    pub(super) fn closed_span(&self, fence: &FenceSnapshot) -> Option<ByteSpan> {
+        let source = fence.text();
+        let end = if let Some(expected) = fence
+            .text_index()
+            .expected_syntax()
+            .iter()
+            .find(|expected| expected.kind == EditorExpectedSyntaxKind::Frontmatter)
+        {
+            expected.span.end
+        } else {
+            let location = locate_frontmatter_block_controlled(
+                &source[self.start..],
+                &OperationControl::new(),
+            )
+            .ok()??;
+            self.start + location.full.end
+        };
+        let frontmatter = source
+            .get(self.start..end)?
+            .trim_end_matches(is_ecmascript_whitespace);
+        Some(ByteSpan {
+            start: self.start,
+            end: self.start + frontmatter.len(),
+        })
+    }
+}
+
+pub(super) fn is_frontmatter_space(ch: char) -> bool {
+    !matches!(ch, '\r' | '\n') && is_ecmascript_whitespace(ch)
 }
 
 fn trim_folding_span(text: &str, mut span: ByteSpan) -> ByteSpan {
@@ -780,7 +848,7 @@ fn fence_detail(fence: &FenceSnapshot) -> Option<String> {
     }
 }
 
-fn range_from_span(source_map: &SourceMap, span: ByteSpan) -> Option<Range> {
+pub(super) fn range_from_span(source_map: &SourceMap, span: ByteSpan) -> Option<Range> {
     source_map.span(span.start, span.end).ok().map(|span| {
         Range::new(
             Position::new(span.lsp_range.start.line, span.lsp_range.start.character),
