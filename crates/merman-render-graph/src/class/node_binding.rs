@@ -216,13 +216,30 @@ fn svg_label_style(color: Option<CssDeclarationWinner<'_>>) -> String {
 
 pub(super) struct ClassInlineStyles<'a> {
     pub style_attr: String,
-    pub svg_color: Option<&'a str>,
+    svg_color: Option<&'a str>,
     pub fill: Option<&'a str>,
     pub stroke: Option<&'a str>,
     pub stroke_width: Option<&'a str>,
     pub stroke_dasharray: Option<&'a str>,
     pub opacity_style: String,
     pub fill_opacity: Option<&'a str>,
+}
+
+impl<'a> ClassInlineStyles<'a> {
+    pub(super) fn math_foreground(&self) -> Option<&'a str> {
+        let color = self.svg_color?;
+        let source = format!("color:{color}");
+        let declaration = parse_style_declaration(&source);
+        match declaration
+            .as_ref()
+            .and_then(|declaration| declaration.analysis().single_ident())
+        {
+            Some("initial") => Some("black"),
+            // Rollbacks use the surrounding label ink in the renderer-owned color context.
+            Some("inherit" | "unset" | "currentcolor" | "revert" | "revert-layer") => None,
+            _ => Some(color),
+        }
+    }
 }
 
 pub(super) fn class_apply_inline_styles(

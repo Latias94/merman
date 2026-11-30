@@ -1240,14 +1240,15 @@ fn render_class_edge_terminals(
             .as_ref()
             .filter(|label| !text.is_empty() && label.width > 0.0 && label.height > 0.0)
         {
-            // setTerminalWidth retains the legacy CSS width floor, but never clips the
-            // measured text width or replaces its measured height with a fixed 12px box.
-            let visible_width =
-                if ctx.edge_use_html_labels && math.is_none() && !ctx.uses_canonical_routes() {
-                    label.width.max(text.encode_utf16().count() as f64 * 9.0)
-                } else {
-                    label.width
-                };
+            // Mermaid's setTerminalWidth applies the CSS floor to every HTML terminal.
+            let legacy_width = ctx.edge_use_html_labels
+                && !ctx.uses_canonical_routes()
+                && (math.is_none() || ctx.native_style.is_none());
+            let visible_width = if legacy_width {
+                label.width.max(text.encode_utf16().count() as f64 * 9.0)
+            } else {
+                label.width
+            };
             let bounds = kurbo::Rect::from_origin_size(
                 (
                     label.x - label.width / 2.0 + ctx.content_tx + ctx.bounds_dx,

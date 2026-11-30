@@ -217,7 +217,7 @@ fn class_html_cardinalities_preserve_breaks_and_entity_depth_in_measured_content
 
 #[cfg(feature = "math")]
 #[test]
-fn class_math_cardinalities_use_prepared_geometry_with_either_label_mode() {
+fn class_math_cardinalities_use_geometry_from_the_selected_label_mode() {
     let source = "classDiagram\nA \"$$x$$\" --> \"$$x^2$$\" B\n";
     for layout in ["dagre", "elk", "shoal"]
         .into_iter()
@@ -246,8 +246,15 @@ fn class_math_cardinalities_use_prepared_geometry_with_either_label_mode() {
             {
                 let wrapper = terminal
                     .descendants()
-                    .find(|node| node.has_tag_name("foreignObject"))
-                    .expect("prepared browser math wrapper");
+                    .find(|node| node.has_tag_name("foreignObject"));
+                if !html && layout != "shoal" {
+                    assert!(wrapper.is_none());
+                    assert!(terminal.descendants().any(|node| node.text() == Some(text)));
+                    assert!(label.width >= text.len() as f64 * 8.0);
+                    assert!(label.height > 0.0);
+                    continue;
+                }
+                let wrapper = wrapper.expect("prepared browser math wrapper");
                 assert!(wrapper.descendants().any(|node| node.has_tag_name("svg")));
                 assert!(label.width > 0.0 && label.width < text.len() as f64 * 8.0);
                 assert!(label.height > 0.0);
@@ -257,6 +264,7 @@ fn class_math_cardinalities_use_prepared_geometry_with_either_label_mode() {
                         .unwrap()
                         .parse::<f64>()
                         .unwrap();
+                    // The compatibility floor belongs to the XHTML wrapper's CSS.
                     assert!(
                         (emitted - measured).abs() < 1e-6,
                         "{layout} {html} {attribute}"

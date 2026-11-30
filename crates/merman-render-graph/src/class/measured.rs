@@ -191,7 +191,7 @@ pub fn measure_into<'a>(
         padding: settings.class_padding,
         hide_empty_members_box: settings.hide_empty_members_box,
         capture_row_metrics,
-        source_css_cascade: render_config.source_css_cascade,
+        source_css_cascade: render_config.uses_native_rendering,
     };
 
     // Mermaid's ClassDB.getData() emits namespaces before classes, notes, and interfaces.
@@ -368,11 +368,10 @@ pub fn measure_into<'a>(
         )?;
     }
 
-    // SVG terminals emit literal text; only HTML terminals render delimited math.
-    let terminal_math_renderer = render_config
-        .edge_use_html_labels
-        .then_some(math_renderer)
-        .flatten();
+    // Mermaid's createLabel measures SVG terminals as literal text. Shoal and Theme v2 also
+    // prepare formulas with SVG labels selected so both endpoints can project to native SVG.
+    let prepare_terminal_math =
+        render_config.edge_use_html_labels || render_config.uses_native_rendering;
     for rel in model.relations() {
         if let Some(work_control) = work_control {
             work_control.checked_add(0, 0)?;
@@ -471,7 +470,8 @@ pub fn measure_into<'a>(
             let text = text.filter(|&text| !grid || text != "none");
             #[cfg(feature = "layout-layered")]
             let text = text.filter(|&text| !layered || text != "none");
-            if let Some(text) = text
+            if prepare_terminal_math
+                && let Some(text) = text
                 && let Some(math) = prepare_math(
                     role,
                     &rel.id,
@@ -493,7 +493,7 @@ pub fn measure_into<'a>(
                     &cardinality_text_style,
                     wrap_mode_label,
                     mermaid_config,
-                    terminal_math_renderer,
+                    math_renderer,
                 )),
                 None,
             ))

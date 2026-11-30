@@ -215,7 +215,8 @@ impl<'a> ClassConfigView<'a> {
 pub struct ClassRenderConfig {
     layout: ClassLayoutSettings,
     pub(crate) native_style: Option<super::ClassNativeStyle>,
-    pub(super) source_css_cascade: bool,
+    /// Shoal and Theme v2 share native source styling and terminal math behavior.
+    pub(super) uses_native_rendering: bool,
     pub(crate) diagram_use_html_labels: bool,
     pub(crate) edge_use_html_labels: bool,
     pub(crate) label_ink: String,
@@ -245,7 +246,7 @@ impl ClassRenderConfig {
         Self {
             layout,
             native_style: None,
-            source_css_cascade: false,
+            uses_native_rendering: false,
             diagram_use_html_labels,
             edge_use_html_labels,
             label_ink: typography.css_binding().class_text.clone(),
@@ -271,7 +272,7 @@ impl ClassRenderConfig {
         native: &merman_theme_contract::v2::FamilyTheme,
         config: &merman_model::presentation::PresentationConfig,
     ) -> Self {
-        self.source_css_cascade = true;
+        self.uses_native_rendering = true;
         if !config.explicit_config_owns_path("fontSize")
             && !config.explicit_config_owns_path("themeVariables.fontSize")
         {

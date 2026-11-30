@@ -121,7 +121,8 @@ pub(super) fn class_box_dimensions(
         .map_or("", |style| style.style_attr.as_str());
     let label_ink = inline
         .as_ref()
-        .and_then(|style| style.svg_color)
+        .filter(|_| node_requires_math)
+        .and_then(node_binding::ClassInlineStyles::math_foreground)
         .unwrap_or(ctx.label_ink);
     let padding = padding.max(0.0);
     let gap = padding;
