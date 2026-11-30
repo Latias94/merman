@@ -128,6 +128,83 @@ class AuditTest(unittest.TestCase):
         report = self.audit(cluster + edge("across", "M0 20 H100"), 'style="background:#fff"')
         self.assertTrue(any(issue["code"] == "EDGE_CONTRAST" for issue in report["issues"]))
 
+    def test_a17_inherits_clip_rule_from_definition_ancestors(self):
+        panel = ('<g data-merman-theme-depth="container"><rect width="100" height="40" '
+                 'fill="white" clip-path="url(#cl)"/></g>')
+        shafts = edge("in-hole", "M35 20 H65") + edge("on-panel", "M5 30 H20")
+        for rule, has_hole in (("", True), ('clip-rule="inherit"', True), ('clip-rule="nonzero"', False)):
+            with self.subTest(rule=rule):
+                definitions = (f'<defs clip-rule="evenodd"><clipPath id="cl"><path {rule} d="{FRAME} {HOLE}"/>'
+                               '</clipPath></defs>')
+                report = self.audit(definitions + panel + shafts, 'style="background:#000"')
+                issues = [(issue["severity"], issue["elements"], issue["measurements"]["ratio"])
+                          for issue in report["issues"] if issue["code"] == "EDGE_CONTRAST"]
+                self.assertEqual(issues, [("error", ["in-hole"], 1.0)] if has_hole else [])
+                result = report["coverage"]["A17"]["checks"]["edge_contrast"]
+                self.assertEqual((result["evaluated"], result["skipped"]), (2, 0))
+
+    def test_a17_sweeps_many_disjoint_panels_within_a_fixed_budget(self):
+        count = 600
+        span = 4 * count
+        for diagonal in (False, True):
+            with self.subTest(diagonal=diagonal):
+                panels = ['<g data-merman-theme-depth="container">']
+                for i in range(count):
+                    x, fill = 4 * i + 1, "black" if i == count - 1 else "white"
+                    if diagonal:
+                        # These panels have disjoint visible intervals and overlapping boxes.
+                        panels.append(f'<path d="M{x-span} {-span} h2 L{x+span+2} {span} h-2 Z" fill="{fill}"/>')
+                    else:
+                        panels.append(f'<rect x="{x}" y="-20" width="2" height="40" fill="{fill}"/>')
+                panels.append('</g>')
+                meter = aesthetic.geo.Work(remaining=100_000)
+                with patch.object(aesthetic.geo, "Work", return_value=meter):
+                    report = self.audit("".join(panels) + edge("long", f"M0 0 H{span}"),
+                                        'style="background:#fff"')
+                self.assertIsNone(report["failure"])
+                issue, = [issue for issue in report["issues"] if issue["code"] == "EDGE_CONTRAST"]
+                self.assertEqual((issue["elements"], issue["measurements"]["ratio"]), (["long"], 1.0))
+                result = report["coverage"]["A17"]["checks"]["edge_contrast"]
+                self.assertEqual((result["evaluated"], result["skipped"]), (1, 0))
+
+    def test_a17_reuses_shared_clip_geometry_within_a_batch(self):
+        distant = "".join(f'<rect x="{100 + 3 * i}" y="20" width="2" height="10"/>' for i in range(200))
+        definitions = (f'<defs><clipPath id="cl">{distant}<rect x="35" y="20" width="10" height="10"/>'
+                       '</clipPath></defs>')
+        white = '<rect width="80" height="40" fill="white"/>' * 159
+        dark = '<rect width="80" height="40" fill="black"/>'
+        panels = f'<g data-merman-theme-depth="container" clip-path="url(#cl)">{white}{dark}</g>'
+        meter = aesthetic.geo.Work(remaining=15_000)
+        with patch.object(aesthetic.geo, "Work", return_value=meter):
+            report = self.audit(definitions + panels + edge("on-clip-boundary", "M5 20 H75"),
+                                'style="background:#fff"')
+        self.assertIsNone(report["failure"])
+        issue, = [issue for issue in report["issues"] if issue["code"] == "EDGE_CONTRAST"]
+        self.assertEqual((issue["elements"], issue["measurements"]["ratio"]), (["on-clip-boundary"], 1.0))
+
+    def test_a17_composites_overlapping_panels_in_paint_order(self):
+        panels = ('<g data-merman-theme-depth="container">'
+                  '<rect x="10" width="130" height="40" fill="url(#unknown-paint)"/>'
+                  '<rect x="30" width="60" height="40" fill="white"/>'
+                  '<rect x="20" width="110" height="40" fill="black" fill-opacity=".8"/>'
+                  '</g>')
+        later = ('<g data-merman-theme-depth="container">'
+                 '<rect x="10" width="130" height="40" fill="white"/></g>')
+        report = self.audit(panels + edge("covered", "M35 10 H85") + edge("mixed", "M25 20 H105")
+                            + edge("unknown", "M100 30 H125") + later, 'style="background:#fff"')
+        issues = [(issue["elements"], issue["measurements"]["ratio"])
+                  for issue in report["issues"] if issue["code"] == "EDGE_CONTRAST"]
+        self.assertEqual(issues, [(["covered"], 1.662), (["mixed"], 1.662)])
+        result = report["coverage"]["A17"]["checks"]["edge_contrast"]
+        self.assertEqual((result["evaluated"], result["skipped"]), (2, 2))
+
+    def test_a17_keeps_boundary_tolerance_at_shared_section_midpoints(self):
+        panels = ('<g data-merman-theme-depth="container" fill="black" fill-opacity=".65">'
+                  '<rect width="6e-7" height="40"/><rect x="4.4e-7" width="6e-7" height="40"/></g>')
+        report = self.audit(panels + edge("narrow-overlap", "M-1 20 H1"), 'style="background:#fff"')
+        self.assertFalse([issue for issue in report["issues"] if issue["code"] == "EDGE_CONTRAST"])
+        self.assertEqual(report["coverage"]["A17"]["checks"]["edge_contrast"]["evaluated"], 1)
+
     def test_a17_reports_masked_paint_as_unknown(self):
         surface = ('<g mask="url(#unknown-mask)"><g transform="translate(20 0)">'
                    '<rect width="100" height="40" fill="white"/></g></g>')
@@ -1384,6 +1461,21 @@ class AuditTest(unittest.TestCase):
                             '</g>')
         self.assertIsNone(report["failure"])
         self.assertEqual(report["coverage"]["A10"]["checks"]["hatch_bounds"]["status"], "unmeasured")
+
+    def test_hatch_ignores_empty_backing_but_requires_resolved_geometry(self):
+        node = '<g class="rough-node" data-id="rough" data-look="handDrawn">'
+        box = '<path class="merman-rough-backing" d="M0 0 H40 V20 H0 Z"/>'
+        hatch = '<path class="merman-rough-hachure" d="M10 10 H46" fill="none" stroke="black"/>'
+        for extra, measured in (("", True), ("M100 10 H110 H120 Z", True), ("M0 0 H", False)):
+            with self.subTest(extra=extra):
+                backing = f'<path class="merman-rough-backing" d="{extra}"/>' if extra else ""
+                report = self.audit(node + box + backing + hatch + '</g>')
+                self.assertIsNone(report["failure"])
+                result = report["coverage"]["A10"]["checks"]["hatch_bounds"]
+                self.assertEqual((result["evaluated"], result["skipped"]), (1, 0) if measured else (0, 1))
+                issues = [(issue["elements"], issue["measurements"]) for issue in report["issues"]
+                          if issue["code"] == "HATCH_OUTSIDE_BACKING"]
+                self.assertEqual(issues, [(["rough"], {"overflow": 6.0})] if measured else [])
 
     def test_class_hatch_with_presentation_opacity_is_not_an_outline(self):
         report = self.audit('<g class="rough-node" id="class-box"><g class="basic label-container outer-path">'

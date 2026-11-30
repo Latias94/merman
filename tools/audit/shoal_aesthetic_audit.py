@@ -16,6 +16,7 @@ from functools import lru_cache
 from itertools import accumulate, chain, combinations, islice, pairwise, product
 import json
 import math
+from operator import itemgetter
 import os
 from pathlib import Path
 import re
@@ -645,6 +646,13 @@ def legacy_rough_hachure(item, backing):
     return alpha is not None and 0 < alpha <= .15
 
 
+def clip_rule(style, inherited):
+    rule = style.get("clip-rule", inherited).strip().lower()
+    if rule in {"inherit", "unset"}:
+        return inherited
+    return "nonzero" if rule == "initial" else rule
+
+
 class Scene:
     def __init__(self, root, report):
         self.root = root
@@ -751,11 +759,12 @@ class Scene:
 
     def definition_context(self, ancestors):
         if ancestors not in self.definition_contexts:
-            inherited, variables = INHERITED_PAINT.copy(), {}
+            inherited, variables = {**INHERITED_PAINT, "clip-rule": "nonzero"}, {}
             for index, element in enumerate(ancestors):
                 self.work.charge()
                 style, variables = self.computed_style(element, ancestors[:index], variables)
                 inherited.update((key, value) for key, value in style.items() if key in INHERITED_PAINT)
+                inherited["clip-rule"] = clip_rule(style, inherited["clip-rule"])
             self.definition_contexts[ancestors] = inherited, variables
         return self.definition_contexts[ancestors]
 
@@ -763,7 +772,7 @@ class Scene:
         fills = []
         ancestors = self.clip_ancestors[target]
         inherited, variables = self.definition_context(ancestors)
-        stack = [(target, ancestors, matrix, inherited.get("clip-rule", "nonzero"),
+        stack = [(target, ancestors, matrix, inherited["clip-rule"],
                   inherited["visibility"], variables)]
         while stack:
             element, ancestors, parent_matrix, rule, visibility, variables = stack.pop()
@@ -776,7 +785,7 @@ class Scene:
                     or "transform" in self.inline.get(element, {})):
                 raise geo.GeometryError("Clip content has a nested clip, mask or CSS transform")
             transform = geo.compose(parent_matrix, geo.parse_transform(element.get("transform", "")))
-            rule = style.get("clip-rule", rule)
+            rule = clip_rule(style, rule)
             visibility = style.get("visibility", visibility)
             if tag in {"clipPath", "g"} and is_svg(element):
                 stack.extend((child, (*ancestors, element), transform, rule, visibility, variables)
@@ -3924,8 +3933,9 @@ def check_hand_drawn(scene, bodies):
 
 def check_hatches(scene, node):
     report, work = scene.report, scene.work
-    backing = [scene.shape(item) for item in node.backing]
-    if not backing or any(not shape or not shape.sides or box_area(shape.box) == 0 for shape in backing):
+    shapes = [scene.shape(item) for item in node.backing]
+    if any(shape is None for shape in shapes) or not (
+            backing := [shape for shape in shapes if shape.sides and box_area(shape.box) > 0]):
         report.skip("hatch_bounds", "Hatch strokes have no verifiable backing geometry")
         return
     overflow = 0.0
@@ -4078,36 +4088,124 @@ def contrast_backdrop(scene, surfaces, point, before):
     return color
 
 
+def contrast_clip_intervals(a, b, box, samples, region, work):
+    # Each clip region is a union of fills, with its boundary included.
+    intervals = []
+    work.charge(len(region))
+    for fill in region:
+        for interval in geo.line_fill_sample_runs(a, b, box, samples, fill, work, boundary=True):
+            work.charge()
+            intervals.append(interval)
+    return geo.merged_intervals(intervals, work)
+
+
+def intersect_clip_intervals(intervals, clip, work):
+    end_of = itemgetter(1)
+    for low, high in intervals:
+        # Each layer can seek to its first overlap with a shared clip.
+        work.charge(1 + len(clip).bit_length())
+        index = bisect_right(clip, low, key=end_of)
+        while index < len(clip) and clip[index][0] < high:
+            work.charge()
+            start, end = clip[index]
+            yield max(low, start), min(high, end)
+            index += 1
+
+
+def contrast_segment_backdrops(a, b, layers, boundaries, canvas, work):
+    box = geo.bounds((a, b))
+    length = math.dist(a, b)
+    cuts = geo.line_section_cuts(a, b, box, boundaries, work)
+    # Keep the shared section midpoints and use their indices as event positions.
+    work.charge(len(cuts) - 1)
+    samples = [((start + end) / 2, geo.lerp(geo.lerp(a, b, start), geo.lerp(a, b, end), .5))
+               for start, end in pairwise(cuts) if (end - start) * length > geo.EPSILON]
+
+    clips = {}
+    events = []
+    for index, (item, shape, _) in enumerate(layers):
+        work.charge()
+        if not geo.boxes_touch(box, shape.box, geo.EPSILON):
+            continue
+        intervals = geo.line_fill_sample_runs(a, b, box, samples, shape, work, boundary=False)
+        for region in item.clips:
+            work.charge()
+            # Scene.clip shares the same tuple for each use of a resolved clip.
+            key = id(region)
+            if key not in clips:
+                clips[key] = contrast_clip_intervals(a, b, box, samples, region, work)
+            if not clips[key]:
+                intervals = ()
+                break
+            intervals = intersect_clip_intervals(intervals, clips[key], work)
+        for start, end in intervals:
+            work.charge(2)
+            events.append((start, index, True))
+            events.append((end, index, False))
+
+    def backdrop():
+        work.charge(1 + len(active) * (1 + len(active).bit_length()))
+        color = canvas
+        for index in sorted(active):
+            color = composite_rgb(layers[index][2], color)
+        return color
+
+    # At a shared endpoint, an ending interval precedes a starting interval
+    # for the same layer. Each run has the same stack of paints.
+    work.charge(len(events) * (1 + len(events).bit_length()))
+    events.sort()
+    active = set()
+    previous = 0
+    for position, index, entering in events:
+        if position > previous:
+            yield backdrop()
+        if entering:
+            active.add(index)
+        else:
+            active.remove(index)
+        previous = position
+    if len(samples) > previous:
+        yield backdrop()
+
+
 def contrast_backdrops_for_path(scene, surfaces, path, before):
+    work = scene.work
+
     def segments():
         for a, b in pairwise(path):
-            scene.work.charge()
+            work.charge()
             if math.dist(a, b) > geo.EPSILON:
                 yield a, b
 
     segments = segments()
     while batch := tuple(islice(segments, 32)):
         box = geo.bounds(chain.from_iterable(batch))
-        color = composite_rgb(scene.canvas, None)
-        layers, boundaries = [], []
+        canvas = color = composite_rgb(scene.canvas, None)
+        layers, boundaries, clip_ids = [], set(), set()
         for item, shape, fill in surfaces:
             if item.order >= before:
                 break
-            scene.work.charge()
+            work.charge()
             if not geo.boxes_touch(box, shape.box, geo.EPSILON):
                 continue
             layers.append((item, shape, fill))
             if item.clips or not shape.covers_box(box):
-                boundaries.append(shape)
-                boundaries.extend(clip for region in item.clips for clip in region)
+                work.charge()
+                boundaries.add(shape)
+                for region in item.clips:
+                    work.charge()
+                    key = id(region)
+                    if key not in clip_ids:
+                        work.charge(len(region))
+                        boundaries.update(region)
+                        clip_ids.add(key)
             else:
                 color = composite_rgb(fill, color)
         if not boundaries:
             yield color
             continue
         for a, b in batch:
-            for p, q, _ in geo.line_sections(a, b, boundaries, scene.work):
-                yield contrast_backdrop(scene, layers, geo.lerp(p, q, .5), before)
+            yield from contrast_segment_backdrops(a, b, layers, boundaries, canvas, work)
 
 
 def check_contrast(scene, bodies):
