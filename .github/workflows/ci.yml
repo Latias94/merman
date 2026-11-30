@@ -1439,6 +1439,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1453,12 +1455,17 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.0
         with:
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'x86_64-linux-android' || 'aarch64-linux-android,x86_64-linux-android' }}
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Setup JDK
         uses: actions/setup-java@v6.3.0
@@ -1510,7 +1517,7 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
           disable-linux-hw-accel: false
-          script: python3 scripts/verify-platform-bindings.py --only-android-instrumentation-smoke
+          script: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'python3 scripts/verify-platform-bindings.py --only-android-instrumentation-smoke --android-targets x86_64-linux-android' || 'python3 scripts/verify-platform-bindings.py --only-android-instrumentation-smoke' }}
 
   python-uniffi-wheel:
     name: python-uniffi-wheel
@@ -1633,6 +1640,12 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.platform == 'true' }}
     runs-on: macos-15
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1642,15 +1655,28 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: llvm-tools-preview
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'aarch64-apple-darwin,aarch64-apple-ios-sim' || 'aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin' }}
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
+        with:
+          cache-targets: false
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Build Apple XCFramework
         env:
           MERMAN_AUTO_INSTALL_RUST_TARGETS: "false"
-        run: bash scripts/build-apple-xcframework.sh
+          SMOKE_SLICES: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+        run: |
+          if [[ "$SMOKE_SLICES" == "true" ]]; then
+            bash scripts/build-apple-xcframework.sh --smoke-slices
+          else
+            bash scripts/build-apple-xcframework.sh
+          fi
 
       - name: Reject the complete published API 7 projection
         run: |
@@ -1666,11 +1692,19 @@ jobs:
           git diff --exit-code -- platforms/apple/Sources/Merman/Generated
 
       - name: Qualify installed SwiftPM package and simulator consumer
+        env:
+          SMOKE_SLICES: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
         run: |
           version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-          python3 scripts/apple_package.py --output-dir "$RUNNER_TEMP/apple-package" --version "$version"
-          python3 scripts/apple_qualify.py --package-archive "$RUNNER_TEMP/apple-package/Merman-swiftpm-v$version.zip" \
-            --work-dir "$RUNNER_TEMP/apple-qualification" --version "$version" --simulator --compare-original
+          if [[ "$SMOKE_SLICES" == "true" ]]; then
+            python3 scripts/apple_package.py --allow-smoke-slices --output-dir "$RUNNER_TEMP/apple-package" --version "$version"
+            python3 scripts/apple_qualify.py --package-archive "$RUNNER_TEMP/apple-package/Merman-swiftpm-v$version.zip" \
+              --work-dir "$RUNNER_TEMP/apple-qualification" --version "$version" --simulator --skip-device-build
+          else
+            python3 scripts/apple_package.py --output-dir "$RUNNER_TEMP/apple-package" --version "$version"
+            python3 scripts/apple_qualify.py --package-archive "$RUNNER_TEMP/apple-package/Merman-swiftpm-v$version.zip" \
+              --work-dir "$RUNNER_TEMP/apple-qualification" --version "$version" --simulator --compare-original
+          fi
 
       - name: Retain Apple installed-consumer and size evidence
         uses: actions/upload-artifact@v7.0.2
@@ -1680,7 +1714,7 @@ jobs:
           path: |
             ${{ runner.temp }}/apple-qualification/qualification.json
             ${{ runner.temp }}/apple-qualification/installed/*.json
-            ${{ runner.temp }}/apple-qualification/comparison/original.json
+            ${{ runner.temp }}/apple-qualification/comparison/*.json
 
   npm-owner:
     name: npm-owner

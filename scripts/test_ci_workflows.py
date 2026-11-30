@@ -563,6 +563,29 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("MERMAN_VSCODE_SKIP_BUILD:", vscode)
         self.assertIn("tools/vscode-extension/.vscode-test", vscode)
 
+    def test_wave4_apple_and_android_pr_fast_lanes_and_sccache(self) -> None:
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        apple = workflow_job(ci, "apple-uniffi-smoke")
+        android = workflow_job(ci, "android-instrumentation")
+
+        for name, job in (("apple-uniffi-smoke", apple), ("android-instrumentation", android)):
+            with self.subTest(job=name):
+                self.assertIn("mozilla-actions/sccache-action@v0.0.11", job)
+                self.assertIn('SCCACHE_GHA_ENABLED: "true"', job)
+                self.assertIn("RUSTC_WRAPPER: sccache", job)
+                self.assertIn("cache-targets: false", job)
+
+        self.assertIn("aarch64-apple-darwin,aarch64-apple-ios-sim", apple)
+        self.assertIn("aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin", apple)
+        self.assertIn("bash scripts/build-apple-xcframework.sh --smoke-slices", apple)
+        self.assertIn("scripts/apple_package.py --allow-smoke-slices", apple)
+        self.assertIn("--simulator --skip-device-build", apple)
+        self.assertIn("--simulator --compare-original", apple)
+
+        self.assertIn("'x86_64-linux-android'", android)
+        self.assertIn("'aarch64-linux-android,x86_64-linux-android'", android)
+        self.assertIn("--only-android-instrumentation-smoke --android-targets x86_64-linux-android", android)
+
 
 if __name__ == "__main__":
     unittest.main()

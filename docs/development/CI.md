@@ -127,13 +127,21 @@ The platform owner separates compiler compatibility from Apple SDK integration:
   declarations with the official Swift **5.9.2** Linux compiler, pinned by container digest.
   A temporary module map omits the published map's Darwin imports. This exercises the real
   pre-Swift-6 compiler branches; a new compiler's `-swift-version 5` mode is not a substitute.
-- `apple-uniffi-smoke` builds all five native architectures on `macos-15`, regenerates the
-  binding, checks its freshness, and runs the macOS smoke. It packages a complete local
-  SwiftPM archive, builds a separate consumer against its extracted contents for macOS and
-  iOS device/simulator, and executes the macOS and iOS Simulator consumers. The explicit
-  iOS 14 target is a build check; execution uses an installed simulator runtime, not proof
-  of the minimum supported OS. The same owner, release preflight and Apple candidates compare
-  matched original/cleaned XCFramework compression and equivalent macOS consumer output.
+- `apple-uniffi-smoke` runs on `macos-15` with `sccache`. On pull requests and merge-queue runs,
+  it builds the two Apple Silicon smoke slices (`aarch64-apple-darwin` and `aarch64-apple-ios-sim`)
+  via `scripts/build-apple-xcframework.sh --smoke-slices`, checks binding freshness and API 7
+  rejection, packages a local SwiftPM smoke archive (`--allow-smoke-slices`), and compiles and
+  executes both the macOS and iOS Simulator installed consumers (`--simulator --skip-device-build`).
+  On `main` pushes, scheduled runs, manual dispatches, and release preflight/candidates, it builds
+  all five native architectures, validates the iOS device build target, and compares matched
+  original/cleaned XCFramework compression and equivalent macOS consumer output. The explicit
+  iOS 14 target is a build check; execution uses an installed simulator runtime, not proof of the
+  minimum supported OS.
+- `android-instrumentation` runs Android JVM contract tests and the x86_64 KVM emulator smoke on
+  `ubuntu-26.04` with `sccache`. On pull requests and merge-queue runs, it compiles only the
+  emulator-executed `x86_64-linux-android` native slice (`--android-targets x86_64-linux-android`);
+  `main` pushes, scheduled runs, and release qualification build both `aarch64-linux-android` and
+  `x86_64-linux-android`.
 
 Apple package archives and qualification work directories live under `RUNNER_TEMP`, outside
 restored Cargo target caches. Packaging retains its refusal to overwrite existing outputs;

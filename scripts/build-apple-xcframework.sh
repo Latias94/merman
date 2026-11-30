@@ -10,6 +10,8 @@ SWIFT_BINDINGS_DIR="$REPO_ROOT/platforms/apple/Sources/Merman/Generated"
 RECIPE_PROFILE="apple-uniffi-native"
 BUILD_IOS=true
 BUILD_MACOS=true
+SMOKE_SLICES=false
+SELECTED_PLATFORM_FLAG=false
 AUTO_INSTALL_RUST_TARGETS="${MERMAN_AUTO_INSTALL_RUST_TARGETS:-auto}"
 METADATA_LIBRARY=""
 
@@ -23,11 +25,17 @@ NATIVE_LIBRARY_STEM="${NATIVE_LIBRARY_TARGET//-/_}"
 
 for ARG in "$@"; do
     case "$ARG" in
-        --ios) BUILD_MACOS=false ;;
-        --macos) BUILD_IOS=false ;;
+        --ios) BUILD_MACOS=false; SELECTED_PLATFORM_FLAG=true ;;
+        --macos) BUILD_IOS=false; SELECTED_PLATFORM_FLAG=true ;;
+        --smoke-slices) SMOKE_SLICES=true ;;
         *) echo "unknown argument: $ARG" >&2; exit 2 ;;
     esac
 done
+
+if "$SMOKE_SLICES" && "$SELECTED_PLATFORM_FLAG"; then
+    echo "--smoke-slices cannot be combined with --ios or --macos" >&2
+    exit 2
+fi
 
 if [[ "${MERMAN_CHECK_RECIPE_ONLY:-false}" == "true" ]]; then
     exit 0
@@ -139,43 +147,58 @@ trap cleanup_binding_generator_target EXIT
 
 XC_ARGS=()
 
-if "$BUILD_IOS"; then
-    build_staticlib aarch64-apple-ios
-    copy_staticlib aarch64-apple-ios "$OUT_DIR/ios-arm64/lib$NATIVE_LIBRARY_STEM.a"
+if "$SMOKE_SLICES"; then
+    mkdir -p "$OUT_DIR/ios-simulator" "$OUT_DIR/macos"
 
     build_staticlib aarch64-apple-ios-sim
-    copy_staticlib aarch64-apple-ios-sim "$OUT_DIR/thin/aarch64-apple-ios-sim/lib$NATIVE_LIBRARY_STEM.a"
-    build_staticlib x86_64-apple-ios
-    copy_staticlib x86_64-apple-ios "$OUT_DIR/thin/x86_64-apple-ios/lib$NATIVE_LIBRARY_STEM.a"
-fi
+    copy_staticlib aarch64-apple-ios-sim "$OUT_DIR/ios-simulator/lib$NATIVE_LIBRARY_STEM.a"
 
-if "$BUILD_MACOS"; then
     build_staticlib aarch64-apple-darwin
-    copy_staticlib aarch64-apple-darwin "$OUT_DIR/thin/aarch64-apple-darwin/lib$NATIVE_LIBRARY_STEM.a"
-    build_staticlib x86_64-apple-darwin
-    copy_staticlib x86_64-apple-darwin "$OUT_DIR/thin/x86_64-apple-darwin/lib$NATIVE_LIBRARY_STEM.a"
-fi
-
-if "$BUILD_IOS"; then
-    mkdir -p "$OUT_DIR/ios-simulator"
-    lipo -create \
-        "$OUT_DIR/thin/aarch64-apple-ios-sim/lib$NATIVE_LIBRARY_STEM.a" \
-        "$OUT_DIR/thin/x86_64-apple-ios/lib$NATIVE_LIBRARY_STEM.a" \
-        -output "$OUT_DIR/ios-simulator/lib$NATIVE_LIBRARY_STEM.a"
+    copy_staticlib aarch64-apple-darwin "$OUT_DIR/macos/lib$NATIVE_LIBRARY_STEM.a"
 
     XC_ARGS+=(
-        -library "$OUT_DIR/ios-arm64/lib$NATIVE_LIBRARY_STEM.a" -headers "$INCLUDE_DIR"
         -library "$OUT_DIR/ios-simulator/lib$NATIVE_LIBRARY_STEM.a" -headers "$INCLUDE_DIR"
+        -library "$OUT_DIR/macos/lib$NATIVE_LIBRARY_STEM.a" -headers "$INCLUDE_DIR"
     )
-fi
+else
+    if "$BUILD_IOS"; then
+        build_staticlib aarch64-apple-ios
+        copy_staticlib aarch64-apple-ios "$OUT_DIR/ios-arm64/lib$NATIVE_LIBRARY_STEM.a"
 
-if "$BUILD_MACOS"; then
-    mkdir -p "$OUT_DIR/macos"
-    lipo -create \
-        "$OUT_DIR/thin/aarch64-apple-darwin/lib$NATIVE_LIBRARY_STEM.a" \
-        "$OUT_DIR/thin/x86_64-apple-darwin/lib$NATIVE_LIBRARY_STEM.a" \
-        -output "$OUT_DIR/macos/lib$NATIVE_LIBRARY_STEM.a"
-    XC_ARGS+=(-library "$OUT_DIR/macos/lib$NATIVE_LIBRARY_STEM.a" -headers "$INCLUDE_DIR")
+        build_staticlib aarch64-apple-ios-sim
+        copy_staticlib aarch64-apple-ios-sim "$OUT_DIR/thin/aarch64-apple-ios-sim/lib$NATIVE_LIBRARY_STEM.a"
+        build_staticlib x86_64-apple-ios
+        copy_staticlib x86_64-apple-ios "$OUT_DIR/thin/x86_64-apple-ios/lib$NATIVE_LIBRARY_STEM.a"
+    fi
+
+    if "$BUILD_MACOS"; then
+        build_staticlib aarch64-apple-darwin
+        copy_staticlib aarch64-apple-darwin "$OUT_DIR/thin/aarch64-apple-darwin/lib$NATIVE_LIBRARY_STEM.a"
+        build_staticlib x86_64-apple-darwin
+        copy_staticlib x86_64-apple-darwin "$OUT_DIR/thin/x86_64-apple-darwin/lib$NATIVE_LIBRARY_STEM.a"
+    fi
+
+    if "$BUILD_IOS"; then
+        mkdir -p "$OUT_DIR/ios-simulator"
+        lipo -create \
+            "$OUT_DIR/thin/aarch64-apple-ios-sim/lib$NATIVE_LIBRARY_STEM.a" \
+            "$OUT_DIR/thin/x86_64-apple-ios/lib$NATIVE_LIBRARY_STEM.a" \
+            -output "$OUT_DIR/ios-simulator/lib$NATIVE_LIBRARY_STEM.a"
+
+        XC_ARGS+=(
+            -library "$OUT_DIR/ios-arm64/lib$NATIVE_LIBRARY_STEM.a" -headers "$INCLUDE_DIR"
+            -library "$OUT_DIR/ios-simulator/lib$NATIVE_LIBRARY_STEM.a" -headers "$INCLUDE_DIR"
+        )
+    fi
+
+    if "$BUILD_MACOS"; then
+        mkdir -p "$OUT_DIR/macos"
+        lipo -create \
+            "$OUT_DIR/thin/aarch64-apple-darwin/lib$NATIVE_LIBRARY_STEM.a" \
+            "$OUT_DIR/thin/x86_64-apple-darwin/lib$NATIVE_LIBRARY_STEM.a" \
+            -output "$OUT_DIR/macos/lib$NATIVE_LIBRARY_STEM.a"
+        XC_ARGS+=(-library "$OUT_DIR/macos/lib$NATIVE_LIBRARY_STEM.a" -headers "$INCLUDE_DIR")
+    fi
 fi
 
 if [[ "${#XC_ARGS[@]}" -eq 0 ]]; then
