@@ -152,6 +152,14 @@ The [node DOM regressions](../../crates/merman-render/tests/class_mermaid12_dom_
 [source-color tests](../../crates/merman-render/tests/class_source_color_parity_test.rs) own the
 corresponding namespace, link, and output-specific color contracts.
 
+## Cynefin
+
+The generated Mermaid `base` palette with `themeVariables.darkMode: true` retains light domain
+fills and the light canvas. Merman checks inferred label ink against those composited surfaces and
+uses a readable foreground when one color can cover them. Explicit text and label colors remain
+author-controlled. The generated Mermaid theme table remains the reference for resolved source
+values. [SVG tests](../../crates/merman-render/tests/cynefin_svg_test.rs)
+
 ## ER
 
 Empty or whitespace-only accessibility description blocks emit no assignment and preserve an

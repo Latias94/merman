@@ -61,6 +61,7 @@ impl CynefinStyle {
         let common_css = match native {
             Some(theme) => Self::apply_native(&mut colors, theme, config),
             None => {
+                repair_base_dark_ink(&mut colors, config);
                 let font_family = merman_render_core::config::config_font_family_css(values);
                 // Match layout measurement and both stylesheet font declarations.
                 PreparedCommonCss::new(values, Some(&font_family))
@@ -179,6 +180,89 @@ impl CynefinStyle {
 
     pub(crate) fn colors(&self) -> &super::CynefinTheme {
         &self.colors
+    }
+}
+
+fn repair_base_dark_ink(colors: &mut super::CynefinTheme, config: &PresentationConfig) {
+    let values = config.as_value();
+    let variables = &values["themeVariables"];
+    // The generated base dark-mode variables lighten the text while keeping the light palette.
+    if values["theme"].as_str() != Some("base") || variables["darkMode"].as_bool() != Some(true) {
+        return;
+    }
+    let parse = |paint: &str| {
+        let [r, g, b, a] = merman_model::css_color::parse(paint)?.rgba.to_rgba8();
+        Some(Color::rgba(r, g, b, a))
+    };
+    let Some(canvas) = variables["background"]
+        .as_str()
+        .and_then(parse)
+        .filter(|color| color.channels()[3] == u8::MAX)
+    else {
+        return;
+    };
+    let fills = [
+        &colors.clear_bg,
+        &colors.complicated_bg,
+        &colors.complex_bg,
+        &colors.chaotic_bg,
+        &colors.confusion_bg,
+    ]
+    .map(|fill| parse(fill));
+    let [
+        Some(clear),
+        Some(complicated),
+        Some(complex),
+        Some(chaotic),
+        Some(confusion),
+    ] = fills
+    else {
+        return;
+    };
+    let backdrops =
+        std::iter::once(canvas).chain([clear, complicated, complex, chaotic].into_iter().flat_map(
+            |fill| {
+                let domain = fill.composite(canvas, super::DOMAIN_OPACITY);
+                let center = confusion.composite(domain, super::CONFUSION_OPACITY);
+                [
+                    domain,
+                    center,
+                    fill.composite(domain, super::ITEM_OPACITY),
+                    confusion.composite(center, super::ITEM_OPACITY),
+                    confusion.composite(center, super::OVERFLOW_OPACITY),
+                ]
+            },
+        ));
+    let min_contrast = |ink: Color| {
+        backdrops
+            .clone()
+            .map(|surface| ink.composite(surface, 1.0).contrast(surface))
+            .fold(f64::INFINITY, f64::min)
+    };
+    for (ink, local_path, root_path) in [
+        (
+            &mut colors.label_color,
+            "themeVariables.cynefin.labelColor",
+            "themeVariables.primaryTextColor",
+        ),
+        (
+            &mut colors.text_color,
+            "themeVariables.cynefin.textColor",
+            "themeVariables.textColor",
+        ),
+    ] {
+        if config.explicit_config_owns_path(local_path)
+            || config.explicit_config_owns_path(root_path)
+        {
+            continue;
+        }
+        if parse(ink).is_some_and(|color| min_contrast(color) < 4.5)
+            && let Some(replacement) = [Color::rgb(15, 23, 42), Color::rgb(255, 255, 255)]
+                .into_iter()
+                .find(|&color| min_contrast(color) >= 4.5)
+        {
+            *ink = replacement.to_string();
+        }
     }
 }
 

@@ -11,7 +11,10 @@ use merman_render_core::{
     xml::{escape_attr_display, escape_xml_display},
 };
 
-use super::{CynefinDiagramLayout, CynefinStyle, CynefinTextRole, CynefinTheme};
+use super::{
+    CONFUSION_OPACITY, CynefinDiagramLayout, CynefinStyle, CynefinTextRole, CynefinTheme,
+    DOMAIN_OPACITY, ITEM_OPACITY, OVERFLOW_OPACITY,
+};
 
 /// Host-owned SVG ID, viewport, and work meter for a Cynefin render.
 pub struct CynefinSvgContext<'a> {
@@ -140,7 +143,7 @@ fn push_backgrounds(
         };
         let _ = write!(
             out,
-            r#"<rect class="cynefinDomain" x="{}" y="{}" width="{}" height="{}" fill="{}" fill-opacity="0.4" stroke="none"></rect>"#,
+            r#"<rect class="cynefinDomain" x="{}" y="{}" width="{}" height="{}" fill="{}" fill-opacity="{DOMAIN_OPACITY}" stroke="none"></rect>"#,
             fmt(domain.x),
             fmt(domain.y),
             fmt(domain.width),
@@ -209,7 +212,7 @@ fn push_boundaries(
     let confusion_path = super::generate_confusion_path(cx, cy, rx, ry);
     let _ = write!(
         out,
-        r#"<path class="cynefinConfusion" d="{}" fill="{}" fill-opacity="0.5"></path>"#,
+        r#"<path class="cynefinConfusion" d="{}" fill="{}" fill-opacity="{CONFUSION_OPACITY}"></path>"#,
         escape_attr_display(&confusion_path),
         escape_attr_display(&theme.confusion_bg)
     );
@@ -318,10 +321,10 @@ fn push_items(
         let fill = theme.native.as_deref().map_or(domain_fill, |native| {
             native.item_fill(&item.domain, domain_fill)
         });
-        let rect_class = if item.overflow {
-            "cynefinItemOverflow"
+        let (rect_class, opacity) = if item.overflow {
+            ("cynefinItemOverflow", OVERFLOW_OPACITY)
         } else {
-            "cynefinItem"
+            ("cynefinItem", ITEM_OPACITY)
         };
         let _ = write!(
             out,
@@ -332,7 +335,7 @@ fn push_items(
             fmt(item.width),
             fmt(item.height),
             escape_attr_display(fill),
-            if item.overflow { "0.6" } else { "0.95" }
+            opacity
         );
         let _ = write!(
             out,
@@ -417,9 +420,9 @@ fn write_cynefin_css(
         "#{id} .cynefinDomain{{stroke:none;}}\
 #{id} .cynefinDomainLabel{{font-size:{};font-weight:bold;fill:{};}}\
 #{id} .cynefinSubtitle{{font-size:{};fill:{};font-style:italic;}}\
-#{id} .cynefinItem{{fill-opacity:0.95;stroke:{};stroke-width:1;}}\
+#{id} .cynefinItem{{fill-opacity:{ITEM_OPACITY};stroke:{};stroke-width:1;}}\
 #{id} .cynefinItemText{{font-size:{};fill:{};}}\
-#{id} .cynefinItemOverflow{{fill-opacity:0.6;stroke:{};stroke-width:1;stroke-dasharray:3 2;}}\
+#{id} .cynefinItemOverflow{{fill-opacity:{OVERFLOW_OPACITY};stroke:{};stroke-width:1;stroke-dasharray:3 2;}}\
 #{id} .cynefinBoundary{{stroke:{};stroke-width:{};stroke-dasharray:6 3;}}\
 #{id} .cynefinCliff{{stroke:{};stroke-width:{};}}\
 #{id} .cynefinConfusion{{stroke:{};stroke-width:1.5;stroke-dasharray:4 2;}}\

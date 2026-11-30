@@ -471,6 +471,39 @@ const CYNEFIN_FONT_BINDING_SOURCE: &str =
     "cynefin-beta\ntitle Cynefin\ncomplex\n\"Item\"\nclear --> complex : \"Transition\"\n";
 
 #[test]
+fn cynefin_base_dark_mode_infers_readable_ink_and_preserves_authored_colors() {
+    let source = format!(
+        "---\nconfig: {{theme: base, themeVariables: {{darkMode: true}}}}\n---\n{CYNEFIN_FONT_BINDING_SOURCE}"
+    );
+    let (_, svg) = parse_layout_and_render(&source, &LayoutOptions::default());
+    let stylesheet = cynefin_stylesheet(&svg);
+    for role in [
+        ".cynefinDomainLabel",
+        ".cynefinSubtitle",
+        ".cynefinItemText",
+        ".cynefinArrowLabel",
+        ".cynefinTitle",
+    ] {
+        let rule = cynefin_rule_body(&stylesheet, "cynefin-test", role);
+        assert!(rule.contains("fill:#0F172A;"), "{role} uses {rule}");
+    }
+
+    let source = format!(
+        "---\nconfig:\n  theme: base\n  themeVariables:\n    darkMode: true\n    cynefin: {{textColor: '#881155', labelColor: '#224488'}}\n---\n{CYNEFIN_FONT_BINDING_SOURCE}"
+    );
+    let (_, svg) = parse_layout_and_render(&source, &LayoutOptions::default());
+    let stylesheet = cynefin_stylesheet(&svg);
+    assert!(
+        cynefin_rule_body(&stylesheet, "cynefin-test", ".cynefinItemText")
+            .contains("fill:#881155;")
+    );
+    assert!(
+        cynefin_rule_body(&stylesheet, "cynefin-test", ".cynefinDomainLabel")
+            .contains("fill:#224488;")
+    );
+}
+
+#[test]
 fn cynefin_font_binding_retains_json_types_and_ignored_role_declarations() {
     for (value, direct, annotation, title, item_px) in [
         (serde_json::json!(24), "24px", "23px", "26px", 24.0),
