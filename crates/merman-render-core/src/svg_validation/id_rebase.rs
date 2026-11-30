@@ -50,6 +50,10 @@ impl SvgIdRebase {
 
         let projected_bytes = projected_rebased_xml_bytes(&svg, &ids, &self.prefix, &mut cadence)?;
         execution.checkpoint()?;
+        if !cadence.substituted {
+            // XML and CSS normalization can change the projected size without rebasing an ID.
+            return Ok(svg);
+        }
         let Some(projected_bytes) = projected_bytes else {
             return Err(execution
                 .meter
@@ -73,6 +77,7 @@ const CSS_NESTING_HARD_LIMIT: u8 = 64;
 struct RebaseCadence<'a> {
     execution: SvgValidation<'a>,
     iterations: usize,
+    substituted: bool,
 }
 
 impl<'a> RebaseCadence<'a> {
@@ -80,6 +85,7 @@ impl<'a> RebaseCadence<'a> {
         Self {
             execution,
             iterations: 0,
+            substituted: false,
         }
     }
 
@@ -696,6 +702,7 @@ fn write_sanitized_prefix<W: fmt::Write>(
     output: &mut W,
     cadence: &mut RebaseCadence<'_>,
 ) -> Result<()> {
+    cadence.substituted = true;
     for chunk in prefix.as_bytes().chunks(REBASE_PREFIX_CHECKPOINT_BYTES) {
         cadence.checkpoint()?;
         let chunk = std::str::from_utf8(chunk)
@@ -711,6 +718,7 @@ fn serialize_sanitized_prefix<W: fmt::Write>(
     cadence: &mut RebaseCadence<'_>,
     context: &'static str,
 ) -> Result<()> {
+    cadence.substituted = true;
     for chunk in prefix.as_bytes().chunks(REBASE_PREFIX_CHECKPOINT_BYTES) {
         cadence.checkpoint()?;
         let chunk = std::str::from_utf8(chunk)
@@ -1457,6 +1465,10 @@ mod tests {
                 r##"<svg><style>.edge{fill:url(#host)}</style></svg>"##,
                 "url(#diagram-host)",
             ),
+            (
+                r#"<svg><style>[id=host]{fill:red}</style></svg>"#,
+                "[id=diagram-host]",
+            ),
         ] {
             let output = scope
                 .apply(Cow::Borrowed(svg), SvgValidation::new(&meter))
@@ -1468,6 +1480,33 @@ mod tests {
             .apply(Cow::Borrowed(anchor), SvgValidation::new(&meter))
             .unwrap();
         assert!(matches!(output, Cow::Borrowed(value) if value == anchor));
+    }
+
+    #[test]
+    fn no_op_id_rebase_keeps_admitted_svg_with_a_stylesheet() {
+        let svg = r##"<svg><style>g > path{fill:#fff} a[href="#host"]{opacity:.5}</style><a href="#host"/></svg>"##;
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxSvgBytes, svg.len())
+            .unwrap();
+        let scope = SvgIdRebase::new("diagram");
+        for input in [Cow::Borrowed(svg), Cow::Owned(svg.to_owned())] {
+            let input_ptr = input.as_ptr();
+            let meter = OperationWorkMeter::new(policy);
+            let rebased = scope.apply(input, SvgValidation::new(&meter)).unwrap();
+            assert_eq!(rebased, svg);
+            assert_eq!(rebased.as_ptr(), input_ptr);
+        }
+    }
+
+    #[test]
+    fn id_rebase_checks_stylesheet_errors_without_substitutions() {
+        let svg = "<svg><style>g {fill: 'red\n}</style></svg>";
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        assert!(matches!(
+            SvgIdRebase::new("diagram").apply(Cow::Borrowed(svg), SvgValidation::new(&meter)),
+            Err(Error::SvgPostprocess { pass, message })
+                if pass == "rebase-svg-ids" && message.contains("invalid CSS token")
+        ));
     }
 
     #[test]
