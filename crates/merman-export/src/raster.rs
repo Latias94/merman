@@ -306,6 +306,8 @@ impl PreparedRaster {
     /// Allocates and encodes JPEG together with the exact resources and compositing evidence used.
     #[cfg(feature = "jpeg")]
     pub fn encode_jpeg_with_report(self) -> Result<(Vec<u8>, RasterExportReport)> {
+        const CHECKPOINT_CHUNK_BYTES: usize = 4 * 1024;
+
         let control = self.control.clone();
         #[cfg(feature = "native-fonts")]
         let font_context = self.font_context.clone();
@@ -327,8 +329,7 @@ impl PreparedRaster {
             export_checkpoint(control)?;
             let (w, h) = (pixmap.width(), pixmap.height());
             let rgba = pixmap.data();
-            // Preserve the per-pixel cancellation checkpoints from the staging pass.
-            for _ in rgba.as_chunks::<4>().0 {
+            for _ in rgba.chunks(CHECKPOINT_CHUNK_BYTES) {
                 export_checkpoint(control)?;
             }
 
