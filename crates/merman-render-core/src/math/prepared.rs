@@ -28,6 +28,8 @@ use crate::html::{HtmlOutputError, HtmlSanitizeSink};
 use crate::resources::{
     OperationWorkError, OperationWorkMeter, RenderResourcePolicy, RenderResourceProfile,
 };
+#[cfg(feature = "math")]
+use crate::text::trim_html_collapsible_ascii_whitespace;
 use crate::text::{TextMeasurer, TextMetrics, TextStyle, WrapMode};
 
 #[cfg(all(feature = "math", feature = "styled-html-labels"))]
@@ -482,12 +484,12 @@ fn classify_math_label(
         }
         if let Some(parsed) = super::parse_delimited_math_line(raw_line) {
             saw_math = true;
-            // The browser flex row gives no space to whitespace-only text between formulas.
-            all_lines_are_pure &= parsed.fragments[0].leading_text.trim().is_empty()
-                && parsed.trailing_text.trim().is_empty()
-                && parsed.fragments[1..].iter().all(|fragment| {
-                    crate::text::trim_html_collapsible_ascii_whitespace(fragment.leading_text)
-                        .is_empty()
+            // The flex row discards collapsible ASCII whitespace at formula boundaries.
+            // Nonbreaking spaces and other visible separators still need the prose plan.
+            all_lines_are_pure &= trim_html_collapsible_ascii_whitespace(parsed.trailing_text)
+                .is_empty()
+                && parsed.fragments.iter().all(|fragment| {
+                    trim_html_collapsible_ascii_whitespace(fragment.leading_text).is_empty()
                 });
             let mut segments =
                 Vec::with_capacity(parsed.fragments.len().saturating_mul(2).saturating_add(1));
@@ -504,7 +506,7 @@ fn classify_math_label(
             }
             mixed_lines.push(ClassifiedMathLine { segments });
         } else {
-            all_lines_are_pure &= raw_line.trim().is_empty();
+            all_lines_are_pure &= trim_html_collapsible_ascii_whitespace(raw_line).is_empty();
             mixed_lines.push(ClassifiedMathLine {
                 segments: (!raw_line.is_empty())
                     .then(|| ClassifiedMathSegment::Text(raw_line.to_owned()))
@@ -992,6 +994,32 @@ const FORMULA_ROW_OPEN: &str =
     r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;">"#;
 
 #[cfg(feature = "math")]
+fn append_blank_math_row(
+    browser_html: &mut String,
+    font_size_px: f64,
+    request: PrepareMathLabelRequest<'_>,
+    work_meter: &OperationWorkMeter,
+) -> Result<f64, OperationWorkError> {
+    let line_height_px = match request.shell {
+        MathLabelShell::Flowchart => crate::text::flowchart_html_line_height_px(font_size_px),
+        MathLabelShell::Sequence => crate::text::sequence_text_line_step_px(font_size_px),
+    };
+    const OPEN: &str = r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;height:"#;
+    const CLOSE: &str = r#"px;"></div>"#;
+    let line_height = format_number(line_height_px);
+    preflight_raw_math_output(
+        request,
+        work_meter,
+        browser_html
+            .len()
+            .saturating_add(OPEN.len() + CLOSE.len())
+            .saturating_add(line_height.len()),
+    )?;
+    let _ = write!(browser_html, "{OPEN}{line_height}{CLOSE}");
+    Ok(line_height_px)
+}
+
+#[cfg(feature = "math")]
 fn prepare_compiled_ratex_pure_html_label(
     lines: Vec<Vec<String>>,
     request: PrepareMathLabelRequest<'_>,
@@ -1009,27 +1037,10 @@ fn prepare_compiled_ratex_pure_html_label(
 
     for formulas in lines {
         if formulas.is_empty() {
-            let line_height_px = match request.shell {
-                MathLabelShell::Flowchart => {
-                    crate::text::flowchart_html_line_height_px(font_size_px)
-                }
-                MathLabelShell::Sequence => crate::text::sequence_text_line_step_px(font_size_px),
-            };
+            let line_height_px =
+                append_blank_math_row(&mut browser_html, font_size_px, request, work_meter)?;
             height_px += line_height_px;
             max_line_height_px = max_line_height_px.max(line_height_px);
-            let line_height = format_number(line_height_px);
-            let appended_bytes = r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;height:px;"></div>"#
-                .len()
-                .saturating_add(line_height.len());
-            preflight_raw_math_output(
-                request,
-                work_meter,
-                browser_html.len().saturating_add(appended_bytes),
-            )?;
-            let _ = write!(
-                &mut browser_html,
-                r#"<div style="display:flex;align-items:center;justify-content:center;white-space:nowrap;height:{line_height}px;"></div>"#,
-            );
             continue;
         }
 
@@ -1258,6 +1269,14 @@ fn prepare_compiled_ratex_mixed_html_label(
                     ClassifiedMathSegment::Formula(_) => None,
                 })
                 .collect::<String>();
+            if trim_html_collapsible_ascii_whitespace(&text).is_empty() {
+                let line_height_px =
+                    append_blank_math_row(&mut browser_html, font_size_px, request, work_meter)?;
+                height_px += line_height_px;
+                max_line_height_px = max_line_height_px.max(line_height_px);
+                line_count = line_count.saturating_add(1);
+                continue;
+            }
             #[cfg(feature = "styled-html-labels")]
             let mut native_prose = native_lines.as_ref().map(|_| Vec::new());
             let Some(metrics) = measure_compiled_mixed_prose(
@@ -1984,6 +2003,149 @@ mod tests {
         assert!(!artifact.browser_xhtml().contains("$$"));
         assert!(artifact.browser_xhtml().contains("color:#334155"));
         assert!(artifact.browser_xhtml().contains("rgba(255,0,0,1)"));
+    }
+
+    #[cfg(feature = "math")]
+    #[test]
+    fn compiled_mixed_math_preserves_explicit_blank_rows() {
+        let backend = ConfiguredMathBackend::compiled_ratex();
+        let config = test_presentation_config(serde_json::json!({ "securityLevel": "strict" }));
+        let style = TextStyle {
+            font_size: 20.0,
+            ..TextStyle::default()
+        };
+        let measurer = crate::text::DeterministicTextMeasurer::default();
+
+        for (shell, gap_height) in [
+            (MathLabelShell::Flowchart, 30.0),
+            (MathLabelShell::Sequence, 23.75),
+        ] {
+            let prepare = |text| {
+                let request = match shell {
+                    MathLabelShell::Flowchart => PrepareMathLabelRequest::flowchart(
+                        text,
+                        &config,
+                        &style,
+                        "#334155",
+                        None,
+                        WrapMode::HtmlLike,
+                    ),
+                    MathLabelShell::Sequence => {
+                        PrepareMathLabelRequest::sequence(text, &config, &style, "#334155")
+                    }
+                };
+                backend
+                    .prepare(request.with_text_measurer(&measurer), &meter())
+                    .unwrap()
+            };
+            let tight = prepare("Title<br/>$$x$$");
+            let tight = tight.prepared().unwrap();
+            for source in ["Title<br/><br/>$$x$$", "Title<br/> \t <br/>$$x$$"] {
+                let outcome = prepare(source);
+                let spaced = outcome.prepared().unwrap();
+                assert_eq!(spaced.metrics().line_count, 3);
+                assert_eq!(spaced.metrics().width, tight.metrics().width);
+                assert!(
+                    (spaced.metrics().height - tight.metrics().height - gap_height).abs() < 1e-8,
+                    "{shell:?} {source:?}: blank row must contribute {gap_height}px"
+                );
+                let document = roxmltree::Document::parse(spaced.browser_xhtml()).unwrap();
+                let gap_row = document
+                    .root_element()
+                    .children()
+                    .filter(roxmltree::Node::is_element)
+                    .nth(1)
+                    .unwrap();
+                assert!(
+                    gap_row
+                        .attribute("style")
+                        .unwrap()
+                        .contains(&format!("height:{gap_height}px"))
+                );
+                if cfg!(feature = "styled-html-labels") && shell == MathLabelShell::Flowchart {
+                    let formula_top = |label: &PreparedMathLabel| {
+                        let native = label.native_projection().unwrap();
+                        let doc = roxmltree::Document::parse(native.svg()).unwrap();
+                        doc.descendants()
+                            .find(|node| node.has_tag_name("svg"))
+                            .unwrap()
+                            .attribute("y")
+                            .unwrap()
+                            .parse::<f64>()
+                            .unwrap()
+                    };
+                    assert!((formula_top(spaced) - formula_top(tight) - gap_height).abs() < 1e-5);
+                }
+            }
+        }
+    }
+
+    #[cfg(all(feature = "math", feature = "styled-html-labels"))]
+    #[test]
+    fn compiled_flowchart_math_collapses_ascii_but_keeps_nonbreaking_spaces() {
+        let backend = ConfiguredMathBackend::compiled_ratex();
+        let config = test_presentation_config(serde_json::json!({ "securityLevel": "strict" }));
+        let style = TextStyle::default();
+        let measurer = crate::text::DeterministicTextMeasurer::default();
+        let prepare = |text| {
+            backend
+                .prepare(
+                    PrepareMathLabelRequest::flowchart(
+                        text,
+                        &config,
+                        &style,
+                        "#334155",
+                        None,
+                        WrapMode::HtmlLike,
+                    )
+                    .with_text_measurer(&measurer),
+                    &meter(),
+                )
+                .unwrap()
+        };
+        for (tight, ascii, literal, entity_source) in [
+            ("$$x$$", " \t$$x$$", "\u{a0}$$x$$", "&nbsp;$$x$$"),
+            ("$$x$$", "$$x$$ \t", "$$x$$\u{a0}", "$$x$$&nbsp;"),
+            (
+                "$$x$$$$y$$",
+                "$$x$$ \t $$y$$",
+                "$$x$$\u{a0}$$y$$",
+                "$$x$$&nbsp;$$y$$",
+            ),
+            (
+                "$$x$$and$$y$$",
+                "$$x$$ and $$y$$",
+                "$$x$$\u{a0}and\u{a0}$$y$$",
+                "$$x$$&nbsp;and&nbsp;$$y$$",
+            ),
+            (
+                "Value:$$x$$",
+                "Value: $$x$$",
+                "Value:\u{a0}$$x$$",
+                "Value:&nbsp;$$x$$",
+            ),
+        ] {
+            let tight = prepare(tight);
+            let tight_width = tight.prepared().unwrap().metrics().width;
+            let ascii = prepare(ascii);
+            assert_eq!(ascii.prepared().unwrap().metrics().width, tight_width);
+            let literal = prepare(literal);
+            let literal = literal.prepared().unwrap();
+            let entity = prepare(entity_source);
+            let entity = entity.prepared().unwrap();
+            assert!(
+                literal.metrics().width > tight_width,
+                "nonbreaking space lost its advance for {entity_source:?}",
+            );
+            assert_eq!(literal.metrics().width, entity.metrics().width);
+            assert!(
+                literal
+                    .native_projection()
+                    .unwrap()
+                    .svg()
+                    .contains('\u{a0}')
+            );
+        }
     }
 
     #[cfg(feature = "math")]
