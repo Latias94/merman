@@ -305,10 +305,7 @@ mod shoal {
             ctx.layout.route_contract.is_canonical_axis()
                 && ctx.recursive_clusters.is_empty()
                 && !ctx.layout.clusters.is_empty()
-                && !ctx
-                    .config
-                    .get_str("themeCSS")
-                    .is_some_and(|css| !css.trim().is_empty())
+                && ctx.theme_css.trim().is_empty()
                 && ![
                     "root",
                     "clusters",

@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use super::super::*;
 use crate::node_body::RoughBacking;
 use crate::shapes::FlowchartShape;
+use merman_render_core::config::DiagramLook;
 use merman_render_core::svg_output::timing::RenderTiming;
 use merman_render_core::theme_svg::edge_label_background::literal_fill;
 
@@ -35,7 +36,7 @@ pub(in crate::svg::render) struct FlowchartNodeRenderCommon<'a> {
 pub(in crate::svg::render) struct FlowchartNodeGeometry<'a> {
     pub node_id: &'a str,
     pub shape: &'a str,
-    pub look: &'a str,
+    look: &'a DiagramLook<'static>,
     pub layout_node: &'a merman_render_core::LayoutNode,
     pub canonical_axis: bool,
     pub node_classes: &'a [String],
@@ -58,10 +59,10 @@ pub(in crate::svg::render) struct FlowchartNodeGeometry<'a> {
 
 impl FlowchartNodeGeometry<'_> {
     pub(super) fn look_is_neo(&self) -> bool {
-        self.look == "neo"
+        self.look.is_neo()
     }
     pub(super) fn look_is_hand_drawn(&self) -> bool {
-        self.look == "handDrawn"
+        self.look.is_hand_drawn()
     }
     pub(super) fn label_metrics(
         &self,
@@ -151,13 +152,13 @@ pub fn render_flowchart_node(
     let tooltip = ctx.tooltips.get(node_id).map(|s| s.as_str()).unwrap_or("");
     let tooltip_enabled = !tooltip.trim().is_empty();
 
-    let look = ctx.compatibility.look.as_str();
+    let look = &ctx.compatibility.look;
     let node_dom_id = ctx.document_ids().node(node_id).ok_or_else(|| {
         merman_render_core::Error::InvalidModel {
             message: format!("missing prepared Flowchart DOM id for node `{node_id}`"),
         }
     })?;
-    let class_attr_base = if look == "handDrawn" {
+    let class_attr_base = if look.is_hand_drawn() {
         match resolved.class_attr_base {
             "node default" => "rough-node default",
             "node" => "rough-node",
@@ -202,7 +203,7 @@ pub fn render_flowchart_node(
             y,
             tooltip_enabled,
             tooltip,
-            look,
+            look: look.as_str(),
             color_slot: super::super::agentflow::container_color_slot(ctx, node_id),
             canonical_stadium: canonical_shape == Some(FlowchartShape::Stadium),
         },
@@ -236,7 +237,7 @@ pub fn render_flowchart_node(
                 None => (canonical_shape == Some(FlowchartShape::Text)
                     && native_fill_style.is_none()
                     && !prepared.has_structural_fill
-                    && ctx.config.get_str("themeCSS").is_none_or(str::is_empty))
+                    && ctx.theme_css.is_empty())
                 .then_some(Color::TRANSPARENT),
             },
             default_ink,
@@ -263,7 +264,7 @@ pub fn render_flowchart_node(
     );
 
     let suppress_look_filter =
-        ctx.native.is_some() && !compiled_styles.has_source_filter() && look == "neo";
+        ctx.native.is_some() && !compiled_styles.has_source_filter() && look.is_neo();
     let effect_filter_style = if suppress_look_filter {
         ";filter:none !important"
     } else {
@@ -356,7 +357,7 @@ fn prepare_node_geometry<'a>(
     Ok(FlowchartNodeGeometry {
         node_id,
         shape: resolved.shape,
-        look: ctx.compatibility.look.as_str(),
+        look: &ctx.compatibility.look,
         layout_node,
         canonical_axis: ctx.layout.route_contract.is_canonical_axis(),
         node_classes: resolved.node_classes,

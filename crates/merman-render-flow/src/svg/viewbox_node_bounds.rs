@@ -111,6 +111,7 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
     F: Fn(&str) -> Option<&'data str>,
 {
     let node_padding = ctx.node_padding;
+    let look_is_neo = ctx.effective_look_is_neo;
     // ViewBox estimation rebuilds RoughJS geometry but does not emit it. Keep that work on an
     // isolated stream so it cannot advance the operation-owned stream used by actual SVG nodes.
     let bounds_randomness = ctx.hand_drawn_seed.isolated_copy();
@@ -198,8 +199,7 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                         label_w,
                         layout_node_label_size_or_zero(ctx, n).1,
                         node_padding,
-                        merman_render_core::config::mermaid_config_diagram_look(ctx.config)
-                            .is_neo(),
+                        look_is_neo,
                     );
                     left_hw = geometry.width / 2.0;
                     right_hw = (n.width - left_hw).max(0.0);
@@ -210,9 +210,6 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                 // RoughJS path bbox. Rebuild that bbox directly.
                 if matches!(shape, "doc" | "document") {
                     let (label_w, label_h) = layout_node_label_size_or_zero(ctx, n);
-                    let look_is_neo =
-                        merman_render_core::config::mermaid_config_diagram_look(ctx.config)
-                            .is_neo();
                     let padding_x = if look_is_neo { 16.0 } else { node_padding };
                     let padding_y = if look_is_neo { 12.0 } else { node_padding };
                     let w = (label_w + 2.0 * padding_x).max(0.0);
@@ -251,9 +248,6 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                 // while the rendered root bbox comes from the original label-box path.
                 if matches!(shape, "lin-doc" | "lined-document") {
                     let (label_w, label_h) = layout_node_label_size_or_zero(ctx, n);
-                    let look_is_neo =
-                        merman_render_core::config::mermaid_config_diagram_look(ctx.config)
-                            .is_neo();
                     let padding_x = if look_is_neo { 16.0 } else { node_padding };
                     let padding_y = if look_is_neo { 12.0 } else { node_padding };
                     let w = (label_w + 2.0 * padding_x).max(0.0);
@@ -378,8 +372,7 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                         metrics.width,
                         metrics.height,
                         node_padding,
-                        merman_render_core::config::mermaid_config_diagram_look(ctx.config)
-                            .is_neo(),
+                        look_is_neo,
                         paint,
                     );
                     // Root getBBox includes the separately translated label,
@@ -453,8 +446,7 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                         label_w,
                         label_h,
                         node_padding,
-                        merman_render_core::config::mermaid_config_diagram_look(ctx.config)
-                            .is_neo(),
+                        look_is_neo,
                     );
                     let outer = merman_render_core::rough_svg::closed_path_d_from_points(
                         &geometry.outer_points,
@@ -500,8 +492,7 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                         label_w,
                         label_h,
                         node_padding,
-                        merman_render_core::config::mermaid_config_diagram_look(ctx.config)
-                            .is_neo(),
+                        look_is_neo,
                     );
                     let points = geometry.points;
 
@@ -520,9 +511,6 @@ pub(in crate::svg) fn include_flowchart_node_rendered_bounds<'data, F>(
                 if matches!(shape, "notch-pent" | "loop-limit" | "notched-pentagon") {
                     let label_w = n.label_width.unwrap_or(0.0);
                     let label_h = n.label_height.unwrap_or(0.0);
-                    let look_is_neo =
-                        merman_render_core::config::mermaid_config_diagram_look(ctx.config)
-                            .is_neo();
                     let padding_x = if look_is_neo { 16.0 } else { node_padding };
                     let padding_y = if look_is_neo { 12.0 } else { node_padding };
                     let w = label_w + 2.0 * padding_x;

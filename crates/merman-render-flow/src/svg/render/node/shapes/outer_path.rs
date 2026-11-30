@@ -39,7 +39,7 @@ impl OuterPathShape {
                     metrics.width,
                     metrics.height,
                     padding,
-                    merman_render_core::config::mermaid_config_diagram_look(ctx.config).is_neo(),
+                    ctx.effective_look_is_neo,
                 );
                 OuterPathBody::from_points(
                     &geometry.points,
@@ -51,7 +51,7 @@ impl OuterPathShape {
                     metrics.width,
                     metrics.height,
                     padding,
-                    merman_render_core::config::mermaid_config_diagram_look(ctx.config).is_neo(),
+                    ctx.effective_look_is_neo,
                 );
                 OuterPathBody::from_points(&geometry.points, OuterPathTranslation::None)
             }
