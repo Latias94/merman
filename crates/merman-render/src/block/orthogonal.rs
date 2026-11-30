@@ -1476,7 +1476,7 @@ fn span_obstacles(
             _ => None,
         })
         .collect();
-    let mut seen: HashMap<_, usize> = HashMap::with_capacity(count);
+    let mut seen: HashMap<_, usize> = work.try_hash_map(count)?;
     let mut obstacles: Vec<(Obstacle, bool)> = work.try_vec_with_capacity(count)?;
     for &wall in walls.iter().chain(markers) {
         let obstacle = wall.obstacle(node_outset);
@@ -1688,7 +1688,8 @@ pub(super) fn prepare(
     let node_wall_count = walls.len();
     work.charge_adapter(work.checked_mul(model.edges.len(), 2)?)?;
     let mut captions = work.try_filled(model.edges.len(), None)?;
-    let mut solved: Vec<_> = (0..model.edges.len()).map(|_| None).collect();
+    let mut solved = work.try_vec_with_capacity(model.edges.len())?;
+    solved.resize_with(model.edges.len(), || None);
     let mut reserved = Reservations::default();
     facing::place(
         &placements,
@@ -1711,7 +1712,10 @@ pub(super) fn prepare(
         (margin, route_style),
         &mut work,
     )?;
-    let mut placed_loops = HashSet::with_capacity(loop_plans.len());
+    let mut placed_loops = HashSet::new();
+    placed_loops
+        .try_reserve(loop_plans.len())
+        .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
     for (placement, plan) in &loop_plans {
         work.charge_adapter(1)?;
         placed_loops.insert(placement.occurrence);
@@ -2247,7 +2251,8 @@ pub(super) fn prepare(
         None
     };
     work.charge_adapter(solved.len())?;
-    let mut routes: Vec<_> = (0..model.edges.len()).map(|_| None).collect();
+    let mut routes = work.try_vec_with_capacity(model.edges.len())?;
+    routes.resize_with(model.edges.len(), || None);
     let mut updates = Vec::new();
     let mut scratch = route_paint::RoutePaintScratch::default();
     let mut paint_declined = false;

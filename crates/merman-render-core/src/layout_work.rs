@@ -138,6 +138,21 @@ impl OperationLayoutWorkControl {
         Ok(values)
     }
 
+    /// Reserves a table for already admitted adapter rows.
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn try_hash_map<K, V, S>(&self, len: usize) -> Result<std::collections::HashMap<K, V, S>>
+    where
+        K: Eq + std::hash::Hash,
+        S: std::hash::BuildHasher + Default,
+    {
+        self.checkpoint()?;
+        let mut map = std::collections::HashMap::with_hasher(S::default());
+        map.try_reserve(len)
+            .map_err(|_| self.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+        Ok(map)
+    }
+
     #[cfg(feature = "layout-shoal")]
     pub fn map_shoal_error(&self, error: merman_layout_shoal::LayoutError) -> Error {
         use merman_layout_shoal::{LayoutError, WorkError};
@@ -422,6 +437,10 @@ mod shoal_tests {
         ));
         assert!(matches!(
             work.try_vec_with_capacity::<u64>(usize::MAX),
+            Err(Error::LayoutAllocationFailed { backend: "shoal" })
+        ));
+        assert!(matches!(
+            work.try_hash_map::<u64, u64, std::hash::RandomState>(usize::MAX),
             Err(Error::LayoutAllocationFailed { backend: "shoal" })
         ));
         assert_eq!(meter.used(), 0);

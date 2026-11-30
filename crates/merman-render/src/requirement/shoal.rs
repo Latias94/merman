@@ -18,7 +18,7 @@ use merman_render_graph::requirement::{
     measure_requirement, measure_requirement_relationship, missing_relationship_node,
     relationship_node_index, requirement_layout_node,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 pub(super) fn layout(
     model: &RequirementDiagramModel,
@@ -183,7 +183,7 @@ pub(super) fn layout(
     )?;
     canonical_routes.placement = placement;
     let mut layout_nodes = work.try_vec_with_capacity(nodes.len())?;
-    let mut prepared_nodes = HashMap::with_capacity(nodes.len());
+    let mut prepared_nodes = work.try_hash_map(nodes.len())?;
     for ((id, measured), rect) in nodes.into_iter().zip(solved.nodes) {
         work.charge_adapter(id.len())?;
         layout_nodes.push(requirement_layout_node(id.as_ref().to_owned(), rect));
@@ -191,7 +191,10 @@ pub(super) fn layout(
     }
 
     let mut layout_edges = work.try_vec_with_capacity(measured_edges.len())?;
-    let mut prepared_edges = RequirementEdgeLabels::with_capacity(measured_edges.len());
+    let mut prepared_edges = RequirementEdgeLabels::new();
+    prepared_edges
+        .try_reserve(measured_edges.len())
+        .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
     for (measured, edge) in measured_edges.into_iter().zip(solved.edges) {
         let identity = measured.identity();
         work.charge_adapter(work.checked_add(edge.points.len(), identity.name.len())?)?;
@@ -201,18 +204,12 @@ pub(super) fn layout(
             label.height = measured.label_size.height;
             label
         });
-        layout_edges.push(
-            identity.layout_edge(
-                edge.points
-                    .into_iter()
-                    .map(|point| LayoutPoint {
-                        x: point.x,
-                        y: point.y,
-                    })
-                    .collect(),
-                label,
-            ),
-        );
+        let mut points = work.try_vec_with_capacity(edge.points.len())?;
+        points.extend(edge.points.into_iter().map(|point| LayoutPoint {
+            x: point.x,
+            y: point.y,
+        }));
+        layout_edges.push(identity.layout_edge(points, label));
         prepared_edges.insert(identity.into_owned(), measured.plan);
     }
 

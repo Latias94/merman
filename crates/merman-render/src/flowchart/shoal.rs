@@ -222,10 +222,8 @@ fn measure(
         groups: Vec::new(),
         edges: Vec::new(),
     };
-    let mut endpoints = FxHashMap::with_capacity_and_hasher(
-        work.checked_add(view.nodes.len(), view.subgraphs.len())?,
-        Default::default(),
-    );
+    let mut endpoints =
+        work.try_hash_map(work.checked_add(view.nodes.len(), view.subgraphs.len())?)?;
     let groups = groups::measure(view, measurement, config, &mut graph, &mut endpoints, work)?;
     let mut bindings = FlowchartBindings {
         nodes: work.try_vec_with_capacity(view.nodes.len())?,
@@ -451,7 +449,7 @@ impl FlowchartBindings {
                     if faces[index].as_ref().is_some_and(|face| face.stadium) {
                         if stadium_ports.is_empty() {
                             work.charge_adapter(faces.len())?;
-                            stadium_ports.resize(faces.len(), [(0usize, 0.0_f64); 2]);
+                            stadium_ports = work.try_filled(faces.len(), [(0usize, 0.0_f64); 2])?;
                         }
                         let (degree, width) = &mut stadium_ports[index][role];
                         *degree += 1;
@@ -681,11 +679,15 @@ impl FlowchartBindings {
         for (&key, route) in self.edge_keys.iter().zip(solved.edges) {
             work.charge_adapter(route.points.len())?;
             label_count += usize::from(route.label.is_some());
-            let (points, knots) = route
-                .points
-                .into_iter()
-                .map(|p| (LayoutPoint { x: p.x, y: p.y }, (p.axis, p.kind)))
-                .unzip();
+            let mut points = work.try_vec_with_capacity(route.points.len())?;
+            let mut knots = work.try_vec_with_capacity(route.points.len())?;
+            for point in route.points {
+                points.push(LayoutPoint {
+                    x: point.x,
+                    y: point.y,
+                });
+                knots.push((point.axis, point.kind));
+            }
             let index = key.semantic_index();
             routes[index] = Some(RouteTopology {
                 endpoints: (route.source, route.target),

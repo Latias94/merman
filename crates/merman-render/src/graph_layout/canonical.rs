@@ -187,8 +187,8 @@ impl CanonicalRoutes {
             ));
         }
         work.charge_adapter(work.checked_add(edge_ids.len(), solved.border_stitches.len())?)?;
-        let mut paths = FxHashMap::with_capacity_and_hasher(edge_ids.len(), Default::default());
-        let mut stitch_contacts = Vec::with_capacity(solved.border_stitches.len());
+        let mut paths = work.try_hash_map(edge_ids.len())?;
+        let mut stitch_contacts = work.try_vec_with_capacity(solved.border_stitches.len())?;
         let ObstacleInventory {
             mut obstacles,
             #[cfg(any(
@@ -242,7 +242,11 @@ impl CanonicalRoutes {
                 markers: (measured.start_marker, measured.end_marker),
                 label_bounds: edge.label.as_ref().map(label_bounds),
                 has_terminal_labels: edge.start_label.is_some() || edge.end_label.is_some(),
-                knots: edge.points.iter().map(|p| (p.axis, p.kind)).collect(),
+                knots: {
+                    let mut knots = work.try_vec_with_capacity(edge.points.len())?;
+                    knots.extend(edge.points.iter().map(|p| (p.axis, p.kind)));
+                    knots
+                },
                 stitches: start_stitch..next_stitch,
                 corridor_clearance: if (from, to) == (*first, *last) {
                     edge.corridor_clearance
@@ -272,10 +276,12 @@ impl CanonicalRoutes {
             .checked_ilog2()
             .map_or(0, |levels| levels as usize + 1);
         work.charge_adapter(work.checked_mul(obstacles.len(), levels)?)?;
+        let mut stitches = work.try_vec_with_capacity(solved.border_stitches.len())?;
+        stitches.extend_from_slice(&solved.border_stitches);
         Ok(Self {
             placement: Default::default(),
             paths,
-            stitches: solved.border_stitches.clone(),
+            stitches,
             stitch_contacts,
             clearance: AxisClearance::new(obstacles),
             #[cfg(any(

@@ -176,7 +176,7 @@ fn measure<'a>(
         groups: work.try_vec_with_capacity(group_count)?,
         edges: work.try_vec_with_capacity(edge_count)?,
     };
-    let mut endpoints = FxHashMap::with_capacity_and_hasher(endpoint_count, Default::default());
+    let mut endpoints: FxHashMap<_, _> = work.try_hash_map(endpoint_count)?;
     let mut groups = work.try_vec_with_capacity(group_count)?;
     groups.extend(model.subgraphs.iter().rev());
     for (ordinal, subgraph) in groups.iter().enumerate() {
@@ -222,7 +222,7 @@ fn measure<'a>(
 
     let mut entity_ids = work.try_vec_with_capacity(entity_count)?;
     let mut profiles = work.try_vec_with_capacity(entity_count)?;
-    let mut entity_by_name = FxHashMap::with_capacity_and_hasher(entity_count, Default::default());
+    let mut entity_by_name: FxHashMap<_, _> = work.try_hash_map(entity_count)?;
     let (face, perpendicular) = match settings.direction {
         Direction::Down | Direction::Up => (Side::Top, Side::Left),
         Direction::Right | Direction::Left => (Side::Left, Side::Top),
@@ -604,20 +604,18 @@ fn project(
         work.charge_adapter(
             work.checked_add(edge.points.len(), work.checked_add(from.len(), to.len())?)?,
         )?;
+        let mut points = work.try_vec_with_capacity(edge.points.len())?;
+        points.extend(edge.points.into_iter().map(|point| LayoutPoint {
+            x: point.x,
+            y: point.y,
+        }));
         edges.push(LayoutEdge {
             id,
             from: from.to_owned(),
             to: to.to_owned(),
             from_cluster: matches!(measured.source, Endpoint::Group(_)).then(|| from.to_owned()),
             to_cluster: matches!(measured.target, Endpoint::Group(_)).then(|| to.to_owned()),
-            points: edge
-                .points
-                .into_iter()
-                .map(|point| LayoutPoint {
-                    x: point.x,
-                    y: point.y,
-                })
-                .collect(),
+            points,
             label: edge.label,
             start_label_left: None,
             start_label_right: None,

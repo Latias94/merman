@@ -80,9 +80,13 @@ pub(super) fn measure<'a>(
     endpoints: &mut FxHashMap<&'a str, Endpoint>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<GroupBindings<'a>> {
-    work.charge_adapter(view.subgraphs.len())?;
-    let mut seen = HashSet::with_capacity(view.subgraphs.len());
-    let mut declarations = Vec::with_capacity(view.subgraphs.len());
+    let count = view.subgraphs.len();
+    work.charge_adapter(count)?;
+    let mut seen = HashSet::new();
+    seen.try_reserve(count)
+        .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+    let mut declarations = work.try_vec_with_capacity(count)?;
+    graph.groups = work.try_vec_with_capacity(count)?;
     let mut collapsed = Vec::new();
     let mut parents = FxHashMap::default();
     let settings = &measurement.settings;
@@ -99,6 +103,9 @@ pub(super) fn measure<'a>(
             continue;
         }
         if view.is_subgraph_collapsed(&group.id) {
+            collapsed.try_reserve(1).map_err(|_| {
+                work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+            })?;
             collapsed.push(ordinal);
             continue;
         }
@@ -150,6 +157,11 @@ pub(super) fn measure<'a>(
     for (member, parent) in view.visible_memberships() {
         work.charge_adapter(1)?;
         if let Some(Endpoint::Group(id)) = endpoints.get(parent) {
+            if parents.len() == parents.capacity() && !parents.contains_key(member) {
+                parents.try_reserve(1).map_err(|_| {
+                    work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+                })?;
+            }
             parents.insert(member, *id);
         }
     }

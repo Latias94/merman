@@ -144,7 +144,7 @@ fn measure<'a>(
     let index = |index: usize, work: &OperationLayoutWorkControl| {
         u32::try_from(index).map_err(|_| Error::from(work.record_arithmetic_overflow()))
     };
-    let mut endpoints = FxHashMap::with_capacity_and_hasher(model.nodes.len(), Default::default());
+    let mut endpoints: FxHashMap<_, _> = work.try_hash_map(model.nodes.len())?;
     let mut leaves = Vec::new();
     let mut groups = Vec::new();
     for (sequence, node) in model.nodes.iter().enumerate() {

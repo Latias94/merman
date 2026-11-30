@@ -188,8 +188,7 @@ fn measure(
     };
     let mut node_slots = Vec::new();
     let mut group_slots = Vec::new();
-    let mut endpoints =
-        FxHashMap::with_capacity_and_hasher(working.nodes.len(), Default::default());
+    let mut endpoints: FxHashMap<_, _> = work.try_hash_map(working.nodes.len())?;
     for (slot, node) in working.nodes.values().enumerate() {
         let endpoint = match node.kind {
             WorkingNodeKind::Content => {
