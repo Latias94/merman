@@ -11,6 +11,8 @@ use crate::error::CliError;
 use crate::input::InputLimit;
 #[cfg(feature = "markdown")]
 use crate::invocation::ResolvedBatchRender;
+#[cfg(feature = "native-fonts")]
+use crate::invocation::ResolvedFontContext;
 #[cfg(feature = "svg")]
 use crate::invocation::ResolvedMmdcRender;
 use crate::invocation::{
@@ -412,17 +414,6 @@ fn prepare_single(
             viewport,
             report,
         } => {
-            #[cfg(all(feature = "native-fonts", feature = "svg"))]
-            if !common.render.fonts.sources.is_empty()
-                || common.render.fonts.measurement.is_some()
-                || common.render.fonts.system.is_some()
-                || common.render.fonts.max_bytes.is_some()
-                || common.render.fonts.max_measurements.is_some()
-            {
-                return Err(CliError::InvalidInput(
-                    "native font options require SVG, PNG, JPEG, or PDF output".to_string(),
-                ));
-            }
             let mut resources = common.resources.ascii_policy();
             for (id, value) in legacy_resources.explicit_overrides() {
                 if resources.explicit_override(id).is_some() {
@@ -591,30 +582,20 @@ pub(crate) fn prepare_graphical_output(
         ),
     };
     #[cfg(feature = "native-fonts")]
-    let font_context = if raw_svg {
-        None
-    } else {
-        let svg_output = matches!(&output, PreparedGraphicalOutput::Svg);
-        let context = prepare_font_context(
-            &common.render.fonts,
-            &common.cwd,
-            common.resources.profile(),
-            svg_output,
-            control,
-        )?;
-        if common.render.fonts.max_bytes.is_some() && context.is_none() && !svg_output {
-            return Err(CliError::InvalidInput(
-                "--font-max-bytes requires a native font context for encoded output. Use --font-system on or --font-file PATH and omit --font-measurement deterministic.".to_owned(),
-            ));
-        }
-        context
-    };
-    #[cfg(feature = "native-fonts")]
-    if font_context.is_some() && css.as_ref().is_some_and(|css| !css.trim().is_empty()) {
-        return Err(CliError::InvalidInput(
-            "native text measurement does not support --css-file (post-layout styling); configure typography through Mermaid configuration, or use --font-measurement deterministic without font sources".to_string(),
-        ));
-    }
+    let font_context =
+        if let ResolvedFontContext::Mermaid { use_system } = common.render.font_context {
+            let fonts = &common.render.fonts;
+            let options =
+                native_font_options(fonts, &common.cwd, common.resources.profile(), use_system);
+            Some(load_cli_font_context(
+                options,
+                fonts.system,
+                &fonts.sources,
+                control,
+            )?)
+        } else {
+            None
+        };
     let pipeline = svg_output_pipeline(pipeline_kind, output_background.as_deref(), css.as_deref());
     let pipeline = if !mmdc_compat && !raw_svg && !matches!(&output, PreparedGraphicalOutput::Svg) {
         pipeline.with_generation(merman::svg::SvgGeneration::Static)
@@ -643,11 +624,15 @@ pub(crate) fn prepare_graphical_output(
             PreparedGraphicalSource::RawSvg(Box::new(PreparedRawSvg {
                 environment: RenderEnvironment::deterministic()
                     .with_resource_policy(common.resources.render_policy()),
-                fonts: PreparedRawSvgFonts::from_args(
-                    &common.render.fonts,
-                    &common.cwd,
-                    common.resources.profile(),
-                )?,
+                fonts: match common.render.font_context {
+                    ResolvedFontContext::RawSvg { use_system } => Some(PreparedRawSvgFonts::new(
+                        &common.render.fonts,
+                        &common.cwd,
+                        common.resources.profile(),
+                        use_system,
+                    )),
+                    _ => None,
+                },
             }))
         }
         #[cfg(not(any(feature = "png", feature = "jpeg", feature = "pdf")))]
@@ -750,40 +735,17 @@ pub(crate) fn prepare_rustdoc_renderers(
 
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 impl PreparedRawSvgFonts {
-    fn from_args(
+    fn new(
         args: &crate::cli::FontCliArgs,
         cwd: &Path,
         profile: ResourceProfile,
-    ) -> Result<Option<Self>, CliError> {
-        use crate::cli::FontSystemKind;
-
-        if args.max_measurements.is_some() {
-            return Err(CliError::InvalidInput(
-                "--font-max-measurements requires native Mermaid text measurement; raw SVG is not relaid out".to_owned(),
-            ));
-        }
-        if args.measurement.is_some() {
-            return Err(CliError::InvalidInput(
-                "--font-measurement is only supported for Mermaid input; raw SVG is not relaid out"
-                    .to_owned(),
-            ));
-        }
-        let explicit = !args.sources.is_empty();
-        if !explicit
-            && args.system.is_none()
-            && args.max_bytes.is_none()
-            && !cfg!(feature = "system-fonts")
-        {
-            return Ok(None);
-        }
-        let use_system = args
-            .system
-            .map_or(!explicit, |mode| mode != FontSystemKind::Off);
-        Ok(Some(Self {
+        use_system: bool,
+    ) -> Self {
+        Self {
             options: native_font_options(args, cwd, profile, use_system),
             system: args.system,
             sources: args.sources.clone(),
-        }))
+        }
     }
 
     pub(super) fn prepare_export<T>(
@@ -813,74 +775,6 @@ impl PreparedRawSvgFonts {
             other => merman::RenderError::from(other).into(),
         })
     }
-}
-
-#[cfg(feature = "native-fonts")]
-fn prepare_font_context(
-    args: &crate::cli::FontCliArgs,
-    cwd: &Path,
-    profile: ResourceProfile,
-    svg_output: bool,
-    control: &OperationControl,
-) -> Result<Option<merman::svg::export::NativeFontContext>, CliError> {
-    use crate::cli::{FontMeasurementKind, FontSystemKind};
-
-    let explicit = !args.sources.is_empty();
-    let requested_system = args.system.filter(|kind| *kind != FontSystemKind::Off);
-    let native_requested = args.measurement == Some(FontMeasurementKind::Native)
-        || (!svg_output && args.measurement.is_none() && cfg!(feature = "system-fonts"));
-    if args.max_measurements.is_some()
-        && (args.measurement == Some(FontMeasurementKind::Deterministic)
-            || !(explicit || native_requested || requested_system.is_some()))
-    {
-        return Err(CliError::InvalidInput(
-            "--font-max-measurements requires native text measurement; provide --font-file or --font-dir, or select --font-measurement native".to_owned(),
-        ));
-    }
-    if explicit && args.measurement == Some(FontMeasurementKind::Deterministic) {
-        return Err(CliError::InvalidInput(
-            "explicit fonts cannot be combined with --font-measurement deterministic for Mermaid input".to_string(),
-        ));
-    }
-    if args.measurement == Some(FontMeasurementKind::Deterministic) {
-        if let Some(kind) = requested_system {
-            return Err(CliError::InvalidInput(format!(
-                "--font-system {} conflicts with --font-measurement deterministic; omit --font-system to retain the compatibility measurement path",
-                kind.name(),
-            )));
-        }
-        if !svg_output && args.system == Some(FontSystemKind::Off) {
-            return Err(CliError::InvalidInput(
-                "--font-system off requires explicit fonts for encoded output; provide --font-file or --font-dir".to_string(),
-            ));
-        }
-        return Ok(None);
-    }
-    let use_system = requested_system.is_some()
-        || (!explicit
-            && native_requested
-            && args.system != Some(FontSystemKind::Off)
-            && cfg!(feature = "system-fonts"));
-    if use_system && !cfg!(feature = "system-fonts") {
-        return Err(CliError::InvalidInput(
-            "missing capability: system-fonts; this CLI build cannot discover system fonts; provide --font-file or --font-dir".to_string(),
-        ));
-    }
-    if !explicit && !use_system {
-        if args.system == Some(FontSystemKind::Off) && (!svg_output || native_requested) {
-            return Err(CliError::InvalidInput(
-                "--font-system off leaves no fonts for native measurement or encoded painting; provide --font-file or --font-dir, or use --font-measurement deterministic for Mermaid SVG output".to_string(),
-            ));
-        }
-        if native_requested {
-            return Err(CliError::InvalidInput(
-                "missing capability: system-fonts; --font-measurement native requires --font-file or --font-dir in this CLI build".to_string(),
-            ));
-        }
-        return Ok(None);
-    }
-    let options = native_font_options(args, cwd, profile, use_system);
-    load_cli_font_context(options, args.system, &args.sources, control).map(Some)
 }
 
 #[cfg(feature = "native-fonts")]
@@ -1020,6 +914,8 @@ fn prepare_rustdoc_renderer(
             measurement: Some(crate::cli::FontMeasurementKind::Deterministic),
             ..Default::default()
         },
+        #[cfg(feature = "native-fonts")]
+        font_context: ResolvedFontContext::None,
         #[cfg(feature = "math")]
         math_renderer: Some(crate::cli::MathRendererKind::Ratex),
         #[cfg(not(feature = "math"))]
@@ -1119,8 +1015,9 @@ fn render_input_limit(raw_svg: bool, resources: &ResolvedResourcePolicy) -> Inpu
 
 #[cfg(all(test, feature = "native-fonts"))]
 mod font_policy_tests {
-    use super::{ResourceProfile, native_font_options, prepare_font_context};
-    use crate::cli::{FontCliArgs, FontMeasurementKind, FontSystemKind};
+    use super::{ResourceProfile, native_font_options};
+    use crate::cli::{FontCliArgs, FontMeasurementKind, FontSystemKind, RenderFormat};
+    use crate::invocation::{ResolvedFontContext, resolve_mermaid_font_context};
 
     #[cfg(feature = "platform-system-font-query")]
     #[test]
@@ -1154,18 +1051,10 @@ mod font_policy_tests {
                 ..Default::default()
             },
         ];
-        let cwd = std::env::current_dir().unwrap();
         for policy in policies {
-            let context = prepare_font_context(
-                &policy,
-                &cwd,
-                ResourceProfile::TrustedNative,
-                true,
-                &merman::OperationControl::new(),
-            )
-            .unwrap();
+            let context = resolve_mermaid_font_context(&policy, RenderFormat::Svg, None).unwrap();
             assert!(
-                context.is_none(),
+                matches!(context, ResolvedFontContext::None),
                 "deterministic layout must not acquire fonts"
             );
         }
@@ -1201,7 +1090,7 @@ mod font_policy_tests {
         use merman::svg::export::ExportError;
         use std::{path::Path, process::ExitCode, time::Duration};
 
-        let fonts = PreparedRawSvgFonts::from_args(
+        let fonts = PreparedRawSvgFonts::new(
             &FontCliArgs {
                 sources: vec![FontSource::File("unused.ttf".into())],
                 system: Some(FontSystemKind::Off),
@@ -1209,9 +1098,8 @@ mod font_policy_tests {
             },
             Path::new("."),
             ResourceProfile::TrustedNative,
-        )
-        .unwrap()
-        .expect("explicit font requires a loader");
+            false,
+        );
         let load_error = |control: &OperationControl| {
             fonts
                 .prepare_export(|load| load(true, control).map(drop).map_err(ExportError::from))

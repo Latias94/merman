@@ -317,9 +317,10 @@ bounds matter. The [saved measurements](../../docs/performance/cli_font_runtime_
 record this particular probe.
 
 `fontFamily` selects among available faces; it does not supply a font file or
-change the output's measurement policy. Custom `--css-file` and `themeCSS` remain
-incompatible with native Mermaid measurement because they can change typography
-after layout. For encoded output that needs the previous CSS behavior, explicitly
+change the output's measurement policy. `--css-file` is incompatible with native
+Mermaid measurement even when the named file is empty. The CLI rejects this option
+before opening the input or CSS file. Nonempty `themeCSS` is also incompatible:
+post-layout CSS can change typography. For encoded output that needs CSS, explicitly
 select `--font-measurement deterministic` without font sources; existing CSS
 security admission still applies.
 

@@ -939,14 +939,14 @@ impl FontSystemKind {
 }
 
 #[cfg(feature = "native-fonts")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FontSource {
     File(PathBuf),
     Directory(PathBuf),
 }
 
 #[cfg(feature = "native-fonts")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FontCliArgs {
     pub(crate) sources: Vec<FontSource>,
     pub(crate) measurement: Option<FontMeasurementKind>,
@@ -1674,7 +1674,7 @@ pub(crate) struct NativeIconCliArgs {
 }
 
 #[cfg(feature = "ascii")]
-#[derive(Debug, Clone, ClapArgs, Default)]
+#[derive(Debug, Clone, ClapArgs, Default, PartialEq, Eq)]
 pub(crate) struct TextOutputCliArgs {
     /// Mirror sequence participants below lifelines for ASCII/Unicode output.
     #[arg(
@@ -1872,28 +1872,28 @@ pub(crate) struct TextOutputCliArgs {
 }
 
 #[cfg(feature = "ascii")]
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum TextCharset {
     Ascii,
     Unicode,
 }
 
 #[cfg(feature = "ascii")]
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum TextWidthProfile {
     Unicode,
     Cjk,
 }
 
 #[cfg(feature = "ascii")]
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum TextDirection {
     LeftRight,
     TopDown,
 }
 
 #[cfg(feature = "ascii")]
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum TextOverflowPolicy {
     #[default]
     Allow,
@@ -1902,7 +1902,7 @@ pub(crate) enum TextOverflowPolicy {
 }
 
 #[cfg(feature = "ascii")]
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum TextLayoutProfile {
     #[default]
     Canonical,
@@ -1912,7 +1912,7 @@ pub(crate) enum TextLayoutProfile {
 }
 
 #[cfg(feature = "ascii")]
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum TextGraphPresentation {
     #[default]
     Strict,
@@ -1920,7 +1920,7 @@ pub(crate) enum TextGraphPresentation {
 }
 
 #[cfg(feature = "ascii")]
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum TextGraphRoutingSpace {
     #[default]
     Expand,

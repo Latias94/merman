@@ -467,12 +467,28 @@ pub(crate) struct ResolvedRenderOptions {
     pub(crate) preview_frame_out: Option<PathBuf>,
     #[cfg(feature = "native-fonts")]
     pub(crate) fonts: crate::cli::FontCliArgs,
+    #[cfg(feature = "native-fonts")]
+    pub(crate) font_context: ResolvedFontContext,
     pub(crate) math_renderer: Option<crate::cli::MathRendererKind>,
     pub(crate) adaptation: merman::svg::LayoutAdaptation,
     pub(crate) container_width: Option<f64>,
     pub(crate) container_height: Option<f64>,
     pub(crate) svg_id: Option<String>,
     pub(crate) hand_drawn_seed: Option<u64>,
+}
+
+#[cfg(feature = "native-fonts")]
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) enum ResolvedFontContext {
+    #[default]
+    None,
+    Mermaid {
+        use_system: bool,
+    },
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    RawSvg {
+        use_system: bool,
+    },
 }
 
 #[cfg(feature = "icons")]
@@ -627,7 +643,11 @@ fn normalize_layout(args: LayoutArgs, facts: &InvocationFacts) -> Result<Resolve
         snapshot: args.snapshot,
         operation_timeout: args.operation.timeout_ms.map(Duration::from_millis),
         parse: resolve_parse_options(args.parse.source, args.parse.theme, runtime_policy),
-        render: resolve_render_options(args.render.into_render_args()),
+        render: resolve_render_options(
+            args.render.into_render_args(),
+            #[cfg(feature = "native-fonts")]
+            ResolvedFontContext::None,
+        ),
         resources: resolve_resource_policy(args.resources)?,
     })
 }
@@ -897,12 +917,24 @@ fn normalize_render(
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     validate_binary_stdout(format, &destination, facts)?;
     let output = resolved_native_output(format, destination, &args.options, facts)?;
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    let raw_svg = input_kind == RenderInputKind::Svg;
+    #[cfg(feature = "native-fonts")]
+    let font_context = resolve_render_font_context(
+        &args.options.graphical.render.fonts,
+        format,
+        args.options.graphical.css_file.as_deref(),
+        #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+        raw_svg,
+    )?;
     let common = resolve_native_common(
         args.options.graphical,
         args.operation,
         runtime_policy,
         resources,
         working_directory(facts)?,
+        #[cfg(feature = "native-fonts")]
+        font_context,
     )?;
     #[cfg(all(
         feature = "svg",
@@ -1003,12 +1035,20 @@ fn normalize_batch(
     )?;
     #[cfg(feature = "parallel-markdown")]
     let jobs = resolve_parallel_jobs(args.jobs, &resources)?;
+    #[cfg(feature = "native-fonts")]
+    let font_context = resolve_mermaid_font_context(
+        &args.options.graphical.render.fonts,
+        render_format,
+        args.options.graphical.css_file.as_deref(),
+    )?;
     let common = resolve_native_common(
         args.options.graphical,
         args.operation,
         runtime_policy,
         resources,
         working_directory(facts)?,
+        #[cfg(feature = "native-fonts")]
+        font_context,
     )?;
 
     Ok(ResolvedBatchRender {
@@ -1103,6 +1143,9 @@ fn normalize_mmdc(args: MmdcArgs, facts: &InvocationFacts) -> Result<ResolvedMmd
     validate_binary_stdout(format, &destination, facts)?;
     let output_is_stdout = matches!(destination, ResolvedDestination::Stdout);
     let output = resolved_mmdc_output(format, destination, &args)?;
+    #[cfg(feature = "native-fonts")]
+    let font_context =
+        resolve_mermaid_font_context(&render.fonts, format, args.css_file.as_deref())?;
     #[cfg(feature = "parallel-markdown")]
     let jobs = if markdown_input {
         resolve_parallel_jobs(args.jobs, &resources)?
@@ -1114,7 +1157,11 @@ fn normalize_mmdc(args: MmdcArgs, facts: &InvocationFacts) -> Result<ResolvedMmd
         operation_timeout: args.operation.timeout_ms.map(Duration::from_millis),
         parse: resolve_parse_options(parse, Some(theme.as_str().to_owned()), runtime_policy),
         theme: NativeThemeCliArgs::default(),
-        render: resolve_render_options(render),
+        render: resolve_render_options(
+            render,
+            #[cfg(feature = "native-fonts")]
+            font_context,
+        ),
         resources,
         mmdc_background: Some(
             args.background_color
@@ -1644,6 +1691,7 @@ fn resolve_native_common(
     runtime_policy: RuntimePolicy,
     resources: ResolvedResourcePolicy,
     cwd: &Path,
+    #[cfg(feature = "native-fonts")] font_context: ResolvedFontContext,
 ) -> Result<ResolvedRenderCommon, CliError> {
     let crate::cli::GraphicalRenderCliArgs {
         #[cfg(feature = "svg")]
@@ -1681,7 +1729,11 @@ fn resolve_native_common(
         parse,
         theme,
         #[cfg(feature = "svg")]
-        render: resolve_render_options(render),
+        render: resolve_render_options(
+            render,
+            #[cfg(feature = "native-fonts")]
+            font_context,
+        ),
         resources,
         #[cfg(feature = "svg")]
         mmdc_background: None,
@@ -1717,7 +1769,10 @@ fn resolve_parse_options(
 }
 
 #[cfg(feature = "svg")]
-fn resolve_render_options(args: RenderCliArgs) -> ResolvedRenderOptions {
+fn resolve_render_options(
+    args: RenderCliArgs,
+    #[cfg(feature = "native-fonts")] font_context: ResolvedFontContext,
+) -> ResolvedRenderOptions {
     ResolvedRenderOptions {
         #[cfg(feature = "layout-shoal")]
         preview_frame_in: None,
@@ -1725,6 +1780,8 @@ fn resolve_render_options(args: RenderCliArgs) -> ResolvedRenderOptions {
         preview_frame_out: None,
         #[cfg(feature = "native-fonts")]
         fonts: args.fonts,
+        #[cfg(feature = "native-fonts")]
+        font_context,
         math_renderer: args.math_renderer,
         adaptation: merman::svg::LayoutAdaptation::None,
         container_width: args.container_width,
@@ -1732,6 +1789,124 @@ fn resolve_render_options(args: RenderCliArgs) -> ResolvedRenderOptions {
         svg_id: args.svg_id,
         hand_drawn_seed: args.hand_drawn_seed,
     }
+}
+
+#[cfg(feature = "native-fonts")]
+fn resolve_render_font_context(
+    args: &crate::cli::FontCliArgs,
+    format: RenderFormat,
+    css_file: Option<&Path>,
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))] raw_svg: bool,
+) -> Result<ResolvedFontContext, CliError> {
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    if raw_svg {
+        use crate::cli::FontSystemKind;
+
+        if args.max_measurements.is_some() {
+            return Err(CliError::InvalidInput(
+                "--font-max-measurements requires native Mermaid text measurement; raw SVG is not relaid out".to_owned(),
+            ));
+        }
+        if args.measurement.is_some() {
+            return Err(CliError::InvalidInput(
+                "--font-measurement is only supported for Mermaid input; raw SVG is not relaid out"
+                    .to_owned(),
+            ));
+        }
+        let use_system = args.system.map_or_else(
+            || args.sources.is_empty(),
+            |mode| mode != FontSystemKind::Off,
+        );
+        return Ok(ResolvedFontContext::RawSvg { use_system });
+    }
+    resolve_mermaid_font_context(args, format, css_file)
+}
+
+#[cfg(feature = "native-fonts")]
+pub(crate) fn resolve_mermaid_font_context(
+    args: &crate::cli::FontCliArgs,
+    format: RenderFormat,
+    css_file: Option<&Path>,
+) -> Result<ResolvedFontContext, CliError> {
+    use crate::cli::{FontMeasurementKind, FontSystemKind};
+
+    #[cfg(feature = "ascii")]
+    if format.is_text() {
+        return if args == &crate::cli::FontCliArgs::default() {
+            Ok(ResolvedFontContext::None)
+        } else {
+            Err(CliError::InvalidInput(
+                "native font options require SVG, PNG, JPEG, or PDF output".to_string(),
+            ))
+        };
+    }
+
+    let svg_output = format == RenderFormat::Svg;
+    let explicit = !args.sources.is_empty();
+    let requested_system = args.system.filter(|kind| *kind != FontSystemKind::Off);
+    let native_requested = args.measurement == Some(FontMeasurementKind::Native)
+        || (!svg_output && args.measurement.is_none() && cfg!(feature = "system-fonts"));
+    if args.max_measurements.is_some()
+        && (args.measurement == Some(FontMeasurementKind::Deterministic)
+            || !(explicit || native_requested || requested_system.is_some()))
+    {
+        return Err(CliError::InvalidInput(
+            "--font-max-measurements requires native text measurement; provide --font-file or --font-dir, or select --font-measurement native".to_owned(),
+        ));
+    }
+    if explicit && args.measurement == Some(FontMeasurementKind::Deterministic) {
+        return Err(CliError::InvalidInput(
+            "explicit fonts cannot be combined with --font-measurement deterministic for Mermaid input".to_string(),
+        ));
+    }
+    if args.measurement == Some(FontMeasurementKind::Deterministic) {
+        if let Some(kind) = requested_system {
+            return Err(CliError::InvalidInput(format!(
+                "--font-system {} conflicts with --font-measurement deterministic; omit --font-system to retain the compatibility measurement path",
+                kind.name(),
+            )));
+        }
+        if !svg_output && args.system == Some(FontSystemKind::Off) {
+            return Err(CliError::InvalidInput(
+                "--font-system off requires explicit fonts for encoded output; provide --font-file or --font-dir".to_string(),
+            ));
+        }
+    } else {
+        let use_system = requested_system.is_some()
+            || (!explicit
+                && native_requested
+                && args.system != Some(FontSystemKind::Off)
+                && cfg!(feature = "system-fonts"));
+        if use_system && !cfg!(feature = "system-fonts") {
+            return Err(CliError::InvalidInput(
+                "missing capability: system-fonts; this CLI build cannot discover system fonts; provide --font-file or --font-dir".to_string(),
+            ));
+        }
+        if explicit || use_system {
+            if css_file.is_some() {
+                return Err(CliError::InvalidInput(
+                    "native text measurement does not support --css-file (post-layout styling); configure typography through Mermaid configuration, or use --font-measurement deterministic without font sources".to_string(),
+                ));
+            }
+            return Ok(ResolvedFontContext::Mermaid { use_system });
+        }
+        if args.system == Some(FontSystemKind::Off) && (!svg_output || native_requested) {
+            return Err(CliError::InvalidInput(
+                "--font-system off leaves no fonts for native measurement or encoded painting; provide --font-file or --font-dir, or use --font-measurement deterministic for Mermaid SVG output".to_string(),
+            ));
+        }
+        if native_requested {
+            return Err(CliError::InvalidInput(
+                "missing capability: system-fonts; --font-measurement native requires --font-file or --font-dir in this CLI build".to_string(),
+            ));
+        }
+    }
+    if args.max_bytes.is_some() && !svg_output {
+        return Err(CliError::InvalidInput(
+            "--font-max-bytes requires a native font context for encoded output. Use --font-system on or --font-file PATH and omit --font-measurement deterministic.".to_owned(),
+        ));
+    }
+    Ok(ResolvedFontContext::None)
 }
 
 #[cfg(any(feature = "png", feature = "jpeg"))]
@@ -1843,7 +2018,7 @@ fn validate_native_output_options(
     validate_graphical_output_options(format, &options.graphical)?;
 
     #[cfg(feature = "ascii")]
-    if text_options_are_configured(&options.text) && !format.is_text() {
+    if options.text != TextOutputCliArgs::default() && !format.is_text() {
         return Err(CliError::InvalidInput(
             "text output options require --format ascii or --format unicode".to_string(),
         ));
@@ -2068,40 +2243,6 @@ fn runtime_options_are_configured(options: &RuntimeCliArgs) -> bool {
         || options.fixed_today.is_some()
         || options.fixed_unix_millis.is_some()
         || options.fixed_local_offset_minutes.is_some()
-}
-
-#[cfg(feature = "ascii")]
-fn text_options_are_configured(options: &TextOutputCliArgs) -> bool {
-    options.sequence_mirror_actors
-        || options.ascii_charset.is_some()
-        || options.ascii_width_profile.is_some()
-        || options.ascii_node_padding.is_some()
-        || options.ascii_node_padding_x.is_some()
-        || options.ascii_node_padding_y.is_some()
-        || options.ascii_graph_padding_x.is_some()
-        || options.ascii_graph_padding_y.is_some()
-        || options.ascii_flowchart_wrap_width.is_some()
-        || options.ascii_direction.is_some()
-        || options.ascii_color.is_some()
-        || options.xychart_vertical_plot_height.is_some()
-        || options.xychart_category_band_width.is_some()
-        || options.xychart_horizontal_plot_width.is_some()
-        || options.ascii_max_grid_cells.is_some()
-        || options.ascii_max_width.is_some()
-        || !matches!(
-            options.ascii_overflow,
-            crate::cli::TextOverflowPolicy::Allow
-        )
-        || options.ascii_trim_trailing_spaces
-        || !matches!(
-            options.ascii_layout_profile,
-            crate::cli::TextLayoutProfile::Canonical
-        )
-        || matches!(
-            options.ascii_graph_routing_space,
-            TextGraphRoutingSpace::Fixed
-        )
-        || options.ascii_report
 }
 
 #[cfg(feature = "svg")]

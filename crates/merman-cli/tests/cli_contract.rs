@@ -903,9 +903,15 @@ fn native_render_rejects_each_irrelevant_output_option_before_input_acquisition(
             "svg",
             &["--ascii-max-grid-cells", "100"],
         ),
+        (
+            "adaptive text graph on SVG",
+            "svg",
+            &["--ascii-graph-presentation", "adaptive"],
+        ),
         ("SVG pipeline on PNG", "png", &["--svg-pipeline", "parity"]),
         ("background on text", "ascii", &["--background", "white"]),
         ("CSS on text", "ascii", &["--css-file", "missing.css"]),
+        ("native fonts on text", "ascii", &["--font-system", "off"]),
         (
             "math renderer on text",
             "ascii",
@@ -954,6 +960,91 @@ fn native_render_rejects_each_irrelevant_output_option_before_input_acquisition(
             "{label} must fail before input acquisition:\n{stderr}"
         );
     }
+}
+
+#[test]
+fn font_argument_conflicts_precede_input_and_theme_acquisition() {
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &[
+                "render",
+                "missing.mmd",
+                "--theme",
+                "missing-theme.json",
+                "--font-file",
+                "missing.ttf",
+                "--font-measurement",
+                "deterministic",
+            ],
+            "explicit fonts cannot be combined with --font-measurement deterministic",
+        ),
+        (
+            &[
+                "render",
+                "missing.svg",
+                "--format",
+                "png",
+                "--font-measurement",
+                "native",
+            ],
+            "--font-measurement is only supported for Mermaid input",
+        ),
+        (
+            &[
+                "mmdc",
+                "--input",
+                "missing.mmd",
+                "--font-system",
+                "on",
+                "--font-measurement",
+                "deterministic",
+            ],
+            "conflicts with --font-measurement deterministic",
+        ),
+        (
+            &[
+                "render",
+                "missing.mmd",
+                "--format",
+                "png",
+                "--css-file",
+                "missing.css",
+            ],
+            "native text measurement does not support --css-file",
+        ),
+    ];
+
+    for (args, expected) in cases {
+        let output = run_with_stdin(args, "");
+        let stderr = String::from_utf8(output.stderr).expect("stderr should be utf8");
+        assert_eq!(support::exit_code(output.status), 2, "{args:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn native_measurement_rejects_an_explicit_empty_css_file() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let css = directory.path().join("empty.css");
+    fs::write(&css, "").expect("create the empty CSS file");
+    let output = run_with_stdin(
+        &[
+            "render",
+            "missing.mmd",
+            "--font-measurement",
+            "native",
+            "--font-file",
+            "missing.ttf",
+            "--css-file",
+            css.to_str().expect("UTF-8 temporary path"),
+        ],
+        "",
+    );
+    let stderr = String::from_utf8(output.stderr).expect("stderr should be utf8");
+    assert_eq!(support::exit_code(output.status), 2, "{stderr}");
+    assert!(stderr.contains("native text measurement does not support --css-file"));
+    assert!(output.stdout.is_empty());
 }
 
 #[test]
