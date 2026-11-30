@@ -668,6 +668,17 @@ pub fn render_mindmap_diagram_svg_with_title(
     context: MindmapSvgContext<'_>,
     diagram_title: Option<&str>,
 ) -> Result<root_svg::RootedSvg> {
+    render_mindmap_diagram_svg_for_target(model, config, prepared, context, diagram_title, true)
+}
+
+pub fn render_mindmap_diagram_svg_for_target(
+    model: &MindmapDiagramRenderModel,
+    config: &PresentationConfig,
+    prepared: &MindmapPreparedArtifact,
+    context: MindmapSvgContext<'_>,
+    diagram_title: Option<&str>,
+    retain_mermaid_icon_backing: bool,
+) -> Result<root_svg::RootedSvg> {
     let timing = context.timing;
     let mut timings = RenderTimings::default();
     let total_timer = timing.start();
@@ -1491,7 +1502,8 @@ pub fn render_mindmap_diagram_svg_with_title(
             MindmapLabelSpec {
                 text: &n.label,
                 prepared_xhtml: prepared_labels.xhtml_for(&n.id),
-                label_bkg: n.icon.is_some(),
+                label_bkg: icon_label.is_some()
+                    || (retain_mermaid_icon_backing && native.is_none() && n.icon.is_some()),
                 width,
                 height,
                 tx,
