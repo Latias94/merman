@@ -106,6 +106,7 @@ pub(crate) fn convert(
     let pos_list = resolve_positions_list(text_node, state);
     let rotate_list = resolve_rotate_list(text_node);
     let writing_mode = convert_writing_mode(text_node);
+    let right_to_left = text_direction(text_node).unwrap_or(false);
 
     let (chunks, length_adjustments) = collect_text_chunks(
         text_node,
@@ -113,6 +114,7 @@ pub(crate) fn convert(
         state,
         cache,
         &mut parent.text_font_omissions,
+        right_to_left,
     );
     if chunks.is_empty() || cache.text_fonts_declined() {
         return;
@@ -138,6 +140,8 @@ pub(crate) fn convert(
         dy: pos_list.iter().map(|v| v.dy.unwrap_or(0.0)).collect(),
         rotate: rotate_list,
         writing_mode,
+        #[cfg(feature = "writer")]
+        right_to_left,
         chunks,
         length_adjustments,
         abs_transform: parent.abs_transform,
@@ -195,6 +199,7 @@ fn collect_text_chunks(
     state: &converter::State,
     cache: &mut converter::Cache,
     omissions: &mut TextFontOmissions,
+    right_to_left: bool,
 ) -> (Vec<TextChunk>, Vec<TextLengthAdjustment>) {
     let mut iter_state = IterState {
         chars_count: 0,
@@ -213,6 +218,7 @@ fn collect_text_chunks(
         cache,
         &mut iter_state,
         omissions,
+        right_to_left,
     );
 
     (iter_state.chunks, iter_state.length_adjustments)
@@ -225,6 +231,7 @@ fn collect_text_chunks_impl(
     cache: &mut converter::Cache,
     iter_state: &mut IterState,
     omissions: &mut TextFontOmissions,
+    right_to_left: bool,
 ) {
     let text_length = parent
         .try_convert_length(AId::TextLength, Units::UserSpaceOnUse, state)
@@ -257,7 +264,30 @@ fn collect_text_chunks_impl(
                 iter_state.split_chunk = true;
             }
 
-            collect_text_chunks_impl(child, pos_list, state, cache, iter_state, omissions);
+            // A plain tspan changes styles inside the chunk. Only a bidi scope can
+            // supply its own base direction when it starts a positioned chunk.
+            let child_direction =
+                if child
+                    .attribute::<&str>(AId::UnicodeBidi)
+                    .is_some_and(|value| {
+                        ["embed", "isolate", "bidi-override", "isolate-override"]
+                            .iter()
+                            .any(|mode| value.trim_ascii().eq_ignore_ascii_case(mode))
+                    })
+                {
+                    text_direction(child).unwrap_or(right_to_left)
+                } else {
+                    right_to_left
+                };
+            collect_text_chunks_impl(
+                child,
+                pos_list,
+                state,
+                cache,
+                iter_state,
+                omissions,
+                child_direction,
+            );
 
             // Next char after `textPath` should be split too.
             if child.tag_name() == Some(EId::TextPath) {
@@ -278,7 +308,6 @@ fn collect_text_chunks_impl(
         }
 
         let anchor = parent.find_attribute(AId::TextAnchor).unwrap_or_default();
-        let right_to_left = parent.find_attribute::<&str>(AId::Direction) == Some("rtl");
 
         // TODO: what to do when <= 0? UB?
         let font_size = super::units::resolve_font_size(parent, state);
@@ -952,6 +981,21 @@ fn count_chars(node: SvgNode) -> usize {
     node.descendants()
         .filter(|n| n.is_text())
         .fold(0, |w, n| w + n.text().chars().count())
+}
+
+fn text_direction(node: SvgNode) -> Option<bool> {
+    node.ancestors()
+        .filter_map(|node| node.attribute::<&str>(AId::Direction))
+        .find_map(|value| {
+            let value = value.trim_ascii();
+            if value.eq_ignore_ascii_case("rtl") {
+                Some(true)
+            } else if value.eq_ignore_ascii_case("ltr") {
+                Some(false)
+            } else {
+                None
+            }
+        })
 }
 
 /// Converts the writing mode.

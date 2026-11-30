@@ -626,6 +626,8 @@ pub struct Text {
     pub(crate) dy: Vec<f32>,
     pub(crate) rotate: Vec<f32>,
     pub(crate) writing_mode: WritingMode,
+    #[cfg(feature = "writer")]
+    pub(crate) right_to_left: bool,
     pub(crate) chunks: Vec<TextChunk>,
     #[cfg(feature = "writer")]
     pub(crate) length_adjustments: Vec<TextLengthAdjustment>,

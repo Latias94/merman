@@ -685,6 +685,9 @@ fn write_element(node: &Node, is_clip_path: bool, opt: &WriteOptions, xml: &mut 
                 }
 
                 xml.write_attribute("xml:space", "preserve");
+                if text.right_to_left {
+                    xml.write_svg_attribute(AId::Direction, "rtl");
+                }
 
                 match text.writing_mode {
                     WritingMode::LeftToRight => {}
@@ -801,7 +804,15 @@ fn write_text_chunks(text: &Text, is_clip_path: bool, opt: &WriteOptions, xml: &
                     write_stroke(&decoration.stroke, opt, xml);
                 }
             }
-            write_span(is_clip_path, opt, xml, chunk, span, index == 0);
+            write_span(
+                is_clip_path,
+                opt,
+                xml,
+                chunk,
+                span,
+                index == 0,
+                text.right_to_left,
+            );
             for _ in decorations.iter().filter(|(_, d)| d.is_some()) {
                 xml.end_element();
             }
@@ -1441,6 +1452,7 @@ fn write_span(
     chunk: &TextChunk,
     span: &TextSpan,
     first_in_chunk: bool,
+    root_rtl: bool,
 ) {
     xml.start_svg_element(EId::Tspan);
 
@@ -1451,8 +1463,12 @@ fn write_span(
         if let Some(y) = chunk.y {
             xml.write_svg_attribute(AId::Y, &y);
         }
-        if chunk.right_to_left {
-            xml.write_svg_attribute(AId::Direction, "rtl");
+        if chunk.right_to_left != root_rtl {
+            xml.write_svg_attribute(
+                AId::Direction,
+                if chunk.right_to_left { "rtl" } else { "ltr" },
+            );
+            xml.write_svg_attribute(AId::UnicodeBidi, "embed");
         }
         match chunk.anchor {
             TextAnchor::Start => {}

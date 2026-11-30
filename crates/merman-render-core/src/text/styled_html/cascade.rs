@@ -86,6 +86,7 @@ struct ResolvedStyle {
     font_weight: Option<Arc<str>>,
     font_style: Option<Arc<str>>,
     white_space: HtmlWhiteSpace,
+    right_to_left: bool,
     text_geometry: HtmlTextGeometry,
     line_box_floor: f64,
     baseline_shift_px: f64,
@@ -107,6 +108,7 @@ pub struct ResolvedFallbackTypography {
     pub(super) line_box_floor: f64,
     pub text_geometry: HtmlTextGeometry,
     pub(crate) baseline_shift_px: f64,
+    pub(crate) right_to_left: bool,
     decoration: TextDecorationLines,
     pub fill: Arc<str>,
     pub label_background: Option<Arc<str>>,
@@ -647,6 +649,7 @@ impl CascadeIndex {
             "font-weight",
             "font-style",
             "white-space",
+            "direction",
             "line-height",
             "fill",
             "color",
@@ -661,7 +664,12 @@ impl CascadeIndex {
             "transform",
             "transform-origin",
         ] {
-            if let Some(value) = attribute_value(&attributes, property) {
+            let attribute = if namespace == Namespace::Xhtml && property == "direction" {
+                "dir"
+            } else {
+                property
+            };
+            if let Some(value) = attribute_value(&attributes, attribute) {
                 presentation.push(Declaration {
                     property: property.to_string(),
                     value: value.into(),
@@ -1200,6 +1208,19 @@ impl CascadeIndex {
                 .map(|value| value.value.as_ref()),
             parent.white_space,
         );
+        let right_to_left = specified
+            .get("direction")
+            .map_or(parent.right_to_left, |entry| {
+                let value = entry.value.trim_ascii();
+                if value.eq_ignore_ascii_case("rtl") {
+                    true
+                } else if value.eq_ignore_ascii_case("ltr") || value.eq_ignore_ascii_case("initial")
+                {
+                    false
+                } else {
+                    parent.right_to_left
+                }
+            });
         let fill = resolve_inherited_text_value(
             specified.get("fill").map(|value| &value.value),
             &parent.fill,
@@ -1227,6 +1248,7 @@ impl CascadeIndex {
             font_weight,
             font_style,
             white_space,
+            right_to_left,
             text_geometry,
             line_box_floor: if element.namespace == Namespace::Xhtml
                 && is_label_line_container(&element.local_name)
@@ -1367,7 +1389,16 @@ impl CascadeIndex {
         let mut observed = TextTypographyObserver::default();
         let mut fragments = Vec::new();
         let mut lists: Vec<HtmlList> = Vec::new();
-        let mut pending_list_marker = None;
+        let mut skipped_lists = 0usize;
+        let close_to = |depth: usize,
+                        path: &mut Vec<SourceElement>,
+                        computed: &mut Vec<ResolvedStyle>,
+                        nodes: &mut Vec<usize>| {
+            let depth = base_depth.max(depth);
+            path.truncate(depth);
+            computed.truncate(depth);
+            nodes.truncate(depth);
+        };
         let mut cursor = 0usize;
         let mut iteration = 0usize;
         while let Some(relative) = find_with_checkpoints(&html[cursor..], "<", checkpoint)? {
@@ -1377,8 +1408,11 @@ impl CascadeIndex {
             let text = &html[cursor..start];
             if !text.is_empty() {
                 let visible = html_text_is_visible(text);
-                if visible && let Some(marker) = pending_list_marker.take() {
-                    fragments.push(marker);
+                if visible
+                    && skipped_lists == 0
+                    && let Some(list) = lists.last_mut()
+                {
+                    list.flush_marker(&mut fragments);
                 }
                 fragments.push(HtmlTextFragment::Text {
                     text: text.to_string(),
@@ -1423,24 +1457,45 @@ impl CascadeIndex {
             }
             if let Some(name) = end_tag_name(tag) {
                 if name.eq_ignore_ascii_case("br") {
+                    if skipped_lists == 0
+                        && let Some(list) = lists.last_mut()
+                    {
+                        list.flush_marker(&mut fragments);
+                    }
                     fragments.push(terminal_line_break(computed_styles.last()));
                     previous_text_node_path = None;
                 } else if name.eq_ignore_ascii_case("p") || name.eq_ignore_ascii_case("li") {
                     fragments.push(HtmlTextFragment::BlockBoundary);
                     previous_text_node_path = None;
                 }
-                if !self.budget.matching_exhausted
+                if let Some(ordered) = list_kind(name) {
+                    if skipped_lists > 0 {
+                        skipped_lists -= 1;
+                    } else if let Some(index) =
+                        lists.iter().rposition(|list| list.ordered == ordered)
+                    {
+                        close_to(
+                            lists[index].depth.saturating_sub(1),
+                            &mut path,
+                            &mut computed_styles,
+                            &mut node_path,
+                        );
+                        while lists.len() > index {
+                            lists.pop().unwrap().finish(&mut fragments, checkpoint)?;
+                        }
+                    }
+                } else if name.eq_ignore_ascii_case("li")
+                    && skipped_lists == 0
+                    && let Some(list) = lists.last_mut().filter(|list| list.in_item)
+                {
+                    list.close_item();
+                    close_to(list.depth, &mut path, &mut computed_styles, &mut node_path);
+                } else if !self.budget.matching_exhausted
                     && path.len() > base_depth
                     && path
                         .last()
                         .is_some_and(|element| element.local_name.eq_ignore_ascii_case(name))
                 {
-                    if name.eq_ignore_ascii_case("li") {
-                        pending_list_marker = None;
-                    }
-                    if lists.last().is_some_and(|list| list.depth == path.len()) {
-                        lists.pop();
-                    }
                     path.pop();
                     computed_styles.pop();
                     node_path.pop();
@@ -1449,23 +1504,37 @@ impl CascadeIndex {
                 continue;
             }
             if let Some(name) = start_tag_name(tag) {
+                let is_item = name.eq_ignore_ascii_case("li");
+                let list_kind = list_kind(name);
+                let self_closing = tag.trim_end().ends_with("/>");
+                if is_item
+                    && skipped_lists == 0
+                    && let Some(list) = lists.last_mut().filter(|list| list.in_item)
+                {
+                    // HTML closes an open item before admitting its next sibling.
+                    list.close_item();
+                    close_to(list.depth, &mut path, &mut computed_styles, &mut node_path);
+                }
                 if name.eq_ignore_ascii_case("br") {
+                    if skipped_lists == 0
+                        && let Some(list) = lists.last_mut()
+                    {
+                        list.flush_marker(&mut fragments);
+                    }
                     fragments.push(terminal_line_break(computed_styles.last()));
                     previous_text_node_path = None;
-                } else if name.eq_ignore_ascii_case("p") || name.eq_ignore_ascii_case("li") {
+                } else if name.eq_ignore_ascii_case("p") || is_item {
                     fragments.push(HtmlTextFragment::BlockBoundary);
                     previous_text_node_path = None;
                 }
+                let next_depth = path.len().saturating_add(1);
                 if !self.budget.matching_exhausted {
-                    let next_depth = path.len().saturating_add(1);
                     if self
                         .budget
                         .check_ancestry_depth(next_depth, selector_limit)?
                     {
                         let element = Self::source_element(tag, Namespace::Xhtml, checkpoint)?;
-                        if !is_void_html_element(&element.local_name)
-                            && !tag.trim_end().ends_with("/>")
-                        {
+                        if !is_void_html_element(&element.local_name) && !self_closing {
                             path.push(element);
                             node_path.push(next_node_id);
                             next_node_id = next_node_id.saturating_add(1);
@@ -1477,22 +1546,38 @@ impl CascadeIndex {
                                 selector_limit,
                             )?;
                             has_text_geometry |= style.text_geometry != HtmlTextGeometry::default();
-                            let element = path.last().expect("XHTML element was pushed");
-                            if let Some(list) = HtmlList::new(element, next_depth) {
-                                lists.push(list);
-                            } else if element.local_name == "li"
-                                && let Some(list) =
-                                    lists.last_mut().filter(|list| list.depth + 1 == next_depth)
-                            {
-                                pending_list_marker = Some(HtmlTextFragment::Text {
-                                    text: list.marker(element),
-                                    typography: fallback_typography(style.clone(), None),
-                                    white_space: style.white_space,
-                                    boundary_white_space: None,
-                                });
-                            }
                             computed_styles.push(style);
                         }
+                    }
+                }
+                if let Some(ordered) = list_kind
+                    && !self_closing
+                {
+                    if lists.len() == MAX_SELECTOR_ANCESTRY_DEPTH {
+                        skipped_lists += 1;
+                    } else {
+                        if let Some(list) = lists.last_mut() {
+                            list.flush_marker(&mut fragments);
+                        }
+                        lists.push(HtmlList::new(
+                            ordered,
+                            next_depth,
+                            &parse_tag_attributes(tag, checkpoint)?,
+                        ));
+                    }
+                } else if is_item
+                    && skipped_lists == 0
+                    && let Some(list) = lists.last_mut().filter(|list| {
+                        self.budget.matching_exhausted || list.depth + 1 == next_depth
+                    })
+                {
+                    let style = computed_styles
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(default_style);
+                    list.start_item(&parse_tag_attributes(tag, checkpoint)?, style);
+                    if self_closing {
+                        list.close_item();
                     }
                 }
             }
@@ -1501,8 +1586,11 @@ impl CascadeIndex {
         let text = &html[cursor..];
         if !text.is_empty() {
             let visible = html_text_is_visible(text);
-            if visible && let Some(marker) = pending_list_marker.take() {
-                fragments.push(marker);
+            if visible
+                && skipped_lists == 0
+                && let Some(list) = lists.last_mut()
+            {
+                list.flush_marker(&mut fragments);
             }
             fragments.push(HtmlTextFragment::Text {
                 text: text.to_string(),
@@ -1534,6 +1622,9 @@ impl CascadeIndex {
             if visible && !self.budget.matching_exhausted {
                 observed.observe(&path, &computed_styles);
             }
+        }
+        for list in lists {
+            list.finish(&mut fragments, checkpoint)?;
         }
         if self.budget.matching_exhausted {
             // Best-effort callers still need every text leaf and explicit line break when
@@ -1613,44 +1704,98 @@ impl CascadeIndex {
     }
 }
 
+fn list_kind(name: &str) -> Option<bool> {
+    if name.eq_ignore_ascii_case("ol") {
+        Some(true)
+    } else if name.eq_ignore_ascii_case("ul") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 struct HtmlList {
     depth: usize,
+    ordered: bool,
     next_number: Option<i64>,
     step: i64,
+    items: i64,
+    in_item: bool,
+    pending: Option<(HtmlTextFragment, Option<i64>)>,
+    deferred: Vec<(usize, i64)>,
 }
 
 impl HtmlList {
-    fn new(element: &SourceElement, depth: usize) -> Option<Self> {
-        let reversed = element.attributes.contains_key("reversed");
-        let next_number = match element.local_name.as_str() {
-            "ul" => None,
-            "ol" => Self::number_attribute(element, "start").or((!reversed).then_some(1)),
-            _ => return None,
-        };
-        Some(Self {
+    fn new(ordered: bool, depth: usize, attrs: &[SourceAttribute]) -> Self {
+        let reversed = attrs.iter().any(|attr| attr.name == "reversed");
+        Self {
             depth,
-            next_number,
+            ordered,
+            next_number: Self::number_attribute(attrs, "start").or((!reversed).then_some(1)),
             step: if reversed { -1 } else { 1 },
-        })
+            items: 0,
+            in_item: false,
+            pending: None,
+            deferred: Vec::new(),
+        }
     }
 
-    fn marker(&mut self, element: &SourceElement) -> String {
-        let Some(next) = self.next_number else {
-            return "•\u{a0}".to_owned();
+    fn start_item(&mut self, attrs: &[SourceAttribute], style: ResolvedStyle) {
+        let mut deferred = None;
+        let text = if !self.ordered {
+            "•\u{a0}".to_owned()
+        } else if let Some(number) = Self::number_attribute(attrs, "value").or(self.next_number) {
+            self.next_number = Some(number.saturating_add(self.step));
+            format!("{number}.\u{a0}")
+        } else {
+            // An implicit reversed start depends on the final number of sibling items.
+            deferred = Some(self.items);
+            String::new()
         };
-        let number = Self::number_attribute(element, "value").unwrap_or(next);
-        self.next_number = Some(number.saturating_add(self.step));
-        format!("{number}.\u{a0}")
+        self.items = self.items.saturating_add(1);
+        self.in_item = true;
+        let white_space = style.white_space;
+        self.pending = Some((
+            HtmlTextFragment::Text {
+                text,
+                typography: fallback_typography(style, None),
+                white_space,
+                boundary_white_space: None,
+            },
+            deferred,
+        ));
     }
 
-    fn number_attribute(element: &SourceElement, name: &str) -> Option<i64> {
-        element
-            .attributes
-            .get(name)?
-            .as_deref()?
-            .trim()
-            .parse()
-            .ok()
+    fn close_item(&mut self) {
+        self.in_item = false;
+        self.pending = None;
+    }
+
+    fn flush_marker(&mut self, fragments: &mut Vec<HtmlTextFragment>) {
+        if let Some((marker, deferred)) = self.pending.take() {
+            if let Some(index) = deferred {
+                self.deferred.push((fragments.len(), index));
+            }
+            fragments.push(marker);
+        }
+    }
+
+    fn finish<E>(
+        self,
+        fragments: &mut [HtmlTextFragment],
+        checkpoint: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<(), E> {
+        for (index, (slot, preceding_items)) in self.deferred.into_iter().enumerate() {
+            checkpoint_loop(index, checkpoint)?;
+            if let HtmlTextFragment::Text { text, .. } = &mut fragments[slot] {
+                *text = format!("{}.\u{a0}", self.items - preceding_items);
+            }
+        }
+        Ok(())
+    }
+
+    fn number_attribute(attrs: &[SourceAttribute], name: &str) -> Option<i64> {
+        attribute_value(attrs, name)?.trim_ascii().parse().ok()
     }
 }
 
@@ -1961,6 +2106,7 @@ fn same_effective_typography(left: &ResolvedStyle, right: &ResolvedStyle) -> boo
         && left.font_family == right.font_family
         && left.font_weight == right.font_weight
         && left.font_style == right.font_style
+        && left.right_to_left == right.right_to_left
         && left.text_geometry == right.text_geometry
         && left.baseline_shift_px == right.baseline_shift_px
         && left.decoration == right.decoration
@@ -2020,6 +2166,7 @@ fn default_style() -> ResolvedStyle {
         font_weight: None,
         font_style: None,
         white_space: HtmlWhiteSpace::default(),
+        right_to_left: false,
         text_geometry: HtmlTextGeometry::default(),
         line_box_floor: 0.0,
         baseline_shift_px: 0.0,
@@ -2051,6 +2198,7 @@ fn fallback_typography(
         line_box_floor: style.line_box_floor,
         text_geometry: style.text_geometry,
         baseline_shift_px: style.baseline_shift_px,
+        right_to_left: style.right_to_left,
         decoration: style.decoration,
         fill,
         label_background,
@@ -2077,6 +2225,7 @@ fn is_supported_property(property: &str) -> bool {
             | "font-weight"
             | "font-style"
             | "white-space"
+            | "direction"
             | "line-height"
             | "letter-spacing"
             | "word-spacing"
@@ -2149,6 +2298,7 @@ fn is_admitted_value(property: &str, value: &str, presentation: bool) -> bool {
         "color" | "background-color" => lower != "none" && is_admitted_paint(&lower),
         "font-family" => is_admitted_font_family(value),
         "white-space" => HtmlWhiteSpace::from_css_value(&lower).is_some(),
+        "direction" => matches!(lower.as_str(), "rtl" | "ltr"),
         "vertical-align" => matches!(lower.as_str(), "baseline" | "sub" | "super"),
         "text-decoration" => TextDecorationLines::parse(value).is_some(),
         _ => false,
@@ -4136,6 +4286,47 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn list_items_keep_semantics_with_optional_end_tags_and_exhausted_css() {
+        let html = "<ol reversed><li>Four<li value='8'><b>Eight</li><li></li><li><br/>Six</ol><ul><li>One<li>Two</ul>After";
+        for exhausted in [false, true] {
+            let mut checkpoint = || Ok::<(), Infallible>(());
+            let mut limit = |_, _| Ok::<(), Infallible>(());
+            let mut cascade = CascadeIndex::new("<svg/>", &mut checkpoint, &mut limit).unwrap();
+            cascade.budget.matching_exhausted = exhausted;
+            let result = cascade
+                .resolve_foreign_object(&[], "<foreignObject/>", html, &mut checkpoint, &mut limit)
+                .unwrap();
+            let leaves = result
+                .fragments
+                .iter()
+                .filter_map(|fragment| match fragment {
+                    HtmlTextFragment::Text { text, .. } => Some(text.as_str()),
+                    HtmlTextFragment::HardBreak(_) => Some("BR"),
+                    HtmlTextFragment::BlockBoundary => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                leaves,
+                [
+                    "4.\u{a0}",
+                    "Four",
+                    "8.\u{a0}",
+                    "Eight",
+                    "6.\u{a0}",
+                    "BR",
+                    "Six",
+                    "•\u{a0}",
+                    "One",
+                    "•\u{a0}",
+                    "Two",
+                    "After"
+                ],
+                "{exhausted}"
+            );
+        }
     }
 
     #[test]

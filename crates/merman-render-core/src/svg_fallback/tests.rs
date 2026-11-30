@@ -261,6 +261,32 @@ fn rich_text_fallback_keeps_markers_and_rows_for_html_list_items() {
 }
 
 #[test]
+fn fallback_resolves_html_and_css_direction_against_the_viewport() {
+    let svg = r#"<svg><g style="direction: RTL"><foreignObject text-anchor="start" width="200" height="100"><div>אבג</div></foreignObject><foreignObject text-anchor="end" width="200" height="100"><div dir="rtl">אבג</div></foreignObject><foreignObject text-anchor="start" width="200" height="100"><div dir="rtl" style="direction:ltr">abc</div></foreignObject></g></svg>"#;
+    let output = render_fallback(svg, &DeterministicTextMeasurer::default());
+    let document = xml_dom::Document::parse(&output).unwrap();
+    let rows: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("text"))
+        .map(|row| {
+            (
+                row.attribute("direction").unwrap(),
+                row.attribute("x").unwrap(),
+                row.attribute("text-anchor").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("rtl", "200", "start"),
+            ("rtl", "0", "end"),
+            ("ltr", "0", "start")
+        ]
+    );
+}
+
+#[test]
 fn rich_text_fallback_measures_and_emits_each_mixed_style_run() {
     let svg = "<svg><foreignObject width='400' height='24'><div>Alpha <b>Beta</b> <i>Gamma</i> אבגד</div></foreignObject></svg>";
     let measurer = RecordingMeasurer::default();

@@ -399,7 +399,7 @@ pub(crate) fn layout_text(
         }
 
         if let TextFlow::Linear = chunk.text_flow {
-            curr_pos.0 += next_chunk_offset;
+            curr_pos.0 += inline_advance(chunk, next_chunk_offset);
             if text_node.writing_mode == WritingMode::TopToBottom {
                 std::mem::swap(&mut curr_pos.0, &mut curr_pos.1);
             }
@@ -839,7 +839,7 @@ fn resolve_clusters_positions(
     fonts_cache: &FontsCache,
     clusters: &mut [GlyphCluster],
 ) -> (f32, f32) {
-    let anchor = if chunk.right_to_left && text.writing_mode == WritingMode::LeftToRight {
+    let anchor = if chunk.right_to_left {
         match anchor {
             TextAnchor::Start => TextAnchor::End,
             TextAnchor::Middle => TextAnchor::Middle,
@@ -852,7 +852,7 @@ fn resolve_clusters_positions(
     match chunk.text_flow {
         TextFlow::Linear => {
             resolve_clusters_positions_horizontal(text, shifts, anchor_offset, clusters);
-            (advance + shifts.end.x, shifts.end.y)
+            (inline_advance(chunk, advance) + shifts.end.x, shifts.end.y)
         }
         TextFlow::Path(ref path) => resolve_clusters_positions_path(
             text,
@@ -863,6 +863,14 @@ fn resolve_clusters_positions(
             fonts_cache,
             clusters,
         ),
+    }
+}
+
+fn inline_advance(chunk: &TextChunk, advance: f32) -> f32 {
+    if chunk.right_to_left {
+        -advance
+    } else {
+        advance
     }
 }
 
