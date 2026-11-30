@@ -254,7 +254,6 @@ default = [
     "layout-elk",
     "markdown",
     "native-fonts",
-    "network-icons",
     "parallel-markdown",
     "pdf",
     "png",

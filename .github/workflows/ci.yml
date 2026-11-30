@@ -495,13 +495,21 @@ jobs:
 
       - name: Test full workspace (Linux and safety-net lifecycles)
         if: runner.os == 'Linux' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: cargo nextest run --locked --features dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity --no-fail-fast --cargo-quiet
+        shell: bash
+        env:
+          CLI_CONTRACTS_SELECTED: ${{ needs.ci-plan.outputs.cli }}
+        run: |
+          features=dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity
+          if [[ "$RUNNER_OS" != Linux || "$CLI_CONTRACTS_SELECTED" != true ]]; then
+            features+=,merman-cli/network-icons
+          fi
+          cargo nextest run --locked --features "$features" --no-fail-fast --cargo-quiet
 
       - name: Compile workspace on ordinary host runners
         if: runner.os != 'Linux' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
         run: |
           cargo check --locked -p xtask
-          cargo check --workspace --all-targets --locked --features dugong-graphlib/json,xtask/render-parity
+          cargo check --workspace --all-targets --locked --features dugong-graphlib/json,xtask/render-parity,merman-cli/network-icons
 
       - name: Reclaim completed macOS workspace build artifacts
         if: runner.os == 'macOS' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')

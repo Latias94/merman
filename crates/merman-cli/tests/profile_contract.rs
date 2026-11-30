@@ -27,6 +27,7 @@ const ICON_BODY: &str = r#"{
   }
 }"#;
 
+#[cfg(feature = "shell-completions")]
 const ALL_OPTIONAL_COMMANDS: &[&str] = &[
     "batch",
     "completion",
@@ -51,7 +52,6 @@ const DEFAULT_CAPABILITIES: &[&str] = &[
     "layout-elk",
     "markdown",
     "native-fonts",
-    "network-icons",
     "parallel-markdown",
     "pdf",
     "png",
@@ -208,7 +208,7 @@ fn expected_capabilities(case: &str) -> Vec<&'static str> {
         "default" => DEFAULT_CAPABILITIES.to_vec(),
         "release" => {
             let mut capabilities = DEFAULT_CAPABILITIES.to_vec();
-            capabilities.push("math");
+            capabilities.extend(["math", "network-icons"]);
             capabilities.sort_unstable();
             capabilities
         }
@@ -871,20 +871,32 @@ fn workflow_local_icons() {
         let icon_path = temp.path().join("icons.json");
         fs::write(&icon_path, ICON_BODY).expect("write local icon fixture");
         let source = format!("test#{}", icon_path.display());
-        let output = run(
-            &[
-                "render",
-                "--format",
-                "svg",
-                "--icon-pack-source",
-                &source,
-                "-",
-            ],
-            ICON_SOURCE.as_bytes(),
-            None,
-        );
+        let render = |source: &str| {
+            run(
+                &[
+                    "render",
+                    "--format",
+                    "svg",
+                    "--icon-pack-source",
+                    source,
+                    "-",
+                ],
+                ICON_SOURCE.as_bytes(),
+                None,
+            )
+        };
+        let output = render(&source);
         assert_success(&output, "local icon render");
         assert!(String::from_utf8_lossy(&output.stdout).contains("data-profile-icon=\"rocket\""));
+
+        #[cfg(not(feature = "network-icons"))]
+        {
+            let remote = render("test#https://example.invalid/icons.json");
+            let stderr = String::from_utf8_lossy(&remote.stderr);
+            assert_eq!(remote.status.code(), Some(2), "{stderr}");
+            assert!(remote.stdout.is_empty());
+            assert!(stderr.contains("--features network-icons"), "{stderr}");
+        }
     }
     #[cfg(not(feature = "icons"))]
     panic!("icons matrix case was built without feature icons");
@@ -1499,7 +1511,6 @@ fn workflow_standard_cli() {
     workflow_ascii();
     workflow_local_icons();
     workflow_batch("svg", None);
-    workflow_network_icons();
     workflow_raster("png", b"\x89PNG\r\n\x1a\n");
     workflow_raster("jpg", &[0xff, 0xd8, 0xff]);
     workflow_raster("pdf", b"%PDF-");
@@ -1600,7 +1611,11 @@ fn execute_primary_workflow(case: &str) {
         "system-timezone" => workflow_adapter("--system-timezone"),
         "system-random" => workflow_adapter("--system-random"),
         "system-timing" => workflow_adapter("--system-timing"),
-        "default" | "release" => workflow_standard_cli(),
+        "default" => workflow_standard_cli(),
+        "release" => {
+            workflow_standard_cli();
+            workflow_network_icons();
+        }
         "auto" => workflow_auto(),
         other => panic!("unknown {CASE_ENV} value {other:?}"),
     }

@@ -177,18 +177,19 @@ class CliInstallationContractTests(unittest.TestCase):
             ):
                 contract.validate_repository_contract(root)
 
-    def test_source_defaults_exclude_math_and_archive_font_policy(self) -> None:
+    def test_source_defaults_include_local_icons_and_exclude_archive_only_features(self) -> None:
         manifest = contract._read_toml(ROOT, contract.CLI_MANIFEST)
         defaults = set(manifest["features"]["default"])
         release = set(contract._cli_release_profile(ROOT)["cargo"]["features"])
         dist = set(manifest["package"]["metadata"]["dist"]["features"])
 
-        self.assertNotIn("math", defaults)
-        self.assertIn("math", release)
+        self.assertIn("icons", defaults)
+        archive_only = {"math", "network-icons", "platform-system-font-default"}
+        self.assertLessEqual(archive_only, release)
         self.assertEqual(release, dist)
-        self.assertEqual(defaults, release - {"math", "platform-system-font-default"})
+        self.assertEqual(defaults, release - archive_only)
 
-    def test_default_features_must_match_release_features_except_math(self) -> None:
+    def test_source_defaults_cannot_drop_other_release_features(self) -> None:
         with self.mutated_repository(
             "crates/merman-cli/Cargo.toml",
             'default = [\n    "all-diagrams",\n    "analysis",',
@@ -196,36 +197,42 @@ class CliInstallationContractTests(unittest.TestCase):
         ) as root:
             with self.assertRaisesRegex(
                 contract.InstallationContractError,
-                "CLI defaults must equal cli-release features excluding opt-in math",
+                "CLI defaults must equal cli-release features excluding math, network-icons",
             ):
                 contract.validate_repository_contract(root)
 
-    def test_source_defaults_cannot_enable_math(self) -> None:
+    def test_source_defaults_cannot_enable_opt_in_features(self) -> None:
         manifest = (ROOT / contract.CLI_MANIFEST).read_text(encoding="utf-8")
         default_start = manifest.index("default = [", manifest.index("[features]"))
         default_end = manifest.index("]", default_start) + 1
         defaults = manifest[default_start:default_end]
-        self.assertNotIn('"math"', defaults)
-        with self.mutated_repository(
-            "crates/merman-cli/Cargo.toml",
-            defaults,
-            defaults.replace("default = [", 'default = [\n    "math",', 1),
-        ) as root:
-            with self.assertRaisesRegex(
+        for feature in ("math", "network-icons"):
+            self.assertNotIn(f'"{feature}"', defaults)
+            with self.subTest(feature=feature), self.mutated_repository(
+                "crates/merman-cli/Cargo.toml",
+                defaults,
+                defaults.replace("default = [", f'default = [\n    "{feature}",', 1),
+            ) as root, self.assertRaisesRegex(
                 contract.InstallationContractError,
-                "CLI defaults must equal cli-release features excluding opt-in math",
+                "CLI defaults must equal cli-release features excluding math, network-icons",
             ):
                 contract.validate_repository_contract(root)
 
-    def test_release_recipe_must_explicitly_enable_math(self) -> None:
-        profile = contract._cli_release_profile(ROOT)
-        profile["cargo"]["features"].remove("math")
-        with mock.patch.object(contract, "_cli_release_profile", return_value=profile):
-            with self.assertRaisesRegex(
+    def test_release_recipe_must_explicitly_enable_opt_in_features(self) -> None:
+        for feature in ("math", "network-icons"):
+            profile = contract._cli_release_profile(ROOT)
+            profile["cargo"]["features"].remove(feature)
+            with self.subTest(feature=feature), self.mutated_repository(
+                "crates/merman-cli/Cargo.toml",
+                f'    "{feature}",\n',
+                "",
+            ) as root, mock.patch.object(
+                contract, "_cli_release_profile", return_value=profile
+            ), self.assertRaisesRegex(
                 contract.InstallationContractError,
-                "cli-release must explicitly enable opt-in math",
+                f"cli-release must explicitly enable opt-in {feature}",
             ):
-                contract.validate_repository_contract(ROOT)
+                contract.validate_repository_contract(root)
 
     def test_default_features_must_include_elk(self) -> None:
         manifest = (ROOT / contract.CLI_MANIFEST).read_text(encoding="utf-8")
@@ -239,7 +246,7 @@ class CliInstallationContractTests(unittest.TestCase):
         ) as root:
             with self.assertRaisesRegex(
                 contract.InstallationContractError,
-                "CLI defaults must equal cli-release features excluding opt-in math",
+                "CLI defaults must equal cli-release features excluding math, network-icons",
             ):
                 contract.validate_repository_contract(root)
 
