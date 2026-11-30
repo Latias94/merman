@@ -110,6 +110,7 @@ const externalAnchorAttributes = new Map([
   ["rel", "external NOOPENER"],
 ]);
 const externalAnchor = {
+  localName: "a",
   getAttribute(name) {
     return externalAnchorAttributes.get(name) ?? null;
   },
@@ -164,16 +165,12 @@ assert.throws(
   /external resource references/,
 );
 
-function mockRoot(svg, ownerDocument, styleChild = null) {
+function mockRoot(svg, ownerDocument, descendants = []) {
   return {
     ownerDocument,
     outerHTML: svg,
-    querySelector(selector) {
-      assert.equal(selector, "style *");
-      return styleChild;
-    },
-    querySelectorAll() {
-      return [];
+    querySelectorAll(selector) {
+      return selector === "*" ? descendants : [];
     },
   };
 }
@@ -478,15 +475,21 @@ for (const assertSvg of [assertSelfContainedSvgForDom, assertNavigableSvgForDom]
   assert.doesNotThrow(() => assertSvg('<svg><style>text { content: "a &lt; b"; }</style></svg>'));
   assert.doesNotThrow(() => assertSvg(String.raw`<svg><style>text { content: "a \3c b"; }</style></svg>`));
 }
-const textStyleSvg = "<svg><style>text{fill:red}</style></svg>";
-assert.throws(
-  () => prepareSelfContainedSvgForDomMount(
-    assertSelfContainedSvgForDom(textStyleSvg),
-    mockRoot(textStyleSvg, localDocument, {}),
-    localDocument,
-  ),
-  /style must contain text only/,
+const textStyleSvg = '<svg xmlns:s="http://www.w3.org/2000/svg"><s:STYLE>text{fill:red}</s:STYLE></svg>';
+const textStyleAdmission = assertSelfContainedSvgForDom(textStyleSvg);
+const rootWithStyleChildren = (...nodeTypes) => mockRoot(textStyleSvg, localDocument, [{
+  localName: "STYLE",
+  childNodes: nodeTypes.map((nodeType) => ({ nodeType })),
+}]);
+assert.doesNotThrow(() =>
+  prepareSelfContainedSvgForDomMount(textStyleAdmission, rootWithStyleChildren(3), localDocument),
 );
+for (const nodeType of [1, 4, 7, 8]) {
+  assert.throws(
+    () => prepareSelfContainedSvgForDomMount(textStyleAdmission, rootWithStyleChildren(3, nodeType), localDocument),
+    /style must contain text only/,
+  );
+}
 assert.doesNotThrow(() =>
   assertSelfContainedSvgForDom(
     "<svg><style>/*\u0130*/ text { fill: red; }</StYlE><text>ok</text></svg>",

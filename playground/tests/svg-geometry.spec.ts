@@ -228,7 +228,7 @@ test("preview preserves safe HTML-compatible SVG through inert DOM parsing", asy
         '</foreignobject></svg>',
       ].join(""),
       '<SVG width="120" height="40"><RECT width="120" height="40" /></SVG>',
-      '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:text>qualified SVG</s:text></s:svg>',
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:style></s:style><s:text>qualified SVG</s:text></s:svg>',
     ];
 
     return cases.map((svg) => {
@@ -351,6 +351,49 @@ test("preview preserves safe HTML-compatible SVG through inert DOM parsing", asy
       text: "qualified SVG",
     },
   ]);
+});
+
+test("responsive preview validates the parsed SVG before importing it", async ({ page }) => {
+  await page.goto(sourceOrigin);
+  const result = await page.evaluate(async () => {
+    const { projectNavigableInlineSvg } = await import(
+      "/src/runtime/" + "render-artifact.ts"
+    );
+    const { prepareSvgForResponsivePreview } = await import(
+      "/src/lib/" + "svg-geometry.ts"
+    );
+    const source = '<svg xmlns="http://www.w3.org/2000/svg"><style>text{fill:red}</style><text>Label</text></svg>';
+    const Parser = window.DOMParser;
+    const ownerDocument = document.implementation.createHTMLDocument();
+    const importNode = ownerDocument.importNode.bind(ownerDocument);
+    let imports = 0;
+    ownerDocument.importNode = (node, deep) => {
+      imports += 1;
+      return importNode(node, deep);
+    };
+    window.DOMParser = class extends Parser {
+      override parseFromString(svg: string, type: DOMParserSupportedType): Document {
+        const parsed = super.parseFromString(svg, type);
+        if (svg === source) {
+          const style = parsed.querySelector("style");
+          if (!style) throw new Error("Missing fixture style.");
+          style.append(parsed.createComment("detached parser fixture"));
+        }
+        return parsed;
+      }
+    };
+
+    let error = "";
+    try {
+      prepareSvgForResponsivePreview(projectNavigableInlineSvg(source), ownerDocument);
+    } catch (caught) {
+      error = caught instanceof Error ? caught.message : String(caught);
+    } finally {
+      window.DOMParser = Parser;
+    }
+    return { error, imports };
+  });
+  expect(result).toEqual({ error: "SVG style must contain text only.", imports: 0 });
 });
 
 test("responsive preview preserves renderer viewBox and authored background ownership", async ({ page }) => {
