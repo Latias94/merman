@@ -1,5 +1,7 @@
 //! Flowchart node renderer.
 
+use std::borrow::Cow;
+
 use super::super::*;
 use crate::node_body::RoughBacking;
 use merman_render_core::svg_output::timing::RenderTiming;
@@ -196,33 +198,35 @@ pub fn render_flowchart_node(
     if let Some(s) = style_start {
         details.node_style_compile += s.elapsed();
     }
+    let canonical_axis = ctx.layout.route_contract.is_canonical_axis();
     let native_label_color = selection.native_label_color.as_deref();
-    let swimlane_label_color =
-        if ctx.swimlane_direction.is_some() && !prepared.has_structural_label_foreground {
-            super::cluster::swimlane_label_ink(
-                ctx,
-                node_id,
-                compiled_styles,
-                None,
-                native_label_color.unwrap_or(&ctx.compatibility.node_text_color),
-                prepared.source_text_style.as_ref(),
-            )?
-        } else {
-            None
-        };
-    let authored_svg_color =
-        if !ctx.node_html_labels && ctx.layout.route_contract.is_canonical_axis() {
-            compiled_styles.source_label_color()
-        } else {
-            None
-        };
+    let default_ink = native_label_color.unwrap_or(&ctx.compatibility.node_text_color);
+    let resolved_label_color = match ctx.swimlane_direction {
+        Some(_) if !prepared.has_structural_label_foreground => super::cluster::swimlane_label_ink(
+            ctx,
+            node_id,
+            compiled_styles,
+            None,
+            default_ink,
+            prepared.source_text_style.as_ref(),
+        )?,
+        None if canonical_axis => prepared
+            .authored_fill_label_ink(default_ink)
+            .map(Cow::Borrowed),
+        _ => None,
+    };
+    let authored_svg_color = if !ctx.node_html_labels && canonical_axis {
+        compiled_styles.source_label_color()
+    } else {
+        None
+    };
     let fill_color = prepared.fill_color(ctx.compatibility);
     let stroke_color = prepared.stroke_color(ctx.compatibility);
     let label_emission = label::FlowchartNodeLabelEmissionPlan::new(
         prepared.source_text_style.as_ref(),
         compiled_styles,
         authored_svg_color
-            .or(swimlane_label_color.as_deref())
+            .or(resolved_label_color.as_deref())
             .or(native_label_color),
     );
 
@@ -243,7 +247,7 @@ pub fn render_flowchart_node(
         theme_style: selection.theme_style(),
         rough_group_style: &prepared.rough_group_style,
         #[cfg(feature = "canonical-edge-paint")]
-        rough_backing: ctx.layout.route_contract.is_canonical_axis().then(|| {
+        rough_backing: canonical_axis.then(|| {
             RoughBacking::new(
                 node_dom_id,
                 helpers::rough_fill_opacity(style, compiled_styles.fill_opacity),

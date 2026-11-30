@@ -30,6 +30,8 @@ pub struct FlowchartCompiledStyles {
     label_div_decls: Vec<(String, String)>,
     pub fill: Option<String>,
     pub fill_opacity: f64,
+    // Contrast needs a known opacity even when the painter can use a fallback.
+    pub(crate) fill_has_full_opacity: bool,
     pub stroke: Option<String>,
     stroke_source: Option<Arc<FlowchartStyleDeclaration>>,
     inline_stroke_source: Option<Arc<FlowchartStyleDeclaration>>,
@@ -847,11 +849,12 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
         .map(|decl| Arc::clone(&decl.prepared));
     let fill = value("fill");
     let opacity = |property| {
-        source(property)
-            .and_then(|declaration| literal_opacity(declaration.value()))
-            .unwrap_or(1.0)
+        source(property).map_or(Some(1.0), |declaration| {
+            literal_opacity(declaration.value())
+        })
     };
-    let fill_opacity = opacity("fill-opacity") * opacity("opacity");
+    let fill_opacity = opacity("fill-opacity");
+    let opacity = opacity("opacity");
     let stroke = value("stroke");
     let stroke_width = value("stroke-width");
     let inline_stroke_width = inline_semantic
@@ -890,7 +893,8 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
         label_style,
         label_div_decls,
         fill,
-        fill_opacity,
+        fill_opacity: fill_opacity.unwrap_or(1.0) * opacity.unwrap_or(1.0),
+        fill_has_full_opacity: fill_opacity == Some(1.0) && opacity == Some(1.0),
         stroke,
         stroke_source,
         inline_stroke_source,

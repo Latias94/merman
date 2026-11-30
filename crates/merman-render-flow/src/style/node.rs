@@ -2,7 +2,11 @@
 
 use std::{fmt::Write as _, sync::Arc};
 
-use merman_render_core::{Result, mermaid_style, resources::OperationWorkMeter};
+use merman_render_core::{
+    Result, mermaid_style,
+    resources::OperationWorkMeter,
+    theme_svg::edge_label_background::{adaptive_text_ink, literal_fill},
+};
 use merman_theme_contract::v2::Color;
 
 #[cfg(feature = "layout-shoal")]
@@ -451,6 +455,17 @@ impl PreparedNodeTerminal {
             rough_group_style,
             selection,
         }))
+    }
+
+    pub(crate) fn authored_fill_label_ink(&self, default_ink: &str) -> Option<&'static str> {
+        if self.has_structural_label_foreground
+            || self.source.has_source_label_foreground()
+            || !self.source.fill_has_full_opacity
+        {
+            return None;
+        }
+        let backdrop = literal_fill(self.source.fill.as_deref()?)?;
+        adaptive_text_ink(backdrop, literal_fill(default_ink)?)
     }
 
     // The terminal owns the compiled declarations and shares the operation's compatibility paint.

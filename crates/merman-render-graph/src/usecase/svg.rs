@@ -36,7 +36,7 @@ use merman_render_core::{
     xml::{escape_attr, escape_xml},
 };
 #[cfg(feature = "layout-shoal")]
-use merman_theme_contract::v2::{Color, EdgeLabelBackground};
+use merman_theme_contract::v2::{Color, EdgeLabelBackground, Paint};
 use merman_theme_contract::v2::{FamilyTheme, MarkerStyle};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -64,7 +64,8 @@ pub type UsecaseEdgePainter<'a> =
 /// Canonical geometry provided by the facade without transferring the routing backend.
 #[cfg(feature = "layout-shoal")]
 pub struct UsecaseCanonicalSvg<'a> {
-    pub titles: &'a HashMap<String, LayoutLabel>,
+    /// Title placement and whether a solved relationship still crosses its box.
+    pub titles: &'a HashMap<String, (LayoutLabel, bool)>,
     pub boundary_order: &'a [(usize, usize)],
     pub panel_captions: &'a [bool],
     pub paint_edges: &'a UsecaseEdgePainter<'a>,
@@ -172,6 +173,33 @@ fn accessible_text(text: &str, kind: UsecaseLabelType) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
     }
+}
+
+#[cfg(feature = "layout-shoal")]
+fn has_caption_ink(plan: &UsecaseLabelPlan, default_color: &str) -> bool {
+    let color = plan
+        .styles
+        .get("color")
+        .map_or(default_color, |color| color.trim_end_matches("!important"));
+    !plan.text.trim().is_empty() && !cutout::is_transparent_paint(color)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn actor_caption(
+    theme: &FamilyTheme,
+    canvas_override: Option<Color>,
+) -> Option<TransparentCanvasCaption> {
+    let canvas = canvas_override.or(match &theme.roles.canvas {
+        Paint::Solid(color) => Some(*color),
+        Paint::LinearGradient(_) => None,
+    })?;
+    // Actor names use the theme tone even when the host supplies a translucent canvas tint.
+    TransparentCanvasCaption::resolve(
+        EdgeLabelBackground::Auto,
+        canvas,
+        Color::TRANSPARENT,
+        TransparentCanvasCaption::theme_surface(theme),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -798,6 +826,35 @@ pub fn render_usecase_diagram_svg_model(
         inline_svg_font: uses_canonical || native.is_some(),
         allow_html_overflow: uses_canonical,
     };
+    #[cfg(feature = "layout-shoal")]
+    let actor_caption = native
+        .filter(|_| uses_canonical)
+        .and_then(|theme| actor_caption(theme, css_binding.canvas_background));
+    #[cfg(feature = "layout-shoal")]
+    if let Some(plate) = actor_caption {
+        options
+            .work_meter
+            .charge_emit_work(prepared.measured.nodes.len())?;
+        for plan in &prepared.measured.nodes {
+            let Some(actor) = source_nodes
+                .get(plan.id.as_str())
+                .filter(|actor| actor.kind == UsecaseNodeKind::Actor)
+            else {
+                continue;
+            };
+            if !has_caption_ink(&plan.label, css_binding.actor_text.css()) {
+                continue;
+            }
+            let placement = super::actor::ActorPlacement::canonical(plan, actor.actor_type);
+            let label = super::actor::name_bounds(plan, placement.placement.caption_top);
+            let node = geometry[plan.id.as_str()];
+            let bounds = plate.footprint(label) + Vec2::new(node.x, node.y);
+            viewport_bounds.min_x = viewport_bounds.min_x.min(bounds.x0);
+            viewport_bounds.min_y = viewport_bounds.min_y.min(bounds.y0);
+            viewport_bounds.max_x = viewport_bounds.max_x.max(bounds.x1);
+            viewport_bounds.max_y = viewport_bounds.max_y.max(bounds.y1);
+        }
+    }
     if let Some(title) = title {
         let style = css_binding
             .native_title_font
@@ -960,6 +1017,8 @@ pub fn render_usecase_diagram_svg_model(
         .canonical
         .as_ref()
         .map(|canonical| canonical.boundary_order.iter());
+    #[cfg(feature = "layout-shoal")]
+    let mut title_cutouts = Vec::new();
     let boundary_plans = std::iter::from_fn(|| {
         #[cfg(feature = "layout-shoal")]
         if let Some(order) = &mut canonical_boundaries {
@@ -998,10 +1057,12 @@ pub fn render_usecase_diagram_svg_model(
             escape_attr(&accessible)
         );
         #[cfg(feature = "layout-shoal")]
-        let placed_title = options
+        let solved_title = options
             .canonical
             .as_ref()
             .and_then(|canonical| canonical.titles.get(&plan.id));
+        #[cfg(feature = "layout-shoal")]
+        let placed_title = solved_title.map(|(title, _)| title);
         #[cfg(not(feature = "layout-shoal"))]
         let placed_title: Option<&LayoutLabel> = None;
         #[cfg(feature = "layout-layered")]
@@ -1075,6 +1136,16 @@ pub fn render_usecase_diagram_svg_model(
             },
             |title| title.y,
         );
+        #[cfg(feature = "layout-shoal")]
+        if uses_canonical
+            && solved_title.is_some_and(|(_, struck)| *struck)
+            && has_caption_ink(&plan.label, css_binding.title.css())
+        {
+            title_cutouts.push(Rect::from_center_size(
+                (title_x, title_y),
+                (plan.label.metrics.width, plan.label.metrics.height),
+            ));
+        }
         write_label(
             &mut out,
             &plan.label,
@@ -1189,14 +1260,17 @@ pub fn render_usecase_diagram_svg_model(
         })
     };
     #[cfg(feature = "layout-shoal")]
-    let caption_cutouts = if uses_canonical && (transparent || panel_captions.contains(&true)) {
-        options
-            .work_meter
-            .charge_emit_work(prepared.measured.edges.len())?;
-        Some(cutout::CaptionCutouts::new(
-            prepared
-                .measured
-                .edges
+    let caption_cutouts = {
+        let edge_captions = if uses_canonical && (transparent || panel_captions.contains(&true)) {
+            prepared.measured.edges.as_slice()
+        } else {
+            &[]
+        };
+        if edge_captions.is_empty() && title_cutouts.is_empty() {
+            None
+        } else {
+            options.work_meter.charge_emit_work(edge_captions.len())?;
+            let edge_cutouts = edge_captions
                 .iter()
                 .enumerate()
                 .filter_map(|(index, plan)| {
@@ -1214,11 +1288,12 @@ pub fn render_usecase_diagram_svg_model(
                     } else {
                         (transparent || panel_background_override(index)).then_some(bounds)
                     }
-                }),
-            options.work_meter,
-        )?)
-    } else {
-        None
+                });
+            Some(cutout::CaptionCutouts::new(
+                title_cutouts.into_iter().chain(edge_cutouts),
+                options.work_meter,
+            )?)
+        }
     };
     let has_edge_mask = !uses_canonical
         && transparent
@@ -1697,6 +1772,8 @@ pub fn render_usecase_diagram_svg_model(
                 diagram_id,
                 options,
                 canonical: uses_canonical,
+                #[cfg(feature = "layout-shoal")]
+                actor_caption,
                 #[cfg(feature = "layout-shoal")]
                 sketch: sketch_shapes.as_ref(),
             },

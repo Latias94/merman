@@ -71,6 +71,20 @@ fn render_with_session(
     config: serde_json::Value,
     session: RenderSession,
 ) -> (merman_model::ManagedJson, family::RenderedFamilySvg) {
+    render_with_layout_options(
+        source,
+        config,
+        session,
+        &LayoutOptions::headless_svg_defaults(),
+    )
+}
+
+fn render_with_layout_options(
+    source: &str,
+    config: serde_json::Value,
+    session: RenderSession,
+    options: &LayoutOptions,
+) -> (merman_model::ManagedJson, family::RenderedFamilySvg) {
     let engine = MermaidEngine::new()
         .with_site_config(merman_core::presentation::SourcePresentationConfig::from_value(config));
     let parsed = engine
@@ -78,8 +92,7 @@ fn render_with_session(
         .expect("parse Usecase")
         .expect("detect Usecase")
         .into_presentation();
-    let artifact = family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session)
-        .expect("prepare Usecase");
+    let artifact = family::prepare(&parsed, options, session).expect("prepare Usecase");
     let projection = artifact.layout_json().expect("layout JSON");
     let svg = artifact
         .render_svg(
@@ -3100,6 +3113,187 @@ fn usecase_shoal_reads_root_spacing_before_family_defaults() {
         nested
     );
     assert!(nested > gap(json!({"usecase":{"nodeSpacing":20}})) + 90.0);
+}
+
+#[cfg(feature = "layout-shoal")]
+const MARKETPLACE: &str = r#"---
+config:
+  layout: shoal
+---
+usecase-beta
+  direction TB
+  actor Buyer("Buyer")
+  actor Seller("Seller")
+  actor Admin("Admin")
+  systemBoundary Market("Marketplace Core")
+    UC1("Place Order")
+    UC2("Fulfill Shipment")
+    UC3("Resolve Dispute")
+    UC4("Verify Identity")
+  end
+  Buyer --> UC1
+  Seller --> UC2
+  Admin --> UC3
+  UC1 ..> : include UC4
+  UC3 ..> : extend UC1
+  Admin --|> Buyer
+"#;
+
+#[cfg(feature = "layout-shoal")]
+fn marketplace_layout_options() -> LayoutOptions {
+    LayoutOptions::headless_svg_defaults()
+        .with_adaptation(merman_render::LayoutAdaptation::FitWidth)
+        .with_container_size(400.0, 600.0)
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn usecase_shoal_marketplace_titles_clear_incoming_relationships() {
+    use kurbo::{BezPath, Rect};
+    use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
+        .unwrap();
+    for title in ["Marketplace Core", "Marketplace Trust Core"] {
+        let source = MARKETPLACE.replace("Marketplace Core", title);
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap()
+            .with_canvas_background(Color::TRANSPARENT);
+        let (_, rendered) = render_with_layout_options(
+            &source,
+            json!({"htmlLabels":true}),
+            session,
+            &marketplace_layout_options(),
+        );
+        let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+        let has_class = |node: roxmltree::Node<'_, '_>, class| {
+            node.attribute("class")
+                .unwrap_or_default()
+                .split_whitespace()
+                .any(|value| value == class)
+        };
+        let group = doc
+            .descendants()
+            .find(|&node| has_class(node, "system-boundary-title"))
+            .unwrap();
+        let label = group
+            .children()
+            .find(|node| node.has_tag_name("foreignObject"))
+            .unwrap();
+        assert!(label.descendants().any(|node| node.text() == Some(title)));
+        let (left, top) = group
+            .attribute("transform")
+            .unwrap()
+            .trim_start_matches("translate(")
+            .trim_end_matches(')')
+            .split_once(',')
+            .unwrap();
+        let number = |node: roxmltree::Node<'_, '_>, name| {
+            node.attribute(name).unwrap().parse::<f64>().unwrap()
+        };
+        let title_box = Rect::from_origin_size(
+            (left.parse::<f64>().unwrap(), top.parse::<f64>().unwrap()),
+            (number(label, "width"), number(label, "height")),
+        );
+        let panel = doc
+            .descendants()
+            .find(|&node| has_class(node, "boundary-body"))
+            .unwrap();
+        if title == "Marketplace Trust Core" {
+            let panel_center = number(panel, "x") + number(panel, "width") / 2.0;
+            assert!((title_box.center().x - panel_center).abs() > 1.0);
+        }
+        for id in ["edge-0", "edge-1", "edge-2"] {
+            let shaft = doc
+                .descendants()
+                .find(|node| node.attribute("data-usecase-id") == Some(id))
+                .unwrap();
+            let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+            assert!(
+                !merman_render_core::svg_output::cutout::path_intersects_rect(
+                    &path,
+                    title_box,
+                    theme.form().connector_width / 2.0,
+                ),
+                "{id} strikes {title}: {path:?}"
+            );
+            assert_eq!(shaft.attribute("clip-path"), None, "{id}, {title}");
+        }
+        let marker = doc
+            .descendants()
+            .find(|&node| node.has_tag_name("marker") && has_class(node, "extension"))
+            .unwrap();
+        let marker_style = marker
+            .first_element_child()
+            .unwrap()
+            .attribute("style")
+            .unwrap();
+        assert!(marker_style.contains("fill:none;"));
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn usecase_shoal_marketplace_actor_captions_on_transparent_canvas() {
+    use merman_render::svg::SvgPipeline;
+    use merman_render::theme::{Appearance, Color, NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"studio","form":{"edge_label_bg":"transparent"}}"#,
+            Some(Appearance::Dark),
+        )
+        .unwrap();
+    let source = format!("{MARKETPLACE}style Admin color:#FFD166\n");
+    for transparent in [true, false] {
+        let canvas = if transparent {
+            Color::TRANSPARENT
+        } else {
+            theme.roles().canvas.first_color()
+        };
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap()
+            .with_canvas_background(canvas);
+        let (_, rendered) = render_with_layout_options(
+            &source,
+            json!({"htmlLabels":true}),
+            session,
+            &marketplace_layout_options(),
+        );
+        let compatible = rendered.svg().to_owned();
+        let portable = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+        for svg in [compatible.as_str(), portable.svg().as_str()] {
+            let doc = roxmltree::Document::parse(svg).unwrap();
+            let plates = doc
+                .descendants()
+                .filter(|node| node.attribute("class") == Some("usecase-actor-caption-background"));
+            assert_eq!(plates.clone().count(), if transparent { 3 } else { 0 });
+            for plate in plates {
+                let actor = plate.parent_element().unwrap();
+                assert_eq!(actor.attribute("data-usecase-kind"), Some("actor"));
+                let label = plate.next_sibling_element().unwrap();
+                assert_eq!(
+                    label.attribute("class"),
+                    Some("label actor-label usecase-actor-label")
+                );
+                let fill = Color::parse(plate.attribute("fill").unwrap()).unwrap();
+                let opacity = plate.attribute("fill-opacity").unwrap().parse().unwrap();
+                for host in [Color::rgb(255, 255, 255), Color::rgb(0, 0, 0)] {
+                    assert!(
+                        theme
+                            .roles()
+                            .text_primary
+                            .contrast(fill.composite(host, opacity))
+                            >= 4.5
+                    );
+                }
+            }
+            assert!(svg.contains("#FFD166"), "authored Actor color is missing");
+        }
+    }
 }
 
 #[cfg(feature = "layout-shoal")]
