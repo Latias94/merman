@@ -2,12 +2,15 @@ use super::BlockTypographyThemePlan;
 use crate::model::BlockDiagramLayout;
 use crate::resources::OperationWorkMeter;
 use merman_model::families::block::BlockDiagramRenderModel;
+use merman_render_structured::block::BlockSvgRoutes;
 use std::sync::Arc;
 
 #[derive(Debug, Default)]
 pub(crate) struct BlockEdgeRoutes {
     #[cfg(feature = "layout-shoal")]
     orthogonal: Option<Vec<Option<BlockOrthogonalRoute>>>,
+    #[cfg(feature = "layout-shoal")]
+    shafts: Vec<Vec<kurbo::PathSeg>>,
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -23,8 +26,17 @@ impl BlockEdgeRoutes {
     ) -> crate::Result<Self> {
         #[cfg(feature = "layout-shoal")]
         if backend == crate::layout_backend::GraphLayoutBackend::Shoal {
+            let mut shafts = Vec::new();
+            let orthogonal = super::orthogonal::prepare_with_shafts(
+                model,
+                layout,
+                typography,
+                work,
+                Some(&mut shafts),
+            )?;
             return Ok(Self {
-                orthogonal: Some(super::orthogonal::prepare(model, layout, typography, work)?),
+                orthogonal: Some(orthogonal),
+                shafts,
             });
         }
         #[cfg(not(feature = "layout-shoal"))]
@@ -32,16 +44,14 @@ impl BlockEdgeRoutes {
         Ok(Self::default())
     }
 
-    pub(crate) fn as_slice(
-        &self,
-    ) -> &[Option<merman_render_structured::block::BlockOrthogonalRoute>] {
+    pub(crate) fn paint(&self) -> BlockSvgRoutes<'_> {
         #[cfg(feature = "layout-shoal")]
         {
-            self.orthogonal.as_deref().unwrap_or_default()
+            BlockSvgRoutes::new(self.orthogonal.as_deref().unwrap_or_default(), &self.shafts)
         }
         #[cfg(not(feature = "layout-shoal"))]
         {
-            &[]
+            BlockSvgRoutes::new(&[])
         }
     }
 

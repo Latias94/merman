@@ -1,10 +1,9 @@
-use kurbo::{BezPath, Rect, RoundedRect};
+use kurbo::{Rect, RoundedRect};
 use merman_model::families::block::BlockClassDef;
 use merman_render_core::{
     Result,
     config::DiagramLook,
     resources::OperationWorkMeter,
-    svg_output::cutout::path_intersects_rect,
     theme_svg::{
         contrast::{Backdrop, GRAPHIC_CONTRAST, InkResolver, SurfaceStack},
         edge_label_background::{literal_fill, literal_opacity},
@@ -85,7 +84,6 @@ impl CompositeSurface {
 pub(super) struct CompositeSurfaces<'a> {
     stack: SurfaceStack<'a>,
     ink: InkResolver,
-    work: &'a OperationWorkMeter,
 }
 
 impl<'a> CompositeSurfaces<'a> {
@@ -123,7 +121,6 @@ impl<'a> CompositeSurfaces<'a> {
         Ok(Some(Self {
             stack,
             ink: InkResolver::default(),
-            work,
         }))
     }
 
@@ -135,16 +132,9 @@ impl<'a> CompositeSurfaces<'a> {
         &mut self,
         default_ink: &'ink str,
         bounds: Rect,
-        shaft: Option<(&BezPath, f64)>,
+        touches: impl FnMut(Rect) -> Result<bool>,
     ) -> Result<Option<(&'ink str, Option<Color>)>> {
         self.ink
-            .paint(&self.stack, bounds, default_ink, GRAPHIC_CONTRAST, |rect| {
-                if let Some((path, outset)) = shaft {
-                    self.work.charge_emit_work(path.elements().len())?;
-                    Ok(path_intersects_rect(path, rect, outset))
-                } else {
-                    Ok(true)
-                }
-            })
+            .paint(&self.stack, bounds, default_ink, GRAPHIC_CONTRAST, touches)
     }
 }

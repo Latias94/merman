@@ -23,7 +23,7 @@ use merman_render_core::{
         markers::{self, BaseEdgeMarkerKind},
         path_numbers::json_stringify_points,
     },
-    svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
+    svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput, cutout::segments_intersect_rect},
     text::{literal_label::flowchart_non_markdown_svg_plain_text, svg_label as label},
     theme_svg::viewport::ViewportSolver,
     xml::{escape_attr, escape_attr_into},
@@ -39,9 +39,10 @@ use super::super::SHOAL_CAPTION_OUTSET;
 use super::super::{
     BlockCssThemeBinding, BlockDiagramLayout, BlockEdgeMarkerGeometry, BlockNodeBindings,
     BlockOrthogonalRoute, BlockPreparedLabels, BlockRectangleKind, BlockShapeBoundary,
-    BlockShapeGeometry, BlockTypographyThemePlan, SVG_EDGE_LABEL_BACKGROUND_PADDING,
-    block_label_is_effectively_empty, block_render_marked_edge_points,
-    edge_geometry::native_stroke_width, resolve_block_node_sources,
+    BlockShapeGeometry, BlockSvgRoutes, BlockTypographyThemePlan,
+    SVG_EDGE_LABEL_BACKGROUND_PADDING, block_label_is_effectively_empty,
+    block_render_marked_edge_points, edge_geometry::native_stroke_width,
+    resolve_block_node_sources,
 };
 use super::BlockSvgContext;
 use super::markers::{
@@ -137,6 +138,30 @@ pub fn render_block_diagram_svg_model_with_theme(
     model: &merman_model::families::block::BlockDiagramRenderModel,
     node_bindings: &BlockNodeBindings,
     edge_routes: &[Option<BlockOrthogonalRoute>],
+    typography_theme: &BlockTypographyThemePlan,
+    prepared_labels: &BlockPreparedLabels,
+    options: &BlockSvgContext<'_>,
+) -> Result<root_svg::RootedSvg> {
+    render_block_diagram_svg_model_with_route_paint(
+        layout,
+        model,
+        node_bindings,
+        BlockSvgRoutes::new(
+            edge_routes,
+            #[cfg(feature = "layout-shoal")]
+            &[],
+        ),
+        typography_theme,
+        prepared_labels,
+        options,
+    )
+}
+
+pub fn render_block_diagram_svg_model_with_route_paint(
+    layout: &BlockDiagramLayout,
+    model: &merman_model::families::block::BlockDiagramRenderModel,
+    node_bindings: &BlockNodeBindings,
+    edge_routes: BlockSvgRoutes<'_>,
     typography_theme: &BlockTypographyThemePlan,
     prepared_labels: &BlockPreparedLabels,
     options: &BlockSvgContext<'_>,
@@ -1138,7 +1163,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         };
         let fallback_points;
         let fallback_d;
-        let route = edge_routes.get(edge_index).and_then(Option::as_ref);
+        let route = edge_routes.edges.get(edge_index).and_then(Option::as_ref);
         let mut marker_references = [
             BaseEdgeMarkerKind::from_arrow(e.arrow_type_start.as_deref(), true),
             BaseEdgeMarkerKind::from_arrow(e.arrow_type_end.as_deref(), false),
@@ -1244,28 +1269,58 @@ pub fn render_block_diagram_svg_model_with_theme(
         } else {
             false
         };
-        let painted_path = if use_painted_bounds || (sample_shaft && !d.is_empty()) {
-            options.work_meter.charge_emit_work(d.len().div_ceil(16))?;
-            let path = BezPath::from_svg(d).map_err(|_| Error::InvalidModel {
-                message: format!("invalid painted Block shaft geometry for `{}`", e.id),
-            })?;
-            options.work_meter.charge_emit_work(path.elements().len())?;
-            if use_painted_bounds {
-                path_bounds = Some(path.bounding_box());
-            }
-            Some(path)
+        #[cfg(feature = "layout-shoal")]
+        let recorded = if rough_d.is_none() && route.is_some() {
+            edge_routes
+                .shafts
+                .get(edge_index)
+                .map_or(&[][..], Vec::as_slice)
         } else {
-            None
+            &[]
         };
+        #[cfg(not(feature = "layout-shoal"))]
+        let recorded = &[] as &[kurbo::PathSeg];
+        let painted_path =
+            if recorded.is_empty() && (use_painted_bounds || (sample_shaft && !d.is_empty())) {
+                options.work_meter.charge_emit_work(d.len().div_ceil(16))?;
+                let path = BezPath::from_svg(d).map_err(|_| Error::InvalidModel {
+                    message: format!("invalid painted Block shaft geometry for `{}`", e.id),
+                })?;
+                options.work_meter.charge_emit_work(path.elements().len())?;
+                Some(path)
+            } else {
+                None
+            };
+        let segments = || {
+            recorded
+                .iter()
+                .copied()
+                .chain(painted_path.iter().flat_map(BezPath::segments))
+        };
+        let traversal_units = painted_path
+            .as_ref()
+            .map_or(recorded.len(), |p| p.elements().len());
+        if use_painted_bounds {
+            path_bounds = if let Some(path) = &painted_path {
+                Some(path.bounding_box())
+            } else {
+                options.work_meter.charge_emit_work(recorded.len())?;
+                segments()
+                    .map(|segment| segment.bounding_box())
+                    .reduce(|a, b| a.union(b))
+            };
+        }
         let shaft_ink = if (sample_shaft || rough_d.is_some() && stroke_width > 0.0)
-            && let (Some(surfaces), Some(path), Some(bounds)) =
-                (&mut composite_surfaces, &painted_path, path_bounds)
+            && let (Some(surfaces), Some(bounds)) = (&mut composite_surfaces, path_bounds)
         {
             let outset = stroke_width / 2.0;
             surfaces.ink(
                 &node_theme.line_color,
                 bounds.inflate(outset, outset),
-                Some((path, outset)),
+                |rect| {
+                    options.work_meter.charge_emit_work(traversal_units)?;
+                    Ok(segments_intersect_rect(segments(), rect, outset))
+                },
             )?
         } else {
             None
@@ -1279,7 +1334,7 @@ pub fn render_block_diagram_svg_model_with_theme(
             viewport.include(b, shaft_outset)?;
         }
         let contacts = if canonical_markers {
-            painted_path.as_ref().map_or([None; 2], marker_contacts)
+            marker_contacts(segments())
         } else {
             [None; 2]
         };
@@ -1308,7 +1363,7 @@ pub fn render_block_diagram_svg_model_with_theme(
                 if let Some((color, outline)) = surfaces.ink(
                     &node_theme.arrowhead_color,
                     survey_bounds.unwrap_or(bounds),
-                    None,
+                    |_| Ok(true),
                 )? && let Some(color) = literal_fill(color)
                 {
                     let marker = marker.with_ink(color, outline);
@@ -1351,12 +1406,10 @@ pub fn render_block_diagram_svg_model_with_theme(
             {
                 // Include the stroke at joins, up to the default SVG miter limit of four half-widths.
                 let outset = stroke_width * 2.0 + 1.0;
-                let holes = if use_painted_bounds && let Some(path) = &painted_path {
-                    if cutouts.is_empty() {
-                        Vec::new()
-                    } else {
-                        cutouts.path_holes(path, outset, options.work_meter)?
-                    }
+                let holes = if cutouts.is_empty() {
+                    Vec::new()
+                } else if use_painted_bounds || !recorded.is_empty() {
+                    cutouts.segment_holes(segments(), outset, options.work_meter)?
                 } else {
                     cutouts.shaft_holes(d, paint_bounds, outset, Vec2::ZERO, options.work_meter)?
                 };

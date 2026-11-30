@@ -18,6 +18,27 @@ pub struct BlockOrthogonalRoute {
     pub markers: (Marker, Marker),
 }
 
+/// Borrowed routes and their optional painted shaft geometry in edge occurrence order.
+#[doc(hidden)]
+pub struct BlockSvgRoutes<'a> {
+    pub(super) edges: &'a [Option<BlockOrthogonalRoute>],
+    #[cfg(feature = "layout-shoal")]
+    pub(super) shafts: &'a [Vec<kurbo::PathSeg>],
+}
+
+impl<'a> BlockSvgRoutes<'a> {
+    pub const fn new(
+        edges: &'a [Option<BlockOrthogonalRoute>],
+        #[cfg(feature = "layout-shoal")] shafts: &'a [Vec<kurbo::PathSeg>],
+    ) -> Self {
+        Self {
+            edges,
+            #[cfg(feature = "layout-shoal")]
+            shafts,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 #[doc(hidden)]
 pub struct BlockEdgeMarkerTheme {

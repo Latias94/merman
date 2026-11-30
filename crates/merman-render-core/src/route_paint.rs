@@ -1397,6 +1397,12 @@ impl RoutePaintScratch {
     pub fn segments(&self) -> &[PathSeg] {
         &self.segments
     }
+
+    /// Moves the recorded shaft to its operation-owned render artifact.
+    #[doc(hidden)]
+    pub fn take_segments(&mut self) -> Vec<PathSeg> {
+        std::mem::take(&mut self.segments)
+    }
 }
 
 /// The endpoints are already on the contours. The two sides are in semantic source/target

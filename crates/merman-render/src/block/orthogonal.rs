@@ -9,7 +9,7 @@ use crate::Result;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{BlockDiagramLayout, LayoutLabel, LayoutPoint};
 use crate::resources::OperationWorkMeter;
-use kurbo::{Line, Point, Rect, Vec2};
+use kurbo::{Line, PathSeg, Point, Rect, Vec2};
 use merman_layout_shoal::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use merman_layout_shoal::{
     Axis, OrthogonalSpan, Rect as Obstacle, RoutePoint, Side, Spacing,
@@ -17,7 +17,7 @@ use merman_layout_shoal::{
 };
 use merman_model::families::block::{BlockDiagramRenderModel, BlockEdge};
 use merman_render_core::graph_layout::{Endpoint, Marker};
-use merman_render_core::number_format::canonical_number;
+use merman_render_core::number_format::{canonical_number, canonicalize_number};
 use merman_render_core::route_paint::{
     self, Clearance, CurveTerminals, EdgeClearance, ObstacleOwner, RoutePaintError, RouteStyle,
     TerminalContact,
@@ -689,6 +689,7 @@ impl SolvedRequest {
         style: RouteStyle,
         clearance: Option<EdgeClearance<'_>>,
         scratch: &mut route_paint::RoutePaintScratch,
+        recorded: Option<&mut Vec<PathSeg>>,
     ) -> Result<Option<BlockOrthogonalRoute>> {
         let [a, b] = &self.request.ends;
         let marker = |end: &Terminal| -> Marker {
@@ -700,6 +701,15 @@ impl SolvedRequest {
             // Short straight requests have already reserved the full ink footprint. Their
             // shaft needs neither turn leads nor a second comparison of marker depth.
             let bounds = Rect::from_points(a.reference, b.reference);
+            if let Some(recorded) = recorded {
+                recorded
+                    .try_reserve(1)
+                    .map_err(|_| crate::Error::LayoutAllocationFailed { backend: "shoal" })?;
+                let [start, end] = [a.reference, b.reference].map(|point| {
+                    Point::new(canonicalize_number(point.x), canonicalize_number(point.y))
+                });
+                recorded.push(PathSeg::Line(Line::new(start, end)));
+            }
             return Ok(Some(BlockOrthogonalRoute {
                 path: format!(
                     "M{},{}L{},{}",
@@ -717,6 +727,9 @@ impl SolvedRequest {
                 marker_refs,
                 markers,
             }));
+        }
+        if recorded.is_some() {
+            scratch.record_segments();
         }
         let painted = route_paint::RoutePaintRequest {
             points: &self.points,
@@ -746,6 +759,9 @@ impl SolvedRequest {
                 });
             }
         };
+        if let Some(recorded) = recorded {
+            *recorded = scratch.take_segments();
+        }
         Ok(Some(BlockOrthogonalRoute {
             path: path.d,
             bounds: path.bounds,
@@ -1595,11 +1611,22 @@ fn span_obstacles(
     Ok(separated)
 }
 
-pub(super) fn prepare(
+#[cfg(test)]
+fn prepare(
     model: &BlockDiagramRenderModel,
     layout: &mut BlockDiagramLayout,
     typography: &BlockTypographyThemePlan,
     meter: &Arc<OperationWorkMeter>,
+) -> Result<Vec<Option<BlockOrthogonalRoute>>> {
+    prepare_with_shafts(model, layout, typography, meter, None)
+}
+
+pub(super) fn prepare_with_shafts(
+    model: &BlockDiagramRenderModel,
+    layout: &mut BlockDiagramLayout,
+    typography: &BlockTypographyThemePlan,
+    meter: &Arc<OperationWorkMeter>,
+    mut recorded: Option<&mut Vec<Vec<PathSeg>>>,
 ) -> Result<Vec<Option<BlockOrthogonalRoute>>> {
     if layout.edges.is_empty() || layout.nodes.len() != layout.shape_geometries.len() {
         return Ok(Vec::new());
@@ -2271,6 +2298,15 @@ pub(super) fn prepare(
     work.charge_adapter(solved.len())?;
     let mut routes = work.try_vec_with_capacity(model.edges.len())?;
     routes.resize_with(model.edges.len(), || None);
+    // A rough shaft has different geometry after its jitter is generated during emission.
+    if edge_style == Some(EdgeStyle::Sketch) || typography.css_binding().is_hand_drawn() {
+        recorded = None;
+    }
+    if let Some(shafts) = recorded.as_deref_mut() {
+        work.charge_adapter(model.edges.len())?;
+        *shafts = work.try_vec_with_capacity(model.edges.len())?;
+        shafts.resize_with(model.edges.len(), Vec::new);
+    }
     let mut updates = Vec::new();
     let mut scratch = route_paint::RoutePaintScratch::default();
     let mut paint_declined = false;
@@ -2287,7 +2323,13 @@ pub(super) fn prepare(
                 stroke_width / 2.0,
             )
         });
-        let painted = route.paint(route_style, guard, &mut scratch)?;
+        let shaft = recorded
+            .as_deref_mut()
+            .map(|shafts| &mut shafts[placement.occurrence]);
+        let painted = route.paint(route_style, guard, &mut scratch, shaft)?;
+        if let Some(shafts) = recorded.as_deref() {
+            work.charge_adapter(shafts[placement.occurrence].len())?;
+        }
         if painted.is_none() {
             *slot = None;
             paint_declined = true;
