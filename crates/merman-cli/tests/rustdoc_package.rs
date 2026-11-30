@@ -243,20 +243,28 @@ fn packaged_fragments_document_offline_without_a_cli_dependency() {
     let unpacked = extract_package(&archive, &fixture.path().join("unpacked"));
 
     let (cargo, isolated_path) = cargo_without_cli();
+    let isolated_cargo = |target: &Path| {
+        let mut command = Command::new(&cargo);
+        command
+            .current_dir(&unpacked)
+            .env("PATH", &isolated_path)
+            // The isolated PATH contains only the Rust toolchain.
+            .env("RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", "")
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("CARGO_TARGET_DIR", target);
+        command
+    };
     let doc_target = fixture.path().join("doc-target");
     set_tree_read_only(&unpacked, true);
-    let tree = run(Command::new(&cargo)
-        .current_dir(&unpacked)
-        .env("PATH", &isolated_path)
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("CARGO_TARGET_DIR", fixture.path().join("tree-target"))
-        .args(["tree", "--locked", "--offline", "--edges", "normal,build"]));
-    let docs = run(Command::new(&cargo)
-        .current_dir(&unpacked)
-        .env("PATH", &isolated_path)
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("CARGO_TARGET_DIR", &doc_target)
-        .args(["doc", "--locked", "--offline", "--no-deps"]));
+    let tree = run(isolated_cargo(&fixture.path().join("tree-target")).args([
+        "tree",
+        "--locked",
+        "--offline",
+        "--edges",
+        "normal,build",
+    ]));
+    let docs = run(isolated_cargo(&doc_target).args(["doc", "--locked", "--offline", "--no-deps"]));
     set_tree_read_only(&unpacked, false);
     assert_success(&tree, "inspect consumer dependency closure");
     assert_success(&docs, "document unpacked read-only fixture offline");
@@ -292,12 +300,14 @@ fn packaged_fragments_document_offline_without_a_cli_dependency() {
 
     fs::remove_file(unpacked.join("docs/render-module.md"))
         .expect("remove generated fragment from fixture");
-    let missing = run(Command::new(&cargo)
-        .current_dir(&unpacked)
-        .env("PATH", &isolated_path)
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("CARGO_TARGET_DIR", fixture.path().join("missing-target"))
-        .args(["doc", "--locked", "--offline", "--no-deps"]));
+    let missing = run(
+        isolated_cargo(&fixture.path().join("missing-target")).args([
+            "doc",
+            "--locked",
+            "--offline",
+            "--no-deps",
+        ]),
+    );
     assert!(
         !missing.status.success(),
         "Rustdoc must fail when a committed generated fragment is missing"
