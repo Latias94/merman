@@ -460,6 +460,7 @@ fn write_flowchart_css(
     // - HTML labels: `.classDef > *` + `.classDef span`
     // - SVG labels: `.classDef rect|polygon|ellipse|circle|path`
     let html_labels = theme.html_labels;
+    let paletted_rough = theme.look.is_hand_drawn() && palette.color_count() > 0;
     let shape_elements: &[&str] = &["rect", "polygon", "ellipse", "circle", "path"];
 
     // Flush the fixed stylesheet prefix before processing attacker-controlled class catalogs.
@@ -473,55 +474,37 @@ fn write_flowchart_css(
         if style.is_empty() {
             continue;
         }
+        let class = escape_css_identifier(class);
         if html_labels {
-            let _ = write!(
-                &mut *out,
-                r#"#{} .{}>*{{{}}}#{} .{} span{{{}}}"#,
-                id,
-                escape_css_identifier(class),
-                style,
-                id,
-                escape_css_identifier(class),
-                style
-            );
+            if paletted_rough {
+                // Rough shells already have the merged author styles. Keep class rules on
+                // nodes, cluster labels, and rectangle fallbacks.
+                let _ = write!(
+                    &mut *out,
+                    "#{id} .node.{class}>*,#{id} .rough-node.{class}>*,#{id} .cluster.{class}>rect,#{id} .cluster.{class}>.cluster-label{{{style}}}"
+                );
+            } else {
+                let _ = write!(&mut *out, "#{id} .{class}>*{{{style}}}");
+            }
+            let _ = write!(&mut *out, "#{id} .{class} span{{{style}}}");
         } else if theme.look.is_hand_drawn() {
             // Hand-drawn nodes render as `.rough-node` and bake classDef fill/stroke directly onto
-            // their RoughJS paths. Restricting SVG classDef shape selectors to `.node` and
-            // `.cluster` preserves classic/cluster styling in both browsers and `usvg` without
-            // overwriting rough hachure fill strokes or open cylinder rims.
+            // their RoughJS paths. Paletted rough shells also project these declarations onto
+            // their own paint roles. Match only the rectangle fallback in that cluster's group.
+            let cluster_child = if paletted_rough { " > " } else { " " };
             for css_element in shape_elements {
                 let _ = write!(
                     &mut *out,
-                    r#"#{} .node.{} {},#{} .cluster.{} {}{{{}}}"#,
-                    id,
-                    escape_css_identifier(class),
-                    css_element,
-                    id,
-                    escape_css_identifier(class),
-                    css_element,
-                    style
+                    "#{id} .node.{class} {css_element},#{id} .cluster.{class}{cluster_child}{css_element}{{{style}}}"
                 );
             }
         } else {
             for css_element in shape_elements {
-                let _ = write!(
-                    &mut *out,
-                    r#"#{} .{} {}{{{}}}"#,
-                    id,
-                    escape_css_identifier(class),
-                    css_element,
-                    style
-                );
+                let _ = write!(&mut *out, "#{id} .{class} {css_element}{{{style}}}");
             }
         }
         if !text_style.is_empty() {
-            let _ = write!(
-                &mut *out,
-                r#"#{} .{} tspan{{{}}}"#,
-                id,
-                escape_css_identifier(class),
-                text_style
-            );
+            let _ = write!(&mut *out, "#{id} .{class} tspan{{{text_style}}}");
         }
         out.checkpoint()?;
     }

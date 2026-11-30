@@ -1225,6 +1225,99 @@ fn require_portable_svg_target_rejects_actual_host_display_measurements() {
     );
 }
 
+#[cfg(feature = "diagram-flowchart")]
+#[test]
+fn resvg_hand_drawn_container_class_paint_follows_shell_roles() {
+    const CLASS: &str = concat!(
+        "classDef frame fill:#abcdef,fill-opacity:0.25,stroke:#fedcba,stroke-width:4px,stroke-opacity:0.75,opacity:0.75\n",
+        "style Outer opacity:0.5\nclass Outer frame\n",
+    );
+
+    fn paths<'a>(group: &'a usvg::Group, opacity: f32, output: &mut Vec<(&'a usvg::Path, f32)>) {
+        let opacity = opacity * group.opacity().get();
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(child) => paths(child, opacity, output),
+                usvg::Node::Path(path) => output.push((path, opacity)),
+                usvg::Node::Image(_) | usvg::Node::Text(_) => {}
+            }
+        }
+    }
+
+    let renderer = Renderer::new();
+    let background = usvg::Paint::Color(usvg::Color::new_rgb(0xab, 0xcd, 0xef));
+    let border = usvg::Paint::Color(usvg::Color::new_rgb(0xfe, 0xdc, 0xba));
+    for (layout, html_labels) in [
+        ("dagre", false),
+        ("dagre", true),
+        #[cfg(feature = "layout-shoal")]
+        ("shoal", false),
+        #[cfg(feature = "layout-shoal")]
+        ("shoal", true),
+    ] {
+        let config = format!(
+            "---\nconfig:\n  layout: {layout}\n  look: handDrawn\n  theme: redux-color\n  handDrawnSeed: 17\n  htmlLabels: {html_labels}\n  flowchart:\n    htmlLabels: {html_labels}\n---\n"
+        );
+        for (diagram, agentflow) in [
+            ("flowchart TB\nsubgraph Outer\nA --> B\nend\n", false),
+            #[cfg(feature = "diagram-agentflow")]
+            ("agentflow-beta TB\nflow Outer\nA --> B\nend\n", true),
+        ] {
+            let rendered = renderer
+                .render_svg_with(
+                    &format!("{config}{diagram}{CLASS}"),
+                    merman::SvgRequest {
+                        pipeline: Some(merman::svg::SvgPipeline::resvg_safe()),
+                        ..Default::default()
+                    },
+                    OperationControl::new(),
+                )
+                .unwrap();
+            let svg = rendered.svg();
+            let document = roxmltree::Document::parse(svg).unwrap();
+            let id = document
+                .descendants()
+                .find(|node| node.attribute("data-id") == Some("Outer"))
+                .and_then(|node| node.attribute("id"))
+                .expect("outer container id");
+            let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).unwrap();
+            let Some(usvg::Node::Group(cluster)) = tree.node_by_id(id) else {
+                panic!("missing parsed container {id}");
+            };
+            let mut shapes = Vec::new();
+            paths(cluster, 1.0, &mut shapes);
+            let [
+                (fill, fill_group_opacity),
+                (outline, outline_group_opacity),
+                ..,
+            ] = shapes.as_slice()
+            else {
+                panic!("missing hand-drawn container paint for {diagram}");
+            };
+            let fill_opacity = if agentflow || layout == "shoal" {
+                let backing = fill.fill().expect("container backing fill");
+                assert_eq!(backing.paint(), &background);
+                assert!(fill.stroke().is_none(), "container backing has a stroke");
+                backing.opacity()
+            } else {
+                assert!(fill.fill().is_none(), "Flowchart hachure has a fill");
+                let hachure = fill.stroke().expect("Flowchart hachure stroke");
+                assert_eq!(hachure.paint(), &background);
+                hachure.opacity()
+            };
+            assert_eq!(
+                *fill_group_opacity * fill_opacity.get(),
+                0.125,
+                "{layout}, htmlLabels={html_labels}, {diagram}",
+            );
+            assert!(outline.fill().is_none(), "container outline has a fill");
+            let stroke = outline.stroke().expect("container outline stroke");
+            assert_eq!(stroke.paint(), &border);
+            assert_eq!(*outline_group_opacity * stroke.opacity().get(), 0.375);
+        }
+    }
+}
+
 #[cfg(feature = "svg")]
 #[test]
 fn portable_svg_data_matches_the_result_for_a_scene_without_font_dependencies() {

@@ -2114,7 +2114,7 @@ fn shoal_flowchart_calibrated_widths_and_hand_drawn_cylinders_and_class_alignmen
     );
 
     // B2: Shoal handDrawn cylinder with classDef + htmlLabels:false preserves fill & stroke !important
-    // and scopes SVG classDef path rules to `.node`/`.cluster` so `.rough-node` hatches stay clean.
+    // and keeps SVG classDef rules off `.rough-node` hatches and nested cluster paint layers.
     let (_, shoal_cyl_svg) = render(
         "---\nconfig:\n  layout: shoal\n  look: handDrawn\n  htmlLabels: false\n---\n\
 flowchart TB\n\
@@ -2128,8 +2128,8 @@ flowchart TB\n\
     );
     assert!(
         shoal_cyl_svg.contains(".node.accent path,")
-            && shoal_cyl_svg.contains(".cluster.accent path{"),
-        "handDrawn SVG classDef rules must scope shape selectors away from .rough-node"
+            && shoal_cyl_svg.contains(".cluster.accent > path{"),
+        "handDrawn SVG classDef rules must scope shape selectors to the intended paint owners"
     );
 
     // M2: Non-Shoal (Dagre) handDrawn cylinder emits explicit fill/stroke attributes on body path.

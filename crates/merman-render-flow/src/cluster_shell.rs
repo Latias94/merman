@@ -87,6 +87,26 @@ impl ClusterHandDrawn<'_> {
         }
     }
 
+    fn write_group_style(&self, out: &mut impl SvgOutput, style: &str) {
+        if self.paletted {
+            // Composite shared effects once around the backing, hatch and outline.
+            let style = rough_style_from_node_style(style, |declaration| {
+                let property = declaration.property();
+                (!property.starts_with("fill") && !property.starts_with("stroke"))
+                    .then(|| declaration.property_css())
+            });
+            let _ = write!(out, "{}", rough_style_attr(&style));
+        }
+    }
+
+    fn write_backing_style(&self, out: &mut impl SvgOutput, style: &str) {
+        if self.paletted {
+            write_backing_style(out, &rough_backing_style(style));
+        } else {
+            write_backing_style(out, style);
+        }
+    }
+
     fn outline_path(&self, path: &str) -> Option<String> {
         #[cfg(feature = "layout-shoal")]
         if self.solid_backing {
@@ -214,18 +234,18 @@ fn write_agentflow_shell(
         if let Some(stroke_d) = rough.outline_path(&path) {
             out.push_str("<g");
             rough.write_palette_class(out, ROUGH_CLUSTER_CLASS);
+            rough.write_group_style(out, paint.style);
             out.push('>');
             let mut has_fill = paint.fill != "none";
-            let fill_style = if rough.paletted && !rough.solid_backing {
+            let fill_style = rough.paletted.then(|| {
                 rough_style_from_node_style(paint.style, |declaration| {
                     let property = declaration.property();
                     has_fill |= property == "fill";
-                    matches!(property, "fill" | "fill-opacity" | "opacity")
+                    property
+                        .starts_with("fill")
                         .then(|| declaration.property_css())
                 })
-            } else {
-                String::new()
-            };
+            });
             if rough.solid_backing || (rough.paletted && has_fill) {
                 let default_fill = if rough.solid_backing {
                     ""
@@ -242,6 +262,9 @@ fn write_agentflow_shell(
                 );
                 if rough.solid_backing {
                     if let Some((fill, opacity)) = canonical_fill {
+                        // The paletted backing has its own authored fill opacity and inherits the
+                        // separately composited group opacity.
+                        let opacity = if rough.paletted { 1.0 } else { opacity };
                         let _ = write!(
                             out,
                             "fill:{};fill-opacity:{};",
@@ -251,10 +274,8 @@ fn write_agentflow_shell(
                     } else {
                         let _ = write!(out, "fill:{};", escape_attr_display(paint.fill));
                     }
-                    write_backing_style(out, paint.style);
-                } else {
-                    write_backing_style(out, &fill_style);
                 }
+                write_backing_style(out, fill_style.as_deref().unwrap_or(paint.style));
             }
             let border_style = if rough.paletted {
                 rough_border_style(paint.style)
@@ -318,6 +339,7 @@ fn write_flowchart_shell(
         ) {
             out.push_str("<g");
             rough.write_palette_class(out, ROUGH_CLUSTER_CLASS);
+            rough.write_group_style(out, paint.style);
             out.push('>');
             if rough.solid_backing {
                 // The fill is the surface used by the contrast pass before emission.
@@ -330,9 +352,9 @@ fn write_flowchart_shell(
                     number(size.height),
                     escape_attr_display(paint.fill),
                 );
-                write_backing_style(out, paint.style);
+                rough.write_backing_style(out, paint.style);
             } else {
-                let background_style = rough_background_style(paint.style);
+                let background_style = rough_background_style(paint.style, rough.paletted);
                 out.push_str("<path");
                 rough.write_palette_class(out, ROUGH_CONTAINER_HACHURE_CLASS);
                 let _ = write!(
@@ -429,7 +451,9 @@ fn write_swimlane_rect(
             rough.work_meter,
             rough.randomness,
         ) {
-            let _ = write!(out, r#"<g class="{}">"#, escape_attr_display(class_name));
+            let _ = write!(out, r#"<g class="{}""#, escape_attr_display(class_name));
+            rough.write_group_style(out, paint.style);
+            out.push('>');
             if rough.solid_backing {
                 let _ = write!(
                     out,
@@ -441,9 +465,9 @@ fn write_swimlane_rect(
                     number(size.height),
                     escape_attr_display(fill.unwrap_or("none")),
                 );
-                write_backing_style(out, paint.style);
+                rough.write_backing_style(out, paint.style);
             } else if let Some(fill) = fill {
-                let background_style = rough_background_style(paint.style);
+                let background_style = rough_background_style(paint.style, rough.paletted);
                 out.push_str("<path");
                 rough.write_palette_class(out, ROUGH_CONTAINER_HACHURE_CLASS);
                 let _ = write!(
@@ -531,9 +555,23 @@ fn rounded_rect_path_d(
     out
 }
 
-fn rough_background_style(style: &str) -> String {
+fn rough_background_style(style: &str, paletted: bool) -> String {
     rough_style_from_node_style(style, |declaration| {
-        (declaration.property() == "fill").then_some("stroke")
+        let property = declaration.property();
+        match property {
+            "fill" => Some("stroke"),
+            "fill-opacity" if paletted => Some("stroke-opacity"),
+            _ => None,
+        }
+    })
+}
+
+fn rough_backing_style(style: &str) -> String {
+    rough_style_from_node_style(style, |declaration| {
+        declaration
+            .property()
+            .starts_with("fill")
+            .then(|| declaration.property_css())
     })
 }
 
@@ -583,7 +621,7 @@ mod tests {
     fn rough_title_style_rewrites_only_the_property_and_keeps_quoted_css_intact() {
         let style = r#"fill:"R&amp;D;fill" !important;stroke:#123456"#;
         assert_eq!(
-            rough_background_style(style),
+            rough_background_style(style, false),
             r#"stroke:"R&amp;D;fill" !important"#
         );
     }
