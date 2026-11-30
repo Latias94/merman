@@ -5,9 +5,10 @@ use merman_model::config::MermaidThemeId;
 use merman_render_core::{
     Result,
     resources::OperationWorkMeter,
+    svg_edge_parity::edge_path::outward_marker_contact,
     svg_output::cutout::segments_intersect_rect,
     theme_svg::{
-        contrast::{self, Backdrop, GRAPHIC_CONTRAST, SurfaceStack, TEXT_CONTRAST},
+        contrast::{self, Backdrop, GRAPHIC_CONTRAST, InkResolver, SurfaceStack, TEXT_CONTRAST},
         edge_label_background::literal_fill,
         marker::MarkerCasing,
     },
@@ -93,22 +94,6 @@ impl<'a> BoundarySurfaces<'a> {
         Ok(())
     }
 
-    fn samples(
-        &self,
-        bounds: Rect,
-        shaft: Option<(&ShaftGeometry<'_>, f64)>,
-        samples: &mut Vec<Backdrop>,
-    ) -> Result<()> {
-        self.surfaces.sample(bounds, samples, |rect| {
-            if let Some((path, outset)) = shaft {
-                self.work.charge_emit_work(path.traversal_units())?;
-                Ok(segments_intersect_rect(path.segments(), rect, outset))
-            } else {
-                Ok(true)
-            }
-        })
-    }
-
     pub(super) fn shaft_and_markers<'ink>(
         &self,
         path: &ShaftGeometry<'_>,
@@ -118,23 +103,31 @@ impl<'a> BoundarySurfaces<'a> {
         casing: Option<MarkerCasing>,
     ) -> Result<(RelationInk<'ink>, [RelationInk<'ink>; 2])> {
         self.work.charge_emit_work(path.traversal_units())?;
-        let mut samples = Vec::new();
-        self.samples(
+        let mut resolver = InkResolver::default();
+        let changed = |resolved: Option<(&'ink str, Option<Color>)>| {
+            resolved.map_or(ink, |(color, outline)| RelationInk { color, outline })
+        };
+        let shaft = changed(resolver.paint(
+            &self.surfaces,
             path.bounds().inflate(outset, outset),
-            Some((path, outset)),
-            &mut samples,
-        )?;
-        let shaft = adapt_ink(ink, &samples, GRAPHIC_CONTRAST);
+            ink.color,
+            GRAPHIC_CONTRAST,
+            |rect| {
+                self.work.charge_emit_work(path.traversal_units())?;
+                Ok(segments_intersect_rect(path.segments(), rect, outset))
+            },
+        )?);
 
         let mut markers = [ink; 2];
         for (index, segment) in path.terminals().into_iter().enumerate() {
             if let Some(segment) = segment.filter(|_| has_marker[index]) {
-                self.samples(
+                markers[index] = changed(resolver.paint(
+                    &self.surfaces,
                     marker_bounds(segment, index == 0, casing),
-                    None,
-                    &mut samples,
-                )?;
-                markers[index] = adapt_ink(ink, &samples, GRAPHIC_CONTRAST);
+                    ink.color,
+                    GRAPHIC_CONTRAST,
+                    |_| Ok(true),
+                )?);
             }
         }
         Ok((shaft, markers))
@@ -150,10 +143,10 @@ impl<'a> BoundarySurfaces<'a> {
             return Ok((ink, backing));
         };
         let mut samples = Vec::new();
-        self.samples(
+        self.surfaces.sample(
             bounds.inflate(-SHAFT_CLEARANCE, -SHAFT_CLEARANCE),
-            None,
             &mut samples,
+            |_| Ok(true),
         )?;
         let ink = adapt_ink(ink, &samples, TEXT_CONTRAST);
         let backing = match samples.as_slice() {
@@ -167,22 +160,20 @@ impl<'a> BoundarySurfaces<'a> {
 }
 
 fn marker_bounds(segment: PathSeg, start: bool, casing: Option<MarkerCasing>) -> Rect {
-    let curve = segment.to_cubic();
-    let (anchor, controls) = if start {
-        (segment.start(), [curve.p1, curve.p2, curve.p3])
-    } else {
-        (segment.end(), [curve.p2, curve.p1, curve.p0])
-    };
-    let Some(toward_shaft) = controls.into_iter().find(|&control| control != anchor) else {
+    let Some((anchor, outward)) = outward_marker_contact(segment, start) else {
+        let anchor = if start {
+            segment.start()
+        } else {
+            segment.end()
+        };
         return Rect::from_points(anchor, anchor).inflate(11.0, 11.0);
     };
-    let outward = anchor - toward_shaft;
     if let Some(bounds) =
         casing.and_then(|casing| casing.bounds([anchor.x, anchor.y], [outward.x, outward.y]))
     {
         return Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y);
     }
-    let along = (toward_shaft - anchor).normalize();
+    let along = -outward.normalize();
     let wing = Vec2::new(along.y.abs(), along.x.abs()) * 5.5;
     // C4 arrows use a 10-by-10 marker and can add a half-unit rounded stroke.
     Rect::from_points(anchor - along, anchor + along * 10.0).inflate(wing.x, wing.y)

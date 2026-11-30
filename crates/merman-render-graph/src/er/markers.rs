@@ -3,7 +3,7 @@ use kurbo::{BezPath, PathSeg, Point, Rect, Shape, Vec2};
 use merman_render_core::{LayoutPoint, resources::OperationWorkMeter};
 use merman_render_core::{
     Result, number_format::canonical_number as fmt, route_types::Marker, svg_css::SvgId,
-    svg_output::SvgOutput, xml::escape_attr,
+    svg_edge_parity::edge_path::outward_marker_contact, svg_output::SvgOutput, xml::escape_attr,
 };
 
 struct Cardinality {
@@ -372,12 +372,8 @@ pub fn er_marker_paint_bounds(
 }
 
 pub(super) fn marker_axis(segment: PathSeg) -> Option<(Point, Vec2)> {
-    let segment = segment.to_cubic();
-    let tangent = [segment.p1, segment.p2, segment.p3]
-        .into_iter()
-        .map(|point| point - segment.p0)
-        .find(|tangent| tangent.hypot2() > 0.0)?;
-    Some((segment.p0, tangent.normalize()))
+    let (reference, outward) = outward_marker_contact(segment, true)?;
+    (outward.hypot2() > 0.0).then(|| (reference, -outward.normalize()))
 }
 
 #[cfg(feature = "layout-shoal")]

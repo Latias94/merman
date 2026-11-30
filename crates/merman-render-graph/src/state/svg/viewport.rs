@@ -1,9 +1,10 @@
 use super::*;
-use kurbo::{Affine, BezPath, Rect, Vec2};
+use kurbo::{Affine, BezPath, ParamCurve as _, Rect, Vec2};
 use merman_model::OperationPhase;
 use merman_render_core::{
     number_format::canonicalize_number,
     svg_bounds::{svg_emitted_bounds_from_svg, svg_path_bounds_from_d},
+    svg_edge_parity::edge_path::outward_marker_contact,
     theme_svg::marker::CanonicalMarkerSpec,
     theme_svg::viewport::{TitleExtents, ViewportSolver},
 };
@@ -118,12 +119,8 @@ impl<'a> StateViewport<'a> {
         let Some(last) = path.segments().last() else {
             return Ok(());
         };
-        let curve = last.to_cubic();
-        let end = curve.p3;
-        let direction = [curve.p2, curve.p1, curve.p0]
-            .into_iter()
-            .find(|&point| point != end)
-            .map_or(Vec2::new(1.0, 0.0), |point| end - point);
+        let (end, direction) = outward_marker_contact(last, false)
+            .unwrap_or_else(|| (last.end(), Vec2::new(1.0, 0.0)));
         if let Some(marker) = marker {
             let reference = end + self.origin;
             if let Some(painted) = &mut self.painted {

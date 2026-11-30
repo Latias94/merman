@@ -127,6 +127,7 @@ struct Surface {
 pub struct SurfaceStack<'a> {
     canvas: Backdrop,
     surfaces: Vec<Surface>,
+    authored_bounds: Option<Rect>,
     work: &'a OperationWorkMeter,
 }
 
@@ -135,6 +136,7 @@ impl<'a> SurfaceStack<'a> {
         Self {
             canvas,
             surfaces: Vec::new(),
+            authored_bounds: None,
             work,
         }
     }
@@ -144,8 +146,47 @@ impl<'a> SurfaceStack<'a> {
         self.surfaces
             .try_reserve(1)
             .map_err(|_| surface_storage_error())?;
+        if backdrop.is_authored() {
+            let rect = contour.rect();
+            self.authored_bounds = Some(self.authored_bounds.map_or(rect, |r| r.union(rect)));
+        }
         self.surfaces.push(Surface { contour, backdrop });
         Ok(())
+    }
+
+    /// Composites a fill over the covered surface. Returns false when the underlay varies across
+    /// a translucent contour and one color cannot describe the result.
+    pub fn push_fill(
+        &mut self,
+        contour: RoundedRect,
+        fill: Color,
+        opacity: f64,
+        authored: bool,
+        scratch: &mut Vec<Backdrop>,
+    ) -> Result<bool> {
+        let alpha = fill.channels()[3];
+        if opacity == 0.0 || alpha == 0 {
+            return Ok(true);
+        }
+        let backdrop = if alpha == u8::MAX && opacity == 1.0 {
+            Backdrop::new(fill, authored)
+        } else {
+            self.sample(contour.rect(), scratch, |_| Ok(true))?;
+            let [under] = scratch.as_slice() else {
+                return Ok(false);
+            };
+            under.over(fill, opacity, authored)
+        };
+        self.push(contour, backdrop)?;
+        Ok(true)
+    }
+
+    /// Fast rejection for a family that only adapts ink over authored surfaces.
+    pub fn has_authored_surface(&self, bounds: Rect) -> bool {
+        self.canvas.is_authored()
+            || self
+                .authored_bounds
+                .is_some_and(|authored| authored.intersect(bounds).area() > 0.0)
     }
 
     /// A caller can refine a candidate hit against a shaft's painted path. The canvas and any
@@ -191,6 +232,37 @@ impl<'a> SurfaceStack<'a> {
             }
         }
         add(self.canvas)
+    }
+}
+
+/// Scratch storage for resolving several pieces of paint against the same surfaces.
+#[derive(Default)]
+pub struct InkResolver {
+    samples: Vec<Backdrop>,
+}
+
+impl InkResolver {
+    /// Returns changed paint and leaves the preferred ink to the caller when it is readable.
+    pub fn paint<'ink>(
+        &mut self,
+        surfaces: &SurfaceStack<'_>,
+        bounds: Rect,
+        preferred: &'ink str,
+        minimum: f64,
+        touches: impl FnMut(Rect) -> Result<bool>,
+    ) -> Result<Option<(&'ink str, Option<Color>)>> {
+        surfaces.work.charge_emit_work(1)?;
+        if !surfaces.has_authored_surface(bounds) {
+            return Ok(None);
+        }
+        surfaces.sample(bounds, &mut self.samples, touches)?;
+        surfaces.work.charge_emit_work(
+            self.samples
+                .len()
+                .saturating_add(preferred.len().div_ceil(32)),
+        )?;
+        Ok(resolve(preferred, &self.samples, minimum)
+            .filter(|&(ink, outline)| ink != preferred || outline.is_some()))
     }
 }
 

@@ -1,11 +1,14 @@
 use std::collections::BTreeSet;
 
-use kurbo::{BezPath, ParamCurve, PathSeg, Point, Rect, Vec2};
+use kurbo::{BezPath, Point, Rect, Vec2};
 use merman_model::families::block::BlockEdgeThickness;
 use merman_render_core::{
     LayoutPoint, Result,
     svg_css::SvgId,
-    svg_edge_parity::markers::{self, BaseEdgeMarkerKind},
+    svg_edge_parity::{
+        edge_path::outward_marker_contact,
+        markers::{self, BaseEdgeMarkerKind},
+    },
     svg_output::SvgOutput,
     theme_svg::marker::{CanonicalMarkerSpec, MarkerCasing},
 };
@@ -211,22 +214,8 @@ pub(super) fn marker_contacts(path: &BezPath) -> [Option<(Point, Vec2)>; 2] {
     let mut start = None;
     let mut end = None;
     for segment in path.segments() {
-        let a = segment.start();
-        let b = segment.end();
-        let controls = match segment {
-            PathSeg::Line(_) => [b, a],
-            PathSeg::Quad(quad) => [quad.p1; 2],
-            PathSeg::Cubic(cubic) => [cubic.p1, cubic.p2],
-        };
-        start = start.or_else(|| {
-            [controls[0], controls[1], b]
-                .into_iter()
-                .find(|&p| p != a)
-                .map(|p| (a, a - p))
-        });
-        if let Some(p) = [controls[1], controls[0], a].into_iter().find(|&p| p != b) {
-            end = Some((b, b - p));
-        }
+        start = start.or_else(|| outward_marker_contact(segment, true));
+        end = outward_marker_contact(segment, false).or(end);
     }
     [start, end]
 }

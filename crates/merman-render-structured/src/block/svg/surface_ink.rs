@@ -6,7 +6,7 @@ use merman_render_core::{
     resources::OperationWorkMeter,
     svg_output::cutout::path_intersects_rect,
     theme_svg::{
-        contrast::{self, Backdrop, GRAPHIC_CONTRAST, SurfaceStack},
+        contrast::{Backdrop, GRAPHIC_CONTRAST, InkResolver, SurfaceStack},
         edge_label_background::{literal_fill, literal_opacity},
     },
 };
@@ -84,8 +84,7 @@ impl CompositeSurface {
 
 pub(super) struct CompositeSurfaces<'a> {
     stack: SurfaceStack<'a>,
-    authored_bounds: Rect,
-    samples: Vec<Backdrop>,
+    ink: InkResolver,
     work: &'a OperationWorkMeter,
 }
 
@@ -105,44 +104,31 @@ impl<'a> CompositeSurfaces<'a> {
         }
 
         let mut stack = SurfaceStack::new(Backdrop::new(canvas, false), work);
-        let mut authored_bounds: Option<Rect> = None;
         let mut samples = Vec::new();
         for layer in layers {
             let Some(paint) = layer.paint else {
                 // Unresolved CSS can change the fill or its contour. Leave the edge paint to CSS.
                 return Ok(None);
             };
-            let alpha = paint.fill.channels()[3];
-            if paint.opacity == 0.0 || alpha == 0 {
-                continue;
+            if !stack.push_fill(
+                layer.contour,
+                paint.fill,
+                paint.opacity,
+                paint.authored,
+                &mut samples,
+            )? {
+                return Ok(None);
             }
-            let backdrop = if paint.opacity == 1.0 && alpha == u8::MAX {
-                Backdrop::new(paint.fill, paint.authored)
-            } else {
-                // A nested translucent shell can be composited over its containing shell. A
-                // partly overlapping underlay would vary across this rectangle.
-                stack.sample(layer.contour.rect(), &mut samples, |_| Ok(true))?;
-                let [under] = samples.as_slice() else {
-                    return Ok(None);
-                };
-                under.over(paint.fill, paint.opacity, paint.authored)
-            };
-            if backdrop.is_authored() {
-                let rect = layer.contour.rect();
-                authored_bounds = Some(authored_bounds.map_or(rect, |bounds| bounds.union(rect)));
-            }
-            stack.push(layer.contour, backdrop)?;
         }
-        Ok(authored_bounds.map(|authored_bounds| Self {
+        Ok(Some(Self {
             stack,
-            authored_bounds,
-            samples,
+            ink: InkResolver::default(),
             work,
         }))
     }
 
     pub(super) fn near_authored_surface(&self, bounds: Rect) -> bool {
-        self.authored_bounds.intersect(bounds).area() > 0.0
+        self.stack.has_authored_surface(bounds)
     }
 
     pub(super) fn ink<'ink>(
@@ -151,26 +137,14 @@ impl<'a> CompositeSurfaces<'a> {
         bounds: Rect,
         shaft: Option<(&BezPath, f64)>,
     ) -> Result<Option<(&'ink str, Option<Color>)>> {
-        self.work.charge_emit_work(1)?;
-        if !self.near_authored_surface(bounds) {
-            return Ok(None);
-        }
-        self.stack.sample(bounds, &mut self.samples, |rect| {
-            if let Some((path, outset)) = shaft {
-                self.work.charge_emit_work(path.elements().len())?;
-                Ok(path_intersects_rect(path, rect, outset))
-            } else {
-                Ok(true)
-            }
-        })?;
-        self.work.charge_emit_work(
-            self.samples
-                .len()
-                .saturating_add(default_ink.len().div_ceil(32)),
-        )?;
-        Ok(
-            contrast::resolve(default_ink, &self.samples, GRAPHIC_CONTRAST)
-                .filter(|&(ink, outline)| ink != default_ink || outline.is_some()),
-        )
+        self.ink
+            .paint(&self.stack, bounds, default_ink, GRAPHIC_CONTRAST, |rect| {
+                if let Some((path, outset)) = shaft {
+                    self.work.charge_emit_work(path.elements().len())?;
+                    Ok(path_intersects_rect(path, rect, outset))
+                } else {
+                    Ok(true)
+                }
+            })
     }
 }

@@ -3,6 +3,31 @@
 mod fix_corners;
 pub use fix_corners::maybe_fix_corners;
 
+/// Returns a marker's SVG reference and the tangent pointing out of the shaft.
+#[doc(hidden)]
+pub fn outward_marker_contact(
+    segment: kurbo::PathSeg,
+    start: bool,
+) -> Option<(kurbo::Point, kurbo::Vec2)> {
+    use kurbo::{ParamCurve, PathSeg};
+
+    let (a, b) = (segment.start(), segment.end());
+    let [first, last] = match segment {
+        PathSeg::Line(_) => [b, a],
+        PathSeg::Quad(quad) => [quad.p1; 2],
+        PathSeg::Cubic(cubic) => [cubic.p1, cubic.p2],
+    };
+    let (reference, toward_shaft) = if start {
+        (a, [first, last, b])
+    } else {
+        (b, [last, first, a])
+    };
+    toward_shaft
+        .into_iter()
+        .find(|&point| point != reference)
+        .map(|point| (reference, reference - point))
+}
+
 /// Mirrors Mermaid `edges.js`'s static Neo marker mask, independently of path clipping.
 /// Class, State, ER, and Requirement markers have no entry in `markerOffsets2`.
 pub fn write_neo_edge_mask(
@@ -230,6 +255,29 @@ pub fn render_path(
 mod tests {
     use super::*;
     use crate::LayoutPoint;
+
+    #[test]
+    fn marker_contacts_use_the_first_distinct_control_at_each_reference() {
+        use kurbo::{CubicBez, Line, PathSeg, Point, Vec2};
+
+        let start = Point::new(1.0, 2.0);
+        let end = Point::new(9.0, 5.0);
+        let cubic = PathSeg::Cubic(CubicBez::new(start, start, Point::new(5.0, 2.0), end));
+        assert_eq!(
+            outward_marker_contact(cubic, true),
+            Some((start, Vec2::new(-4.0, 0.0)))
+        );
+        assert_eq!(
+            outward_marker_contact(cubic, false),
+            Some((end, Vec2::new(4.0, 3.0)))
+        );
+        for start_of_shaft in [true, false] {
+            assert_eq!(
+                outward_marker_contact(PathSeg::Line(Line::new(start, start)), start_of_shaft),
+                None
+            );
+        }
+    }
 
     #[test]
     fn ordinary_marker_offsets_match_fixed_horizontal_endpoints() {
