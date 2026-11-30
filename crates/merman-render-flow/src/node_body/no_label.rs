@@ -16,7 +16,8 @@ use merman_render_core::{
 };
 
 use crate::{
-    document::FlowchartDocumentScope, shapes::FlowchartShape, theme::FlowchartCompatibilityBinding,
+    document::FlowchartDocumentScope, node_geometry::fork_join_bar, shapes::FlowchartShape,
+    theme::FlowchartCompatibilityBinding,
 };
 
 use super::{
@@ -171,17 +172,15 @@ pub fn try_write_no_label(
         }
         // Flowchart v2 fork/join (no label; uses `lineColor` fill/stroke).
         "fork" | "join" => {
-            // Mermaid inflates Dagre dimensions after `updateNodeBounds(...)` but does not
-            // re-render the bar at the inflated size. Render the canonical shape dimensions.
-            let (w, h) = fork_dimensions(&body.geometry);
+            let bar = fork_join_bar(body.geometry.width, body.geometry.height);
             let line_color = &compatibility.line_color;
             let (fill_d, stroke_d) = body
                 .timed_rough(|geometry| {
                     roughjs_paths_for_rect(RoughRectSpec {
-                        x: -w / 2.0,
-                        y: -h / 2.0,
-                        w,
-                        h,
+                        x: bar.x0,
+                        y: bar.y0,
+                        w: bar.width(),
+                        h: bar.height(),
                         stroke_width: geometry.stroke_width,
                         work_meter: geometry.work_meter,
                         phase: OperationPhase::Emit,
@@ -278,14 +277,6 @@ pub fn try_write_no_label(
     }
 }
 
-fn fork_dimensions(geometry: &NodeBodyGeometry<'_>) -> (f64, f64) {
-    if geometry.width >= geometry.height {
-        (70.0, 10.0)
-    } else {
-        (10.0, 70.0)
-    }
-}
-
 fn bolt_geometry(geometry: &NodeBodyGeometry<'_>) -> (f64, f64, String) {
     let width = geometry.width.max(35.0);
     let height = (geometry.height / 2.0).max(35.0);
@@ -351,12 +342,12 @@ pub fn advance_no_label_rough_geometry(
             );
         }
         FlowchartShape::ForkJoin => {
-            let (w, h) = fork_dimensions(&geometry);
+            let bar = fork_join_bar(geometry.width, geometry.height);
             let _ = roughjs_rect_operations(RoughRectSpec {
-                x: -w / 2.0,
-                y: -h / 2.0,
-                w,
-                h,
+                x: bar.x0,
+                y: bar.y0,
+                w: bar.width(),
+                h: bar.height(),
                 stroke_width: geometry.stroke_width,
                 work_meter: geometry.work_meter,
                 phase: OperationPhase::Layout,

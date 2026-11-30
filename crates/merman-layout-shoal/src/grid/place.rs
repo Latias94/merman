@@ -1086,6 +1086,14 @@ pub(super) struct PlacedGrid {
     node_ranks: Vec<u32>,
     xs: Tracks,
     row_captions: Vec<CaptionGap>,
+    pub(super) folded_rows: Vec<bool>,
+}
+
+impl PlacedGrid {
+    pub(super) fn faces_follow_folded_rows(&self, left: usize, point: usize, right: usize) -> bool {
+        let [[lx, ly], [px, py], [rx, ry]] = [left, point, right].map(|id| self.blocks[id].at);
+        lx == px && px == rx && ly < py && py < ry
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1112,6 +1120,12 @@ fn measure_placement(
         placed: filled(count, false)?,
         incidence: filled(count, Incidence::default())?,
         occupied: Occupied::default(),
+    };
+    let mut folded_rows = if compact && !junctions.is_empty() {
+        work.charge(fits.len())?;
+        filled(fits.len(), false)?
+    } else {
+        Vec::new()
     };
     let fit_limit = if let WidthPolicy::FitWidth { max_width, .. } = options.width_policy {
         let mut max_node = 0.0_f64;
@@ -1141,7 +1155,11 @@ fn measure_placement(
                 .or_else(|| (scope == hierarchy.root()).then_some(root_width))?;
             Some(((width + gap) / (max_node + gap)).floor() as i64)
         });
-        placement.scope(scope, limit, fit.map_or(Fold::None, |fit| fit.fold), work)?;
+        let fold = fit.map_or(Fold::None, |fit| fit.fold);
+        if let Some(folded) = folded_rows.get_mut(scope) {
+            *folded = fold == Fold::Rows;
+        }
+        placement.scope(scope, limit, fold, work)?;
     }
     let [column_captions, row_captions] =
         if compact || matches!(options.width_policy, WidthPolicy::Natural) {
@@ -1191,6 +1209,7 @@ fn measure_placement(
         node_ranks,
         xs,
         row_captions,
+        folded_rows,
     })
 }
 
@@ -1273,6 +1292,7 @@ pub(super) fn fit(
                 node_ranks: Vec::new(),
                 xs: Tracks::default(),
                 row_captions: Vec::new(),
+                folded_rows: Vec::new(),
             },
             work,
         );
@@ -1381,6 +1401,7 @@ pub(super) fn materialize(
         node_ranks,
         xs,
         row_captions,
+        ..
     } = placed;
     let mut drawing = LayoutOutput {
         direction: graph.direction,

@@ -16,17 +16,23 @@ pub(crate) struct RequirementHtmlLabel {
     _retained: PreparedTextRetainedReservation,
 }
 
+fn decoded_label(raw: &str) -> String {
+    raw.replace("ﬂ°°", "&#")
+        .replace("ﬂ°", "&")
+        .replace("¶ß", ";")
+}
+
+pub(super) fn sanitize_label(raw: &str, config: &MermaidConfig) -> String {
+    merman_markup::sanitize::sanitize_text(&decoded_label(raw), config)
+}
+
 /// The node writer and native admission must sanitize the same decoded row source.
 pub fn sanitize_label_with_sink(
     raw: &str,
     config: &MermaidConfig,
     sink: &HtmlSanitizeSink<'_>,
 ) -> std::result::Result<String, SanitizeFailure<HtmlOutputError>> {
-    let decoded = raw
-        .replace("ﬂ°°", "&#")
-        .replace("ﬂ°", "&")
-        .replace("¶ß", ";");
-    merman_markup::sanitize::sanitize_text_with_sink(&decoded, config, sink)
+    merman_markup::sanitize::sanitize_text_with_sink(&decoded_label(raw), config, sink)
 }
 
 impl RequirementHtmlLabel {

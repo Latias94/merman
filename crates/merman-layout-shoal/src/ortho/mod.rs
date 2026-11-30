@@ -293,10 +293,16 @@ impl OrthoRouter {
         let Some(end_rays) = self.obstacles.rays(end, bounds, work)? else {
             return Ok(None);
         };
+        let goal = search::Goal::new(end, end_rays, request.end_side);
+        if !goal.has_terminal_leg()
+            || !search::Goal::new(start, start_rays, request.start_side).has_terminal_leg()
+        {
+            return Ok(None);
+        }
         let quick = search::quick(request, [start_rays, end_rays], &self.trails, work)?;
         if let Some(path) = quick
             .as_ref()
-            .filter(|path| path.reaches_lower_bound(request))
+            .filter(|path| path.reaches_lower_bound(request, &goal))
         {
             return Ok(Some(path.emit(request)?));
         }
@@ -320,9 +326,9 @@ impl OrthoRouter {
         )?;
         if let Some(terminals) = terminals
             && let Some(path) = self.search.route(
-                &self.grid.nodes,
-                terminals,
+                (&self.grid, terminals),
                 request,
+                &goal,
                 &self.trails,
                 quick.as_ref(),
                 work,

@@ -1,0 +1,288 @@
+#![cfg(all(feature = "diagram-requirement", feature = "layout-shoal"))]
+
+use merman_core::{MermaidEngine, ParseOptions};
+use merman_render::environment::RenderEnvironment;
+use merman_render::model::RequirementDiagramLayout;
+use merman_render::svg::{SvgDebugOptions, SvgPipeline, SvgRenderOptions};
+use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+use merman_render::{LayoutAdaptation, LayoutOptions, family};
+use roxmltree::{Document, Node};
+use serde_json::json;
+use std::collections::HashSet;
+
+const SOURCE: &str = "---
+config:
+  layout: shoal
+---
+requirementDiagram
+  direction RL
+  requirement Auth {
+    id: REQ-001
+    text: Must enforce hardware-backed WebAuthn MFA for all privileged administrative sessions across every production region
+    risk: high
+    verifymethod: test
+  }
+  element Auth {
+    type: service
+    docref: auth/webauthn.rs
+  }
+  functionalRequirement AuditTrail {
+    id: REQ-002
+    text: Every state transition must emit a tamper-evident signed audit record within 50 milliseconds
+    risk: medium
+    verifymethod: demonstration
+  }
+  designConstraint ZeroUnsafe {
+    id: REQ-003
+    text: Kernel layout crate must forbid unsafe code and maintain deterministic bounded work
+    risk: low
+    verifymethod: analysis
+  }
+  Auth - contains -> AuditTrail
+  AuditTrail - derives -> ZeroUnsafe
+  Auth - satisfies -> AuditTrail
+";
+
+fn render(
+    source: &str,
+    html: bool,
+    adaptation: LayoutAdaptation,
+) -> (RequirementDiagramLayout, String) {
+    let (layout, svg) = render_family(source, html, adaptation);
+    (layout, svg.svg().to_owned())
+}
+
+fn render_family(
+    source: &str,
+    html: bool,
+    adaptation: LayoutAdaptation,
+) -> (RequirementDiagramLayout, family::RenderedFamilySvg) {
+    let diagram = MermaidEngine::new()
+        .with_site_config(
+            merman_core::presentation::SourcePresentationConfig::from_value(json!({
+                "htmlLabels": html,
+            })),
+        )
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_container_size(420.0, 600.0)
+        .with_adaptation(adaptation);
+    let artifact = family::prepare(&diagram, &options, session).unwrap();
+    let layout = serde_json::from_value(
+        artifact.layout_json().unwrap()["layout"]["RequirementDiagram"].clone(),
+    )
+    .unwrap();
+    let svg = artifact
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    (layout, svg)
+}
+
+fn view_box_width(document: &Document<'_>) -> f64 {
+    document
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .split_whitespace()
+        .nth(2)
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn text(node: Node<'_, '_>) -> String {
+    node.descendants()
+        .filter(|child| child.is_text())
+        .filter_map(|child| child.text())
+        .collect()
+}
+
+fn node_by_id<'a, 'input>(document: &'a Document<'input>, id: &str) -> Node<'a, 'input> {
+    document
+        .descendants()
+        .find(|node| {
+            node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some(id)
+        })
+        .unwrap_or_else(|| panic!("missing Requirement card {id}"))
+}
+
+fn label<'a, 'input>(card: Node<'a, 'input>, tag: &str, prefix: &str) -> Node<'a, 'input> {
+    card.descendants()
+        .find(|node| node.has_tag_name(tag) && text(*node).starts_with(prefix))
+        .unwrap_or_else(|| panic!("missing Requirement label {prefix}"))
+}
+
+fn html_label_y_bounds(label: Node<'_, '_>) -> (f64, f64) {
+    let translate = label.parent().unwrap().attribute("transform").unwrap();
+    let (_, y) = translate
+        .strip_prefix("translate(")
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap()
+        .split_once(',')
+        .unwrap();
+    let top: f64 = y.trim().parse().unwrap();
+    let height: f64 = label.attribute("height").unwrap().parse().unwrap();
+    (top, top + height)
+}
+
+#[test]
+fn requirement_shoal_fit_width_wraps_text_and_preserves_same_named_cards() {
+    for html in [true, false] {
+        let (natural, natural_svg) = render(SOURCE, html, LayoutAdaptation::None);
+        let (fitted, fitted_svg) = render(SOURCE, html, LayoutAdaptation::FitWidth);
+        let natural_dom = Document::parse(&natural_svg).unwrap();
+        let fitted_dom = Document::parse(&fitted_svg).unwrap();
+        assert!(view_box_width(&natural_dom) > 460.0, "html={html}");
+        assert!(view_box_width(&fitted_dom) <= 460.0, "html={html}");
+
+        assert_eq!(fitted.nodes.len(), 4);
+        let ids: Vec<_> = fitted.nodes.iter().map(|node| node.id.as_str()).collect();
+        assert_eq!(ids.iter().copied().collect::<HashSet<_>>().len(), 4);
+        let dom_ids = fitted_dom
+            .descendants()
+            .filter_map(|node| node.attribute("id"));
+        let mut seen = HashSet::new();
+        for id in dom_ids {
+            assert!(seen.insert(id), "duplicate SVG ID {id}");
+        }
+        let element_id = ids
+            .into_iter()
+            .find(|id| !["Auth", "AuditTrail", "ZeroUnsafe"].contains(id))
+            .unwrap();
+        assert!(text(node_by_id(&fitted_dom, element_id)).contains("auth/webauthn.rs"));
+        assert_eq!(
+            fitted
+                .edges
+                .iter()
+                .map(|edge| (edge.from.as_str(), edge.to.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("Auth", "AuditTrail"),
+                ("AuditTrail", "ZeroUnsafe"),
+                ("Auth", "AuditTrail")
+            ],
+        );
+
+        let bodies = SOURCE
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("text: "));
+        for (id, expected) in ["Auth", "AuditTrail", "ZeroUnsafe"].into_iter().zip(bodies) {
+            let natural_box = natural.nodes.iter().find(|node| node.id == id).unwrap();
+            let fitted_box = fitted.nodes.iter().find(|node| node.id == id).unwrap();
+            assert!(fitted_box.width < natural_box.width, "{id}, html={html}");
+            assert!(fitted_box.height > natural_box.height, "{id}, html={html}");
+            let tag = if html { "foreignObject" } else { "text" };
+            let card = node_by_id(&fitted_dom, id);
+            let body = label(card, tag, "Text:");
+            let fitted_text = if html {
+                let style = body
+                    .first_element_child()
+                    .unwrap()
+                    .attribute("style")
+                    .unwrap();
+                assert!(
+                    style.contains("white-space: break-spaces;"),
+                    "{id}: {style}"
+                );
+                assert!(style.contains("text-align: left;"), "{id}: {style}");
+                let max_width_px: f64 = style
+                    .split(';')
+                    .find_map(|property| property.trim().strip_prefix("max-width: "))
+                    .unwrap()
+                    .strip_suffix("px")
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let width: f64 = body.attribute("width").unwrap().parse().unwrap();
+                assert_eq!(width, max_width_px, "{id}: {style}");
+                assert!(width < fitted_box.width, "{id}: {width}");
+                let (top, bottom) = html_label_y_bounds(body);
+                let natural_body = label(node_by_id(&natural_dom, id), tag, "Text:");
+                let (natural_top, natural_bottom) = html_label_y_bounds(natural_body);
+                assert!(bottom - top > natural_bottom - natural_top);
+                assert!(top >= html_label_y_bounds(label(card, tag, "ID:")).1 - 1e-6);
+                assert!(bottom <= html_label_y_bounds(label(card, tag, "Risk:")).0 + 1e-6);
+                assert!(bottom <= fitted_box.height / 2.0);
+                text(body)
+            } else {
+                let rows: Vec<_> = body
+                    .children()
+                    .filter(|row| row.has_tag_name("tspan"))
+                    .map(text)
+                    .collect();
+                assert!(rows.len() > 1, "{id}: {rows:?}");
+                rows.join(" ")
+            };
+            assert!(
+                fitted_text
+                    .split_whitespace()
+                    .eq(std::iter::once("Text:").chain(expected.split_whitespace())),
+                "{id}: {fitted_text}"
+            );
+        }
+        assert!(text(node_by_id(&fitted_dom, "Auth")).contains("REQ-001"));
+    }
+}
+
+#[test]
+fn requirement_shoal_does_not_expand_short_explicitly_broken_html_rows() {
+    let source = r#"---
+config:
+  layout: shoal
+---
+requirementDiagram
+  requirement Short {
+    id: ID-01
+    text: "Line 1<br/>Line 2"
+    risk: low
+  }
+"#;
+    let (natural, _) = render(source, true, LayoutAdaptation::None);
+    let (fitted, svg) = render(source, true, LayoutAdaptation::FitWidth);
+    assert_eq!(fitted.nodes[0].width, natural.nodes[0].width);
+    let doc = Document::parse(&svg).unwrap();
+    let card = node_by_id(&doc, "Short");
+    let body = label(card, "foreignObject", "Text:");
+    assert!(body.descendants().any(|node| node.has_tag_name("br")));
+    let style = body
+        .first_element_child()
+        .unwrap()
+        .attribute("style")
+        .unwrap();
+    assert!(style.contains("text-align: left;"));
+    assert!(
+        html_label_y_bounds(body).0 >= html_label_y_bounds(label(card, "foreignObject", "ID:")).1
+    );
+    assert!(
+        html_label_y_bounds(body).1 <= html_label_y_bounds(label(card, "foreignObject", "Risk:")).0
+    );
+}
+
+#[test]
+fn requirement_shoal_wrapped_html_rows_keep_their_start_anchor_in_resvg() {
+    let (_, rendered) = render_family(SOURCE, true, LayoutAdaptation::FitWidth);
+    let portable = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+    let doc = Document::parse(portable.svg().as_str()).unwrap();
+    let first = label(doc.root_element(), "text", "Text: Must enforce");
+    let body_rows: Vec<_> = first
+        .parent()
+        .unwrap()
+        .children()
+        .filter(|row| row.has_tag_name("text"))
+        .collect();
+    assert!(body_rows.len() > 1, "the text field must wrap");
+    for row in body_rows {
+        assert_eq!(row.attribute("text-anchor"), Some("start"));
+        assert_eq!(row.attribute("x"), first.attribute("x"));
+    }
+}

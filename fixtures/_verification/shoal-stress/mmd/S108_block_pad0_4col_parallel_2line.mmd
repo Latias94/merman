@@ -1,0 +1,18 @@
+---
+config:
+  layout: shoal
+  block:
+    padding: 0
+---
+block-beta
+  columns 4
+  A(("Entry")) B{"Gate"} C(["Worker"]) D[("DB")]
+  E{{"Policy"}} F[/"Transform"/] G((("Audit"))) H["Archive"]
+  A -- "forward<br/>payload" --> B
+  B -- "retry<br/>backoff" --> A
+  B -- "fast<br/>lane" --> C
+  B -- "slow<br/>lane" --> C
+  A -- "skip<br/>audit" --> G
+  E -- "rule<br/>eval" --> B
+  F -- "write<br/>log" --> D
+  G -- "flush" --> H

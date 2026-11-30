@@ -227,7 +227,20 @@ fn shoal_swimlane_adapts_html_and_svg_ink_to_authored_fills() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_swimlane_translucent_lane_ink_samples_the_effective_canvas() {
-    let source = format!("{SOURCE}style Lane fill:#000000,fill-opacity:0.25\n");
+    let source = r#"swimlane-beta TD
+subgraph Lane
+  Text@{ shape: text, label: "Plain text" }
+  Authored@{ shape: text, label: "Authored text" }
+  Variable[Variable opacity]
+end
+subgraph UnknownLane
+  OnUnknown@{ shape: text, label: "Text on an unresolved surface" }
+end
+style Lane fill:#000000,fill-opacity:0.25
+style Variable fill:#000000,fill-opacity:var(--node-opacity),--node-opacity:0.25,opacity:0.75
+style UnknownLane fill:#000000,fill-opacity:var(--lane-opacity),--lane-opacity:0.25
+style Authored color:#704000
+"#;
     let black = Color::rgb(0, 0, 0);
     let white = Color::rgb(255, 255, 255);
     for html in [false, true] {
@@ -239,38 +252,93 @@ fn shoal_swimlane_translucent_lane_ink_samples_the_effective_canvas() {
         ] {
             let config = json!({
                 "layout":"shoal", "htmlLabels":html, "flowchart":{"htmlLabels":html},
-                "themeVariables":{"background":configured,"titleColor":"#333333"}
+                "themeVariables":{"background":configured,"titleColor":"#333333","nodeTextColor":"#333333"}
             });
-            let rendered = with_artifact(&source, config, None, canvas, |artifact| {
+            let rendered = with_artifact(source, config, None, canvas, |artifact| {
                 artifact
                     .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
                     .unwrap()
             });
             let document = Document::parse(rendered.svg()).unwrap();
-            let label = lane(&document)
-                .descendants()
-                .find(|node| {
-                    if html {
-                        node.has_tag_name("span") && node.attribute("class") == Some("nodeLabel")
-                    } else {
-                        node.has_tag_name("text")
-                    }
-                })
-                .expect("lane title");
-            let white_ink = if html {
-                "color:#FFFFFF !important"
-            } else {
-                "fill:#FFFFFF !important"
-            };
-            assert_eq!(
-                label.descendants().any(|node| node
+            let property = if html { "color" } else { "fill" };
+            let automatic_ink = adapted.then_some("#FFFFFF !important");
+            for (id, expected) in [
+                ("Lane", automatic_ink),
+                ("Text", automatic_ink),
+                ("Authored", Some("#704000 !important")),
+                ("Variable", None),
+                ("UnknownLane", None),
+                ("OnUnknown", None),
+            ] {
+                let label = document
+                    .descendants()
+                    .find(|node| {
+                        node.attribute("data-id") == Some(id)
+                            && matches!(node.attribute("data-et"), Some("cluster" | "node"))
+                    })
+                    .unwrap()
+                    .descendants()
+                    .find(|node| {
+                        if html {
+                            node.has_tag_name("span")
+                                && node.attribute("class").is_some_and(|classes| {
+                                    classes
+                                        .split_ascii_whitespace()
+                                        .any(|class| class == "nodeLabel")
+                                })
+                        } else {
+                            node.has_tag_name("text")
+                        }
+                    })
+                    .unwrap_or_else(|| panic!("missing label for {id}"));
+                let ink = label
                     .attribute("style")
-                    .is_some_and(|style| { style.contains(white_ink) })),
-                adapted,
-                "htmlLabels={html}, theme canvas={configured}, host canvas={canvas:?}"
-            );
+                    .unwrap_or_default()
+                    .rsplit(';')
+                    .filter_map(|declaration| declaration.split_once(':'))
+                    .find_map(|(name, value)| (name == property).then_some(value));
+                assert_eq!(
+                    ink, expected,
+                    "{id}: htmlLabels={html}, theme canvas={configured}, host canvas={canvas:?}"
+                );
+            }
         }
     }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_swimlane_text_respects_structural_shape_fill() {
+    let svg = render(
+        "swimlane-beta TD\nsubgraph Lane\nT@{ shape: text, label: \"Styled text\" }\nend\n\
+         style Lane fill:#000000\nclassDef nodes fill:#ffffff",
+        json!({"layout":"shoal", "look":"classic", "htmlLabels":false,
+            "flowchart":{"htmlLabels":false}, "themeVariables":{"nodeTextColor":"#333333"}}),
+        None,
+    );
+    let document = Document::parse(&svg).unwrap();
+    assert!(document.descendants().any(|node| {
+        node.has_tag_name("style")
+            && node
+                .text()
+                .is_some_and(|css| css.contains(".nodes rect{fill:rgb(255, 255, 255)!important;}"))
+    }));
+    let node = document
+        .descendants()
+        .find(|node| {
+            node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some("T")
+        })
+        .unwrap();
+    let label = node
+        .descendants()
+        .find(|child| child.has_tag_name("text"))
+        .unwrap();
+    assert!(
+        !label
+            .attribute("style")
+            .unwrap_or_default()
+            .contains("#FFFFFF")
+    );
 }
 
 #[cfg(feature = "layout-shoal")]

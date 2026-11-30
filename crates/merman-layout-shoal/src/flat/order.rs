@@ -3,16 +3,21 @@
 
 mod exterior;
 mod groups;
+mod retained;
+mod retry;
+pub(crate) use retained::LevelOrder;
+pub(super) use retained::Prepared;
 
 use super::{Component, Csr, Expanded, Kind};
 use crate::scratch::{capacity_bytes, clear_reserve};
-use crate::work::{LayoutResult, Work, filled, reserved};
+use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{GroupId, LayoutError, NodeSpec, Options, OrderHint, WorkError};
 use groups::Groups;
 use std::cmp::Ordering;
 use std::ops::Range;
 
 pub(super) use exterior::{ExteriorLane, compound_corridors, reserve_exterior_lanes};
+pub(super) use retry::CaptionOrder;
 
 fn numeric_cmp(a: f64, b: f64) -> Ordering {
     if a == b {
@@ -34,13 +39,19 @@ fn stateless_hint(node: &NodeSpec) -> Option<OrderHint> {
     }
 }
 
-/// The CSR order within a face and the local port number of a segment survive every sweep.
+#[derive(Clone, Copy, Default)]
+struct Occurrence {
+    index: u32,
+    port_end: u32,
+}
+
+/// The CSR order within a face and the local contact of a segment survive every sweep.
 struct Face<'a> {
     start: Vec<usize>,
     segments: Vec<usize>,
-    local: Vec<usize>,
-    count: Vec<usize>,
-    max_multiplicity: usize,
+    local: Vec<u32>,
+    count: Vec<u32>,
+    packed: Vec<Occurrence>,
     peer: &'a [u32],
     peer_offset: &'a [f64],
 }
@@ -56,12 +67,15 @@ impl<'a> Face<'a> {
         let m = g.from.len();
         work.charge(n)?;
         work.charge(m)?;
+        if incoming {
+            work.charge(m)?;
+        }
         let mut face = Self {
             start: reserved(n.checked_add(1).ok_or(WorkError::ArithmeticOverflow)?)?,
             segments: reserved(m)?,
             local: filled(m, 0)?,
             count: filled(n, 0)?,
-            max_multiplicity: 0,
+            packed: filled(if incoming { m } else { 0 }, Occurrence::default())?,
             peer,
             peer_offset,
         };
@@ -79,26 +93,30 @@ impl<'a> Face<'a> {
             }
             let edges = &mut face.segments[first..];
             if let Some(&head) = edges.first() {
-                let mut count = 1;
-                let mut multiplicity = edges.len();
                 work.visit(edges.len())?;
-                if edges.iter().any(|&e| offset[e] != offset[head]) {
+                let shared = edges.iter().all(|&e| offset[e] == offset[head]);
+                if !shared {
                     work.sort(edges, |&a, &b| {
                         numeric_cmp(offset[a], offset[b]).then(a.cmp(&b))
                     })?;
-                    work.visit(edges.len())?;
-                    multiplicity = 0;
-                    count = 0;
-                    for group in edges.chunk_by(|&a, &b| offset[a] == offset[b]) {
-                        multiplicity = multiplicity.max(group.len());
-                        for &e in group {
-                            face.local[e] = count;
-                        }
-                        count += 1;
-                    }
                 }
-                face.max_multiplicity = face.max_multiplicity.max(multiplicity);
-                face.count[v] = count;
+                if !incoming && shared {
+                    face.count[v] = 1;
+                    continue;
+                }
+                work.visit(edges.len())?;
+                let mut index = 0u32;
+                for (port, group) in edges.chunk_by(|&a, &b| offset[a] == offset[b]).enumerate() {
+                    let port_end = index + group.len() as u32;
+                    for &e in group {
+                        face.local[e] = port as u32;
+                        if incoming {
+                            face.packed[e] = Occurrence { index, port_end };
+                        }
+                        index += 1;
+                    }
+                    face.count[v] = port as u32 + 1;
+                }
             }
         }
         face.start.push(face.segments.len());
@@ -125,6 +143,7 @@ struct Place {
     pos: usize,
     source: usize,
     target: usize,
+    packed_target: usize,
 }
 
 /// Rank-contiguous snapshots let an attempt restore the entire order with one copy. The input
@@ -166,38 +185,55 @@ impl Order {
     fn reindex(&mut self, rank: usize, ports: &Ports<'_>, work: &mut Work<'_>) -> LayoutResult<()> {
         let row = self.range(rank);
         work.visit(row.len() + 1)?;
-        let (mut source, mut target) = (0, 0);
+        let (mut source, mut target, mut packed_target) = (0, 0, 0);
         for (pos, &id) in self.ids[row].iter().enumerate() {
             let v = id as usize;
             self.place[v] = Place {
                 pos,
                 source,
                 target,
+                packed_target,
             };
-            source += ports.source.count[v];
-            target += ports.target.count[v];
+            source += ports.source.count[v] as usize;
+            target += ports.target.count[v] as usize;
+            packed_target += ports.target.range(id).len();
         }
         Ok(())
     }
 
     fn restore(&mut self, ids: &[u32], ports: &Ports<'_>, work: &mut Work<'_>) -> LayoutResult<()> {
-        work.charge(ids.len())?;
-        self.ids.copy_from_slice(ids);
-        for r in 0..self.ranks() {
-            self.reindex(r, ports, work)?;
+        self.restore_rows(ids, 0..self.ranks(), ports, work)
+    }
+
+    fn restore_rows(
+        &mut self,
+        ids: &[u32],
+        ranks: Range<usize>,
+        ports: &Ports<'_>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        for rank in ranks {
+            let row = self.range(rank);
+            work.visit(row.len() + 1)?;
+            if self.ids[row.clone()] != ids[row.clone()] {
+                work.visit(row.len())?;
+                self.ids[row.clone()].copy_from_slice(&ids[row]);
+                self.reindex(rank, ports, work)?;
+            }
         }
         Ok(())
     }
 
     fn swap(&mut self, i: usize, ports: &Ports<'_>) {
         let a = self.ids[i] as usize;
-        let b = self.ids[i + 1] as usize;
+        let b = self.ids[i + 1];
         let left = self.place[a];
-        self.place[b] = left;
+        self.place[b as usize] = left;
         self.place[a] = Place {
             pos: left.pos + 1,
-            source: left.source + ports.source.count[b],
-            target: left.target + ports.target.count[b],
+            source: left.source + ports.source.count[b as usize] as usize,
+            target: left.target + ports.target.count[b as usize] as usize,
+            packed_target: left.packed_target + ports.target.range(b).len(),
         };
         self.ids.swap(i, i + 1);
     }
@@ -373,49 +409,6 @@ fn charge_crossing_entries(count: usize, levels: usize, work: &mut Work<'_>) -> 
     )
 }
 
-enum RankCounter<'a> {
-    Narrow(&'a mut [u64]),
-    Wide(&'a mut Fenwick),
-}
-
-impl RankCounter<'_> {
-    fn greater(&self, slot: usize) -> u64 {
-        match self {
-            Self::Wide(tree) => tree.greater(slot),
-            Self::Narrow(planes) => {
-                let suffix = !1u64 << slot;
-                planes
-                    .iter()
-                    .enumerate()
-                    .map(|(bit, &plane)| u64::from((plane & suffix).count_ones()) << bit)
-                    .sum()
-            }
-        }
-    }
-
-    fn insert(&mut self, slot: usize) {
-        match self {
-            Self::Wide(tree) => tree.insert(slot),
-            Self::Narrow(planes) => {
-                let mut carry = 1u64 << slot;
-                for plane in planes.iter_mut() {
-                    let next = *plane & carry;
-                    *plane ^= carry;
-                    carry = next;
-                }
-                debug_assert_eq!(carry, 0);
-            }
-        }
-    }
-
-    fn charge_entries(&self, count: usize, work: &mut Work<'_>) -> LayoutResult<()> {
-        match self {
-            Self::Narrow(planes) => charge_crossing_entries(count, planes.len(), work),
-            Self::Wide(tree) => tree.charge_entries(count, work),
-        }
-    }
-}
-
 fn crossings(
     order: &Order,
     ports: &Ports<'_>,
@@ -442,37 +435,57 @@ fn rank_crossings(
     let (Some(&n), Some(&s)) = (north.last(), south.last()) else {
         return Ok(0);
     };
-    let slots = order.place[s as usize].target + ports.target.count[s as usize];
-    if slots < 2 || order.place[n as usize].source + ports.source.count[n as usize] < 2 {
+    let slots = order.place[s as usize].target + ports.target.count[s as usize] as usize;
+    let source_slots = order.place[n as usize].source + ports.source.count[n as usize] as usize;
+    if slots < 2 || source_slots < 2 {
         return Ok(0);
     }
-    let mut planes = [0; 2];
-    let bits = ports.target.max_multiplicity.max(1).ilog2() as usize + 1;
-    let mut seen = if slots <= u64::BITS as usize && bits <= planes.len() {
-        work.visit(bits)?;
-        RankCounter::Narrow(&mut planes[..bits])
-    } else {
-        tree.reset(slots, work)?;
-        RankCounter::Wide(tree)
-    };
-    let target =
-        |e: usize| order.place[ports.source.peer[e] as usize].target + ports.target.local[e];
+    let source = &ports.source;
+    let target = &ports.target;
+    let same_source = |&a: &usize, &b: &usize| source.local[a] == source.local[b];
+    let destination = |e: usize| order.place[source.peer[e] as usize];
+    let occurrences = order.place[s as usize].packed_target + target.range(s).len();
+    if occurrences <= u64::BITS as usize {
+        // Give each occurrence its own bit. Queries exclude the complete target contact,
+        // and only see completed source contacts. Shared ports can have any multiplicity.
+        let mut seen = 0u64;
+        let mut count = 0;
+        for &v in north {
+            let edges = source.at(v);
+            work.visit(edges.len() + 1)?;
+            for group in edges.chunk_by(same_source) {
+                let mut next = seen;
+                for &e in group {
+                    let base = destination(e).packed_target as u32;
+                    let Occurrence { index, port_end } = target.packed[e];
+                    let suffix = u64::MAX.checked_shl(base + port_end).unwrap_or(0);
+                    count += u64::from((seen & suffix).count_ones());
+                    next |= 1 << (base + index);
+                }
+                seen = next;
+            }
+        }
+        return Ok(count);
+    }
+
+    tree.reset(slots, work)?;
+    let target_key = |e: usize| destination(e).target + target.local[e] as usize;
     let mut count = 0;
     for &v in north {
         work.visit(1)?;
-        let edges = ports.source.at(v);
+        let edges = source.at(v);
         if edges.is_empty() {
             continue;
         }
-        seen.charge_entries(edges.len(), work)?;
+        tree.charge_entries(edges.len(), work)?;
         // Batch queries before insertion: segments sharing the same source port never
         // contribute an inversion amongst themselves, whatever their destination order.
-        for group in edges.chunk_by(|&a, &b| ports.source.local[a] == ports.source.local[b]) {
+        for group in edges.chunk_by(same_source) {
             for &e in group {
-                count += seen.greater(target(e));
+                count += tree.greater(target_key(e));
             }
             for &e in group {
-                seen.insert(target(e));
+                tree.insert(target_key(e));
             }
         }
     }
@@ -488,11 +501,49 @@ fn inversions<const EDITOR: bool>(
     tree: &mut Fenwick,
     work: &mut Work<'_>,
 ) -> LayoutResult<u64> {
-    let mut total = 0;
-    for bounds in starts.windows(2) {
+    let ranks = preference_ranks::<EDITOR>(ids, starts, preference, work)?;
+    selected_inversions::<EDITOR>(ids, starts, preference, &ranks, tree, work)
+}
+
+fn preference_ranks<const EDITOR: bool>(
+    ids: &[u32],
+    starts: &[usize],
+    preference: &[usize],
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<usize>> {
+    let mut ranks = Vec::new();
+    for (rank, bounds) in starts.windows(2).enumerate() {
         let row = &ids[bounds[0]..bounds[1]];
+        work.visit(row.len() + 1)?;
+        let mut comparable = row.iter().filter(|&&id| {
+            preference
+                .get(id as usize)
+                .is_some_and(|&slot| !EDITOR || slot != NO_PREFERENCE)
+        });
+        if comparable.nth(1).is_some() {
+            work.visit(1)?;
+            push(&mut ranks, rank)?;
+        }
+    }
+    Ok(ranks)
+}
+
+fn selected_inversions<const EDITOR: bool>(
+    ids: &[u32],
+    starts: &[usize],
+    preference: &[usize],
+    ranks: &[usize],
+    tree: &mut Fenwick,
+    work: &mut Work<'_>,
+) -> LayoutResult<u64> {
+    let mut total = 0;
+    for &rank in ranks {
+        let row = &ids[starts[rank]..starts[rank + 1]];
         work.visit(1)?;
-        if row.len() < 2 {
+        if row.len() <= u64::BITS as usize
+            && let Some(count) = distinct_inversions::<EDITOR>(row, preference, work)?
+        {
+            total += count;
             continue;
         }
         tree.reset(row.len(), work)?;
@@ -507,6 +558,31 @@ fn inversions<const EDITOR: bool>(
         }
     }
     Ok(total)
+}
+
+fn distinct_inversions<const EDITOR: bool>(
+    row: &[u32],
+    preference: &[usize],
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<u64>> {
+    work.visit(row.len())?;
+    let mut seen = 0u64;
+    let mut count = 0;
+    for &v in row {
+        let Some(&slot) = preference.get(v as usize) else {
+            continue;
+        };
+        if EDITOR && slot == NO_PREFERENCE {
+            continue;
+        }
+        let bit = 1u64 << slot;
+        if seen & bit != 0 {
+            return Ok(None);
+        }
+        count += u64::from((seen & (!1u64 << slot)).count_ones());
+        seen |= bit;
+    }
+    Ok(Some(count))
 }
 
 struct EditorSeed {
@@ -605,6 +681,7 @@ struct Sweep {
     mean: Vec<f64>,
     moving: Vec<usize>,
     gap_crossings: Vec<Option<u64>>,
+    settled: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -652,17 +729,12 @@ impl Rules<'_> {
                 });
                 order.reindex(r, ports, work)?;
             }
-            if let Some(groups) = &mut self.groups {
+            if let Some(groups) = &mut self.groups
+                && groups.needs_tree(r)
+            {
                 let range = order.range(r);
-                let row = &order.ids[range.clone()];
-                work.visit(row.len())?;
-                if row
-                    .iter()
-                    .all(|&v| groups.owner[v as usize] == groups.owner[row[0] as usize])
-                {
-                    continue;
-                }
                 groups.arrange(
+                    r,
                     &mut order.ids[range],
                     &order.place,
                     |v| order.place[v].pos as f64,
@@ -684,6 +756,17 @@ impl Sweep {
             .take(1 + usize::from(rank > 0))
         {
             *count = None;
+        }
+    }
+
+    fn changed_rank(&mut self, rank: usize) {
+        self.invalidate_crossings(rank);
+        self.settled[rank] = 0;
+        if rank > 0 {
+            self.settled[rank - 1] &= 0b1100;
+        }
+        if rank + 1 < self.settled.len() {
+            self.settled[rank + 1] &= 0b0011;
         }
     }
 
@@ -717,11 +800,24 @@ impl Sweep {
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
         let face = if down { &ports.target } else { &ports.source };
+        // A settled row depends only on its current order and the adjacent row
+        // it follows. The two tie directions can settle independently.
+        let grouped = LIMITED && rules.groups.is_some();
+        let bits = (if grouped { 0b11 } else { 1 << u8::from(right) }) << (2 * u8::from(down));
+        if self.settled.len() != order.ranks() {
+            work.charge(order.ranks())?;
+            clear_reserve(&mut self.settled, order.ranks())?;
+            self.settled.resize(order.ranks(), 0);
+        }
         let mut changed = false;
         for step in 1..order.ranks() {
             let rank = if down { step } else { order.ranks() - 1 - step };
             let row = order.range(rank);
-            work.visit(row.len() + 1)?;
+            work.visit(1)?;
+            if self.settled[rank] & bits == bits {
+                continue;
+            }
+            work.visit(row.len())?;
             if row.len() < 2 || LIMITED && rules.fixed(rank) {
                 continue;
             }
@@ -759,14 +855,23 @@ impl Sweep {
                 self.moving.push(v as usize);
             }
             if LIMITED && let Some(groups) = &mut rules.groups {
-                if groups.arrange(&mut order.ids[row], &order.place, |v| self.mean[v], work)? {
+                if groups.arrange(
+                    rank,
+                    &mut order.ids[row],
+                    &order.place,
+                    |v| self.mean[v],
+                    work,
+                )? {
                     order.reindex(rank, ports, work)?;
-                    self.invalidate_crossings(rank);
+                    self.changed_rank(rank);
                     changed = true;
+                } else {
+                    self.settled[rank] |= bits;
                 }
                 continue;
             }
             if self.moving.len() < 2 {
+                self.settled[rank] |= bits;
                 continue;
             }
             work.sort(&mut self.moving, |&a, &b| {
@@ -792,8 +897,10 @@ impl Sweep {
             }
             if row_changed {
                 order.reindex(rank, ports, work)?;
-                self.invalidate_crossings(rank);
+                self.changed_rank(rank);
                 changed = true;
+            } else {
+                self.settled[rank] |= bits;
             }
         }
         Ok(changed)
@@ -866,7 +973,7 @@ impl NeighborKeys {
             for (key, &e) in keys.iter_mut().zip(edges) {
                 let place = order.place[own.peer[e] as usize];
                 let first = if incoming { place.source } else { place.target };
-                *key = first + opposite.local[e];
+                *key = first + opposite.local[e] as usize;
             }
             if !keys.is_sorted() {
                 work.sort(keys, usize::cmp)?;
@@ -1032,6 +1139,7 @@ impl OrderScratch {
             + capacity_bytes(&self.sweep.mean)
             + capacity_bytes(&self.sweep.moving)
             + capacity_bytes(&self.sweep.gap_crossings)
+            + capacity_bytes(&self.sweep.settled)
             + self
                 .neighbors
                 .iter()
@@ -1060,14 +1168,20 @@ fn search<const LIMITED: bool, const EDITOR: bool>(
     work.charge(gaps)?;
     clear_reserve(&mut sweep.gap_crossings, gaps)?;
     sweep.gap_crossings.resize(gaps, None);
+    work.charge(order.ranks())?;
+    clear_reserve(&mut sweep.settled, order.ranks())?;
+    sweep.settled.resize(order.ranks(), 0);
     let initial_count = sweep.crossings(order, ports, tree, work)?;
     if !EDITOR && initial_count == 0 {
         return Ok((std::mem::take(&mut order.ids), (0, 0)));
     }
 
+    // Membership is fixed for this search. Rank bands with fewer than two preferences
+    // cannot affect the score, even when their virtual vertices move during a sweep.
+    let ranks = preference_ranks::<EDITOR>(&order.ids, &order.start, preference, work)?;
     let initial_score = (
         initial_count,
-        inversions::<EDITOR>(&order.ids, &order.start, preference, tree, work)?,
+        selected_inversions::<EDITOR>(&order.ids, &order.start, preference, &ranks, tree, work)?,
     );
     if initial_score == (0, 0) {
         return Ok((std::mem::take(&mut order.ids), initial_score));
@@ -1087,7 +1201,9 @@ fn search<const LIMITED: bool, const EDITOR: bool>(
         if attempt != 0 {
             order.restore(initial, ports, work)?;
             work.visit(gaps)?;
+            work.visit(sweep.settled.len())?;
             sweep.gap_crossings.fill(None);
+            sweep.settled.fill(0);
             work.charge(initial.len())?;
             best.copy_from_slice(initial);
         }
@@ -1105,7 +1221,14 @@ fn search<const LIMITED: bool, const EDITOR: bool>(
             if changed && count <= best_score.0 {
                 let score = (
                     count,
-                    inversions::<EDITOR>(&order.ids, &order.start, preference, tree, work)?,
+                    selected_inversions::<EDITOR>(
+                        &order.ids,
+                        &order.start,
+                        preference,
+                        &ranks,
+                        tree,
+                        work,
+                    )?,
                 );
                 if score < best_score {
                     best_score = score;
@@ -1124,7 +1247,14 @@ fn search<const LIMITED: bool, const EDITOR: bool>(
             if c < best_score.0 {
                 best_score = (
                     c,
-                    inversions::<EDITOR>(&order.ids, &order.start, preference, tree, work)?,
+                    selected_inversions::<EDITOR>(
+                        &order.ids,
+                        &order.start,
+                        preference,
+                        &ranks,
+                        tree,
+                        work,
+                    )?,
                 );
                 work.charge(best.len())?;
                 best.copy_from_slice(&order.ids);

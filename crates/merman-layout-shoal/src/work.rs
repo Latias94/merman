@@ -257,6 +257,16 @@ impl<'a> Work<'a> {
         result.map(Some)
     }
 
+    /// Replenishes local trial room after a caller proves an improvement. The shared
+    /// meter still charges the completed attempt and reserves the original headroom.
+    pub(crate) fn retain_trial_room_after_progress(&mut self, started: usize) {
+        if let Some(allowance) = &mut self.optional {
+            allowance.limit = allowance
+                .limit
+                .saturating_add(self.total.saturating_sub(started));
+        }
+    }
+
     /// Score an existing drawing before attempting a redraw. Count the settled score as
     /// part of the baseline cost while retaining the original headroom for the caller.
     pub(crate) fn compare_scored<S, Score, T>(

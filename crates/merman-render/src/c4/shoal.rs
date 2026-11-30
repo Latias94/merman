@@ -24,7 +24,9 @@ use merman_layout_shoal::{WidthPolicy, card_grid};
 use merman_model::families::c4::{C4DiagramModel, C4LayoutConfig, C4RowPreferences};
 use merman_render_core::graph_layout::shoal::{Placement, project_input, project_output};
 use merman_render_core::rough_svg::{constrained_rough_edge_with_geometry, operation_randomness};
-use merman_render_graph::c4::{C4RoutedBoundaryTitle, C4RoutedGeometry, C4RoutedRelation};
+use merman_render_graph::c4::{
+    C4RoutedBoundaryTitle, C4RoutedGeometry, C4RoutedRelation, CLASSIC_SHAFT_OUTLINE_WIDTH,
+};
 use merman_theme_contract::v2::EdgeStyle;
 use rustc_hash::FxHashMap;
 use serde_json::Value;
@@ -228,7 +230,16 @@ pub(crate) fn layout_c4_shoal(
     let spacing = conf.c4_shape_margin.max(2.0 * C4_ROUNDED_RADIUS);
     let native = typography.native_style();
     let node_radius = native.map_or(C4_ROUNDED_RADIUS, |theme| theme.radius);
-    let stroke_outset = native.map_or(0.5, |theme| theme.routed_shaft_outline_width() / 2.0);
+    let stroke_outset = native.map_or_else(
+        || {
+            if cluster_theme.has_authored_background() {
+                CLASSIC_SHAFT_OUTLINE_WIDTH / 2.0
+            } else {
+                0.5
+            }
+        },
+        |theme| theme.routed_shaft_outline_width() / 2.0,
+    );
     let route_style = native.map_or(RouteStyle::Step, |theme| {
         RouteStyle::from_theme(theme.edge_style)
     });
@@ -435,6 +446,7 @@ pub(crate) fn layout_c4_shoal(
             boundary_columns.or_else(|| row_limit(C4LayoutConfig::DEFAULT_BOUNDARY_COLUMNS)),
         )
         .prefer_columns(card_columns.is_some(), boundary_columns.is_some())
+        .compact_mixed_scopes(authored.cards.is_none() && authored.boundaries.is_none())
     } else {
         card_grid::CardGridOptions::with_column_limits(
             row_limit(model.layout.c4_shape_in_row),

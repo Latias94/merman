@@ -30,8 +30,6 @@ use merman_render_core::{
 use merman_theme_contract::v2::EdgeLabelBackground;
 use merman_theme_contract::v2::{Color, EdgeStyle, MarkerStyle};
 
-#[cfg(feature = "layout-shoal")]
-use super::C4RoutedGeometry;
 use super::{
     C4_ELEMENT_TYPES, C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP, C4ConfigView,
     C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape, C4PersonOutline, C4PreparedArtifact,
@@ -39,9 +37,13 @@ use super::{
     c4_relation_markers, c4_relation_offset, c4_text_row_offset, geometry::C4TextRenderPlan,
     typography::C4PreparedFont,
 };
+#[cfg(feature = "layout-shoal")]
+use super::{C4RoutedGeometry, CLASSIC_SHAFT_OUTLINE_WIDTH};
 
 #[cfg(feature = "layout-shoal")]
 mod captions;
+#[cfg(feature = "layout-shoal")]
+mod relation_paint;
 #[cfg(feature = "layout-shoal")]
 mod routed;
 
@@ -391,11 +393,11 @@ fn write_c4_relation_arrows(
     out: &mut impl SvgOutput,
     diagram_id: SvgId<'_>,
     [head, end]: [&str; 2],
-    fill: Option<&str>,
+    [start_fill, end_fill]: [Option<&str>; 2],
 ) -> Result<()> {
-    for (id, ref_x, path) in [
-        (head, 9, "M 0 0 L 10 5 L 0 10 z"),
-        (end, 1, "M 10 0 L 0 5 L 10 10 z"),
+    for (id, ref_x, path, fill) in [
+        (head, 9, "M 0 0 L 10 5 L 0 10 z", end_fill),
+        (end, 1, "M 10 0 L 0 5 L 10 10 z", start_fill),
     ] {
         let _ = write!(
             out,
@@ -411,50 +413,60 @@ fn write_c4_relation_arrows(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct RelationInk<'a> {
+    color: &'a str,
+    outline: Option<Color>,
+}
+
 fn write_native_c4_relation_arrows(
     out: &mut impl SvgOutput,
     diagram_id: SvgId<'_>,
     [arrowhead, arrowend]: [&str; 2],
     style: MarkerStyle,
-    stroke_color: &str,
-    outline: Option<Color>,
+    [start_ink, end_ink]: [RelationInk<'_>; 2],
     is_shoal: bool,
 ) -> Result<()> {
-    let (head, end, fill) = match style {
+    let (head, end) = match style {
         MarkerStyle::Stealth => (
             "M 0 0 L 10 5 L 0 10 L 3 5 Z",
             "M 10 0 L 0 5 L 10 10 L 7 5 Z",
-            stroke_color,
         ),
-        MarkerStyle::Open => ("M 0 0 L 10 5 L 0 10", "M 10 0 L 0 5 L 10 10", "none"),
-        MarkerStyle::Classic | MarkerStyle::Filled => (
-            "M 0 0 L 10 5 L 0 10 z",
-            "M 10 0 L 0 5 L 10 10 z",
-            stroke_color,
-        ),
-    };
-    let stroke = stroke_color.trim();
-    let visible_stroke = !stroke.is_empty()
-        && !stroke.eq_ignore_ascii_case("none")
-        && !stroke.eq_ignore_ascii_case("transparent");
-    let (end_ref, start_ref, marker_geometry, stroke_geometry) = if is_shoal && visible_stroke {
-        (
-            "9.5",
-            "0.5",
-            r#" overflow="visible""#,
-            r#" stroke-linejoin="round" stroke-width="1""#,
-        )
-    } else {
-        ("9", "1", "", "")
+        MarkerStyle::Open => ("M 0 0 L 10 5 L 0 10", "M 10 0 L 0 5 L 10 10"),
+        MarkerStyle::Classic | MarkerStyle::Filled => {
+            ("M 0 0 L 10 5 L 0 10 z", "M 10 0 L 0 5 L 10 10 z")
+        }
     };
     out.push_str("<defs>");
-    for (id, ref_x, path) in [(arrowhead, end_ref, head), (arrowend, start_ref, end)] {
+    for (id, refs, path, ink) in [
+        (arrowhead, ["9", "9.5"], head, end_ink),
+        (arrowend, ["1", "0.5"], end, start_ink),
+    ] {
+        let stroke_color = ink.color;
+        let stroke = stroke_color.trim();
+        let visible_stroke = !stroke.is_empty()
+            && !stroke.eq_ignore_ascii_case("none")
+            && !stroke.eq_ignore_ascii_case("transparent");
+        let (ref_x, marker_geometry, stroke_geometry) = if is_shoal && visible_stroke {
+            (
+                refs[1],
+                r#" overflow="visible""#,
+                r#" stroke-linejoin="round" stroke-width="1""#,
+            )
+        } else {
+            (refs[0], "", "")
+        };
+        let fill = if style == MarkerStyle::Open {
+            "none"
+        } else {
+            stroke_color
+        };
         let _ = write!(
             out,
             r#"<marker id="{}" refX="{ref_x}" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"{marker_geometry}>"#,
             escape_attr_display(scoped_svg_id(diagram_id, id)),
         );
-        if let Some(outline) = outline {
+        if let Some(outline) = ink.outline {
             if style == MarkerStyle::Open {
                 // Open tips have no fill. Nest the theme ink inside the existing outline.
                 let _ = write!(
@@ -489,7 +501,7 @@ fn write_c4_relation_defs(
     diagram_id: SvgId<'_>,
     fill: Option<&str>,
 ) -> Result<()> {
-    write_c4_relation_arrows(out, diagram_id, ["arrowhead", "arrowend"], fill)?;
+    write_c4_relation_arrows(out, diagram_id, ["arrowhead", "arrowend"], [fill; 2])?;
     let _ = write!(
         out,
         r##"<defs><marker id="{}" markerWidth="15" markerHeight="8" orient="auto" refX="16" refY="4"><path fill="black" stroke="#000000" stroke-width="1px" d="M 9,2 V 6 L16,4 Z" style="stroke-dasharray: 0, 0;"/><path fill="none" stroke="#000000" stroke-width="1px" d="M 0,1 L 6,7 M 6,1 L 0,7" style="stroke-dasharray: 0, 0;"/></marker></defs>"##,
@@ -1388,36 +1400,44 @@ pub fn render_c4_diagram_svg_typed(
             .unwrap_or(0.0),
         "render.c4.roughjs",
     );
+    #[cfg(feature = "layout-shoal")]
+    let mut relation_surfaces = (is_shoal && cluster_theme.has_authored_background()).then(|| {
+        let canvas = context.canvas_background.or_else(|| {
+            native
+                .is_none()
+                .then(|| relation_paint::classic_canvas(effective_config))
+        });
+        relation_paint::BoundarySurfaces::new(canvas, context.work_meter)
+    });
 
     for item in c4_paint_order(layout)? {
         context.work_meter.checkpoint(OperationPhase::Emit)?;
         match item {
             C4PaintItem::BoundaryBackground(index) => {
                 let boundary = &layout.boundaries[index];
-                if !cluster_theme.has_separate_background(&boundary.alias) {
-                    continue;
+                let background =
+                    cluster_theme.boundary_background(&boundary.alias, soften_boundary_surfaces);
+                #[cfg(feature = "layout-shoal")]
+                if let Some(surfaces) = &mut relation_surfaces {
+                    surfaces.push(boundary, background.as_ref())?;
                 }
-                let (fill, _, radius) = cluster_theme
-                    .boundary_tokens(&boundary.alias)
-                    .expect("prepared boundary background");
-                let opacity = if soften_boundary_surfaces
-                    && cluster_theme.uses_theme_background(&boundary.alias)
-                {
-                    r#" fill-opacity="0.16""#
-                } else {
-                    ""
+                let Some(background) = background else {
+                    continue;
                 };
                 let _ = write!(
                     &mut out,
-                    r#"<rect class="c4-boundary-background" x="{}" y="{}" fill="{}" stroke="none" width="{}" height="{}" rx="{}" ry="{}"{opacity}/>"#,
+                    r#"<rect class="c4-boundary-background" x="{}" y="{}" fill="{}" stroke="none" width="{}" height="{}" rx="{radius}" ry="{radius}""#,
                     fmt(boundary.x),
                     fmt(boundary.y),
-                    escape_attr(fill),
+                    escape_attr(background.fill),
                     fmt(boundary.width),
                     fmt(boundary.height),
-                    radius,
-                    radius,
+                    radius = background.radius,
                 );
+                if background.opacity < 1.0 {
+                    let _ = write!(&mut out, r#" fill-opacity="{}""#, fmt(background.opacity));
+                }
+                out.push_str("/>");
                 out.checkpoint()?;
             }
             C4PaintItem::Shape(index) => {
@@ -1785,6 +1805,11 @@ pub fn render_c4_diagram_svg_typed(
     out.checkpoint()?;
     #[cfg(feature = "layout-shoal")]
     let mut relation_points = Vec::new();
+    #[cfg(feature = "layout-shoal")]
+    let outline_width = native.map_or(
+        CLASSIC_SHAFT_OUTLINE_WIDTH,
+        C4NativeStyle::routed_shaft_outline_width,
+    );
     for (idx, rel) in layout.rels.iter().enumerate() {
         let (text_color, stroke_color) =
             text_paint
@@ -1799,53 +1824,13 @@ pub fn render_c4_diagram_svg_typed(
         let outline = relation_outline.filter(|_| text_paint.uses_default_line(idx));
         #[cfg(not(feature = "layout-shoal"))]
         let outline = None;
-        let custom_classic_color = classic_shoal && stroke_color != relationship_line;
-        let indexed = (native.is_some() || custom_classic_color)
-            .then(|| [format!("arrowhead-{idx}"), format!("arrowend-{idx}")]);
-        let [arrowhead, arrowend] = indexed.as_ref().map_or(["arrowhead", "arrowend"], |ids| {
-            ids.each_ref().map(String::as_str)
-        });
-        if let Some(native) = native {
-            write_native_c4_relation_arrows(
-                &mut out,
-                diagram_id,
-                [arrowhead, arrowend],
-                native.marker_style,
-                stroke_color,
-                outline,
-                is_shoal,
-            )?;
-        } else if custom_classic_color {
-            write_c4_relation_arrows(
-                &mut out,
-                diagram_id,
-                [arrowhead, arrowend],
-                Some(stroke_color),
-            )?;
-        }
-        let (marker_start, marker_end) = c4_relation_markers(&rel.rel_type);
-        let markers = [
-            marker_start.then_some(arrowend),
-            marker_end.then_some(arrowhead),
-        ];
-        // Mermaid's compatibility layer appends relation shafts and text directly.
-        let metadata_end = if (is_shoal || native.is_some())
-            && let Some(source) = model.rels.get(idx)
-        {
-            open_relation_metadata(&mut out, source)?
-        } else {
-            ""
+        let shaft_ink = RelationInk {
+            color: stroke_color,
+            outline,
         };
-        let offset_x = c4_relation_offset(rel.offset_x.as_ref());
-        let offset_y = c4_relation_offset(rel.offset_y.as_ref());
+        let marker_inks = [shaft_ink; 2];
         let connector_width = native.map_or(1.0, |theme| theme.connector_width);
-        let edge_style = native.map(|theme| theme.edge_style);
-        let straight = !is_shoal
-            && match edge_style {
-                Some(EdgeStyle::Straight) => true,
-                Some(EdgeStyle::Curved | EdgeStyle::Orthogonal) => false,
-                Some(EdgeStyle::Sketch) | None => idx == 0,
-            };
+        let (marker_start, marker_end) = c4_relation_markers(&rel.rel_type);
 
         #[cfg(feature = "layout-shoal")]
         let canonical = shoal
@@ -1860,6 +1845,89 @@ pub fn render_c4_diagram_svg_typed(
             })
             .transpose()?;
         #[cfg(feature = "layout-shoal")]
+        let surfaces = relation_surfaces.as_ref().zip(canonical);
+        #[cfg(feature = "layout-shoal")]
+        let (shaft_ink, marker_inks) = match surfaces {
+            Some((surfaces, route)) if text_paint.uses_default_line(idx) => surfaces
+                .shaft_and_markers(
+                    route,
+                    shaft_ink,
+                    outline_width / 2.0,
+                    [marker_start, marker_end],
+                )?,
+            _ => (shaft_ink, marker_inks),
+        };
+        #[cfg(feature = "layout-shoal")]
+        let (label_ink, local_background) = {
+            let ink = RelationInk {
+                color: text_color,
+                outline: None,
+            };
+            match surfaces {
+                Some((surfaces, route)) if text_paint.uses_default_text(idx) => {
+                    surfaces.caption(route, ink, relation_background)?
+                }
+                _ => (ink, relation_background),
+            }
+        };
+        #[cfg(feature = "layout-shoal")]
+        let text_color = label_ink.color;
+        let stroke_color = shaft_ink.color;
+        let custom_classic_markers = classic_shoal
+            && marker_inks
+                .iter()
+                .any(|ink| ink.color != relationship_line || ink.outline.is_some());
+        let indexed = (native.is_some() || custom_classic_markers)
+            .then(|| [format!("arrowhead-{idx}"), format!("arrowend-{idx}")]);
+        let [arrowhead, arrowend] = indexed.as_ref().map_or(["arrowhead", "arrowend"], |ids| {
+            ids.each_ref().map(String::as_str)
+        });
+        let marker_style = native.map(|theme| theme.marker_style).or_else(|| {
+            marker_inks
+                .iter()
+                .any(|ink| ink.outline.is_some())
+                .then_some(MarkerStyle::Classic)
+        });
+        if let Some(style) = marker_style {
+            write_native_c4_relation_arrows(
+                &mut out,
+                diagram_id,
+                [arrowhead, arrowend],
+                style,
+                marker_inks,
+                is_shoal,
+            )?;
+        } else if custom_classic_markers {
+            write_c4_relation_arrows(
+                &mut out,
+                diagram_id,
+                [arrowhead, arrowend],
+                marker_inks.map(|ink| Some(ink.color)),
+            )?;
+        }
+        let markers = [
+            marker_start.then_some(arrowend),
+            marker_end.then_some(arrowhead),
+        ];
+        // Mermaid's compatibility layer appends relation shafts and text directly.
+        let metadata_end = if (is_shoal || native.is_some())
+            && let Some(source) = model.rels.get(idx)
+        {
+            open_relation_metadata(&mut out, source)?
+        } else {
+            ""
+        };
+        let offset_x = c4_relation_offset(rel.offset_x.as_ref());
+        let offset_y = c4_relation_offset(rel.offset_y.as_ref());
+        let edge_style = native.map(|theme| theme.edge_style);
+        let straight = !is_shoal
+            && match edge_style {
+                Some(EdgeStyle::Straight) => true,
+                Some(EdgeStyle::Curved | EdgeStyle::Orthogonal) => false,
+                Some(EdgeStyle::Sketch) | None => idx == 0,
+            };
+
+        #[cfg(feature = "layout-shoal")]
         if let Some((route, captions)) = canonical.zip(caption_index.as_ref()) {
             routed::write_shaft(
                 &mut out,
@@ -1867,7 +1935,7 @@ pub fn render_c4_diagram_svg_typed(
                 routed::ShaftPaint {
                     stroke: stroke_color,
                     width: connector_width,
-                    outline: outline.zip(native.map(C4NativeStyle::routed_shaft_outline_width)),
+                    outline: shaft_ink.outline.map(|outline| (outline, outline_width)),
                     markers,
                 },
                 diagram_id,
@@ -1947,8 +2015,8 @@ pub fn render_c4_diagram_svg_typed(
                 rel,
                 route,
                 label_origin,
-                relation_background,
-                text_color,
+                local_background,
+                label_ink,
             )?;
         }
         let midx = if is_shoal {

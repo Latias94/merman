@@ -721,6 +721,42 @@ struct TitleSweep {
     depth: f64,
 }
 
+impl TitleSweep {
+    fn clear_walls(
+        &self,
+        side: Side,
+        straight_runways: bool,
+        walls: &[Rect],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let [port, exit, join] = self.points;
+        let span = cross(side, join) - cross(side, exit);
+        // A steep sweep can be painted as a rounded crossbar anywhere in the full box.
+        if !straight_runways || self.depth <= crate::steep_sweep_run_limit(span) {
+            return clear(&self.points, walls, work);
+        }
+        if !clear(&[port, exit], walls, work)? {
+            return Ok(false);
+        }
+        // The symmetric, monotone cubic reaches this midpoint, so each half fits
+        // inside the box of its own endpoints.
+        let middle = Point {
+            x: exit.x.midpoint(join.x),
+            y: exit.y.midpoint(join.y),
+        };
+        for &wall in walls {
+            work.visit(1)?;
+            if blocks(wall, exit, join) {
+                work.visit(2)?;
+                if blocks(wall, exit, middle) || blocks(wall, middle, join) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
 fn title_sweep(
     edge: &EdgeGeometry,
     border: usize,
@@ -1004,12 +1040,27 @@ fn boundary_leg(
                     work,
                 )?
                 && sweep.depth > 0.0
-                && clear(&sweep.points, blockers, work)?
-                && clear(&sweep.points, protected_title.as_slice(), work)?
             {
-                through_title(&mut edge, border, sweep, side.axis(), work)?;
-                edge.ports = ports;
-                return Ok(edge);
+                let [port, exit, join] = sweep.points;
+                let runways = wire.spec.sweep_runways();
+                let member_run = distance(inner.at, join);
+                // The paint can retain the offset cubic when the two straight normal
+                // segments have room for the terminal leads. Stay on the existing
+                // member runway so its clearance still applies.
+                let straight_runways = inner.side == opposite(outer.side)
+                    && edge.points.len() - sweep.remaining == 1
+                    && distance(port, exit) >= runways[border]
+                    && member_run > 0.0
+                    && member_run >= runways[member]
+                    && member_run <= distance(inner.at, at)
+                    && towards(inner.at, inner.side, member_run) == join;
+                if sweep.clear_walls(side, straight_runways, blockers, work)?
+                    && clear(&sweep.points, protected_title.as_slice(), work)?
+                {
+                    through_title(&mut edge, border, sweep, side.axis(), work)?;
+                    edge.ports = ports;
+                    return Ok(edge);
+                }
             }
             let mut connection = Connection {
                 fit,
@@ -1465,6 +1516,209 @@ mod route_unit_tests {
         Direction, Endpoint, GroupId, GroupSpec, Insets, NodeId, NodeSpec, NoopWorkControl,
         RoutingStyle, layout,
     };
+
+    fn route_titled_boundary(
+        border: usize,
+        member: Point,
+        marker_at: Point,
+        mut runways: [f64; 2],
+        routing: RoutingStyle,
+    ) -> EdgeGeometry {
+        let options = Options {
+            routing,
+            ..Options::default()
+        };
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let fit = fit::Fit::new(
+            None,
+            Size {
+                width: 260.0,
+                height: 220.0,
+            },
+            &[],
+            &[],
+            10.0,
+            &options,
+            &mut work,
+        )
+        .unwrap();
+        let mut ends = [
+            End::Border {
+                slot: 0,
+                side: Side::Top,
+                flat: Some(NodeId(0)),
+                hint: PortSideHint::Auto,
+            },
+            End::Item {
+                slot: 1,
+                hint: PortSideHint::Auto,
+                child: None,
+            },
+        ];
+        let mut contacts = [
+            Some(Contact {
+                at: Point { x: 200.0, y: 0.0 },
+                side: Side::Top,
+            }),
+            Some(Contact {
+                at: member,
+                side: Side::Top,
+            }),
+        ];
+        let mut points = vec![
+            RoutePoint::new(55.0, member.y - 20.0, Axis::Vertical),
+            RoutePoint::new(member.x, member.y, Axis::Vertical),
+        ];
+        if border == 1 {
+            ends.reverse();
+            contacts.reverse();
+            points.reverse();
+            runways.reverse();
+        }
+        let mut spec = EdgeSpec::new(NodeId(0).into(), NodeId(1).into());
+        spec.start_marker = MarkerMetrics {
+            length: 6.0,
+            width: 6.0,
+        };
+        spec.end_marker = spec.start_marker;
+        spec.set_marker_runways(runways);
+        let mut wire = Wire {
+            ends,
+            spec,
+            route: Some(EdgeGeometry {
+                points,
+                ports: (Side::Top, Side::Top),
+                label_center: None,
+                start_label_center: None,
+                end_label_center: None,
+                shared_bus: false,
+                corridor_clearance: 0.0,
+                reversed_for_ranking: false,
+            }),
+            contacts,
+        };
+        let marker = Contact {
+            at: marker_at,
+            side: Side::Top,
+        };
+        let mut walls = Walls {
+            boxes: Vec::new(),
+            markers: vec![(
+                1,
+                marker,
+                marker_rect(
+                    marker,
+                    MarkerMetrics {
+                        length: 16.0,
+                        width: 14.0,
+                    },
+                ),
+            )],
+            title: Some(Rect {
+                x: 8.0,
+                y: 14.0,
+                width: 177.0,
+                height: 21.0,
+            }),
+        }
+        .into_route_walls();
+        boundary_leg(0, &mut wire, &[], &mut walls, &fit, &options, &mut work).unwrap()
+    }
+
+    #[test]
+    fn titled_boundary_sweep_clears_the_corner_of_a_foreign_marker() {
+        for border in 0..2 {
+            let leg = route_titled_boundary(
+                border,
+                Point { x: 55.0, y: 168.0 },
+                Point { x: 145.0, y: 132.0 },
+                [12.0, 12.0],
+                RoutingStyle::Curved,
+            );
+            let mut expected = [(200.0, 0.0), (200.0, 45.0), (55.0, 148.0), (55.0, 168.0)]
+                .map(|(x, y)| RoutePoint::new(x, y, Axis::Vertical));
+            if border == 1 {
+                expected.reverse();
+            }
+            assert_eq!(leg.points, expected, "boundary end {border}");
+            assert_eq!(leg.ports, (Side::Top, Side::Top));
+        }
+    }
+
+    #[test]
+    fn titled_boundary_sweep_keeps_the_fallback_for_blocked_or_unsupported_curves() {
+        let corner = Point { x: 145.0, y: 132.0 };
+        let normal = Point { x: 55.0, y: 168.0 };
+        let curved = RoutingStyle::Curved;
+        for (case, member, blocker, runways, routing) in [
+            (
+                "blocked sweep",
+                normal,
+                Point { x: 127.5, y: 104.0 },
+                [12.0; 2],
+                curved,
+            ),
+            (
+                "blocked entry",
+                normal,
+                Point { x: 200.0, y: 52.0 },
+                [12.0; 2],
+                curved,
+            ),
+            (
+                "steep sweep",
+                Point { y: 140.0, ..normal },
+                corner,
+                [12.0; 2],
+                curved,
+            ),
+            (
+                "short boundary runway",
+                normal,
+                corner,
+                [46.0, 12.0],
+                curved,
+            ),
+            ("short member runway", normal, corner, [12.0, 21.0], curved),
+            (
+                "polyline",
+                normal,
+                corner,
+                [12.0; 2],
+                RoutingStyle::Polyline,
+            ),
+        ] {
+            for border in 0..2 {
+                let leg = route_titled_boundary(border, member, blocker, runways, routing);
+                assert!(
+                    leg.points
+                        .windows(2)
+                        .all(|p| p[0].x == p[1].x || p[0].y == p[1].y),
+                    "{case}, boundary end {border}: {:?}",
+                    leg.points,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn titled_boundary_sweep_keeps_the_fallback_when_the_member_lead_is_oblique() {
+        for border in 0..2 {
+            let leg = route_titled_boundary(
+                border,
+                Point { x: 65.0, y: 168.0 },
+                Point { x: 145.0, y: 132.0 },
+                [12.0; 2],
+                RoutingStyle::Curved,
+            );
+            assert!(
+                leg.points.windows(2).any(|pair| pair[0].y == pair[1].y),
+                "boundary end {border}: {:?}",
+                leg.points,
+            );
+        }
+    }
 
     #[test]
     fn title_apron_crosses_once_below_the_title_instead_of_wrapping_around_it() {

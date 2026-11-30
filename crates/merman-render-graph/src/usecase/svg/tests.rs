@@ -2,7 +2,7 @@ use super::*;
 use crate::usecase::{UsecaseDiagramLayout, UsecasePreparation, layout};
 use kurbo::BezPath;
 use merman_model::{
-    families::usecase::{UsecaseArrowType, UsecaseNode, UsecaseRelationship},
+    families::usecase::{UsecaseArrowType, UsecaseBoundary, UsecaseNode, UsecaseRelationship},
     family::DiagramFamilyId,
     runtime::RuntimePolicy,
 };
@@ -66,7 +66,15 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
             },
         })
         .into(),
-        boundaries: Vec::new(),
+        boundaries: vec![UsecaseBoundary {
+            id: "Panel".into(),
+            label: "Header".into(),
+            label_type: UsecaseLabelType::Text,
+            members: Vec::new(),
+            package: false,
+            classes: Vec::new(),
+            styles: Vec::new(),
+        }],
         notes: Vec::new(),
         json_nodes: Vec::new(),
         class_defs: Vec::new(),
@@ -80,10 +88,16 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
     let caption_bottom = 22.0;
     // Both centerlines clear the middle caption. Only the wider stroke reaches it.
     let grazing_y = caption_bottom + 2.0;
-    for (fill, panels, cutout) in [
-        (Some("transparent"), [false; 5], true),
-        (None, [false, true, true, false, false], true),
-        (Some("#ffffff"), [false, true, true, false, false], false),
+    for (fill, panels, cutout, title_struck) in [
+        (Some("transparent"), [false; 5], true, false),
+        (None, [false, true, true, false, false], true, false),
+        (
+            Some("#ffffff"),
+            [false, true, true, false, false],
+            false,
+            false,
+        ),
+        (Some("#ffffff"), [false; 5], false, true),
     ] {
         let mut config = json!({"layout":"shoal", "look":"classic", "htmlLabels":false});
         if let Some(fill) = fill {
@@ -113,7 +127,13 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
                 .nodes
                 .iter()
                 .enumerate()
-                .map(|(i, plan)| layout::node(plan, 50.0 * i as f64, 75.0, plan.width, plan.height))
+                .map(|(i, plan)| {
+                    if plan.is_boundary {
+                        layout::node(plan, 95.0, 40.0, 100.0, 80.0)
+                    } else {
+                        layout::node(plan, 50.0 * i as f64, 75.0, plan.width, plan.height)
+                    }
+                })
                 .collect();
             let edges = measured
                 .edges
@@ -172,7 +192,26 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
                     .collect(),
             ))
         };
-        let titles = HashMap::new();
+        let boundary_index = prepared
+            .measured()
+            .nodes
+            .iter()
+            .position(|plan| plan.is_boundary)
+            .unwrap();
+        let boundary_order = [(0, boundary_index)];
+        let title = &prepared.measured().nodes[boundary_index].label;
+        let titles = HashMap::from([(
+            "Panel".to_owned(),
+            (
+                LayoutLabel {
+                    x: 95.0,
+                    y: if title_struck { 20.0 } else { 50.0 },
+                    width: title.metrics.width,
+                    height: title.metrics.height,
+                },
+                title_struck,
+            ),
+        )]);
         let options = UsecaseSvgContext::new(
             diagram_id,
             RootViewportContext::new(DiagramFamilyId::USECASE, diagram_id),
@@ -183,7 +222,7 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
         )
         .with_canonical(UsecaseCanonicalSvg {
             titles: &titles,
-            boundary_order: &[],
+            boundary_order: &boundary_order,
             panel_captions: &panels,
             paint_edges: &paint,
         });
@@ -210,7 +249,7 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
             );
         }
         let shaft = shaft("crossing");
-        if cutout {
+        if cutout || title_struck {
             let id = shaft
                 .attribute("clip-path")
                 .unwrap()
@@ -225,10 +264,10 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
                 .first_element_child()
                 .unwrap();
             let region = BezPath::from_svg(shape.attribute("d").unwrap()).unwrap();
-            for x in [30.0, 97.0] {
-                assert_eq!(region.winding((x, 20.0).into()) % 2, 0);
-            }
-            assert_ne!(region.winding((100.0, 20.0).into()) % 2, 0);
+            assert_eq!(region.winding((97.0, 20.0).into()) % 2, 0);
+            assert_eq!(region.winding((30.0, 20.0).into()) % 2 == 0, cutout);
+            let outside = if title_struck { 55.0 } else { 100.0 };
+            assert_ne!(region.winding((outside, 20.0).into()) % 2, 0);
             assert!(shaft.attribute("marker-end").is_none());
             let carrier = shaft.next_sibling_element().unwrap();
             assert_eq!(carrier.attribute("aria-hidden"), Some("true"));

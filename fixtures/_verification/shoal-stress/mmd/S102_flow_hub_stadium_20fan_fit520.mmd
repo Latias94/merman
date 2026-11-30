@@ -1,0 +1,27 @@
+---
+config:
+  layout: shoal
+---
+flowchart TD
+  Hub([Central Dispatch<br/>Router Hub])
+  Hub -->|r1| N1[Service 01]
+  Hub -->|r2| N2[Service 02]
+  Hub -->|r3| N3[Service 03]
+  Hub -->|r4| N4[Service 04]
+  Hub -->|r5| N5[Service 05]
+  Hub -->|r6| N6[Service 06]
+  Hub -->|r7| N7[Service 07]
+  Hub -->|r8| N8[Service 08]
+  Hub -->|r9| N9[Service 09]
+  Hub -->|r10| N10[Service 10]
+  Hub -->|r11| N11[Service 11]
+  Hub -->|r12| N12[Service 12]
+  Hub -->|r13| N13[Service 13]
+  Hub -->|r14| N14[Service 14]
+  Hub -->|r15| N15[Service 15]
+  Hub -->|r16| N16[Service 16]
+  N1 --> Sink((Sink))
+  N8 --> Sink
+  N16 --> Sink
+  Sink -->|sync| Hub
+  Sink -.->|health| Hub

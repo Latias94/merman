@@ -1,4 +1,5 @@
 use crate::model::RoutePoint;
+use crate::ortho::visibility::Node;
 use crate::ortho::{OrthoSegment, at, axis_id};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError, push};
 
@@ -15,10 +16,195 @@ impl Line {
     fn spans(&self) -> impl Iterator<Item = [f64; 2]> + '_ {
         std::iter::once(self.first).chain(self.rest.iter().copied())
     }
+
+    fn add_overlap(
+        &self,
+        leg: OrthoSegment,
+        mut cost: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<f64> {
+        for [a, b] in self.spans() {
+            work.visit(1)?;
+            let overlap = b.min(leg.max) - a.max(leg.min);
+            // A visibility event can split the overlap across consecutive legs.
+            cost += overlap.max(0.0) * OVERLAP_COST;
+        }
+        Ok(cost)
+    }
+}
+
+fn add_crossings(
+    leg: OrthoSegment,
+    mut cost: f64,
+    crossing: &[Line],
+    work: &mut Work<'_>,
+) -> LayoutResult<f64> {
+    for line in crossing {
+        work.visit(1)?;
+        for [a, b] in line.spans() {
+            work.visit(1)?;
+            if a < leg.fixed && leg.fixed < b {
+                cost += CROSS_COST;
+            }
+        }
+    }
+    Ok(cost)
 }
 
 fn find(lines: &[Line], fixed: f64) -> Result<usize, usize> {
     lines.binary_search_by(|line| line.fixed.total_cmp(&fixed))
+}
+
+#[derive(Default)]
+pub(super) struct TrailLookup {
+    positions: Vec<LinePosition>,
+    prices: Vec<LegPrice>,
+    generation: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct LegPrice {
+    generation: usize,
+    cost: f64,
+}
+
+#[derive(Clone, Copy)]
+struct LinePosition {
+    before: usize,
+    after: usize,
+    nearby: [usize; 2],
+}
+
+impl TrailLookup {
+    pub(super) fn prepare(
+        &mut self,
+        trails: &Trails,
+        runs: &[OrthoSegment],
+        states: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        self.positions.clear();
+        if trails.is_empty() {
+            return Ok(());
+        }
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        let added = states.saturating_sub(self.prices.len());
+        if added > 0 {
+            work.charge(added)?;
+            self.prices
+                .try_reserve(added)
+                .map_err(|_| LayoutError::AllocationLimit)?;
+            self.prices.resize(states, LegPrice::default());
+        }
+        self.positions
+            .try_reserve(runs.len())
+            .map_err(|_| LayoutError::AllocationLimit)?;
+        let horizontal = runs.partition_point(|run| axis_id(run.axis) == 0);
+        // Both sets of ordinates are ordered. Each cursor advances over a track
+        // line at most once, even when multiple grid runs share that ordinate.
+        for (runs, lines) in [&runs[..horizontal], &runs[horizontal..]]
+            .into_iter()
+            .zip(&trails.lines)
+        {
+            let mut before = 0;
+            let mut first = 0;
+            let mut end = 0;
+            for run in runs {
+                work.visit(1)?;
+                let fixed = run.fixed;
+                while lines
+                    .get(before)
+                    .is_some_and(|line| line.fixed.total_cmp(&fixed).is_lt())
+                {
+                    work.visit(1)?;
+                    before += 1;
+                }
+                let after = before
+                    + usize::from(
+                        lines
+                            .get(before)
+                            .is_some_and(|line| line.fixed.total_cmp(&fixed).is_eq()),
+                    );
+                let nearby = if trails.spacing > 0.0 {
+                    // Match both the rounded search interval and the exact spacing
+                    // comparison. Their boundary can differ by one float step.
+                    while lines.get(first).is_some_and(|line| {
+                        line.fixed < fixed - trails.spacing
+                            || (line.fixed < fixed && fixed - line.fixed >= trails.spacing)
+                    }) {
+                        work.visit(1)?;
+                        first += 1;
+                    }
+                    end = end.max(after);
+                    while lines.get(end).is_some_and(|line| {
+                        line.fixed <= fixed + trails.spacing
+                            && (line.fixed <= fixed || line.fixed - fixed < trails.spacing)
+                    }) {
+                        work.visit(1)?;
+                        end += 1;
+                    }
+                    [first, end]
+                } else {
+                    [before, after]
+                };
+                self.positions.push(LinePosition {
+                    before,
+                    after,
+                    nearby,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn cost(
+        &mut self,
+        trails: &Trails,
+        leg: OrthoSegment,
+        (key, [from, to]): (usize, [&Node; 2]),
+        include_start: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<f64> {
+        if trails.is_empty() {
+            return Ok(0.0);
+        }
+        let axis = axis_id(leg.axis);
+        let [first, end] = self.positions[from.runs[axis]].nearby;
+        let forward = super::project(leg.axis, from.at).0 == leg.min;
+        let (a, b) = if forward { (from, to) } else { (to, from) };
+        let low = self.positions[a.runs[1 - axis]];
+        let high = self.positions[b.runs[1 - axis]];
+        let parallel = &trails.lines[axis][first..end];
+        let crossing = &trails.lines[1 - axis];
+        let interior = &crossing[low.after..high.before];
+        let mut cost = 0.0;
+        if !parallel.is_empty() || !interior.is_empty() {
+            work.visit(1)?;
+            let price = &mut self.prices[key];
+            if price.generation == self.generation {
+                cost = price.cost;
+            } else {
+                for line in parallel {
+                    cost = line.add_overlap(leg, cost, work)?;
+                }
+                cost = add_crossings(leg, cost, interior, work)?;
+                *price = LegPrice {
+                    generation: self.generation,
+                    cost,
+                };
+            }
+        }
+        if include_start {
+            // All crossing increments are identical. Count the continuing leg's
+            // start contact after the cached interior crossings.
+            let start = if forward { low } else { high };
+            cost = add_crossings(leg, cost, &crossing[start.before..start.after], work)?;
+        }
+        Ok(cost)
+    }
 }
 
 #[derive(Default)]
@@ -108,7 +294,6 @@ impl Trails {
         work: &mut Work<'_>,
     ) -> LayoutResult<f64> {
         let axis = axis_id(leg.axis);
-        let mut cost = 0.0;
         let parallel = &self.lines[axis];
         work.visit(parallel.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
         let occupied = if self.spacing > 0.0 {
@@ -117,21 +302,6 @@ impl Trails {
         } else {
             find(parallel, leg.fixed).map_or(&[][..], |row| &parallel[row..row + 1])
         };
-        for line in occupied {
-            work.visit(usize::from(self.spacing > 0.0))?;
-            if line.fixed > leg.fixed + self.spacing {
-                break;
-            }
-            if line.fixed != leg.fixed && (line.fixed - leg.fixed).abs() >= self.spacing {
-                continue;
-            }
-            for [a, b] in line.spans() {
-                work.visit(1)?;
-                let overlap = b.min(leg.max) - a.max(leg.min);
-                // Cost must be additive when a visibility event splits a straight leg.
-                cost += overlap.max(0.0) * OVERLAP_COST;
-            }
-        }
         let crossing = &self.lines[1 - axis];
         work.visit(crossing.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
         let include_min = include_start == Some(leg.min);
@@ -140,20 +310,34 @@ impl Trails {
             let order = line.fixed.total_cmp(&leg.min);
             order.is_lt() || (order.is_eq() && !include_min)
         });
-        for line in &crossing[first..] {
+        let crossing = &crossing[first..];
+        let end = crossing.partition_point(|line| {
             let order = line.fixed.total_cmp(&leg.max);
-            if order.is_gt() || (order.is_eq() && !include_max) {
+            order.is_lt() || (order.is_eq() && include_max)
+        });
+        work.visit(crossing.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
+        self.price(leg, occupied, &crossing[..end], work)
+    }
+
+    fn price(
+        &self,
+        leg: OrthoSegment,
+        parallel: &[Line],
+        crossing: &[Line],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<f64> {
+        let mut cost = 0.0;
+        for line in parallel {
+            work.visit(usize::from(self.spacing > 0.0))?;
+            if line.fixed > leg.fixed + self.spacing {
                 break;
             }
-            work.visit(1)?;
-            for [a, b] in line.spans() {
-                work.visit(1)?;
-                if a < leg.fixed && leg.fixed < b {
-                    cost += CROSS_COST;
-                }
+            if line.fixed != leg.fixed && (line.fixed - leg.fixed).abs() >= self.spacing {
+                continue;
             }
+            cost = line.add_overlap(leg, cost, work)?;
         }
-        Ok(cost)
+        add_crossings(leg, cost, crossing, work)
     }
 
     pub(in crate::ortho) fn is_empty(&self) -> bool {

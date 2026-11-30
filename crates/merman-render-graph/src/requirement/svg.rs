@@ -252,19 +252,15 @@ pub fn render_requirement_diagram_svg_model(
         raw: &str,
         sanitize_config: &merman_model::presentation::PresentationConfig,
     ) -> String {
-        let sanitized = requirement_label_source(raw, sanitize_config);
+        let sanitized = super::sanitize_label(raw, sanitize_config.as_config());
         merman_render_core::text::mermaid_markdown_to_xhtml_label_fragment(&sanitized, true)
     }
 
-    fn requirement_label_source(
-        raw: &str,
-        sanitize_config: &merman_model::presentation::PresentationConfig,
-    ) -> String {
-        let decoded = raw
-            .replace("ﬂ°°", "&#")
-            .replace("ﬂ°", "&")
-            .replace("¶ß", ";");
-        merman_markup::sanitize::sanitize_text(&decoded, sanitize_config.as_config())
+    #[derive(Debug, Clone, Copy)]
+    enum LabelAlignment {
+        Center,
+        MermaidElkBody,
+        Start,
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -277,7 +273,7 @@ pub fn render_requirement_diagram_svg_model(
         div_class: Option<&'a str>,
         div_style_prefix: Option<&'a str>,
         max_width_px: i64,
-        text_align: &'static str,
+        alignment: LabelAlignment,
     }
 
     fn mk_label_foreign_object(out: &mut impl SvgOutput, spec: LabelForeignObject<'_>) {
@@ -290,8 +286,13 @@ pub fn render_requirement_diagram_svg_model(
             div_class,
             div_style_prefix,
             max_width_px,
-            text_align,
+            alignment,
         } = spec;
+        let (text_align, fallback_anchor) = match alignment {
+            LabelAlignment::Center => ("center", ""),
+            LabelAlignment::MermaidElkBody => ("left", ""),
+            LabelAlignment::Start => ("left", r#" text-anchor="start""#),
+        };
         let div_class_attr = div_class
             .map(|c| format!(r#" class="{c}""#))
             .unwrap_or_default();
@@ -313,7 +314,7 @@ pub fn render_requirement_diagram_svg_model(
         };
         let _ = write!(
             out,
-            r#"<foreignObject height="{h}" width="{w}"><div xmlns="http://www.w3.org/1999/xhtml"{div_class_attr} style="{div_style_prefix}display: {display}; white-space: {white_space}; line-height: 1.5; max-width: {max_width}px; text-align: {text_align};{width_style}"><span class="{span_class}"{span_style_attr}>"#,
+            r#"<foreignObject height="{h}" width="{w}"{fallback_anchor}><div xmlns="http://www.w3.org/1999/xhtml"{div_class_attr} style="{div_style_prefix}display: {display}; white-space: {white_space}; line-height: 1.5; max-width: {max_width}px; text-align: {text_align};{width_style}"><span class="{span_class}"{span_style_attr}>"#,
             w = fmt(width),
             h = fmt(height),
             div_class_attr = div_class_attr,
@@ -1181,7 +1182,7 @@ pub fn render_requirement_diagram_svg_model(
                     div_class: Some("labelBkg"),
                     div_style_prefix: None,
                     max_width_px: 200,
-                    text_align: "center",
+                    alignment: LabelAlignment::Center,
                 },
             );
         } else {
@@ -1257,7 +1258,7 @@ pub fn render_requirement_diagram_svg_model(
                             div_class: None,
                             div_style_prefix: None,
                             max_width_px: 10,
-                            text_align: "center",
+                            alignment: LabelAlignment::Center,
                         },
                     );
                 } else {
@@ -1493,7 +1494,7 @@ pub fn render_requirement_diagram_svg_model(
         }
 
         // Labels.
-        let padding = 20.0;
+        let padding = super::REQUIREMENT_BOX_PADDING;
         for line in &rendered_node.lines {
             let metrics = line.metrics;
             let label_x = if line.keep_centered {
@@ -1585,15 +1586,24 @@ pub fn render_requirement_diagram_svg_model(
                         div_class: None,
                         div_style_prefix,
                         max_width_px: metrics.max_width_px,
-                        text_align: if render_settings.body_text_start && !line.keep_centered {
-                            "left"
-                        } else {
-                            "center"
+                        alignment: match (line.keep_centered, line.fit_wrap_width_px) {
+                            (false, Some(_)) => LabelAlignment::Start,
+                            (false, None) if render_settings.body_text_start => {
+                                LabelAlignment::MermaidElkBody
+                            }
+                            _ => LabelAlignment::Center,
                         },
                     },
                 );
             } else {
-                let source = requirement_label_source(&line.display_text, sanitize_config);
+                let source = if line.fit_wrap_width_px.is_some() {
+                    Cow::Borrowed(line.display_text.as_str())
+                } else {
+                    Cow::Owned(super::sanitize_label(
+                        &line.display_text,
+                        sanitize_config.as_config(),
+                    ))
+                };
                 let mut svg_style = if line.bold {
                     format!("{svg_text_styles}; font-weight: bold;")
                 } else {

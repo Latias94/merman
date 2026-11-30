@@ -1,0 +1,21 @@
+---
+config:
+  layout: shoal
+---
+usecase-beta
+  direction TB
+  actor Buyer("Buyer")
+  actor Seller("Seller")
+  actor Admin("Admin")
+  systemBoundary Market("Marketplace Core")
+    UC1("Place Order")
+    UC2("Fulfill Shipment")
+    UC3("Resolve Dispute")
+    UC4("Verify Identity")
+  end
+  Buyer --> UC1
+  Seller --> UC2
+  Admin --> UC3
+  UC1 ..> : include UC4
+  UC3 ..> : extend UC1
+  Admin --|> Buyer

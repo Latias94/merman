@@ -2,7 +2,11 @@
 
 use std::{fmt::Write as _, sync::Arc};
 
-use merman_render_core::{Result, mermaid_style, resources::OperationWorkMeter};
+use merman_render_core::{
+    Result, mermaid_style,
+    resources::OperationWorkMeter,
+    theme_svg::edge_label_background::{adaptive_text_ink, literal_fill},
+};
 use merman_theme_contract::v2::Color;
 
 #[cfg(feature = "layout-shoal")]
@@ -30,6 +34,7 @@ pub struct PreparedNodeTerminal {
     pub source_text_style: Arc<FlowchartNodeSourceTypography>,
     pub source: FlowchartCompiledStyles,
     pub(crate) has_structural_label_foreground: bool,
+    pub(crate) has_structural_fill: bool,
     pub rough_group_style: String,
     pub selection: PreparedNodeSelection,
 }
@@ -107,7 +112,8 @@ impl NodeSourcePaint {
             | FlowchartShape::LeanRight
             | FlowchartShape::Trapezoid
             | FlowchartShape::InvertedTrapezoid
-            | FlowchartShape::Subroutine => (None, false),
+            | FlowchartShape::Subroutine
+            | FlowchartShape::Text => (None, false),
             FlowchartShape::Bpmn(shape)
                 if shape.event_rings().is_some() || shape == BpmnShape::Annotation =>
             {
@@ -153,7 +159,8 @@ impl NodeSourcePaint {
             let paint = &shell.paint;
             for (applies, owner) in [
                 (
-                    paint.fill && (direct_terminal || inherits_paint),
+                    (paint.fill || (shape == FlowchartShape::Text && shell.resets_properties))
+                        && (direct_terminal || inherits_paint),
                     &mut owners.fill,
                 ),
                 // BPMN rings retain a fixed terminal width even under .rough-node.
@@ -264,7 +271,7 @@ pub(crate) fn prepare_shoal_rectangle_radii(
         for class in ["root", "nodes"] {
             if class_defs
                 .prepare_shell(class, &mut charge)?
-                .is_some_and(|shell| shell.paint.radius || shell.paint.resets_properties)
+                .is_some_and(|shell| shell.paint.radius || shell.resets_properties)
             {
                 return Ok(None);
             }
@@ -392,11 +399,10 @@ impl PreparedNodeTerminal {
         inputs: &NodeSelectionInputs<'_>,
         work: &OperationWorkMeter,
     ) -> Result<Option<Self>> {
-        let shape = terminal_shape
-            .filter(|_| inputs.native.is_some())
-            .and_then(FlowchartShape::resolve);
+        let authored_shape = terminal_shape.and_then(FlowchartShape::resolve);
+        let shape = authored_shape.filter(|_| inputs.native.is_some());
         let terminal_sources = NodeSourcePaint::prepare_shape(
-            shape,
+            shape.or(authored_shape.filter(|shape| *shape == FlowchartShape::Text)),
             class_defs,
             // Class selectors follow the CSS writer's mode, which can differ from node labels.
             inputs.compatibility.html_labels,
@@ -448,9 +454,21 @@ impl PreparedNodeTerminal {
             source_text_style,
             source,
             has_structural_label_foreground: structural.foreground.is_some(),
+            has_structural_fill: terminal_sources.fill,
             rough_group_style,
             selection,
         }))
+    }
+
+    pub(crate) fn authored_fill_label_ink(&self, default_ink: &str) -> Option<&'static str> {
+        if self.has_structural_label_foreground
+            || self.source.has_source_label_foreground()
+            || self.source.known_fill_opacity != Some(1.0)
+        {
+            return None;
+        }
+        let backdrop = literal_fill(self.source.fill.as_deref()?)?;
+        adaptive_text_ink(backdrop, literal_fill(default_ink)?)
     }
 
     // The terminal owns the compiled declarations and shares the operation's compatibility paint.

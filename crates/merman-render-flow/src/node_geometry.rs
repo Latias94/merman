@@ -26,6 +26,16 @@ pub use validation::{
     validate_flowchart_node_asset_dimensions,
 };
 
+/// The painted bar before Mermaid adds padding to its layout dimensions.
+pub(crate) fn fork_join_bar(layout_width: f64, layout_height: f64) -> kurbo::Rect {
+    let size = if layout_width >= layout_height {
+        (70.0, 10.0)
+    } else {
+        (10.0, 70.0)
+    };
+    kurbo::Rect::from_center_size((0.0, 0.0), size)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ImageSquareGeometry {
     pub image: Size,

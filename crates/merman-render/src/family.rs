@@ -2529,7 +2529,7 @@ fn render_family_artifact_svg(
     if let BuiltinFamilyArtifact::Architecture(architecture) = &artifact.family {
         return crate::svg::render_architecture_family_artifact(
             architecture,
-            &metadata.effective_config,
+            metadata,
             execution,
             &options,
             debug,

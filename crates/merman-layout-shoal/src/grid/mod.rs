@@ -79,6 +79,7 @@ pub fn layout_with_control(
 }
 
 /// Lays out a four-sided grid with authored alignments and explicit junction identities.
+/// Fit-width row folds can turn the center contacts of consecutive point junctions.
 pub fn layout_with_placement_hints(
     graph: &Graph,
     hints: PlacementHints<'_>,
@@ -168,10 +169,19 @@ pub fn layout_with_group_port_anchors(
     let draw = |placement: &mut place::PlacedGrid, work: &mut Work<'_>| -> LayoutResult<_> {
         let (mut drawing, tracks) =
             place::materialize(placement, graph, &hierarchy, metrics, options, work)?;
+        let folded_edges = folded_junction_ports(
+            graph,
+            &edges,
+            hints.junctions,
+            group_ports,
+            &hierarchy,
+            placement,
+            work,
+        )?;
         let junction_wires = route::draw(
             graph,
             &hierarchy,
-            &edges,
+            folded_edges.as_deref().unwrap_or(&edges),
             metrics,
             options,
             &mut drawing,
@@ -193,6 +203,105 @@ pub fn layout_with_group_port_anchors(
         draw,
         &mut work,
     )
+}
+
+type ProjectedPorts = (Projection, [Side; 2]);
+
+fn folded_junction_ports(
+    graph: &Graph,
+    edges: &[ProjectedPorts],
+    junctions: &[NodeId],
+    group_ports: &[[Option<GroupPortAnchor>; 2]],
+    hierarchy: &Hierarchy,
+    placement: &place::PlacedGrid,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Vec<ProjectedPorts>>> {
+    if placement.folded_rows.is_empty() {
+        return Ok(None);
+    }
+    work.charge(graph.nodes.len())?;
+    let mut peers = filled(graph.nodes.len(), None::<[Option<usize>; 2]>)?;
+    for &NodeId(id) in junctions {
+        work.visit(1)?;
+        let item = id as usize;
+        if graph.nodes[item].size == Size::default()
+            && placement.folded_rows.get(hierarchy.parent[item]) == Some(&true)
+        {
+            peers[item] = Some([None; 2]);
+        }
+    }
+    for &port in group_ports.iter().flatten().flatten() {
+        work.visit(1)?;
+        peers[port.node().0 as usize] = None;
+    }
+    // Inspect authored incidence, including edges that do not participate in placement.
+    for (spec, &(edge, sides)) in graph.edges.iter().zip(edges) {
+        work.visit(1)?;
+        let local = edge.items == edge.ends.map(Some)
+            && edge.ends[0] != edge.ends[1]
+            && edge.ends.into_iter().all(|end| end < graph.nodes.len());
+        let horizontal = matches!(sides, [Side::Left, Side::Right] | [Side::Right, Side::Left]);
+        for (end, marker) in [spec.start_marker, spec.end_marker].into_iter().enumerate() {
+            let Some(candidate) = peers.get_mut(edge.ends[end]) else {
+                continue;
+            };
+            let Some(neighbors) = candidate else {
+                continue;
+            };
+            let face = usize::from(sides[end] == Side::Right);
+            if local && horizontal && marker == Default::default() && neighbors[face].is_none() {
+                neighbors[face] = Some(edge.ends[1 - end]);
+            } else {
+                *candidate = None;
+            }
+        }
+    }
+    for &NodeId(id) in junctions {
+        work.visit(1)?;
+        let item = id as usize;
+        if !matches!(peers[item], Some([Some(left), Some(right)])
+            if placement.faces_follow_folded_rows(left, item, right))
+        {
+            peers[item] = None;
+        }
+    }
+    let through = |item: usize| match peers.get(item).copied().flatten()? {
+        [Some(left), Some(right)] if left != right => Some([left, right]),
+        _ => None,
+    };
+    let mut routed: Option<Vec<ProjectedPorts>> = None;
+    // Resolve both contacts from the final rows, including edges skipped by placement traversal.
+    for (index, &(edge, sides)) in edges.iter().enumerate() {
+        work.visit(1)?;
+        let folded_sides = std::array::from_fn(|end| {
+            let side = sides[end];
+            if through(edge.ends[end])
+                .is_some_and(|peers| peers.into_iter().any(|id| through(id).is_some()))
+            {
+                // A point junction keeps its zero offset when its face turns with the rows.
+                if side == Side::Right {
+                    Side::Bottom
+                } else {
+                    Side::Top
+                }
+            } else {
+                side
+            }
+        });
+        if folded_sides == sides {
+            continue;
+        }
+        if let Some(copy) = &mut routed {
+            copy[index].1 = folded_sides;
+        } else {
+            work.charge(edges.len())?;
+            let mut copy = reserved(edges.len())?;
+            copy.extend_from_slice(edges);
+            copy[index].1 = folded_sides;
+            routed = Some(copy);
+        }
+    }
+    Ok(routed)
 }
 
 const BAD_ENDPOINT: LayoutError =

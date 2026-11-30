@@ -349,16 +349,20 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
                             bounds.map_or((diameter, diameter), |node| (node.width, node.height));
                         (width, height, diameter)
                     })
-            }) && diameter > 0.0
+            }) && diameter >= 0.0
             {
-                let _ = write!(
-                    out,
-                    r#"" width="{width}" height="{height}" rx="{radius}" fill="{}"/></g></g>"#,
-                    escape_attr_display(ctx.junction_dot_color),
-                    width = fmt(width),
-                    height = fmt(height),
-                    radius = fmt(diameter / 2.0),
-                );
+                if diameter == 0.0 {
+                    out.push_str(r#"" fill-opacity="0" width="0" height="0"/></g></g>"#);
+                } else {
+                    let _ = write!(
+                        out,
+                        r#"" width="{width}" height="{height}" rx="{radius}" fill="{}"/></g></g>"#,
+                        escape_attr_display(ctx.junction_dot_color),
+                        width = fmt(width),
+                        height = fmt(height),
+                        radius = fmt(diameter / 2.0),
+                    );
+                }
                 out.checkpoint()?;
                 continue;
             }
