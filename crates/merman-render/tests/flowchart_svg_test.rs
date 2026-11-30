@@ -2286,6 +2286,35 @@ fn assert_flowchart_viewbox_contains_paint(svg: &str, bounds: kurbo::Rect) {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_zero_padding_rectangle_accounts_for_authored_stroke_and_shadow() {
+    for (filter, offset) in [("", 4.0), (",filter:none", 0.0)] {
+        let source = format!("A[Process]\nstyle A stroke:#111,stroke-width:7px{filter}");
+        let svg = render_flowchart_svg_from_text(&shoal_zero_padding_node("neo", &source));
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let rect = document
+            .descendants()
+            .find(|node| {
+                node.has_tag_name("rect")
+                    && node.attribute("class") == Some("basic label-container")
+            })
+            .unwrap();
+        let coord = |name| rect.attribute(name).unwrap().parse::<f64>().unwrap();
+        let outline = kurbo::Rect::from_origin_size(
+            (coord("x"), coord("y")),
+            (coord("width"), coord("height")),
+        )
+        .inflate(3.5, 3.5)
+            + flowchart_svg_node_translation(rect);
+        let paint = outline.union(outline + kurbo::Vec2::new(offset, offset));
+        assert_flowchart_viewbox_contains_paint(&svg, paint);
+        let [x, y, width, height] = flowchart_svg_viewbox_values(&svg);
+        assert!((x + width - paint.x1).abs() < 1e-7);
+        assert!((y + height - paint.y1).abs() < 1e-7);
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_zero_padding_contains_neo_polygon_and_outer_path_shadows() {
     for (source, selector) in [
         ("A{Decision}", r#"[data-look="neo"].node polygon"#),

@@ -94,6 +94,7 @@ pub(in crate::svg::render) struct FlowchartNodeLabelState<'a> {
     pub dy: f64,
 }
 
+#[cfg(feature = "test-support")]
 #[allow(
     clippy::too_many_arguments,
     reason = "The node renderer borrows the document's label-style buffer separately from timing details."
@@ -108,10 +109,37 @@ pub fn render_flowchart_node(
     details: &mut FlowchartRenderDetails,
     div_style_scratch: &mut String,
 ) -> merman_render_core::Result<()> {
+    render_node_with_paint(
+        out,
+        ctx,
+        node_id,
+        (origin_x, origin_y),
+        timing,
+        details,
+        div_style_scratch,
+        None,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The node renderer borrows graph timing, text buffers and the viewport separately."
+)]
+pub(in crate::svg) fn render_node_with_paint(
+    out: &mut impl crate::svg::SvgOutput,
+    ctx: &FlowchartRenderCtx<'_>,
+    node_id: &str,
+    (origin_x, origin_y): (f64, f64),
+    timing: RenderTiming,
+    details: &mut FlowchartRenderDetails,
+    div_style_scratch: &mut String,
+    paint: Option<(&mut paint_bounds::NodePaintBounds, kurbo::Vec2)>,
+) -> merman_render_core::Result<()> {
     let Some(layout_node) = ctx.layout_nodes_by_id.get(node_id) else {
         return Ok(());
     };
 
+    let paint = paint.map(|(bounds, root)| (bounds, root, out.len()));
     let x = layout_node.x + ctx.tx - origin_x;
     let y = layout_node.y + ctx.ty - origin_y;
 
@@ -295,6 +323,7 @@ pub fn render_flowchart_node(
         dy: 0.0,
     };
 
+    let mut shape_emission = shapes::ShapeEmission::Body;
     if shape == "collapsedGroup" {
         // Mermaid appends the separator and ellipsis after the labelHelper output.
         let geometry = shapes::render_collapsed_group_body(out, ctx, &common, &mut label, details);
@@ -318,14 +347,38 @@ pub fn render_flowchart_node(
         if common.wrapped_in_a {
             out.push_str("</a>");
         }
-    } else if !shapes::render_flowchart_shape(out, ctx, &common, &mut label, details)? {
-        label::render_flowchart_node_label(out, ctx, &common, &label, details, div_style_scratch);
+    } else {
+        shape_emission = shapes::render_flowchart_shape(out, ctx, &common, &mut label, details)?;
+        if !matches!(shape_emission, shapes::ShapeEmission::WithLabel) {
+            label::render_flowchart_node_label(
+                out,
+                ctx,
+                &common,
+                &label,
+                details,
+                div_style_scratch,
+            );
+        }
     }
 
     // HandDrawn RoughJS generation may reject before the bounded SVG sink sees its output. Replay
     // that terminal here so a fallback shape cannot silently turn a resource rejection into a
     // successful render.
     ctx.checkpoint_emit()?;
+    if let Some((paint, root, start)) = paint {
+        out.checkpoint()?;
+        if let shapes::ShapeEmission::Rectangle(rect) = shape_emission
+            && !wrapped_in_a
+            && matches!(class_attr_base, "node" | "node default")
+        {
+            use merman_render_core::number_format::canonicalize_number;
+
+            let at = kurbo::Vec2::new(canonicalize_number(x), canonicalize_number(y));
+            paint.include_rectangle(ctx, rect, root + at, style, suppress_look_filter)?;
+        } else {
+            paint.include_node(ctx, &out.as_str()[start..], root)?;
+        }
+    }
     Ok(())
 }
 

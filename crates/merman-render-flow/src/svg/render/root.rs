@@ -9,7 +9,7 @@ use super::super::*;
 use super::cluster::render_flowchart_cluster_pass;
 use super::edge_label::render_swimlane_edge_label_node;
 use super::node::paint_bounds::NodePaintBounds;
-use super::node::render_flowchart_node_depth;
+use super::node::{render_flowchart_node_depth, render_node_with_paint};
 use crate::markers::FlowchartMarkerEmissionPlan;
 use merman_render_core::svg_output::timing::RenderTiming;
 
@@ -183,21 +183,16 @@ impl FlowchartRootPaint<'_, '_> {
                 paint.include(bounds + translate);
             }
         } else {
-            let start = out.len();
-            render_flowchart_node(
+            render_node_with_paint(
                 out,
                 self.ctx,
                 id,
-                x,
-                y,
+                (x, y),
                 self.timing,
                 self.details,
                 &mut self.node_label_div_style,
+                self.node_paint.as_mut().zip(root_translation),
             )?;
-            if let (Some(paint), Some(translate)) = (&mut self.node_paint, root_translation) {
-                out.checkpoint()?;
-                paint.include_node(self.ctx, &out.as_str()[start..], translate)?;
-            }
         }
         Ok(())
     }

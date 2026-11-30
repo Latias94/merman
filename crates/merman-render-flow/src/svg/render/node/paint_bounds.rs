@@ -5,6 +5,7 @@ use merman_model::OperationPhase;
 use merman_render_core::{
     Bounds, Result,
     mermaid_style::visit_parsed_style_declarations,
+    number_format::canonicalize_number,
     svg_bounds::svg_path_bounds_from_d,
     svg_scan::{
         SvgTagScanner, end_tag_name, extract_exact_quoted_attr as attr, is_non_rendering_container,
@@ -59,6 +60,33 @@ impl NodePaintBounds {
             max_x: bounds.x1,
             max_y: bounds.y1,
         })
+    }
+
+    pub(super) fn include_rectangle(
+        &mut self,
+        ctx: &FlowchartRenderCtx<'_>,
+        rect: Rect,
+        at: Vec2,
+        style: &str,
+        suppress_look_filter: bool,
+    ) -> Result<()> {
+        ctx.work_meter
+            .charge_emit_work(1 + style.len().div_ceil(32))?;
+        let [x, y, width, height] =
+            [rect.x0, rect.y0, rect.width(), rect.height()].map(canonicalize_number);
+        if width > 0.0 || height > 0.0 {
+            let (pen, shadow) =
+                shape_effects(style, self.stroke_width, self.css_shadow_offset, |value| {
+                    self.filter_offset(value)
+                });
+            let radius = pen.width / 2.0;
+            let rect = Rect::new(x, y, x + width, y + height).inflate(radius, radius);
+            self.include(with_shadow(
+                rect + at,
+                if suppress_look_filter { 0.0 } else { shadow },
+            ));
+        }
+        Ok(())
     }
 
     pub(in crate::svg) fn include_node(
@@ -120,46 +148,22 @@ impl NodePaintBounds {
             } else {
                 0.0
             };
-            let mut shadow_offset = attr(raw, "filter")
+            let shadow_offset = attr(raw, "filter")
                 .filter(|_| default_shadow == 0.0)
                 .map_or(default_shadow, |value| self.filter_offset(value));
-            let mut stroke_width = if parent.styled_node && !matches!(name, "line" | "polyline") {
+            let stroke_width = if parent.styled_node && !matches!(name, "line" | "polyline") {
                 self.stroke_width
             } else if attr(raw, "stroke").is_some_and(|stroke| stroke != "none") {
                 attr(raw, "stroke-width").and_then(number).unwrap_or(1.0)
             } else {
                 0.0
             };
-            let mut stroke = true;
-            let mut join = Join::Miter;
-            let mut miter_limit = 4.0;
-            if let Some(style) = attr(raw, "style") {
-                visit_parsed_style_declarations(style, |declaration| {
-                    let value = declaration.value();
-                    match declaration.property() {
-                        "filter" => shadow_offset = self.filter_offset(value),
-                        "stroke" => stroke = !value.eq_ignore_ascii_case("none"),
-                        "stroke-width" => {
-                            if let Some(width) = number(value) {
-                                stroke_width = width;
-                            }
-                        }
-                        "stroke-linejoin" => {
-                            join = match value {
-                                "round" => Join::Round,
-                                "bevel" => Join::Bevel,
-                                _ => Join::Miter,
-                            };
-                        }
-                        "stroke-miterlimit" => {
-                            if let Some(limit) = number(value).filter(|limit| *limit >= 1.0) {
-                                miter_limit = limit;
-                            }
-                        }
-                        _ => {}
-                    }
-                });
-            }
+            let (pen, shadow_offset) = shape_effects(
+                attr(raw, "style").unwrap_or_default(),
+                stroke_width,
+                shadow_offset,
+                |value| self.filter_offset(value),
+            );
             if matches!(name, "g" | "a") {
                 if !tag.is_self_closing() {
                     self.frames.push(PaintFrame {
@@ -172,10 +176,6 @@ impl NodePaintBounds {
                 }
                 continue;
             }
-            let width = if stroke { stroke_width.max(0.0) } else { 0.0 };
-            let pen = Stroke::new(width)
-                .with_join(join)
-                .with_miter_limit(miter_limit);
             if let Some(bounds) = shape_bounds(ctx, name, raw, &pen)? {
                 include(
                     &mut self.frames.last_mut().unwrap().bounds,
@@ -199,6 +199,45 @@ impl NodePaintBounds {
             0.0
         }
     }
+}
+
+fn shape_effects(
+    style: &str,
+    stroke_width: f64,
+    mut shadow: f64,
+    filter_offset: impl Fn(&str) -> f64,
+) -> (Stroke, f64) {
+    let mut pen = Stroke::new(stroke_width)
+        .with_join(Join::Miter)
+        .with_miter_limit(4.0);
+    let mut stroke = true;
+    visit_parsed_style_declarations(style, |declaration| {
+        let value = declaration.value();
+        match declaration.property() {
+            "filter" => shadow = filter_offset(value),
+            "stroke" => stroke = !value.eq_ignore_ascii_case("none"),
+            "stroke-width" => {
+                if let Some(width) = number(value) {
+                    pen.width = width;
+                }
+            }
+            "stroke-linejoin" => {
+                pen.join = match value {
+                    "round" => Join::Round,
+                    "bevel" => Join::Bevel,
+                    _ => Join::Miter,
+                };
+            }
+            "stroke-miterlimit" => {
+                if let Some(limit) = number(value).filter(|limit| *limit >= 1.0) {
+                    pen.miter_limit = limit;
+                }
+            }
+            _ => {}
+        }
+    });
+    pen.width = if stroke { pen.width.max(0.0) } else { 0.0 };
+    (pen, shadow)
 }
 
 #[derive(Clone, Copy, Default)]
