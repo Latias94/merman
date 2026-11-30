@@ -1,14 +1,14 @@
 use cssparser::{
     AtRuleParser, BasicParseErrorKind, CowRcStr, Delimiter, ParseError, ParseErrorKind, Parser,
-    ParserState, QualifiedRuleParser, SourcePosition, StyleSheetParser, ToCss, Token,
+    ParserState, QualifiedRuleParser, StyleSheetParser, ToCss, Token,
 };
 use std::borrow::Cow;
 use std::fmt;
 
 use super::attr::is_unsafe_render_resource_url_value;
+use crate::mermaid_style::{css_token_has_explicit_end, parse_closed_css_block};
 use crate::svg_scan::{
-    SvgTagScanner, checkpoint_loop, decode_xml_style_text_with_checkpoints, end_tag_name,
-    find_with_checkpoints, start_tag_name,
+    SvgTagScanner, checkpoint_loop, decode_xml_style_text_with_checkpoints, start_tag_name,
 };
 
 const CSS_NESTING_HARD_LIMIT: u8 = 64;
@@ -131,44 +131,23 @@ pub fn sanitize_style_elements<'a, E>(
     admit: &mut impl FnMut(usize) -> std::result::Result<(), E>,
 ) -> std::result::Result<Cow<'a, str>, E> {
     checkpoint()?;
-    if find_with_checkpoints(&svg, "<style", checkpoint)?.is_none() {
-        return Ok(svg);
-    }
-    sanitize_style_elements_with_admission(&svg, checkpoint, admit).map(Cow::Owned)
-}
-
-#[cfg(test)]
-fn sanitize_style_elements_with_checkpoints<E>(
-    svg: &str,
-    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
-) -> std::result::Result<String, E> {
-    sanitize_style_elements_with_admission(svg, checkpoint, &mut |_| Ok(()))
-}
-
-fn sanitize_style_elements_with_admission<E>(
-    svg: &str,
-    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
-    admit: &mut impl FnMut(usize) -> std::result::Result<(), E>,
-) -> std::result::Result<String, E> {
-    let mut out = String::with_capacity(svg.len());
-    let mut scanner = SvgTagScanner::new(svg);
+    let mut output = None;
+    let mut scanner = SvgTagScanner::new(&svg);
     let mut cursor = 0;
     while let Some(open) = scanner.next_with_checkpoints(checkpoint)? {
-        if start_tag_name(open.raw()) != Some("style") || open.is_self_closing() {
+        if open.is_self_closing()
+            || !start_tag_name(open.raw())
+                .and_then(|name| name.rsplit(':').next())
+                .is_some_and(|name| name.eq_ignore_ascii_case("style"))
+        {
             continue;
         }
-        let content_start = scanner.cursor();
-        let mut close = None;
-        while let Some(candidate) = scanner.next_with_checkpoints(checkpoint)? {
-            if end_tag_name(candidate.raw()) == Some("style") {
-                close = Some(candidate);
-                break;
-            }
-        }
-        let Some(close) = close else {
+        let Some(close) = scanner.matching_end_with_checkpoints(open, checkpoint)? else {
             break;
         };
-        let close_end = scanner.cursor();
+        let content_start = open.end();
+        let close_end = close.end();
+        let out = output.get_or_insert_with(|| String::with_capacity(svg.len()));
         admit(out.len().saturating_add(content_start - cursor))?;
         out.push_str(&svg[cursor..content_start]);
         if let Some(logical_css) =
@@ -210,10 +189,22 @@ fn sanitize_style_elements_with_admission<E>(
         out.push_str(&svg[close.start()..close_end]);
         cursor = close_end;
     }
+    let Some(mut out) = output else {
+        checkpoint()?;
+        return Ok(svg);
+    };
     admit(out.len().saturating_add(svg.len() - cursor))?;
     out.push_str(&svg[cursor..]);
     checkpoint()?;
-    Ok(out)
+    Ok(Cow::Owned(out))
+}
+
+#[cfg(test)]
+fn sanitize_style_elements_with_checkpoints<E>(
+    svg: &str,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<String, E> {
+    sanitize_style_elements(Cow::Borrowed(svg), checkpoint, &mut |_| Ok(())).map(Cow::into_owned)
 }
 
 fn normalize_stylesheet_line_endings<'a, E>(
@@ -497,13 +488,14 @@ enum AtRulePrelude {
     },
 }
 
-struct ResvgCssRuleParser<'control, 'checkpoint> {
+struct ResvgCssRuleParser<'source, 'control, 'checkpoint> {
+    source: &'source str,
     mode: CssProcessingMode,
     depth: CssNestingDepth,
     control: &'control mut CssParseControl<'checkpoint>,
 }
 
-impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'_, '_> {
+impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_> {
     type Prelude = AtRulePrelude;
     type AtRule = String;
     type Error = CssViolation;
@@ -517,9 +509,7 @@ impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'_, '_> {
         let normalized_name = name.to_ascii_lowercase();
         let body = match normalized_name.as_str() {
             "font-face" | "page" => Some(AtRuleBody::Declarations),
-            "container" | "document" | "layer" | "media" | "scope" | "supports" => {
-                Some(AtRuleBody::RuleList)
-            }
+            "container" | "document" | "layer" | "media" | "supports" => Some(AtRuleBody::RuleList),
             _ => None,
         };
 
@@ -575,16 +565,19 @@ impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'_, '_> {
             AtRuleBody::Declarations => {
                 rewrite_declaration_list::<false>(input, self.mode, depth, self.control)?
             }
-            AtRuleBody::RuleList => rewrite_rule_list(input, self.mode, depth, self.control)?,
+            AtRuleBody::RuleList => {
+                rewrite_rule_list(input, self.source, self.mode, depth, self.control)?
+            }
         };
         if self.mode == CssProcessingMode::Validate {
+            require_rule_close(input, self.source)?;
             return Ok(String::new());
         }
         Ok(format!("@{name}{prelude}{{{body}}}"))
     }
 }
 
-impl<'i> QualifiedRuleParser<'i> for ResvgCssRuleParser<'_, '_> {
+impl<'i> QualifiedRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_> {
     type Prelude = Option<String>;
     type QualifiedRule = String;
     type Error = CssViolation;
@@ -623,6 +616,7 @@ impl<'i> QualifiedRuleParser<'i> for ResvgCssRuleParser<'_, '_> {
             return Err(ParseError::custom(CssViolation::NestedRule));
         }
         if self.mode == CssProcessingMode::Validate {
+            require_rule_close(input, self.source)?;
             return Ok(String::new());
         }
         Ok(format!("{prelude}{{{declarations}}}"))
@@ -642,24 +636,32 @@ fn process_stylesheet_with_control(
     control: &mut CssParseControl<'_>,
 ) -> std::result::Result<String, String> {
     let mut input = Parser::new(css);
-    rewrite_rule_list(&mut input, mode, CssNestingDepth::default(), control)
+    rewrite_rule_list(&mut input, css, mode, CssNestingDepth::default(), control)
         .map_err(format_parse_error)
 }
 
-fn rewrite_rule_list(
-    input: &mut Parser<'_>,
+fn rewrite_rule_list<'i>(
+    input: &mut Parser<'i>,
+    source: &'i str,
     mode: CssProcessingMode,
     depth: CssNestingDepth,
     control: &mut CssParseControl<'_>,
 ) -> std::result::Result<String, ParseError<CssViolation>> {
     let mut parser = ResvgCssRuleParser {
+        source,
         mode,
         depth,
         control,
     };
     let mut output = String::new();
 
-    for rule in StyleSheetParser::new(input, &mut parser) {
+    let mut rules = StyleSheetParser::new(input, &mut parser);
+    loop {
+        if mode == CssProcessingMode::Validate && !at_resvg_rule(rules.input, rules.parser.control)?
+        {
+            break;
+        }
+        let Some(rule) = rules.next() else { break };
         match rule {
             Ok(rule) => output.push_str(&rule),
             Err((error, _, _)) if is_cancelled_parse_error(&error) => return Err(error),
@@ -669,6 +671,49 @@ fn rewrite_rule_list(
     }
 
     Ok(output)
+}
+
+fn at_resvg_rule(
+    input: &mut Parser<'_>,
+    control: &mut CssParseControl<'_>,
+) -> std::result::Result<bool, ParseError<CssViolation>> {
+    // StyleSheetParser skips comments and an initial @charset before invoking our rule parser.
+    loop {
+        control.step()?;
+        let start = input.state();
+        match input.next_including_whitespace_and_comments().cloned() {
+            Ok(Token::WhiteSpace(_) | Token::CDO | Token::CDC) => {}
+            Ok(token @ Token::Comment(_)) => {
+                if !css_token_has_explicit_end(&token, input.slice_from(start.position())) {
+                    return Err(ParseError::custom(CssViolation::UnclosedToken));
+                }
+            }
+            Ok(Token::AtKeyword(name)) if name.eq_ignore_ascii_case("charset") => {
+                return Err(ParseError::custom(CssViolation::UnsupportedAtRule(
+                    name.to_string(),
+                )));
+            }
+            Ok(_) => {
+                input.reset(&start);
+                return Ok(true);
+            }
+            Err(error) if matches!(error.kind, BasicParseErrorKind::EndOfInput) => {
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn require_rule_close(
+    input: &Parser<'_>,
+    source: &str,
+) -> std::result::Result<(), ParseError<CssViolation>> {
+    if source.as_bytes().get(input.position().byte_index()) == Some(&b'}') {
+        Ok(())
+    } else {
+        Err(ParseError::custom(CssViolation::UnclosedBlock))
+    }
 }
 
 fn rewrite_declaration_list<const QUALIFIED_RULE: bool>(
@@ -684,6 +729,7 @@ fn rewrite_declaration_list<const QUALIFIED_RULE: bool>(
         let declaration_start = input.position();
         if input.is_exhausted() {
             if mode == CssProcessingMode::Validate {
+                process_component_values::<false>(input, mode, depth, control, &mut String::new())?;
                 return Ok(String::new());
             }
             output.push((
@@ -815,15 +861,22 @@ fn process_component_values<const EMIT: bool>(
             Err(error) => return Err(error.into()),
         };
         let token_end = input.position();
+        let raw = input.slice(token_start..token_end);
+        let explicit_end = css_token_has_explicit_end(&token, raw);
+        if !explicit_end
+            && (mode == CssProcessingMode::Validate
+                || matches!(
+                    token,
+                    Token::QuotedString(_)
+                        | Token::Comment(_)
+                        | Token::UnquotedUrl(_)
+                        | Token::Delim('\\')
+                ))
+        {
+            return Err(ParseError::custom(CssViolation::UnclosedToken));
+        }
 
         match token {
-            Token::QuotedString(_) | Token::Comment(_) => {
-                let raw = input.slice(token_start..token_end);
-                ensure_source_closed_token(raw, control)?;
-                if EMIT {
-                    output.push_str(raw);
-                }
-            }
             Token::Dimension {
                 value,
                 int_value,
@@ -845,7 +898,6 @@ fn process_component_values<const EMIT: bool>(
                 }
             }
             Token::UnquotedUrl(url) => {
-                ensure_source_closed_token(input.slice(token_start..token_end), control)?;
                 if is_unsafe_render_resource_url_value(&url) {
                     return Err(ParseError::custom(CssViolation::UnsafeUrl));
                 }
@@ -863,20 +915,23 @@ fn process_component_values<const EMIT: bool>(
                 if EMIT {
                     output.push_str(input.slice(token_start..token_end));
                 }
-                input.parse_nested_block(|nested| {
-                    if name.eq_ignore_ascii_case("url") {
-                        process_quoted_url::<EMIT>(nested, mode, nested_depth, control, output)
-                    } else {
-                        process_component_values::<EMIT>(
-                            nested,
-                            mode,
-                            nested_depth,
-                            control,
-                            output,
-                        )
-                    }
-                })?;
-                ensure_source_closed_block(input, token_start, ')', control)?;
+                parse_closed_css_block(
+                    input,
+                    |nested| {
+                        if name.eq_ignore_ascii_case("url") {
+                            process_quoted_url::<EMIT>(nested, mode, nested_depth, control, output)
+                        } else {
+                            process_component_values::<EMIT>(
+                                nested,
+                                mode,
+                                nested_depth,
+                                control,
+                                output,
+                            )
+                        }
+                    },
+                    CssViolation::UnclosedBlock,
+                )?;
                 if EMIT {
                     output.push(')');
                 }
@@ -886,39 +941,41 @@ fn process_component_values<const EMIT: bool>(
                 if EMIT {
                     output.push_str(input.slice(token_start..token_end));
                 }
-                input.parse_nested_block(|nested| {
-                    process_component_values::<EMIT>(nested, mode, nested_depth, control, output)
-                })?;
+                parse_closed_css_block(
+                    input,
+                    |nested| {
+                        process_component_values::<EMIT>(
+                            nested,
+                            mode,
+                            nested_depth,
+                            control,
+                            output,
+                        )
+                    },
+                    CssViolation::UnclosedBlock,
+                )?;
                 let close = match token {
                     Token::ParenthesisBlock => ')',
                     Token::SquareBracketBlock => ']',
                     Token::CurlyBracketBlock => '}',
                     _ => unreachable!(),
                 };
-                ensure_source_closed_block(input, token_start, close, control)?;
                 if EMIT {
                     output.push(close);
                 }
             }
-            Token::BadUrl(_) | Token::BadString(_) => {
+            token if token.is_parse_error() => {
                 return Err(ParseError::custom(CssViolation::BadToken));
             }
-            Token::Ident(name)
-            | Token::AtKeyword(name)
-            | Token::Hash(name)
-            | Token::IDHash(name)
-            | Token::Dimension { unit: name, .. }
-                if EMIT
-                    && name.ends_with('\u{FFFD}')
-                    && input.slice(token_start..token_end).ends_with('\\') =>
-            {
+            _ if !explicit_end => {
                 // cssparser decodes an identifier's EOF escape as U+FFFD. Replaying the
                 // backslash would instead escape a delimiter appended by the enclosing rule.
                 // The decoded suffix distinguishes this from a literal paired backslash;
                 // retaining the raw prefix also preserves dimension numeric precision.
-                let raw = input.slice(token_start..token_end);
-                output.push_str(&raw[..raw.len() - 1]);
-                output.push('\u{FFFD}');
+                if EMIT {
+                    output.push_str(&raw[..raw.len() - 1]);
+                    output.push('\u{FFFD}');
+                }
             }
             _ if EMIT => output.push_str(input.slice(token_start..token_end)),
             _ => {}
@@ -935,115 +992,14 @@ pub fn matches_external_image_function(name: &str) -> bool {
         "src",
         "cross-fade",
         "-webkit-cross-fade",
+        "element",
+        "-moz-element",
+        "paint",
+        "-webkit-canvas",
         "expression",
     ]
     .iter()
     .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
-}
-
-fn ensure_source_closed_token(
-    raw_token: &str,
-    control: &mut CssParseControl<'_>,
-) -> std::result::Result<(), ParseError<CssViolation>> {
-    control.step()?;
-    // cssparser accepts EOF-terminated strings, comments, and URLs. Only an explicitly
-    // closed token ends at the original boundary when another space follows it.
-    let mut probe = String::with_capacity(raw_token.len() + 1);
-    probe.push_str(raw_token);
-    probe.push(' ');
-
-    let mut parser = Parser::new(&probe);
-    parser.next_including_whitespace_and_comments()?;
-    if parser.position().byte_index() == raw_token.len() {
-        Ok(())
-    } else {
-        Err(ParseError::custom(CssViolation::UnclosedToken))
-    }
-}
-
-fn ensure_source_closed_block(
-    input: &Parser<'_>,
-    token_start: SourcePosition,
-    close: char,
-    control: &mut CssParseControl<'_>,
-) -> std::result::Result<(), ParseError<CssViolation>> {
-    let raw_block = input.slice(token_start..input.position());
-    if source_ends_with_close(raw_block, close, control).map_err(ParseError::custom)?
-        && source_closes_initial_block(raw_block, close, control).map_err(ParseError::custom)?
-    {
-        return Ok(());
-    }
-
-    Err(ParseError::custom(CssViolation::UnclosedBlock))
-}
-
-fn source_ends_with_close(
-    raw_block: &str,
-    close: char,
-    control: &mut CssParseControl<'_>,
-) -> std::result::Result<bool, CssViolation> {
-    for character in raw_block.chars().rev() {
-        control.observe()?;
-        if character.is_whitespace() {
-            continue;
-        }
-        return Ok(character == close);
-    }
-    Ok(false)
-}
-
-fn source_closes_initial_block(
-    raw_block: &str,
-    close: char,
-    control: &mut CssParseControl<'_>,
-) -> std::result::Result<bool, CssViolation> {
-    const SENTINEL: &str = "__merman_css_closed_block_sentinel__";
-
-    control.observe()?;
-    let mut probe = String::with_capacity(raw_block.len() + SENTINEL.len() + 1);
-    probe.push_str(raw_block);
-    probe.push(' ');
-    probe.push_str(SENTINEL);
-
-    let mut parser = Parser::new(&probe);
-    let Ok(token) = parser.next_including_whitespace().cloned() else {
-        return Ok(false);
-    };
-    if !opening_token_matches_close(&token, close) {
-        return Ok(false);
-    }
-
-    let nested_result = parser.parse_nested_block(|nested| {
-        loop {
-            control.step()?;
-            if nested.next_including_whitespace().is_err() {
-                break;
-            }
-        }
-        Ok::<_, ParseError<CssViolation>>(())
-    });
-    if let Err(error) = nested_result {
-        return if is_cancelled_parse_error(&error) {
-            Err(CssViolation::Cancelled)
-        } else {
-            Ok(false)
-        };
-    }
-
-    control.observe()?;
-    Ok(matches!(
-        parser.next(),
-        Ok(Token::Ident(name)) if name.as_ref() == SENTINEL
-    ))
-}
-
-fn opening_token_matches_close(token: &Token<'_>, close: char) -> bool {
-    match token {
-        Token::Function(_) | Token::ParenthesisBlock => close == ')',
-        Token::SquareBracketBlock => close == ']',
-        Token::CurlyBracketBlock => close == '}',
-        _ => false,
-    }
 }
 
 fn process_quoted_url<const EMIT: bool>(
@@ -1447,6 +1403,28 @@ mod tests {
     }
 
     #[test]
+    fn style_element_sanitizer_matches_the_qualified_xml_end_tag() {
+        let svg = concat!(
+            r#"<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:style/><s:style>"#,
+            "<![CDATA[.note{content:'</s:style>';opacity:.5;--sample:paint()}]]>",
+            "</s:style ><s:g/></s:svg>",
+        );
+        let output = sanitize_style_elements(
+            Cow::Borrowed(svg),
+            &mut || Ok::<(), ()>(()),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            concat!(
+                r#"<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:style/><s:style>"#,
+                ".note{content:'&lt;/s:style&gt;';opacity:.5;}</s:style ><s:g/></s:svg>",
+            )
+        );
+    }
+
+    #[test]
     fn style_element_sanitizer_admits_xml_expansion_before_retaining_it() {
         let css = format!(
             r##"#root{{font-family:"{}",monospace;fill:#123456;}}"##,
@@ -1454,8 +1432,8 @@ mod tests {
         );
         let svg = format!("<svg><style><![CDATA[{css}]]></style></svg>");
         let mut observed = Vec::new();
-        let result = sanitize_style_elements_with_admission(
-            &svg,
+        let result = sanitize_style_elements(
+            Cow::Borrowed(&svg),
             &mut || Ok::<(), &'static str>(()),
             &mut |projected| {
                 observed.push(projected);
@@ -1483,8 +1461,8 @@ mod tests {
         );
         let svg = format!("<svg>{first}{removed}</svg>");
         let mut max_observed = 0;
-        let output = sanitize_style_elements_with_admission(
-            &svg,
+        let output = sanitize_style_elements(
+            Cow::Borrowed(&svg),
             &mut || Ok::<(), &'static str>(()),
             &mut |projected| {
                 max_observed = max_observed.max(projected);
@@ -1569,6 +1547,10 @@ mod tests {
             "src()",
             "cross-fade()",
             "-webkit-cross-fade()",
+            "element()",
+            "-moz-element()",
+            "paint()",
+            "-webkit-canvas()",
             "expression()",
         ] {
             let css = format!(".label{{--sample:{value};fill:red}}");
@@ -1626,6 +1608,33 @@ mod tests {
         assert!(validate_resvg_css_stylesheet(".a{transform:rotate(45deg)}").is_err());
         assert!(validate_resvg_css_stylesheet(".a{fill:url(javascript:x)}").is_err());
         assert!(validate_resvg_css_stylesheet(".a{content:\"45deg\"}").is_ok());
+    }
+
+    #[test]
+    fn css_validation_rejects_scope_and_unknown_statements() {
+        for rule in [
+            "@scope (.note){.label{fill:red}}",
+            r"@sco\70 e (.note){.label{fill:red}}",
+            "@notes local;",
+        ] {
+            let css = format!("@media all{{{rule}.label{{fill:blue}}}}");
+            assert!(validate_resvg_css_stylesheet(&css).is_err(), "{rule}");
+            assert_eq!(sanitize_css(&css), "@media all{.label{fill:blue}}");
+        }
+    }
+
+    #[test]
+    fn css_validation_requires_explicit_rule_and_token_boundaries() {
+        for css in [
+            ".note{fill:red;",
+            "@media all{.note{fill:red;}",
+            ".note{fill:red;}/* note",
+            ".note{fill:red;/* note",
+            ".note{fill:red]}",
+        ] {
+            assert!(validate_resvg_css_stylesheet(css).is_err(), "{css}");
+        }
+        assert!(validate_resvg_css_declaration_list("fill:red;/* note").is_err());
     }
 
     #[test]

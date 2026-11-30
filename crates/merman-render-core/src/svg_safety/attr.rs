@@ -1,3 +1,4 @@
+use crate::mermaid_style::trim_css_component_source;
 use crate::svg_security::{MermaidSvgUriRepresentation, admit_mermaid_svg_uri_attribute};
 use crate::xml::is_xml_1_0_char;
 use cssparser::{Delimiter, Parser};
@@ -386,12 +387,14 @@ fn is_url_function_attribute(name: &str) -> bool {
             | "filter"
             | "clip-path"
             | "mask"
+            | "marker"
             | "marker-start"
             | "marker-mid"
             | "marker-end"
             | "cursor"
             | "background"
             | "background-image"
+            | "color-profile"
     )
 }
 
@@ -609,7 +612,12 @@ fn sanitize_style_attribute<E>(
         }
 
         let priority = native_font_size_declaration(&property, &normalized_value);
-        out.push((format!("{property}:{normalized_value}"), priority));
+        let mut declaration = String::with_capacity(property.len() + 1 + normalized_value.len());
+        cssparser::serialize_identifier(&property, &mut declaration)
+            .expect("writing a CSS identifier to String cannot fail");
+        declaration.push(':');
+        declaration.push_str(&normalized_value);
+        out.push((declaration, priority));
     }
 
     checkpoint()?;
@@ -630,12 +638,15 @@ fn parse_css_declarations<E>(
         checkpoint()?;
         let declaration = parser.parse_until_after(Delimiter::Semicolon, |declaration| {
             let property = declaration.expect_ident_cloned()?.to_string();
+            if !property.chars().all(is_xml_1_0_char) {
+                return Err(cssparser::ParseError::unexpected_token());
+            }
             declaration.expect_colon()?;
             let value_start = declaration.position();
             // `expect_no_error_token` recursively descends into every block. The bounded
             // sanitizer below validates the raw value after this iterative boundary scan.
             while declaration.next_including_whitespace().is_ok() {}
-            let value = declaration.slice_from(value_start).trim().to_string();
+            let value = trim_css_component_source(declaration.slice_from(value_start)).to_owned();
             Ok::<_, cssparser::ParseError<()>>((property, value))
         });
         checkpoint()?;
@@ -647,8 +658,10 @@ fn parse_css_declarations<E>(
 }
 
 fn is_invalid_style_property_value(property: &str, value: &str) -> bool {
-    match property.trim().to_ascii_lowercase().as_str() {
+    match property.to_ascii_lowercase().as_str() {
         "-moz-binding" => true,
+        // CSS marker declarations cannot be included in the static marker fanout preflight.
+        "marker" | "marker-start" | "marker-mid" | "marker-end" => true,
         "fill" | "stroke" | "color" | "flood-color" | "lighting-color" | "stop-color" => {
             is_mermaid_missing_amount_hsl(value)
         }
@@ -807,7 +820,11 @@ fn is_finite_css_percentage(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{parsed_attribute_violates_resvg_contract, sanitize_element_attributes};
+    use super::{
+        parse_css_declarations, parsed_attribute_violates_resvg_contract,
+        sanitize_element_attributes,
+    };
+    use std::convert::Infallible;
 
     #[test]
     fn resvg_checks_css_references_after_exactly_one_xml_decode() {
@@ -851,6 +868,63 @@ mod tests {
 
         assert!(!out.contains("undefined"), "got: {out}");
         assert!(out.contains(r#"style="stroke:#333""#), "got: {out}");
+    }
+
+    #[test]
+    fn sanitize_style_attribute_serializes_decoded_css_identifiers() {
+        let svg = r#"<svg><path style="--Brand\:accent:red;--space\20 :blue;--tone\&amp;:green;f\69ll:white;--letter\ffff:orange;stroke:#333"/></svg>"#;
+        let out = sanitize_element_attributes(svg);
+        assert_eq!(
+            out,
+            r#"<svg><path style="--Brand\:accent:red;--space\ :blue;--tone\&amp;:green;fill:white;stroke:#333"/></svg>"#,
+        );
+        assert_eq!(sanitize_element_attributes(&out), out);
+
+        let document = roxmltree::Document::parse(&out).unwrap();
+        let style = document
+            .root_element()
+            .first_element_child()
+            .unwrap()
+            .attribute("style")
+            .unwrap();
+        let decoded = parse_css_declarations(style, &mut || Ok::<_, Infallible>(())).unwrap();
+        assert_eq!(
+            decoded
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("--Brand:accent", "red"),
+                ("--space ", "blue"),
+                ("--tone&", "green"),
+                ("fill", "white"),
+                ("stroke", "#333")
+            ],
+        );
+    }
+
+    #[test]
+    fn sanitize_attributes_apply_resource_checks_and_keep_marker_preflight_contract() {
+        let svg = r##"<svg><path marker="url(#arrow)" marker-end="url(#arrow)" color-profile="url(#profile)" style="marker:url(#arrow);m\61 rker-mid:url(#arrow);fill:red"/><path marker="url(#arrow" color-profile="url(&quot;#profile&quot;"/></svg>"##;
+        let out = sanitize_element_attributes(svg);
+        assert_eq!(
+            out,
+            r##"<svg><path marker="url(#arrow)" marker-end="url(#arrow)" color-profile="url(#profile)" style="fill:red"/><path/></svg>"##,
+        );
+
+        for (name, value) in [
+            ("marker", "url(#arrow)"),
+            ("color-profile", "url(#profile)"),
+        ] {
+            assert!(!parsed_attribute_violates_resvg_contract(
+                "path", name, value
+            ));
+            assert!(parsed_attribute_violates_resvg_contract(
+                "path",
+                name,
+                value.strip_suffix(')').unwrap()
+            ));
+        }
     }
 
     #[test]

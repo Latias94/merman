@@ -1,3 +1,4 @@
+use crate::mermaid_style::css_token_has_explicit_end;
 use crate::resources::{RenderResourcePolicy, ResourceLimitId};
 use crate::{Error, Result};
 use cssparser::{
@@ -646,7 +647,7 @@ fn validate_css(
 ) -> Result<()> {
     run_css_validation(execution, |control| {
         let mut parser = Parser::new(css);
-        validate_css_parser(&mut parser, ids, kind, 0, control)
+        validate_css_parser(&mut parser, css, ids, kind, 0, control)
     })
 }
 
@@ -768,7 +769,7 @@ impl<'i> AtRuleParser<'i> for ScopedRuleParser<'_, '_, '_> {
         consume_scoped_css_tokens::<false>(input, self.nesting, self.control)?;
         if matches!(
             name.to_ascii_lowercase().as_str(),
-            "container" | "document" | "layer" | "media" | "scope" | "supports"
+            "container" | "document" | "layer" | "media" | "supports"
         ) {
             Ok(ScopedAtRule::Group)
         } else if self.allow_discardable_animation
@@ -891,75 +892,89 @@ fn validate_selector_list_scope(
     control: &StaticCssControl<'_>,
 ) -> std::result::Result<SelectorScope, ParseError<String>> {
     let mut expects_root = true;
-    let mut saw_root = false;
     let mut current_targets_root = false;
     let mut any_targets_root = false;
     let mut pending_descendant = false;
+    let mut follows_combinator = false;
     loop {
         css_parse_checkpoint(control)?;
         let token = match input.next_including_whitespace_and_comments() {
             Ok(token) => token.clone(),
             Err(error) if matches!(error.kind, BasicParseErrorKind::EndOfInput) => {
-                if saw_root && !expects_root {
+                if !expects_root && !follows_combinator {
                     return Ok(SelectorScope {
                         targets_root: any_targets_root || current_targets_root,
                     });
                 }
                 return Err(ParseError::custom(
-                    "rendered SVG contains an empty CSS selector".to_string(),
+                    "rendered SVG CSS selector is empty or ends with a combinator".to_string(),
                 ));
             }
             Err(error) => return Err(error.into()),
         };
         match token {
-            Token::WhiteSpace(_) if saw_root => pending_descendant = true,
+            Token::WhiteSpace(_) if !expects_root => pending_descendant = true,
             Token::WhiteSpace(_) | Token::Comment(_) => {}
-            Token::Comma if !expects_root => {
+            Token::Comma if !expects_root && !follows_combinator => {
                 any_targets_root |= current_targets_root;
                 expects_root = true;
-                saw_root = false;
                 current_targets_root = false;
                 pending_descendant = false;
             }
-            Token::IDHash(id) | Token::Hash(id) if expects_root && id.as_ref() == root_id => {
+            Token::IDHash(id) if expects_root && id.as_ref() == root_id => {
                 expects_root = false;
-                saw_root = true;
                 current_targets_root = true;
                 pending_descendant = false;
             }
-            Token::Delim('+') | Token::Delim('~') | Token::Delim('|') => {
+            Token::Delim('|') => {
                 return Err(ParseError::custom(
                     "rendered SVG CSS selector can escape the SVG root".to_string(),
                 ));
             }
-            Token::Delim('>') if !expects_root => {
+            Token::Delim(combinator @ ('+' | '~' | '>')) if !expects_root => {
+                if follows_combinator {
+                    return Err(ParseError::custom(
+                        "rendered SVG CSS selector has consecutive combinators".to_string(),
+                    ));
+                }
+                // Whitespace before an explicit combinator does not move its left operand.
+                // Siblings of an established descendant share a parent inside the root.
+                if current_targets_root && combinator != '>' {
+                    return Err(ParseError::custom(
+                        "rendered SVG CSS selector can escape the SVG root".to_string(),
+                    ));
+                }
                 current_targets_root = false;
                 pending_descendant = false;
-            }
-            Token::Function(_)
-            | Token::ParenthesisBlock
-            | Token::SquareBracketBlock
-            | Token::CurlyBracketBlock
-                if !expects_root =>
-            {
-                if pending_descendant {
-                    current_targets_root = false;
-                    pending_descendant = false;
-                }
-                input.parse_nested_block(|nested| {
-                    consume_scoped_css_tokens::<false>(nested, nesting + 1, control)
-                })?;
+                follows_combinator = true;
             }
             _ if expects_root => {
                 return Err(ParseError::custom(format!(
                     "rendered SVG CSS selector must start with #{root_id}"
                 )));
             }
+            Token::Comma
+            | Token::Semicolon
+            | Token::AtKeyword(_)
+            | Token::ParenthesisBlock
+            | Token::CurlyBracketBlock
+            | Token::CDO
+            | Token::CDC => {
+                return Err(ParseError::custom(
+                    "rendered SVG contains an invalid CSS selector delimiter".to_string(),
+                ));
+            }
             _ => {
+                if matches!(token, Token::Function(_) | Token::SquareBracketBlock) {
+                    input.parse_nested_block(|nested| {
+                        consume_scoped_css_tokens::<false>(nested, nesting + 1, control)
+                    })?;
+                }
                 if pending_descendant {
                     current_targets_root = false;
                     pending_descendant = false;
                 }
+                follows_combinator = false;
             }
         }
     }
@@ -1292,6 +1307,7 @@ fn is_css_binding_declaration(name: &str, input: &mut Parser<'_>) -> bool {
 
 fn validate_css_parser(
     input: &mut Parser<'_>,
+    source: &str,
     ids: &BTreeSet<String>,
     kind: CssInputKind,
     nesting: u8,
@@ -1317,11 +1333,15 @@ fn validate_css_parser(
     let mut declaration_start = checks_declarations;
     loop {
         css_checkpoint(control)?;
+        let token_start = input.position();
         let token = match input.next_including_whitespace_and_comments() {
             Ok(token) => token.clone(),
             Err(error) if matches!(error.kind, BasicParseErrorKind::EndOfInput) => return Ok(()),
             Err(error) => return Err(format!("rendered SVG contains invalid CSS: {error:?}")),
         };
+        if !css_token_has_explicit_end(&token, input.slice_from(token_start)) {
+            return Err("rendered SVG contains an unclosed CSS token".to_string());
+        }
         match token {
             Token::WhiteSpace(_) | Token::Comment(_) => continue,
             Token::Semicolon => {
@@ -1331,8 +1351,12 @@ fn validate_css_parser(
             Token::Ident(name) if declaration_start && is_css_binding_declaration(&name, input) => {
                 return Err(FORBIDDEN_CSS_BINDING.to_string());
             }
-            Token::AtKeyword(name) if stylesheet && name.eq_ignore_ascii_case("import") => {
-                return Err("rendered SVG contains a forbidden CSS @import".to_string());
+            Token::AtKeyword(name)
+                if stylesheet
+                    && (name.eq_ignore_ascii_case("import")
+                        || name.eq_ignore_ascii_case("charset")) =>
+            {
+                return Err(format!("rendered SVG contains a forbidden CSS @{name}"));
             }
             Token::UnquotedUrl(value) => validate_css_url(&value, ids, !stylesheet)?,
             Token::Function(name) => {
@@ -1347,9 +1371,17 @@ fn validate_css_parser(
                         if is_url {
                             validate_quoted_css_url(nested, ids, !stylesheet, control)
                         } else {
-                            validate_css_parser(nested, ids, nested_kind, nesting + 1, control)
+                            validate_css_parser(
+                                nested,
+                                source,
+                                ids,
+                                nested_kind,
+                                nesting + 1,
+                                control,
+                            )
                         }
-                        .map_err(ParseError::<String>::custom)
+                        .map_err(ParseError::<String>::custom)?;
+                        validate_css_block_end(nested, source, b')')
                     })
                     .map_err(|error| nested_css_error(error, "function"))?;
             }
@@ -1359,20 +1391,39 @@ fn validate_css_parser(
                 } else {
                     nested_kind
                 };
+                let close = match token {
+                    Token::ParenthesisBlock => b')',
+                    Token::SquareBracketBlock => b']',
+                    _ => b'}',
+                };
                 input
                     .parse_nested_block(|nested| {
-                        validate_css_parser(nested, ids, block_kind, nesting + 1, control)
-                            .map_err(ParseError::<String>::custom)
+                        validate_css_parser(nested, source, ids, block_kind, nesting + 1, control)
+                            .map_err(ParseError::<String>::custom)?;
+                        validate_css_block_end(nested, source, close)
                     })
                     .map_err(|error| nested_css_error(error, "block"))?;
             }
-            Token::BadUrl(_) | Token::BadString(_) => {
+            token if token.is_parse_error() => {
                 return Err("rendered SVG contains an invalid CSS token".to_string());
             }
             _ => {}
         }
         declaration_start = false;
     }
+}
+
+fn validate_css_block_end(
+    input: &Parser<'_>,
+    source: &str,
+    close: u8,
+) -> std::result::Result<(), ParseError<String>> {
+    if source.as_bytes().get(input.position().byte_index()) == Some(&close) {
+        return Ok(());
+    }
+    Err(ParseError::custom(
+        "rendered SVG contains an unclosed CSS block or function".to_string(),
+    ))
 }
 
 fn nested_css_error(error: ParseError<String>, context: &str) -> String {
@@ -1393,6 +1444,7 @@ fn validate_quoted_css_url(
     let mut payload = None::<Token<'_>>;
     loop {
         css_checkpoint(control)?;
+        let token_start = input.position();
         let token = match input.next_including_whitespace_and_comments() {
             Ok(token) => token.clone(),
             Err(error) if matches!(error.kind, BasicParseErrorKind::EndOfInput) => break,
@@ -1402,6 +1454,9 @@ fn validate_quoted_css_url(
                 ));
             }
         };
+        if !css_token_has_explicit_end(&token, input.slice_from(token_start)) {
+            return Err("rendered SVG contains an unclosed CSS URL token".to_string());
+        }
         match token {
             Token::WhiteSpace(_) | Token::Comment(_) => {}
             Token::BadUrl(_) | Token::BadString(_) => {
@@ -1828,6 +1883,10 @@ mod tests {
             "--sample:src()",
             "--sample:cross-fade()",
             "--sample:-webkit-cross-fade()",
+            "--sample:element()",
+            "--sample:-moz-element()",
+            "--sample:paint()",
+            "--sample:-webkit-canvas()",
             "--sample:expression()",
             r"-MoZ-\62 inding:none",
         ] {
@@ -1852,6 +1911,51 @@ mod tests {
         validate_admission_with_limits(svg, RenderResourcePolicy::trusted_native()).unwrap();
         let error = validate(svg).expect_err("final animated CSS");
         assert!(error.to_string().contains("forbidden CSS"), "{error}");
+    }
+
+    #[test]
+    fn static_css_keeps_siblings_inside_the_root_at_both_stages() {
+        for selector in [
+            "#root .a + .b",
+            "#root > .a ~ .b",
+            "#root.note /* note */ .a + .b",
+            "#root/* note */>g + g",
+            r"#r\6f ot .a + .b, #root .a ~ .b",
+            "#root .note:has(+ .label)",
+        ] {
+            let svg = format!(r#"<svg id="root"><style>{selector}{{fill:red}}</style><g/></svg>"#);
+            for validate in [validate_admission_with_limits, validate_static_with_limits] {
+                validate(&svg, RenderResourcePolicy::trusted_native()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn static_css_rejects_unsupported_and_recovered_rules_at_both_stages() {
+        for css in [
+            "@scope (#root){#root .note{fill:red}}",
+            r"@media all{@sco\70 e (#root){#root .note{fill:red}}}",
+            "@notes local;",
+            "#root /* note */ + .label{fill:red}",
+            "#root.note ~ .label{fill:red}",
+            "#root .note || .label{fill:red}",
+            "#root .note > + .label{fill:red}",
+            "#root .note +{fill:red}",
+            "#root .note; #root .label{fill:red}",
+            "#root .note:is(.label] ){fill:red}",
+            "#root .note{fill:red;",
+            "#root .note{content:'note",
+            "#root .note{fill:red}/* note",
+            "@media all{#root .note{fill:red}",
+        ] {
+            let svg = format!(r#"<svg id="root"><style>{css}</style><g/></svg>"#);
+            for validate in [validate_admission_with_limits, validate_static_with_limits] {
+                assert!(
+                    validate(&svg, RenderResourcePolicy::trusted_native()).is_err(),
+                    "{css}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -196,12 +196,22 @@ pub fn parse_delimited_math_line(mut text: &str) -> Option<DelimitedMathLine<'_>
 }
 
 pub fn contains_delimited_math(text: &str) -> bool {
-    if !text.contains("$$") {
+    let mut delimiters = text.match_indices("$$");
+    let Some((first, _)) = delimiters.next() else {
         return false;
-    }
-    crate::text::split_mermaid_common_br_lines(text)
-        .into_iter()
-        .any(|mut line| take_delimited_math_fragment(&mut line).is_some())
+    };
+    let mut gap_start = first + 2;
+    delimiters.any(|(next, _)| {
+        let gap = &text[gap_start..next];
+        gap_start = next + 2;
+        // A break cannot contain a delimiter. Only the last '<' before each '>' can
+        // start a valid break, so the shared splitter sees at most one break at a time.
+        gap.split_inclusive('>').all(|piece| {
+            piece.rfind('<').is_none_or(|start| {
+                crate::text::split_mermaid_common_br_lines(&piece[start..]).len() == 1
+            })
+        })
+    })
 }
 
 #[cfg(any(test, feature = "math"))]
@@ -1171,6 +1181,9 @@ mod tests {
             ("$$x\ny$$", true),
             ("$$<br class=x>$$", true),
             ("$$<br\u{0085}>$$", true),
+            ("$$<unfinished<br>$$", false),
+            ("literal $$<br>plain $$x$$", true),
+            ("$$$<br>$$$", false),
         ] {
             assert_eq!(contains_delimited_math(label), expected, "{label:?}");
         }

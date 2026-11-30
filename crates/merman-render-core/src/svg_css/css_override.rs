@@ -45,7 +45,8 @@ pub fn strip_css_important<'a>(
             next_svg_quoted_attr_with_checkpoints(tag.raw(), attr_cursor, &mut checkpoint)?
         {
             attr_cursor = attr.full_end;
-            if tag.raw()[attr.name_start..attr.name_end].eq_ignore_ascii_case("style") {
+            let name = &tag.raw()[attr.name_start..attr.name_end];
+            if name.eq_ignore_ascii_case("style") {
                 write_css_priority_edits(
                     &svg,
                     tag.start() + attr.value_start..tag.start() + attr.value_end,
@@ -56,7 +57,12 @@ pub fn strip_css_important<'a>(
                 )?;
             }
         }
-        if name == "style" && !tag.is_self_closing() {
+        if !tag.is_self_closing()
+            && name
+                .rsplit(':')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("style"))
+        {
             let Some(close) = scanner.matching_end_with_checkpoints(tag, &mut checkpoint)? else {
                 break;
             };
@@ -363,7 +369,8 @@ mod tests {
             r#"<![CDATA[<style>.t{color:red !important;}</style>]]><style/>"#,
             r#"<style data-note='a > b'><![CDATA[@media all{.x{content:"A; !important < B";"#,
             r#"/* keep !important */ fill: red !important;}}]]></style >"#,
-            r#"<g style='--label: &quot;A; !important&quot;; stroke: blue !important;'/></svg>"#,
+            r#"<g xmlns:note="urn:notes" note:style="fill: red !important""#,
+            r#" style='--label: &quot;A; !important&quot;; stroke: blue !important;'/></svg>"#,
         );
         let expected = svg
             .replace("fill: red !important;", "fill: red;")
@@ -436,6 +443,20 @@ mod tests {
         assert!(
             out.contains("style='stroke: blue; fill: green'"),
             "got: {out}"
+        );
+    }
+
+    #[test]
+    fn css_override_accepts_prefixed_style_elements_and_unqualified_style_attributes() {
+        let svg = concat!(
+            r#"<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns:style="urn:note!important">"#,
+            "<s:style>.note{fill:blue !important;}</s:style >",
+            r#"<s:g s:style="fill:red !important" style="fill:green !important"/></s:svg>"#,
+        );
+        assert_eq!(
+            strip(svg),
+            svg.replace("blue !important", "blue")
+                .replace("green !important", "green")
         );
     }
 }

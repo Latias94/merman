@@ -1,6 +1,6 @@
 //! Source ranges and normalized names used by the icon rewrite planner.
 
-use super::{DecodeMode, next_decoded_char};
+use super::{DecodeMode, is_idref_list_attribute, is_url_value_attribute, next_decoded_char};
 use crate::xml_namespace::{Namespace, NamespaceScopes, XML_NAMESPACE, XMLNS_NAMESPACE};
 use std::borrow::Cow;
 use std::collections::{HashSet, TryReserveError};
@@ -51,22 +51,9 @@ impl AttributeKind {
             (None, "id") => Self::Id,
             (None | Some(Namespace::Xlink), "href") => Self::Fragment,
             (None, "begin" | "end") => Self::Smil,
-            (
-                None,
-                "aria-activedescendant"
-                | "aria-controls"
-                | "aria-describedby"
-                | "aria-details"
-                | "aria-errormessage"
-                | "aria-flowto"
-                | "aria-labelledby"
-                | "aria-owns",
-            ) => Self::IdRefList,
-            (
-                None,
-                "clip-path" | "color-profile" | "cursor" | "fill" | "filter" | "marker"
-                | "marker-end" | "marker-mid" | "marker-start" | "mask" | "stroke" | "style",
-            ) => Self::CssUrl,
+            (None, local) if is_idref_list_attribute(local) => Self::IdRefList,
+            (None, "style") => Self::CssUrl,
+            (None, local) if is_url_value_attribute(local) => Self::CssUrl,
             _ => return None,
         };
         Some(kind)

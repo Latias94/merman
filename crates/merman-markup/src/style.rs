@@ -1,18 +1,18 @@
 //! Shared structural CSS predicates used by source and output owners.
 //!
 //! These checks remain independent of `cssparser`. SVG compatibility values additionally use
-//! the stricter token-aware policy owned by `merman-render::mermaid_style`.
+//! the stricter token-aware policy owned by `merman-render-core::mermaid_style`.
 
 /// Parses one Mermaid CSS declaration after applying the structural policy used by source-style
 /// evidence.
 pub fn parse_safe_style_decl(s: &str) -> Option<(&str, &str)> {
-    let s = s.trim().trim_end_matches(';').trim();
+    let s = trim_style_whitespace(trim_style_whitespace(s).trim_end_matches(';'));
     if s.is_empty() {
         return None;
     }
     let (key, value) = s.split_once(':')?;
-    let key = key.trim();
-    let value = value.trim();
+    let key = trim_style_whitespace(key);
+    let value = trim_style_whitespace(value);
     if !is_safe_css_property_name(key) || !is_safe_css_declaration_value(value) {
         return None;
     }
@@ -72,7 +72,7 @@ fn is_safe_css_property_name(key: &str) -> bool {
 ///
 /// This checks the value without parsing a property name or normalizing trailing delimiters.
 pub fn is_safe_css_declaration_value(value: &str) -> bool {
-    let value = value.trim();
+    let value = trim_style_whitespace(value);
     if value.is_empty() {
         return false;
     }
@@ -96,9 +96,18 @@ pub fn is_safe_css_declaration_value(value: &str) -> bool {
         return false;
     }
 
-    value
-        .chars()
-        .all(|ch| !ch.is_control() && !matches!(ch, '<' | '>' | '{' | '}' | ';' | '@' | '\\'))
+    value.chars().all(|ch| {
+        !ch.is_control()
+            && !matches!(
+                ch,
+                '<' | '>' | '{' | '}' | ';' | '@' | '\\' | '\u{fffe}' | '\u{ffff}'
+            )
+    })
+}
+
+fn trim_style_whitespace(value: &str) -> &str {
+    // Keep non-XML whitespace visible to the structural character check.
+    value.trim_matches(|ch: char| ch.is_whitespace() && !matches!(ch, '\x0b' | '\x0c'))
 }
 
 #[cfg(test)]
@@ -112,5 +121,20 @@ mod tests {
         assert!(!is_safe_paint_declaration("font-size: 24px"));
         assert!(is_safe_typography_declaration("font-size: 24px"));
         assert!(!is_safe_typography_declaration("fill: #123456"));
+    }
+
+    #[test]
+    fn style_values_reject_non_xml_characters_including_at_trim_boundaries() {
+        for value in ["\u{b}blue", "blue\u{c}", "bl\u{fffe}ue", "blue\u{ffff}"] {
+            assert!(!is_safe_css_declaration_value(value), "{value:?}");
+            assert!(
+                parse_safe_style_decl(&format!("fill: {value}")).is_none(),
+                "{value:?}"
+            );
+        }
+        assert_eq!(
+            parse_safe_style_decl("fill: \tblue\r\n;"),
+            Some(("fill", "blue"))
+        );
     }
 }

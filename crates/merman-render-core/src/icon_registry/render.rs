@@ -2,7 +2,6 @@ mod admission;
 
 use super::{IconDefsPlacement, IconIdScope, IconRegistry, ParsedIconBody, ResolvedIcon};
 use crate::number_format::canonical_number;
-use crate::svg_xml::visit_well_formed_svg_with_controls;
 use merman_markup::sanitize::{SanitizeFailure, SanitizeOutputSink};
 use merman_model::OperationPhase;
 #[cfg(test)]
@@ -313,8 +312,10 @@ fn render_resolved_icon(
             "sanitization removed the complete icon SVG",
         ));
     }
-    let validation = visit_well_formed_svg_with_controls(
+    let validation = admission::validate_icon_svg(
         &sanitized,
+        body,
+        request.id_scope,
         &mut || {
             request
                 .work_meter
@@ -327,7 +328,6 @@ fn render_resolved_icon(
                 .preflight_svg_element_count(elements, OperationPhase::Postprocess)
                 .map_err(crate::Error::from)
         },
-        &mut admission::IconSvgAdmission,
     );
     if let Err(error) = validation {
         if matches!(
@@ -342,7 +342,10 @@ fn render_resolved_icon(
         request
             .work_meter
             .reconcile_svg_bytes(reserved_svg_bytes, 0)?;
-        if matches!(error, crate::Error::InvalidIconOutput { .. }) {
+        if matches!(
+            error,
+            crate::Error::InvalidIconOutput { .. } | crate::Error::IconProcessing { .. }
+        ) {
             return Err(error);
         }
         return Err(crate::Error::icon_processing(
@@ -957,6 +960,164 @@ mod tests {
     }
 
     #[test]
+    fn icon_terminal_admission_keeps_forward_and_hoisted_defs_with_authored_css() {
+        let body = concat!(
+            r##"<filter><feImage href=" #shape " xlink:href="#shape"/></filter>"##,
+            r##"<path d="M0 0h1v1z" aria-labelledby="label" style="transform:rotate(15deg); fill:url( '#paint' ); marker-end:url(#cap); stroke:rgb(0 0 0) !important"/>"##,
+            r#"<defs><path id="shape" d="M0 0h1v1z"/><title id="label">Shape</title><linearGradient id="paint"><stop stop-color="red"/></linearGradient><marker id="cap"><path d="M0 0h1v1z"/></marker></defs>"#,
+        );
+        let json = serde_json::to_vec(&json!({
+            "prefix": "test",
+            "width": 16,
+            "height": 16,
+            "icons": {"icon": {"body": body}},
+            "aliases": {"flipped": {"parent": "icon", "hFlip": true, "rotate": 1}}
+        }))
+        .unwrap();
+        let registry = IconRegistry::from_packs([IconPack::new(&json)]).unwrap();
+
+        for security_level in ["strict", "loose"] {
+            let config = presentation_config(json!({"securityLevel": security_level}));
+            for icon_name in ["test:icon", "test:flipped"] {
+                let meter =
+                    OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+                let rendered = render_icon(
+                    &registry,
+                    IconRenderRequest {
+                        icon_name,
+                        width_px: 16.0,
+                        height_px: 16.0,
+                        fallback_prefix: None,
+                        id_scope: icon_id_scope_for_test(icon_name),
+                        effective_config: &config,
+                        work_meter: &meter,
+                    },
+                )
+                .expect("icon-local defs and authored CSS are admitted")
+                .unwrap();
+                let document = roxmltree::Document::parse(&rendered).unwrap();
+                let root = document.root_element();
+                let defs = root
+                    .children()
+                    .find(|node| node.has_tag_name("defs"))
+                    .unwrap();
+                let id = |tag: &str| {
+                    defs.children()
+                        .find(|node| node.has_tag_name(tag))
+                        .unwrap()
+                        .attribute("id")
+                        .unwrap()
+                };
+                let reference = root
+                    .descendants()
+                    .find(|node| node.has_tag_name("feImage"))
+                    .unwrap();
+                let href = format!("#{}", id("path"));
+                assert_eq!(reference.attribute("href").unwrap().trim_ascii(), href);
+                assert_eq!(
+                    reference.attribute(("http://www.w3.org/1999/xlink", "href")),
+                    Some(href.as_str())
+                );
+                let filter = reference.parent_element().unwrap();
+                let painted = filter.next_sibling_element().unwrap();
+                assert!(painted.has_tag_name("path"));
+                assert_eq!(painted.attribute("aria-labelledby"), Some(id("title")));
+                let style = format!(
+                    "transform:rotate(15deg); fill:url( '#{}' ); marker-end:url(#{}); stroke:rgb(0 0 0) !important",
+                    id("linearGradient"),
+                    id("marker")
+                );
+                assert_eq!(painted.attribute("style"), Some(style.as_str()));
+                if icon_name == "test:flipped" {
+                    let transform = filter.parent_element().unwrap();
+                    assert_eq!(transform.prev_sibling_element(), Some(defs));
+                    assert_eq!(
+                        transform.attribute("transform"),
+                        Some("rotate(90 8 8) translate(16 0) scale(-1 1)")
+                    );
+                } else {
+                    assert_eq!(painted.next_sibling_element(), Some(defs));
+                }
+                assert_eq!(meter.projected_svg_bytes(), rendered.len());
+            }
+        }
+    }
+
+    #[test]
+    fn icon_terminal_admission_rejects_missing_local_targets_and_refunds_svg_bytes() {
+        for security_level in ["strict", "loose"] {
+            let stripped = render(
+                r##"<use href="#unlisted"/>"##,
+                security_level,
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+            )
+            .expect("the default sanitizer removes use and its reference");
+            let document = roxmltree::Document::parse(&stripped).unwrap();
+            assert!(document.root_element().first_element_child().is_none());
+
+            for body in [
+                r##"<filter><feImage href="#unlisted"/></filter>"##,
+                r##"<filter><feImage xlink:href="#unlisted"/></filter>"##,
+                r##"<path fill="url(#unlisted)"/>"##,
+                r##"<path style="stroke:url('#unlisted') none"/>"##,
+                r##"<path aria-labelledby="unlisted"/>"##,
+            ] {
+                let (result, work, svg_bytes) = render_repeated_with_usage(
+                    body,
+                    security_level,
+                    1,
+                    RenderResourcePolicy::unbounded_for_trusted_input(),
+                );
+                assert!(
+                    matches!(&result, Err(crate::Error::InvalidIconOutput { message }) if message.contains("without a declaration")),
+                    "{body}: {result:?}"
+                );
+                assert!(work > 0);
+                assert_eq!(svg_bytes, 0);
+            }
+        }
+
+        let error = render(
+            r##"<path fill="url(#unlisted)"/><path/>"##,
+            "strict",
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxSvgElements, 2)
+                .unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, crate::Error::ResourceLimitExceeded(_)));
+    }
+
+    #[test]
+    fn icon_terminal_admission_rejects_a_scoped_target_removed_by_sanitization() {
+        let registry = registry_with_icon(
+            r##"<path fill="url(#paint)"/><defs><linearGradient id="paint"><stop stop-color="red"/></linearGradient></defs>"##,
+        );
+        let config = presentation_config(json!({
+            "securityLevel": "strict",
+            "dompurifyConfig": {"FORBID_ATTR": ["id"]}
+        }));
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let result = render_icon(
+            &registry,
+            IconRenderRequest {
+                icon_name: "test:icon",
+                width_px: 16.0,
+                height_px: 16.0,
+                fallback_prefix: None,
+                id_scope: icon_id_scope_for_test("icon-scope"),
+                effective_config: &config,
+                work_meter: &meter,
+            },
+        );
+        assert!(
+            matches!(&result, Err(crate::Error::InvalidIconOutput { message }) if message.contains("without a declaration")),
+            "{result:?}"
+        );
+        assert_eq!(meter.projected_svg_bytes(), 0);
+    }
+
+    #[test]
     fn icon_terminal_admission_rejects_resources_and_returns_unused_svg_bytes() {
         for level in ["strict", "loose"] {
             for body in [
@@ -965,6 +1126,8 @@ mod tests {
                 r#"<image href="data:text/plain,placeholder"/>"#,
                 r#"<path fill="url(paint.svg)"/>"#,
                 r#"<path style="fill:url('paint.svg')"/>"#,
+                r#"<path style="fill:rgb(0 0 0"/>"#,
+                r#"<path style="behavior:none"/>"#,
                 "<a><path/></a>",
             ] {
                 let (result, work, svg_bytes) = render_repeated_with_usage(

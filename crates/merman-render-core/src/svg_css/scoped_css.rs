@@ -625,7 +625,6 @@ mod tests {
                 "color: red;",
                 "#diagram #diagram \n\t \r  \r\n + *",
             ),
-            ("& || *", "color: red;", "#diagram #diagram || *"),
             ("&", "color: red;", "#diagram #diagram"),
             (
                 "&",
@@ -673,6 +672,96 @@ mod tests {
                 "svg + .outside, svg ~ .outside, svg:has(+ .outside), #diagram-other .node",
             ),
             "#diagram svg + .outside, #diagram svg ~ .outside, #diagram svg:has(+ .outside), #diagram #diagram-other .node"
+        );
+    }
+
+    #[test]
+    fn scoped_css_keeps_sibling_selectors_with_a_descendant_left_operand() {
+        assert_eq!(
+            scoped_selector(concat!(
+                r".a + .b, #diagram > g ~ g, #diagr\61 m.notice /* note */ .a + .b, ",
+                "& /* note */ + .b, #diagram.notice ~ .b, .note:has(+ .label)",
+            )),
+            concat!(
+                r"#diagram .a + .b, #diagram > g ~ g, #diagr\61 m.notice /* note */ .a + .b, ",
+                "#diagram #diagram /* note */ + .b, #diagram #diagram.notice ~ .b, ",
+                "#diagram .note:has(+ .label)",
+            )
+        );
+    }
+
+    #[test]
+    fn scoped_css_keeps_whitespace_that_belongs_to_selector_tokens() {
+        assert_eq!(
+            scoped_selector(r".note\ , & > .label, .section\31  "),
+            r"#diagram .note\ , #diagram > .label, #diagram .section\31 "
+        );
+    }
+
+    #[test]
+    fn scoped_css_rejects_unsupported_and_recovered_rules() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        for scope in [Some("#diagram"), None] {
+            for css in [
+                "@scope (.note){.label{fill:red}}",
+                r"@media all{@sco\70 e (.note){.label{fill:red}}}",
+                "@notes local;",
+                "@layer notes",
+                ".a { fill:red; .b { fill:blue; } }",
+                ".a { fill:red; /* note */ @media all {} }",
+                ".a { --sample: { blue }; }",
+                ".a { content: 'note",
+                ".a { fill: rgb(1, 2, 3)",
+                ".a { fill:red; } /* note",
+            ] {
+                let error = rewrite::projected_css_bytes(css, scope, PostprocessWork(&work))
+                    .expect_err(css);
+                assert!(
+                    error.to_string().contains("invalid scoped CSS"),
+                    "{css}: {error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scoped_css_rejects_invalid_selector_delimiters() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        for selector in [
+            "+ .note",
+            "/* note */ ~ .label",
+            "& || .label",
+            "#diagram .note || .label",
+            ".note > + .label",
+            ".note +",
+            ".note, /* note */",
+            ".note; .label",
+            ".note[data-label=']'] ]",
+            ".note:is(.label] )",
+            "&note",
+            r".note:is(&\6c abel)",
+        ] {
+            let css = format!("{selector}{{fill:red}}");
+            assert!(
+                rewrite::projected_css_bytes(&css, Some("#diagram"), PostprocessWork(&work))
+                    .is_err(),
+                "{selector}"
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_css_preserves_keyframes_and_declaration_values() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let keyframes = "@keyframes fade { from { opacity: 1; } to { opacity: 0; } }";
+        let body = r#"--note:@sample;content:"{ } /* text */";fill:rgb(1,2,3)"#;
+        let css = format!("@layer theme; {keyframes} @media all{{.note{{{body}}}}}");
+        let mut output = String::new();
+        rewrite::materialize_css(&css, Some("#diagram"), &mut output, PostprocessWork(&work))
+            .unwrap();
+        assert_eq!(
+            output,
+            format!("@layer theme;{keyframes}@media all{{#diagram .note {{{body}}}}}")
         );
     }
 
