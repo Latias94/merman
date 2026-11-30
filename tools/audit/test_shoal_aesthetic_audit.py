@@ -359,17 +359,44 @@ class AuditTest(unittest.TestCase):
                 self.assertEqual(coverage["stadium_height"]["evaluated"], 1)
                 self.assertEqual(coverage["stadium_proportion"]["evaluated"], 1)
 
+    def test_unmarked_vertical_stadiums_are_audited(self):
+        for shape in (
+            '<rect width="80" height="100" rx="40" ry="40"/>',
+            '<rect width="80" height="100" rx="56" ry="40"/>',
+            '<path d="M0 40 A40 40 0 0 1 80 40 V60 A40 40 0 0 1 0 60 Z"/>',
+        ):
+            with self.subTest(shape=shape):
+                report = self.audit(f'<g class="node" id="capsule">{shape}</g>')
+                issues = {i["code"]: i["measurements"] for i in report["issues"]}
+                self.assertEqual(issues, {
+                    "STADIUM_PROPORTION": {"width": 80.0, "height": 100.0},
+                    "OVERSIZED_STADIUM": {"height": 100.0},
+                })
+                coverage = report["coverage"]["A07"]["checks"]
+                self.assertEqual(coverage["stadium_height"]["evaluated"], 1)
+                self.assertEqual(coverage["stadium_proportion"]["evaluated"], 1)
+
     def test_standalone_stadiums_exclude_other_rounded_bodies(self):
         for shape in (
             '<rect width="160" height="100" rx="6"/>',
+            '<rect width="80" height="100" rx="40" ry="50"/>',
             '<rect width="100" height="100" rx="50"/>',
             '<ellipse rx="80" ry="50"/>',
+            '<path d="M0 50 A50 50 0 0 1 100 50 A50 50 0 0 1 0 50 Z"/>',
             '<path d="M0 0 H60 A50 50 0 0 1 60 100 H0 Z"/>',
             '<path d="M0 0 H60 L110 50 L60 100 H0 L-50 50 Z"/>',
         ):
             with self.subTest(shape=shape):
                 report = self.audit(f'<g class="node">{shape}</g>')
                 self.assertEqual(report["coverage"]["A07"]["status"], "not_applicable")
+
+    def test_stadium_inference_is_limited_to_stadium_diagram_families(self):
+        node = '<g class="node"><rect width="80" height="100" rx="40"/></g>'
+        for diagram, applies in (("flowchart-v2", True), ("block", True), ("usecase", False)):
+            with self.subTest(diagram=diagram):
+                report = self.audit(node, f'aria-roledescription="{diagram}"')
+                proportion = report["coverage"]["A07"]["checks"]["stadium_proportion"]
+                self.assertEqual(proportion["evaluated"], int(applies))
 
     def test_style_paint_and_both_ends_of_thick_marker_range(self):
         for width in (6, 7, 30, 31):
@@ -502,6 +529,46 @@ class AuditTest(unittest.TestCase):
                                      ("OPEN_ROUGH_OUTLINE", ["body", "stroke"], {"subpath": subpath, "gap": 20.0}))
                     coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
                     self.assertEqual(coverage["evaluated"], 1 if classes == "outer-path" else 2)
+
+    def test_rough_unbacked_offset_outline_passes_each_report_a_gap(self):
+        passes = ("M0 0 H100 V50 H0", "M-1 1 H101 V49 H-1")
+        for strokes, gaps in ((passes, (50.0, 48.0)), (passes[::-1], (48.0, 50.0))):
+            with self.subTest(strokes=strokes):
+                report = self.audit('<g class="node" data-look="handDrawn" id="body">'
+                                    f'<path class="outer-path" id="stroke" d="{" ".join(strokes)}" '
+                                    'stroke="black" fill="none"/></g>')
+                self.assertEqual(
+                    [(i["code"], i["elements"], i["measurements"]) for i in report["issues"]],
+                    [("OPEN_ROUGH_OUTLINE", ["body", "stroke"], {"subpath": index, "gap": gap})
+                     for index, gap in enumerate(gaps, 1)])
+                coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+                self.assertEqual((coverage["evaluated"], coverage["skipped"]), (2, 0))
+
+    def test_rough_unbacked_interior_strokes_do_not_replace_the_outline(self):
+        report = self.audit('<g class="node" data-look="handDrawn">'
+                            '<path class="outer-path" stroke="black" fill="none" '
+                            'd="M0 0 H100 V50 H0 Z M1 1 H99 V49 H1 M0 0 L100 50"/></g>')
+        self.assertEqual(report["issues"], [])
+        coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+        self.assertEqual((coverage["evaluated"], coverage["skipped"]), (1, 2))
+
+    def test_rough_unbacked_outline_fragments_cover_the_missing_seam(self):
+        for seam, gaps in (
+            ("M0 50 V0", []),
+            ("M0 25 V0 M0 25 V50", []),
+            ("M0 50 V26 M0 25 V0", []),
+            ("M0 50 Q-2 25 0 0", []),
+            ("M0 50 V45 M0 5 V0", [40.0]),
+            ("M0 50 V45 L10 25 L0 5 V0", [50.0]),
+        ):
+            with self.subTest(seam=seam):
+                report = self.audit('<g class="node" data-look="handDrawn">'
+                                    '<path class="outer-path" stroke="black" fill="none" '
+                                    f'd="M0 0 H100 V50 H0 {seam}"/></g>')
+                self.assertEqual([(i["code"], i["measurements"]) for i in report["issues"]],
+                                 [("OPEN_ROUGH_OUTLINE", {"subpath": 1, "gap": gap}) for gap in gaps])
+                coverage = report["coverage"]["A10"]["checks"]["outline_closure"]
+                self.assertEqual(coverage["evaluated"], 1)
 
     def test_rough_untyped_open_rim_attaches_to_the_closed_outline(self):
         report = self.audit('<g class="node" data-look="handDrawn">'
