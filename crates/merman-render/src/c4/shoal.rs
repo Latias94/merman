@@ -23,7 +23,9 @@ use kurbo::{Insets, Shape, Vec2};
 use merman_layout_shoal::{WidthPolicy, card_grid};
 use merman_model::families::c4::{C4DiagramModel, C4LayoutConfig, C4RowPreferences};
 use merman_render_core::graph_layout::shoal::{Placement, project_input, project_output};
-use merman_render_core::rough_svg::{constrained_rough_edge_with_geometry, operation_randomness};
+use merman_render_core::rough_svg::{
+    constrained_rough_edge_with_geometry, element_randomness, operation_randomness,
+};
 use merman_render_graph::c4::{
     C4RoutedBoundaryTitle, C4RoutedGeometry, C4RoutedRelation, CLASSIC_SHAFT_OUTLINE_WIDTH,
 };
@@ -536,11 +538,12 @@ pub(crate) fn layout_c4_shoal(
             &mut paint_scratch,
         )?;
         let rough = if let Some(randomness) = &sketch {
+            let randomness = element_randomness(randomness, "c4.relation", id);
             let (d, geometry) = constrained_rough_edge_with_geometry(
                 &painted.path.d,
                 painted.markers,
                 execution.work_meter_ref(),
-                randomness,
+                &randomness,
             )?;
             let ink = geometry.bounding_box();
             painted.path.d = d;

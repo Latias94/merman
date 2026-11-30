@@ -642,3 +642,45 @@ fn shoal_repeated_shapes_have_distinct_reproducible_rough_paths() {
         );
     }
 }
+
+#[cfg(all(feature = "diagram-c4", feature = "layout-shoal"))]
+#[test]
+fn shoal_c4_equal_shafts_take_distinct_reproducible_rough_strokes() {
+    use kurbo::{BezPath, PathEl};
+
+    let source = r#"---
+config: {layout: shoal, look: handDrawn, handDrawnSeed: 73}
+---
+C4Context
+System(AA, "Same")
+System(BB, "Same")
+System(CC, "Same")
+System(DD, "Same")
+Rel(AA, BB, "")
+Rel(CC, DD, "")
+"#;
+    let svg = render_svg("c4-rough-shafts", source);
+    assert_eq!(svg, render_svg("c4-rough-shafts", source));
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let curves: Vec<_> = document
+        .descendants()
+        .filter(|node| node.attribute("data-et") == Some("edge"))
+        .map(|node| {
+            let path = BezPath::from_svg(node.attribute("d").unwrap()).unwrap();
+            let mut curves = path.elements().windows(2).filter_map(|pair| {
+                if let [PathEl::MoveTo(start), PathEl::CurveTo(a, b, end)] = pair {
+                    Some((end.x - start.x, [a.y - start.y, b.y - start.y]))
+                } else {
+                    None
+                }
+            });
+            assert_eq!(curves.clone().count(), 2);
+            curves.next().unwrap()
+        })
+        .collect();
+    let [(first_length, first), (second_length, second)] = curves.as_slice() else {
+        panic!("expected two C4 relation shafts");
+    };
+    assert!((first_length - second_length).abs() < 0.01);
+    assert!(first.iter().zip(second).any(|(a, b)| (a - b).abs() > 0.01));
+}
