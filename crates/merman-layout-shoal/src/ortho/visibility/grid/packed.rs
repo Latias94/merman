@@ -265,6 +265,7 @@ impl Grid {
                 if crossings > cap {
                     // Terminal runs can add crossings to this scope. They cannot
                     // remove a crossing between the already merged static runs.
+                    work.finish()?;
                     self.crossing_cache = CrossingCache::ExceedsCap;
                     return Ok(());
                 }

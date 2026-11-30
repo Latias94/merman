@@ -703,6 +703,25 @@ fn blocker_faces_can_improve_a_clear_shortcut_over_another_track() {
 }
 
 #[test]
+fn an_uncontested_guide_detour_does_not_build_the_blocker_grid() {
+    let guides = [rect(40.0, -4.0, 20.0, 8.0)];
+    let blockers = [rect(35.0, 10.0, 30.0, 8.0)];
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut router = OrthoRouter::with_blockers(&guides, &blockers, 2.0, 4_096, &mut work).unwrap();
+    let request = OrthoRequest {
+        start_side: Some(Side::Right),
+        end_side: Some(Side::Left),
+        bounds: Some(rect(-10.0, -20.0, 120.0, 40.0)),
+        ..request((0.0, 0.0), (100.0, 0.0))
+    };
+    let path = draw(&mut router, request).unwrap();
+    assert_clear(&path, request, &[guides[0], blockers[0]], 1.0);
+    assert!(path.len() > 2);
+    assert!(router.visibility[1].corridors.is_none());
+}
+
+#[test]
 fn a_capped_guide_grid_does_not_build_the_larger_blocker_grid() {
     let guides = [rect(10.0, -4.0, 4.0, 8.0)];
     let blockers = [rect(40.0, 10.0, 10.0, 10.0)];

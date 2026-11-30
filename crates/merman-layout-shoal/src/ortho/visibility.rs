@@ -249,6 +249,33 @@ impl Obstacles {
         self.seeds.is_some()
     }
 
+    pub(super) fn has_blocker_near(
+        &self,
+        start: Point,
+        end: Point,
+        slack: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let area = Bounds::between(start, end).pad(slack);
+        for wall in self.blockers() {
+            work.visit(1)?;
+            if wall.x[0] <= area.x[1]
+                && area.x[0] <= wall.x[1]
+                && wall.y[0] <= area.y[1]
+                && area.y[0] <= wall.y[1]
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn blockers(&self) -> &[Bounds] {
+        self.seeds
+            .as_ref()
+            .map_or(&[], |seeds| &seeds.by_role[seeds.guide_count..])
+    }
+
     pub(super) fn corridors(&self, work: &mut Work<'_>) -> LayoutResult<Vec<OrthoSegment>> {
         let walls = self.rects.items();
         let guides = self
@@ -263,13 +290,9 @@ impl Obstacles {
         corridors: &[OrthoSegment],
         work: &mut Work<'_>,
     ) -> LayoutResult<Vec<OrthoSegment>> {
-        let blockers = self
-            .seeds
-            .as_ref()
-            .map_or(&[][..], |seeds| &seeds.by_role[seeds.guide_count..]);
         // A blocker contributes its real faces. Midlines are a structural guide policy.
         // All original corridors were already clipped against both roles.
-        let mut combined = sweep::corridors(blockers, self.rects.items(), false, work)?;
+        let mut combined = sweep::corridors(self.blockers(), self.rects.items(), false, work)?;
         work.charge(corridors.len())?;
         combined
             .try_reserve(corridors.len())

@@ -294,14 +294,7 @@ impl Trails {
         work: &mut Work<'_>,
     ) -> LayoutResult<f64> {
         let axis = axis_id(leg.axis);
-        let parallel = &self.lines[axis];
-        work.visit(parallel.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
-        let occupied = if self.spacing > 0.0 {
-            let first = parallel.partition_point(|line| line.fixed < leg.fixed - self.spacing);
-            &parallel[first..]
-        } else {
-            find(parallel, leg.fixed).map_or(&[][..], |row| &parallel[row..row + 1])
-        };
+        let occupied = self.parallel_candidates(leg, work)?;
         let crossing = &self.lines[1 - axis];
         work.visit(crossing.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
         let include_min = include_start == Some(leg.min);
@@ -316,14 +309,45 @@ impl Trails {
             order.is_lt() || (order.is_eq() && include_max)
         });
         work.visit(crossing.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
-        self.price(leg, occupied, &crossing[..end], work)
+        let parallel_cost = self.parallel_cost(leg, occupied, work)?;
+        add_crossings(leg, parallel_cost, &crossing[..end], work)
     }
 
-    fn price(
+    pub(in crate::ortho) fn overlaps_route(
+        &self,
+        path: &[RoutePoint],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        if self.is_empty() {
+            return Ok(false);
+        }
+        for pair in path.windows(2) {
+            work.visit(1)?;
+            let Some(leg) = OrthoSegment::between(pair[0], pair[1]) else {
+                continue;
+            };
+            if self.parallel_cost(leg, self.parallel_candidates(leg, work)?, work)? > 0.0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn parallel_candidates(&self, leg: OrthoSegment, work: &mut Work<'_>) -> LayoutResult<&[Line]> {
+        let lines = &self.lines[axis_id(leg.axis)];
+        work.visit(lines.len().checked_ilog2().unwrap_or(0) as usize + 1)?;
+        Ok(if self.spacing > 0.0 {
+            let first = lines.partition_point(|line| line.fixed < leg.fixed - self.spacing);
+            &lines[first..]
+        } else {
+            find(lines, leg.fixed).map_or(&[][..], |row| &lines[row..row + 1])
+        })
+    }
+
+    fn parallel_cost(
         &self,
         leg: OrthoSegment,
         parallel: &[Line],
-        crossing: &[Line],
         work: &mut Work<'_>,
     ) -> LayoutResult<f64> {
         let mut cost = 0.0;
@@ -337,7 +361,7 @@ impl Trails {
             }
             cost = line.add_overlap(leg, cost, work)?;
         }
-        add_crossings(leg, cost, crossing, work)
+        Ok(cost)
     }
 
     pub(in crate::ortho) fn is_empty(&self) -> bool {

@@ -117,6 +117,7 @@ impl Goal {
 pub(super) struct Quick {
     via: Option<RoutePoint>,
     pub(super) cost: f64,
+    pub(super) contested: bool,
 }
 
 impl Quick {
@@ -163,16 +164,20 @@ pub(super) fn quick(
             + turn(request.start_side.map(Side::axis), Some(first_axis))
             + turn(Some(first_axis), Some(last_axis))
             + turn(Some(last_axis), request.end_side.map(Side::axis));
+        let mut contested = false;
         for (p, q) in [(a, first_end), (last_start, b)]
             .into_iter()
             .take(1 + usize::from(via.is_some()))
         {
             let leg = OrthoSegment::from_points(p, q).expect("nonzero orthogonal shortcut");
-            cost += trails.cost(leg, None, work)?;
+            let trail_cost = trails.cost(leg, None, work)?;
+            contested |= trail_cost > 0.0;
+            cost += trail_cost;
         }
         if cost.is_finite() && best.as_ref().is_none_or(|old| cost < old.cost) {
             best = Some(Quick {
                 cost,
+                contested,
                 via: via.map(|p| RoutePoint::new(p.x, p.y, first_axis)),
             });
         }

@@ -353,7 +353,21 @@ impl OrthoRouter {
         let ray_count = self.offset_rays(&mut rays, [start, end], bounds, work)?;
         let all_faces = self.obstacles.has_blockers();
         let mut best = None;
+        let quick_contested = quick.as_ref().is_some_and(|path| path.contested);
+        let mut contested = quick_contested;
         for index in 0..1 + usize::from(all_faces) {
+            if index != 0
+                && cutoff.is_finite()
+                && (!contested
+                    || !self.obstacles.has_blocker_near(
+                        start,
+                        end,
+                        (cutoff - lower_bound) / 2.0,
+                        work,
+                    )?)
+            {
+                break;
+            }
             if self.visibility[index].corridors.is_none() {
                 let corridors = if index == 0 {
                     self.obstacles.corridors(work)?
@@ -402,6 +416,22 @@ impl OrthoRouter {
             )? {
                 if cost <= lower_bound {
                     return Ok(Some(path));
+                }
+                if index == 0 && all_faces {
+                    // Look for a local track alternative. A shortcut forced to go all the
+                    // way to the frame can still benefit from an interior blocker face.
+                    let turns = path
+                        .get(1..path.len().saturating_sub(1))
+                        .unwrap_or_default();
+                    let uses_frame = if quick_contested {
+                        work.visit(turns.len())?;
+                        turns
+                            .iter()
+                            .any(|point| bounds.x.contains(&point.x) || bounds.y.contains(&point.y))
+                    } else {
+                        false
+                    };
+                    contested = uses_frame || self.trails.overlaps_route(&path, work)?;
                 }
                 best = Some(path);
                 cutoff = cost;
