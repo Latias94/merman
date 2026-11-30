@@ -504,6 +504,99 @@ fn cynefin_base_dark_mode_infers_readable_ink_and_preserves_authored_colors() {
 }
 
 #[test]
+fn cynefin_base_dark_ink_follows_the_painted_surfaces() {
+    let source = r#"---
+config:
+  theme: base
+  themeVariables:
+    darkMode: true
+    background: '#1e1e1e'
+---
+cynefin-beta
+title Cynefin
+complex
+"Probe"
+confusion
+"First"
+"Second"
+"Third"
+"Fourth"
+clear --> complex : "Transition"
+"#;
+    let (_, svg) = parse_layout_and_render(source, &LayoutOptions::default());
+    let stylesheet = cynefin_stylesheet(&svg);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let text = |value| {
+        doc.descendants()
+            .find(|node| node.has_tag_name("text") && node.text() == Some(value))
+            .unwrap_or_else(|| panic!("missing label {value}"))
+    };
+    let parse_color = |paint: &str| {
+        let [r, g, b, a] = merman_model::css_color::parse(paint)
+            .unwrap()
+            .rgba
+            .to_rgba8();
+        Color::rgba(r, g, b, a)
+    };
+    let composite = |shape: roxmltree::Node<'_, '_>, background| {
+        let opacity: f64 = shape.attribute("fill-opacity").unwrap().parse().unwrap();
+        parse_color(shape.attribute("fill").unwrap()).composite(background, opacity)
+    };
+    let assert_readable = |label: roxmltree::Node<'_, '_>, background| {
+        let selector = format!(".{}", label.attribute("class").unwrap());
+        let rule = cynefin_rule_body(&stylesheet, "cynefin-test", &selector);
+        let fill = label
+            .attribute("style")
+            .unwrap_or(rule)
+            .split(';')
+            .find_map(|declaration| declaration.strip_prefix("fill:"))
+            .unwrap();
+        let ratio = parse_color(fill)
+            .composite(background, 1.0)
+            .contrast(background);
+        assert!(
+            ratio >= 4.5,
+            "{}: {fill} over {background} has contrast {ratio}",
+            label.text().unwrap()
+        );
+    };
+    let canvas = parse_color("#1e1e1e");
+    let domains: Vec<_> = doc
+        .descendants()
+        .filter(|node| node.attribute("class") == Some("cynefinDomain"))
+        .map(|node| composite(node, canvas))
+        .collect();
+    let confusion = doc
+        .descendants()
+        .find(|node| node.attribute("class") == Some("cynefinConfusion"))
+        .unwrap();
+    assert_readable(text("Cynefin"), canvas);
+    for (index, domain) in ["Complex", "Complicated", "Chaotic", "Clear"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_readable(text(domain), domains[index]);
+        let center = composite(confusion, domains[index]);
+        assert_readable(text("Confusion"), center);
+        assert_readable(text("Disorder"), center);
+        for (item, backdrop) in [("First", center), ("+1 more", domains[index])] {
+            let label = text(item);
+            assert_readable(
+                label,
+                composite(label.prev_sibling_element().unwrap(), backdrop),
+            );
+        }
+    }
+    let item = text("Probe");
+    assert_readable(
+        item,
+        composite(item.prev_sibling_element().unwrap(), domains[0]),
+    );
+    assert_readable(text("Emergent Practices"), domains[0]);
+    assert_readable(text("Transition"), composite(confusion, domains[1]));
+}
+
+#[test]
 fn cynefin_font_binding_retains_json_types_and_ignored_role_declarations() {
     for (value, direct, annotation, title, item_px) in [
         (serde_json::json!(24), "24px", "23px", "26px", 24.0),

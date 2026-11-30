@@ -3,6 +3,8 @@ use merman_model::presentation::PresentationConfig;
 use merman_render_core::{mermaid_style::font_family_css, svg_css::PreparedCommonCss};
 use merman_theme_contract::v2::{Color, FamilyTheme};
 
+use super::{CynefinDiagramLayout, CynefinTheme};
+
 #[derive(Debug)]
 pub(crate) struct CynefinNativeStyle {
     domain_accents: [String; 5],
@@ -47,27 +49,41 @@ pub(crate) enum CynefinTextRole {
     Title,
 }
 
+impl CynefinTextRole {
+    fn uses_label_color(self) -> bool {
+        matches!(self, Self::DomainLabel | Self::Title)
+    }
+}
+
 /// Style shared by Cynefin layout measurement and SVG emission.
 #[derive(Debug)]
 pub struct CynefinStyle {
     common_css: PreparedCommonCss,
-    colors: super::CynefinTheme,
+    colors: CynefinTheme,
+    dark_ink: Option<CynefinBaseDarkInk>,
 }
 
 impl CynefinStyle {
     pub(crate) fn resolve(config: &PresentationConfig, native: Option<&FamilyTheme>) -> Self {
         let values = config.as_value();
         let mut colors = super::cynefin_theme(values);
+        let dark_ink = native
+            .is_none()
+            .then(|| CynefinBaseDarkInk::resolve(&colors, config))
+            .flatten();
         let common_css = match native {
             Some(theme) => Self::apply_native(&mut colors, theme, config),
             None => {
-                repair_base_dark_ink(&mut colors, config);
                 let font_family = merman_render_core::config::config_font_family_css(values);
                 // Match layout measurement and both stylesheet font declarations.
                 PreparedCommonCss::new(values, Some(&font_family))
             }
         };
-        Self { common_css, colors }
+        Self {
+            common_css,
+            colors,
+            dark_ink,
+        }
     }
 
     fn apply_native(
@@ -181,89 +197,168 @@ impl CynefinStyle {
     pub(crate) fn colors(&self) -> &super::CynefinTheme {
         &self.colors
     }
+
+    pub(super) fn text_fill(&self, role: CynefinTextRole) -> &str {
+        if let Some(fill) = self
+            .dark_ink
+            .as_ref()
+            .and_then(|ink| ink.rule_fills[role as usize])
+        {
+            fill
+        } else if role.uses_label_color() {
+            &self.colors.label_color
+        } else {
+            &self.colors.text_color
+        }
+    }
+
+    pub(super) fn text_fill_override(
+        &self,
+        role: CynefinTextRole,
+        layout: &CynefinDiagramLayout,
+        at: (f64, f64),
+        card: Option<(&str, f64)>,
+    ) -> Option<&'static str> {
+        let ink = self.dark_ink.as_ref()?;
+        // Only inferred ink can receive a local override of its stylesheet rule.
+        let original = if role.uses_label_color() {
+            ink.label
+        } else {
+            ink.text
+        }?;
+        let default = ink.rule_fills[role as usize]
+            .and_then(parse_color)
+            .unwrap_or(original);
+        let card = card.and_then(|(fill, opacity)| parse_color(fill).map(|color| (color, opacity)));
+        let surfaces = ink.surfaces_at(layout, at).map(|surface| {
+            card.map_or(surface, |(fill, opacity)| fill.composite(surface, opacity))
+        });
+        repair_ink(default, surfaces)
+    }
 }
 
-fn repair_base_dark_ink(colors: &mut super::CynefinTheme, config: &PresentationConfig) {
-    let values = config.as_value();
-    let variables = &values["themeVariables"];
-    // The generated base dark-mode variables lighten the text while keeping the light palette.
-    if values["theme"].as_str() != Some("base") || variables["darkMode"].as_bool() != Some(true) {
-        return;
+#[derive(Debug)]
+struct CynefinBaseDarkInk {
+    canvas: Color,
+    domains: [Color; 4],
+    center: [Color; 4],
+    label: Option<Color>,
+    text: Option<Color>,
+    rule_fills: [Option<&'static str>; 5],
+}
+
+impl CynefinBaseDarkInk {
+    fn resolve(colors: &CynefinTheme, config: &PresentationConfig) -> Option<Self> {
+        let values = config.as_value();
+        let variables = &values["themeVariables"];
+        // The generated base dark-mode variables lighten the ink while retaining the pastel fills.
+        if values["theme"].as_str() != Some("base") || variables["darkMode"].as_bool() != Some(true)
+        {
+            return None;
+        }
+        let inferred = |ink, local, root| {
+            if config.explicit_config_owns_path(local) || config.explicit_config_owns_path(root) {
+                None
+            } else {
+                parse_color(ink)
+            }
+        };
+        let label = inferred(
+            &colors.label_color,
+            "themeVariables.cynefin.labelColor",
+            "themeVariables.primaryTextColor",
+        );
+        let text = inferred(
+            &colors.text_color,
+            "themeVariables.cynefin.textColor",
+            "themeVariables.textColor",
+        );
+        if label.is_none() && text.is_none() {
+            return None;
+        }
+        let canvas = variables["background"]
+            .as_str()
+            .and_then(parse_color)
+            .filter(|color| color.channels()[3] == u8::MAX)?;
+        let [Some(complex), Some(complicated), Some(chaotic), Some(clear)] =
+            super::QUADRANT_DOMAINS.map(|domain| parse_color(super::domain_fill(colors, domain)))
+        else {
+            return None;
+        };
+        let fills = [complex, complicated, chaotic, clear];
+        let confusion = parse_color(&colors.confusion_bg)?;
+        let domains = fills.map(|fill| fill.composite(canvas, super::DOMAIN_OPACITY));
+        let center = domains.map(|domain| confusion.composite(domain, super::CONFUSION_OPACITY));
+        let cards = fills
+            .into_iter()
+            .zip(domains)
+            .map(|(fill, domain)| fill.composite(domain, super::ITEM_OPACITY))
+            .chain(center.map(|surface| confusion.composite(surface, super::ITEM_OPACITY)));
+        let mut rule_fills = [None; 5];
+        rule_fills[CynefinTextRole::DomainLabel as usize] =
+            label.and_then(|ink| repair_ink(ink, domains.into_iter()));
+        rule_fills[CynefinTextRole::Subtitle as usize] =
+            text.and_then(|ink| repair_ink(ink, domains.into_iter()));
+        rule_fills[CynefinTextRole::Item as usize] = text.and_then(|ink| repair_ink(ink, cards));
+        rule_fills[CynefinTextRole::TransitionLabel as usize] =
+            text.and_then(|ink| repair_ink(ink, domains.into_iter().chain(center)));
+        rule_fills[CynefinTextRole::Title as usize] =
+            label.and_then(|ink| repair_ink(ink, std::iter::once(canvas)));
+        Some(Self {
+            canvas,
+            domains,
+            center,
+            label,
+            text,
+            rule_fills,
+        })
     }
-    let parse = |paint: &str| {
-        let [r, g, b, a] = merman_model::css_color::parse(paint)?.rgba.to_rgba8();
-        Some(Color::rgba(r, g, b, a))
-    };
-    let Some(canvas) = variables["background"]
-        .as_str()
-        .and_then(parse)
-        .filter(|color| color.channels()[3] == u8::MAX)
-    else {
-        return;
-    };
-    let fills = [
-        &colors.clear_bg,
-        &colors.complicated_bg,
-        &colors.complex_bg,
-        &colors.chaotic_bg,
-        &colors.confusion_bg,
-    ]
-    .map(|fill| parse(fill));
-    let [
-        Some(clear),
-        Some(complicated),
-        Some(complex),
-        Some(chaotic),
-        Some(confusion),
-    ] = fills
-    else {
-        return;
-    };
-    let backdrops =
-        std::iter::once(canvas).chain([clear, complicated, complex, chaotic].into_iter().flat_map(
-            |fill| {
-                let domain = fill.composite(canvas, super::DOMAIN_OPACITY);
-                let center = confusion.composite(domain, super::CONFUSION_OPACITY);
-                [
-                    domain,
-                    center,
-                    fill.composite(domain, super::ITEM_OPACITY),
-                    confusion.composite(center, super::ITEM_OPACITY),
-                    confusion.composite(center, super::OVERFLOW_OPACITY),
-                ]
-            },
-        ));
+
+    fn surfaces_at(
+        &self,
+        layout: &CynefinDiagramLayout,
+        (x, y): (f64, f64),
+    ) -> impl Iterator<Item = Color> + Clone {
+        let inside = (0.0..=layout.width).contains(&x) && (0.0..=layout.height).contains(&y);
+        let (cx, cy) = (layout.width / 2.0, layout.height / 2.0);
+        let in_center = ((x - cx) / (layout.width * super::CONFUSION_RADIUS_FRACTION))
+            .hypot((y - cy) / (layout.height * super::CONFUSION_RADIUS_FRACTION))
+            <= 1.0;
+        let quadrants = if in_center { self.center } else { self.domains };
+        quadrants
+            .into_iter()
+            .enumerate()
+            .filter_map(move |(index, surface)| {
+                let column = if index % 2 == 0 { x <= cx } else { x >= cx };
+                let row = if index < 2 { y <= cy } else { y >= cy };
+                (inside && column && row).then_some(surface)
+            })
+            .chain((!inside).then_some(self.canvas))
+    }
+}
+
+fn parse_color(paint: &str) -> Option<Color> {
+    let [r, g, b, a] = merman_model::css_color::parse(paint)?.rgba.to_rgba8();
+    Some(Color::rgba(r, g, b, a))
+}
+
+fn repair_ink(ink: Color, backdrops: impl Iterator<Item = Color> + Clone) -> Option<&'static str> {
     let min_contrast = |ink: Color| {
         backdrops
             .clone()
             .map(|surface| ink.composite(surface, 1.0).contrast(surface))
             .fold(f64::INFINITY, f64::min)
     };
-    for (ink, local_path, root_path) in [
-        (
-            &mut colors.label_color,
-            "themeVariables.cynefin.labelColor",
-            "themeVariables.primaryTextColor",
-        ),
-        (
-            &mut colors.text_color,
-            "themeVariables.cynefin.textColor",
-            "themeVariables.textColor",
-        ),
-    ] {
-        if config.explicit_config_owns_path(local_path)
-            || config.explicit_config_owns_path(root_path)
-        {
-            continue;
-        }
-        if parse(ink).is_some_and(|color| min_contrast(color) < 4.5)
-            && let Some(replacement) = [Color::rgb(15, 23, 42), Color::rgb(255, 255, 255)]
-                .into_iter()
-                .find(|&color| min_contrast(color) >= 4.5)
-        {
-            *ink = replacement.to_string();
-        }
+    if min_contrast(ink) >= 4.5 {
+        return None;
     }
+    [
+        (Color::rgb(15, 23, 42), "#0F172A"),
+        (Color::rgb(255, 255, 255), "#FFFFFF"),
+        (Color::rgb(0, 0, 0), "#000000"),
+    ]
+    .into_iter()
+    .find_map(|(color, hex)| (min_contrast(color) >= 4.5).then_some(hex))
 }
 
 #[cfg(test)]
