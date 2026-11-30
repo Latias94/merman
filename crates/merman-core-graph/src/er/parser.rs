@@ -157,15 +157,24 @@ pub enum ErSyntaxDiagnostic {
 
 type ParseResult<T> = std::result::Result<T, ErFailure>;
 
-pub(super) fn parse(
-    events: impl Iterator<Item = ErLexicalEvent>,
+pub(super) fn parse<I: Iterator<Item = ErLexicalEvent>>(
+    mut events: I,
     control: &OperationControl,
+    finish_lexing: impl FnOnce(&mut I) -> OperationControlResult<()>,
 ) -> OperationControlResult<ErParsedActions> {
-    let mut parser = Parser::new(events, control);
-    let outcome = parser.document();
+    control.checkpoint()?;
+    let outcome = {
+        let mut parser = Parser::new(&mut events, control);
+        parser.document().map(|actions| (parser.arena, actions))
+    };
+    // A grammar error still owes the lexer its suffix checkpoints. The first
+    // parser diagnostic is provisional until the same lexer finishes.
+    if !matches!(outcome, Err(ErFailure::Cancelled(_))) {
+        finish_lexing(&mut events)?;
+    }
     control.checkpoint()?;
     match outcome {
-        Ok(actions) => Ok(Ok((parser.arena, actions))),
+        Ok(parsed) => Ok(Ok(parsed)),
         Err(ErFailure::Syntax(error)) => Ok(Err(error)),
         Err(ErFailure::Cancelled(error)) => Err(error),
     }
