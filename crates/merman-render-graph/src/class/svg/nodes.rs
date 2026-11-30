@@ -796,17 +796,25 @@ fn render_class_node_id<O: SvgOutput>(
             opacity_style: &binding.opacity_style,
         },
     )?;
+    let hand_drawn_seed = if ctx.uses_canonical_routes && settings.look == "handDrawn" {
+        ctx.emit.work_meter.charge_emit_work(node.id.len())?;
+        merman_render_core::rough_svg::element_randomness(
+            ctx.hand_drawn_seed,
+            "class.node",
+            &node.id,
+        )
+    } else {
+        ctx.hand_drawn_seed.clone()
+    };
     let basic_container = render_class_node_basic_container(
         ClassNodeRenderState {
             out,
             content_bounds,
         },
-        node,
         n,
         position,
         &ClassNodeBasicContainerContext {
             work_meter: ctx.emit.work_meter,
-            diagram_id: ctx.diagram_id,
             node_fill_style_attr: node_style,
             node_stroke_style_attr: node_style,
             node_fill,
@@ -819,7 +827,7 @@ fn render_class_node_id<O: SvgOutput>(
             compact_rough: ctx.uses_canonical_routes,
             look: settings.look.as_str(),
             radius: native.map(|style| style.radius),
-            hand_drawn_seed: ctx.hand_drawn_seed.clone(),
+            hand_drawn_seed,
             timing: ctx.timing,
         },
     );

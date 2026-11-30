@@ -255,10 +255,15 @@ pub(in crate::svg) fn render_flowchart_cluster_pass(
         prepared_nodes: ctx.prepared_nodes,
         parent: &ctx.parent,
     };
+    let randomness = ctx.rough_shape_randomness(
+        "flow.cluster",
+        &cluster.id,
+        merman_model::OperationPhase::Emit,
+    )?;
     let shape = FlowchartClusterShape {
         terminal,
         work_meter: ctx.work_meter,
-        randomness: &ctx.hand_drawn_seed,
+        randomness: randomness.as_ref().unwrap_or(&ctx.hand_drawn_seed),
     };
     let title = FlowchartClusterTitle {
         layout: cluster,

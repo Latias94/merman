@@ -5,7 +5,9 @@ use crate::{DiagramFamilyId, Result};
 use merman_model::families::requirement::RequirementDiagramModel;
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::{
-    Bounds, rough_svg::constrained_rough_edge_path, svg_bounds::svg_path_bounds_from_d,
+    Bounds,
+    rough_svg::{constrained_rough_edge_path, element_randomness},
+    svg_bounds::svg_path_bounds_from_d,
 };
 use merman_render_core::{root_svg, text::TextMeasurer};
 use merman_render_graph::requirement as graph;
@@ -28,11 +30,13 @@ fn paint_canonical_edge(
     let style = edge_style.map_or(RouteStyle::Curved, RouteStyle::from_theme);
     let geometry = routes.paint(edge, Vec2::ZERO, stroke_outset, style, work_meter)?;
     let (d, shaft) = if hand_drawn || edge_style == Some(EdgeStyle::Sketch) {
+        work_meter.charge_emit_work(edge.id.len())?;
+        let randomness = element_randomness(randomness, "requirement.edge", &edge.id);
         let d = constrained_rough_edge_path(
             &geometry.path.d,
             geometry.markers,
             work_meter,
-            randomness,
+            &randomness,
         )?;
         work_meter.charge(d.len())?;
         let bounds = svg_path_bounds_from_d(&d).ok_or_else(|| crate::Error::InvalidModel {

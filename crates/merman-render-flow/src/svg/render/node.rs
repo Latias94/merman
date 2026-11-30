@@ -264,8 +264,15 @@ pub fn render_flowchart_node(
     } else {
         ""
     };
+    let randomness =
+        ctx.rough_shape_randomness("flow.node", node_id, merman_model::OperationPhase::Emit)?;
     let common = FlowchartNodeRenderCommon {
-        geometry: prepare_node_geometry(ctx, node_id, &resolved)?,
+        geometry: prepare_node_geometry(
+            ctx,
+            node_id,
+            &resolved,
+            randomness.as_ref().unwrap_or(&ctx.hand_drawn_seed),
+        )?,
 
         label_emission: &label_emission,
         style,
@@ -336,6 +343,7 @@ fn prepare_node_geometry<'a>(
     ctx: &'a FlowchartRenderCtx<'a>,
     node_id: &'a str,
     resolved: &helpers::ResolvedNodeRenderInfo<'a>,
+    randomness: &'a roughr::core::RoughRandomness,
 ) -> merman_render_core::Result<FlowchartNodeGeometry<'a>> {
     let layout_node = ctx.layout_nodes_by_id.get(node_id).ok_or_else(|| {
         merman_render_core::Error::InvalidModel {
@@ -367,7 +375,7 @@ fn prepare_node_geometry<'a>(
         native_corner_radius: selection.native_radius.map(f64::from),
         source_corner_radii: selection.source_radii,
         configured_corner_radius: selection.configured_radius,
-        hand_drawn_seed: &ctx.hand_drawn_seed,
+        hand_drawn_seed: randomness,
         work_meter: ctx.work_meter,
         source_text_style: prepared.source_text_style.as_ref(),
     })
@@ -386,7 +394,7 @@ pub fn advance_rough_geometry(
     let Some(resolved) = helpers::resolve_node_render_info(ctx, node_id) else {
         return Ok(());
     };
-    let geometry = prepare_node_geometry(ctx, node_id, &resolved)?;
+    let geometry = prepare_node_geometry(ctx, node_id, &resolved, &ctx.hand_drawn_seed)?;
     let mut label = FlowchartNodeLabelState {
         text: if resolved.label_text_is_node_id {
             node_id

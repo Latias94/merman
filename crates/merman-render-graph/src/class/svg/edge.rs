@@ -481,11 +481,16 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             #[cfg(feature = "layout-shoal")]
             if let (Some(routes), Some(geometry)) = (ctx.canonical_routes, &canonical) {
                 ctx.work_meter.charge(d.len().max(1))?;
+                let randomness = merman_render_core::rough_svg::element_randomness(
+                    &ctx.hand_drawn_seed,
+                    "class.edge",
+                    (edge_index as u64).to_le_bytes(),
+                );
                 break 'rough Some((routes.rough_stroke)(
                     d,
                     geometry.markers,
                     ctx.work_meter,
-                    &ctx.hand_drawn_seed,
+                    &randomness,
                 )?);
             }
             if sketch {

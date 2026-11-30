@@ -99,6 +99,10 @@ Keep one public Shoal IR, `WorkControl`, DDLT verifier, and `route_paint` contra
 
 ## Implementation notes
 
+- Shoal hand-drawn geometry derives a seeded RoughJS stream from the diagram seed and the
+  shape or edge occurrence. Repeated shapes get independent strokes, and a node measured for
+  viewport bounds uses the same identity as its emitted outline. Compatibility renderers retain
+  Mermaid's original seeded and shared fallback streams.
 - Shoal's built-in deterministic text route for Class, State, and ER uses calibrated proportional
   widths and a bold adjustment. The operation records the selected profile and honors explicit
   host and custom measurement routes. These families let positive-size Shoal HTML viewports paint

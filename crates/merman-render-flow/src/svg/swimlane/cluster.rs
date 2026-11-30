@@ -72,6 +72,8 @@ pub(in crate::svg) fn render_swimlane_cluster(
     } else {
         None
     };
+    let randomness =
+        ctx.rough_shape_randomness("flow.lane", cluster_id, merman_model::OperationPhase::Emit)?;
     write_swimlane_cluster_with_label_ink(
         out,
         SwimlaneClusterSvg {
@@ -90,7 +92,7 @@ pub(in crate::svg) fn render_swimlane_cluster(
             shape: FlowchartClusterShape {
                 terminal,
                 work_meter: ctx.work_meter,
-                randomness: &ctx.hand_drawn_seed,
+                randomness: randomness.as_ref().unwrap_or(&ctx.hand_drawn_seed),
             },
             translation: kurbo::Vec2::new(ctx.tx, ctx.ty),
             group_origin: kurbo::Point::new(origin_x, origin_y),

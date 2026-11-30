@@ -845,7 +845,12 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
                     &mut paint_scratch,
                 )?;
                 if let Some(randomness) = &sketch {
-                    shaft.sketch(checkpoints.work_meter, randomness)?;
+                    let randomness = merman_render_core::rough_svg::element_randomness(
+                        randomness,
+                        "architecture.edge",
+                        (edge_idx as u64).to_le_bytes(),
+                    );
+                    shaft.sketch(checkpoints.work_meter, &randomness)?;
                 }
                 let (lhs, rhs) = shaft.arrows(&arrow_points);
                 let label = shaft.label(shoal.geometry, edge_idx);

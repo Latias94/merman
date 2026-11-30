@@ -2,11 +2,12 @@ use super::*;
 use kurbo::{Rect, Vec2};
 use merman_model::OperationPhase;
 use merman_render_core::{
-    mermaid_style::visit_parsed_style_declarations, resources::ResourceLimitPhase,
-    rough_svg::constrained_rough_edge_path, svg_bounds::svg_path_bounds_from_d,
+    mermaid_style::visit_parsed_style_declarations,
+    resources::ResourceLimitPhase,
+    rough_svg::{constrained_rough_edge_path, element_randomness},
+    svg_bounds::svg_path_bounds_from_d,
 };
 use merman_render_graph::usecase::UsecasePaintedEdge;
-use roughr::core::{RoughJsSeed, RoughMathRandom, RoughRandomness};
 use serde_json::Value;
 
 fn stroke_width(source_style: &str, default_width: f64) -> f64 {
@@ -32,20 +33,21 @@ pub(super) fn prepare_edges(
     };
     let measured = prepared.prepared.measured();
     let style = measured.canonical_route_style(config);
-    let randomness = prepared.prepared.rough_edge_seed().map(|seed| {
-        let randomness = options.rough_randomness(seed, "usecase-edge");
-        let seed = randomness.seed().number();
-        if seed == 0.0 {
-            randomness
-        } else {
-            RoughRandomness::new(RoughJsSeed::new(0.0), RoughMathRandom::new(seed.to_bits()))
-        }
-    });
+    let randomness = prepared
+        .prepared
+        .rough_edge_seed()
+        .map(|seed| options.rough_randomness(seed, "usecase-edge"));
     let meter = options.work_meter();
     meter.charge(measured.edges.len())?;
     let mut painted = Vec::with_capacity(measured.edges.len());
     let mut path_bytes = 0usize;
-    for (edge, plan) in prepared.layout().edges.iter().zip(&measured.edges) {
+    for (index, (edge, plan)) in prepared
+        .layout()
+        .edges
+        .iter()
+        .zip(&measured.edges)
+        .enumerate()
+    {
         options.checkpoint_emit()?;
         let width = stroke_width(&plan.source_style, measured.connector_width());
         let stroke_radius = width / 2.0;
@@ -53,8 +55,14 @@ pub(super) fn prepare_edges(
         let geometry = routes.paint(edge, Vec2::ZERO, stroke_radius, style, meter)?;
         let (path, path_bounds) = if let Some(randomness) = &randomness {
             meter.charge(geometry.path.d.len())?;
-            let path =
-                constrained_rough_edge_path(&geometry.path.d, geometry.markers, meter, randomness)?;
+            let randomness =
+                element_randomness(randomness, "usecase.edge", (index as u64).to_le_bytes());
+            let path = constrained_rough_edge_path(
+                &geometry.path.d,
+                geometry.markers,
+                meter,
+                &randomness,
+            )?;
             let bounds = svg_path_bounds_from_d(&path).ok_or_else(|| Error::InvalidModel {
                 message: format!("Usecase edge {} has no hand-drawn path bounds", edge.id),
             })?;

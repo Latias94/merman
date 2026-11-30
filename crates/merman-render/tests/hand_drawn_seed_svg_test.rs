@@ -540,3 +540,105 @@ fn requirement_svg_hand_drawn_seed_controls_visible_rough_paths() {
         ],
     );
 }
+
+#[cfg(all(
+    feature = "layout-shoal",
+    feature = "diagram-block",
+    feature = "diagram-c4",
+    feature = "diagram-class",
+    feature = "diagram-flowchart",
+    feature = "diagram-state",
+    feature = "diagram-usecase",
+))]
+#[test]
+fn shoal_repeated_shapes_have_distinct_reproducible_rough_paths() {
+    let cases = [
+        (
+            "flowchart",
+            "flowchart LR\nAA[Same]\nBB[Same]\n",
+            "AA",
+            "BB",
+        ),
+        (
+            "state",
+            "stateDiagram-v2\nstate \"Same\" as AA\nstate \"Same\" as BB\n",
+            "AA",
+            "BB",
+        ),
+        (
+            "class",
+            "classDiagram\nclass AA[\"Same\"]\nclass BB[\"Same\"]\n",
+            "AA",
+            "BB",
+        ),
+        (
+            "c4",
+            "C4Context\nSystem(AA, \"Same\")\nSystem(BB, \"Same\")\n",
+            "AA",
+            "BB",
+        ),
+        (
+            "usecase",
+            "usecase-beta\nAA(\"Same\")\nBB(\"Same\")\n",
+            "AA",
+            "BB",
+        ),
+        (
+            "block",
+            "block-beta\ncolumns 2\nAA[\"Same\"] BB[\"Same\"]\n",
+            "AA",
+            "BB",
+        ),
+    ];
+    for (family, body, a, b) in cases {
+        let source = |seed| {
+            format!(
+                "---\nconfig: {{layout: shoal, look: handDrawn, handDrawnSeed: {seed}, htmlLabels: false}}\n---\n{body}"
+            )
+        };
+        let svg = render_svg(family, &source(73));
+        assert_eq!(
+            svg,
+            render_svg(family, &source(73)),
+            "{family} changed between renders"
+        );
+        let paths = |svg: &str, id: &str| {
+            let document = roxmltree::Document::parse(svg).unwrap();
+            let node = document
+                .descendants()
+                .find(|node| {
+                    node.has_tag_name("g")
+                        && (node.attribute("data-id") == Some(id)
+                            || node.attribute("data-usecase-id") == Some(id)
+                            || family == "class"
+                                && node.attribute("id").is_some_and(|value| {
+                                    value == format!("{family}-{id}")
+                                        || value.starts_with(&format!("{family}-classId-{id}-"))
+                                }))
+                })
+                .unwrap_or_else(|| panic!("{family} did not emit shape {id}: {svg}"));
+            let paths: Vec<_> = node
+                .descendants()
+                .filter(|n| n.has_tag_name("path"))
+                .filter_map(|n| n.attribute("d"))
+                .filter(|d| d.contains('C'))
+                .map(str::to_owned)
+                .collect();
+            assert!(
+                !paths.is_empty(),
+                "{family} did not emit rough geometry for {id}"
+            );
+            paths
+        };
+        assert_ne!(
+            paths(&svg, a),
+            paths(&svg, b),
+            "{family} reused one local path"
+        );
+        assert_ne!(
+            paths(&svg, a),
+            paths(&render_svg(family, &source(74)), a),
+            "{family} ignored the seed"
+        );
+    }
+}

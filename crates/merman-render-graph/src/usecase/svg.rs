@@ -1108,7 +1108,9 @@ pub fn render_usecase_diagram_svg_model(
                     (tab_width, tab_height),
                     &plan.source_style,
                     #[cfg(feature = "layout-shoal")]
-                    sketch_shapes.as_ref(),
+                    sketch_shapes
+                        .as_ref()
+                        .map(|sketch| (sketch, node.id.as_str())),
                     #[cfg(feature = "layout-shoal")]
                     Vec2::ZERO,
                 )?;
@@ -1126,7 +1128,9 @@ pub fn render_usecase_diagram_svg_model(
             (node.width, height - body_inset),
             &plan.source_style,
             #[cfg(feature = "layout-shoal")]
-            sketch_shapes.as_ref(),
+            sketch_shapes
+                .as_ref()
+                .map(|sketch| (sketch, node.id.as_str())),
             #[cfg(feature = "layout-shoal")]
             Vec2::ZERO,
         )?;

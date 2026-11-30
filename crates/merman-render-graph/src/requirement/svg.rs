@@ -29,7 +29,7 @@ use merman_render_core::{
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::{
     LayoutEdge,
-    rough_svg::{controlled, ops_to_compact_svg_path_d},
+    rough_svg::{controlled, element_randomness, ops_to_compact_svg_path_d},
     svg_output::cutout,
 };
 #[cfg(feature = "layout-layered")]
@@ -1365,11 +1365,16 @@ pub fn render_requirement_diagram_svg_model(
         let divider_y = rendered_node.divider_y_offset.map(|offset| y + offset);
         #[cfg(feature = "layout-shoal")]
         let drawn_box = if uses_canonical_routes && look == "handDrawn" {
+            let randomness = element_randomness(
+                hand_drawn_seed,
+                "requirement.node",
+                (source_ordinal as u64).to_le_bytes(),
+            );
             let (outline, divider) = shoal_hand_drawn_box(
                 [x, y, x + n.width, y + n.height],
                 divider_y,
                 options.work_meter,
-                hand_drawn_seed,
+                &randomness,
             )?;
             options.work_meter.charge_emit_work(outline.len())?;
             let bounds = svg_path_bounds_from_d(&outline).ok_or_else(|| Error::InvalidModel {

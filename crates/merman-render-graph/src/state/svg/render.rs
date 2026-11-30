@@ -975,7 +975,7 @@ fn render_state_root(
     let _g_clusters = detail_guard(timing, &mut details.clusters);
     out.push_str(r#"<g class="clusters">"#);
     if let Some(root_id) = root {
-        render_state_cluster(out, ctx, root_id, origin_x, origin_y, pass);
+        render_state_cluster(out, ctx, root_id, origin_x, origin_y, pass)?;
         out.checkpoint()?;
     }
 
@@ -1007,7 +1007,7 @@ fn render_state_root(
         if !ctx.uses_flat_routes() && state_insertion_context(ctx, cluster_id) != root {
             continue;
         }
-        render_state_cluster(out, ctx, cluster_id, origin_x, origin_y, pass);
+        render_state_cluster(out, ctx, cluster_id, origin_x, origin_y, pass)?;
         out.checkpoint()?;
     }
 
@@ -1235,7 +1235,7 @@ fn render_state_root(
 }
 
 fn state_hand_drawn_rect_paths(
-    ctx: &StateRenderCtx<'_>,
+    rough: &super::roughjs::StateRoughGeometry<'_>,
     x: f64,
     y: f64,
     width: f64,
@@ -1252,7 +1252,8 @@ fn state_hand_drawn_rect_paths(
         x,
         y + height,
     );
-    ctx.rough_closed_path(&path, stroke_width as f32, stroke_dasharray)
+    rough
+        .rough_closed_path(&path, stroke_width as f32, stroke_dasharray)
         .unwrap_or_else(|| (path.clone(), path))
 }
 
@@ -1321,9 +1322,9 @@ fn render_state_cluster(
     origin_x: f64,
     origin_y: f64,
     pass: StateRenderPass,
-) {
+) -> Result<()> {
     let Some(cluster) = ctx.layout_clusters_by_id.get(cluster_id).copied() else {
-        return;
+        return Ok(());
     };
 
     let data_look = state_data_look(ctx);
@@ -1336,7 +1337,7 @@ fn render_state_cluster(
         .map(|n| n.shape.as_str())
         .unwrap_or("");
     if shape == "divider" && pass == StateRenderPass::Foreground {
-        return;
+        return Ok(());
     }
 
     let class = ctx
@@ -1444,8 +1445,9 @@ fn render_state_cluster(
                 ctx.diagram_id,
             );
             let stroke_width = compatibility.terminal_stroke_width_value(surface);
+            let rough = ctx.rough_geometry("state.cluster.divider", cluster_id)?;
             let (fill_d, stroke_d) = state_hand_drawn_rect_paths(
-                ctx,
+                &rough,
                 x,
                 y,
                 cluster.width.max(1.0),
@@ -1467,7 +1469,7 @@ fn render_state_cluster(
                 fmt(stroke_width),
                 escape_attr(&stroke_style),
             );
-            return;
+            return Ok(());
         }
         let _ = write!(
             out,
@@ -1480,7 +1482,7 @@ fn render_state_cluster(
             fmt(cluster.height.max(1.0)),
             escape_attr(data_look),
         );
-        return;
+        return Ok(());
     }
 
     let title = ctx
@@ -1566,8 +1568,9 @@ fn render_state_cluster(
             ctx.diagram_id,
         );
         let header_stroke_width = compatibility.terminal_stroke_width_value(header_surface);
+        let rough = ctx.rough_geometry("state.cluster.header", cluster_id)?;
         let (outer_fill_d, outer_stroke_d) = state_hand_drawn_rect_paths(
-            ctx,
+            &rough,
             x,
             y,
             cluster.width.max(1.0),
@@ -1575,8 +1578,9 @@ fn render_state_cluster(
             header_stroke_width,
             "0 0",
         );
+        let rough = ctx.rough_geometry("state.cluster.body", cluster_id)?;
         let (inner_fill_d, inner_stroke_d) = state_hand_drawn_rect_paths(
-            ctx,
+            &rough,
             x,
             inner_y,
             cluster.width.max(1.0),
@@ -1660,7 +1664,7 @@ fn render_state_cluster(
     if pass == StateRenderPass::Depth {
         out.push_str(&inner_shape);
         out.push_str("</g>");
-        return;
+        return Ok(());
     }
 
     if ctx.html_labels {
@@ -1700,4 +1704,5 @@ fn render_state_cluster(
     }
     out.push_str(&inner_shape);
     out.push_str("</g>");
+    Ok(())
 }

@@ -11,8 +11,8 @@ use merman_render_core::{
     resources::OperationWorkMeter,
     root_svg,
     rough_svg::{
-        closed_path_d_from_points, constrained_rough_edge_path, operation_randomness,
-        paths::roughjs_paths_for_svg_path,
+        closed_path_d_from_points, constrained_rough_edge_path, element_randomness,
+        operation_randomness, paths::roughjs_paths_for_svg_path,
     },
     svg_bounds::{svg_emitted_bounds_from_svg, svg_path_bounds_from_d},
     svg_css::{SvgId as SvgDiagramId, available_local_svg_id, write_mermaid_base_css_root_rule},
@@ -1150,7 +1150,15 @@ pub fn render_block_diagram_svg_model_with_theme(
                 },
                 |route| route.markers,
             );
-            let d = constrained_rough_edge_path(d, markers, options.work_meter, &hand_drawn_seed)?;
+            let element = options.shoal.then(|| {
+                element_randomness(
+                    &hand_drawn_seed,
+                    "block.edge",
+                    (edge_index as u64).to_le_bytes(),
+                )
+            });
+            let randomness = element.as_ref().unwrap_or(&hand_drawn_seed);
+            let d = constrained_rough_edge_path(d, markers, options.work_meter, randomness)?;
             options.work_meter.charge(d.len())?;
             if let Some(b) = svg_path_bounds_from_d(&d) {
                 let rough_bounds = Rect::new(b.min_x, b.min_y, b.max_x, b.max_y);

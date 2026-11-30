@@ -759,11 +759,7 @@ pub fn render_er_diagram_svg_model(
     let entity_measurement = er_render_settings.entity_measurement;
     let hand_drawn_seed = options.rough_randomness;
     #[cfg(feature = "layout-shoal")]
-    let hand_drawn =
-        (uses_canonical_routes && data_look == "handDrawn").then_some(hand_drawn::HandDrawn {
-            work_meter: options.work_meter,
-            randomness: hand_drawn_seed,
-        });
+    let hand_drawn = uses_canonical_routes && data_look == "handDrawn";
     let insert_title_top_margin = er_render_settings.insert_title_top_margin;
     let geometry = ErSvgGeometry::prepare(
         layout,
@@ -1120,10 +1116,17 @@ pub fn render_er_diagram_svg_model(
             let (original_d, shifted) = 'path: {
                 #[cfg(feature = "layout-shoal")]
                 if let Some(paint) = canonical_routes {
+                    let randomness = (hand_drawn || sketch).then(|| {
+                        merman_render_core::rough_svg::element_randomness(
+                            hand_drawn_seed,
+                            "er.edge",
+                            (edge_index as u64).to_le_bytes(),
+                        )
+                    });
                     let painted = paint(
                         e,
                         kurbo::Vec2::new(translate_x, translate_y),
-                        hand_drawn_seed,
+                        randomness.as_ref().unwrap_or(hand_drawn_seed),
                         &mut paint_scratch,
                     )?;
                     content_bounds.min_x = content_bounds.min_x.min(painted.bounds.x0);
@@ -1694,7 +1697,20 @@ pub fn render_er_diagram_svg_model(
         let node_rect = kurbo::Rect::new(ox, oy, ox + w, oy + h);
         let radius = native.map_or(0.0, |style| style.radius);
         #[cfg(feature = "layout-shoal")]
-        let outline = hand_drawn
+        let randomness = hand_drawn.then(|| {
+            merman_render_core::rough_svg::element_randomness(
+                hand_drawn_seed,
+                "er.entity",
+                (ordinal as u64).to_le_bytes(),
+            )
+        });
+        #[cfg(feature = "layout-shoal")]
+        let drawing = randomness.as_ref().map(|randomness| hand_drawn::HandDrawn {
+            work_meter: options.work_meter,
+            randomness,
+        });
+        #[cfg(feature = "layout-shoal")]
+        let outline = drawing
             .as_ref()
             .map(|draw| draw.outline(node_rect, radius))
             .transpose()?;
@@ -1998,7 +2014,7 @@ pub fn render_er_diagram_svg_model(
                 opacity_css("stroke-opacity"),
             );
             #[cfg(feature = "layout-shoal")]
-            if let (Some(draw), Some(outline)) = (&hand_drawn, &outline) {
+            if let (Some(draw), Some(outline)) = (&drawing, &outline) {
                 let outline_class = if native.is_some() {
                     "er-native-outline"
                 } else {

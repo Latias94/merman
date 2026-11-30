@@ -1,14 +1,16 @@
 //! State shape geometry for Mermaid parity and Shoal.
 
 use merman_model::OperationPhase;
+use merman_render_core::resources::OperationWorkMeter;
 use roughr::core::{OpSet, OpType, RoughRandomness};
 #[cfg(feature = "layout-shoal")]
 use roughr::core::{Options, OptionsBuilder};
 use roughr::{PathParser, PathSegment};
+use std::borrow::Cow;
 
 use merman_render_core::rough_svg::{
-    RoughRectSpec, closed_path_d_from_points, mermaid_arc_points, ops_to_svg_path_d,
-    roughjs_circle_path_d, roughjs_paths_for_rect,
+    RoughRectSpec, closed_path_d_from_points, element_randomness, mermaid_arc_points,
+    ops_to_svg_path_d, roughjs_circle_path_d, roughjs_paths_for_rect,
 };
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::rough_svg::{
@@ -26,9 +28,38 @@ impl StateRenderCtx<'_> {
         self.uses_canonical_routes() && self.style_plan.compatibility().is_hand_drawn()
     }
 
+    pub(super) fn rough_geometry(
+        &self,
+        domain: &str,
+        id: &str,
+    ) -> merman_render_core::Result<StateRoughGeometry<'_>> {
+        let shoal = self.uses_shoal_hand_drawn();
+        let randomness = if shoal {
+            self.work_meter.charge_emit_work(id.len())?;
+            Cow::Owned(element_randomness(&self.hand_drawn_seed, domain, id))
+        } else {
+            Cow::Borrowed(&self.hand_drawn_seed)
+        };
+        Ok(StateRoughGeometry {
+            randomness,
+            work_meter: self.work_meter,
+            #[cfg(feature = "layout-shoal")]
+            shoal,
+        })
+    }
+}
+
+pub(super) struct StateRoughGeometry<'a> {
+    pub(super) randomness: Cow<'a, RoughRandomness>,
+    work_meter: &'a OperationWorkMeter,
+    #[cfg(feature = "layout-shoal")]
+    shoal: bool,
+}
+
+impl StateRoughGeometry<'_> {
     pub(super) fn rough_start_circle_path(&self, diameter: f64) -> Option<String> {
         #[cfg(feature = "layout-shoal")]
-        if self.uses_shoal_hand_drawn() {
+        if self.shoal {
             let radius = diameter / 2.0;
             let mut path = format!("M{radius} 0");
             for end in [(0.0, radius), (-radius, 0.0), (0.0, -radius), (radius, 0.0)] {
@@ -36,14 +67,14 @@ impl StateRenderCtx<'_> {
             }
 
             // One contour shares its four cardinal contacts with the routed circle.
-            return roughjs_closed_outline(&path, 0.5, self.work_meter, &self.hand_drawn_seed);
+            return roughjs_closed_outline(&path, 0.5, self.work_meter, &self.randomness);
         }
-        roughjs_circle_path_d(diameter, &self.hand_drawn_seed)
+        roughjs_circle_path_d(diameter, &self.randomness)
     }
 
     pub(super) fn rough_fork_join_paths(&self, w: f64, h: f64) -> Option<(String, String)> {
         #[cfg(feature = "layout-shoal")]
-        if self.uses_shoal_hand_drawn() {
+        if self.shoal {
             return self.rough_terminal_paths(&mermaid_rounded_rect_path_data(w, h, 0.0));
         }
         self.rough_leaf_rect_paths(w, h)
@@ -52,7 +83,7 @@ impl StateRenderCtx<'_> {
     pub(super) fn rough_choice_paths(&self, w: f64, h: f64) -> Option<(String, String)> {
         let path = mermaid_choice_diamond_path_data(w, h);
         #[cfg(feature = "layout-shoal")]
-        if self.uses_shoal_hand_drawn() {
+        if self.shoal {
             return self.rough_terminal_paths(&path);
         }
         self.rough_closed_path(&path, 1.3, "0 0")
@@ -60,13 +91,13 @@ impl StateRenderCtx<'_> {
 
     #[cfg(feature = "layout-shoal")]
     fn rough_terminal_paths(&self, path: &str) -> Option<(String, String)> {
-        let outline = roughjs_closed_outline(path, 1.1, self.work_meter, &self.hand_drawn_seed)?;
+        let outline = roughjs_closed_outline(path, 1.1, self.work_meter, &self.randomness)?;
         Some((outline.clone(), outline))
     }
 
     pub(super) fn rough_leaf_rect_paths(&self, w: f64, h: f64) -> Option<(String, String)> {
         #[cfg(feature = "layout-shoal")]
-        if self.uses_shoal_hand_drawn() {
+        if self.shoal {
             return self.shoal_rough_shape_paths(&mermaid_rounded_rect_path_data(w, h, 0.0));
         }
         roughjs_paths_for_rect(RoughRectSpec {
@@ -77,7 +108,7 @@ impl StateRenderCtx<'_> {
             stroke_width: 1.3,
             work_meter: self.work_meter,
             phase: OperationPhase::Emit,
-            randomness: &self.hand_drawn_seed,
+            randomness: &self.randomness,
         })
     }
 
@@ -88,14 +119,14 @@ impl StateRenderCtx<'_> {
         radius: f64,
     ) -> Option<(String, String)> {
         #[cfg(feature = "layout-shoal")]
-        if self.uses_shoal_hand_drawn() {
+        if self.shoal {
             return self.shoal_rough_shape_paths(&shoal_rounded_rect_path_data(w, h, radius));
         }
         mermaid_rough_paths_for_svg_path(
             &mermaid_rounded_rect_path_data(w, h, radius),
             1.3,
             "0 0",
-            &self.hand_drawn_seed,
+            &self.randomness,
         )
     }
 
@@ -106,20 +137,15 @@ impl StateRenderCtx<'_> {
         stroke_dasharray: &str,
     ) -> Option<(String, String)> {
         #[cfg(feature = "layout-shoal")]
-        if self.uses_shoal_hand_drawn() {
+        if self.shoal {
             return self.shoal_rough_shape_paths(path);
         }
-        mermaid_rough_paths_for_svg_path(
-            path,
-            stroke_width,
-            stroke_dasharray,
-            &self.hand_drawn_seed,
-        )
+        mermaid_rough_paths_for_svg_path(path, stroke_width, stroke_dasharray, &self.randomness)
     }
 
     #[cfg(feature = "layout-shoal")]
     fn shoal_rough_shape_paths(&self, path: &str) -> Option<(String, String)> {
-        let mut options = shoal_hand_drawn_options(&self.hand_drawn_seed)?;
+        let mut options = shoal_hand_drawn_options(&self.randomness)?;
         // These shapes have one closed contour. Preserve its joins and perturb the curves.
         options.preserve_vertices = Some(true);
         let (fill, stroke) =

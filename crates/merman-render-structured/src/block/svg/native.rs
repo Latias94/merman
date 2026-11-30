@@ -2,13 +2,13 @@ use std::fmt::Write as _;
 
 use kurbo::{Affine, BezPath, Circle, Ellipse, Rect, Shape};
 use merman_theme_contract::v2::{Elevation, MarkerStyle};
-use roughr::core::{OpType, Options, OptionsBuilder, RoughJsSeed};
+use roughr::core::{OpType, Options, OptionsBuilder};
 use roughr::work::{WorkControl, WorkError};
 
 use merman_render_core::{
     Result,
     number_format::canonical_number as fmt,
-    rough_svg::{RoughRandomness, controlled, ops_to_svg_path_d},
+    rough_svg::{RoughRandomness, controlled, element_randomness, ops_to_svg_path_d},
     svg_css::SvgId,
     svg_edge_parity::markers::{self, BaseEdgeMarkerKind},
     svg_output::SvgOutput,
@@ -185,23 +185,9 @@ pub(super) fn hand_drawn_shape_path(
         options.work_meter,
         merman_model::OperationPhase::Emit,
         |control| {
-            // RoughJS restarts its numeric stream per shape, so mix in the stable node ID.
             control.charge(geometry.id.len())?;
-            let seed = randomness
-                .seed()
-                .number()
-                .to_bits()
-                .to_le_bytes()
-                .into_iter()
-                .chain(geometry.id.bytes())
-                .fold(0x811c_9dc5_u32, |hash, byte| {
-                    (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
-                });
             let mut rough_options = OptionsBuilder::default()
-                .randomness(RoughRandomness::new(
-                    RoughJsSeed::new(f64::from(seed.max(1))),
-                    randomness.math_random().clone(),
-                ))
+                .randomness(element_randomness(randomness, "block.node", &geometry.id))
                 .roughness(0.7)
                 .preserve_vertices(true)
                 .disable_multi_stroke(true)

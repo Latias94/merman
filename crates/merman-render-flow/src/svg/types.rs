@@ -285,6 +285,25 @@ pub struct FlowchartRenderCtx<'a> {
 }
 
 impl<'a> FlowchartRenderCtx<'a> {
+    pub(in crate::svg) fn rough_shape_randomness(
+        &self,
+        domain: &str,
+        id: &str,
+        phase: merman_model::OperationPhase,
+    ) -> merman_render_core::Result<Option<roughr::core::RoughRandomness>> {
+        if self.layout.route_contract.is_canonical_axis() && self.compatibility.look.is_hand_drawn()
+        {
+            self.work_meter.charge_work(id.len(), phase)?;
+            Ok(Some(merman_render_core::rough_svg::element_randomness(
+                &self.hand_drawn_seed,
+                domain,
+                id,
+            )))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn layout_edge(&self, key: FlowchartEdgeKey) -> Option<FlowchartLayoutEdgeRef<'a>> {
         let slot = self.edge_slots.get(key)?.layout;
         (slot < self.layout.edge_owners.len())

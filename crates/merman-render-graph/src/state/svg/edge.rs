@@ -693,9 +693,20 @@ fn write_state_edge_path(
             }
             let origin = kurbo::Vec2::new(origin_x, origin_y);
             let outset = state_edge_stroke_outset(ctx);
-            let randomness = (sketch || state_effective_look(ctx) == "handDrawn")
-                .then_some(&ctx.hand_drawn_seed);
-            let geometry = paint(le, -origin, outset, randomness, &mut scratch.canonical)?;
+            let randomness = (sketch || state_effective_look(ctx) == "handDrawn").then(|| {
+                merman_render_core::rough_svg::element_randomness(
+                    &ctx.hand_drawn_seed,
+                    "state.edge",
+                    (ordinal as u64).to_le_bytes(),
+                )
+            });
+            let geometry = paint(
+                le,
+                -origin,
+                outset,
+                randomness.as_ref(),
+                &mut scratch.canonical,
+            )?;
             let bounds = state_canonical_edge_bounds(&geometry, outset);
             let d = geometry.rough_d.as_deref().unwrap_or(&geometry.d);
             let mut holes = ctx
