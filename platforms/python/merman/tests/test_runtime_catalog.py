@@ -1,5 +1,7 @@
+import importlib
 import json
 import unittest
+from unittest.mock import patch
 
 import merman
 from merman._binding_contract import CONSTRUCTOR_SERVICE_SPECS
@@ -150,6 +152,17 @@ class FakeEngine:
 
 
 class RuntimeCatalogTest(unittest.TestCase):
+    def test_package_import_checks_the_native_api_signatures(self):
+        from merman import merman_uniffi
+
+        checker = merman_uniffi._uniffi_check_api_checksums
+        try:
+            with patch.object(merman_uniffi, "_uniffi_check_api_checksums", wraps=checker) as check:
+                importlib.reload(merman)
+                check.assert_called_once_with(merman_uniffi._UniffiLib)
+        finally:
+            importlib.reload(merman)
+
     def test_accepts_current_catalog_with_one_atomic_read(self):
         catalog = valid_catalog()
         engine = FakeEngine(catalog)
