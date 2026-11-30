@@ -96,12 +96,12 @@ fn hints<'id>(
     let comparisons = previous.nodes.len().ilog2() as usize + 1;
     work.charge_adapter(work.checked_mul(nodes.len(), comparisons)?)?;
     work.charge_adapter(previous.groups.len())?;
-    let mut previous_groups = HashMap::with_capacity(previous.groups.len());
+    let mut previous_groups: HashMap<_, _> = work.try_hash_map(previous.groups.len())?;
     for (index, id) in previous.groups.iter().enumerate() {
         work.charge_adapter(id.len())?;
         previous_groups.insert(id.as_str(), index);
     }
-    let mut parents = Vec::with_capacity(groups.len());
+    let mut parents = work.try_vec_with_capacity(groups.len())?;
     for id in groups {
         work.charge_adapter(id.len())?;
         parents.push(previous_groups.get(id).copied());
@@ -109,7 +109,7 @@ fn hints<'id>(
     let matching = anchors
         .map(|anchors| anchors.matches(nodes.clone(), previous, work))
         .transpose()?;
-    let mut hints = Vec::with_capacity(nodes.len());
+    let mut hints = work.try_vec_with_capacity(nodes.len())?;
     for (index, (id, measured)) in nodes.zip(&graph.nodes).enumerate() {
         work.charge_adapter(id.len())?;
         let hint = previous.nodes.get(id).and_then(|node| {
@@ -168,7 +168,7 @@ fn frame<'id>(
     }
     let comparisons = node_ids.len().checked_ilog2().unwrap_or(0) as usize + 1;
     work.charge_adapter(work.checked_mul(node_ids.len(), comparisons)?)?;
-    let mut groups = Vec::with_capacity(group_ids.len());
+    let mut groups = work.try_vec_with_capacity(group_ids.len())?;
     for id in group_ids {
         work.charge_adapter(id.len())?;
         groups.push(id.to_owned());

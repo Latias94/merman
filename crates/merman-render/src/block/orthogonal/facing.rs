@@ -83,7 +83,12 @@ pub(super) fn place(
                 margin,
                 work,
             )?
-            .map(|(request, caption)| (request.solve(std::iter::empty()), caption))
+            .map(|(request, caption)| {
+                request
+                    .solve([&[], &[]], work)
+                    .map(|route| (route, caption))
+            })
+            .transpose()?
         } else {
             None
         };
@@ -296,10 +301,11 @@ impl Facing {
                         ends.reverse();
                         bounds.reverse();
                     }
-                    return Ok(Request::short_straight(
+                    return Request::short_straight(
                         placement, ends, bounds, walls, reserved, margin, work,
                     )?
-                    .map(|request| (request.solve(std::iter::empty()), None)));
+                    .map(|request| request.solve([&[], &[]], work).map(|route| (route, None)))
+                    .transpose();
                 }
                 continue;
             }
@@ -435,7 +441,7 @@ impl Facing {
                 ends,
                 label: caption.as_ref().map(|_| LabelPass(pass)),
             };
-            let route = request.solve(inner.into_iter());
+            let route = request.solve([&inner, &[]], work)?;
             work.charge_adapter(route.points.len())?;
             return Ok(Some((route, caption)));
         }

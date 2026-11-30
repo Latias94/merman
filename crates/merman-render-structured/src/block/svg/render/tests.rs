@@ -103,7 +103,8 @@ fn block_layout_edge_index_preserves_first_match_and_missing_behavior() {
         layout_edge("other"),
         layout_edge("duplicate"),
     ];
-    let index = BlockLayoutEdgeIndex::new(&edges);
+    let work = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+    let index = BlockLayoutEdgeIndex::new(&edges, &work).unwrap();
 
     assert!(std::ptr::eq(
         index.get("duplicate").expect("duplicate edge lookup"),

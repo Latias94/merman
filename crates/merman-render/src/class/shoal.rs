@@ -195,15 +195,22 @@ pub(crate) fn layout(
             stroke_dasharray: None,
         });
     }
+    let mut cluster_ids = work.try_vec_with_capacity(clusters.len())?;
+    cluster_ids.extend(clusters.iter().map(|group| group.id.clone()));
+    let mut edge_ids = work.try_vec_with_capacity(edges.len())?;
+    edge_ids.extend(edges.iter().map(|edge| edge.id.clone()));
+    let mut items = work.try_vec_with_capacity(nodes.len())?;
+    items.extend(
+        nodes
+            .iter()
+            .map(|node| ClassRenderItem::Node(node.id.clone())),
+    );
     let render_tree = ClassRenderTree {
         roots: vec![ClassRenderRoot {
             namespace_id: None,
-            cluster_ids: clusters.iter().map(|group| group.id.clone()).collect(),
-            edge_ids: edges.iter().map(|edge| edge.id.clone()).collect(),
-            items: nodes
-                .iter()
-                .map(|node| ClassRenderItem::Node(node.id.clone()))
-                .collect(),
+            cluster_ids,
+            edge_ids,
+            items,
         }],
         top: ClassRenderRootId(0),
     };

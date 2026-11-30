@@ -58,14 +58,18 @@ struct BlockLayoutEdgeIndex<'a> {
 }
 
 impl<'a> BlockLayoutEdgeIndex<'a> {
-    fn new(edges: &'a [LayoutEdge]) -> Self {
-        let mut by_id = std::collections::HashMap::with_capacity(edges.len());
+    fn new(edges: &'a [LayoutEdge], work: &OperationWorkMeter) -> Result<Self> {
+        work.charge_emit_work(edges.len())?;
+        let mut by_id = std::collections::HashMap::new();
+        by_id
+            .try_reserve(edges.len())
+            .map_err(|_| Error::LayoutAllocationFailed { backend: "block" })?;
         for edge in edges {
             // Preserve the renderer's historical `iter().find()` first-match behavior for
             // malformed layouts with duplicate edge ids.
             let _ = by_id.entry(edge.id.as_str()).or_insert(edge);
         }
-        Self { by_id }
+        Ok(Self { by_id })
     }
 
     fn get(&self, id: &str) -> Option<&'a LayoutEdge> {
@@ -382,7 +386,7 @@ pub fn render_block_diagram_svg_model_with_theme(
         .iter()
         .map(|geometry| (geometry.id.as_str(), geometry))
         .collect();
-    let layout_edges_by_id = BlockLayoutEdgeIndex::new(&layout.edges);
+    let layout_edges_by_id = BlockLayoutEdgeIndex::new(&layout.edges, options.work_meter)?;
     fn dom_id(diagram_id: SvgDiagramId<'_>, raw_id: &str) -> String {
         if diagram_id.semantic_str().is_empty() {
             raw_id.to_string()

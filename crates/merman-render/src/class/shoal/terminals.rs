@@ -47,11 +47,12 @@ pub(super) fn seat(
     {
         return Ok(Vec::new());
     }
-    work.charge_adapter(work.checked_add(
+    let fixed_capacity = work.checked_add(
         solved.nodes.len(),
         work.checked_mul(solved.groups.len(), 2)?,
-    )?)?;
-    let mut obstacles = Vec::new();
+    )?;
+    work.charge_adapter(fixed_capacity)?;
+    let mut obstacles = work.try_vec_with_capacity(fixed_capacity)?;
     obstacles.extend(solved.nodes.iter().map(|node| {
         Obstacle::Box(Rect::new(
             node.x,
@@ -74,7 +75,11 @@ pub(super) fn seat(
         }
     }
     for (index, (edge, spec)) in solved.edges.iter().zip(&graph.edges).enumerate() {
-        work.charge_adapter(work.checked_add(edge.points.len(), 5)?)?;
+        let capacity = work.checked_add(edge.points.len(), 5)?;
+        work.charge_adapter(capacity)?;
+        obstacles
+            .try_reserve(capacity)
+            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
         if let Some(label) = &edge.label {
             obstacles.push(Obstacle::Box(label_rect(label)));
         }
@@ -114,7 +119,7 @@ pub(super) fn seat(
     let mut seating = Seating {
         fixed,
         occupied: BoundsIndex::default(),
-        seats: vec![[TerminalSeat::default(); 2]; solved.edges.len()],
+        seats: work.try_filled(solved.edges.len(), [TerminalSeat::default(); 2])?,
         drawing,
         shaft_outset,
         check_crowding,

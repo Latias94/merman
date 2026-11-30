@@ -1646,7 +1646,11 @@ fn restoring_failed_routes_evicts_conflicts_without_stale_markers() {
             ends,
             label: None,
         }
-        .solve(anchors.into_iter())
+        .solve(
+            [&anchors, &[]],
+            &OperationLayoutWorkControl::new(Arc::clone(&meter)),
+        )
+        .unwrap()
     };
     let middle = make_route(1, 50.0);
     let next = make_route(2, 100.0);

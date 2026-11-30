@@ -173,12 +173,17 @@ pub(super) fn layout(
         edges: work.try_vec_with_capacity(edge_plans.len())?,
     };
     let mut endpoints: FxHashMap<_, _> = work.try_hash_map(plans.len())?;
-    let actors: HashMap<_, _> = model
+    let mut actors = HashMap::new();
+    for node in model
         .nodes
         .iter()
         .filter(|node| node.kind == UsecaseNodeKind::Actor)
-        .map(|node| (node.id.as_str(), node.actor_type))
-        .collect();
+    {
+        actors
+            .try_reserve(1)
+            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+        actors.insert(node.id.as_str(), node.actor_type);
+    }
     let mut profiles = work.try_vec_with_capacity(plans.len())?;
     let mut node_ids = work.try_vec_with_capacity(plans.len())?;
     let mut boundary_plans = work.try_vec_with_capacity(model.boundaries.len())?;
