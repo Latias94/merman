@@ -1,7 +1,7 @@
 //! Reuse the scoped crossings as adjacency masks. Terminal rays contribute a
 //! separate, small set of runs so unchanged masks keep their original indices.
 
-use super::{EventKind, Grid, GridBuild, Node};
+use super::{CrossingCache, EventKind, Grid, GridBuild, Node};
 use crate::model::{Axis, Point};
 use crate::ortho::{OrthoSegment, reset};
 use crate::work::{LayoutError, LayoutResult, Work};
@@ -241,7 +241,7 @@ impl Grid {
         scoped_horizontal <= RUN_LIMIT && self.scoped_lines.len() - scoped_horizontal <= RUN_LIMIT
     }
 
-    fn pack_scope(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
+    fn pack_scope(&mut self, cap: usize, work: &mut Work<'_>) -> LayoutResult<()> {
         let graph = &mut self.packed;
         let horizontal = horizontal_runs(&self.scoped_lines);
         reset(
@@ -252,6 +252,7 @@ impl Grid {
         )?;
         let mut active = RunMask::default();
         let lines = &self.scoped_lines[..horizontal];
+        let mut crossings = 0;
         for event in &self.scoped_events {
             work.visit(1)?;
             if event.kind == EventKind::Vertical {
@@ -259,7 +260,15 @@ impl Grid {
                 work.visit(2 * search_steps(horizontal))?;
                 let first = lines.partition_point(|h| h.fixed < line.min);
                 let end = lines.partition_point(|h| h.fixed <= line.max);
-                graph.scoped[event.line] = active.between(first, end);
+                let column = active.between(first, end);
+                crossings += column.count();
+                if crossings > cap {
+                    // Terminal runs can add crossings to this scope. They cannot
+                    // remove a crossing between the already merged static runs.
+                    self.crossing_cache = CrossingCache::ExceedsCap;
+                    return Ok(());
+                }
+                graph.scoped[event.line] = column;
             } else {
                 active.set(event.line, event.kind == EventKind::Start);
             }
@@ -293,7 +302,10 @@ impl Grid {
         work: &mut Work<'_>,
     ) -> LayoutResult<GridBuild> {
         if self.packed.scoped_horizontal.is_none() {
-            self.pack_scope(work)?;
+            self.pack_scope(cap, work)?;
+            if self.crossing_cache == CrossingCache::ExceedsCap {
+                return Ok(GridBuild::ExceedsCap);
+            }
         }
         let graph = &mut self.packed;
         let scoped_horizontal = graph.scoped_horizontal.expect("prepared scoped runs");
@@ -571,6 +583,7 @@ mod tests {
             build(&mut grid, cap - 1, &mut work).unwrap(),
             GridBuild::ExceedsCap
         );
+        assert!(grid.crossing_cache == CrossingCache::ExceedsCap);
         let expected = GridBuild::Ready([0, cap - 1]);
         for stop in [0, 2, 4, 6] {
             let mut control = StopAt(stop);
