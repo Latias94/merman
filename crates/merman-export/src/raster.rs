@@ -327,25 +327,21 @@ impl PreparedRaster {
             export_checkpoint(control)?;
             let (w, h) = (pixmap.width(), pixmap.height());
             let rgba = pixmap.data();
-            let mut rgb = vec![0u8; (w as usize) * (h as usize) * 3];
-            for (src, dst) in rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(rgb.as_chunks_mut::<3>().0.iter_mut())
-            {
+            // Preserve the per-pixel cancellation checkpoints from the staging pass.
+            for _ in rgba.as_chunks::<4>().0 {
                 export_checkpoint(control)?;
-                dst[0] = src[0];
-                dst[1] = src[1];
-                dst[2] = src[2];
             }
 
             let mut out = Vec::new();
             let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
             export_checkpoint(control)?;
-            let encoded = enc
-                .encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
-                .map_err(|_| ExportError::JpegEncode);
+            // The encoder drops alpha and uses the same three stored color bytes per pixel.
+            let encoded = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, rgba)
+                .ok_or(ExportError::JpegEncode)
+                .and_then(|frame| {
+                    enc.encode_image(&frame)
+                        .map_err(|_| ExportError::JpegEncode)
+                });
             export_checkpoint(control)?;
             encoded?;
             #[cfg(feature = "native-fonts")]
