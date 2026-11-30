@@ -181,6 +181,7 @@ fn candidates(
     let can_turn = allow_turn
         && max_width < turn_breakpoint
         && matches!(graph.direction, Direction::Right | Direction::Left);
+    let mut early_turned = None;
     if can_turn && graph.groups.is_empty() && graph.lane_order.is_empty() {
         let floor = flat::longitudinal_width_floor(graph, &wrapped, max_width, work)?;
         if floor > max_width {
@@ -189,27 +190,42 @@ fn candidates(
             let turned = Rc::new(turned);
             let mut vertical = wrapped;
             vertical.group_policy.inherit_crossed_direction = false;
-            // The authored axis cannot fit. Target width directly on the new cross axis.
-            // Preserving rank spacing keeps the original marker and caption runway budget.
-            vertical.spacing.node = tight.spacing.node;
+            let trial = WidthTrial {
+                options: vertical,
+                turned: true,
+                ..original
+            };
             match solve(Some(&turned), &vertical, None, expanded, work) {
-                Ok((drawing, editor_choice)) if drawing.width() < floor => {
-                    let trial = WidthTrial {
-                        options: vertical,
-                        turned: true,
-                        ..original
-                    };
+                Ok((drawing, editor_choice)) => {
                     let mut best = WidthSolution {
                         drawing,
                         trial,
                         editor_choice,
                     };
+                    if best.drawing.width() <= max_width {
+                        return Ok(best);
+                    }
+                    // Tighten only across the new axis, keeping the caption and marker runways.
+                    vertical.spacing.node = tight.spacing.node;
+                    let compact = WidthTrial {
+                        options: vertical,
+                        ..trial
+                    };
+                    try_narrower(
+                        &mut best,
+                        solve(Some(&turned), &vertical, None, expanded, work),
+                        compact,
+                    )?;
                     if fold_wide_ranks && best.drawing.width() > max_width {
+                        let trial = best.trial;
                         try_fold(&mut best, &turned, trial, expanded, max_width, detail, work)?;
                     }
-                    return Ok(best);
+                    if best.drawing.width() < floor {
+                        return Ok(best);
+                    }
+                    early_turned = Some((turned, best));
                 }
-                Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+                Err(LayoutError::InvalidInput(_)) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -245,6 +261,24 @@ fn candidates(
     };
     let compact_kept = try_narrower(&mut best, compact, compact_trial)?;
     if best.drawing.width() <= max_width {
+        return Ok(best);
+    }
+
+    if let Some((turned, candidate)) = early_turned {
+        if candidate.drawing.width() < best.drawing.width() {
+            best = candidate;
+        }
+        tight.group_policy.inherit_crossed_direction = false;
+        let trial = WidthTrial {
+            options: tight,
+            turned: true,
+            ..original
+        };
+        try_narrower(
+            &mut best,
+            solve(Some(&turned), &tight, None, expanded, work),
+            trial,
+        )?;
         return Ok(best);
     }
 
@@ -579,6 +613,49 @@ mod tests {
     use crate::{
         EdgeSpec, GroupSpec, NodeId, NodeSpec, RoutingStyle, Side, Size, WorkControl, WorkError,
     };
+
+    #[test]
+    fn an_early_turn_keeps_normal_node_spacing_when_the_new_axis_fits() {
+        let graph = Graph {
+            direction: Direction::Right,
+            nodes: (0..5)
+                .map(|id| {
+                    NodeSpec::new(
+                        Size {
+                            width: 100.0,
+                            height: 40.0,
+                        },
+                        id,
+                    )
+                })
+                .collect(),
+            edges: [(0, 1), (1, 2), (2, 3), (1, 4)]
+                .map(|(from, to)| EdgeSpec::new(NodeId(from).into(), NodeId(to).into()))
+                .into(),
+            ..Default::default()
+        };
+        let mut options = Options {
+            width_policy: WidthPolicy::FitWidth {
+                max_width: 350.0,
+                allow_turn: true,
+                turn_breakpoint: 500.0,
+                fold_wide_ranks: false,
+            },
+            ..Default::default()
+        };
+        options.spacing.node = 64.0;
+        let trial = candidates(
+            &graph,
+            &options,
+            &mut Expanded::default(),
+            LayoutDetail::Full,
+            &mut Work::new(&mut crate::NoopWorkControl),
+        )
+        .unwrap();
+        assert!(trial.trial.turned);
+        assert!(trial.drawing.width() <= 350.0);
+        assert_eq!(trial.trial.options.spacing.node, 64.0);
+    }
 
     #[test]
     fn a_width_turn_transposes_lane_minima_and_resolves_ports_below_the_shell() {

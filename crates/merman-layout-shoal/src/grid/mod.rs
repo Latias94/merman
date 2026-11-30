@@ -174,7 +174,8 @@ pub fn layout_with_group_port_anchors(
             &edges,
             hints.junctions,
             group_ports,
-            &placement.folded_junction_edges,
+            &hierarchy,
+            placement,
             work,
         )?;
         let junction_wires = route::draw(
@@ -211,10 +212,11 @@ fn folded_junction_ports(
     edges: &[ProjectedPorts],
     junctions: &[NodeId],
     group_ports: &[[Option<GroupPortAnchor>; 2]],
-    folded: &[usize],
+    hierarchy: &Hierarchy,
+    placement: &place::PlacedGrid,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Vec<ProjectedPorts>>> {
-    if folded.is_empty() {
+    if placement.folded_rows.is_empty() {
         return Ok(None);
     }
     work.charge(graph.nodes.len())?;
@@ -222,7 +224,9 @@ fn folded_junction_ports(
     for &NodeId(id) in junctions {
         work.visit(1)?;
         let item = id as usize;
-        if graph.nodes[item].size == Size::default() {
+        if graph.nodes[item].size == Size::default()
+            && placement.folded_rows.get(hierarchy.parent[item]) == Some(&true)
+        {
             peers[item] = Some([None; 2]);
         }
     }
@@ -252,14 +256,23 @@ fn folded_junction_ports(
             }
         }
     }
+    for &NodeId(id) in junctions {
+        work.visit(1)?;
+        let item = id as usize;
+        if !matches!(peers[item], Some([Some(left), Some(right)])
+            if placement.faces_follow_folded_rows(left, item, right))
+        {
+            peers[item] = None;
+        }
+    }
     let through = |item: usize| match peers.get(item).copied().flatten()? {
         [Some(left), Some(right)] if left != right => Some([left, right]),
         _ => None,
     };
-    let mut routed = None;
-    for &index in folded {
+    let mut routed: Option<Vec<ProjectedPorts>> = None;
+    // Resolve both contacts from the final rows, including edges skipped by placement traversal.
+    for (index, &(edge, sides)) in edges.iter().enumerate() {
         work.visit(1)?;
-        let (edge, sides) = edges[index];
         let folded_sides = std::array::from_fn(|end| {
             let side = sides[end];
             if through(edge.ends[end])
@@ -278,13 +291,15 @@ fn folded_junction_ports(
         if folded_sides == sides {
             continue;
         }
-        if routed.is_none() {
+        if let Some(copy) = &mut routed {
+            copy[index].1 = folded_sides;
+        } else {
             work.charge(edges.len())?;
             let mut copy = reserved(edges.len())?;
             copy.extend_from_slice(edges);
+            copy[index].1 = folded_sides;
             routed = Some(copy);
         }
-        routed.as_mut().unwrap()[index].1 = folded_sides;
     }
     Ok(routed)
 }

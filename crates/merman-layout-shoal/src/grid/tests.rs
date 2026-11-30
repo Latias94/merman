@@ -485,6 +485,60 @@ fn fit_width_turns_only_folded_point_junction_ports() {
 }
 
 #[test]
+fn folded_point_junctions_turn_both_contacts_when_an_alignment_places_the_middle_link() {
+    let graph = Graph {
+        direction: Direction::Right,
+        nodes: vec![
+            node(0, None),
+            NodeSpec::new(Size::default(), 1),
+            NodeSpec::new(Size::default(), 2),
+            node(3, None),
+        ],
+        edges: vec![
+            edge(0, 1, Side::Right, Side::Left),
+            edge(1, 2, Side::Right, Side::Left),
+            edge(2, 3, Side::Right, Side::Left),
+        ],
+        ..Default::default()
+    };
+    let fitted = layout_with_placement_hints(
+        &graph,
+        PlacementHints {
+            alignments: &[Alignment {
+                first: NodeId(1),
+                next: NodeId(2),
+                axis: Axis::Vertical,
+            }],
+            junctions: &[NodeId(1), NodeId(2)],
+        },
+        &Options {
+            routing: RoutingStyle::Orthogonal,
+            width_policy: crate::WidthPolicy::FitWidth {
+                max_width: 140.0,
+                allow_turn: false,
+                turn_breakpoint: 0.0,
+                fold_wide_ranks: false,
+            },
+            ..Default::default()
+        },
+        &mut NoopWorkControl,
+    )
+    .unwrap();
+    let j1 = fitted.nodes[1].center();
+    let j2 = fitted.nodes[2].center();
+    assert_eq!(j1.x, j2.x);
+    assert!(j1.y < j2.y);
+    for (route, expected) in fitted.edges.iter().zip([
+        (Side::Right, Side::Top),
+        (Side::Bottom, Side::Top),
+        (Side::Bottom, Side::Left),
+    ]) {
+        assert_eq!(route.ports, expected, "{:?}", fitted.nodes);
+    }
+    assert!(fitted.edges[1].points.iter().all(|point| point.x == j1.x));
+}
+
+#[test]
 fn fit_width_counts_the_routed_overhang_and_discards_unused_margins() {
     let mut graph = Graph {
         direction: Direction::Right,
