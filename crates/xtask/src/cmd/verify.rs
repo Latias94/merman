@@ -174,6 +174,7 @@ pub(crate) fn verify(args: Vec<String>) -> Result<(), XtaskError> {
         cmd::check_alignment(Vec::new())?;
 
         println!("\n== open-source release materials ==");
+        let python = cmd::VerificationPython::resolve(&workspace_root)?;
         for (what, script, argument) in [
             (
                 "governed RustSec exceptions",
@@ -206,8 +207,8 @@ pub(crate) fn verify(args: Vec<String>) -> Result<(), XtaskError> {
                 None,
             ),
         ] {
-            let mut legal_cmd = Command::new(cmd::PYTHON_COMMAND);
-            legal_cmd.arg(script).current_dir(&workspace_root);
+            let mut legal_cmd = python.command(&workspace_root);
+            legal_cmd.arg(script);
             if let Some(argument) = argument {
                 legal_cmd.arg(argument);
             }
@@ -376,6 +377,45 @@ mod tests {
     fn root_verification_extends_the_single_dom_suite() {
         assert_eq!(verification_dom_modes(false), "structure,parity");
         assert_eq!(verification_dom_modes(true), "structure,parity,parity-root");
+    }
+
+    #[test]
+    fn windows_python_discovery_preserves_order_and_launcher_arguments() {
+        let programs = ["python", "py", "python3"];
+        let workspace_root = std::path::Path::new("workspace");
+
+        for (index, program) in programs.into_iter().enumerate() {
+            let mut attempted = Vec::new();
+            let python = cmd::VerificationPython::resolve_windows(|candidate| {
+                attempted.push(candidate.program);
+                candidate.program == program
+            })
+            .unwrap();
+            assert_eq!(attempted, programs[..=index]);
+
+            let mut command = python.command(workspace_root);
+            command.args(["scripts/generate-rust-license-report.py", "--check"]);
+            let mut expected_args = Vec::new();
+            if program == "py" {
+                expected_args.push("-3");
+            }
+            expected_args.extend(["-B", "scripts/generate-rust-license-report.py", "--check"]);
+            assert_eq!(command.get_program(), program);
+            assert_eq!(command.get_current_dir(), Some(workspace_root));
+            assert_eq!(
+                command
+                    .get_args()
+                    .map(|arg| arg.to_str().unwrap())
+                    .collect::<Vec<_>>(),
+                expected_args
+            );
+        }
+    }
+
+    #[test]
+    fn windows_python_discovery_fails_when_no_candidate_runs() {
+        let result = cmd::VerificationPython::resolve_windows(|_| false);
+        assert!(matches!(result, Err(XtaskError::VerifyFailed(_))));
     }
 
     #[cfg(windows)]

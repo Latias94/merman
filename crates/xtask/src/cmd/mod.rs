@@ -55,9 +55,76 @@ use crate::XtaskError;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::fs;
 use std::path::Path;
+#[cfg(feature = "render-parity")]
+use std::process::Command;
 
 #[cfg(feature = "render-parity")]
-const PYTHON_COMMAND: &str = if cfg!(windows) { "python" } else { "python3" };
+struct VerificationPython {
+    program: &'static str,
+    launcher_args: &'static [&'static str],
+}
+
+#[cfg(feature = "render-parity")]
+impl VerificationPython {
+    #[cfg(windows)]
+    fn resolve(workspace_root: &Path) -> Result<Self, XtaskError> {
+        // The verification scripts depend on tomllib.
+        Self::resolve_windows(|candidate| {
+            candidate
+                .command(workspace_root)
+                .args([
+                    "-c",
+                    "import sys, tomllib; sys.stdout.write('merman-xtask-python')",
+                ])
+                .output()
+                .is_ok_and(|output| {
+                    output.status.success() && output.stdout.ends_with(b"merman-xtask-python")
+                })
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn resolve(_: &Path) -> Result<Self, XtaskError> {
+        Ok(Self {
+            program: "python3",
+            launcher_args: &[],
+        })
+    }
+
+    #[cfg(any(windows, test))]
+    fn resolve_windows(probe: impl FnMut(&Self) -> bool) -> Result<Self, XtaskError> {
+        [
+            Self {
+                program: "python",
+                launcher_args: &[],
+            },
+            Self {
+                program: "py",
+                launcher_args: &["-3"],
+            },
+            Self {
+                program: "python3",
+                launcher_args: &[],
+            },
+        ]
+        .into_iter()
+        .find(probe)
+        .ok_or_else(|| {
+            XtaskError::VerifyFailed(
+                "no runnable Python with tomllib (tried python, py -3, and python3)".into(),
+            )
+        })
+    }
+
+    fn command(&self, workspace_root: &Path) -> Command {
+        let mut command = Command::new(self.program);
+        command
+            .args(self.launcher_args)
+            .arg("-B")
+            .current_dir(workspace_root);
+        command
+    }
+}
 
 pub(crate) use crate::generated::mermaid_reference::*;
 pub(crate) use admission::*;
