@@ -59,9 +59,9 @@ published ABI boundaries, historical evidence identities and unknown-version rej
   [prereleases](references/prereleases.md).
 - For an independent implementation-crate release, read
   [independent crates](references/independent-crates.md).
-- Use `repo-changelog` for a verified full delta from the previous published release, linked
-  PRs/issues, contributor credit, user outcomes, and migration notes. Project that narrative onto
-  the package-local changelogs of in-scope SDKs.
+- Follow [author-merman-changelog](../author-merman-changelog/SKILL.md) for a verified full delta from
+  the previous published release, linked PRs/issues, contributor credit, user outcomes, and
+  migration notes. Project that narrative onto the package-local changelogs of in-scope SDKs.
 - Keep unselected development changes at `[Unreleased]`; date a selected release before freezing
   its artifact. Independently published wrappers use their own intended publication date.
 - Prepare normal install/import examples as documentation of the target package. Keep public binary
