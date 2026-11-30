@@ -1,9 +1,9 @@
 use std::{borrow::Cow, fmt::Write as _};
 
 use base64::Engine as _;
-use kurbo::{BezPath, Rect, Shape};
+use kurbo::Rect;
 #[cfg(feature = "layout-shoal")]
-use kurbo::{Point, Vec2};
+use kurbo::{Point, Shape, Vec2};
 use merman_model::families::block::BlockEdgeThickness;
 use merman_render_core::theme_svg::edge_label_background::literal_fill;
 use merman_render_core::{
@@ -20,10 +20,11 @@ use merman_render_core::{
     svg_css::{SvgId as SvgDiagramId, available_local_svg_id, write_mermaid_base_css_root_rule},
     svg_edge_parity::{
         curve,
+        edge_path::PaintedShaft,
         markers::{self, BaseEdgeMarkerKind},
         path_numbers::json_stringify_points,
     },
-    svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput, cutout::segments_intersect_rect},
+    svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
     text::{literal_label::flowchart_non_markdown_svg_plain_text, svg_label as label},
     theme_svg::viewport::ViewportSolver,
     xml::{escape_attr, escape_attr_into},
@@ -45,9 +46,7 @@ use super::super::{
     resolve_block_node_sources,
 };
 use super::BlockSvgContext;
-use super::markers::{
-    BlockMarkerReference, marker_contacts, write_marker_definitions, write_marker_references,
-};
+use super::markers::{BlockMarkerReference, write_marker_definitions, write_marker_references};
 use super::{
     markers::{CASING_OUTSET, canonical_bounds, contrast_casing},
     surface_ink::{CompositeSurface, CompositeSurfaces},
@@ -1280,47 +1279,30 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         };
         #[cfg(not(feature = "layout-shoal"))]
         let recorded = &[] as &[kurbo::PathSeg];
-        let painted_path =
-            if recorded.is_empty() && (use_painted_bounds || (sample_shaft && !d.is_empty())) {
-                options.work_meter.charge_emit_work(d.len().div_ceil(16))?;
-                let path = BezPath::from_svg(d).map_err(|_| Error::InvalidModel {
-                    message: format!("invalid painted Block shaft geometry for `{}`", e.id),
-                })?;
-                options.work_meter.charge_emit_work(path.elements().len())?;
-                Some(path)
-            } else {
-                None
-            };
-        let segments = || {
-            recorded
-                .iter()
-                .copied()
-                .chain(painted_path.iter().flat_map(BezPath::segments))
+        let shaft = if !recorded.is_empty() || use_painted_bounds || (sample_shaft && !d.is_empty())
+        {
+            Some(
+                PaintedShaft::prepare(d, recorded, options.work_meter)?.ok_or_else(|| {
+                    Error::InvalidModel {
+                        message: format!("invalid painted Block shaft geometry for `{}`", e.id),
+                    }
+                })?,
+            )
+        } else {
+            None
         };
-        let traversal_units = painted_path
-            .as_ref()
-            .map_or(recorded.len(), |p| p.elements().len());
-        if use_painted_bounds {
-            path_bounds = if let Some(path) = &painted_path {
-                Some(path.bounding_box())
-            } else {
-                options.work_meter.charge_emit_work(recorded.len())?;
-                segments()
-                    .map(|segment| segment.bounding_box())
-                    .reduce(|a, b| a.union(b))
-            };
+        if use_painted_bounds && let Some(shaft) = &shaft {
+            path_bounds = shaft.bounds(options.work_meter)?;
         }
         let shaft_ink = if (sample_shaft || rough_d.is_some() && stroke_width > 0.0)
-            && let (Some(surfaces), Some(bounds)) = (&mut composite_surfaces, path_bounds)
+            && let (Some(surfaces), Some(bounds), Some(shaft)) =
+                (&mut composite_surfaces, path_bounds, &shaft)
         {
             let outset = stroke_width / 2.0;
             surfaces.ink(
                 &node_theme.line_color,
                 bounds.inflate(outset, outset),
-                |rect| {
-                    options.work_meter.charge_emit_work(traversal_units)?;
-                    Ok(segments_intersect_rect(segments(), rect, outset))
-                },
+                |rect| shaft.touches(rect, outset, options.work_meter),
             )?
         } else {
             None
@@ -1333,8 +1315,8 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         if let Some(b) = path_bounds {
             viewport.include(b, shaft_outset)?;
         }
-        let contacts = if canonical_markers {
-            marker_contacts(segments())
+        let contacts = if canonical_markers && let Some(shaft) = &shaft {
+            shaft.contacts(options.work_meter)?
         } else {
             [None; 2]
         };
@@ -1408,8 +1390,8 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                 let outset = stroke_width * 2.0 + 1.0;
                 let holes = if cutouts.is_empty() {
                     Vec::new()
-                } else if use_painted_bounds || !recorded.is_empty() {
-                    cutouts.segment_holes(segments(), outset, options.work_meter)?
+                } else if let Some(shaft) = &shaft {
+                    cutouts.segment_holes(shaft.segments(), outset, options.work_meter)?
                 } else {
                     cutouts.shaft_holes(d, paint_bounds, outset, Vec2::ZERO, options.work_meter)?
                 };

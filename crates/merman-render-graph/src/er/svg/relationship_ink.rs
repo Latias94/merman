@@ -1,11 +1,11 @@
-use kurbo::{BezPath, ParamCurveArclen as _, PathSeg, Rect, Shape as _};
+use kurbo::Rect;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     Result,
     resources::OperationWorkMeter,
-    route_types::SVG_LENGTH_ACCURACY,
     svg_css::SvgId,
-    svg_output::{SvgOutput, cutout::segments_intersect_rect},
+    svg_edge_parity::edge_path::PaintedShaft,
+    svg_output::SvgOutput,
     theme_svg::{
         contrast::{Backdrop, GRAPHIC_CONTRAST, InkResolver, SurfaceStack},
         edge_label_background::{literal_fill, literal_opacity},
@@ -14,10 +14,7 @@ use merman_render_core::{
 use merman_theme_contract::v2::Color;
 use rustc_hash::FxHashMap;
 
-use super::super::{
-    ErCssBinding, ErEntitySourceStyle,
-    markers::{CardinalityPaint, MarkerAxes, marker_axes},
-};
+use super::super::{ErCssBinding, ErEntitySourceStyle, markers::CardinalityPaint};
 
 pub(super) const CASING_OUTSET: f64 = 1.0;
 type Paint<'a> = (&'a str, Option<Color>);
@@ -126,19 +123,17 @@ impl<'a> RelationshipInk<'a> {
 
     pub(super) fn shaft_paint(
         &mut self,
-        shaft: &Shaft<'_>,
+        shaft: &PaintedShaft<'_>,
+        bounds: Rect,
         width: f64,
     ) -> Result<Option<Paint<'a>>> {
         let outset = width / 2.0;
         self.resolver.paint(
             &self.surfaces,
-            shaft.bounds.inflate(outset, outset),
+            bounds.inflate(outset, outset),
             self.preferred,
             GRAPHIC_CONTRAST,
-            |rect| {
-                self.work.charge_emit_work(shaft.segment_work)?;
-                Ok(segments_intersect_rect(shaft.segments(), rect, outset))
-            },
+            |rect| shaft.touches(rect, outset, self.work),
         )
     }
 
@@ -169,76 +164,5 @@ impl<'a> RelationshipInk<'a> {
         marker_paint.write_ink(out, marker, &id, (color, outline), CASING_OUTSET)?;
         self.markers.insert(key, slot);
         Ok(Some(id))
-    }
-}
-
-/// A Shoal route can retain its segments. Compatibility curves, line hops, and rough strokes
-/// use their final path data so sampling follows the same paint as the SVG.
-pub(super) struct Shaft<'a> {
-    typed: &'a [PathSeg],
-    parsed: Option<BezPath>,
-    pub(super) bounds: Rect,
-    pub(super) axes: MarkerAxes,
-    segment_work: usize,
-}
-
-impl<'a> Shaft<'a> {
-    pub(super) fn prepare(
-        d: &str,
-        typed: &'a [PathSeg],
-        work: &OperationWorkMeter,
-    ) -> Result<Option<Self>> {
-        let (parsed, bounds, axes, segment_work) = if typed.is_empty() {
-            work.charge_emit_work(d.len().div_ceil(16))?;
-            let Ok(path) = BezPath::from_svg(d) else {
-                return Ok(None);
-            };
-            let segment_work = path.elements().len();
-            if segment_work < 2 {
-                return Ok(None);
-            }
-            work.charge_emit_work(segment_work)?;
-            let bounds = path.bounding_box();
-            let axes = marker_axes(path.segments());
-            (Some(path), bounds, axes, segment_work)
-        } else {
-            work.charge_emit_work(typed.len())?;
-            let bounds = typed
-                .iter()
-                .map(|segment| segment.bounding_box())
-                .reduce(|bounds, next| bounds.union(next))
-                .unwrap();
-            (
-                None,
-                bounds,
-                marker_axes(typed.iter().copied()),
-                typed.len(),
-            )
-        };
-        Ok(Some(Self {
-            typed,
-            parsed,
-            bounds,
-            axes,
-            segment_work,
-        }))
-    }
-
-    pub(super) fn segments(&self) -> impl Iterator<Item = PathSeg> + '_ {
-        self.typed
-            .iter()
-            .copied()
-            .chain(self.parsed.iter().flat_map(|path| path.segments()))
-    }
-
-    pub(super) fn svg_length(&self, work: &OperationWorkMeter) -> Result<Option<f64>> {
-        work.charge_emit_work(self.segment_work)?;
-        // Match the WebIDL float used for the Neo dash mask.
-        let length = self
-            .segments()
-            .map(|segment| segment.arclen(SVG_LENGTH_ACCURACY))
-            .sum::<f64>();
-        let length = f64::from(length as f32);
-        Ok(length.is_finite().then_some(length))
     }
 }

@@ -1,15 +1,16 @@
 //! Shared Mermaid edge marker offsets and corner preparation.
 
+use kurbo::{PathSeg, Point, Vec2};
+
 mod fix_corners;
 pub use fix_corners::maybe_fix_corners;
+mod painted_shaft;
+pub use painted_shaft::PaintedShaft;
 
 /// Returns a marker's SVG reference and the tangent pointing out of the shaft.
 #[doc(hidden)]
-pub fn outward_marker_contact(
-    segment: kurbo::PathSeg,
-    start: bool,
-) -> Option<(kurbo::Point, kurbo::Vec2)> {
-    use kurbo::{ParamCurve, PathSeg};
+pub fn outward_marker_contact(segment: PathSeg, start: bool) -> Option<(Point, Vec2)> {
+    use kurbo::ParamCurve;
 
     let (a, b) = (segment.start(), segment.end());
     let [first, last] = match segment {
@@ -26,6 +27,24 @@ pub fn outward_marker_contact(
         .into_iter()
         .find(|&point| point != reference)
         .map(|point| (reference, reference - point))
+}
+
+#[doc(hidden)]
+pub type ShaftContacts = [Option<(Point, Vec2)>; 2];
+
+/// The first and last usable marker tangents of a painted shaft.
+#[doc(hidden)]
+pub fn shaft_contacts(segments: impl IntoIterator<Item = PathSeg>) -> ShaftContacts {
+    let mut contacts = [None; 2];
+    for segment in segments {
+        if contacts[0].is_none() {
+            contacts[0] = outward_marker_contact(segment, true);
+        }
+        if let Some(contact) = outward_marker_contact(segment, false) {
+            contacts[1] = Some(contact);
+        }
+    }
+    contacts
 }
 
 /// Mirrors Mermaid `edges.js`'s static Neo marker mask, independently of path clipping.

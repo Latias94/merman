@@ -1,14 +1,11 @@
 use std::collections::BTreeSet;
 
-use kurbo::{PathSeg, Point, Rect, Vec2};
+use kurbo::{Point, Rect, Vec2};
 use merman_model::families::block::BlockEdgeThickness;
 use merman_render_core::{
     LayoutPoint, Result,
     svg_css::SvgId,
-    svg_edge_parity::{
-        edge_path::outward_marker_contact,
-        markers::{self, BaseEdgeMarkerKind},
-    },
+    svg_edge_parity::markers::{self, BaseEdgeMarkerKind},
     svg_output::SvgOutput,
     theme_svg::marker::{CanonicalMarkerSpec, MarkerCasing},
 };
@@ -207,19 +204,6 @@ pub(super) fn write_marker_definitions(
     }
     out.push_str("</defs>");
     out.checkpoint()
-}
-
-/// The directions point from the painted shaft into each marker tip, including at the start.
-pub(super) fn marker_contacts(
-    segments: impl IntoIterator<Item = PathSeg>,
-) -> [Option<(Point, Vec2)>; 2] {
-    let mut start = None;
-    let mut end = None;
-    for segment in segments {
-        start = start.or_else(|| outward_marker_contact(segment, true));
-        end = outward_marker_contact(segment, false).or(end);
-    }
-    [start, end]
 }
 
 /// Compatibility markers use a rotation-independent envelope around their SVG references.

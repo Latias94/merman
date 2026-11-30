@@ -5,6 +5,12 @@ use base64::Engine as _;
 use merman_render_core::svg_bounds::svg_path_bounds_from_d;
 #[cfg(test)]
 use merman_render_core::svg_edge_parity::curve::curve_basis_path_d;
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::{
+    svg_edge_parity::edge_path::PaintedShaft,
+    svg_output::cutout,
+    theme_svg::contrast::{GRAPHIC_CONTRAST, InkResolver},
+};
 use merman_render_core::{
     svg_edge_parity::{
         curve::interpolated_path_d,
@@ -20,11 +26,6 @@ use merman_render_core::{
         marker::CanonicalMarkerSpec,
     },
     xml::escape_attr_into,
-};
-#[cfg(feature = "layout-shoal")]
-use merman_render_core::{
-    svg_output::cutout,
-    theme_svg::contrast::{GRAPHIC_CONTRAST, InkResolver},
 };
 use merman_theme_contract::v2::{Color, EdgeLabelBackground};
 
@@ -706,20 +707,18 @@ impl<'a> StateTransitionInk<'a> {
             return Ok(Self::default());
         };
         let default_ink = &ctx.style_plan.compatibility().transition_color;
-        ctx.work_meter.charge_emit_work(d.len().div_ceil(16))?;
-        let Ok(path) = kurbo::BezPath::from_svg(d) else {
+        let Some(shaft) = PaintedShaft::prepare(d, &[], ctx.work_meter)? else {
             return Ok(Self::default());
         };
-        use kurbo::Shape as _;
+        let Some(shaft_bounds) = shaft.bounds(ctx.work_meter)? else {
+            return Ok(Self::default());
+        };
         let shaft = resolver.paint(
             surfaces,
-            path.bounding_box().inflate(outset, outset) + origin,
+            shaft_bounds.inflate(outset, outset) + origin,
             default_ink,
             GRAPHIC_CONTRAST,
-            |rect| {
-                ctx.work_meter.charge_emit_work(path.elements().len())?;
-                Ok(cutout::path_intersects_rect(&path, rect - origin, outset))
-            },
+            |rect| shaft.touches(rect - origin, outset, ctx.work_meter),
         )?;
         let end = marker
             .map(|rect| {

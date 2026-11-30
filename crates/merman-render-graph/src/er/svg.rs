@@ -13,6 +13,7 @@ use merman_model::{
 };
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::route_paint::CanonicalPaintScratch;
+use merman_render_core::svg_edge_parity::edge_path::PaintedShaft;
 use merman_render_core::{
     Bounds, Error, LayoutCluster, LayoutEdge, LayoutPoint, Result,
     html::html_label_overflow_attr,
@@ -41,10 +42,10 @@ use super::{
     ErSvgRouteKind, ErSwimlanePaintLayout, er_color_indices, er_redux_color_id,
     er_rel_idx_from_edge_id, er_unified_marker_id,
     geometry::er_relationship_dom_id,
-    markers::{CardinalityPaint, write_er_marker_definitions_with_inset},
+    markers::{CardinalityPaint, marker_axes, write_er_marker_definitions_with_inset},
     stylesheet::write_er_stylesheet_with_cluster_titles,
 };
-use relationship_ink::{CASING_OUTSET, RelationshipInk, Shaft};
+use relationship_ink::{CASING_OUTSET, RelationshipInk};
 
 #[cfg(feature = "layout-grid")]
 mod grid;
@@ -1344,12 +1345,19 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 };
                 #[cfg(not(feature = "layout-shoal"))]
                 let segments = &[];
-                Shaft::prepare(d, segments, options.work_meter)?
+                PaintedShaft::prepare(d, segments, options.work_meter)?
             } else {
                 None
             };
-            let shaft_ink = match (&mut relationship_ink, &shaft) {
-                (Some(ink), Some(shaft)) => ink.shaft_paint(shaft, marker_paint.shaft_width)?,
+            let shaft_bounds = shaft
+                .as_ref()
+                .map(|shaft| shaft.bounds(options.work_meter))
+                .transpose()?
+                .flatten();
+            let shaft_ink = match (&mut relationship_ink, &shaft, shaft_bounds) {
+                (Some(ink), Some(shaft), Some(bounds)) => {
+                    ink.shaft_paint(shaft, bounds, marker_paint.shaft_width)?
+                }
                 _ => None,
             };
             let shaft_stroke = shaft_ink
@@ -1357,18 +1365,22 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 .filter(|&color| color != binding.line_color);
             let shaft_outline = shaft_ink.and_then(|(_, outline)| outline);
             let casing_outset = shaft_outline.map_or(0.0, |_| CASING_OUTSET);
-            if let Some(shaft) = shaft.as_ref().filter(|_| shaft_outline.is_some()) {
+            if let Some(bounds) = shaft_bounds.filter(|_| shaft_outline.is_some()) {
                 let outset = marker_paint.shaft_width / 2.0 + casing_outset;
-                let painted = shaft.bounds.inflate(outset, outset);
+                let painted = bounds.inflate(outset, outset);
                 content_bounds.min_x = content_bounds.min_x.min(painted.x0);
                 content_bounds.min_y = content_bounds.min_y.min(painted.y0);
                 content_bounds.max_x = content_bounds.max_x.max(painted.x1);
                 content_bounds.max_y = content_bounds.max_y.max(painted.y1);
             }
             let markers = [e.start_marker.as_deref(), e.end_marker.as_deref()];
-            let marker_bounds = [0, 1].map(|index| {
-                marker_paint.bounds(markers[index]?, shaft.as_ref()?.axes[index]?, CASING_OUTSET)
-            });
+            let axes = shaft
+                .as_ref()
+                .filter(|_| markers.iter().any(Option::is_some))
+                .map(|shaft| shaft.contacts(options.work_meter).map(marker_axes))
+                .transpose()?;
+            let marker_bounds = [0, 1]
+                .map(|index| marker_paint.bounds(markers[index]?, axes?[index]?, CASING_OUTSET));
             if is_grid_layout || is_layered_layout {
                 options.work_meter.charge_emit_work(d.len())?;
                 if let Some(bounds) = merman_render_core::svg_bounds::svg_path_bounds_from_d(d) {
@@ -1489,7 +1501,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 zero_markers::open_cutout(
                     &mut out,
                     &marker_cutout_id,
-                    (d, shaft.as_ref()),
+                    (d, shaft_bounds.zip(axes)),
                     e,
                     marker_paint,
                     options.work_meter,
@@ -1530,7 +1542,10 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             if !uses_canonical_routes || !edge_style.is_empty() || shaft_stroke.is_some() {
                 let _ = write!(&mut out, r#" style="{}"#, escape_attr(&edge_style));
                 if let Some(stroke) = shaft_stroke {
-                    let _ = write!(&mut out, ";stroke:{};", escape_attr(stroke));
+                    if !edge_style.is_empty() && !edge_style.ends_with(';') {
+                        out.push(';');
+                    }
+                    let _ = write!(&mut out, "stroke:{};", escape_attr(stroke));
                 }
                 out.push('"');
             }

@@ -1,9 +1,11 @@
-use kurbo::{BezPath, PathSeg, Point, Rect, Shape, Vec2};
+use kurbo::{BezPath, Point, Rect, Shape, Vec2};
 #[cfg(feature = "layout-shoal")]
-use merman_render_core::{LayoutPoint, resources::OperationWorkMeter};
+use merman_render_core::{
+    LayoutPoint, resources::OperationWorkMeter, svg_edge_parity::edge_path::shaft_contacts,
+};
 use merman_render_core::{
     Result, number_format::canonical_number as fmt, route_types::Marker, svg_css::SvgId,
-    svg_edge_parity::edge_path::outward_marker_contact, svg_output::SvgOutput, xml::escape_attr,
+    svg_edge_parity::edge_path::ShaftContacts, svg_output::SvgOutput, xml::escape_attr,
 };
 use merman_theme_contract::v2::Color;
 
@@ -381,21 +383,11 @@ pub fn er_marker_paint_bounds(
 type MarkerAxis = (Point, Vec2);
 pub(super) type MarkerAxes = [Option<MarkerAxis>; 2];
 
-pub(super) fn marker_axes(segments: impl IntoIterator<Item = PathSeg>) -> MarkerAxes {
-    let mut axes = [None; 2];
-    for segment in segments {
-        if axes[0].is_none() {
-            axes[0] = marker_axis(segment, true);
-        }
-        if let Some(axis) = marker_axis(segment, false) {
-            axes[1] = Some(axis);
-        }
-    }
-    axes
+pub(super) fn marker_axes(contacts: ShaftContacts) -> MarkerAxes {
+    [0, 1].map(|index| forward_axis(contacts[index]?, index == 0))
 }
 
-fn marker_axis(segment: PathSeg, start: bool) -> Option<MarkerAxis> {
-    let (reference, outward) = outward_marker_contact(segment, start)?;
+fn forward_axis((reference, outward): MarkerAxis, start: bool) -> Option<MarkerAxis> {
     let forward = if start { -outward } else { outward };
     (forward.hypot2() > 0.0).then(|| (reference, forward.normalize()))
 }
@@ -522,17 +514,14 @@ pub(super) fn er_markers_overlap_cutouts(
         let bounds = glyph.paint_bounds(neo, reference, forward, 1.0);
         holes.iter().any(|hole| hole.overlaps(bounds))
     };
-    let [start, end] = glyphs;
-    Ok(start.is_some_and(|glyph| {
-        path.segments()
-            .find_map(|segment| marker_axis(segment, true))
-            .is_some_and(|axis| overlaps(glyph, axis))
-    }) || end.is_some_and(|glyph| {
-        path.segments()
-            .filter_map(|segment| marker_axis(segment, false))
-            .last()
-            .is_some_and(|axis| overlaps(glyph, axis))
-    }))
+    Ok(glyphs
+        .into_iter()
+        .zip(marker_axes(shaft_contacts(path.segments())))
+        .any(|(glyph, axis)| {
+            glyph
+                .zip(axis)
+                .is_some_and(|(glyph, axis)| overlaps(glyph, axis))
+        }))
 }
 
 pub struct ErMarkerDefs<'a> {

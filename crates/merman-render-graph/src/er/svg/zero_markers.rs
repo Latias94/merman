@@ -1,8 +1,7 @@
 use super::super::{
     ErCssBinding,
-    markers::{CardinalityPaint, er_zero_marker_circle, marker_axes},
+    markers::{CardinalityPaint, MarkerAxes, er_zero_marker_circle, marker_axes},
 };
-use super::relationship_ink::Shaft;
 use kurbo::{BezPath, Circle, Rect, Shape};
 use merman_markup::theme_color::{ColorChannel, ThemeColor};
 use merman_model::presentation::PresentationConfig;
@@ -10,6 +9,7 @@ use merman_render_core::{
     LayoutEdge, Result,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
+    svg_edge_parity::edge_path::shaft_contacts,
     svg_output::{SvgOutput, cutout},
     xml::{escape_attr, escape_attr_display},
 };
@@ -86,7 +86,7 @@ impl MarkerCutout<'_> {
 pub(super) fn open_cutout<'a>(
     out: &mut impl SvgOutput,
     id: &'a str,
-    (d, shaft): (&str, Option<&Shaft<'_>>),
+    (d, geometry): (&str, Option<(Rect, MarkerAxes)>),
     edge: &LayoutEdge,
     paint: CardinalityPaint,
     work_meter: &OperationWorkMeter,
@@ -99,14 +99,17 @@ pub(super) fn open_cutout<'a>(
     if markers.iter().all(Option::is_none) {
         return Ok(MarkerCutout::None);
     }
-    let (bounds, axes) = if let Some(shaft) = shaft {
-        (shaft.bounds, shaft.axes)
+    let (bounds, axes) = if let Some(geometry) = geometry {
+        geometry
     } else {
         work_meter.charge(d.len())?;
         let Ok(path) = BezPath::from_svg(d) else {
             return Ok(MarkerCutout::None);
         };
-        (path.bounding_box(), marker_axes(path.segments()))
+        (
+            path.bounding_box(),
+            marker_axes(shaft_contacts(path.segments())),
+        )
     };
     let scale = paint.scale();
     let stroke_width = paint.marker_stroke_width();

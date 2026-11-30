@@ -1,11 +1,11 @@
 use std::collections::hash_map::Entry;
 
-use kurbo::{BezPath, PathSeg, Rect, Vec2};
+use kurbo::{PathSeg, Rect, Vec2};
 use merman_render_core::{
     Result,
     resources::OperationWorkMeter,
-    svg_edge_parity::edge_path::outward_marker_contact,
-    svg_output::{SvgOutput, cutout::segments_intersect_rect},
+    svg_edge_parity::edge_path::PaintedShaft,
+    svg_output::SvgOutput,
     theme_svg::{
         contrast::{self, Backdrop, GRAPHIC_CONTRAST, InkResolver, SurfaceStack},
         edge_label_background::literal_fill,
@@ -101,8 +101,7 @@ impl<'a> ClassRelationInk<'a> {
         outset: f64,
         markers: [Option<ClassMarkerPaintSpec>; 2],
     ) -> Result<ClassEdgeInk<'a>> {
-        self.work
-            .charge_emit_work(recorded.len().saturating_add(1))?;
+        self.work.charge_emit_work(1)?;
         let reach = markers
             .into_iter()
             .flatten()
@@ -114,17 +113,8 @@ impl<'a> ClassRelationInk<'a> {
         {
             return Ok(ClassEdgeInk::default());
         }
-        let fallback;
-        let segments = if recorded.is_empty() {
-            self.work.charge_emit_work(d.len().div_ceil(16))?;
-            let Ok(path) = BezPath::from_svg(d) else {
-                return Ok(ClassEdgeInk::default());
-            };
-            self.work.charge_emit_work(path.elements().len())?;
-            fallback = path.segments().collect::<Vec<_>>();
-            &fallback[..]
-        } else {
-            recorded
+        let Some(shaft) = PaintedShaft::prepare(d, recorded, self.work)? else {
+            return Ok(ClassEdgeInk::default());
         };
         let mut ink = ClassEdgeInk::default();
         if outset > 0.0 {
@@ -133,29 +123,20 @@ impl<'a> ClassRelationInk<'a> {
                 bounds.inflate(outset, outset) + origin,
                 self.preferred,
                 GRAPHIC_CONTRAST,
-                |rect| {
-                    self.work.charge_emit_work(segments.len())?;
-                    Ok(segments_intersect_rect(
-                        segments.iter().copied(),
-                        rect - origin,
-                        outset,
-                    ))
-                },
+                |rect| shaft.touches(rect - origin, outset, self.work),
             )?;
         }
-        for (index, marker) in markers.into_iter().enumerate() {
-            let Some(marker) = marker else { continue };
-            self.work.charge_emit_work(segments.len())?;
-            let start = index == 0;
-            let contact = |&segment| outward_marker_contact(segment, start);
-            let endpoint = if start {
-                segments.iter().find_map(contact)
-            } else {
-                segments.iter().rev().find_map(contact)
-            };
-            if let Some((anchor, outward)) = endpoint {
+        if markers.iter().any(Option::is_some) {
+            for (index, (marker, contact)) in markers
+                .into_iter()
+                .zip(shaft.contacts(self.work)?)
+                .enumerate()
+            {
+                let (Some(marker), Some((anchor, outward))) = (marker, contact) else {
+                    continue;
+                };
                 // Class uses orient="auto" at both ends, including start glyphs that point left.
-                let tangent = if start { -outward } else { outward };
+                let tangent = if index == 0 { -outward } else { outward };
                 if let Some(bounds) = class_marker_paint_bounds_at(
                     (anchor.x, anchor.y),
                     (tangent.x, tangent.y),
