@@ -193,9 +193,13 @@ impl<'a> WallSearch<'a> {
         } else {
             0
         };
-        let tail = &self.walls[prefix..];
-        work.charge_adapter(tail.len())?;
-        Ok(!tail.iter().any(blocks))
+        for wall in &self.walls[prefix..] {
+            work.charge_adapter(1)?;
+            if blocks(wall) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -1974,9 +1978,9 @@ pub(super) fn prepare(
     let mut shafts = Vec::new();
     for route in solved.iter().flatten() {
         work.charge_adapter(route.points.len())?;
-        let occurrence = route.request.placement.occurrence;
-        shafts.extend(route.shafts().map(|leg| (occurrence, leg.rect)));
+        shafts.extend(route.shafts());
     }
+    let mut caption_indexes = None;
     work.charge_adapter(placements.len())?;
     for &placement in &placements {
         let occurrence = placement.occurrence;
@@ -1987,12 +1991,19 @@ pub(super) fn prepare(
         let edge = &layout.edges[placement.index];
         if let Some(route) = &solved[occurrence] {
             let Some(label) = &edge.label else { continue };
+            let (wall_index, shaft_index) = match &caption_indexes {
+                Some(indexes) => indexes,
+                None => caption_indexes.insert((
+                    WallSearch::build(&label_walls, &mut work)?,
+                    WallSearch::build(&shafts, &mut work)?,
+                )),
+            };
             if let Some(caption) = captions::seat_on_route(
                 &route.points,
                 label,
                 occurrence,
-                &label_walls,
-                &shafts,
+                WallSearch::with_index(&label_walls, wall_index),
+                WallSearch::with_index(&shafts, shaft_index),
                 (margin, frame),
                 &mut work,
             )? {
@@ -2051,8 +2062,10 @@ pub(super) fn prepare(
                 label_walls = repair_walls;
                 label_walls.extend(route.request.marker_walls().into_iter().flatten());
                 work.charge_adapter(work.checked_add(shafts.len(), route.points.len())?)?;
-                shafts.retain(|(owner, _)| *owner != occurrence);
-                shafts.extend(route.shafts().map(|leg| (occurrence, leg.rect)));
+                shafts.retain(|shaft| shaft.owner != ObstacleOwner::EdgeLabel(occurrence));
+                shafts.extend(route.shafts());
+                // A successful repair replaces marker walls and shafts within the indexed prefixes.
+                caption_indexes = None;
                 continue;
             }
             solved[occurrence] = draft;

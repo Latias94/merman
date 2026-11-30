@@ -5,6 +5,7 @@ use super::Bounds;
 use crate::model::Axis;
 use crate::ortho::{OrthoSegment, axis_id, reset, sort, zero};
 use crate::work::{LayoutResult, Work, WorkError, filled, push, reserved};
+use std::collections::HashSet;
 
 const MAX_DIRECT_TRACE_RECTS: usize = 16;
 
@@ -195,29 +196,39 @@ fn trace_swept(
     seeds: &[Seed],
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<Option<[f64; 2]>>> {
-    let mut fixed = reserved(seeds.len())?;
+    let mut ordinates = HashSet::new();
+    let mut fixed = Vec::new();
     for seed in seeds.iter() {
         work.visit(1)?;
-        fixed.push(seed.fixed);
+        if !ordinates.contains(&seed.fixed.to_bits()) {
+            ordinates
+                .try_reserve(1)
+                .map_err(|_| crate::LayoutError::AllocationLimit)?;
+            ordinates.insert(seed.fixed.to_bits());
+            push(&mut fixed, seed.fixed)?;
+        }
     }
     sort(&mut fixed, f64::total_cmp, work)?;
-    work.charge(fixed.len())?;
-    fixed.dedup();
 
     let mut blocks = reserved(rects.len())?;
     let lookup = fixed.len().ilog2() as usize + 1;
+    let mut incidences = 0usize;
     for &r in rects {
         work.visit(2 * lookup)?;
         let (along, across) = r.project(axis);
         let first = fixed.partition_point(|&x| x <= across[0]);
         let end = fixed.partition_point(|&x| x < across[1]);
         if first < end {
+            incidences = incidences.saturating_add(end - first);
             blocks.push(Block { along, first, end });
         }
     }
     if blocks.is_empty() {
         work.charge(seeds.len())?;
         return filled(seeds.len(), Some([f64::NEG_INFINITY, f64::INFINITY]));
+    }
+    if incidences <= seeds.len().saturating_add(blocks.len()).saturating_mul(2) {
+        return trace_projected(&mut blocks, &fixed, seeds, work);
     }
     let size = fixed
         .len()
@@ -233,46 +244,54 @@ fn trace_swept(
     let mut tree = Vec::new();
     work.charge(seeds.len())?;
     let mut rays = filled(seeds.len(), Some([f64::NEG_INFINITY, f64::INFINITY]))?;
+    for block in &blocks {
+        work.visit(1)?;
+        let [a, b] = block.along;
+        for (at, opens) in [(a, true), (b, false)] {
+            events.push(Event {
+                at,
+                first: block.first,
+                end: block.end,
+                opens,
+            });
+        }
+    }
+    sort(
+        &mut events,
+        |a, b| a.at.total_cmp(&b.at).then_with(|| a.opens.cmp(&b.opens)),
+        work,
+    )?;
+    let mut rows = reserved(seeds.len())?;
+    for seed in seeds.iter() {
+        work.visit(lookup)?;
+        rows.push(size + fixed.partition_point(|&x| x < seed.fixed));
+    }
     for reverse in [false, true] {
         reset(&mut tree, cells, EMPTY, work)?;
-        events.clear();
-        for block in &blocks {
-            work.visit(1)?;
-            let [a, b] = block.along;
-            let [start, end] = if reverse {
-                [zero(-b), zero(-a)]
-            } else {
-                [a, b]
-            };
-            for (at, opens) in [(start, true), (end, false)] {
-                events.push(Event {
-                    at,
-                    first: block.first,
-                    end: block.end,
-                    opens,
-                });
-            }
-        }
-        sort(
-            &mut events,
-            |a, b| a.at.total_cmp(&b.at).then_with(|| a.opens.cmp(&b.opens)),
-            work,
-        )?;
         let mut next = 0;
         for i in 0..seeds.len() {
             let i = if reverse { seeds.len() - 1 - i } else { i };
             let seed = seeds[i];
             let at = if reverse { -seed.along } else { seed.along };
             // Ends before a seed and starts after it keep exact wall faces legal.
-            while let Some(&e) = events.get(next) {
+            while next < events.len() {
+                let e = if reverse {
+                    let e = events[events.len() - 1 - next];
+                    Event {
+                        at: zero(-e.at),
+                        opens: !e.opens,
+                        ..e
+                    }
+                } else {
+                    events[next]
+                };
                 if e.at > at || (e.at == at && e.opens) {
                     break;
                 }
                 update(&mut tree, e, size, work)?;
                 next += 1;
             }
-            work.visit(lookup)?;
-            let mut index = size + fixed.partition_point(|&x| x < seed.fixed);
+            let mut index = rows[i];
             let mut wall = f64::NEG_INFINITY;
             let mut blocked = false;
             while index != 0 {
@@ -288,6 +307,49 @@ fn trace_swept(
                 span[usize::from(reverse)] = if reverse { zero(-wall) } else { wall };
             }
         }
+    }
+    Ok(rays)
+}
+
+/// Sparse projections can enumerate only the row/obstacle incidences. Dense
+/// projections use the range sweep so both storage and work remain bounded.
+fn trace_projected(
+    blocks: &mut [Block],
+    fixed: &[f64],
+    seeds: &[Seed],
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<Option<[f64; 2]>>> {
+    sort(blocks, |a, b| a.along[0].total_cmp(&b.along[0]), work)?;
+    work.charge(fixed.len())?;
+    let mut rows = filled(fixed.len(), (Vec::<[f64; 2]>::new(), 0usize))?;
+    for block in blocks {
+        for (runs, _) in &mut rows[block.first..block.end] {
+            work.visit(1)?;
+            if let Some(last) = runs.last_mut()
+                && block.along[0] < last[1]
+            {
+                last[1] = last[1].max(block.along[1]);
+            } else {
+                push(runs, block.along)?;
+            }
+        }
+    }
+    let mut rays = reserved(seeds.len())?;
+    let lookup = fixed.len().ilog2() as usize + 1;
+    for seed in seeds {
+        work.visit(lookup)?;
+        let (runs, cursor) = &mut rows[fixed.partition_point(|&x| x < seed.fixed)];
+        while runs.get(*cursor).is_some_and(|run| run[1] <= seed.along) {
+            work.visit(1)?;
+            *cursor += 1;
+        }
+        let left = if *cursor == 0 {
+            f64::NEG_INFINITY
+        } else {
+            runs[*cursor - 1][1]
+        };
+        let right = runs.get(*cursor).map_or(f64::INFINITY, |run| run[0]);
+        rays.push((seed.along <= right).then_some([left, right]));
     }
     Ok(rays)
 }
@@ -360,5 +422,32 @@ mod tests {
                 trace_swept(axis, &walls, &seeds, &mut work).unwrap(),
             );
         }
+    }
+
+    #[test]
+    fn dense_axis_projection_matches_direct_rays_at_touching_faces() {
+        let walls: Vec<_> = (0..40)
+            .map(|col| Bounds {
+                x: [f64::from(col) * 2.0, f64::from(col + 1) * 2.0],
+                y: [0.0, 40.0],
+            })
+            .collect();
+        let seeds: Vec<_> = [0.0, 39.0, 40.0, 80.0]
+            .into_iter()
+            .flat_map(|along| {
+                (0..=40).map(move |row| Seed {
+                    along,
+                    fixed: f64::from(row),
+                    corner: true,
+                    outward: 0,
+                })
+            })
+            .collect();
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        assert_eq!(
+            trace_swept(Axis::Horizontal, &walls, &seeds, &mut work).unwrap(),
+            trace_direct(Axis::Horizontal, &walls, &seeds, &mut work).unwrap(),
+        );
     }
 }

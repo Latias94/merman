@@ -618,17 +618,33 @@ fn a_caption_prefers_an_adjacent_seat_that_leaves_a_foreign_shaft_clear() {
         RoutePoint::new(0.0, 0.0, Axis::Horizontal),
         RoutePoint::new(80.0, 0.0, Axis::Horizontal),
     ];
-    let foreign = (1, Rect::new(0.0, 5.0, 80.0, 5.0));
+    let foreign = Wall {
+        rect: Rect::new(0.0, 5.0, 80.0, 5.0),
+        owner: ObstacleOwner::EdgeLabel(1),
+    };
     let label = LayoutLabel {
         x: 40.0,
         y: 0.0,
         width: 24.0,
         height: 16.0,
     };
-    let seat = captions::seat_on_route(&shaft, &label, 0, &[], &[foreign], (2.0, None), &mut work)
-        .unwrap()
-        .unwrap();
-    assert!(!intersects(label_box(&seat).inflate(2.0, 2.0), foreign.1));
+    let foreign_shafts = [foreign];
+    let index = WallSearch::build(&foreign_shafts, &mut work).unwrap();
+    let seat = captions::seat_on_route(
+        &shaft,
+        &label,
+        0,
+        WallSearch::scan(&[]),
+        WallSearch::with_index(&foreign_shafts, &index),
+        (2.0, None),
+        &mut work,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!intersects(
+        label_box(&seat).inflate(2.0, 2.0),
+        foreign.rect
+    ));
     assert_eq!(seat.x, label.x);
     assert!(seat.y < label.y);
 }

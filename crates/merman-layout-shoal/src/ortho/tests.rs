@@ -545,6 +545,50 @@ fn measured_batch_keeps_holes_and_accounts_for_earlier_spans() {
 }
 
 #[test]
+fn shared_wall_grid_routes_a_batch_with_bounded_work() {
+    let walls: Vec<_> = (0..6)
+        .flat_map(|row| {
+            (0..5).map(move |col| rect(f64::from(col) * 34.0, f64::from(row) * 36.0, 20.0, 20.0))
+        })
+        .collect();
+    let requests: Vec<_> = (0..12)
+        .map(|index| {
+            let row = f64::from(index / 3) * 36.0;
+            let col = index % 3;
+            OrthoRequest {
+                start: point(f64::from(col) * 34.0 + 10.0, row + 22.0),
+                end: point(f64::from((col + 2) % 5) * 34.0 + 10.0, row + 70.0),
+                start_side: Some(Side::Bottom),
+                end_side: Some(Side::Top),
+                bounds: Some(rect(-18.0, -18.0, 192.0, 240.0)),
+            }
+        })
+        .collect();
+    let spans: Vec<_> = requests
+        .iter()
+        .map(|req| OrthogonalSpan {
+            start: (req.start, Side::Bottom),
+            end: (req.end, Side::Top),
+        })
+        .collect();
+    let mut meter = CheckLimit::default();
+    let paths = route_separated_spans(
+        &walls,
+        requests[0].bounds,
+        4.0,
+        (10.0, &[]),
+        &spans,
+        RoutingStyle::Orthogonal,
+        &mut meter,
+    )
+    .unwrap();
+    for (path, req) in paths.iter().zip(requests) {
+        assert_clear(path.as_ref().expect("a separate route"), req, &walls, 2.0);
+    }
+    assert!(meter.units <= 65_000, "{} work units", meter.units);
+}
+
+#[test]
 fn fixed_polyline_spans_take_a_clear_diagonal_and_keep_blocked_detours() {
     let start = RoutePoint::gap_boundary(0.0, 0.0, Axis::Horizontal);
     let end = RoutePoint::gap_boundary(40.0, 40.0, Axis::Horizontal);
