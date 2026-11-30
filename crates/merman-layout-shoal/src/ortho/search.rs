@@ -218,7 +218,7 @@ impl Search {
         request: OrthoRequest,
         goal: &Goal,
         trails: &Trails,
-        cutoff: f64,
+        (cutoff, mut remaining_expansions): (f64, usize),
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<(Vec<RoutePoint>, f64)>> {
         let states = grid
@@ -234,6 +234,7 @@ impl Search {
         self.queue
             .reset(goal.lower_bound(start, first_axis).to_bits());
         let mut incumbent = f64::INFINITY;
+        let mut target_state = None;
         for axis in AXES {
             if first_axis.is_none_or(|expected| axis == expected) {
                 let state = source * 2 + axis_id(axis);
@@ -262,6 +263,15 @@ impl Search {
             if node == target {
                 return Ok(Some((self.emit(state, grid, request, work)?, best.cost)));
             }
+            if remaining_expansions == 0 {
+                return target_state
+                    .map(|state| {
+                        self.emit(state, grid, request, work)
+                            .map(|path| (path, incumbent))
+                    })
+                    .transpose();
+            }
+            remaining_expansions -= 1;
             let incoming = AXES[state % 2];
             let current = grid.expand(node, work)?;
             let from = current.at;
@@ -321,6 +331,7 @@ impl Search {
                     // Keep ties in the queue to retain the established route order.
                     if next == target {
                         incumbent = price;
+                        target_state = Some(next_state);
                     }
                     self.best[next_index] = Best {
                         cost: price,

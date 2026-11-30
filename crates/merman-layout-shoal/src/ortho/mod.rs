@@ -378,12 +378,20 @@ impl OrthoRouter {
                 // Adding blocker faces cannot remove vertices from this grid.
                 GridBuild::ExceedsCap => break,
             };
+            let expansion_limit = if index != 0 && cutoff.is_finite() {
+                // Try one local detour per terminal ray and departure direction when
+                // a clear route already exists. A disconnected guide grid without a
+                // shortcut still gets the full bounded search over blocker faces.
+                4 * ray_count
+            } else {
+                usize::MAX
+            };
             if let Some((path, cost)) = self.search.route(
                 (&view.grid, terminals),
                 request,
                 &goal,
                 &self.trails,
-                cutoff,
+                (cutoff, expansion_limit),
                 work,
             )? {
                 if cost <= lower_bound {
