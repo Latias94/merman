@@ -19,7 +19,7 @@ pub use dimensions::{
     flowchart_brace_content_dimensions, flowchart_node_render_dimensions,
     flowchart_stacked_document_geometry,
 };
-pub(crate) use label::label_min_width;
+pub(crate) use label::{LabelMinimum, label_min_width};
 pub use label::{flowchart_node_label_min_width, flowchart_node_svg_width_mode};
 pub use validation::{
     resolve_flowchart_shape, validate_flowchart_model_shapes,

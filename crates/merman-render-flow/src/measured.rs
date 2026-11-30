@@ -39,7 +39,9 @@ use crate::{
         FlowchartClassDefinitions, FlowchartLabelDom, FlowchartStructuralLabelTypography,
     },
     layout_config::{FlowchartConfigView, FlowchartLayoutSettings},
-    node_geometry::{NodeLayoutDimensionsRequest, flowchart_node_svg_width_mode, label_min_width},
+    node_geometry::{
+        LabelMinimum, NodeLayoutDimensionsRequest, flowchart_node_svg_width_mode, label_min_width,
+    },
     projection::{FlowchartEdgeKey, FlowchartRenderModelRef},
     style::{
         FlowchartEdgeStylePlan, flowchart_apply_html_node_class_box_metrics,
@@ -348,7 +350,14 @@ impl<'a> FlowchartMeasurement<'a> {
         direction: &str,
         charge: impl FnMut(usize) -> Result<()>,
     ) -> Result<MeasuredNode> {
-        self.node_with_style_observer(node, owner, direction, false, charge, |_| {})
+        self.node_with_style_observer(
+            node,
+            owner,
+            direction,
+            LabelMinimum::Mermaid,
+            charge,
+            |_| {},
+        )
     }
 
     #[cfg(feature = "layout-shoal")]
@@ -366,8 +375,16 @@ impl<'a> FlowchartMeasurement<'a> {
             FlowchartShape::Process | FlowchartShape::RoundedRectangle
         ) {
             let decision = theme.native.is_some() && shape == FlowchartShape::Diamond;
-            let mut node =
-                self.node_with_style_observer(node, owner, direction, decision, charge, |_| {})?;
+            let mut node = self.node_with_style_observer(
+                node,
+                owner,
+                direction,
+                LabelMinimum::Canonical {
+                    natural_decision: decision,
+                },
+                charge,
+                |_| {},
+            )?;
             if decision {
                 node.widen_decision(self.settings.node_padding);
             }
@@ -378,7 +395,7 @@ impl<'a> FlowchartMeasurement<'a> {
             node,
             owner,
             direction,
-            false,
+            LabelMinimum::Mermaid,
             &mut charge,
             |declaration| sources.observe(declaration),
         )?;
@@ -398,7 +415,7 @@ impl<'a> FlowchartMeasurement<'a> {
         node: &FlowNode,
         owner: FlowchartSvgLabelOwner,
         direction: &str,
-        natural_decision: bool,
+        minimum: LabelMinimum,
         mut charge: impl FnMut(usize) -> Result<()>,
         observe_style: impl FnMut(&ParsedStyleDeclaration<'_>),
     ) -> Result<MeasuredNode> {
@@ -485,7 +502,7 @@ impl<'a> FlowchartMeasurement<'a> {
                 raw_label,
                 node.layout_shape.as_deref(),
                 self.effective_config,
-                natural_decision,
+                minimum,
             ),
             None,
         );

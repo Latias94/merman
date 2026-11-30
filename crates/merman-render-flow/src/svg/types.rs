@@ -331,6 +331,8 @@ impl<'a> FlowchartRenderCtx<'a> {
     }
 
     pub(in crate::svg) fn node_label_min_width(&self, id: &str, text: &str) -> f64 {
+        use crate::node_geometry::LabelMinimum;
+
         self.nodes_by_id
             .get(id)
             .filter(|_| !self.subgraphs_by_id.contains_key(id))
@@ -339,9 +341,14 @@ impl<'a> FlowchartRenderCtx<'a> {
                     text,
                     node.layout_shape.as_deref(),
                     self.config,
-                    self.native.is_some()
-                        && self.swimlane_direction.is_none()
-                        && self.layout.route_contract.is_canonical_axis(),
+                    if self.layout.route_contract.is_canonical_axis() {
+                        LabelMinimum::Canonical {
+                            natural_decision: self.native.is_some()
+                                && self.swimlane_direction.is_none(),
+                        }
+                    } else {
+                        LabelMinimum::Mermaid
+                    },
                 )
             })
     }

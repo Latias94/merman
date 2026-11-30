@@ -276,6 +276,57 @@ fn native_shoal_decisions_measure_and_paint_their_natural_label() {
     }
 }
 
+#[cfg(all(feature = "layout-shoal", feature = "diagram-flowchart"))]
+#[test]
+fn shoal_triangles_route_to_the_measured_paint_outline() {
+    use kurbo::{BezPath, Shape};
+    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    for html in [false, true] {
+        let parsed = parse(&format!(
+            "---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: {html}\n  flowchart:\n    minNodeWidth: 120\n---\nflowchart LR\nA[Start] --> T@{{shape: tri, label: Tri}} --> F@{{shape: flip-tri, label: Flip}}"
+        ));
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap();
+        let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+        let layout = artifact.layout_json().unwrap();
+        let nodes = layout["layout"]["FlowchartV2"]["nodes"].as_array().unwrap();
+        let size = |id| {
+            nodes.iter().find(|node| node["id"] == id).unwrap()["width"]
+                .as_f64()
+                .unwrap()
+        };
+        assert!(size("A") >= 120.0);
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(svg.svg()).unwrap();
+        for id in ["T", "F"] {
+            let node = document
+                .descendants()
+                .find(|node| node.attribute("data-id") == Some(id))
+                .unwrap();
+            let outline = node
+                .descendants()
+                .find(|child| child.attribute("class") == Some("outer-path"))
+                .unwrap();
+            let d = outline
+                .attribute("d")
+                .or_else(|| outline.descendants().find_map(|path| path.attribute("d")));
+            let painted = BezPath::from_svg(d.unwrap()).unwrap().bounding_box();
+            assert!(size(id) < 120.0, "{id}: {html}, {painted:?}");
+            assert!(
+                (painted.width() - size(id)).abs() <= 1.0,
+                "{id}: {painted:?}"
+            );
+        }
+    }
+}
+
 #[cfg(feature = "diagram-flowchart")]
 #[test]
 fn fit_width_admission_follows_the_selected_flowchart_backend() {
