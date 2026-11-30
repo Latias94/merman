@@ -36,15 +36,7 @@ pub(crate) use er::er_canonical_marker;
     feature = "diagram-agentflow"
 ))]
 mod flowchart;
-#[cfg(all(
-    test,
-    feature = "layout-shoal",
-    any(
-        feature = "diagram-flowchart",
-        feature = "diagram-swimlane",
-        feature = "diagram-agentflow"
-    )
-))]
+#[cfg(all(test, feature = "diagram-flowchart", feature = "layout-shoal"))]
 pub(crate) use flowchart::flowchart_marker_metrics;
 #[cfg(any(
     feature = "diagram-flowchart",

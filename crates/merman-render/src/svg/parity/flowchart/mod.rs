@@ -21,7 +21,7 @@ pub(crate) use merman_render_flow::node_inventory::FlowchartNodeLayoutView;
 #[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
 use merman_render_flow::node_inventory::FlowchartPreparedNodes;
 pub(crate) use merman_render_flow::style::FlowchartEdgeStylePlan;
-#[cfg(all(test, feature = "layout-shoal"))]
+#[cfg(all(test, feature = "diagram-flowchart", feature = "layout-shoal"))]
 pub(crate) use merman_render_flow::svg::flowchart_marker_metrics;
 
 #[cfg(all(
