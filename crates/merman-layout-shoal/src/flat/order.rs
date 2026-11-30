@@ -54,6 +54,7 @@ struct Face<'a> {
     packed: Vec<Occurrence>,
     peer: &'a [u32],
     peer_offset: &'a [f64],
+    single_contacts: bool,
 }
 
 impl<'a> Face<'a> {
@@ -78,6 +79,7 @@ impl<'a> Face<'a> {
             packed: filled(if incoming { m } else { 0 }, Occurrence::default())?,
             peer,
             peer_offset,
+            single_contacts: true,
         };
         for v in 0..n {
             let first = face.segments.len();
@@ -96,6 +98,7 @@ impl<'a> Face<'a> {
                 work.visit(edges.len())?;
                 let shared = edges.iter().all(|&e| offset[e] == offset[head]);
                 if !shared {
+                    face.single_contacts = false;
                     work.sort(edges, |&a, &b| {
                         numeric_cmp(offset[a], offset[b]).then(a.cmp(&b))
                     })?;
@@ -183,20 +186,30 @@ impl Order {
     }
 
     fn reindex(&mut self, rank: usize, ports: &Ports<'_>, work: &mut Work<'_>) -> LayoutResult<()> {
-        let row = self.range(rank);
-        work.visit(row.len() + 1)?;
-        let (mut source, mut target, mut packed_target) = (0, 0, 0);
-        for (pos, &id) in self.ids[row].iter().enumerate() {
+        self.reindex_span(rank, self.range(rank), ports, work)
+    }
+
+    fn reindex_span(
+        &mut self,
+        rank: usize,
+        span: Range<usize>,
+        ports: &Ports<'_>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        work.visit(span.len() + 1)?;
+        let first = span.start - self.start[rank];
+        let mut place = if first == 0 {
+            Place::default()
+        } else {
+            let previous = self.ids[span.start - 1];
+            let mut prefix = self.place[previous as usize];
+            prefix.advance(previous, ports);
+            prefix
+        };
+        for &id in &self.ids[span] {
             let v = id as usize;
-            self.place[v] = Place {
-                pos,
-                source,
-                target,
-                packed_target,
-            };
-            source += ports.source.count[v] as usize;
-            target += ports.target.count[v] as usize;
-            packed_target += ports.target.range(id).len();
+            self.place[v] = place;
+            place.advance(id, ports);
         }
         Ok(())
     }
@@ -227,15 +240,20 @@ impl Order {
     fn swap(&mut self, i: usize, ports: &Ports<'_>) {
         let a = self.ids[i] as usize;
         let b = self.ids[i + 1];
-        let left = self.place[a];
+        let mut left = self.place[a];
         self.place[b as usize] = left;
-        self.place[a] = Place {
-            pos: left.pos + 1,
-            source: left.source + ports.source.count[b as usize] as usize,
-            target: left.target + ports.target.count[b as usize] as usize,
-            packed_target: left.packed_target + ports.target.range(b).len(),
-        };
+        left.advance(b, ports);
+        self.place[a] = left;
         self.ids.swap(i, i + 1);
+    }
+}
+
+impl Place {
+    fn advance(&mut self, id: u32, ports: &Ports<'_>) {
+        self.pos += 1;
+        self.source += ports.source.count[id as usize] as usize;
+        self.target += ports.target.count[id as usize] as usize;
+        self.packed_target += ports.target.range(id).len();
     }
 }
 
@@ -926,30 +944,51 @@ impl Sweep {
                 self.settled[rank] |= bits;
                 continue;
             }
-            let compare = |a, b| {
+            let compare = |&a: &usize, &b: &usize| {
                 let constraint = if LIMITED {
                     (rules.lane(a), rules.pin(a)).cmp(&(rules.lane(b), rules.pin(b)))
                 } else {
                     Ordering::Equal
                 };
-                constraint.then_with(|| numeric_cmp(self.mean[a], self.mean[b]))
+                constraint
+                    .then_with(|| numeric_cmp(self.mean[a], self.mean[b]))
+                    .then_with(|| {
+                        let old = order.place[a].pos.cmp(&order.place[b].pos);
+                        if right { old.reverse() } else { old }
+                    })
             };
-            work.sort(&mut self.moving, |&a, &b| {
-                compare(a, b).then_with(|| {
-                    let old = order.place[a].pos.cmp(&order.place[b].pos);
-                    if right { old.reverse() } else { old }
-                })
-            })?;
+            if self.moving.len() <= 8 {
+                // Narrow ranks often arrive almost sorted from the preceding sweep.
+                // The insertion route takes at most 28 metered comparisons and swaps.
+                for next in 1..self.moving.len() {
+                    for i in (1..=next).rev() {
+                        work.visit(1)?;
+                        if !compare(&self.moving[i - 1], &self.moving[i]).is_gt() {
+                            break;
+                        }
+                        self.moving.swap(i - 1, i);
+                    }
+                }
+            } else {
+                work.sort(&mut self.moving, compare)?;
+            }
+            let start = row.start;
             let slots = order.ids[row]
                 .iter_mut()
-                .filter(|v| !face.at(**v).is_empty());
-            let mut row_changed = false;
-            for (at, &v) in slots.zip(&self.moving) {
-                row_changed |= *at != v as u32;
-                *at = v as u32;
+                .enumerate()
+                .filter(|(_, v)| !face.at(**v).is_empty());
+            let (mut first, mut last) = (usize::MAX, 0);
+            for ((index, at), &v) in slots.zip(&self.moving) {
+                if *at != v as u32 {
+                    first = first.min(index);
+                    last = index;
+                    *at = v as u32;
+                }
             }
-            if row_changed {
-                order.reindex(rank, ports, work)?;
+            if first <= last {
+                // The changed span is a permutation of the same vertices, so positions and
+                // contact prefix sums outside it remain valid even when faces have many ports.
+                order.reindex_span(rank, start + first..start + last + 1, ports, work)?;
                 self.changed_rank(rank);
                 changed = true;
             } else {
@@ -1174,12 +1213,16 @@ type Score = (u64, u64);
 fn improved_mirror<const EDITOR: bool>(
     order: &mut Order,
     ports: &Ports<'_>,
-    ids: &[u32],
+    (ids, source_crossings): (&[u32], u64),
     score: Score,
     preference: &[usize],
     tree: &mut Fenwick,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Score>> {
+    let invariant_crossings = ports.source.single_contacts && ports.target.single_contacts;
+    if invariant_crossings && (source_crossings, 0) >= score {
+        return Ok(None);
+    }
     if order.ids.len() == ids.len() {
         work.charge(ids.len())?;
         order.ids.copy_from_slice(ids);
@@ -1188,10 +1231,19 @@ fn improved_mirror<const EDITOR: bool>(
     }
     for rank in 0..order.ranks() {
         let row = order.range(rank);
+        work.visit(row.len())?;
         order.ids[row].reverse();
-        order.reindex(rank, ports, work)?;
+        if !invariant_crossings {
+            order.reindex(rank, ports, work)?;
+        }
     }
-    let count = crossings(order, ports, tree, work)?;
+    // Reversing both ranks reverses both ends of every comparable pair. With one contact
+    // per face, ties remain ties and the exact crossing count survives the mirror.
+    let count = if invariant_crossings {
+        source_crossings
+    } else {
+        crossings(order, ports, tree, work)?
+    };
     if count <= score.0 {
         let candidate = (
             count,
@@ -1209,6 +1261,7 @@ pub(super) struct OrderScratch {
     fenwick: Fenwick,
     initial: Vec<u32>,
     best: Vec<u32>,
+    initial_gaps: Vec<Option<u64>>,
     sweep: Sweep,
     neighbors: [NeighborKeys; 2],
 }
@@ -1218,6 +1271,7 @@ impl OrderScratch {
         capacity_bytes(&self.fenwick.tree)
             + capacity_bytes(&self.initial)
             + capacity_bytes(&self.best)
+            + capacity_bytes(&self.initial_gaps)
             + capacity_bytes(&self.sweep.mean)
             + capacity_bytes(&self.sweep.moving)
             + capacity_bytes(&self.sweep.gap_crossings)
@@ -1245,6 +1299,7 @@ fn search<const LIMITED: bool, const EDITOR: bool>(
         fenwick: tree,
         initial,
         best,
+        initial_gaps,
         sweep,
         neighbors,
     } = scratch;
@@ -1277,10 +1332,18 @@ fn search<const LIMITED: bool, const EDITOR: bool>(
     )?;
     sweep.reset_rows(order.ranks(), work)?;
     let small = order.ids.len() <= options.caps.max_transpose_nodes;
+    if small {
+        work.charge(gaps)?;
+        clear_reserve(initial_gaps, gaps)?;
+        initial_gaps.extend_from_slice(&sweep.gap_crossings);
+    }
     for attempt in 0..if small { 2 } else { 1 } {
         if attempt != 0 {
             order.restore(initial, ports, work)?;
-            sweep.reset_crossings(gaps, work)?;
+            work.charge(gaps)?;
+            sweep.gap_crossings.copy_from_slice(initial_gaps);
+            sweep.dirty_gaps.clear();
+            sweep.total_crossings = initial_count;
             sweep.reset_rows(order.ranks(), work)?;
             work.charge(initial.len())?;
             best.copy_from_slice(initial);
@@ -1348,8 +1411,15 @@ fn search<const LIMITED: bool, const EDITOR: bool>(
     }
     if chosen_score != (0, 0)
         && rules.can_mirror::<LIMITED>()
-        && let Some(score) =
-            improved_mirror::<EDITOR>(order, ports, &chosen, chosen_score, preference, tree, work)?
+        && let Some(score) = improved_mirror::<EDITOR>(
+            order,
+            ports,
+            (&chosen, chosen_score.0),
+            chosen_score,
+            preference,
+            tree,
+            work,
+        )?
     {
         return Ok((std::mem::take(&mut order.ids), score));
     }
@@ -1443,7 +1513,7 @@ fn minimize<const LIMITED: bool>(
         && let Some(mirror) = improved_mirror::<true>(
             &mut order,
             &ports,
-            &stateless,
+            (&stateless, count),
             score,
             &seed.preference,
             &mut scratch.fenwick,
