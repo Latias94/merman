@@ -409,9 +409,9 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
           - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-24.04-arm
           - target: x86_64-apple-darwin
             runner: macos-15-intel
           - target: aarch64-apple-darwin
@@ -1041,7 +1041,7 @@ jobs:
             libc: musl
             consumer_image: node:22.0.0-alpine3.19
           - target: win32-x64-msvc
-            runner: windows-2025-vs2026
+            runner: windows-2025
             rust_target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1320,13 +1320,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             target: linux-x64
           - os: macos-15
             target: darwin-arm64
           - os: macos-15-intel
             target: darwin-x64
-          - os: windows-2025-vs2026
+          - os: windows-2025
             target: win32-x64
     steps:
       - uses: actions/checkout@v7.0.1

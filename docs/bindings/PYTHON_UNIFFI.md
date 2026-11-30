@@ -274,7 +274,7 @@ The release owner builds exactly these targets:
 | `x86_64-apple-darwin` | `macosx_10_13_x86_64` | `macos-15-intel` |
 | `aarch64-unknown-linux-gnu` | `manylinux_2_28_aarch64` | `ubuntu-24.04-arm` plus pinned container |
 | `x86_64-unknown-linux-gnu` | `manylinux_2_28_x86_64` | `ubuntu-24.04` plus pinned container |
-| `x86_64-pc-windows-msvc` | `win_amd64` | `windows-2025-vs2026` |
+| `x86_64-pc-windows-msvc` | `win_amd64` | `windows-2025` |
 
 The two Linux members use official PyPA AlmaLinux 8 images tagged `2026.11.01-2`, pinned by
 architecture-specific manifest digest in the workflow. The digests were obtained from the

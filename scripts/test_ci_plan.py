@@ -1281,7 +1281,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual(summary["skipped"], ["core"])
 
     def test_failure_cancellation_skip_or_missing_selected_result_fails_closed(self) -> None:
-        for result in ("failure", "cancelled", "skipped", ""):
+        for result in ("abandoned", "failure", "cancelled", "skipped", ""):
             with self.subTest(result=result):
                 jobs = {
                     "hygiene": {
@@ -1290,8 +1290,23 @@ class GateTests(unittest.TestCase):
                         "result": result,
                     }
                 }
-                with self.assertRaises(GateError):
+                with self.assertRaises(GateError) as exc:
                     evaluate_gate(self.owners, jobs)
+                if result == "abandoned":
+                    self.assertIn("ended with abandoned", str(exc.exception))
+                    self.assertNotIn("invalid result", str(exc.exception))
+
+    def test_abandoned_reusable_workflow_aggregates_all_affected_jobs(self) -> None:
+        owners = {name: name in {"cli", "vscode"} for name in OWNER_NAMES}
+        jobs = {
+            "native-runtime-cli": {"owner": "cli", "required": True, "result": "abandoned"},
+            "native-runtime-vscode": {"owner": "vscode", "required": True, "result": "abandoned"},
+        }
+        with self.assertRaises(GateError) as exc:
+            evaluate_gate(owners, jobs)
+        message = str(exc.exception)
+        self.assertIn("native-runtime-cli ended with abandoned", message)
+        self.assertIn("native-runtime-vscode ended with abandoned", message)
 
     def test_missing_selected_owner_job_fails_closed(self) -> None:
         with self.assertRaises(GateError):

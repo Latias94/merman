@@ -52,8 +52,8 @@ class LinuxBinaryCompatibilityTests(unittest.TestCase):
             mock.patch.object(
                 compatibility.subprocess, "run",
                 side_effect=[
+                    subprocess.CompletedProcess([], 0, stdout=version_needs("2.39")),
                     subprocess.CompletedProcess([], 0, stdout=version_needs("2.35")),
-                    subprocess.CompletedProcess([], 0, stdout=version_needs("2.34")),
                 ],
             ) as run,
             contextlib.redirect_stdout(output),
@@ -64,16 +64,16 @@ class LinuxBinaryCompatibilityTests(unittest.TestCase):
             self.assertEqual(call.args[0], ["readelf", "--version-info", "--wide", name])
             self.assertEqual(call.kwargs["env"]["LC_ALL"], "C")
             self.assertTrue(call.kwargs["check"])
-        self.assertIn("merman-cli: GLIBC_2.35 <= GLIBC_2.35", output.getvalue())
-        self.assertIn("merman-lsp: GLIBC_2.34 <= GLIBC_2.35", output.getvalue())
+        self.assertIn("merman-cli: GLIBC_2.39 <= GLIBC_2.39", output.getvalue())
+        self.assertIn("merman-lsp: GLIBC_2.35 <= GLIBC_2.39", output.getvalue())
 
     def test_higher_required_version_is_rejected(self) -> None:
         with (
             mock.patch.object(
                 compatibility.subprocess, "run",
-                return_value=subprocess.CompletedProcess([], 0, stdout=version_needs("2.35", "2.38")),
+                return_value=subprocess.CompletedProcess([], 0, stdout=version_needs("2.39", "2.40")),
             ),
-            self.assertRaisesRegex(RuntimeError, "requires GLIBC_2.38, above GLIBC_2.35"),
+            self.assertRaisesRegex(RuntimeError, "requires GLIBC_2.40, above GLIBC_2.39"),
         ):
             compatibility.verify_binary(Path("merman-cli"))
 
