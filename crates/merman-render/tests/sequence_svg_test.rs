@@ -2546,6 +2546,46 @@ fn sequence_hidden_middle_actor_preserves_source_message_adjacency() {
 }
 
 #[test]
+fn sequence_single_actor_notes_reserve_space_against_the_visible_neighbor() {
+    for (note, peer, peer_is_left) in [
+        ("left of B", "A", true),
+        ("right of A", "B", false),
+        ("over B", "A", true),
+        ("over A", "B", false),
+    ] {
+        let source = format!(
+            "---\nconfig: {{sequence: {{hideUnusedParticipants: true, wrap: false}}}}\n---\n\
+             sequenceDiagram\nparticipant A as First visible actor with a wide title\n\
+             participant Idle\nparticipant B as Second visible actor with a wide title\n\
+             A->>B: hi\nNote {note}: {}\n",
+            "W".repeat(96),
+        );
+        let layout = layout_sequence_from_text(&source);
+        let rect = layout
+            .nodes
+            .iter()
+            .find(|node| node.id.starts_with("note-"))
+            .unwrap();
+        let peer = layout
+            .nodes
+            .iter()
+            .find(|node| node.id == format!("actor-top-{peer}"))
+            .unwrap();
+        let clearance = if peer_is_left {
+            (rect.x - rect.width / 2.0) - (peer.x + peer.width / 2.0)
+        } else {
+            (peer.x - peer.width / 2.0) - (rect.x + rect.width / 2.0)
+        };
+        assert!(
+            clearance > 0.0,
+            "Note {note} overlaps the visible actor by {} px",
+            -clearance
+        );
+        assert!(!layout.nodes.iter().any(|node| node.id.ends_with("-Idle")));
+    }
+}
+
+#[test]
 fn sequence_hidden_wrapped_actor_keeps_the_full_source_row_height() {
     for look in ["classic", "neo"] {
         let source = |hide| {

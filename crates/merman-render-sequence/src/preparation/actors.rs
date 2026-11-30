@@ -7,6 +7,7 @@ use super::metrics::{
     SequenceMathHeightMode, measure_sequence_label_for_layout_with_prepared,
     measure_typed_actor_label_for_layout,
 };
+use super::notes::single_actor_note_width;
 use super::wrap_sequence_label_like_mermaid_lines;
 use crate::actor::{
     SequenceActorLabelFootprint, SequenceActorLabelKind, sequence_actor_lifeline_start_y,
@@ -431,7 +432,9 @@ fn actor_message_widths(
 ) -> Result<ActorMessageWidths> {
     let mut actor_to_message_width: Vec<f64> = vec![0.0; ctx.source_actor_order.len()];
     let mut spans = ActorSpanDemands::new();
-    if ctx.typography.actor().native_terminal_style().is_some() {
+    let native = ctx.typography.actor().native_terminal_style().is_some();
+    let hidden = ctx.source_actor_order.len() != ctx.model.actor_order.len();
+    if native || hidden {
         // A signal contributes at most two demands. Index them by their later visible actor.
         let meter = ctx.checkpoints.work_meter;
         let work = ctx
@@ -459,6 +462,25 @@ fn actor_message_widths(
         };
 
         let placement = msg.placement;
+        let visible = visible_index.get(from).copied();
+        let displaced_neighbors = if hidden
+            && from_idx == to_idx
+            && let (Some(position @ 0..=2), Some(slot)) = (placement, visible)
+        {
+            [
+                slot.checked_sub(1).filter(|_| position != 1),
+                slot.checked_add(1).filter(|_| position != 0),
+            ]
+            .map(|peer| {
+                let peer = peer?;
+                let id = ctx.model.actor_order.get(peer)?;
+                let source = actor_index[id.as_str()];
+                (source.abs_diff(from_idx) > 1).then_some((peer, actor_widths[source]))
+            })
+        } else {
+            [None; 2]
+        };
+        let has_displaced_neighbor = displaced_neighbors.iter().any(Option::is_some);
         // If this is the first actor, and the note is left of it, no need to calculate the margin.
         if placement == Some(0) && to_idx == 0 {
             continue;
@@ -477,20 +499,17 @@ fn actor_message_widths(
         };
         let text = msg.message_text();
         if text.is_empty()
-            && (spans.is_empty()
-                || is_note
-                || from_idx != to_idx
-                || msg.signal_semantics().is_none())
+            && (!native || is_note || from_idx != to_idx || msg.signal_semantics().is_none())
         {
             continue;
         }
 
         let is_math = text.contains("$$");
-        let native_over_note =
-            !spans.is_empty() && placement == Some(2) && from_idx != to_idx && !msg.wrap;
+        let measure_note_math = !msg.wrap
+            && (has_displaced_neighbor || (native && placement == Some(2) && from_idx != to_idx));
         let (w0, h0) = if text.is_empty() {
             (0.0, 0.0)
-        } else if is_math && (is_message || native_over_note) {
+        } else if is_math && (is_message || measure_note_math) {
             let (occurrence, surface) = if is_message {
                 (
                     super::SequenceMathOccurrence::Message(message_index),
@@ -524,7 +543,12 @@ fn actor_message_widths(
             let measured_text = if msg.wrap {
                 // Upstream uses `wrapLabel(message, conf.width - 2*wrapPadding, ...)` when
                 // computing max per-actor message widths for spacing.
-                let wrap_w = (ctx.actor_width_min - 2.0 * ctx.wrap_padding).max(1.0);
+                let wrap_w = if has_displaced_neighbor && matches!(placement, Some(0 | 1)) {
+                    ctx.actor_width_min
+                } else {
+                    ctx.actor_width_min - 2.0 * ctx.wrap_padding
+                }
+                .max(1.0);
                 let lines = wrap_sequence_label_like_mermaid_lines(
                     text,
                     ctx.measurer,
@@ -552,7 +576,30 @@ fn actor_message_widths(
             );
         }
         let message_w = (w0 + 2.0 * ctx.wrap_padding).max(0.0);
-        if !spans.is_empty()
+        if let (Some(position), Some(slot)) = (placement, visible)
+            && has_displaced_neighbor
+        {
+            let width = single_actor_note_width(
+                position,
+                actor_widths[from_idx],
+                ctx.actor_width_min,
+                ctx.note_margin,
+                msg.wrap,
+                w0.max(0.0),
+            );
+            let half_margin = ctx.actor_margin / 2.0;
+            let reach = if position == 2 {
+                width / 2.0
+            } else {
+                width + half_margin
+            };
+            // Keep the note attached to its actor and reserve space toward the visible neighbor.
+            for (peer, peer_width) in displaced_neighbors.into_iter().flatten() {
+                spans[slot.max(peer)]
+                    .push((slot.min(peer), reach + peer_width / 2.0 + half_margin));
+            }
+        }
+        if native
             && let (Some(&start), Some(&end)) = (visible_index.get(from), visible_index.get(to))
         {
             let (left, right) = (start.min(end), start.max(end));
@@ -603,18 +650,20 @@ fn actor_message_widths(
             actor_to_message_width[to_idx] = actor_to_message_width[to_idx].max(half);
         } else if placement == Some(1) {
             // RIGHTOF
-            actor_to_message_width[from_idx] = actor_to_message_width[from_idx].max(message_w);
+            if displaced_neighbors[1].is_none() {
+                actor_to_message_width[from_idx] = actor_to_message_width[from_idx].max(message_w);
+            }
         } else if placement == Some(0) {
             // LEFTOF
-            if let Some(p) = prev_idx {
+            if let Some(p) = prev_idx.filter(|_| displaced_neighbors[0].is_none()) {
                 actor_to_message_width[p] = actor_to_message_width[p].max(message_w);
             }
         } else if placement == Some(2) {
             // OVER
-            if let Some(p) = prev_idx {
+            if let Some(p) = prev_idx.filter(|_| displaced_neighbors[0].is_none()) {
                 actor_to_message_width[p] = actor_to_message_width[p].max(message_w / 2.0);
             }
-            if next_idx.is_some() {
+            if next_idx.is_some() && displaced_neighbors[1].is_none() {
                 actor_to_message_width[from_idx] =
                     actor_to_message_width[from_idx].max(message_w / 2.0);
             }
