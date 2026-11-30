@@ -108,6 +108,16 @@ impl CollectedIds {
     fn contains_id(&self, id: &str) -> bool {
         self.ids.contains(id)
     }
+
+    fn href_target<'a>(&self, value: &'a str) -> Option<(&'a str, &'a str, &'a str)> {
+        // Fragment-only navigation can point to an anchor in the embedding page.
+        let fragment = value.trim_ascii_start().strip_prefix('#')?;
+        let id = fragment.trim_ascii_end();
+        self.contains_id(id).then(|| {
+            let before_id = &value[..value.len() - fragment.len()];
+            (before_id, id, &fragment[id.len()..])
+        })
+    }
 }
 
 fn collect_ids(svg: &str, cadence: &mut RebaseCadence<'_>) -> Result<CollectedIds> {
@@ -573,10 +583,7 @@ fn rewrite_attribute_to<W: fmt::Write>(
                 write_rebased(output, value)?;
             }
         }
-        "href" if value.starts_with('#') => {
-            write_rebased(output, "#")?;
-            write_rebased_reference(prefix, &value[1..], output, cadence)?;
-        }
+        "href" => write_rebased_href(value, ids, prefix, output, cadence)?,
         name if is_svg_idref_attribute(name) => {
             for (index, id) in value.split_ascii_whitespace().enumerate() {
                 cadence.tick()?;
@@ -590,6 +597,22 @@ fn rewrite_attribute_to<W: fmt::Write>(
         _ => write_rebased(output, value)?,
     }
     Ok(())
+}
+
+fn write_rebased_href<W: fmt::Write>(
+    value: &str,
+    ids: &CollectedIds,
+    prefix: &str,
+    output: &mut W,
+    cadence: &mut RebaseCadence<'_>,
+) -> Result<()> {
+    if let Some((before_id, id, after_id)) = ids.href_target(value) {
+        write_rebased(output, before_id)?;
+        write_rebased_reference(prefix, id, output, cadence)?;
+        write_rebased(output, after_id)
+    } else {
+        write_rebased(output, value)
+    }
 }
 
 fn write_rebased_reference<W: fmt::Write>(
@@ -832,7 +855,7 @@ fn rewrite_parser<W: fmt::Write>(
                 let mut rewrite_error = None;
                 let nested = input.parse_nested_block(|nested| {
                     let result = if matches!(token, Token::SquareBracketBlock) && nested_hashes {
-                        rewrite_attribute_selector_to(nested, prefix, output, cadence)
+                        rewrite_attribute_selector_to(nested, ids, prefix, output, cadence)
                     } else {
                         rewrite_parser(nested, ids, prefix, nested_hashes, output, cadence)
                     };
@@ -876,6 +899,7 @@ fn rewrite_parser<W: fmt::Write>(
 
 fn rewrite_attribute_selector_to<W: fmt::Write>(
     input: &mut Parser<'_>,
+    ids: &CollectedIds,
     prefix: &str,
     output: &mut W,
     cadence: &mut RebaseCadence<'_>,
@@ -939,6 +963,7 @@ fn rewrite_attribute_selector_to<W: fmt::Write>(
                         attribute_name.as_deref(),
                         operator.expect("guarded above"),
                         &value,
+                        ids,
                         prefix,
                         &mut escaped,
                         cadence,
@@ -953,6 +978,7 @@ fn rewrite_attribute_selector_to<W: fmt::Write>(
                     attribute_name.as_deref(),
                     operator.expect("guarded above"),
                     &value,
+                    ids,
                     prefix,
                     output,
                     cadence,
@@ -966,6 +992,7 @@ fn rewrite_attribute_selector_to<W: fmt::Write>(
                     attribute_name.as_deref(),
                     operator.expect("guarded above"),
                     &value,
+                    ids,
                     prefix,
                     output,
                     cadence,
@@ -1000,6 +1027,7 @@ fn serialize_selector_attribute_ident_to<W: fmt::Write>(
     attribute_name: Option<&str>,
     operator: AttributeMatchOperator,
     value: &str,
+    ids: &CollectedIds,
     prefix: &str,
     output: &mut W,
     cadence: &mut RebaseCadence<'_>,
@@ -1010,9 +1038,14 @@ fn serialize_selector_attribute_ident_to<W: fmt::Write>(
             serialize_identifier_with_checkpoints(value, output, cadence, context)
         }
         Some("id") => serialize_rebased_identifier(prefix, value, output, context, cadence),
-        Some("href" | "xlink:href") if value.starts_with('#') => {
-            write_rebased(output, r"\#")?;
-            serialize_rebased_identifier(prefix, &value[1..], output, context, cadence)
+        Some("href" | "xlink:href") => {
+            if let Some((before_id, id, after_id)) = ids.href_target(value) {
+                serialize_name_with_checkpoints(before_id, output, cadence, context)?;
+                serialize_rebased_identifier(prefix, id, output, context, cadence)?;
+                serialize_name_with_checkpoints(after_id, output, cadence, context)
+            } else {
+                serialize_identifier_with_checkpoints(value, output, cadence, context)
+            }
         }
         Some(name) if is_svg_idref_attribute(name) => {
             for (index, id) in value.split_ascii_whitespace().enumerate() {
@@ -1032,6 +1065,7 @@ fn serialize_selector_attribute_id_hash_to<W: fmt::Write>(
     attribute_name: Option<&str>,
     operator: AttributeMatchOperator,
     value: &str,
+    ids: &CollectedIds,
     prefix: &str,
     output: &mut W,
     cadence: &mut RebaseCadence<'_>,
@@ -1046,7 +1080,7 @@ fn serialize_selector_attribute_id_hash_to<W: fmt::Write>(
             write_rebased(output, r"-\#")?;
             serialize_name_with_checkpoints(value, output, cadence, context)
         }
-        Some("href" | "xlink:href") => {
+        Some("href" | "xlink:href") if ids.contains_id(value) => {
             serialize_rebased_identifier(prefix, value, output, context, cadence)
         }
         Some(name) if is_svg_idref_attribute(name) => {
@@ -1062,6 +1096,7 @@ fn rewrite_selector_attribute_value_to<W: fmt::Write>(
     attribute_name: Option<&str>,
     operator: AttributeMatchOperator,
     value: &str,
+    ids: &CollectedIds,
     prefix: &str,
     output: &mut W,
     cadence: &mut RebaseCadence<'_>,
@@ -1069,10 +1104,7 @@ fn rewrite_selector_attribute_value_to<W: fmt::Write>(
     match attribute_name {
         Some("id") if operator.preserves_id_value() => write_rebased(output, value)?,
         Some("id") => write_rebased_reference(prefix, value, output, cadence)?,
-        Some("href" | "xlink:href") if value.starts_with('#') => {
-            write_rebased(output, "#")?;
-            write_rebased_reference(prefix, &value[1..], output, cadence)?;
-        }
+        Some("href" | "xlink:href") => write_rebased_href(value, ids, prefix, output, cadence)?,
         Some(name) if is_svg_idref_attribute(name) => {
             for (index, id) in value.split_ascii_whitespace().enumerate() {
                 cadence.tick()?;
@@ -1171,6 +1203,80 @@ mod tests {
     use super::*;
     use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
     use merman_model::{CancelReason, OperationControl};
+
+    #[test]
+    fn rebasing_keeps_host_fragment_links_and_their_css_selectors() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <style>
+            @namespace xlink url(http://www.w3.org/1999/xlink);
+            a[href="#details"], a[href=\#details], a[xlink|href="#details"]{fill:white}
+            a[href="#internal"], a[href=\#internal], a[xlink|href="#internal"]{fill:black}
+            a[href="guide.html#internal"], a[href="https://example.test/#internal"]{fill:green}
+            use[xlink|href="#symbol"]{fill:url(#paint)}
+            use[href=" #symbol "]{stroke:red}
+          </style>
+          <defs><path id="symbol"/><linearGradient id="paint"/></defs>
+          <g id="internal"/>
+          <use href="#symbol" xlink:href="#symbol"/>
+          <a href="#details" xlink:href="#details"><text>Details</text></a>
+          <a href="#internal" xlink:href="#internal"><text>Local</text></a>
+          <a href="guide.html#internal"><text>Guide</text></a>
+          <a href="https://example.test/#internal"><text>Site</text></a>
+          <use href=" #symbol "/>
+        </svg>"##;
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let rebased = SvgIdRebase::new("diagram")
+            .apply(Cow::Borrowed(svg), SvgValidation::new(&meter))
+            .unwrap();
+        let document = roxmltree::Document::parse(&rebased).unwrap();
+        let root = document.root_element();
+        let css = root.first_element_child().unwrap().text().unwrap();
+        let hrefs = root
+            .children()
+            .filter(|node| node.has_tag_name("a"))
+            .map(|node| node.attribute("href").unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            hrefs,
+            [
+                "#details",
+                "#diagram-internal",
+                "guide.html#internal",
+                "https://example.test/#internal",
+            ]
+        );
+        for href in hrefs {
+            assert!(css.contains(&format!(r#"a[href="{href}"]"#)), "{css}");
+        }
+        let xlink = "http://www.w3.org/1999/xlink";
+        for (node, href) in root
+            .children()
+            .filter(|node| node.has_tag_name("use") || node.has_tag_name("a"))
+            .zip(["#diagram-symbol", "#details", "#diagram-internal"])
+        {
+            assert_eq!(node.attribute("href"), Some(href));
+            assert_eq!(node.attribute((xlink, "href")), Some(href));
+            let tag = node.tag_name().name();
+            assert!(
+                css.contains(&format!(r#"{tag}[xlink|href="{href}"]"#)),
+                "{css}"
+            );
+        }
+        assert!(css.contains(r"a[href=\#details]"), "{css}");
+        assert!(css.contains(r"a[href=\#diagram-internal]"), "{css}");
+        assert!(css.contains("fill:url(#diagram-paint)"), "{css}");
+        assert_eq!(
+            root.last_element_child().unwrap().attribute("href"),
+            Some(" #diagram-symbol ")
+        );
+        assert!(css.contains(r##"use[href=" #diagram-symbol "]"##), "{css}");
+        for id in ["diagram-internal", "diagram-symbol", "diagram-paint"] {
+            assert!(
+                root.descendants()
+                    .any(|node| node.attribute("id") == Some(id))
+            );
+        }
+    }
 
     #[test]
     fn id_collection_observes_mid_stream_cancellation() {

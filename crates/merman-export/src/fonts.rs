@@ -13,6 +13,7 @@ use merman_render::text::{
     TextStyle, WrapMode, split_html_br_lines, try_measure_wrapped_text_with_line_metrics,
 };
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 #[cfg(not(target_family = "wasm"))]
@@ -1387,8 +1388,9 @@ impl NativeFontContext {
                         // Empty or collapsed whitespace does not create an HTML inline line box.
                         let empty = request
                             .text
-                            .bytes()
-                            .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c));
+                            .chars()
+                            .filter(|&ch| is_xml_probe_char(ch))
+                            .all(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r'));
                         HostTextMeasurement::Length(if empty { 0.0 } else { style.font_size * 1.5 })
                     }
                     Op::SimpleBBoxHeight | Op::RawBBoxHeight | Op::TspanBBoxHeight => {
@@ -1449,12 +1451,17 @@ impl NativeFontContext {
         baseline: Option<TextMeasurementOperation>,
     ) -> Result<NativeMetrics, NativeFontError> {
         self.checkpoint(control)?;
+        // Measure the original byte count before dropping scalars XML cannot serialize.
         self.check_label(text, style)?;
-        // A valid zero font paints no glyphs. Do not resolve faces or report missing coverage;
-        // the HTML caller still owns its parent strut and any visible sibling line boxes.
+        let normalized_text = xml_safe_probe_text(text);
+        let text = normalized_text.as_ref();
+        // A zero font or a row of non-painting scalars needs no shaping probe. Keep joiners,
+        // variation selectors and bidi controls in mixed text, where they affect shaping.
         if style.font_size == 0.0
-            || text.is_empty()
-            || (!preserve && text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n')))
+            || text.chars().all(|ch| {
+                is_zero_width_probe_char(ch)
+                    || (!preserve && matches!(ch, ' ' | '\t' | '\r' | '\n'))
+            })
         {
             return Ok(NativeMetrics::default());
         }
@@ -1544,7 +1551,9 @@ impl NativeFontContext {
             tspan_preserve,
             baseline,
         } = semantics;
-        let whitespace_only = text.chars().all(char::is_whitespace);
+        let whitespace_only = text
+            .chars()
+            .all(|ch| ch.is_whitespace() || is_zero_width_probe_char(ch));
         // usvg prunes text with neither outlines nor decorations. Retain whitespace probes
         // with a decoration; their metric bbox and shaped advance are unaffected.
         let decoration = if whitespace_only { "underline" } else { "none" };
@@ -1714,12 +1723,45 @@ fn parse_text_probe(
     Ok((tree, end_x))
 }
 
+fn xml_safe_probe_text(value: &str) -> Cow<'_, str> {
+    let Some(index) = value.find(|ch| !is_xml_probe_char(ch)) else {
+        return Cow::Borrowed(value);
+    };
+    let mut normalized = String::with_capacity(value.len());
+    normalized.push_str(&value[..index]);
+    normalized.extend(value[index..].chars().filter(|&ch| is_xml_probe_char(ch)));
+    Cow::Owned(normalized)
+}
+
+fn is_xml_probe_char(ch: char) -> bool {
+    matches!(ch, '\t' | '\n' | '\r' | '\u{20}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
+}
+
+fn is_zero_width_probe_char(ch: char) -> bool {
+    // Controls and default-ignorable formatting scalars. Spacing fillers and combining
+    // marks that can paint on their own still go through native shaping.
+    matches!(
+        ch,
+        '\u{7f}'..='\u{9f}' | '\u{ad}' | '\u{34f}' | '\u{61c}'
+            | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' | '\u{fff0}'..='\u{fff8}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
 fn escape_xml(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars().filter(|&ch| is_xml_probe_char(ch)) {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
