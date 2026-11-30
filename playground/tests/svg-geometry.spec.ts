@@ -372,7 +372,10 @@ test("responsive preview validates the parsed SVG before importing it", async ({
       return importNode(node, deep);
     };
     window.DOMParser = class extends Parser {
-      override parseFromString(svg: string, type: DOMParserSupportedType): Document {
+      override parseFromString(
+        svg: string,
+        type: Parameters<typeof Parser.prototype.parseFromString>[1],
+      ): Document {
         const parsed = super.parseFromString(svg, type);
         if (svg === source) {
           const style = parsed.querySelector("style");
