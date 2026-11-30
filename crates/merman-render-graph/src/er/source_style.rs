@@ -1,3 +1,4 @@
+use cssparser::{Parser, Token};
 use indexmap::IndexMap;
 use merman_model::families::er::{ErClassDef, ErDiagramModel, ErEntity, ErSubgraph};
 use merman_render_core::LayoutCluster;
@@ -6,7 +7,7 @@ use merman_render_core::mermaid_style::{
     TextStyleCascade, is_label_style_key, parse_style_declaration,
 };
 use merman_render_core::resources::{OperationWorkError, OperationWorkMeter};
-use merman_render_core::text::TextStyle;
+use merman_render_core::text::{TextStyle, is_css_wide_keyword};
 use merman_render_core::theme_svg::edge_label_background::{
     adaptive_text_ink, literal_fill, literal_opacity,
 };
@@ -270,7 +271,10 @@ fn compile_er_css_cascade<'a>(
             let Some(declaration) = parse_style_declaration(raw) else {
                 return;
             };
-            if applies_to_rect {
+            if applies_to_rect
+                && (declaration.property() != "stroke-width"
+                    || er_stroke_width_is_eligible(&declaration))
+            {
                 for (property, winner) in RECT_PROPERTIES.into_iter().zip(&mut rect) {
                     CssDeclarationWinner::observe(winner, property, &declaration);
                 }
@@ -325,6 +329,36 @@ fn compile_er_css_cascade<'a>(
                 Some(er_cascaded_declaration(name, winner?, "initial", true))
             })
             .collect(),
+    }
+}
+
+fn er_stroke_width_is_eligible(declaration: &ParsedStyleDeclaration<'_>) -> bool {
+    let analysis = declaration.analysis();
+    // Substitution can change how many components the stroke width has.
+    if analysis.has_dynamic_reference_function()
+        || analysis.absolute_length_or_number_px().is_some()
+    {
+        return true;
+    }
+    if let Some(keyword) = analysis.single_ident() {
+        return is_css_wide_keyword(keyword);
+    }
+    if !analysis.is_single_component() {
+        return false;
+    }
+    match Parser::new(declaration.value()).next() {
+        Ok(Token::Dimension { .. } | Token::Percentage { .. }) => {
+            declaration.html_box_length_px().is_ok()
+        }
+        // Keep numeric CSS expressions for the SVG consumer to evaluate.
+        Ok(Token::Function(name)) => cssparser::match_ignore_ascii_case! { name.as_ref(),
+            "attr" | "calc" | "min" | "max" | "clamp" | "round" | "mod" | "rem"
+            | "sin" | "cos" | "tan" | "pow" | "sqrt" | "hypot" | "log" | "exp"
+            | "abs" | "sign" | "progress" | "media-progress" | "container-progress"
+            | "random" | "sibling-count" | "sibling-index" => true,
+            _ => name.starts_with("--"),
+        },
+        _ => false,
     }
 }
 
@@ -523,6 +557,59 @@ mod tests {
         assert_eq!(overridden.fill(), Some("var(--paint)"));
         assert_eq!(overridden.rect_value("opacity"), Some(".4"));
         assert_eq!(overridden.adaptive_title_ink("white"), None);
+    }
+
+    #[test]
+    fn native_er_ignores_invalid_stroke_widths_before_selecting_paint() {
+        let classes = IndexMap::new();
+        for invalid in ["auto", "-2", "-2px", "-5%", "3deg", "3px 4px", "rgb(0 0 0)"] {
+            let mut entity = ErEntity {
+                css_styles: vec![
+                    format!("stroke-width:{invalid} !important"),
+                    "stroke-width:8px".to_owned(),
+                ],
+                ..Default::default()
+            };
+            let style = compile_er_entity_source_style_with_cascade(&entity, &classes, true);
+            assert_eq!(style.rect_value("stroke-width"), Some("8px"), "{invalid}");
+            entity.css_styles.reverse();
+            let style = compile_er_entity_source_style_with_cascade(&entity, &classes, true);
+            assert_eq!(style.rect_value("stroke-width"), Some("8px"), "{invalid}");
+            let classic = compile_er_entity_source_style(&entity, &classes);
+            assert_eq!(classic.rect_value("stroke-width"), Some(invalid));
+        }
+    }
+
+    #[test]
+    fn native_er_keeps_valid_and_deferred_stroke_width_winners() {
+        let classes = IndexMap::new();
+        for (value, expected) in [
+            ("0", "0"),
+            ("5", "5"),
+            ("12PX", "12PX"),
+            ("9pt", "9pt"),
+            ("15%", "15%"),
+            ("2rem", "2rem"),
+            ("3dvw", "3dvw"),
+            ("calc(1em + 2px)", "calc(1em + 2px)"),
+            ("attr(data-width px)", "attr(data-width px)"),
+            ("var(--width, 3px)", "var(--width, 3px)"),
+            ("env(width, 3px)", "env(width, 3px)"),
+            ("initial", "1"),
+            ("INHERIT", "inherit"),
+            ("unset", "inherit"),
+            ("revert-layer", "revert-layer"),
+        ] {
+            let entity = ErEntity {
+                css_styles: vec![
+                    format!("stroke-width:{value} !important"),
+                    "stroke-width:8px".to_owned(),
+                ],
+                ..Default::default()
+            };
+            let style = compile_er_entity_source_style_with_cascade(&entity, &classes, true);
+            assert_eq!(style.rect_value("stroke-width"), Some(expected), "{value}");
+        }
     }
 
     #[test]
