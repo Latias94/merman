@@ -21,7 +21,7 @@
     "S58": {"input": "mmd/S58_c4_flat_no_boundary_12card.mmd", "args": ["--theme", "studio", "--appearance", "light"]},
     "S59": {"input": "mmd/S59_usecase_explicit_pill_and_html.mmd", "args": ["--theme", "themes/studio_pill_dark.json"]},
     "S60": {"input": "mmd/S60_arch_root_to_nested_6way_monograph.mmd", "args": ["--theme", "monograph", "--appearance", "light"]},
-    "S61": {"input": "mmd/S61_block_bidir_parallel_shapes_trans_handdrawn.mmd", "args": ["--theme", "studio", "--appearance", "dark", "--background", "transparent"]},
+    "S61": {"input": "mmd/S61_block_bidir_parallel_shapes_trans_handdrawn.mmd", "args": ["--theme", "studio", "--appearance", "dark", "--background", "transparent"], "required_coverage": {"stadium_height": 1, "stadium_proportion": 1}},
     "S62": {"input": "mmd/S62_swimlane_4lane_rl_cycles_handdrawn_trans.mmd", "args": ["--theme", "studio", "--appearance", "light", "--background", "transparent"], "required_coverage": {"container_title": 27, "edge_through_label": 72}},
     "S63": {"input": "mmd/S63_agentflow_dense_parallel_tokyo.mmd", "args": ["--theme", "tokyo", "--appearance", "dark"]},
     "S64": {"input": "mmd/S64_constrained_60node_dense.mmd", "args": ["--theme", "studio", "--appearance", "light"]},

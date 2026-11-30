@@ -107,7 +107,7 @@ class StressMatrixTests(unittest.TestCase):
         }
         self.assertEqual(hard_widths, {"S41": "420", "S42": "480", "S44": "420", "S92": "420"})
 
-    def test_corpus_requires_stadium_coverage_for_all_four_witnesses(self):
+    def test_corpus_requires_stadium_coverage_for_all_witnesses(self):
         cases = json.loads((matrix.CORPUS / "manifest.json").read_text(encoding="utf-8"))["cases"]
         for case_id, stadiums in (("S46", ["Hub", "Sink"]), ("S51", ["S1"]),
                                   ("S84", ["Hub", "Sink"]), ("S90", ["C"])):
@@ -116,6 +116,8 @@ class StressMatrixTests(unittest.TestCase):
                 self.assertEqual(case["audit"]["stadiums"], stadiums)
                 for check in ("stadium_height", "stadium_proportion"):
                     self.assertEqual(case["required_coverage"][check], len(stadiums))
+        self.assertEqual(cases["S61"]["required_coverage"],
+                         {"stadium_height": 1, "stadium_proportion": 1})
 
     def test_renders_both_fonts_and_only_selected_pngs(self):
         exit_code, report = self.run_matrix("--case", "S42", "--case", "S49a", "--png")

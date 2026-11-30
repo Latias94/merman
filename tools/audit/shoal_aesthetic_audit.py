@@ -1565,7 +1565,8 @@ def check_sizes(scene, bodies, stadium_ids):
     for node, parts in bodies.items():
         item = node.item
         junction = "architecture-junction" in item.classes
-        stadium = "stadium" in item.classes or item.name in stadium_ids
+        stadium = (item.element.get("data-merman-shape") == "stadium"
+                   or "stadium" in item.classes or item.name in stadium_ids)
         if not (junction or stadium or infer_stadium):
             continue
         if len(parts) != 1 or not parts[0][1] or not parts[0][1].box or parts[0][0].clips:

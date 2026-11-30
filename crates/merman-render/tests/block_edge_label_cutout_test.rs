@@ -396,6 +396,11 @@ fn shoal_block_s61_separates_shapes_routes_and_transparent_captions() {
         .render_svg(&SvgRenderOptions::default(), &Default::default())
         .unwrap();
     let document = Document::parse(svg.svg()).unwrap();
+    let mut stadiums = document
+        .descendants()
+        .filter(|node| node.attribute("data-merman-shape") == Some("stadium"));
+    assert_eq!(stadiums.next().unwrap().attribute("data-id"), Some("C"));
+    assert!(stadiums.next().is_none());
     let view_box: Vec<f64> = document
         .root_element()
         .attribute("viewBox")
