@@ -128,14 +128,19 @@ impl<'a> JourneyConfigView<'a> {
         theme: &FamilyTheme,
         body_font: &str,
         font_size_px: f64,
+        explicit_placement: bool,
     ) -> JourneyRenderSettings {
         let typography = &theme.typography;
         JourneyRenderSettings {
-            text_placement: self.text_placement(),
+            text_placement: if explicit_placement {
+                self.text_placement()
+            } else {
+                JourneyTextPlacement::Tspan
+            },
             task_text_style: TextStyle {
                 font_family: Some(body_font.to_owned()),
                 font_size: font_size_px,
-                font_weight: None,
+                font_weight: Some(typography.label_weight.to_string()),
                 font_style: None,
             },
             section_colours: self.section_colours(),
@@ -248,6 +253,10 @@ pub(crate) struct JourneyRenderSettings {
 }
 
 impl JourneyLayoutSettings {
+    pub(super) fn section_width(&self, count: usize) -> f64 {
+        self.cell_width * count as f64 + self.diagram_margin_x * count.saturating_sub(1) as f64
+    }
+
     pub(super) fn section_paint(&self, ordinal: i64) -> (i64, &str) {
         let slot = ordinal % self.section_fill_count as i64;
         let fill = self

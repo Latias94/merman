@@ -2,7 +2,8 @@ use merman_core::{MermaidEngine, ParseOptions, presentation::SourcePresentationC
 use merman_render::LayoutOptions;
 use merman_render::environment::RenderEnvironment;
 use merman_render::family;
-use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
+use merman_render::svg::{SvgDebugOptions, SvgPipeline, SvgRenderOptions};
+use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
 
 fn render_journey(source: &str, config: serde_json::Value) -> family::RenderedFamilySvg {
     let parsed = MermaidEngine::new()
@@ -16,6 +17,115 @@ fn render_journey(source: &str, config: serde_json::Value) -> family::RenderedFa
         .expect("prepare Journey layout")
         .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
         .expect("render Journey SVG")
+}
+
+fn render_native_journey(source: &str, config: serde_json::Value) -> family::RenderedFamilySvg {
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
+        .unwrap();
+    let parsed = MermaidEngine::new()
+        .with_site_config(SourcePresentationConfig::from_value(config))
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    family::prepare(
+        parsed.presentation(),
+        &LayoutOptions::headless_svg_defaults(),
+        session,
+    )
+    .unwrap()
+    .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+    .unwrap()
+}
+
+#[test]
+fn journey_native_scores_have_finite_faces_inside_the_viewport() {
+    let source = "journey\nsection Moderation\nOverflowing: 1e100: Reviewer\n\
+                  Underflowing: -1e100: Reviewer\nInvalid: oops: Applicant\n\
+                  Fractional: 3.25: Applicant\n";
+    let rendered = render_native_journey(source, serde_json::json!({}));
+    let safe = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+    let document = roxmltree::Document::parse(safe.svg().as_str()).unwrap();
+    let view = document.root_element().attribute("viewBox").unwrap();
+    let view: Vec<f64> = view
+        .split_ascii_whitespace()
+        .map(|v| v.parse().unwrap())
+        .collect();
+    let faces = document
+        .descendants()
+        .filter(|node| node.has_tag_name("circle") && node.attribute("class") == Some("face"));
+    let positions = faces
+        .map(|node| {
+            let y: f64 = node.attribute("cy").unwrap().parse().unwrap();
+            let radius: f64 = node.attribute("r").unwrap().parse().unwrap();
+            assert!(y - radius - 1.0 >= view[1] && y + radius + 1.0 <= view[1] + view[3]);
+            y
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(positions, [300.0, 450.0, 360.0, 352.5]);
+    assert!(document.descendants().any(|node| {
+        node.has_tag_name("circle")
+            && node
+                .attribute("class")
+                .is_some_and(|class| class.starts_with("actor-"))
+            && node
+                .attribute("stroke")
+                .is_some_and(|stroke| stroke != "#000" && stroke != "#000000")
+    }));
+}
+
+#[test]
+fn journey_native_measured_labels_wrap_and_survive_resvg() {
+    let section = "Review a new grant application with unusually long wording";
+    let task = "Collect every page and verify the full request before handing it over";
+    let source = format!("journey\nsection {section}\n{task}: 4: Reviewer\n");
+    for mode in [None, Some("fo")] {
+        let mut config = serde_json::json!({"journey": {"width": 140, "height": 45}});
+        if let Some(mode) = mode {
+            config["journey"]["textPlacement"] = mode.into();
+        }
+        let rendered = render_native_journey(&source, config);
+        let raw = roxmltree::Document::parse(rendered.svg()).unwrap();
+        assert_eq!(
+            raw.descendants()
+                .any(|node| node.has_tag_name("foreignObject")),
+            mode.is_some()
+        );
+        let safe = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+        let document = roxmltree::Document::parse(safe.svg().as_str()).unwrap();
+        assert!(
+            !document
+                .descendants()
+                .any(|node| node.has_tag_name("foreignObject"))
+        );
+        for (class, label) in [("journey-section", section), ("task", task)] {
+            let nodes = document.descendants().filter(|node| {
+                node.attribute("class")
+                    .is_some_and(|classes| classes.split_ascii_whitespace().any(|v| v == class))
+            });
+            let lines = nodes
+                .clone()
+                .filter(|node| node.has_tag_name("text"))
+                .map(|node| {
+                    node.children()
+                        .find(|child| child.has_tag_name("tspan"))
+                        .unwrap()
+                        .text()
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            assert!(lines.len() > 1);
+            assert_eq!(lines.join(" "), label);
+            let body = nodes
+                .clone()
+                .find(|node| node.has_tag_name("rect"))
+                .unwrap();
+            assert!(body.attribute("height").unwrap().parse::<f64>().unwrap() > 45.0);
+        }
+    }
 }
 
 #[test]

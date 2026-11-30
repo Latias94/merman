@@ -45,7 +45,8 @@ pub struct JourneyTaskLayout {
     pub task: String,
     /// JavaScript Number score, including signed infinities.
     ///
-    /// Invalid authored Number input retains zero with NaN geometry in `face_cy`.
+    /// Invalid authored Number input retains its parsed value. The native appearance projects
+    /// that input to the neutral face and clamps the plotted score to the visible scale.
     pub score: f64,
     pub x: f64,
     pub y: f64,
@@ -61,7 +62,7 @@ pub struct JourneyTaskLayout {
     pub line_x2: f64,
     pub line_y2: f64,
     pub face_cx: f64,
-    /// Face center y coordinate; `None` represents a NaN score.
+    /// Face center y coordinate. In Mermaid compatibility mode, `None` represents a NaN score.
     ///
     /// `Some` retains signed infinity from either the score or coordinate arithmetic overflow.
     /// SVG emits its JavaScript spelling; JSON serialization projects it as null.

@@ -305,10 +305,15 @@ fn native_theme_v2_journey_owns_typography_and_preserves_authored_categorical_co
         .unwrap();
     }
     let parity = render(&authored, None);
+    assert!(parity.contains("<foreignObject"));
     for setting in ["Georgia", "Courier", "#FE00FE"] {
         assert!(parity.contains(setting), "Mermaid Journey lost {setting}");
     }
     let svg = render(&authored, Some(theme()));
+    let browser_svg = render(
+        &authored.replacen("  journey:\n", "  journey:\n    textPlacement: fo\n", 1),
+        Some(theme()),
+    );
     for setting in ["Georgia", "Courier", "#FE00FE"] {
         assert!(!svg.contains(setting), "native Journey used {setting}");
     }
@@ -328,15 +333,27 @@ fn native_theme_v2_journey_owns_typography_and_preserves_authored_categorical_co
                 && node.attribute("class") == Some("actor-6")
                 && node.attribute("fill") == Some("#123456"))
     );
-    for tag in ["div", "text"] {
-        assert!(
-            authored.descendants().any(|node| node.has_tag_name(tag)
-                && node
-                    .attribute("style")
-                    .is_some_and(|style| style.contains("Schedule Face")
-                        && style.contains("font-size: 24px;")
-                        && style.contains("#FEDCBA"))),
-            "{tag} label uses theme typography and the authored section color"
+    let browser = roxmltree::Document::parse(&browser_svg).unwrap();
+    for (document, html_labels) in [(&authored, false), (&browser, true)] {
+        assert_eq!(
+            document
+                .descendants()
+                .any(|node| node.has_tag_name("foreignObject")),
+            html_labels
         );
+        for tag in ["text", "div"]
+            .into_iter()
+            .filter(|tag| html_labels || *tag == "text")
+        {
+            assert!(
+                document.descendants().any(|node| node.has_tag_name(tag)
+                    && node
+                        .attribute("style")
+                        .is_some_and(|style| style.contains("Schedule Face")
+                            && style.contains("font-size: 24px;")
+                            && style.contains("#FEDCBA"))),
+                "{tag} label uses theme typography and the authored section color"
+            );
+        }
     }
 }
