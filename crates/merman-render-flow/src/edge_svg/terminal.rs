@@ -138,6 +138,7 @@ impl FlowchartEdgeTerminal<'_> {
                 path_length,
                 edge,
                 geometry.line_hop_applied,
+                ctx.marker_plan.anchors_open_tip(),
                 ctx.work_meter,
             )?)
         } else {

@@ -218,11 +218,7 @@ pub(in crate::svg) fn reseat(
                 shafts.entry(key).or_insert_with(Vec::new).push(line);
             }
         };
-        let markers = ctx.edge_style_plan.marker_metrics_for(
-            key,
-            edge.edge,
-            ctx.compatibility.look.is_neo(),
-        )?;
+        let markers = ctx.marker_metrics(key, edge.edge)?;
         let ink = EdgeInk::new(&shaft, markers, geom, offset, outset);
         inks.extend(ink.marker_bounds().map(|bounds| Ink {
             bounds: bounds.inflate(outset, outset),

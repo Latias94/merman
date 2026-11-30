@@ -1,6 +1,10 @@
 use super::UsecaseEdgePlan;
 use kurbo::{Affine, BezPath, Point, Rect, Vec2};
-use merman_render_core::{LayoutPoint, graph_layout::Marker, theme_svg::marker::arrow_path};
+use merman_render_core::{
+    LayoutPoint,
+    graph_layout::Marker,
+    theme_svg::marker::{arrow_path, open_arrow_ref_x},
+};
 use merman_theme_contract::v2::MarkerStyle;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,10 +54,7 @@ impl UsecaseMarker {
         };
         let stroke_radius = stroke_width / 2.0;
         let ref_x = match kind {
-            Kind::Point if style == MarkerStyle::Open => {
-                // The shared arrow path's tip scales to the forward or mirrored viewport edge.
-                if start { 0.0 } else { width }
-            }
+            Kind::Point if style == MarkerStyle::Open => open_arrow_ref_x(start, width),
             Kind::Extension => {
                 if start {
                     width

@@ -67,6 +67,93 @@ fn native_theme_v2_flowchart_markers_follow_direction_and_preserve_link_color() 
     );
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn native_shoal_open_arrows_touch_both_contours() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use kurbo::{BezPath, ParamCurve, Point};
+    use merman_render::model::LayoutPoint;
+    use merman_render::theme::BuiltinPreset;
+
+    for (kind, body) in [
+        ("flowchart", "flowchart LR\nA <--> B"),
+        #[cfg(feature = "diagram-agentflow")]
+        ("agentflow", "agentflow-beta LR\nA --> B"),
+        #[cfg(feature = "diagram-swimlane")]
+        (
+            "swimlane",
+            "swimlane-beta LR\nsubgraph X\nA\nend\nsubgraph Y\nB\nend\nA <--> B",
+        ),
+    ] {
+        for (preset, look) in [
+            (BuiltinPreset::Paper, "classic"),
+            (BuiltinPreset::Blueprint, "neo"),
+        ] {
+            let theme = ThemeCompiler::new().compile_preset(preset, None).unwrap();
+            let source = format!("---\nconfig:\n  layout: shoal\n  look: {look}\n---\n{body}\n");
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap()
+                .into_presentation();
+            let session = RenderEnvironment::deterministic()
+                .begin_session_with_native_theme(NativeTheme::new(theme))
+                .unwrap();
+            let rendered =
+                family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session)
+                    .unwrap()
+                    .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+                    .unwrap();
+            let doc = Document::parse(rendered.svg()).unwrap();
+            let edge = doc
+                .descendants()
+                .find(|node| node.attribute("data-edge") == Some("true"))
+                .unwrap();
+            let shaft = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+            let points: Vec<LayoutPoint> = serde_json::from_slice(
+                &STANDARD
+                    .decode(edge.attribute("data-points").unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            for (start, attribute, terminal, point) in [
+                (
+                    true,
+                    "marker-start",
+                    shaft.segments().next().unwrap().start(),
+                    &points[0],
+                ),
+                (
+                    false,
+                    "marker-end",
+                    shaft.segments().last().unwrap().end(),
+                    points.last().unwrap(),
+                ),
+            ] {
+                if start && kind == "agentflow" {
+                    continue;
+                }
+                let path = marker_path(&doc, edge, attribute);
+                let marker = path.parent_element().unwrap();
+                let width = marker
+                    .attribute("viewBox")
+                    .unwrap()
+                    .split_whitespace()
+                    .nth(2)
+                    .unwrap();
+                assert_eq!(
+                    marker.attribute("refX"),
+                    Some(if start { "0" } else { width }),
+                    "{kind}, {look}"
+                );
+                assert_eq!(marker.attribute("overflow"), Some("visible"));
+                let gap = terminal.distance(Point::new(point.x, point.y));
+                assert!(gap <= 0.65, "{kind}, {look}, {attribute}: {gap}");
+            }
+        }
+    }
+}
+
 fn marker_path<'a, 'input>(
     document: &'a Document<'input>,
     edge: Node<'_, '_>,

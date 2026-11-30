@@ -26,6 +26,7 @@ use merman_render_core::route_types::Marker;
 use merman_render_flow::node_geometry::contour as flow_contour;
 use merman_render_flow::projection::{FlowchartEdgeKey, ProjectedFlowchartEdge};
 use merman_render_flow::swimlane::CanonicalFlowSwimlaneInput;
+use merman_theme_contract::v2::MarkerStyle;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 
@@ -86,7 +87,17 @@ pub(super) fn solve(
     paint: PaintInputs<'_>,
 ) -> Result<SwimlaneShoal> {
     let mut work = OperationLayoutWorkControl::new(execution.work_meter());
-    let (graph, columns, bindings) = measure(&input, effective_config, routing, paint, &mut work)?;
+    let marker_style = execution
+        .native_family_theme()
+        .map_or(MarkerStyle::Classic, |theme| theme.form.marker_style);
+    let (graph, columns, bindings) = measure(
+        &input,
+        effective_config,
+        routing,
+        paint,
+        marker_style,
+        &mut work,
+    )?;
     let CanonicalFlowSwimlaneInput {
         working,
         render_model: view,
@@ -158,6 +169,7 @@ fn measure(
     effective_config: &PresentationConfig,
     routing: RoutingStyle,
     (labels, edge_styles): PaintInputs<'_>,
+    marker_style: MarkerStyle,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(MeasuredGraph, columns::Columns, Bindings)> {
     let working = &*input.working;
@@ -370,7 +382,8 @@ fn measure(
     for ((key, edge), binding) in visible_edges.iter().zip(&working.original_edges) {
         work.charge_adapter(1)?;
         let label = binding.label_node_id.as_ref().map(|id| &working.nodes[id]);
-        let paint = edge_styles.marker_metrics_for(*key, edge.semantic, neo)?;
+        let paint =
+            edge_styles.themed_marker_metrics_for(*key, edge.semantic, neo, marker_style)?;
         markers.push(paint);
         let (start_marker, end_marker) = edge_styles.reserve_marker_stroke(*key, paint)?;
         widest_shaft = widest_shaft.max(edge_styles.stroke_outset_for(*key)?.unwrap_or_default());

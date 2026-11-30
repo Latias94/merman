@@ -93,6 +93,7 @@ pub struct FlowchartMarkerEmissionPlan<'a> {
     surface_occurrences: FxHashMap<(FlowchartEdgeKey, usize), FlowchartEdgeMarkerReferences>,
     variants: IndexMap<FlowchartMarkerVariantKey, String>,
     marker_style: MarkerStyle,
+    anchor_open: bool,
     base_marker_bytes: usize,
     bpmn_markers: bool,
     extra_marker_bytes: usize,
@@ -117,6 +118,7 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
             surface_occurrences: FxHashMap::default(),
             variants: IndexMap::new(),
             marker_style,
+            anchor_open: false,
             base_marker_bytes: 0,
             bpmn_markers: false,
             extra_marker_bytes: 0,
@@ -134,6 +136,24 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
         work_meter: &'a OperationWorkMeter,
         edges: impl IntoIterator<Item = Result<FlowchartEdgeMarkers<'edge>>>,
     ) -> Result<Self> {
+        Self::prepare_with_open_tip(
+            document_scope,
+            diagram_type,
+            security_level_loose,
+            (marker_style, false),
+            work_meter,
+            edges,
+        )
+    }
+
+    pub(crate) fn prepare_with_open_tip<'edge>(
+        document_scope: &'a FlowchartDocumentScope,
+        diagram_type: &'a str,
+        security_level_loose: bool,
+        (marker_style, anchor_open): (MarkerStyle, bool),
+        work_meter: &'a OperationWorkMeter,
+        edges: impl IntoIterator<Item = Result<FlowchartEdgeMarkers<'edge>>>,
+    ) -> Result<Self> {
         let mut plan = Self::new(
             document_scope.as_str(),
             diagram_type,
@@ -141,6 +161,7 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
             marker_style,
             work_meter,
         );
+        plan.anchor_open = anchor_open;
         for inputs in edges {
             let FlowchartEdgeMarkers {
                 edge,
@@ -170,6 +191,10 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
         }
         plan.finalize_svg_budget()?;
         Ok(plan)
+    }
+
+    pub(crate) fn anchors_open_tip(&self) -> bool {
+        self.anchor_open
     }
 
     fn variant(&self, index: usize) -> (&FlowchartMarkerVariantKey, &str) {
@@ -362,7 +387,7 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
             &mut base_counter,
             diagram_id,
             diagram_type,
-            self.marker_style,
+            (self.marker_style, self.anchor_open),
             self.bpmn_markers,
         );
         let base_marker_bytes = base_counter.finish(work_meter)?;
@@ -524,7 +549,7 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
                 key,
                 raw_color,
                 self.security_level_loose,
-                self.marker_style,
+                (self.marker_style, self.anchor_open),
             );
         }
     }
@@ -537,7 +562,7 @@ impl<'a> FlowchartMarkerEmissionPlan<'a> {
             out,
             self.diagram_id,
             self.diagram_type,
-            self.marker_style,
+            (self.marker_style, self.anchor_open),
             self.bpmn_markers,
         );
         out.checkpoint()?;
@@ -585,7 +610,7 @@ fn push_extra_marker(
     key: &FlowchartMarkerVariantKey,
     raw_color: &str,
     security_level_loose: bool,
-    marker_style: MarkerStyle,
+    marker_style: (MarkerStyle, bool),
 ) {
     let raw_color = raw_color.trim_end_matches(';');
     let normalized_color;

@@ -591,11 +591,7 @@ pub(super) fn prepare_rough_edge_paths(
             ctx.layout.route_contract,
             FlowchartSvgRoute::CanonicalAxis(_)
         ) {
-            let markers = ctx.edge_style_plan.marker_metrics_for(
-                edge.key,
-                edge.edge,
-                ctx.compatibility.look.is_neo(),
-            )?;
+            let markers = ctx.marker_metrics(edge.key, edge.edge)?;
             let segment = edge
                 .key
                 .self_loop_segment_order()

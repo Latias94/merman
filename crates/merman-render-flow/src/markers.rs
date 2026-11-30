@@ -9,7 +9,10 @@ use merman_render_core::svg_edge_parity::edge_path::neo_marker_mask_offset;
 use merman_render_core::{
     number_format::canonical_number as number,
     svg_edge_parity::markers::{BaseEdgeMarkerKind, hierarchy_edge_marker_body},
-    theme_svg::{marker::arrow_path, write_color},
+    theme_svg::{
+        marker::{arrow_path, open_arrow_ref_x},
+        write_color,
+    },
     xml::{escape_attr, escape_attr_display},
 };
 use merman_theme_contract::v2::{Color, MarkerStyle};
@@ -182,6 +185,17 @@ impl FlowchartMarkerViewport {
         (self.size[0] / self.view_box[0]).min(self.size[1] / self.view_box[1])
     }
 
+    fn anchor_open_tip(&mut self, start: bool) {
+        self.reference[0] = open_arrow_ref_x(start, self.view_box[0]);
+    }
+
+    #[cfg(any(feature = "canonical-edge-paint", test))]
+    pub(crate) fn open_tip_stroke_radius(self) -> f64 {
+        // The 1px rounded marker stroke is scaled both by the marker's path transform
+        // and by the viewBox-to-viewport mapping.
+        self.view_box_scale() * self.view_box[0] / 20.0
+    }
+
     #[cfg(any(feature = "canonical-edge-paint", test))]
     pub(crate) fn point_tip_outset(self, base: FlowchartMarkerBase) -> f64 {
         base.point_start().map_or(0.0, |start| {
@@ -232,12 +246,24 @@ impl FlowchartMarkerShapeSpec {
         }
         viewport
     }
+
+    pub(crate) fn canonical_viewport(
+        self,
+        point_width: FlowchartPointMarkerWidth,
+        style: MarkerStyle,
+    ) -> FlowchartMarkerViewport {
+        let mut viewport = self.viewport_for(point_width);
+        if let (MarkerStyle::Open, Some(start)) = (style, self.base.point_start()) {
+            viewport.anchor_open_tip(start);
+        }
+        viewport
+    }
 }
 
 fn write_marker_shape(
     out: &mut impl fmt::Write,
     spec: &FlowchartMarkerShapeSpec,
-    style: MarkerStyle,
+    (style, anchor_open): (MarkerStyle, bool),
     point_width: FlowchartPointMarkerWidth,
 ) {
     let path = arrow_path(style);
@@ -251,21 +277,29 @@ fn write_marker_shape(
     };
 
     #[cfg(any(feature = "canonical-edge-paint", test))]
-    let viewport = spec.viewport_for(point_width);
+    let mut viewport = spec.viewport_for(point_width);
     #[cfg(not(any(feature = "canonical-edge-paint", test)))]
-    let viewport = spec.viewport;
+    let mut viewport = spec.viewport;
+    if anchor_open {
+        viewport.anchor_open_tip(start);
+    }
     let [width, height] = viewport.view_box;
     let [reference_x, reference_y] = viewport.reference;
     let [marker_width, marker_height] = viewport.size;
     let _ = write!(
         out,
-        r#" viewBox="0 0 {} {}" refX="{}" refY="{}" markerUnits="userSpaceOnUse" markerWidth="{}" markerHeight="{}" orient="auto">"#,
+        r#" viewBox="0 0 {} {}" refX="{}" refY="{}" markerUnits="userSpaceOnUse" markerWidth="{}" markerHeight="{}" orient="auto"{}>"#,
         number(width),
         number(height),
         number(reference_x),
         number(reference_y),
         number(marker_width),
         number(marker_height),
+        if anchor_open {
+            r#" overflow="visible""#
+        } else {
+            ""
+        },
     );
     let Some(path) = path else {
         let (_, shape) = spec.shape.split_once('>').expect("point marker viewport");
@@ -557,7 +591,7 @@ fn push_base_markers(
     out: &mut impl fmt::Write,
     diagram_id: &str,
     diagram_type: &str,
-    marker_style: MarkerStyle,
+    marker_style: (MarkerStyle, bool),
     bpmn_markers: bool,
 ) {
     let id = escape_attr(diagram_id);
@@ -651,7 +685,7 @@ fn push_colored_marker(
     diagram_type: &str,
     key: &FlowchartMarkerVariantKey,
     color: Option<&str>,
-    marker_style: MarkerStyle,
+    marker_style: (MarkerStyle, bool),
 ) {
     let spec = flowchart_marker_shape_spec(key.base, key.margin);
 

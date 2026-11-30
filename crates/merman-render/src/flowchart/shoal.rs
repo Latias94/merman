@@ -202,6 +202,9 @@ fn measure(
         .and_then(|theme| super::native_theme::default_curve(theme.form.edge_style, &view, config))
         .unwrap_or_else(|| config_view.effective_edge_interpolation(&view, false));
     let look_is_neo = crate::config::mermaid_config_diagram_look(config).is_neo();
+    let marker_style = native.map_or(merman_theme_contract::v2::MarkerStyle::Classic, |theme| {
+        theme.form.marker_style
+    });
     let theme_radius = crate::config::config_f64(config, &["themeVariables", "radius"])
         .map(|r| (r.max(0.), r.max(0.)));
     let process_radius = (look_is_neo && config.explicit_config_owns_path("themeVariables.radius"))
@@ -382,7 +385,8 @@ fn measure(
             continue;
         }
         let label = measurement.edge_label(edge, key)?;
-        let markers = edge_styles.marker_metrics_for(key, edge, look_is_neo)?;
+        let markers =
+            edge_styles.themed_marker_metrics_for(key, edge, look_is_neo, marker_style)?;
         let (start_marker, end_marker) = edge_styles.reserve_marker_stroke(key, markers)?;
         graph.edges.push(MeasuredEdge {
             source,

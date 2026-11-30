@@ -37,6 +37,11 @@ pub fn arrow_path(style: MarkerStyle) -> Option<&'static str> {
     arrow_shape(style).map(|shape| shape.path)
 }
 
+/// The open arrow meets the node at its tip, at the edge of the scaled view box.
+pub fn open_arrow_ref_x(start: bool, viewbox_width: f64) -> f64 {
+    if start { 0.0 } else { viewbox_width }
+}
+
 /// Typed commands for the same end-facing arrowhead.
 #[cfg(feature = "paint-scene")]
 pub fn arrow_commands(style: MarkerStyle) -> Option<&'static [ScenePathCommand]> {

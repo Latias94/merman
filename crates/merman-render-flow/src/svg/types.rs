@@ -286,6 +286,35 @@ pub struct FlowchartRenderCtx<'a> {
 }
 
 impl<'a> FlowchartRenderCtx<'a> {
+    pub(super) fn marker_style(&self) -> merman_theme_contract::v2::MarkerStyle {
+        self.native
+            .map_or(merman_theme_contract::v2::MarkerStyle::Classic, |style| {
+                style.form.marker_style
+            })
+    }
+
+    #[cfg(any(feature = "canonical-edge-paint", test))]
+    pub(super) fn marker_metrics(
+        &self,
+        key: crate::projection::FlowchartEdgeKey,
+        edge: &merman_model::families::flowchart::FlowEdge,
+    ) -> merman_render_core::Result<(
+        merman_render_core::route_types::Marker,
+        merman_render_core::route_types::Marker,
+    )> {
+        let style = if self.layout.route_contract.is_canonical_axis() {
+            self.marker_style()
+        } else {
+            merman_theme_contract::v2::MarkerStyle::Classic
+        };
+        self.edge_style_plan.themed_marker_metrics_for(
+            key,
+            edge,
+            self.compatibility.look.is_neo(),
+            style,
+        )
+    }
+
     pub(in crate::svg) fn rough_shape_randomness(
         &self,
         domain: &str,

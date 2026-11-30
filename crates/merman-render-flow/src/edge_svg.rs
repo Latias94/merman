@@ -421,11 +421,19 @@ impl FlowchartNeoEdgeMaskPlan {
         path_length: f64,
         edge: &FlowEdge,
         line_hop_applied: bool,
+        anchor_open: bool,
         work_meter: &OperationWorkMeter,
     ) -> Result<Self> {
         let (arrow_type_start, arrow_type_end) = arrow_types_for_edge(edge.edge_type.as_deref());
-        let start_offset = neo_marker_mask_offset(arrow_type_start);
-        let end_offset = neo_marker_mask_offset(arrow_type_end);
+        let offset = |arrow| {
+            if anchor_open && arrow == Some("arrow_point") {
+                0.0
+            } else {
+                neo_marker_mask_offset(arrow)
+            }
+        };
+        let start_offset = offset(arrow_type_start);
+        let end_offset = offset(arrow_type_end);
         let middle_length = if line_hop_applied {
             (path_length - start_offset - end_offset).max(0.0)
         } else {
@@ -562,7 +570,7 @@ mod tests {
         line_hop_applied: bool,
     ) -> FlowchartNeoEdgeMaskPlan {
         let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
-        FlowchartNeoEdgeMaskPlan::prepare(path_length, edge, line_hop_applied, &meter)
+        FlowchartNeoEdgeMaskPlan::prepare(path_length, edge, line_hop_applied, false, &meter)
             .expect("prepare Neo edge mask")
     }
 
@@ -623,7 +631,7 @@ mod tests {
     fn neo_dotted_mask_projection_rejects_arithmetic_overflow_without_looping() {
         let edge = edge("arrow_open", "dotted");
         let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
-        let error = FlowchartNeoEdgeMaskPlan::prepare(f64::MAX, &edge, false, &meter)
+        let error = FlowchartNeoEdgeMaskPlan::prepare(f64::MAX, &edge, false, false, &meter)
             .expect_err("overflowing mask projection must fail in constant work");
         let Error::ResourceLimitExceeded(error) = error else {
             panic!("expected structured SVG arithmetic rejection");

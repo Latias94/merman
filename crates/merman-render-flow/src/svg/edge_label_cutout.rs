@@ -154,11 +154,7 @@ pub(super) fn write_definitions(
         let outer = (viewport - origin).union(ink);
         #[cfg(feature = "layout-shoal")]
         let separate_markers = {
-            let (start, end) = ctx.edge_style_plan.marker_metrics_for(
-                key,
-                edge.edge,
-                ctx.compatibility.look.is_neo(),
-            )?;
+            let (start, end) = ctx.marker_metrics(key, edge.edge)?;
             [
                 (path.data_points.first(), start),
                 (path.data_points.last(), end),

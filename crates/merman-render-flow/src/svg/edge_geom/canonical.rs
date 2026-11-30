@@ -54,11 +54,7 @@ fn obstacles(ctx: &FlowchartRenderCtx<'_>) -> Vec<(kurbo::Rect, route_paint::Obs
             ) else {
                 continue;
             };
-            let Ok(marks) = ctx.edge_style_plan.marker_metrics_for(
-                key,
-                source,
-                ctx.compatibility.look.is_neo(),
-            ) else {
+            let Ok(marks) = ctx.marker_metrics(key, source) else {
                 continue;
             };
             let Some((&(start_axis, start_kind), &(end_axis, end_kind))) =
@@ -219,9 +215,7 @@ fn prepare<'a>(
     );
     let stroke_outset = ctx.edge_style_plan.stroke_outset_for(key)?;
     let sides = (source_lead, target_lead);
-    let markers =
-        ctx.edge_style_plan
-            .marker_metrics_for(key, edge, ctx.compatibility.look.is_neo())?;
+    let markers = ctx.marker_metrics(key, edge)?;
     let clearance = if style == route_paint::RouteStyle::Curved
         && stroke_outset.is_some_and(|outset| route.corridor_clearance > outset)
         && (points[0], points[last]) == box_contacts

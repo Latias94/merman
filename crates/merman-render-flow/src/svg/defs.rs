@@ -87,6 +87,7 @@ pub(super) fn measure_marker(
     setback: Option<f64>,
     margin: bool,
     point_width: FlowchartPointMarkerWidth,
+    style: MarkerStyle,
 ) -> merman_render_core::route_types::Marker {
     use crate::markers::flowchart_marker_shape_spec;
 
@@ -94,10 +95,18 @@ pub(super) fn measure_marker(
         return Default::default();
     };
     let spec = flowchart_marker_shape_spec(base, margin);
-    let viewport = spec.viewport_for(point_width);
-    let extra_trim = viewport.point_tip_outset(base) - spec.viewport.point_tip_outset(base);
+    let viewport = spec.canonical_viewport(point_width, style);
+    let front = viewport.point_tip_outset(base);
+    let open = setback.is_some() && style == MarkerStyle::Open;
+    let trim = if open {
+        viewport.open_tip_stroke_radius()
+    } else if setback.is_some() && style != MarkerStyle::Classic {
+        front
+    } else {
+        setback.unwrap_or_default() + front - spec.viewport.point_tip_outset(base)
+    };
     merman_render_core::route_types::Marker {
-        trim: setback.unwrap_or_default() + extra_trim,
+        trim,
         depth: viewport.size[0].max(viewport.rotation_radius()),
         width: viewport.size[1],
     }
@@ -113,9 +122,7 @@ pub(super) fn prepare_flowchart_markers<'a>(
     let neo = look.is_neo();
     #[cfg(any(feature = "canonical-edge-paint", test))]
     let canonical = ctx.layout.route_contract.is_canonical_axis();
-    let marker_style = ctx
-        .native
-        .map_or(MarkerStyle::Classic, |native| native.form.marker_style);
+    let marker_style = ctx.marker_style();
     let edges = hierarchy.ordered_edges().iter().copied().map(|edge| {
         bind_marker_path_sources_for(ctx, hierarchy, edge.key)?;
         let style = ctx.edge_style_plan.edge_for(edge.key)?;
@@ -161,11 +168,14 @@ pub(super) fn prepare_flowchart_markers<'a>(
             point_width,
         })
     });
-    FlowchartMarkerEmissionPlan::prepare(
+    FlowchartMarkerEmissionPlan::prepare_with_open_tip(
         ctx.document_ids().scope(),
         ctx.diagram_type,
         ctx.security_level_loose,
-        marker_style,
+        (
+            marker_style,
+            ctx.layout.route_contract.is_canonical_axis() && marker_style == MarkerStyle::Open,
+        ),
         ctx.work_meter,
         edges,
     )
