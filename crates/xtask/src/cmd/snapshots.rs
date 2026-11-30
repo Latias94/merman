@@ -439,6 +439,8 @@ enum GeneratedArtifactCheck {
     #[cfg(feature = "render-parity")]
     PlaygroundExampleCatalog,
     #[cfg(feature = "render-parity")]
+    PythonSupport,
+    #[cfg(feature = "render-parity")]
     ResourceContract,
     ThemeSnapshot,
     #[cfg(feature = "render-parity")]
@@ -465,7 +467,7 @@ fn verify_theme_snapshot_checks() -> [GeneratedArtifactCheck; 1] {
 }
 
 #[cfg(feature = "render-parity")]
-fn verify_generated_checks() -> [GeneratedArtifactCheck; 13] {
+fn verify_generated_checks() -> [GeneratedArtifactCheck; 14] {
     [
         GeneratedArtifactCheck::BindingContract,
         GeneratedArtifactCheck::CapabilitySurface,
@@ -475,6 +477,7 @@ fn verify_generated_checks() -> [GeneratedArtifactCheck; 13] {
         GeneratedArtifactCheck::NativeAbi,
         GeneratedArtifactCheck::PlaygroundAsciiCapabilities,
         GeneratedArtifactCheck::PlaygroundExampleCatalog,
+        GeneratedArtifactCheck::PythonSupport,
         GeneratedArtifactCheck::ResourceContract,
         GeneratedArtifactCheck::ThemeSnapshot,
         GeneratedArtifactCheck::TextMeasurementProtocol,
@@ -500,6 +503,8 @@ impl GeneratedArtifactCheck {
             GeneratedArtifactCheck::PlaygroundAsciiCapabilities => "Playground ASCII capabilities",
             #[cfg(feature = "render-parity")]
             GeneratedArtifactCheck::PlaygroundExampleCatalog => "Playground example catalog",
+            #[cfg(feature = "render-parity")]
+            GeneratedArtifactCheck::PythonSupport => "Python support modules",
             #[cfg(feature = "render-parity")]
             GeneratedArtifactCheck::ResourceContract => "resource contract",
             GeneratedArtifactCheck::ThemeSnapshot => "Mermaid theme artifacts",
@@ -576,6 +581,8 @@ fn verify_generated_artifact_check(
             super::verify_playground_example_catalog(Vec::new()).map(|()| None)
         }
         #[cfg(feature = "render-parity")]
+        GeneratedArtifactCheck::PythonSupport => verify_python_support_artifacts(),
+        #[cfg(feature = "render-parity")]
         GeneratedArtifactCheck::ResourceContract => super::verify_resource_contract_artifacts(),
         GeneratedArtifactCheck::ThemeSnapshot => verify_theme_snapshot_artifact(tmp_dir),
         #[cfg(feature = "render-parity")]
@@ -588,6 +595,26 @@ fn verify_generated_artifact_check(
         }
         GeneratedArtifactCheck::WebDiagramCatalog => verify_web_diagram_catalog_artifact(tmp_dir),
     }
+}
+
+#[cfg(feature = "render-parity")]
+fn verify_python_support_artifacts() -> Result<Option<String>, XtaskError> {
+    let output = std::process::Command::new("python3")
+        .args([
+            "-B",
+            "scripts/build-python-uniffi-wheel.py",
+            "--check-generated",
+        ])
+        .current_dir(super::workspace_root())
+        .output()
+        .map_err(|error| XtaskError::VerifyFailed(format!("cannot run python3: {error}")))?;
+    Ok((!output.status.success()).then(|| {
+        format!(
+            "Python support module check failed with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        )
+    }))
 }
 
 fn verify_default_config_artifact(tmp_dir: &Path) -> Result<Option<String>, XtaskError> {
@@ -949,6 +976,7 @@ mod tests {
                 GeneratedArtifactCheck::NativeAbi,
                 GeneratedArtifactCheck::PlaygroundAsciiCapabilities,
                 GeneratedArtifactCheck::PlaygroundExampleCatalog,
+                GeneratedArtifactCheck::PythonSupport,
                 GeneratedArtifactCheck::ResourceContract,
                 GeneratedArtifactCheck::ThemeSnapshot,
                 GeneratedArtifactCheck::TextMeasurementProtocol,
@@ -984,6 +1012,10 @@ mod tests {
         assert_eq!(
             GeneratedArtifactCheck::PlaygroundExampleCatalog.label(),
             "Playground example catalog"
+        );
+        assert_eq!(
+            GeneratedArtifactCheck::PythonSupport.label(),
+            "Python support modules"
         );
         assert_eq!(
             GeneratedArtifactCheck::ResourceContract.label(),

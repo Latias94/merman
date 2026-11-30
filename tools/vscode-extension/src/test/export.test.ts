@@ -1,13 +1,21 @@
 import * as assert from "node:assert/strict";
+import type { SpawnOptions } from "node:child_process";
+import { EventEmitter } from "node:events";
+import type { RmOptions } from "node:fs";
 import Module from "node:module";
+import * as os from "node:os";
+import * as path from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import type * as vscode from "vscode";
 
+import { pngClipboardAvailable, pngClipboardCommand, pngClipboardLaunch } from "../export-options.js";
 import { listPreviewInputsFromText, previewSourceIdentity } from "../preview-source.js";
 import { SOURCE_THEME, type ThemeDiscovery } from "../theme-selection.js";
 import { v2ThemeDiscovery } from "./theme-fixtures.js";
 
 type CommandHandler = (target?: unknown) => Promise<void> | void;
+const localPngClipboard = pngClipboardAvailable(process.platform, undefined);
 
 interface FakeDisposable {
   dispose(): void;
@@ -32,11 +40,25 @@ class FakeExportHost {
   readonly infos: string[] = [];
   readonly errors: string[] = [];
   readonly clipboardWrites: string[] = [];
+  readonly clipboardSpawns: Array<{
+    command: string;
+    args: readonly string[];
+    imagePath?: string;
+    shell: boolean | string;
+    stdio: SpawnOptions["stdio"];
+    windowsHide?: boolean;
+  }> = [];
+  readonly clipboardFileReads: string[] = [];
+  readonly clipboardPngChunks: Buffer[] = [];
+  readonly clipboardTempDir = path.join(os.tmpdir(), "Merman's clipboard temp");
+  readonly tempDirPrefixes: string[] = [];
+  readonly removedTempDirs: Array<{ path: string; options: RmOptions }> = [];
   readonly executedCommands: Array<{ command: string; args: unknown[] }> = [];
   readonly progressTitles: string[] = [];
   readonly settings = new Map<string, unknown>();
   themeDiscovery: ThemeDiscovery = { choices: [SOURCE_THEME] };
   activeColorThemeKind = 1;
+  clipboardExitCode = 0;
   saveDialogDelay: Promise<void> | undefined;
   quickPickLabel: string | undefined;
   renderStdout = '<svg viewBox="0 0 10 10"><a href="#node">ok</a></svg>';
@@ -442,6 +464,55 @@ describe("export commands", () => {
     assert.deepEqual(host.infos, ["Copied Mermaid SVG to clipboard."]);
   });
 
+  it("copies PNG from a fixed file in a fresh temporary directory", { skip: !localPngClipboard }, async () => {
+    const host = new FakeExportHost();
+    const { registerExport } = loadExportModule(host);
+    registerExport({ subscriptions: host.subscriptions } as unknown as vscode.ExtensionContext);
+
+    await host.commands.get("merman.copyPng")?.();
+
+    const clipboardPath = path.join(host.clipboardTempDir, "clipboard.png");
+    const { args, env } = pngClipboardLaunch(process.platform, clipboardPath);
+    const usesStdin = process.platform === "linux";
+    assert.deepEqual(host.tempDirPrefixes, [path.join(os.tmpdir(), "merman-vscode-")]);
+    assert.deepEqual(host.renderCalls.map(({ outputPath }) => outputPath), [undefined, clipboardPath]);
+    assert.deepEqual(host.clipboardSpawns, [{
+      command: pngClipboardCommand(process.platform),
+      args,
+      imagePath: env?.MERMAN_PNG_CLIPBOARD_PATH,
+      shell: false,
+      stdio: usesStdin ? "pipe" : "ignore",
+      windowsHide: true,
+    }]);
+    assert.deepEqual(host.clipboardFileReads, usesStdin ? [clipboardPath] : []);
+    assert.deepEqual(host.clipboardPngChunks, usesStdin ? [Buffer.from("png")] : []);
+    assert.deepEqual(host.removedTempDirs, [
+      { path: host.clipboardTempDir, options: { recursive: true, force: true } },
+    ]);
+    assert.deepEqual(host.saveDialogs, []);
+    assert.deepEqual(host.infos, ["Copied Mermaid PNG to clipboard."]);
+  });
+
+  it("cleans up a failed PNG copy when the fallback save is cancelled", { skip: !localPngClipboard }, async () => {
+    const host = new FakeExportHost();
+    host.clipboardExitCode = 1;
+    host.saveDialogResult = undefined;
+    const { registerExport } = loadExportModule(host);
+    registerExport({ subscriptions: host.subscriptions } as unknown as vscode.ExtensionContext);
+
+    await host.commands.get("merman.copyPng")?.();
+
+    assert.match(host.warnings[0] ?? "", /Merman PNG clipboard copy failed: .* exited with status 1/);
+    assert.deepEqual(host.saveDialogs.map(({ saveLabel }) => saveLabel), ["Export PNG"]);
+    assert.equal(host.saveDialogs[0]?.defaultUri?.fsPath, "C:\\workspace\\diagram.png");
+    assert.deepEqual(host.renderCalls.map(({ signalLabel }) => signalLabel), ["copy-png", "copy-png"]);
+    assert.deepEqual(host.writtenFiles, []);
+    assert.deepEqual(host.infos, []);
+    assert.deepEqual(host.removedTempDirs, [
+      { path: host.clipboardTempDir, options: { recursive: true, force: true } },
+    ]);
+  });
+
   it("falls back to PNG export instead of remote extension-host clipboard commands", async () => {
     const host = new FakeExportHost();
     host.remoteName = "ssh-remote";
@@ -509,6 +580,25 @@ function loadExportModule(host: FakeExportHost): typeof import("../export.js") {
     if (request === "./theme-runtime.js") {
       return { discoverThemes: async () => host.themeDiscovery };
     }
+    if (request === "node:child_process") {
+      return {
+        spawn: (command: string, args: readonly string[], options: SpawnOptions) => {
+          host.clipboardSpawns.push({
+            command,
+            args,
+            imagePath: options.env?.MERMAN_PNG_CLIPBOARD_PATH,
+            shell: options.shell ?? false,
+            stdio: options.stdio,
+            windowsHide: options.windowsHide,
+          });
+          const child = new EventEmitter();
+          const stdin = options.stdio === "pipe" ? new PassThrough() : null;
+          stdin?.on("data", (chunk: Buffer) => host.clipboardPngChunks.push(chunk));
+          queueMicrotask(() => child.emit("close", host.clipboardExitCode, null));
+          return Object.assign(child, { stdin });
+        },
+      };
+    }
     if (request === "node:fs/promises") {
       return {
         writeFile: async (filePath: string, data: Buffer | string, encoding?: string) => {
@@ -518,9 +608,17 @@ function loadExportModule(host: FakeExportHost): typeof import("../export.js") {
             encoding,
           });
         },
-        mkdtemp: async () => "C:\\workspace\\tmp",
-        readFile: async () => Buffer.from("png"),
-        rm: async () => {},
+        mkdtemp: async (prefix: string) => {
+          host.tempDirPrefixes.push(prefix);
+          return host.clipboardTempDir;
+        },
+        readFile: async (filePath: string) => {
+          host.clipboardFileReads.push(filePath);
+          return Buffer.from("png");
+        },
+        rm: async (directory: string, options: RmOptions) => {
+          host.removedTempDirs.push({ path: directory, options });
+        },
       };
     }
     if (request === "./renderer.js") {
@@ -560,6 +658,7 @@ function loadExportModule(host: FakeExportHost): typeof import("../export.js") {
     return originalLoad.call(this, request, parent, isMain);
   };
   try {
+    delete require.cache[require.resolve("../clipboard-command.js")];
     delete require.cache[require.resolve("../export.js")];
     delete require.cache[require.resolve("../export-workflow.js")];
     delete require.cache[require.resolve("../renderer.js")];
@@ -609,6 +708,7 @@ function textDocument(
 
 function uri(value: string, fsPath = value): vscode.Uri {
   return {
+    scheme: value.split(":", 1)[0],
     fsPath,
     path: uriPath(value, fsPath),
     toString: () => value,

@@ -23,7 +23,7 @@ function documentFixture() {
       addEventListener(name, callback) { (listeners.get(name) ?? listeners.set(name, new Set()).get(name)).add(callback); },
       removeEventListener(name, callback) { listeners.get(name)?.delete(callback); },
     },
-    importNode(root) { return { ...root, ownerDocument: document, querySelectorAll: () => [] }; },
+    importNode(root) { return { ...root, ownerDocument: document, querySelector: () => null, querySelectorAll: () => [] }; },
   };
   document.defaultView = {
     crypto: globalThis.crypto,

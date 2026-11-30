@@ -341,6 +341,28 @@ test("configuration injection records exact UTF-8 directive spans after frontmat
   }
 });
 
+test("configuration values round-trip through a single source directive", () => {
+  const source = "\uFEFF---\r\ntitle: 雪\r\n---\r\nflowchart TD";
+  const config = { themeVariables: { "key}%%": "雪}%%\\}%%" } };
+  const operation = buildMermaidOperationInput(source, "auto", JSON.stringify(config));
+  const span = operation.injectedConfigSpan;
+  assert.ok(span);
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const bytes = encoder.encode(operation.configuredSource);
+  const directive = decoder.decode(bytes.slice(span.start, span.end));
+  const opening = "%%{init: ";
+  const closing = "}%%";
+  assert.ok(directive.startsWith(opening));
+  assert.equal(directive.indexOf(closing), directive.length - closing.length);
+  assert.deepEqual(JSON.parse(directive.slice(opening.length, -closing.length)), config);
+  assert.equal(
+    new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.slice(0, span.start)) +
+      decoder.decode(bytes.slice(span.end + encoder.encode("\r\n").byteLength)),
+    source,
+  );
+});
+
 test("frontmatter consumers scan a whitespace-heavy unterminated block without backtracking", () => {
   const source = "---\n" + " \n".repeat(16_000);
   const startedAt = performance.now();

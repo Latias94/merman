@@ -93,6 +93,27 @@ class PythonWheelBuilderTests(unittest.TestCase):
             self.assertIn("--no-index", calls[1][0])
             self.assertIn(str(wheel), calls[1][0])
             self.assertEqual(calls[2][0], ["isolated-python", "-I", "wheel_smoke.py"])
+            self.assertEqual(calls[3][0], [
+                "isolated-python", "-I", "-B", "-m", "unittest", "discover", "-s",
+                str(builder.REPO_ROOT / "platforms/python/merman/tests"),
+            ])
+            self.assertEqual(calls[2][1]["cwd"], calls[3][1]["cwd"])
+
+    def test_support_template_check_rejects_stale_package_before_build(self) -> None:
+        package = builder.REPO_ROOT / "platforms/python/merman"
+        with tempfile.TemporaryDirectory() as temporary:
+            projected = Path(temporary)
+            for relative in builder.PYTHON_SUPPORT_TEMPLATES:
+                output = projected / relative
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes((package / relative).read_bytes())
+            builder.verify_python_support_templates(projected)
+            (projected / "src/merman/_runtime_catalog.py").write_bytes(b"# stale\n")
+            args = [builder.__file__, "--check-generated", "--package-dir", str(projected)]
+            with patch.object(sys, "argv", args), patch.object(builder, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "stale.*_runtime_catalog.py"):
+                    builder.main()
+                run.assert_not_called()
 
 
 class PythonWheelWorkflowTests(unittest.TestCase):

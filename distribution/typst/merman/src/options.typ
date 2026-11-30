@@ -1,4 +1,4 @@
-#import "theme.typ": theme-catalog
+#import "theme.typ": export-theme-preset, theme-catalog
 #import "units.typ": canonical-css-px-string, css-px-number-string, typst-length-to-css-px
 
 #let dictionary-or-none(value, name) = {
@@ -199,7 +199,34 @@
     if "font_size_px" in out { out.font_size_px = calc.clamp(out.font_size_px, 10, 24) }
   }
   let out = merge-dict(out, typography-text-style(profile-typography), "merman typography")
-  merge-dict(out, typography-text-style(typography), "merman typography")
+  let out = merge-dict(out, typography-text-style(typography), "merman typography")
+  if out != none and out.at("font_stack", default: ()).any(font => font.trim() == "") {
+    panic("merman typography font names must not be empty or whitespace")
+  }
+  out
+}
+
+#let css-font-family(font) = {
+  let reserved = ("default", "inherit", "initial", "revert", "revert-layer", "unset")
+  if (
+    font.match(regex("^(?:-?[a-zA-Z_]|--)[a-zA-Z0-9_-]*$")) != none
+      and not reserved.contains(lower(font))
+  ) {
+    return font
+  }
+  // Either quote can delimit a CSS string. Prefer the one that avoids an escape.
+  let quote = if font.contains("\"") and not font.contains("'") { "'" } else { "\"" }
+  let escaped = font.replace(regex("[\\p{Cc}\\\\]"), match => {
+    let char = match.text
+    if char == "\\" {
+      "\\" + char
+    } else if char == "\u{0}" {
+      "\u{fffd}"
+    } else {
+      "\\" + str(str.to-unicode(char), base: 16) + " "
+    }
+  }).replace(quote, "\\" + quote)
+  quote + escaped + quote
 }
 
 #let apply-mermaid-style(site-config, theme, text-style) = {
@@ -214,7 +241,7 @@
     )
     let variables = if variables == none { (:) } else { variables }
     if "font_stack" in text-style {
-      let family = text-style.font_stack.join(", ")
+      let family = text-style.font_stack.map(css-font-family).join(", ")
       config.insert("fontFamily", family)
       variables.insert("fontFamily", family)
     }
@@ -226,18 +253,31 @@
   config
 }
 
+#let native-body-family(document, patch) = {
+  if "body_family" in patch { return patch.body_family }
+  let base = document.at("extends", default: none)
+  if type(base) != str or base.trim() == "" { return "sans" }
+  let preset = export-theme-preset(base)
+  preset.at("typography", default: (:)).at("body_family", default: "sans")
+}
+
 #let native-theme-selection(theme, appearance, text-style) = {
   if type(theme) == str and text-style == none {
     return if appearance == none { theme } else { (preset: theme, appearance: appearance) }
   }
 
   let document = if type(theme) == str { (schema_version: 2, extends: theme) } else { theme }
+  // A missing field starts a patch. Explicit values retain Theme v2 validation.
   let patch = document.at("typography", default: (:))
   if text-style != none and type(patch) == dictionary {
     if "font_stack" in text-style {
-      let stack = text-style.font_stack
-      patch.insert("sans", if stack.len() == 1 { stack + ("sans-serif",) } else { stack })
-      patch.insert("body_family", "sans")
+      let role = native-body-family(document, patch)
+      let fallbacks = (sans: "sans-serif", serif: "serif", mono: "monospace")
+      if type(role) == str and role in fallbacks {
+        let stack = text-style.font_stack
+        if stack.len() == 1 { stack.push(fallbacks.at(role)) }
+        patch.insert(role, stack)
+      }
     }
     if "font_size_px" in text-style { patch.insert("base_size_px", text-style.font_size_px) }
     document.insert("typography", patch)
@@ -347,17 +387,6 @@
   )
 }
 
-#let opaque-render-config(binding-options, direct-options: none, profile-options: none) = {
-  (
-    binding_options: binding-options,
-    direct_layout: none,
-    direct_options: direct-options,
-    direct_container_width: none,
-    profile_layout_container_width: none,
-    profile_options: profile-options,
-  )
-}
-
 #let render-config(
   options: none,
   profile: none,
@@ -381,11 +410,9 @@
   fixed-local-offset-minutes: none,
 ) = {
   let profile = validated-profile(profile)
-  let profile-options = profile-field(profile, "options")
-  if options != none {
-    opaque-render-config(options, direct-options: options)
-  } else if profile-options != none {
-    opaque-render-config(profile-options, profile-options: profile-options)
+  let raw-options = choose-value(profile-field(profile, "options"), options)
+  if raw-options != none {
+    (binding_options: raw-options, infer_context_width: false)
   } else {
     let appearance = choose-value(
       if theme == none { profile-field(profile, "appearance") } else { none },
@@ -486,17 +513,18 @@
     if background != none { binding-options.insert("background", background) }
     (
       binding_options: binding-options,
-      direct_layout: layout,
-      direct_options: none,
-      direct_container_width: container-width,
-      profile_layout_container_width: profile-layout-container-width,
-      profile_options: none,
+      infer_context_width: (
+        container-width == none
+          and profile-layout-container-width == none
+          and type(binding-options.layout) == dictionary
+          and layout-container-width(binding-options.layout) == none
+      ),
     )
   }
 }
 
 #let config-with-context-width(config, width) = {
-  if width == none or config.direct_layout != none or config.direct_container_width != none or config.direct_options != none or config.profile_options != none or config.profile_layout_container_width != none {
+  if width == none or not config.infer_context_width {
     config
   } else {
     let binding-options = config.binding_options

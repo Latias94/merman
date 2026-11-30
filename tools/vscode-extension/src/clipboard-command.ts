@@ -17,6 +17,7 @@ type ClipboardCommandSpawner = (
 ) => ClipboardChildProcess;
 
 export interface ClipboardCommandOptions {
+  env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   killGraceMs?: number;
   spawnProcess?: ClipboardCommandSpawner;
@@ -62,6 +63,7 @@ export function runClipboardCommand(
     let child: ClipboardChildProcess;
     try {
       child = (options.spawnProcess ?? spawnClipboardProcess)(command, args, {
+        env: options.env,
         stdio: stdin ? "pipe" : "ignore",
         windowsHide: true,
       });

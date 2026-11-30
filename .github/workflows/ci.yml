@@ -198,6 +198,9 @@ jobs:
       - name: Verify CLI installation metadata
         run: python3 scripts/cli_installation_contract.py
 
+      - name: Verify generated Python support modules
+        run: python3 -B scripts/build-python-uniffi-wheel.py --check-generated
+
       - name: Verify third-party source and license contract
         run: python3 scripts/verify-third-party-licenses.py
 
@@ -305,6 +308,7 @@ jobs:
         run: |
           nix flake check --all-systems --no-build --no-write-lock-file
           nix flake check --print-build-logs --no-write-lock-file
+          test -n "$(nix eval --raw --no-write-lock-file .#packages.x86_64-linux.default.meta.homepage)"
 
       - name: Run Nix flake app
         run: nix run --no-write-lock-file . -- --version
@@ -1407,9 +1411,7 @@ jobs:
           python-version: "3.15.2"
 
       - name: Test Python wheel delivery helpers
-        run: |
-          python -m unittest scripts.test_build_python_uniffi_wheel scripts.test_python_wheel_licenses
-          python -m unittest discover -s platforms/python/merman/tests -p 'test_wheel_smoke.py'
+        run: python -m unittest scripts.test_build_python_uniffi_wheel scripts.test_python_wheel_licenses
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.0
