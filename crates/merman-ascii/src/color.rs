@@ -241,9 +241,14 @@ impl AsciiColorTheme {
     /// config entries. Returns `None` when the config carries no explicit Mermaid color intent.
     #[must_use]
     pub fn from_mermaid_config(config: &merman_model::MermaidConfig) -> Option<Self> {
-        let explicit_theme = config
-            .get_str("theme")
-            .and_then(Self::from_mermaid_theme_name);
+        let raw_theme_name = config.get_str("theme").map(str::trim);
+        let is_default_theme =
+            raw_theme_name.is_some_and(|name| name.eq_ignore_ascii_case("default"));
+        let explicit_theme = if is_default_theme {
+            None
+        } else {
+            raw_theme_name.and_then(Self::from_mermaid_theme_name)
+        };
         let explicit_dark_mode = config
             .get_bool("darkMode")
             .or_else(|| config.get_bool("themeVariables.darkMode"));
@@ -289,9 +294,7 @@ impl AsciiColorTheme {
             || activation.is_some()
             || series_overrides.iter().any(Option::is_some);
 
-        let is_non_default_theme = config
-            .get_str("theme")
-            .is_some_and(|name| !name.trim().eq_ignore_ascii_case("default"));
+        let is_non_default_theme = raw_theme_name.is_some() && !is_default_theme;
 
         if !is_non_default_theme && explicit_dark_mode.is_none() && !has_var_overrides {
             return None;
@@ -312,11 +315,6 @@ impl AsciiColorTheme {
                 Self::default_light()
             }
         });
-        if explicit_theme.is_none() && explicit_dark_mode == Some(true) {
-            theme = Self::default_dark();
-        } else if explicit_theme.is_none() && explicit_dark_mode == Some(false) {
-            theme = Self::default_light();
-        }
 
         if let Some(bg) = background {
             theme.surface = bg;
@@ -790,6 +788,15 @@ mod tests {
         let dark_mode_only = MermaidConfig::from_value(serde_json::json!({ "darkMode": true }));
         assert_eq!(
             AsciiColorTheme::from_mermaid_config(&dark_mode_only),
+            Some(AsciiColorTheme::default_dark())
+        );
+
+        let default_with_dark_mode = MermaidConfig::from_value(serde_json::json!({
+            "theme": "default",
+            "darkMode": true
+        }));
+        assert_eq!(
+            AsciiColorTheme::from_mermaid_config(&default_with_dark_mode),
             Some(AsciiColorTheme::default_dark())
         );
     }

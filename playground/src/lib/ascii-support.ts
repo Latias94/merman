@@ -11,11 +11,24 @@ export const FALLBACK_ASCII_SUPPORTED_TYPES = FALLBACK_ASCII_CAPABILITIES.filter
 export type AsciiCapability = PlaygroundAsciiCapability;
 export type { PlaygroundAsciiCapability };
 
+export function canonicalAsciiDiagramType(diagramType: string): string {
+  switch (diagramType) {
+    case "gitGraph":
+      return "gitgraph";
+    case "railroadEbnf":
+    case "railroadAbnf":
+    case "railroadPeg":
+      return "railroad";
+    default:
+      return diagramType;
+  }
+}
+
 export function isAsciiSupported(
   diagramType: string,
   supportedTypes: readonly string[] = FALLBACK_ASCII_SUPPORTED_TYPES
 ): boolean {
-  return supportedTypes.includes(diagramType);
+  return supportedTypes.includes(canonicalAsciiDiagramType(diagramType));
 }
 
 export function asciiSupportLabelKey(

@@ -6,6 +6,8 @@ import {
   FALLBACK_ASCII_CAPABILITIES,
   FALLBACK_ASCII_SUPPORTED_TYPES,
   asciiSupportLabelKey,
+  canonicalAsciiDiagramType,
+  isAsciiSupported,
 } from "./ascii-support.ts";
 
 test("fallback uses the complete generated binding capability projection", () => {
@@ -233,4 +235,13 @@ test("support labels follow the generated projection kind", () => {
     asciiSupportLabelKey(byType.get("wardley") ?? null),
     "asciiSupport.unsupported"
   );
+});
+
+test("canonicalAsciiDiagramType normalizes railroad dialects and gitGraph", () => {
+  for (const dialect of ["railroadEbnf", "railroadAbnf", "railroadPeg"]) {
+    assert.equal(canonicalAsciiDiagramType(dialect), "railroad");
+    assert.equal(isAsciiSupported(dialect), false);
+  }
+  assert.equal(canonicalAsciiDiagramType("gitGraph"), "gitgraph");
+  assert.equal(isAsciiSupported("gitGraph"), true);
 });

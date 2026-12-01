@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import {
   FALLBACK_ASCII_CAPABILITIES,
   FALLBACK_ASCII_SUPPORTED_TYPES,
+  canonicalAsciiDiagramType,
   type AsciiCapability,
 } from "@/src/lib/ascii-support";
 import {
@@ -44,9 +45,9 @@ export function useAsciiSupport() {
       capabilityMap,
       supportedTypes,
       capabilityFor: (diagramType: string) =>
-        capabilityMap.get(diagramType) ?? null,
+        capabilityMap.get(canonicalAsciiDiagramType(diagramType)) ?? null,
       isSupported: (diagramType: string) =>
-        supportedTypeSet.has(diagramType),
+        supportedTypeSet.has(canonicalAsciiDiagramType(diagramType)),
     }),
     [capabilities, capabilityMap, supportedTypeSet, supportedTypes]
   );
