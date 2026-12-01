@@ -108,12 +108,22 @@ pub(super) fn assign(
             .filter(|leg| ranked(leg.source) && ranked(leg.target));
         work.charge(level.legs.len())?;
         let mut links = reserved(level.legs.len())?;
-        links.extend(
-            legs.clone()
-                .map(|leg| (index(leg.source), index(leg.target))),
-        );
-        let spans =
-            flat::rank_spans_with_constraints(&nodes, &links, &level.constraints, options, work)?;
+        links.extend(legs.clone().map(|leg| {
+            let (min_rank_span, weight) = leg.rank_span_and_weight(graph);
+            flat::RankEdge {
+                from: index(leg.source),
+                to: index(leg.target),
+                weight,
+                min_rank_span,
+            }
+        }));
+        let spans = flat::rank_edge_spans_with_constraints(
+            &nodes,
+            &links,
+            &level.constraints,
+            options,
+            work,
+        )?;
         // The forward proxy can drop return edges and caption ranks when each root
         // contact stitches directly to its tier. With nested seams, their order also
         // depends on routes and captions inside the intervening frames.

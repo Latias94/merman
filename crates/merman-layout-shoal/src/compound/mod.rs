@@ -9,6 +9,7 @@ mod solve;
 
 pub(crate) use crossings::crossings;
 pub(super) use hierarchy::authored_directions;
+pub(crate) use lanes::longitudinal_width_floor as swimlane_longitudinal_width_floor;
 #[cfg(test)]
 mod tests;
 
@@ -65,6 +66,34 @@ pub(super) fn item_index(graph: &Graph, item: Endpoint) -> usize {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CandidateWidth {
+    /// Exact final width of a completed compound layout candidate.
+    Actual(f64),
+    /// Proven sound lower bound on the converged width of an unconverged lane candidate.
+    LowerBound(f64),
+}
+
+// `Completed` is the common path and stays balanced with `WidthDrawing::Flat(LayoutOutput)`.
+#[allow(clippy::large_enum_variant)]
+enum PreparedState {
+    Completed(Drawing),
+    PendingLanes {
+        pending: Box<lanes::PendingLanes>,
+        editor_choice: bool,
+    },
+}
+
+#[cfg(test)]
+impl PreparedState {
+    fn completed(&self) -> &Drawing {
+        match self {
+            Self::Completed(drawing) => drawing,
+            Self::PendingLanes { .. } => panic!("expected completed compound drawing"),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 struct Drawing {
     output: LayoutOutput,
@@ -95,10 +124,11 @@ impl Frames {
         expanded: &mut Expanded,
         scoring: Option<(u64, f64)>,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<Drawing>> {
+    ) -> LayoutResult<Option<PreparedState>> {
         let mut remaining = ctx.options.caps.max_dummies;
         let mut next = reserved(self.levels.len())?;
         next.resize_with(self.levels.len(), || None);
+        let root_id = ctx.graph.groups.len();
         let (mut editor_choice, mut changed) = (ctx.ordered_by_editor, false);
         for &id in ctx.hierarchy.order.iter().rev() {
             let level = &ctx.hierarchy.levels[id];
@@ -106,16 +136,25 @@ impl Frames {
             let mut options = *ctx.options;
             options.caps.max_dummies = remaining;
             options.inline_labels = false;
-            let frame = solve::level(
-                id,
-                &Pass {
-                    options: &options,
-                    ..*ctx
-                },
-                &next,
-                expanded,
-                work,
-            )?;
+            let pass = Pass {
+                options: &options,
+                ..*ctx
+            };
+            let frame = if id == root_id && ctx.hierarchy.lanes.is_some() {
+                match solve::lane_root(&pass, &next, expanded, work)? {
+                    lanes::LaneRoot::Completed(frame) => Rc::new(frame),
+                    lanes::LaneRoot::Pending(pending) => {
+                        editor_choice |= pending.editor_choice;
+                        self.levels = next;
+                        return Ok(Some(PreparedState::PendingLanes {
+                            pending,
+                            editor_choice,
+                        }));
+                    }
+                }
+            } else {
+                solve::level(id, &pass, &next, expanded, work)?
+            };
             changed |= self.levels[id]
                 .as_ref()
                 .is_none_or(|old| !Rc::ptr_eq(old, &frame));
@@ -128,23 +167,6 @@ impl Frames {
         if !changed {
             return Ok(None);
         }
-        let root_id = ctx.graph.groups.len();
-        if let Some(root) = next[root_id].as_ref()
-            && root.pending_lanes.borrow().is_some()
-        {
-            let output = LayoutOutput {
-                bounds: root.bounds,
-                direction: ctx.graph.direction,
-                stats: root.stats,
-                ..Default::default()
-            };
-            self.levels = next;
-            return Ok(Some(Drawing {
-                output,
-                editor_choice,
-                exact_crossings: false,
-            }));
-        }
         let mut output = assemble::drawing(ctx, &next, work)?;
         let scoring = scoring.or_else(|| editor_choice.then_some((u64::MAX, f64::INFINITY)));
         let mut exact_crossings = false;
@@ -154,11 +176,11 @@ impl Frames {
             exact_crossings = limit == u64::MAX || output.stats.routed_crossings < limit;
         }
         self.levels = next;
-        Ok(Some(Drawing {
+        Ok(Some(PreparedState::Completed(Drawing {
             output,
             editor_choice,
             exact_crossings,
-        }))
+        })))
     }
 }
 
@@ -1027,7 +1049,7 @@ impl WidthProof {
 }
 
 pub(super) struct Prepared {
-    drawing: Drawing,
+    state: PreparedState,
     frames: Frames,
     order: InitialOrder,
     solve_work: usize,
@@ -1124,6 +1146,23 @@ fn serial_spanning_corridor(
             .min(2.0 * first_gap + (spanning - 2) as f64 * edge_gap)
     };
     solve::finite(corridor)
+}
+
+fn accepts_refinement(
+    current: &LayoutOutput,
+    candidate: &LayoutOutput,
+    width_limit: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    work.visit(current.groups.len())?;
+    let titles_ok = current
+        .groups
+        .iter()
+        .zip(&candidate.groups)
+        .all(|(a, b)| a.title_struck || !b.title_struck);
+    Ok(titles_ok
+        && candidate.bounds.width <= width_limit
+        && candidate.stats.routed_crossings < current.stats.routed_crossings)
 }
 
 impl Prepared {
@@ -1267,7 +1306,7 @@ impl Prepared {
         };
         let scoring = (options.routing == RoutingStyle::Orthogonal && options.global_orthogonal)
             .then_some((u64::MAX, f64::INFINITY));
-        let drawing = match frames.draw(first, expanded, scoring, work) {
+        let state = match frames.draw(first, expanded, scoring, work) {
             Err(LayoutError::InvalidInput(_)) if order.independent_first => {
                 frames.levels.fill_with(|| None);
                 order.independent_first = false;
@@ -1284,15 +1323,70 @@ impl Prepared {
             solve_work += topology.leaf_orders.borrow().shared_work;
         }
         Ok(Self {
-            drawing,
+            state,
             frames,
             order,
             solve_work,
         })
     }
 
-    pub(super) fn width(&self) -> f64 {
-        self.drawing.output.bounds.width
+    pub(super) fn width(&self) -> CandidateWidth {
+        match &self.state {
+            PreparedState::Completed(drawing) => {
+                CandidateWidth::Actual(drawing.output.bounds.width)
+            }
+            PreparedState::PendingLanes { pending, .. } => {
+                CandidateWidth::LowerBound(pending.width_floor)
+            }
+        }
+    }
+
+    pub(super) fn resolve_lanes(
+        self,
+        graph: &Graph,
+        options: &Options,
+        topology: &Topology,
+        expanded: &mut Expanded,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        let Self {
+            state,
+            mut frames,
+            order,
+            solve_work,
+        } = self;
+        let drawing = match state {
+            PreparedState::Completed(drawing) => drawing,
+            PreparedState::PendingLanes {
+                pending,
+                mut editor_choice,
+            } => {
+                let (first, _) = order.passes(graph, options, topology);
+                solve::finish_pending_lane_root(
+                    *pending,
+                    &first,
+                    &mut frames.levels,
+                    expanded,
+                    work,
+                )?;
+                let root_choice = frames.levels[graph.groups.len()]
+                    .as_ref()
+                    .is_some_and(|f| f.editor_choice);
+                editor_choice |= root_choice;
+                let output = assemble::drawing(&first, &frames.levels, work)?;
+                Drawing {
+                    output,
+                    editor_choice,
+                    exact_crossings: false,
+                }
+            }
+        };
+        Ok(Self {
+            state: PreparedState::Completed(drawing),
+            frames,
+            order,
+            solve_work,
+        })
     }
 
     pub(super) fn finish(
@@ -1308,21 +1402,14 @@ impl Prepared {
             WidthPolicy::FitWidth { max_width, .. } => max_width,
         };
         let Self {
-            mut drawing,
+            state,
             mut frames,
             order,
             solve_work,
-        } = self;
-        if topology.hierarchy.lanes.is_some() {
-            let (first, _) = order.passes(graph, options, topology);
-            if solve::finish_lane_root(&first, &mut frames.levels, expanded, work)? {
-                let root_choice = frames.levels[graph.groups.len()]
-                    .as_ref()
-                    .is_some_and(|f| f.editor_choice);
-                drawing.editor_choice |= root_choice;
-                drawing.output = assemble::drawing(&first, &frames.levels, work)?;
-            }
-        }
+        } = self.resolve_lanes(graph, options, topology, expanded, work)?;
+        let PreparedState::Completed(mut drawing) = state else {
+            unreachable!("resolve_lanes produces a completed drawing")
+        };
         let refine_frames = order.refine_ports && drawing.output.bounds.width <= width_limit;
         let measure_optional = !drawing.exact_crossings && refine_frames;
         let try_refine = |d: &Drawing| refine_frames && d.output.stats.routed_crossings != 0;
@@ -1344,28 +1431,17 @@ impl Prepared {
                 };
                 let mut try_alt = |pass: &Pass<'_>,
                                    drawing: &mut Drawing,
-                                   check_titles: bool,
                                    trial: &mut Work<'_>|
                  -> LayoutResult<bool> {
                     let started = trial.completed();
                     let best_c = drawing.output.stats.routed_crossings;
                     let mut cand_frames = frames.clone_from()?;
-                    let Some(cand) =
+                    let Some(PreparedState::Completed(cand)) =
                         cand_frames.draw(pass, expanded, Some((best_c, width_limit)), trial)?
                     else {
                         return Ok(false);
                     };
-                    let titles_ok = !check_titles
-                        || drawing
-                            .output
-                            .groups
-                            .iter()
-                            .zip(&cand.output.groups)
-                            .all(|(a, b)| a.title_struck || !b.title_struck);
-                    if titles_ok
-                        && cand.output.bounds.width <= width_limit
-                        && cand.output.stats.routed_crossings < best_c
-                    {
+                    if accepts_refinement(&drawing.output, &cand.output, width_limit, trial)? {
                         *drawing = cand;
                         frames = cand_frames;
                         trial.retain_trial_room_after_progress(started);
@@ -1377,7 +1453,7 @@ impl Prepared {
                     && let Some(fc) = flat_c
                     && drawing.output.stats.routed_crossings
                         > fc.saturating_add(fc / 2).saturating_add(4)
-                    && try_alt(&independent, drawing, false, trial)?
+                    && try_alt(&independent, drawing, trial)?
                 {
                     baseline = &independent;
                 }
@@ -1414,7 +1490,6 @@ impl Prepared {
                                     ..current
                                 },
                                 drawing,
-                                inner,
                                 trial,
                             )? {
                                 updated = Some(next_ports);
@@ -1436,7 +1511,6 @@ impl Prepared {
                                             ..current
                                         },
                                         drawing,
-                                        false,
                                         trial,
                                     )? {
                                         updated = Some(half_ports);

@@ -345,13 +345,16 @@ fn a_leaf_width_witness_replays_the_full_frame_and_root() {
             }
             Err(proof) => {
                 assert_eq!(max_width, 520.0);
-                assert!(proof.bound > max_width && proof.bound <= expected.width());
+                let CandidateWidth::Actual(expected_width) = expected.width() else {
+                    panic!("expected completed compound candidate");
+                };
+                assert!(proof.bound > max_width && proof.bound <= expected_width);
                 proof
                     .resume(&graph, &options, &topology, &mut scratch, &mut work)
                     .unwrap()
             }
         };
-        assert_eq!(actual.drawing, expected.drawing);
+        assert_eq!(actual.state.completed(), expected.state.completed());
         let cold = expected
             .finish(&graph, &options, &topology, &mut scratch, &mut work)
             .unwrap();
@@ -427,8 +430,8 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
     };
     let (candidate, changed_work) = measure(&mut frames, &edited);
     assert_ne!(
-        candidate.as_ref().unwrap().output.nodes,
-        original.output.nodes
+        candidate.as_ref().unwrap().completed().output.nodes,
+        original.completed().output.nodes
     );
     let (repeated, unchanged_work) = measure(&mut frames, &edited);
     let cold_pass = Pass {
@@ -439,7 +442,10 @@ fn recomputing_an_edited_level_matches_a_fresh_solve_and_reuses_unchanged_levels
         &mut Frames::new(hierarchy.levels.len()).unwrap(),
         &cold_pass,
     );
-    assert_eq!(candidate, reference);
+    assert_eq!(
+        candidate.as_ref().map(PreparedState::completed),
+        reference.as_ref().map(PreparedState::completed)
+    );
     assert!(
         repeated.is_none(),
         "an unchanged pass has no drawing to compare"
@@ -771,14 +777,11 @@ fn level_memo_hit_and_lane_root_do_not_leak_editor_choice() {
         memo: None,
     };
     let lane_frames = vec![None; lane_h.levels.len()];
-    let root = solve::level(
-        lane_graph.groups.len(),
-        &lane_pass,
-        &lane_frames,
-        &mut expanded,
-        &mut work,
-    )
-    .unwrap();
+    let lanes::LaneRoot::Completed(root) =
+        solve::lane_root(&lane_pass, &lane_frames, &mut expanded, &mut work).unwrap()
+    else {
+        panic!("natural swimlane root must complete immediately");
+    };
     assert!(root.editor_choice);
     assert!(
         !work.editor_choice,
@@ -1108,4 +1111,199 @@ fn port_turn_hints_skips_own_group_border_and_splits_opposite_end_faces() {
             assert_eq!(high_hints[b_idx].is_some(), rec.level == 0);
         }
     }
+}
+
+#[test]
+fn weighted_single_node_group_dotted_cycle_keeps_consistent_sides_and_zero_overlap() {
+    use crate::{CyclePolicy, Direction, EdgeSpec, RoutingStyle};
+
+    // Astra's 4 single-node-group dotted-cycle:
+    //   G0={a}, G1={b}, G2={x}, G3={y}
+    //   a -.-> b (weight 0.5), x --> b (1.0), b --> y (1.0), b --> a (1.0)
+    // `compound/sides.rs` must project the exact edge weight so border port sides agree
+    // with formal `flat` ranking and never produce antiparallel overlapping shafts.
+    let mut graph = Graph {
+        direction: Direction::Down,
+        groups: (0..4)
+            .map(|seq| {
+                let mut g = GroupSpec::new(seq);
+                g.padding = crate::Insets {
+                    top: 16.0,
+                    right: 16.0,
+                    bottom: 16.0,
+                    left: 16.0,
+                };
+                g
+            })
+            .collect(),
+        nodes: (0..4)
+            .map(|seq| {
+                let mut n = NodeSpec::new(
+                    Size {
+                        width: 80.0,
+                        height: 40.0,
+                    },
+                    seq,
+                );
+                n.parent = Some(GroupId(seq));
+                n
+            })
+            .collect(),
+        edges: vec![
+            {
+                let mut e = EdgeSpec::new(NodeId(0).into(), NodeId(1).into());
+                e.weight = 0.5;
+                e
+            },
+            EdgeSpec::new(NodeId(2).into(), NodeId(1).into()),
+            EdgeSpec::new(NodeId(1).into(), NodeId(3).into()),
+            EdgeSpec::new(NodeId(1).into(), NodeId(0).into()),
+        ],
+        ..Graph::default()
+    };
+    let endpoints = [(0usize, 1usize), (2, 1), (1, 3), (1, 0)];
+    let collinear_overlap = |a: &crate::EdgeGeometry, b: &crate::EdgeGeometry| -> bool {
+        for sa in a.points.windows(2) {
+            for sb in b.points.windows(2) {
+                let (ax0, ay0, ax1, ay1) = (sa[0].x, sa[0].y, sa[1].x, sa[1].y);
+                let (bx0, by0, bx1, by1) = (sb[0].x, sb[0].y, sb[1].x, sb[1].y);
+                if (ax0 - ax1).abs() < 1e-6 && (bx0 - bx1).abs() < 1e-6 && (ax0 - bx0).abs() < 1e-6
+                {
+                    let lo = ay0.min(ay1).max(by0.min(by1));
+                    let hi = ay0.max(ay1).min(by0.max(by1));
+                    if hi - lo > 1e-6 {
+                        return true;
+                    }
+                }
+                if (ay0 - ay1).abs() < 1e-6 && (by0 - by1).abs() < 1e-6 && (ay0 - by0).abs() < 1e-6
+                {
+                    let lo = ax0.min(ax1).max(bx0.min(bx1));
+                    let hi = ax0.max(ax1).min(bx0.max(bx1));
+                    if hi - lo > 1e-6 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+    for cycle_policy in [CyclePolicy::HybridAdaptive, CyclePolicy::SccGreedyFas] {
+        for routing in [RoutingStyle::Curved, RoutingStyle::Orthogonal] {
+            graph.direction = Direction::Down;
+            let options = Options {
+                cycle_policy,
+                routing,
+                ..Options::default()
+            };
+            let mut control = crate::NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
+            let (assigned_sides, _) =
+                sides::assign(&graph, &hierarchy, &options, &mut work).unwrap();
+            let drawing = crate::layout(&graph, &options).unwrap();
+            // Verify the weaker dotted edge `a -.-> b` (0.5) is reversed against `b --> a` (1.0)
+            // under HybridAdaptive (the default policy), and under every policy every border
+            // stitch matches actual group order.
+            if cycle_policy == CyclePolicy::HybridAdaptive {
+                assert!(
+                    drawing.groups[1].rect.center().y < drawing.groups[0].rect.center().y,
+                    "HybridAdaptive must place b above a when b->a (1.0) outweighs a-.->b (0.5)"
+                );
+            }
+            for (ei, &(src, dst)) in endpoints.iter().enumerate() {
+                let src_y = drawing.groups[src].rect.center().y;
+                let dst_y = drawing.groups[dst].rect.center().y;
+                let forward = src_y < dst_y;
+                let (exp_out, exp_in) = if forward {
+                    (Side::Bottom, Side::Top)
+                } else {
+                    (Side::Top, Side::Bottom)
+                };
+                let src_stitch = drawing
+                    .border_stitches
+                    .iter()
+                    .find(|s| s.edge.0 as usize == ei && s.group == GroupId(src as u32))
+                    .expect("source group border stitch");
+                let dst_stitch = drawing
+                    .border_stitches
+                    .iter()
+                    .find(|s| s.edge.0 as usize == ei && s.group == GroupId(dst as u32))
+                    .expect("target group border stitch");
+                assert_eq!(
+                    src_stitch.side, exp_out,
+                    "{cycle_policy:?} {routing:?} edge {ei} source stitch disagrees with group rank order"
+                );
+                assert_eq!(
+                    dst_stitch.side, exp_in,
+                    "{cycle_policy:?} {routing:?} edge {ei} target stitch disagrees with group rank order"
+                );
+                // Confirm `sides::assign` itself projected the exact same border side.
+                for (b_idx, b) in hierarchy.borders.iter().enumerate() {
+                    if b.edge == ei && b.level == src {
+                        assert_eq!(assigned_sides[b_idx], exp_out);
+                    }
+                    if b.edge == ei && b.level == dst {
+                        assert_eq!(assigned_sides[b_idx], exp_in);
+                    }
+                }
+            }
+            assert!(
+                !collinear_overlap(&drawing.edges[0], &drawing.edges[3]),
+                "{cycle_policy:?} {routing:?}: antiparallel edges a-.->b and b-->a must not overlap:\n  e0={:?}\n  e3={:?}",
+                drawing.edges[0].points,
+                drawing.edges[3].points
+            );
+        }
+    }
+}
+
+#[test]
+fn compound_refinement_uniformly_preserves_previously_clear_titles() {
+    use crate::{Direction, GroupGeometry, LayoutStats, Rect};
+
+    let make = |crossings: u64, struck: [bool; 2], width: f64| LayoutOutput {
+        groups: struck
+            .map(|title_struck| GroupGeometry {
+                effective_direction: Direction::Down,
+                parent: None,
+                rect: Rect::default(),
+                title_center: None,
+                title_struck,
+            })
+            .into(),
+        bounds: Size {
+            width,
+            height: 200.0,
+        },
+        stats: LayoutStats {
+            routed_crossings: crossings,
+            ..LayoutStats::default()
+        },
+        ..LayoutOutput::default()
+    };
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+
+    // Clear title becoming struck must be rejected even when routed_crossings strictly improves.
+    let current = make(4, [false, false], 300.0);
+    let strikes_title = make(0, [false, true], 300.0);
+    assert!(
+        !accepts_refinement(&current, &strikes_title, 400.0, &mut work).unwrap(),
+        "refinement must reject any candidate that strikes a previously clear title"
+    );
+
+    // Clear titles staying clear with fewer crossings and within width_limit is accepted.
+    let keeps_clear = make(1, [false, false], 300.0);
+    assert!(accepts_refinement(&current, &keeps_clear, 400.0, &mut work).unwrap());
+
+    // Previously struck title staying struck is still allowed when crossings improve.
+    let already_struck = make(4, [false, true], 300.0);
+    let still_struck = make(1, [false, true], 300.0);
+    assert!(accepts_refinement(&already_struck, &still_struck, 400.0, &mut work).unwrap());
+
+    // Width limit and strict crossing decrease still apply.
+    let too_wide = make(0, [false, false], 450.0);
+    assert!(!accepts_refinement(&current, &too_wide, 400.0, &mut work).unwrap());
+    let equal_crossings = make(4, [false, false], 300.0);
+    assert!(!accepts_refinement(&current, &equal_crossings, 400.0, &mut work).unwrap());
 }

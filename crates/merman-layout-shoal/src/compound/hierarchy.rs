@@ -125,6 +125,20 @@ pub(super) struct Leg {
     pub(super) main: bool,
 }
 
+impl Leg {
+    /// Projects the edge's effective minimum rank span and weight at this compound level,
+    /// keeping border side orientation and formal level ranking identical.
+    pub(super) fn rank_span_and_weight(self, graph: &Graph) -> (u32, f32) {
+        let spec = &graph.edges[self.edge];
+        let span = if self.main {
+            spec.min_rank_span.max(1)
+        } else {
+            1
+        };
+        (span, spec.weight)
+    }
+}
+
 fn admit(count: usize, columns: usize, work: &mut Work<'_>) -> LayoutResult<()> {
     work.charge(
         count
@@ -218,7 +232,7 @@ pub(crate) struct AuthoredLevels {
 
 impl AuthoredLevels {
     pub(crate) fn axis(&self, level: Option<GroupId>) -> Axis {
-        let direction = level.and_then(|id| self.directions[id.0 as usize]);
+        let direction = level.and_then(|id| self.directions.get(id.0 as usize).copied().flatten());
         direction.unwrap_or(self.root_direction).axis()
     }
 
@@ -230,7 +244,12 @@ impl AuthoredLevels {
         work: &mut Work<'_>,
     ) -> LayoutResult<Axis> {
         let root = self.parents.len() - 1;
-        let outer = self.parents[group.0 as usize];
+        let outer = *self
+            .parents
+            .get(group.0 as usize)
+            .ok_or(LayoutError::InvalidInput(
+                "group port is outside the group array",
+            ))?;
         let outer_axis = self.directions[outer].unwrap_or(self.root_direction).axis();
         let inner_axis = self.axis(Some(group));
         if outer_axis == inner_axis || opposite == Endpoint::Group(group) {
@@ -240,8 +259,26 @@ impl AuthoredLevels {
         // An edge to a descendant attaches to the group's own boundary. Otherwise the parent
         // routes the contact on the group as an item, including an edge from the group to itself.
         let mut level = match opposite {
-            Endpoint::Node(id) => nodes[id.0 as usize].parent.map_or(root, |id| id.0 as usize),
-            Endpoint::Group(id) => id.0 as usize,
+            Endpoint::Node(id) => {
+                let node = nodes.get(id.0 as usize).ok_or(LayoutError::InvalidInput(
+                    "edge endpoint is outside its input array",
+                ))?;
+                match node.parent {
+                    None => root,
+                    Some(parent) if (parent.0 as usize) < root => parent.0 as usize,
+                    Some(_) => {
+                        return Err(LayoutError::InvalidInput(
+                            "parent is outside the group array",
+                        ));
+                    }
+                }
+            }
+            Endpoint::Group(id) if (id.0 as usize) < root => id.0 as usize,
+            Endpoint::Group(_) => {
+                return Err(LayoutError::InvalidInput(
+                    "group port is outside the group array",
+                ));
+            }
         };
         while level != root && level != group.0 as usize {
             work.visit(1)?;

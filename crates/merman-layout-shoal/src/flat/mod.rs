@@ -178,6 +178,7 @@ pub(crate) struct Expanded {
     target_offset: Vec<f64>,
     spine_ports: ports::SpinePorts,
     chains: Vec<Vec<u32>>,
+    chain_edges: Vec<u32>,
     label_vertex: Vec<Option<u32>>,
     inline_labels: Vec<label_place::InlineLabel>,
     direct: Vec<bool>,
@@ -330,6 +331,18 @@ impl Expanded {
         bytes
     }
 
+    pub(crate) fn node_ranks(&self, count: usize) -> &[u32] {
+        &self.rank[..count.min(self.rank.len())]
+    }
+
+    pub(crate) fn chain_edges(&self) -> &[u32] {
+        &self.chain_edges
+    }
+
+    pub(crate) fn direct_chains(&self) -> &[bool] {
+        &self.direct
+    }
+
     pub(super) fn retained_bytes(&self) -> usize {
         fn bytes<T>(v: &Vec<T>) -> usize {
             v.capacity() * size_of::<T>()
@@ -351,6 +364,7 @@ impl Expanded {
             + bytes(&self.target_offset)
             + self.spine_ports.retained_bytes()
             + nested(&self.chains)
+            + bytes(&self.chain_edges)
             + bytes(&self.label_vertex)
             + bytes(&self.inline_labels)
             + bytes(&self.direct)
@@ -493,7 +507,35 @@ pub(crate) fn compound_order(
     Ok((x, crossings))
 }
 
+/// Weighted, span-bearing edge input for standalone level ranking.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RankEdge {
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+    pub(crate) weight: f32,
+    pub(crate) min_rank_span: u32,
+}
+
 /// Signed logical spans in physical edge order, including zero for physical self-loops.
+pub(crate) fn rank_edge_spans_with_constraints(
+    nodes: &[NodeSpec],
+    edges: &[RankEdge],
+    constraints: &[RankConstraint],
+    options: &Options,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<i64>> {
+    rank_spans_inner(
+        nodes,
+        edges.len(),
+        edges.iter().copied(),
+        constraints,
+        options,
+        work,
+    )
+}
+
+/// Signed logical spans in physical edge order, including zero for physical self-loops.
+#[cfg(test)]
 pub(crate) fn rank_spans_with_constraints(
     nodes: &[NodeSpec],
     edges: &[(usize, usize)],
@@ -501,24 +543,51 @@ pub(crate) fn rank_spans_with_constraints(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<i64>> {
+    rank_spans_inner(
+        nodes,
+        edges.len(),
+        edges.iter().map(|&(from, to)| RankEdge {
+            from,
+            to,
+            weight: 1.0,
+            min_rank_span: 1,
+        }),
+        constraints,
+        options,
+        work,
+    )
+}
+
+fn rank_spans_inner(
+    nodes: &[NodeSpec],
+    edge_count: usize,
+    edges: impl Iterator<Item = RankEdge>,
+    constraints: &[RankConstraint],
+    options: &Options,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<i64>> {
     u32::try_from(nodes.len()).map_err(|_| WorkError::ArithmeticOverflow)?;
-    let total = validate::rank_link_count(edges.len(), constraints.len())?;
+    let total = validate::rank_link_count(edge_count, constraints.len())?;
     work.charge(nodes.len())?;
     let boundaries = nodes.iter().any(|n| n.boundary.is_some());
     work.charge(total)?;
     let mut links = crate::work::reserved(total)?;
-    for (edge, &(from, to)) in edges.iter().enumerate() {
+    for (edge, spec) in edges.enumerate() {
         work.visit(1)?;
-        if from >= nodes.len() || to >= nodes.len() {
+        if spec.from >= nodes.len()
+            || spec.to >= nodes.len()
+            || !spec.weight.is_finite()
+            || spec.weight <= 0.0
+        {
             return Err(LayoutError::InvalidInput("invalid orientation endpoint"));
         }
-        if from != to {
+        if spec.from != spec.to {
             links.push(Link {
-                from: from as u32,
-                to: to as u32,
+                from: spec.from as u32,
+                to: spec.to as u32,
                 edge: edge as u32,
-                span: 1,
-                weight: 1.,
+                span: spec.min_rank_span.max(1),
+                weight: spec.weight,
             });
         }
     }
@@ -533,7 +602,7 @@ pub(crate) fn rank_spans_with_constraints(
                     to,
                     span: constraint.min_rank_span,
                 }
-                .rank_link((edges.len() + i) as u32),
+                .rank_link((edge_count + i) as u32),
             );
         }
     }
@@ -548,8 +617,8 @@ pub(crate) fn rank_spans_with_constraints(
         boundaries,
         work,
     )?;
-    work.charge(edges.len())?;
-    let mut spans = filled(edges.len(), 0)?;
+    work.charge(edge_count)?;
+    let mut spans = filled(edge_count, 0)?;
     for link in &links[..physical] {
         work.visit(1)?;
         let from = ranks[link.from as usize];
@@ -618,6 +687,133 @@ pub(super) fn to_canonical_port(dir: Direction, hint: PortSideHint) -> PortSideH
     } else {
         PortSideHint::Side(canonical)
     }
+}
+
+pub(super) fn from_canonical_port(dir: Direction, hint: PortSideHint) -> PortSideHint {
+    let (canonical, offset) = match hint {
+        PortSideHint::Auto => return hint,
+        PortSideHint::Side(s) => (s, None),
+        PortSideHint::FixedOffset { side, offset } => (side, Some(offset)),
+    };
+    let side = physical_side(dir, canonical);
+    if let Some(offset) = offset {
+        let reverse = matches!(canonical, Side::Left | Side::Right)
+            && matches!(dir, Direction::Up | Direction::Left);
+        PortSideHint::FixedOffset {
+            side,
+            offset: if reverse { -offset } else { offset },
+        }
+    } else {
+        PortSideHint::Side(side)
+    }
+}
+
+pub(crate) fn turn_port(from: Direction, to: Direction, hint: PortSideHint) -> PortSideHint {
+    if from == to {
+        return hint;
+    }
+    from_canonical_port(to, to_canonical_port(from, hint))
+}
+
+/// Proven lower bound on the longitudinal span of a single-component horizontal graph's
+/// longest oriented chain (`sum(node.width) + gaps * spacing.rank`).
+pub(crate) fn longitudinal_chain_floor(
+    nodes: &[NodeSpec],
+    edges: &[RankEdge],
+    constraints: &[RankConstraint],
+    direction: Direction,
+    options: &Options,
+    work: &mut Work<'_>,
+) -> LayoutResult<f64> {
+    if nodes.is_empty() {
+        return Ok(0.0);
+    }
+    u32::try_from(nodes.len()).map_err(|_| WorkError::ArithmeticOverflow)?;
+    let total = validate::rank_link_count(edges.len(), constraints.len())?;
+    work.charge(nodes.len())?;
+    let boundaries = nodes.iter().any(|n| n.boundary.is_some());
+    work.charge(total)?;
+    let mut links = crate::work::reserved(total)?;
+    for (edge, spec) in edges.iter().enumerate() {
+        work.visit(1)?;
+        if spec.from >= nodes.len()
+            || spec.to >= nodes.len()
+            || !spec.weight.is_finite()
+            || spec.weight <= 0.0
+        {
+            return Ok(0.0);
+        }
+        if spec.from != spec.to {
+            links.push(Link {
+                from: spec.from as u32,
+                to: spec.to as u32,
+                edge: edge as u32,
+                span: spec.min_rank_span.max(1),
+                weight: spec.weight,
+            });
+        }
+    }
+    for (i, constraint) in constraints.iter().enumerate() {
+        work.visit(1)?;
+        let (crate::Endpoint::Node(from), crate::Endpoint::Node(to)) =
+            (constraint.source, constraint.target)
+        else {
+            return Ok(0.0);
+        };
+        let (from, to) = (from.0, to.0);
+        if from as usize >= nodes.len() || to as usize >= nodes.len() {
+            return Ok(0.0);
+        }
+        if from != to {
+            links.push(
+                Constraint {
+                    from,
+                    to,
+                    span: constraint.min_rank_span,
+                }
+                .rank_link((edges.len() + i) as u32),
+            );
+        }
+    }
+    let orientation = rank::orient(nodes, &links, boundaries, options, work)?;
+    let oriented = |i: usize| {
+        let link = links[i];
+        if orientation.reversed[i] {
+            link.flipped()
+        } else {
+            link
+        }
+    };
+    let outgoing = Csr::new(
+        nodes.len(),
+        (0..links.len()).map(|i| oriented(i).from),
+        work,
+    )?;
+    work.charge(nodes.len())?;
+    let mut depth = crate::work::filled(nodes.len(), 0.0_f64)?;
+    let mut floor = 0.0_f64;
+    let aligned_width = |mut node: NodeSpec| {
+        node.align_flow(direction);
+        node.size.width
+    };
+    for vertex in orientation.topo {
+        work.visit(1)?;
+        let i = vertex as usize;
+        let width = aligned_width(nodes[i]);
+        let end = (depth[i] + width).next_down().max(width);
+        floor = floor.max(end);
+        for &edge in outgoing.at(vertex) {
+            work.visit(1)?;
+            let arc = oriented(edge as usize);
+            if arc.span == 0 {
+                continue;
+            }
+            let next = arc.to as usize;
+            let start = (end + options.spacing.rank).next_down().max(end);
+            depth[next] = depth[next].max(start);
+        }
+    }
+    Ok(floor)
 }
 
 #[cfg(test)]

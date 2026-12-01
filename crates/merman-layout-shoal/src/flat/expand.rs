@@ -703,6 +703,7 @@ pub(super) fn build(
     clear_reserve(&mut g.source_offset, segments)?;
     clear_reserve(&mut g.target_offset, segments)?;
     clear_reserve(&mut g.label_vertex, m)?;
+    clear_reserve(&mut g.chain_edges, m)?;
     rows(&mut g.chains, m)?;
     for (v, node) in nodes.iter().enumerate() {
         work.visit(1)?;
@@ -719,6 +720,7 @@ pub(super) fn build(
     let mut inline = g.inline_labels.iter().map(|label| label.edge).peekable();
     for (i, e) in arcs.iter().enumerate() {
         work.visit(1)?;
+        g.chain_edges.push(e.edge);
         let (a, b) = (g.rank[e.from as usize], g.rank[e.to as usize]);
         let chain = &mut g.chains[i];
         if g.direct[i] {

@@ -999,3 +999,341 @@ fn direct_clear_requests_margin_when_sibling_sits_within_edge_spacing() {
         }
     }
 }
+
+#[test]
+fn astra_two_lane_lr_cycle_deferred_reversal_matches_final_node_ranks() {
+    // Astra's 4-node 2-lane LR cycle:
+    //   Lane 0: [D (0), A (1)]
+    //   Lane 1: [B (2), C (3)]
+    //   C -> B (wide caption), A -> B ("ok", retired cross-lane), B -> A, C -> D
+    // Native `deferred: &[bool]` preserves original declaration order and weight during
+    // acyclic orientation and ranking so `reversed_for_ranking` always agrees with final ranks.
+    let mut graph = swimlane(&[0, 0, 1, 1], &[(3, 2), (1, 2), (2, 1), (3, 0)]);
+    graph.direction = Direction::Right;
+    graph.edges[0].label = Some(Size {
+        width: 140.0,
+        height: 18.0,
+    });
+    graph.edges[1].label = Some(Size {
+        width: 24.0,
+        height: 18.0,
+    });
+    let endpoints = [(3usize, 2usize), (1, 2), (2, 1), (3, 0)];
+    for options in [
+        Options {
+            compact_ranks: true,
+            ..orthogonal()
+        },
+        Options {
+            compact_ranks: true,
+            width_policy: WidthPolicy::FitWidth {
+                max_width: 420.0,
+                allow_turn: false,
+                turn_breakpoint: 0.0,
+                fold_wide_ranks: false,
+            },
+            ..orthogonal()
+        },
+    ] {
+        let drawing = layout(&graph, &options).unwrap();
+        assert_eq!(drawing.node_ranks.len(), graph.nodes.len());
+        for (ei, &(from, to)) in endpoints.iter().enumerate() {
+            let route = &drawing.edges[ei];
+            if route.reversed_for_ranking {
+                assert!(
+                    drawing.node_ranks[from] > drawing.node_ranks[to],
+                    "edge {ei} ({from}->{to}) marked reversed but rank[{}]={} <= rank[{}]={}",
+                    from,
+                    drawing.node_ranks[from],
+                    to,
+                    drawing.node_ranks[to]
+                );
+                assert!(
+                    drawing.nodes[from].center().x > drawing.nodes[to].center().x,
+                    "LR reversed edge {ei} ({from}->{to}) must go right-to-left"
+                );
+            } else {
+                assert!(
+                    drawing.node_ranks[from] < drawing.node_ranks[to],
+                    "edge {ei} ({from}->{to}) marked forward but rank[{}]={} >= rank[{}]={}",
+                    from,
+                    drawing.node_ranks[from],
+                    to,
+                    drawing.node_ranks[to]
+                );
+                assert!(
+                    drawing.nodes[from].center().x < drawing.nodes[to].center().x,
+                    "LR forward edge {ei} ({from}->{to}) must go left-to-right"
+                );
+            }
+            clear_nodes(route, &drawing);
+        }
+    }
+}
+
+#[test]
+fn sol_weighted_retired_cross_lane_edge_preserves_target_rank() {
+    // Sol's weighted 3-node scenario (with lane-0 rank anchors M1..M3 occupying ranks 1..3 so
+    // raw rank 1 vs raw rank 3 stays directly observable in dense `node_ranks`):
+    //   A (0, lane 0) -> B (1, lane 1) weight 10 (labeled -> retired cross-lane)
+    //   B (1, lane 1) -> C (2, lane 1) weight 2  (same-lane)
+    //   A (0, lane 0) -> C (2, lane 1) min_rank_span 4
+    //   A (0) -> M1 (3) -> M2 (4) -> M3 (5) -> C (2) in lane 0 (occupying ranks 0..=4)
+    // Because `A -> B` retains its weight 10 in `Ranking::new` instead of being rewritten
+    // to a zero-weight `RankConstraint`, `B` must stay pinned at rank 1 next to `M1`
+    // rather than being pulled down to rank 3 next to `M3` and `C`.
+    let mut graph = swimlane(
+        &[0, 1, 1, 0, 0, 0],
+        &[(0, 1), (1, 2), (0, 2), (0, 3), (3, 4), (4, 5), (5, 2)],
+    );
+    graph.edges[0].weight = 10.0;
+    graph.edges[0].label = Some(Size {
+        width: 36.0,
+        height: 14.0,
+    });
+    graph.edges[1].weight = 2.0;
+    graph.edges[2].min_rank_span = 4;
+    let base = Options {
+        rank_policy: crate::RankPolicy::BoundedNetworkSimplex { max_pivots: 64 },
+        ..orthogonal()
+    };
+    let unretired = layout(&graph, &base).unwrap();
+    assert_eq!(unretired.node_ranks[0], 0);
+    assert_eq!(
+        unretired.node_ranks[1], unretired.node_ranks[3],
+        "unretired baseline must align B with rank-1 anchor M1: {:?}",
+        unretired.node_ranks
+    );
+    for options in [
+        Options {
+            compact_ranks: true,
+            ..base
+        },
+        Options {
+            compact_ranks: true,
+            width_policy: WidthPolicy::FitWidth {
+                max_width: 240.0,
+                allow_turn: false,
+                turn_breakpoint: 0.0,
+                fold_wide_ranks: false,
+            },
+            ..base
+        },
+    ] {
+        let drawing = layout(&graph, &options).unwrap();
+        assert_eq!(
+            drawing.node_ranks[0], 0,
+            "A must stay at rank 0: {:?}",
+            drawing.node_ranks
+        );
+        assert_eq!(
+            drawing.node_ranks[1], 1,
+            "retired weighted edge A->B (w=10) must keep B at rank 1 instead of pulling toward C: {:?}",
+            drawing.node_ranks
+        );
+        assert_eq!(
+            drawing.node_ranks[1], drawing.node_ranks[3],
+            "B must share rank 1 with M1, not drop to M3 (rank {}): {:?}",
+            drawing.node_ranks[5], drawing.node_ranks
+        );
+        assert!(
+            drawing.node_ranks[2] > drawing.node_ranks[5],
+            "C must remain strictly below M3: {:?}",
+            drawing.node_ranks
+        );
+        assert!(drawing.edges[0].label_center.is_some());
+        for route in &drawing.edges {
+            clear_nodes(route, &drawing);
+        }
+    }
+}
+
+#[test]
+fn s43_style_fit_width_is_monotone_across_700_1000_and_natural() {
+    // S43-style 4-lane LR swimlane with labeled cross-lane handoffs and non-adjacent returns.
+    // Typed `PendingCandidate { width_floor }` vs `CompletedFrame { actual_width }` prevents
+    // uncompacted `raw_width` from beating or pruning completed candidates, keeping widths
+    // monotone: FitWidth(700) <= FitWidth(1000) <= Natural.
+    let mut graph = Graph {
+        direction: Direction::Right,
+        groups: [
+            Size {
+                width: 22.0,
+                height: 128.0,
+            },
+            Size {
+                width: 22.0,
+                height: 140.0,
+            },
+            Size {
+                width: 22.0,
+                height: 124.0,
+            },
+            Size {
+                width: 22.0,
+                height: 160.0,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let mut g = GroupSpec::new(i as u32);
+            g.padding = crate::Insets {
+                top: 8.0,
+                right: 8.0,
+                bottom: 8.0,
+                left: 8.0,
+            };
+            g.title = Some(title);
+            g
+        })
+        .collect(),
+        lane_order: [0, 1, 2, 3].map(GroupId).into(),
+        nodes: [
+            (0, 152.0, 41.0),
+            (0, 152.0, 56.4),
+            (0, 152.0, 56.4),
+            (1, 167.0, 167.0),
+            (1, 152.0, 41.0),
+            (2, 152.0, 41.0),
+            (2, 152.0, 56.4),
+            (3, 152.0, 41.0),
+            (3, 144.0, 68.0),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(seq, (lane, width, height))| {
+            let mut n = NodeSpec::new(Size { width, height }, seq as u32);
+            n.parent = Some(GroupId(lane));
+            n
+        })
+        .collect(),
+        edges: [
+            (0, 3, 96.0),
+            (3, 4, 58.0),
+            (3, 5, 86.0),
+            (3, 6, 62.0),
+            (5, 1, 74.0),
+            (1, 5, 64.0),
+            (5, 7, 66.0),
+            (4, 7, 78.0),
+            (7, 8, 48.0),
+            (7, 2, 44.0),
+            (6, 2, 44.0),
+        ]
+        .into_iter()
+        .map(|(s, t, w)| {
+            let mut e = EdgeSpec::new(NodeId(s).into(), NodeId(t).into());
+            e.label = Some(Size {
+                width: w,
+                height: 18.0,
+            });
+            e.end_marker = MarkerMetrics {
+                length: 6.0,
+                width: 8.0,
+            };
+            e
+        })
+        .collect(),
+        ..Graph::default()
+    };
+    graph.nodes[3].contour = crate::ShapeContourHint::Diamond;
+    let mut base = Options::default();
+    base.spacing.node = 50.0;
+    base.spacing.rank = 50.0;
+    let natural = layout(&graph, &base).unwrap();
+    let fit = |max_width: f64| {
+        layout(
+            &graph,
+            &Options {
+                width_policy: WidthPolicy::FitWidth {
+                    max_width,
+                    allow_turn: true,
+                    turn_breakpoint: 1200.0,
+                    fold_wide_ranks: true,
+                },
+                ..base
+            },
+        )
+        .unwrap()
+    };
+    let w1000 = fit(1000.0);
+    let w700 = fit(700.0);
+    assert!(
+        w700.bounds.width <= w1000.bounds.width + 1e-6,
+        "FitWidth(700) widened past FitWidth(1000): {} > {}",
+        w700.bounds.width,
+        w1000.bounds.width
+    );
+    assert!(
+        w1000.bounds.width <= natural.bounds.width + 1e-6,
+        "FitWidth(1000) widened past Natural: {} > {}",
+        w1000.bounds.width,
+        natural.bounds.width
+    );
+}
+
+#[test]
+fn three_lane_td_fit_width_420_never_exceeds_natural() {
+    let mut graph = swimlane(
+        &[0, 0, 1, 1, 2, 2],
+        &[(0, 1), (2, 3), (4, 5), (0, 3), (3, 4), (5, 1), (1, 4)],
+    );
+    graph.direction = Direction::Down;
+    for node in &mut graph.nodes {
+        node.size = Size {
+            width: 112.0,
+            height: 42.0,
+        };
+    }
+    for group in &mut graph.groups {
+        group.padding = crate::Insets {
+            top: 8.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 8.0,
+        };
+        group.title = Some(Size {
+            width: 84.0,
+            height: 20.0,
+        });
+    }
+    for edge in &mut graph.edges[3..] {
+        edge.label = Some(Size {
+            width: 56.0,
+            height: 18.0,
+        });
+        edge.end_marker = MarkerMetrics {
+            length: 6.0,
+            width: 8.0,
+        };
+    }
+    let mut base = Options::default();
+    base.spacing.node = 50.0;
+    base.spacing.rank = 50.0;
+    let natural = layout(&graph, &base).unwrap();
+    let fitted = layout(
+        &graph,
+        &Options {
+            width_policy: WidthPolicy::FitWidth {
+                max_width: 420.0,
+                allow_turn: true,
+                turn_breakpoint: 640.0,
+                fold_wide_ranks: true,
+            },
+            ..base
+        },
+    )
+    .unwrap();
+    assert!(
+        natural.bounds.width > 420.0,
+        "test fixture should overflow 420px in Natural: {}",
+        natural.bounds.width
+    );
+    assert!(
+        fitted.bounds.width <= natural.bounds.width + 1e-6,
+        "3-lane TD FitWidth(420) widened past Natural: {} > {}",
+        fitted.bounds.width,
+        natural.bounds.width
+    );
+}

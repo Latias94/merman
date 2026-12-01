@@ -13,7 +13,6 @@ use crate::{
     NodeId, NodeSpec, PackingPolicy, Point, PortSideHint, RankPolicy, Rect, RoutePoint, Side, Size,
     TitlePosition, WidthPolicy, WorkError,
 };
-use std::cell::RefCell;
 use std::rc::Rc;
 
 const MAX_MEMO_PER_LEVEL: usize = 4;
@@ -33,7 +32,6 @@ pub(super) struct Frame {
     pub(super) stats: LayoutStats,
     pub(super) lane_shells: Vec<(Rect, Option<Point>)>,
     pub(super) editor_choice: bool,
-    pub(super) pending_lanes: RefCell<Option<super::lanes::PendingLanes>>,
 }
 
 #[derive(Debug)]
@@ -587,6 +585,7 @@ fn measure(
     for (slot, leg) in level.legs.iter().enumerate() {
         work.visit(1)?;
         let mut spec = ctx.graph.edges[leg.edge];
+        let (min_rank_span, weight) = leg.rank_span_and_weight(ctx.graph);
         let path = &ctx.hierarchy.paths[leg.edge];
         if path.first() != Some(&(id, slot)) {
             spec.start_marker = Default::default();
@@ -600,8 +599,9 @@ fn measure(
         }
         if !leg.main {
             spec.label = None;
-            spec.min_rank_span = 1;
         }
+        spec.min_rank_span = min_rank_span;
+        spec.weight = weight;
         let ends = [
             end(
                 leg.source,
@@ -689,6 +689,25 @@ pub(super) fn body_width(
     body.map(|w| finite(p.left + w + p.right)).transpose()
 }
 
+pub(super) fn lane_root(
+    ctx: &Pass<'_>,
+    frames: &[Option<Rc<Frame>>],
+    expanded: &mut Expanded,
+    work: &mut Work<'_>,
+) -> LayoutResult<super::lanes::LaneRoot> {
+    let id = ctx.graph.groups.len();
+    let (graph, wires) = measure(id, ctx, frames, work)?;
+    let membership = ctx.hierarchy.lanes.as_ref().expect("lane membership");
+    let (mut root, local_choice) = work.capture_editor_choice(|work| {
+        super::lanes::root(ctx, membership, graph, frames, wires, expanded, work)
+    })?;
+    match &mut root {
+        super::lanes::LaneRoot::Completed(frame) => frame.editor_choice = local_choice,
+        super::lanes::LaneRoot::Pending(pending) => pending.editor_choice = local_choice,
+    }
+    Ok(root)
+}
+
 pub(super) fn level(
     id: usize,
     ctx: &Pass<'_>,
@@ -697,10 +716,9 @@ pub(super) fn level(
     work: &mut Work<'_>,
 ) -> LayoutResult<Rc<Frame>> {
     let is_root = id == ctx.graph.groups.len();
-    let is_lane_root = is_root && ctx.hierarchy.lanes.is_some();
+    debug_assert!(!(is_root && ctx.hierarchy.lanes.is_some()));
     let lv = &ctx.hierarchy.levels[id];
-    let memo_key = if !is_lane_root
-        && let Some(memo) = ctx.memo
+    let memo_key = if let Some(memo) = ctx.memo
         && lv.items.len() + lv.ports.len() <= MAX_MEMO_NODES
     {
         let key = encode_level_key(id, ctx, frames, work)?;
@@ -715,14 +733,6 @@ pub(super) fn level(
         None
     };
     let (graph, mut wires) = measure(id, ctx, frames, work)?;
-    if is_lane_root {
-        let membership = ctx.hierarchy.lanes.as_ref().expect("lane membership");
-        let (mut frame, local_choice) = work.capture_editor_choice(|work| {
-            super::lanes::root(ctx, membership, graph, frames, wires, expanded, work)
-        })?;
-        frame.editor_choice = local_choice;
-        return Ok(Rc::new(frame));
-    }
 
     let (mut frame, local_choice) = work.capture_editor_choice(|work| {
         let leaf_only = !is_root && lv.items.iter().all(|i| matches!(i, Endpoint::Node(_)));
@@ -871,7 +881,6 @@ pub(super) fn level(
             stats: drawing.stats,
             lane_shells: Vec::new(),
             editor_choice: false,
-            pending_lanes: RefCell::new(None),
         })
     })?;
     frame.editor_choice = local_choice;
@@ -883,23 +892,19 @@ pub(super) fn level(
     Ok(frame)
 }
 
-pub(super) fn finish_lane_root(
+pub(super) fn finish_pending_lane_root(
+    pending: super::lanes::PendingLanes,
     ctx: &Pass<'_>,
     frames: &mut [Option<Rc<Frame>>],
     expanded: &mut Expanded,
     work: &mut Work<'_>,
-) -> LayoutResult<bool> {
+) -> LayoutResult<()> {
     let root = ctx.graph.groups.len();
-    let Some(pending) = frames[root]
-        .as_ref()
-        .and_then(|f| f.pending_lanes.borrow_mut().take())
-    else {
-        return Ok(false);
-    };
+    let prior_choice = pending.editor_choice;
     let (mut frame, choice) = work.capture_editor_choice(|w| {
         super::lanes::finish_pending(pending, ctx, frames, expanded, w)
     })?;
-    frame.editor_choice = choice;
+    frame.editor_choice = prior_choice | choice;
     frames[root] = Some(Rc::new(frame));
-    Ok(true)
+    Ok(())
 }

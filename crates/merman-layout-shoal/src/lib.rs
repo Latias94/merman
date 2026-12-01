@@ -38,6 +38,24 @@ pub use ortho::{
 pub use scratch::LayoutScratch;
 pub use work::{LayoutError, NoopWorkControl, WorkControl, WorkError};
 
+/// Rotates a graph and its layout options from `graph.direction` to `target`.
+///
+/// For cross-axis turns this disables crossed-direction inheritance, rotates non-auto port hints,
+/// swaps upright port spans and flow-relative flat node contours, transposes top-level swimlane
+/// shells (titles, minimum sizes, and semantic entry/exit/cross padding), and retargets aligned
+/// child group directions. Work limits and cancellation apply throughout.
+pub fn turn_graph_to_direction(
+    graph: &mut Graph,
+    options: &mut Options,
+    target: Direction,
+    work: &mut dyn WorkControl,
+) -> Result<(), LayoutError> {
+    let mut work = work::Work::new(work);
+    adaptive::turn_graph_to_direction(graph, options, target, &mut work)?;
+    work.finish()?;
+    Ok(())
+}
+
 /// Lays out a graph using temporary scratch and unrestricted work control.
 pub fn layout(graph: &Graph, options: &Options) -> Result<LayoutOutput, LayoutError> {
     layout_with_control(
