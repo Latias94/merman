@@ -1,0 +1,1428 @@
+use super::*;
+#[cfg(feature = "markdown")]
+use crate::cli::BatchArgs;
+#[cfg(feature = "pdf")]
+use crate::cli::PdfCliArgs;
+#[cfg(any(feature = "png", feature = "jpeg"))]
+use crate::cli::RasterCliArgs;
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+use crate::cli::{EmbeddedImageCliArgs, RenderInputKind};
+#[cfg(feature = "svg")]
+use crate::cli::{MmdcArgs, MmdcOutputFormat, RenderCliArgs};
+use crate::cli::{NativeRenderOptions, NativeThemeCliArgs, RenderArgs, RenderFormat};
+#[cfg(feature = "ascii")]
+use crate::cli::{
+    TextCharset, TextColorMode, TextDirection, TextGraphPresentation, TextGraphRoutingSpace,
+    TextLayoutProfile, TextOutputCliArgs, TextWidthProfile,
+};
+use crate::io::is_native_markdown_path;
+use std::ffi::OsStr;
+use std::time::Duration;
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+pub(super) fn normalize_render(
+    args: RenderArgs,
+    facts: &InvocationFacts,
+) -> Result<ResolvedSingleRender, CliError> {
+    let runtime_policy =
+        resolve_render_runtime_policy(&args.options.graphical.parse, args.options.graphical.quiet)?;
+    let resources = resolve_resource_policy(args.resources.clone())?;
+    let input = resolve_native_input(args.input, facts.stdin_is_terminal, "render")?;
+    validate_theme_stdin(&input, &args.options.graphical.theme)?;
+    if input.file().is_some_and(is_native_markdown_path) {
+        let message = if cfg!(feature = "markdown") {
+            "render accepts one Mermaid diagram. Use `merman-cli batch` for Markdown input."
+        } else {
+            "render accepts one Mermaid diagram. For Markdown input, pipe the contents of one Mermaid code block to `merman-cli render -`."
+        };
+        return Err(CliError::InvalidInput(message.to_owned()));
+    }
+    let format = infer_native_format(args.output.as_deref(), args.options.format)?;
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    let input_kind = resolve_input_kind(args.input_kind, &input);
+    #[cfg(all(
+        feature = "svg",
+        feature = "ascii",
+        any(feature = "layout-shoal", feature = "diagram-kanban")
+    ))]
+    if args.fit_width && format.is_text() {
+        return Err(CliError::InvalidInput(
+            "--fit-width requires SVG-based output".to_owned(),
+        ));
+    }
+    #[cfg(all(
+        any(feature = "png", feature = "jpeg", feature = "pdf"),
+        any(feature = "layout-shoal", feature = "diagram-kanban")
+    ))]
+    if args.fit_width && input_kind == RenderInputKind::Svg {
+        return Err(CliError::InvalidInput(
+            "--fit-width requires Mermaid input".to_owned(),
+        ));
+    }
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    if input_kind == RenderInputKind::Svg && !format.requires_svg_encoding() {
+        return Err(CliError::InvalidInput(
+            "SVG input requires a compiled PNG, JPEG, or PDF output format".to_string(),
+        ));
+    }
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    if input_kind == RenderInputKind::Svg {
+        validate_raw_svg_options(&args.options.graphical)?;
+    }
+    validate_native_output_options(format, &args.options)?;
+    #[cfg(feature = "layout-shoal")]
+    if args.preview_frame_in.is_some() || args.preview_frame_out.is_some() {
+        if format != RenderFormat::Svg {
+            return Err(CliError::InvalidInput(
+                "preview layout frames require Mermaid input and SVG output".to_owned(),
+            ));
+        }
+        if [
+            args.preview_frame_in.as_deref(),
+            args.preview_frame_out.as_deref(),
+        ]
+        .contains(&Some(Path::new("-")))
+        {
+            return Err(CliError::InvalidInput(
+                "preview layout frames require separate files".to_owned(),
+            ));
+        }
+    }
+    let destination = resolve_single_destination(args.output, &input, format);
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    validate_binary_stdout(format, &destination, facts)?;
+    let output = resolved_native_output(format, destination, &args.options, facts)?;
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    let raw_svg = input_kind == RenderInputKind::Svg;
+    #[cfg(feature = "native-fonts")]
+    let font_context = resolve_render_font_context(
+        &args.options.graphical.render.fonts,
+        format,
+        args.options.graphical.css_file.as_deref(),
+        #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+        raw_svg,
+    )?;
+    let common = resolve_native_common(
+        args.options.graphical,
+        args.operation,
+        runtime_policy,
+        resources,
+        working_directory(facts)?,
+        #[cfg(feature = "native-fonts")]
+        font_context,
+    )?;
+    #[cfg(all(
+        feature = "svg",
+        any(feature = "layout-shoal", feature = "diagram-kanban")
+    ))]
+    let common = {
+        let mut common = common;
+        if args.fit_width {
+            common.render.adaptation = merman::svg::LayoutAdaptation::FitWidth;
+        }
+        #[cfg(feature = "layout-shoal")]
+        {
+            common.render.preview_frame_in = args.preview_frame_in;
+            common.render.preview_frame_out = args.preview_frame_out;
+        }
+        common
+    };
+
+    Ok(ResolvedSingleRender {
+        input,
+        #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+        input_kind,
+        output,
+        common,
+    })
+}
+
+#[cfg(feature = "markdown")]
+pub(super) fn normalize_batch(
+    args: BatchArgs,
+    facts: &InvocationFacts,
+) -> Result<ResolvedBatchRender, CliError> {
+    let runtime_policy =
+        resolve_render_runtime_policy(&args.options.graphical.parse, args.options.graphical.quiet)?;
+    let resources = resolve_resource_policy(args.resources.clone())?;
+    let input = resolve_native_input(args.input, facts.stdin_is_terminal, "batch")?;
+    validate_theme_stdin(&input, &args.options.graphical.theme)?;
+    if let Some(path) = input.file()
+        && !is_native_markdown_path(path)
+    {
+        return Err(CliError::InvalidInput(format!(
+            "batch input must be a Markdown file: {}",
+            crate::error::safe_path(path)
+        )));
+    }
+
+    let (source_file_name, output_dir) = match input.file() {
+        Some(path) => {
+            if args.stdin_file_name.is_some() {
+                return Err(CliError::InvalidInput(
+                    "--stdin-file-name is only valid when batch input is stdin".to_string(),
+                ));
+            }
+            let source_file_name = path.file_name().map(PathBuf::from).ok_or_else(|| {
+                CliError::InvalidInput("batch input must have a file name".to_string())
+            })?;
+            let output_dir = args
+                .output_dir
+                .unwrap_or_else(|| path.with_extension("merman"));
+            (source_file_name, output_dir)
+        }
+        None => {
+            let source_file_name = args.stdin_file_name.ok_or_else(|| {
+                CliError::InvalidInput(
+                    "batch stdin requires --stdin-file-name and --output-dir".to_string(),
+                )
+            })?;
+            if source_file_name
+                .parent()
+                .is_some_and(|parent| !parent.as_os_str().is_empty())
+            {
+                return Err(CliError::InvalidInput(
+                    "--stdin-file-name must be a file name without parent components".to_string(),
+                ));
+            }
+            if !is_native_markdown_path(&source_file_name) {
+                return Err(CliError::InvalidInput(
+                    "--stdin-file-name must end in .md, .markdown, or .mdx".to_string(),
+                ));
+            }
+            let output_dir = args.output_dir.ok_or_else(|| {
+                CliError::InvalidInput(
+                    "batch stdin requires --stdin-file-name and --output-dir".to_string(),
+                )
+            })?;
+            (source_file_name, output_dir)
+        }
+    };
+
+    let format = args.options.format.unwrap_or_default();
+    let render_format = RenderFormat::from(format);
+    validate_graphical_output_options(render_format, &args.options.graphical)?;
+    let output_path = output_dir.join(&source_file_name);
+    let output = resolved_graphical_output(
+        render_format,
+        ResolvedDestination::File(output_path),
+        &args.options.graphical,
+    )?;
+    #[cfg(feature = "parallel-markdown")]
+    let jobs = resolve_parallel_jobs(args.jobs, &resources)?;
+    #[cfg(feature = "native-fonts")]
+    let font_context = resolve_mermaid_font_context(
+        &args.options.graphical.render.fonts,
+        render_format,
+        args.options.graphical.css_file.as_deref(),
+    )?;
+    let common = resolve_native_common(
+        args.options.graphical,
+        args.operation,
+        runtime_policy,
+        resources,
+        working_directory(facts)?,
+        #[cfg(feature = "native-fonts")]
+        font_context,
+    )?;
+
+    Ok(ResolvedBatchRender {
+        input,
+        output_root: output_dir,
+        output,
+        common,
+        #[cfg(feature = "parallel-markdown")]
+        jobs,
+    })
+}
+
+#[cfg(feature = "svg")]
+pub(super) fn normalize_mmdc(
+    args: MmdcArgs,
+    facts: &InvocationFacts,
+) -> Result<ResolvedMmdcRender, CliError> {
+    let resources = resolve_resource_policy(args.resources.clone())?;
+    let warn_on_implicit_stdin = args.input_file.is_none();
+    let warn_on_implicit_output_format =
+        args.output.as_deref() == Some(Path::new("-")) && args.output_format.is_none();
+    // Preserve mmdc's implicit official `default` theme. Native theme selection is intentionally
+    // not part of this compatibility surface.
+    let parse = SourceCliArgs {
+        suppress_errors: false,
+        config_file: args.parse.config_file.clone(),
+        runtime: args.parse.runtime.clone(),
+    };
+    let theme = args.parse.theme.unwrap_or_default();
+    let runtime_policy = resolve_render_runtime_policy(&parse, args.quiet)?;
+    let render = RenderCliArgs {
+        #[cfg(feature = "native-fonts")]
+        fonts: args.render.fonts.clone(),
+        math_renderer: args.render.math_renderer,
+        container_width: Some(args.render.container_width),
+        container_height: Some(args.render.container_height),
+        svg_id: args.render.svg_id.clone(),
+        hand_drawn_seed: args.render.hand_drawn_seed,
+    };
+
+    let input = match args.input_file.as_deref() {
+        Some(path) if path == Path::new("-") => ResolvedInput::Stdin,
+        None => ResolvedInput::Stdin,
+        Some(path) => ResolvedInput::File(path.to_path_buf()),
+    };
+    let format = infer_mmdc_format(args.output.as_deref(), args.output_format)?;
+    let output_path = args
+        .output
+        .clone()
+        .unwrap_or_else(|| default_mmdc_output(&input, format));
+    validate_mmdc_output_path(&output_path)?;
+    let destination = if output_path == Path::new("-") {
+        ResolvedDestination::Stdout
+    } else {
+        ResolvedDestination::File(output_path)
+    };
+    let markdown_input = input.file().is_some_and(is_strict_markdown_path);
+    #[cfg(not(feature = "markdown"))]
+    if markdown_input {
+        return Err(CliError::InvalidInput(
+            "mmdc Markdown input requires the `markdown` feature".to_string(),
+        ));
+    }
+    #[cfg(feature = "markdown")]
+    let workflow = if markdown_input {
+        ResolvedWorkflow::MarkdownBatch
+    } else {
+        ResolvedWorkflow::Single
+    };
+    let markdown_output = match &destination {
+        ResolvedDestination::File(path) => is_strict_markdown_path(path),
+        _ => false,
+    };
+    if markdown_output && !markdown_input {
+        return Err(CliError::InvalidInput(
+            "mmdc Markdown output requires a .md or .markdown input".to_string(),
+        ));
+    }
+    #[cfg(feature = "markdown")]
+    if !markdown_input && args.artefacts.is_some() {
+        return Err(CliError::InvalidInput(
+            "Markdown batch options require Markdown input".to_string(),
+        ));
+    }
+    #[cfg(feature = "markdown")]
+    if matches!(workflow, ResolvedWorkflow::MarkdownBatch)
+        && matches!(destination, ResolvedDestination::Stdout)
+    {
+        return Err(CliError::InvalidInput(
+            "mmdc cannot write Markdown output to stdout".to_string(),
+        ));
+    }
+    validate_mmdc_output_options(format, &args)?;
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    validate_binary_stdout(format, &destination, facts)?;
+    let output_is_stdout = matches!(destination, ResolvedDestination::Stdout);
+    let output = resolved_mmdc_output(format, destination, &args)?;
+    #[cfg(feature = "native-fonts")]
+    let font_context =
+        resolve_mermaid_font_context(&render.fonts, format, args.css_file.as_deref())?;
+    #[cfg(feature = "parallel-markdown")]
+    let jobs = if markdown_input {
+        resolve_parallel_jobs(args.jobs, &resources)?
+    } else {
+        1
+    };
+    let common = ResolvedRenderCommon {
+        cwd: working_directory(facts)?.to_path_buf(),
+        operation_timeout: args.operation.timeout_ms.map(Duration::from_millis),
+        parse: resolve_parse_options(parse, Some(theme.as_str().to_owned()), runtime_policy),
+        theme: NativeThemeCliArgs::default(),
+        render: resolve_render_options(
+            render,
+            #[cfg(feature = "native-fonts")]
+            font_context,
+        ),
+        resources,
+        mmdc_background: Some(
+            args.background_color
+                .clone()
+                .unwrap_or_else(|| "white".to_string()),
+        ),
+        css_file: args.css_file.clone(),
+        quiet: args.quiet || output_is_stdout,
+        #[cfg(feature = "icons")]
+        icons: ResolvedIconSources {
+            packages: args.icons.icon_packs.clone(),
+            named_sources: args.icons.icon_packs_names_and_urls.clone(),
+            #[cfg(feature = "network-icons")]
+            allow_network: args.icons.allow_network,
+            #[cfg(feature = "network-icons")]
+            allow_private_network: args.icons.allow_private_network,
+        },
+    };
+    let compatibility = MmdcCompatibilityInputs {
+        puppeteer_config_file: args.puppeteer_config_file.clone(),
+        #[cfg(feature = "markdown")]
+        artefacts: args.artefacts.clone(),
+    };
+
+    Ok(ResolvedMmdcRender {
+        #[cfg(feature = "markdown")]
+        workflow,
+        input,
+        output,
+        common,
+        compatibility,
+        warn_on_implicit_stdin,
+        warn_on_implicit_output_format,
+        #[cfg(feature = "parallel-markdown")]
+        jobs,
+    })
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+fn resolve_input_kind(
+    requested: Option<RenderInputKind>,
+    input: &ResolvedInput,
+) -> RenderInputKind {
+    requested.unwrap_or_else(|| {
+        if input
+            .file()
+            .and_then(Path::extension)
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+        {
+            #[cfg(feature = "svg")]
+            {
+                return RenderInputKind::Svg;
+            }
+        }
+        RenderInputKind::Mermaid
+    })
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+pub(super) fn infer_native_format(
+    output: Option<&Path>,
+    requested: Option<RenderFormat>,
+) -> Result<RenderFormat, CliError> {
+    use clap::ValueEnum;
+
+    let Some(path) = output else {
+        return Ok(requested.unwrap_or_default());
+    };
+    let extension = path.extension();
+    // ASCII and Unicode share the default filename extension .txt.
+    if let Some(format) = requested
+        && extension.is_some_and(|extension| extension.eq_ignore_ascii_case(format.extension()))
+    {
+        return Ok(format);
+    }
+    let inferred = extension
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+        .and_then(crate::cli::render_format_spec);
+    match (requested, inferred) {
+        (Some(requested), Some(inferred)) if inferred.compiled() != Some(requested) => {
+            let value = requested
+                .to_possible_value()
+                .expect("render format has a CLI value");
+            Err(CliError::InvalidInput(format!(
+                "--format {} conflicts with output path {}. Use a .{} file for this format.",
+                value.get_name(),
+                crate::error::safe_path(path),
+                requested.extension()
+            )))
+        }
+        (Some(requested), _) => Ok(requested),
+        (None, Some(inferred)) => inferred.compiled().ok_or_else(|| {
+            CliError::InvalidInput(format!(
+                "cannot infer a compiled output format from {}: `{}` output is unavailable because this binary was built without the `{}` feature",
+                crate::error::safe_path(path),
+                inferred.canonical,
+                inferred.feature
+            ))
+        }),
+        (None, None) if extension.is_some() => Err(CliError::InvalidInput(format!(
+            "cannot infer a compiled output format from {}",
+            crate::error::safe_path(path)
+        ))),
+        (None, None) => Ok(RenderFormat::default()),
+    }
+}
+
+#[cfg(feature = "svg")]
+fn infer_mmdc_format(
+    output: Option<&Path>,
+    requested: Option<MmdcOutputFormat>,
+) -> Result<RenderFormat, CliError> {
+    if let Some(requested) = requested {
+        return Ok(match requested {
+            MmdcOutputFormat::Svg => RenderFormat::Svg,
+            #[cfg(feature = "png")]
+            MmdcOutputFormat::Png => RenderFormat::Png,
+            #[cfg(feature = "pdf")]
+            MmdcOutputFormat::Pdf => RenderFormat::Pdf,
+        });
+    }
+    let Some(output) = output.filter(|output| *output != Path::new("-")) else {
+        return Ok(RenderFormat::Svg);
+    };
+    let Some(extension) = output.extension().and_then(OsStr::to_str) else {
+        return Err(invalid_mmdc_output_extension(output));
+    };
+    match extension {
+        "md" | "markdown" | "svg" => Ok(RenderFormat::Svg),
+        #[cfg(feature = "png")]
+        "png" => Ok(RenderFormat::Png),
+        #[cfg(feature = "pdf")]
+        "pdf" => Ok(RenderFormat::Pdf),
+        _ => Err(invalid_mmdc_output_extension(output)),
+    }
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+fn resolve_single_destination(
+    output: Option<PathBuf>,
+    input: &ResolvedInput,
+    format: RenderFormat,
+) -> ResolvedDestination {
+    match output {
+        Some(path) if path == Path::new("-") => ResolvedDestination::Stdout,
+        Some(path) => ResolvedDestination::File(path),
+        None => match input.file() {
+            Some(path) => ResolvedDestination::File(path.with_extension(format.extension())),
+            None => ResolvedDestination::Stdout,
+        },
+    }
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+fn validate_binary_stdout(
+    format: RenderFormat,
+    destination: &ResolvedDestination,
+    facts: &InvocationFacts,
+) -> Result<(), CliError> {
+    if facts.stdout_is_terminal
+        && matches!(destination, ResolvedDestination::Stdout)
+        && format.requires_svg_encoding()
+    {
+        return Err(CliError::InvalidInput(format!(
+            "cannot write binary {} output to a terminal; use --output <file> or redirect stdout",
+            format.extension()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+fn resolved_native_output(
+    format: RenderFormat,
+    destination: ResolvedDestination,
+    options: &NativeRenderOptions,
+    facts: &InvocationFacts,
+) -> Result<ResolvedOutput, CliError> {
+    #[cfg(not(feature = "ascii"))]
+    let _ = facts;
+    match format {
+        #[cfg(feature = "ascii")]
+        RenderFormat::Ascii | RenderFormat::Unicode => {
+            let defaults = TextOutputCliArgs::default();
+            let text = options.text.as_ref().unwrap_or(&defaults);
+            let mut resources = merman::ascii::AsciiResourcePolicy::default();
+            if let Some(max_grid_cells) = text.ascii_max_grid_cells {
+                resources
+                    .apply_limit(
+                        merman::ascii::AsciiResourceLimitId::MaxGridCells,
+                        max_grid_cells,
+                    )
+                    .map_err(|error| {
+                        CliError::InvalidInput(format!("invalid ASCII resource limit: {error}"))
+                    })?;
+            }
+            let viewport = resolve_text_viewport_options(text)?;
+            let render_options = resolve_text_output_options(format, text, &destination, facts)?;
+            Ok(ResolvedOutput::Text(Box::new(ResolvedTextOutput {
+                destination,
+                options: render_options,
+                resources,
+                viewport,
+                report: text.ascii_report,
+            })))
+        }
+        #[cfg(feature = "svg")]
+        graphical_format => {
+            resolved_graphical_output(graphical_format, destination, &options.graphical)
+        }
+    }
+}
+
+#[cfg(feature = "svg")]
+fn resolved_graphical_output(
+    format: RenderFormat,
+    destination: ResolvedDestination,
+    options: &crate::cli::GraphicalRenderCliArgs,
+) -> Result<ResolvedOutput, CliError> {
+    let output = match format {
+        RenderFormat::Svg => ResolvedOutput::Svg {
+            destination,
+            pipeline: options.svg_pipeline,
+        },
+        #[cfg(feature = "ascii")]
+        RenderFormat::Ascii | RenderFormat::Unicode => {
+            unreachable!("graphical output cannot use a text format")
+        }
+        #[cfg(feature = "png")]
+        RenderFormat::Png => ResolvedOutput::Png {
+            destination,
+            raster: resolve_raster_options(&options.raster)?,
+            embedded_images: resolve_embedded_image_options(&options.embedded_images),
+        },
+        #[cfg(feature = "jpeg")]
+        RenderFormat::Jpeg => ResolvedOutput::Jpeg {
+            destination,
+            raster: resolve_raster_options(&options.raster)?,
+            embedded_images: resolve_embedded_image_options(&options.embedded_images),
+        },
+        #[cfg(feature = "pdf")]
+        RenderFormat::Pdf => ResolvedOutput::Pdf {
+            destination,
+            options: resolve_pdf_options(&options.pdf),
+            embedded_images: resolve_embedded_image_options(&options.embedded_images),
+            mmdc_fit_width_px: None,
+        },
+    };
+    Ok(output)
+}
+
+#[cfg(feature = "ascii")]
+pub(super) fn resolve_text_output_options(
+    format: RenderFormat,
+    args: &TextOutputCliArgs,
+    destination: &ResolvedDestination,
+    facts: &InvocationFacts,
+) -> Result<merman::ascii::AsciiRenderOptions, CliError> {
+    let mut options = match format {
+        RenderFormat::Ascii => merman::ascii::AsciiRenderOptions::ascii(),
+        RenderFormat::Unicode => merman::ascii::AsciiRenderOptions::unicode(),
+        #[cfg(feature = "svg")]
+        _ => unreachable!("text options are resolved only for text output"),
+    };
+    options.layout_profile = resolve_text_layout_profile(args);
+    options.graph_presentation = match args.ascii_graph_presentation {
+        TextGraphPresentation::Strict => merman::ascii::AsciiGraphPresentation::Strict,
+        TextGraphPresentation::Adaptive => merman::ascii::AsciiGraphPresentation::Adaptive,
+    };
+    options.graph_routing_space = match args.ascii_graph_routing_space {
+        TextGraphRoutingSpace::Expand => merman::ascii::AsciiGraphRoutingSpace::Expand,
+        TextGraphRoutingSpace::Fixed => merman::ascii::AsciiGraphRoutingSpace::Fixed,
+    };
+    if let Some(charset) = args.ascii_charset {
+        options.charset = match charset {
+            TextCharset::Ascii => merman::ascii::AsciiCharset::Ascii,
+            TextCharset::Unicode => merman::ascii::AsciiCharset::Unicode,
+        };
+    }
+    if let Some(profile) = args.ascii_width_profile {
+        options.terminal_width_profile = match profile {
+            TextWidthProfile::Unicode => merman::ascii::TerminalWidthProfile::Unicode,
+            TextWidthProfile::Cjk => merman::ascii::TerminalWidthProfile::Cjk,
+        };
+    }
+    if let Some(padding) = args.ascii_node_padding {
+        options = options.with_node_padding(padding);
+    }
+    if let Some(padding) = args.ascii_node_padding_x {
+        options = options.with_node_padding_x(padding);
+    }
+    if let Some(padding) = args.ascii_node_padding_y {
+        options = options.with_node_padding_y(padding);
+    }
+    if let Some(padding) = args.ascii_graph_padding_x {
+        options = options.with_graph_padding_x(padding);
+    }
+    if let Some(padding) = args.ascii_graph_padding_y {
+        options = options.with_graph_padding_y(padding);
+    }
+    if let Some(width) = args.ascii_flowchart_wrap_width {
+        options = options.with_flowchart_node_label_wrap_width(width);
+    }
+    if let Some(direction) = args.ascii_direction {
+        options.default_direction = match direction {
+            TextDirection::LeftRight => merman::ascii::AsciiDirection::LeftRight,
+            TextDirection::TopDown => merman::ascii::AsciiDirection::TopDown,
+        };
+    }
+    options.color_mode = resolve_text_color_mode(args, destination, facts)?;
+    options.sequence_mirror_actors = args.sequence_mirror_actors;
+    if let Some(height) = args.xychart_vertical_plot_height {
+        options.xychart_vertical_plot_height = height;
+    }
+    if let Some(width) = args.xychart_category_band_width {
+        options.xychart_category_band_width = width;
+    }
+    if let Some(width) = args.xychart_horizontal_plot_width {
+        options.xychart_horizontal_plot_width = width;
+    }
+    options
+        .validate()
+        .map_err(|error| CliError::InvalidInput(format!("invalid ASCII options: {error}")))?;
+    Ok(options)
+}
+
+#[cfg(feature = "ascii")]
+fn resolve_text_color_mode(
+    args: &TextOutputCliArgs,
+    destination: &ResolvedDestination,
+    facts: &InvocationFacts,
+) -> Result<merman::ascii::AsciiColorMode, CliError> {
+    if args.ascii_report {
+        return match args.ascii_color {
+            None | Some(TextColorMode::Plain | TextColorMode::Auto) => {
+                Ok(merman::ascii::AsciiColorMode::Plain)
+            }
+            Some(
+                TextColorMode::Ansi16
+                | TextColorMode::Ansi256
+                | TextColorMode::Truecolor
+                | TextColorMode::Html,
+            ) => Err(CliError::AsciiReportRequiresPlain),
+        };
+    }
+
+    let color_mode = match args.ascii_color.unwrap_or(TextColorMode::Plain) {
+        TextColorMode::Auto => resolve_auto_text_color(facts, destination),
+        explicit => explicit,
+    };
+    Ok(match color_mode {
+        TextColorMode::Plain => merman::ascii::AsciiColorMode::Plain,
+        TextColorMode::Ansi16 => merman::ascii::AsciiColorMode::Ansi16,
+        TextColorMode::Ansi256 => merman::ascii::AsciiColorMode::Ansi256,
+        TextColorMode::Truecolor => merman::ascii::AsciiColorMode::TrueColor,
+        TextColorMode::Html => merman::ascii::AsciiColorMode::Html,
+        TextColorMode::Auto => unreachable!("automatic text color is resolved above"),
+    })
+}
+
+#[cfg(feature = "ascii")]
+pub(super) fn resolve_text_viewport_options(
+    args: &TextOutputCliArgs,
+) -> Result<merman::ascii::AsciiViewportPolicy, CliError> {
+    let overflow = match args.ascii_overflow {
+        crate::cli::TextOverflowPolicy::Allow => merman::ascii::OverflowPolicy::Allow,
+        crate::cli::TextOverflowPolicy::Fallback => merman::ascii::OverflowPolicy::Fallback,
+        crate::cli::TextOverflowPolicy::Error => merman::ascii::OverflowPolicy::Error,
+    };
+    let mut viewport = merman::ascii::AsciiViewportPolicy::default().overflow(overflow);
+    if let Some(max_width) = args.ascii_max_width {
+        viewport = viewport.max_width(max_width);
+    }
+    if args.ascii_trim_trailing_spaces {
+        viewport = viewport.trim(merman::ascii::AsciiTrimPolicy::TrimTrailingSpaces);
+    }
+    viewport
+        .validate()
+        .map_err(|error| CliError::InvalidInput(format!("invalid ASCII viewport: {error}")))?;
+    Ok(viewport)
+}
+
+#[cfg(feature = "ascii")]
+fn resolve_text_layout_profile(args: &TextOutputCliArgs) -> merman::ascii::AsciiLayoutProfile {
+    match args.ascii_layout_profile {
+        TextLayoutProfile::Canonical => merman::ascii::AsciiLayoutProfile::Canonical,
+        TextLayoutProfile::Compact => merman::ascii::AsciiLayoutProfile::Compact,
+        TextLayoutProfile::Auto => merman::ascii::AsciiLayoutProfile::Auto,
+    }
+}
+
+#[cfg(feature = "ascii")]
+pub(super) fn resolve_auto_text_color(
+    facts: &InvocationFacts,
+    destination: &ResolvedDestination,
+) -> crate::cli::TextColorMode {
+    use crate::cli::TextColorMode;
+
+    if facts.color.no_color {
+        return TextColorMode::Plain;
+    }
+
+    let colorterm = facts
+        .color
+        .colorterm
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let term = facts
+        .color
+        .term
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let truecolor = colorterm.contains("truecolor") || colorterm.contains("24bit");
+
+    if facts.color.force_color {
+        return if truecolor {
+            TextColorMode::Truecolor
+        } else {
+            TextColorMode::Ansi256
+        };
+    }
+
+    if !matches!(destination, ResolvedDestination::Stdout) || !facts.stdout_is_terminal {
+        return TextColorMode::Plain;
+    }
+
+    if truecolor {
+        TextColorMode::Truecolor
+    } else if term.contains("256color") {
+        TextColorMode::Ansi256
+    } else if !term.is_empty() && term != "dumb" {
+        TextColorMode::Ansi16
+    } else {
+        TextColorMode::Plain
+    }
+}
+
+#[cfg(feature = "svg")]
+fn resolved_mmdc_output(
+    format: RenderFormat,
+    destination: ResolvedDestination,
+    args: &MmdcArgs,
+) -> Result<ResolvedOutput, CliError> {
+    let output = match format {
+        RenderFormat::Svg => ResolvedOutput::Svg {
+            destination,
+            pipeline: args.svg_pipeline,
+        },
+        #[cfg(feature = "ascii")]
+        RenderFormat::Ascii | RenderFormat::Unicode => unreachable!("mmdc has no text output"),
+        #[cfg(feature = "png")]
+        RenderFormat::Png => ResolvedOutput::Png {
+            destination,
+            raster: resolve_raster_options(&args.raster)?,
+            embedded_images: resolve_embedded_image_options(&args.embedded_images),
+        },
+        #[cfg(feature = "jpeg")]
+        RenderFormat::Jpeg => unreachable!("mmdc has no JPEG output"),
+        #[cfg(feature = "pdf")]
+        RenderFormat::Pdf => ResolvedOutput::Pdf {
+            destination,
+            options: resolve_pdf_options(&args.pdf),
+            embedded_images: resolve_embedded_image_options(&args.embedded_images),
+            mmdc_fit_width_px: resolve_mmdc_pdf_fit_width(args)?,
+        },
+    };
+    Ok(output)
+}
+
+#[cfg(feature = "pdf")]
+fn resolve_mmdc_pdf_fit_width(args: &MmdcArgs) -> Result<Option<f32>, CliError> {
+    if !args.pdf_fit {
+        return Ok(None);
+    }
+    let width = args.render.container_width as f32;
+    if !(width.is_finite() && width > 0.0) {
+        return Err(CliError::InvalidInput(
+            "PDF viewport width is outside the supported numeric range".to_string(),
+        ));
+    }
+    Ok(Some(width))
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+fn resolve_native_common(
+    options: crate::cli::GraphicalRenderCliArgs,
+    operation: crate::cli::OperationCliArgs,
+    runtime_policy: RuntimePolicy,
+    resources: ResolvedResourcePolicy,
+    cwd: &Path,
+    #[cfg(feature = "native-fonts")] font_context: ResolvedFontContext,
+) -> Result<ResolvedRenderCommon, CliError> {
+    let crate::cli::GraphicalRenderCliArgs {
+        #[cfg(feature = "svg")]
+        css_file,
+        #[cfg(feature = "svg")]
+        quiet,
+        #[cfg(feature = "icons")]
+        icons,
+        parse,
+        theme,
+        #[cfg(feature = "svg")]
+        render,
+        ..
+    } = options;
+    if theme.appearance.is_some()
+        && !matches!(
+            &theme.theme,
+            Some(crate::theme::ThemeInput::Preset(_) | crate::theme::ThemeInput::Document(_))
+        )
+    {
+        return Err(CliError::InvalidInput(
+            "--appearance requires --theme with a Merman preset or Theme v2 JSON document"
+                .to_owned(),
+        ));
+    }
+    crate::theme::validate_bare_document_name(&theme, cwd)?;
+    let mut parse = resolve_parse_options(parse, None, runtime_policy);
+    if let Some(crate::theme::ThemeInput::Mermaid(id)) = &theme.theme {
+        parse.theme = Some((*id).to_owned());
+        parse.theme_precedence = Some(theme.theme_precedence);
+    }
+    Ok(ResolvedRenderCommon {
+        cwd: cwd.to_path_buf(),
+        operation_timeout: operation.timeout_ms.map(Duration::from_millis),
+        parse,
+        theme,
+        #[cfg(feature = "svg")]
+        render: resolve_render_options(
+            render,
+            #[cfg(feature = "native-fonts")]
+            font_context,
+        ),
+        resources,
+        #[cfg(feature = "svg")]
+        mmdc_background: None,
+        #[cfg(feature = "svg")]
+        css_file,
+        #[cfg(feature = "svg")]
+        quiet,
+        #[cfg(feature = "icons")]
+        icons: ResolvedIconSources {
+            packages: icons.icon_packs,
+            named_sources: icons.icon_packs_names_and_urls,
+            #[cfg(feature = "network-icons")]
+            allow_network: icons.allow_network,
+            #[cfg(feature = "network-icons")]
+            allow_private_network: icons.allow_private_network,
+        },
+    })
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+pub(super) fn resolve_parse_options(
+    args: SourceCliArgs,
+    theme: Option<String>,
+    runtime_policy: RuntimePolicy,
+) -> ResolvedParseOptions {
+    ResolvedParseOptions {
+        suppress_errors: args.suppress_errors,
+        config_file: args.config_file,
+        theme,
+        theme_precedence: None,
+        runtime: ResolvedRuntimeOptions { runtime_policy },
+    }
+}
+
+#[cfg(feature = "svg")]
+pub(super) fn resolve_render_options(
+    args: RenderCliArgs,
+    #[cfg(feature = "native-fonts")] font_context: ResolvedFontContext,
+) -> ResolvedRenderOptions {
+    ResolvedRenderOptions {
+        #[cfg(feature = "layout-shoal")]
+        preview_frame_in: None,
+        #[cfg(feature = "layout-shoal")]
+        preview_frame_out: None,
+        #[cfg(feature = "native-fonts")]
+        fonts: args.fonts,
+        #[cfg(feature = "native-fonts")]
+        font_context,
+        math_renderer: args.math_renderer,
+        adaptation: merman::svg::LayoutAdaptation::None,
+        container_width: args.container_width,
+        container_height: args.container_height,
+        svg_id: args.svg_id,
+        hand_drawn_seed: args.hand_drawn_seed,
+    }
+}
+
+#[cfg(feature = "native-fonts")]
+fn resolve_render_font_context(
+    args: &crate::cli::FontCliArgs,
+    format: RenderFormat,
+    css_file: Option<&Path>,
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))] raw_svg: bool,
+) -> Result<ResolvedFontContext, CliError> {
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    if raw_svg {
+        use crate::cli::FontSystemKind;
+
+        if args.max_measurements.is_some() {
+            return Err(CliError::InvalidInput(
+                "--font-max-measurements requires native Mermaid text measurement; raw SVG is not relaid out".to_owned(),
+            ));
+        }
+        if args.measurement.is_some() {
+            return Err(CliError::InvalidInput(
+                "--font-measurement is only supported for Mermaid input; raw SVG is not relaid out"
+                    .to_owned(),
+            ));
+        }
+        let use_system = args.system.map_or_else(
+            || args.sources.is_empty(),
+            |mode| mode != FontSystemKind::Off,
+        );
+        return Ok(ResolvedFontContext::RawSvg { use_system });
+    }
+    resolve_mermaid_font_context(args, format, css_file)
+}
+
+#[cfg(feature = "native-fonts")]
+pub(crate) fn resolve_mermaid_font_context(
+    args: &crate::cli::FontCliArgs,
+    format: RenderFormat,
+    css_file: Option<&Path>,
+) -> Result<ResolvedFontContext, CliError> {
+    use crate::cli::{FontMeasurementKind, FontSystemKind};
+
+    #[cfg(feature = "ascii")]
+    if format.is_text() {
+        return if args == &crate::cli::FontCliArgs::default() {
+            Ok(ResolvedFontContext::None)
+        } else {
+            Err(CliError::InvalidInput(
+                "native font options require SVG, PNG, JPEG, or PDF output".to_string(),
+            ))
+        };
+    }
+
+    let svg_output = format == RenderFormat::Svg;
+    let explicit = !args.sources.is_empty();
+    let requested_system = args.system.filter(|kind| *kind != FontSystemKind::Off);
+    let native_requested = args.measurement == Some(FontMeasurementKind::Native)
+        || (!svg_output && args.measurement.is_none() && cfg!(feature = "system-fonts"));
+    if args.max_measurements.is_some()
+        && (args.measurement == Some(FontMeasurementKind::Deterministic)
+            || !(explicit || native_requested || requested_system.is_some()))
+    {
+        return Err(CliError::InvalidInput(
+            "--font-max-measurements requires native text measurement; provide --font-file or --font-dir, or select --font-measurement native".to_owned(),
+        ));
+    }
+    if explicit && args.measurement == Some(FontMeasurementKind::Deterministic) {
+        return Err(CliError::InvalidInput(
+            "explicit fonts cannot be combined with --font-measurement deterministic for Mermaid input".to_string(),
+        ));
+    }
+    if args.measurement == Some(FontMeasurementKind::Deterministic) {
+        if let Some(kind) = requested_system {
+            return Err(CliError::InvalidInput(format!(
+                "--font-system {} conflicts with --font-measurement deterministic; omit --font-system to retain the compatibility measurement path",
+                kind.name(),
+            )));
+        }
+        if !svg_output && args.system == Some(FontSystemKind::Off) {
+            return Err(CliError::InvalidInput(
+                "--font-system off requires explicit fonts for encoded output; provide --font-file or --font-dir".to_string(),
+            ));
+        }
+    } else {
+        let use_system = requested_system.is_some()
+            || (!explicit
+                && native_requested
+                && args.system != Some(FontSystemKind::Off)
+                && cfg!(feature = "system-fonts"));
+        if use_system && !cfg!(feature = "system-fonts") {
+            return Err(CliError::InvalidInput(
+                "missing capability: system-fonts; this CLI build cannot discover system fonts; provide --font-file or --font-dir".to_string(),
+            ));
+        }
+        if explicit || use_system {
+            if css_file.is_some() {
+                return Err(CliError::InvalidInput(
+                    "native text measurement does not support --css-file (post-layout styling); configure typography through Mermaid configuration, or use --font-measurement deterministic without font sources".to_string(),
+                ));
+            }
+            return Ok(ResolvedFontContext::Mermaid { use_system });
+        }
+        if args.system == Some(FontSystemKind::Off) && (!svg_output || native_requested) {
+            return Err(CliError::InvalidInput(
+                "--font-system off leaves no fonts for native measurement or encoded painting; provide --font-file or --font-dir, or use --font-measurement deterministic for Mermaid SVG output".to_string(),
+            ));
+        }
+        if native_requested {
+            return Err(CliError::InvalidInput(
+                "missing capability: system-fonts; --font-measurement native requires --font-file or --font-dir in this CLI build".to_string(),
+            ));
+        }
+    }
+    if args.max_bytes.is_some() && !svg_output {
+        return Err(CliError::InvalidInput(
+            "--font-max-bytes requires a native font context for encoded output. Use --font-system on or --font-file PATH and omit --font-measurement deterministic.".to_owned(),
+        ));
+    }
+    Ok(ResolvedFontContext::None)
+}
+
+#[cfg(any(feature = "png", feature = "jpeg"))]
+fn resolve_raster_options(args: &RasterCliArgs) -> Result<ResolvedRasterOptions, CliError> {
+    if args.raster_unbounded
+        && (args.raster_max_width.is_some()
+            || args.raster_max_height.is_some()
+            || args.raster_max_pixels.is_some())
+    {
+        return Err(CliError::InvalidInput(
+            "--raster-unbounded cannot be combined with --raster-max-* limits".to_string(),
+        ));
+    }
+    Ok(ResolvedRasterOptions {
+        scale: args.scale.unwrap_or(1.0),
+        fit_width: args.raster_fit_width,
+        fit_height: args.raster_fit_height,
+        max_width: args.raster_max_width,
+        max_height: args.raster_max_height,
+        max_pixels: args.raster_max_pixels,
+        unbounded: args.raster_unbounded,
+    })
+}
+
+#[cfg(feature = "pdf")]
+const fn resolve_pdf_options(args: &PdfCliArgs) -> ResolvedPdfOptions {
+    ResolvedPdfOptions {
+        filter_scale: args.filter_scale,
+        max_filter_image_pixels: args.max_filter_image_pixels,
+        filter_images_unbounded: args.filter_images_unbounded,
+    }
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+const fn resolve_embedded_image_options(
+    args: &EmbeddedImageCliArgs,
+) -> ResolvedEmbeddedImageOptions {
+    ResolvedEmbeddedImageOptions {
+        max_bytes_per_image: args.max_image_bytes,
+        max_total_bytes: args.max_total_bytes,
+        max_pixels_per_image: args.max_image_pixels,
+        max_total_pixels: args.max_total_pixels,
+        unbounded: args.embedded_images_unbounded,
+    }
+}
+
+#[cfg(feature = "svg")]
+fn validate_mmdc_output_options(format: RenderFormat, args: &MmdcArgs) -> Result<(), CliError> {
+    if args.svg_pipeline.is_some() && format != RenderFormat::Svg {
+        return Err(CliError::InvalidInput(
+            "--svg-pipeline is only valid with SVG output".to_string(),
+        ));
+    }
+
+    #[cfg(feature = "png")]
+    {
+        let custom_raster_limits = args.raster.raster_fit_width.is_some()
+            || args.raster.raster_fit_height.is_some()
+            || args.raster.raster_max_width.is_some()
+            || args.raster.raster_max_height.is_some()
+            || args.raster.raster_max_pixels.is_some()
+            || args.raster.raster_unbounded;
+        if custom_raster_limits && format != RenderFormat::Png {
+            return Err(CliError::InvalidInput(
+                "Merman raster limit options require PNG output".to_string(),
+            ));
+        }
+    }
+
+    #[cfg(feature = "pdf")]
+    {
+        let pdf_is_configured = args.pdf.filter_scale.is_some()
+            || args.pdf.max_filter_image_pixels.is_some()
+            || args.pdf.filter_images_unbounded;
+        if pdf_is_configured && format != RenderFormat::Pdf {
+            return Err(CliError::InvalidInput(
+                "Merman PDF options require PDF output".to_string(),
+            ));
+        }
+    }
+
+    #[cfg(any(feature = "png", feature = "pdf"))]
+    {
+        let embedded_is_configured = embedded_image_options_are_configured(&args.embedded_images);
+        if embedded_is_configured && !format.requires_svg_encoding() {
+            return Err(CliError::InvalidInput(
+                "embedded-image options require PNG or PDF output".to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+fn embedded_image_options_are_configured(args: &EmbeddedImageCliArgs) -> bool {
+    args.max_image_bytes.is_some()
+        || args.max_total_bytes.is_some()
+        || args.max_image_pixels.is_some()
+        || args.max_total_pixels.is_some()
+        || args.embedded_images_unbounded
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+fn validate_native_output_options(
+    format: RenderFormat,
+    options: &NativeRenderOptions,
+) -> Result<(), CliError> {
+    validate_graphical_output_options(format, &options.graphical)?;
+
+    #[cfg(feature = "ascii")]
+    if options.text.is_some() && !format.is_text() {
+        return Err(CliError::InvalidInput(
+            "text output options require --format ascii or --format unicode".to_string(),
+        ));
+    }
+
+    Ok(())
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+fn validate_graphical_output_options(
+    format: RenderFormat,
+    options: &crate::cli::GraphicalRenderCliArgs,
+) -> Result<(), CliError> {
+    #[cfg(not(feature = "svg"))]
+    let _ = options;
+
+    #[cfg(any(feature = "png", feature = "jpeg"))]
+    {
+        let raster_is_configured = options.raster.scale.is_some()
+            || options.raster.raster_fit_width.is_some()
+            || options.raster.raster_fit_height.is_some()
+            || options.raster.raster_max_width.is_some()
+            || options.raster.raster_max_height.is_some()
+            || options.raster.raster_max_pixels.is_some()
+            || options.raster.raster_unbounded;
+        let raster_format = match format {
+            #[cfg(feature = "png")]
+            RenderFormat::Png => true,
+            #[cfg(feature = "jpeg")]
+            RenderFormat::Jpeg => true,
+            _ => false,
+        };
+        if raster_is_configured && !raster_format {
+            return Err(CliError::InvalidInput(
+                "raster options require --format png or --format jpg".to_string(),
+            ));
+        }
+    }
+
+    #[cfg(feature = "pdf")]
+    {
+        let pdf_is_configured = options.pdf.filter_scale.is_some()
+            || options.pdf.max_filter_image_pixels.is_some()
+            || options.pdf.filter_images_unbounded;
+        if pdf_is_configured && format != RenderFormat::Pdf {
+            return Err(CliError::InvalidInput(format!(
+                "--pdf-filter-scale and other PDF options are not valid with --format {}",
+                format.extension()
+            )));
+        }
+    }
+
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    {
+        let embedded_is_configured =
+            embedded_image_options_are_configured(&options.embedded_images);
+        if embedded_is_configured && !format.requires_svg_encoding() {
+            return Err(CliError::InvalidInput(
+                "embedded-image options require PNG, JPEG, or PDF output".to_string(),
+            ));
+        }
+    }
+
+    #[cfg(feature = "svg")]
+    if options.svg_pipeline.is_some() && format != RenderFormat::Svg {
+        return Err(CliError::InvalidInput(
+            "--svg-pipeline is only valid with --format svg".to_string(),
+        ));
+    }
+
+    #[cfg(feature = "ascii")]
+    if format.is_text() {
+        #[cfg(feature = "svg")]
+        if options.theme.background.is_some() {
+            return Err(CliError::InvalidInput(
+                "--background requires SVG-based output".to_string(),
+            ));
+        }
+        #[cfg(feature = "svg")]
+        if options.css_file.is_some() {
+            return Err(CliError::InvalidInput(
+                "--css-file requires SVG-based output".to_string(),
+            ));
+        }
+        #[cfg(feature = "svg")]
+        if options.render.math_renderer.is_some()
+            || options.render.container_width.is_some()
+            || options.render.container_height.is_some()
+            || options.render.svg_id.is_some()
+            || options.render.hand_drawn_seed.is_some()
+        {
+            return Err(CliError::InvalidInput(
+                "SVG renderer options are not valid with text output".to_string(),
+            ));
+        }
+        #[cfg(feature = "icons")]
+        if !options.icons.icon_packs.is_empty()
+            || !options.icons.icon_packs_names_and_urls.is_empty()
+            || {
+                #[cfg(feature = "network-icons")]
+                {
+                    options.icons.allow_network || options.icons.allow_private_network
+                }
+                #[cfg(not(feature = "network-icons"))]
+                {
+                    false
+                }
+            }
+        {
+            return Err(CliError::InvalidInput(
+                "icon packs are not valid with text output".to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+fn validate_raw_svg_options(options: &crate::cli::GraphicalRenderCliArgs) -> Result<(), CliError> {
+    if options.parse.suppress_errors
+        || options.parse.config_file.is_some()
+        || runtime_options_are_configured(&options.parse.runtime)
+    {
+        return Err(CliError::InvalidInput(
+            "Mermaid parsing, configuration, and runtime options are not valid with SVG input"
+                .to_string(),
+        ));
+    }
+    if options.theme.theme.is_some()
+        || options.theme.appearance.is_some()
+        || options.theme.theme_precedence != merman::theme::ThemePrecedence::Host
+        || options.render.math_renderer.is_some()
+        || options.render.container_width.is_some()
+        || options.render.container_height.is_some()
+        || options.render.svg_id.is_some()
+        || options.render.hand_drawn_seed.is_some()
+    {
+        return Err(CliError::InvalidInput(
+            "Mermaid renderer options are not valid with SVG input".to_string(),
+        ));
+    }
+    #[cfg(feature = "icons")]
+    if !options.icons.icon_packs.is_empty()
+        || !options.icons.icon_packs_names_and_urls.is_empty()
+        || {
+            #[cfg(feature = "network-icons")]
+            {
+                options.icons.allow_network || options.icons.allow_private_network
+            }
+            #[cfg(not(feature = "network-icons"))]
+            {
+                false
+            }
+        }
+    {
+        return Err(CliError::InvalidInput(
+            "icon packs are not valid with SVG input".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+pub(super) fn validate_theme_stdin(
+    input: &ResolvedInput,
+    theme: &NativeThemeCliArgs,
+) -> Result<(), CliError> {
+    if matches!(input, ResolvedInput::Stdin)
+        && matches!(
+            theme.theme,
+            Some(crate::theme::ThemeInput::Document(ResolvedInput::Stdin))
+        )
+    {
+        return Err(CliError::InvalidInput(
+            "--theme - and the diagram or Markdown input cannot both read from stdin".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+pub(super) fn runtime_options_are_configured(options: &RuntimeCliArgs) -> bool {
+    *options != RuntimeCliArgs::default()
+}
+
+#[cfg(feature = "svg")]
+fn is_strict_markdown_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| matches!(extension, "md" | "markdown"))
+}
+
+#[cfg(feature = "svg")]
+fn validate_mmdc_output_path(path: &Path) -> Result<(), CliError> {
+    if path == Path::new("-") {
+        return Ok(());
+    }
+    let Some(extension) = path.extension().and_then(OsStr::to_str) else {
+        return Err(invalid_mmdc_output_extension(path));
+    };
+    if matches!(extension, "md" | "markdown" | "svg") {
+        return Ok(());
+    }
+    #[cfg(feature = "png")]
+    if extension == "png" {
+        return Ok(());
+    }
+    #[cfg(feature = "pdf")]
+    if extension == "pdf" {
+        return Ok(());
+    }
+    Err(invalid_mmdc_output_extension(path))
+}
+
+#[cfg(feature = "svg")]
+fn invalid_mmdc_output_extension(path: &Path) -> CliError {
+    if let Some(format) = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+        .and_then(crate::cli::native_only_render_format)
+    {
+        if format.compiled().is_some() {
+            return CliError::InvalidInput(format!(
+                "`mmdc` does not support .{} output; use `merman-cli render -f {} ...`",
+                format.canonical, format.canonical
+            ));
+        }
+        return CliError::InvalidInput(format!(
+            "`mmdc` does not support .{} output, and native `{}` output is unavailable because this binary was built without the `{}` feature",
+            format.canonical, format.canonical, format.feature
+        ));
+    }
+    CliError::InvalidInput(
+        "Output file must end with .md, .markdown, or a compiled SVG/PNG/PDF extension".to_string(),
+    )
+}
+
+#[cfg(feature = "svg")]
+fn default_mmdc_output(input: &ResolvedInput, format: RenderFormat) -> PathBuf {
+    match input.file() {
+        Some(path) => PathBuf::from(format!("{}.{}", path.to_string_lossy(), format.extension())),
+        None => PathBuf::from(format!("out.{}", format.extension())),
+    }
+}
+
+#[cfg(feature = "parallel-markdown")]
+fn resolve_parallel_jobs(
+    requested: Option<usize>,
+    resources: &ResolvedResourcePolicy,
+) -> Result<usize, CliError> {
+    let batch = resources.batch();
+    let jobs = requested.unwrap_or(batch.default_jobs);
+    if jobs > batch.max_jobs {
+        return Err(CliError::InvalidInput(format!(
+            "--jobs {jobs} exceeds the resolved maximum of {} for the {} profile",
+            batch.max_jobs,
+            resources.profile()
+        )));
+    }
+    Ok(jobs)
+}

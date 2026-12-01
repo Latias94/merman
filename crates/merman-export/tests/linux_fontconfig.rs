@@ -1,16 +1,16 @@
-#![cfg(all(target_os = "linux", feature = "platform-system-font-query"))]
+#![cfg(all(target_os = "linux", feature = "experimental-system-font-query"))]
 
-use merman::OperationControl;
-use merman::svg::export::{
-    NativeFontContext, NativeFontError, NativeFontLimits, NativeFontOptions,
+use merman_export::{
+    NativeFontContext, NativeFontError, NativeFontLimits, NativeFontOptions, usvg,
 };
+use merman_model::OperationControl;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../merman-export/tests/fonts")
+        .join("tests/fonts")
         .join(name)
 }
 

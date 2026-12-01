@@ -18,6 +18,7 @@ impl InputLimit {
         }
     }
 
+    #[cfg(any(feature = "svg", feature = "ascii"))]
     pub(crate) const fn with_profile(
         mut self,
         profile: merman::model::resources::ResourceProfile,

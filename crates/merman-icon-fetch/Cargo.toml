@@ -1,0 +1,27 @@
+[package]
+name = "merman-icon-fetch"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "SSRF-hardened remote icon pack fetcher and DNS/IP validator for Merman."
+documentation = "https://docs.rs/merman-icon-fetch"
+readme = "README.md"
+keywords = ["mermaid", "icons", "http", "ssrf", "security"]
+categories = ["network-programming", "web-programming::http-client"]
+
+[features]
+default = []
+
+[dependencies]
+hickory-resolver.workspace = true
+merman-model.workspace = true
+reqwest.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+url.workspace = true
+
+[dev-dependencies]
+merman-model = { workspace = true, features = ["operation-deadlines"] }

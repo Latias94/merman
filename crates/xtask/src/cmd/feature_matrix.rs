@@ -33,6 +33,8 @@ const EMPTY_DEFAULT_PACKAGES: &[&str] = &[
     "merman-editor-core",
     "merman-export",
     "merman-ffi",
+    "merman-fs-tx",
+    "merman-icon-fetch",
     "merman-lsp",
     "merman-model",
     "merman-markup",

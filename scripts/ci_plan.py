@@ -140,6 +140,16 @@ _CRATE_SPECS: tuple[_CrateSpec, ...] = (
         lanes=frozenset({"feature_matrix", "host_matrix"}),
     ),
     _CrateSpec(
+        "crates/merman-fs-tx/",
+        frozenset({"cli", "core", "hygiene"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/merman-icon-fetch/",
+        frozenset({"cli", "core", "hygiene"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
         "crates/merman-ffi/",
         frozenset({"core", "fuzz", "hygiene", "platform"}),
         lanes=frozenset({"feature_matrix", "host_matrix"}),

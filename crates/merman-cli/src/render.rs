@@ -1,5 +1,7 @@
 mod admission;
 mod execute;
+#[cfg(feature = "native-fonts")]
+mod fonts;
 #[cfg(feature = "icons")]
 mod icons;
 #[cfg(feature = "markdown")]

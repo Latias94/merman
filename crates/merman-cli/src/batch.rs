@@ -7,8 +7,8 @@ use crate::markdown::{
 use crate::output::{AcquiredTransaction, PublicationGuards};
 use crate::render::{MarkdownRenderContext, render_markdown_charts};
 use crate::resources::{ByteLedgerKind, CheckedBytes, CountLedgerKind, ResolvedResourcePolicy};
-use crate::runtime::{ExecutionContext, SharedWriter};
-use crate::transaction::{
+use crate::runtime::{RunContext, SharedWriter};
+use merman_fs_tx::engine::{
     ArtifactNamespace, GenerationDialect, GenerationManifest, GenerationOwner, RelativeTarget,
     StageSlot, StagingTransaction, TargetGeneration, TransactionEntryPlan, TransactionPlan,
     TransactionRole,
@@ -120,10 +120,7 @@ impl ValidatedPreviousGeneration {
     }
 }
 
-pub(crate) fn execute(
-    prepared: PreparedBatch,
-    context: &mut ExecutionContext,
-) -> Result<(), CliError> {
+pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Result<(), CliError> {
     let PreparedBatch {
         dialect,
         source,
@@ -163,8 +160,7 @@ pub(crate) fn execute(
             false,
             matches!(dialect, BatchDialect::Mmdc11_16_0),
             &control,
-            #[cfg(feature = "network-icons")]
-            context.network.as_mut(),
+            &mut context.network,
         )?;
         Some(renderer)
     };
@@ -234,6 +230,7 @@ pub(crate) fn execute(
 
     let urls = std::mem::take(&mut requested.urls);
     if let Err(error) = crate::operation::checkpoint(&control, merman::OperationPhase::Layout) {
+        drop(artifact_slots);
         drop(manifest_slot);
         drop(document_slot);
         return abort_staging(context, staging, error);
@@ -582,7 +579,7 @@ fn read_previous_manifest(
             .map(Some)
             .map_err(Into::into),
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(crate::transaction::TransactionError::Operational {
+        Err(source) => Err(merman_fs_tx::engine::TransactionError::Operational {
             operation: "inspect generation manifest",
             path: path.to_path_buf(),
             source,
@@ -596,7 +593,7 @@ fn validate_previous_generation(
     approved: &ApprovedLayout,
 ) -> Result<ValidatedPreviousGeneration, CliError> {
     if !manifest.owner().has_same_subject_as(&approved.owner) {
-        return Err(crate::transaction::TransactionError::InvalidState {
+        return Err(merman_fs_tx::engine::TransactionError::InvalidState {
             evidence: approved.manifest_path.clone(),
             reason:
                 "generation manifest belongs to a different Markdown dialect, owner, or managed output"
@@ -605,7 +602,7 @@ fn validate_previous_generation(
         .into());
     }
     if manifest.document() != approved.document.as_ref().map(|document| &document.target) {
-        return Err(crate::transaction::TransactionError::InvalidState {
+        return Err(merman_fs_tx::engine::TransactionError::InvalidState {
             evidence: approved.manifest_path.clone(),
             reason: "generation manifest belongs to a different Markdown document".to_string(),
         }
@@ -615,7 +612,7 @@ fn validate_previous_generation(
     match approved.owner.dialect() {
         GenerationDialect::NativeBatchV1 => {
             let previous_namespace = manifest.owner().namespace().ok_or_else(|| {
-                crate::transaction::TransactionError::InvalidState {
+                merman_fs_tx::engine::TransactionError::InvalidState {
                     evidence: approved.manifest_path.clone(),
                     reason: "native generation manifest is missing its artifact namespace"
                         .to_string(),
@@ -631,7 +628,7 @@ fn validate_previous_generation(
                     NATIVE_MANAGED_ARTIFACT_EXTENSIONS.contains(&extension)
                 })
             {
-                return Err(crate::transaction::TransactionError::InvalidState {
+                return Err(merman_fs_tx::engine::TransactionError::InvalidState {
                     evidence: approved.manifest_path.clone(),
                     reason: "generation manifest contains an unsupported native artifact namespace"
                         .to_string(),
@@ -643,7 +640,7 @@ fn validate_previous_generation(
             })
         }
         GenerationDialect::Mmdc11_16_0 => Ok(ValidatedPreviousGeneration::Strict),
-        GenerationDialect::RustdocV1 => Err(crate::transaction::TransactionError::InvalidState {
+        GenerationDialect::RustdocV1 => Err(merman_fs_tx::engine::TransactionError::InvalidState {
             evidence: approved.manifest_path.clone(),
             reason: "Markdown manifest cannot use the Rustdoc transaction dialect".to_string(),
         }
@@ -724,7 +721,7 @@ fn stage_generation_metadata(
         charge_staged_bytes(staged_bytes, rewritten_len)?;
         let rewritten =
             markdown::replace_known_charts_with_images(source, charts, images, rewritten_len);
-        document_slot.write_bytes_controlled(rewritten.as_bytes(), control)?;
+        crate::output::write_stage_slot_controlled(document_slot, rewritten.as_bytes(), control)?;
     }
     Ok(())
 }
@@ -736,7 +733,7 @@ fn charge_and_stage(
     control: &merman::OperationControl,
 ) -> Result<(), CliError> {
     charge_staged_bytes(staged_bytes, bytes.len())?;
-    slot.write_bytes_controlled(bytes, control)?;
+    crate::output::write_stage_slot_controlled(slot, bytes, control)?;
     Ok(())
 }
 
@@ -751,7 +748,7 @@ fn charge_staged_bytes(staged_bytes: &Mutex<CheckedBytes>, bytes: usize) -> Resu
 }
 
 fn abort_staging(
-    context: &mut ExecutionContext,
+    context: &mut RunContext,
     staging: StagingTransaction,
     error: CliError,
 ) -> Result<(), CliError> {

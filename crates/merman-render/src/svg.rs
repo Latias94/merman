@@ -32,6 +32,7 @@ pub use icon_registry::{
 };
 pub use merman_render_core::svg_fallback::foreign_object_label_fallback_svg_text;
 pub use merman_render_core::svg_output::SvgOutputProfile;
+pub use merman_render_core::svg_xml::extract_svg_root_metadata;
 #[cfg(all(
     feature = "diagram-architecture",
     any(feature = "layout-cytoscape", feature = "layout-shoal")

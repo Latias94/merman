@@ -1,20 +1,11 @@
-mod support;
+use super::support;
+use super::support::repo_root;
 
 use assert_cmd::prelude::*;
 use png::ColorType;
 use std::fs;
 use std::io::{Cursor, Read};
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-
-fn repo_root() -> PathBuf {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("expected crates/<name> layout")
-        .to_path_buf()
-}
 
 #[test]
 fn png_canvas_uses_export_policy_instead_of_svg_css() {

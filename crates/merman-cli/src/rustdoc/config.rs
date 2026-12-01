@@ -1,6 +1,7 @@
 use crate::error::{CliError, FileOperation, safe_path};
 use crate::input::{InputLimit, InputReadError, ObservedSize, read_utf8_controlled};
 use crate::resources::{ByteLedgerKind, CliResourceLimitId, ResolvedResourcePolicy};
+use merman_fs_tx::same_file;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
@@ -440,19 +441,7 @@ pub(super) fn is_portable_fragment_id(id: &str) -> bool {
     {
         return false;
     }
-    let stem = id.split('.').next().expect("an identifier is non-empty");
-    !is_reserved_windows_stem(stem)
-}
-
-fn is_reserved_windows_stem(stem: &str) -> bool {
-    let upper = stem.to_ascii_uppercase();
-    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || upper
-            .strip_prefix("COM")
-            .or_else(|| upper.strip_prefix("LPT"))
-            .is_some_and(|suffix| {
-                matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
-            })
+    !merman_fs_tx::is_windows_reserved_device_name(id)
 }
 
 fn validate_source_path(
@@ -526,8 +515,7 @@ pub(super) fn validate_portable_logical_path(path: &str) -> Result<(), String> {
                 "component {component:?} must not end with a dot or space"
             ));
         }
-        let stem = component.split('.').next().unwrap_or(component);
-        if is_reserved_windows_stem(stem) {
+        if merman_fs_tx::is_windows_reserved_device_name(component) {
             return Err(format!(
                 "component {component:?} names a reserved Windows device"
             ));
@@ -878,9 +866,7 @@ fn acquire_text_with_scope(
 
 fn controlled_acquisition_error(error: InputReadError) -> CliError {
     match error {
-        InputReadError::Cancelled(cancelled) => {
-            CliError::Render(merman::RenderError::Cancelled(cancelled))
-        }
+        InputReadError::Cancelled(cancelled) => CliError::cancelled(cancelled),
         error => CliError::auxiliary_input(error),
     }
 }

@@ -634,3 +634,183 @@ pub fn resolve_xml_reference_value(reference: &BytesRef<'_>) -> std::result::Res
 pub fn xml_validation_error(message: impl Into<String>) -> Error {
     Error::svg_postprocess(XML_VALIDATION_PASS, message)
 }
+
+/// Extracts the first root `<title>` and `<desc>` child text content from an SVG document.
+///
+/// Stops scanning as soon as both root metadata elements have been found. Returns `(None, None)`
+/// if the document is not a single well-formed root XML element.
+#[must_use]
+pub fn extract_svg_root_metadata(svg: &str) -> (Option<String>, Option<String>) {
+    let [title, desc] = read_svg_root_metadata(svg).unwrap_or_default();
+    (title, desc)
+}
+
+fn read_svg_root_metadata(svg: &str) -> Option<[Option<String>; 2]> {
+    use quick_xml::name::Namespace;
+
+    let mut reader = NsReader::from_str(svg);
+    reader.config_mut().enable_all_checks(true);
+    let mut metadata = [None, None];
+    let mut active = None;
+    let mut content = String::new();
+    let mut depth = 0usize;
+    let mut root_seen = false;
+    let mut finished_early = false;
+
+    loop {
+        let (namespace, event) = reader.read_resolved_event().ok()?;
+        let opens = matches!(&event, Event::Start(_));
+        match event {
+            Event::Start(element) | Event::Empty(element) => {
+                let namespace = Option::<Namespace<'_>>::try_from(namespace).ok()?;
+                if depth == 0 && std::mem::replace(&mut root_seen, true) {
+                    return None;
+                }
+                if depth == 1 && namespace.is_none_or(|ns| ns.0 == SVG_NAMESPACE) {
+                    let slot = match element.local_name().as_ref() {
+                        "title" => Some(0),
+                        "desc" => Some(1),
+                        _ => None,
+                    };
+                    if let Some(slot) = slot.filter(|&slot| metadata[slot].is_none()) {
+                        if opens {
+                            active = Some(slot);
+                        } else {
+                            metadata[slot] = Some(String::new());
+                            if metadata[0].is_some() && metadata[1].is_some() {
+                                finished_early = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                depth += usize::from(opens);
+            }
+            Event::End(_) => {
+                depth = depth.checked_sub(1)?;
+                if depth == 1
+                    && let Some(slot) = active.take()
+                {
+                    metadata[slot] = Some(std::mem::take(&mut content));
+                    if metadata[0].is_some() && metadata[1].is_some() {
+                        finished_early = true;
+                        break;
+                    }
+                }
+            }
+            Event::Text(text) if active.is_some() => content.push_str(&text.xml10_content()),
+            Event::CData(text) if active.is_some() => content.push_str(&text.xml10_content()),
+            Event::GeneralRef(reference) if active.is_some() => {
+                if let Some(character) = reference.resolve_char_ref().ok()? {
+                    content.push(character);
+                } else {
+                    content.push_str(resolve_xml_entity(reference.as_ref())?);
+                }
+            }
+            Event::Text(text) if depth == 0 => {
+                if !text
+                    .as_ref()
+                    .as_bytes()
+                    .iter()
+                    .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+                {
+                    return None;
+                }
+            }
+            Event::CData(_) | Event::GeneralRef(_) if depth == 0 => return None,
+            Event::DocType(_) => return None,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+
+    if !root_seen || (!finished_early && depth != 0) {
+        return None;
+    }
+    Some(metadata.map(|text| {
+        let text = text?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            None
+        } else if trimmed.len() == text.len() {
+            Some(text)
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }))
+}
+
+#[cfg(test)]
+mod root_metadata_tests {
+    use super::extract_svg_root_metadata;
+
+    #[test]
+    fn decodes_xml_text_content_once() {
+        let svg = concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg">"#,
+            "<title>Title &#34;quoted&#34; &amp; &#x5B;one&#x5D;</title>",
+            "<desc>Before <![CDATA[[raw] & literal]]><tspan> &#65;</tspan> &amp;lt;</desc>",
+            "</svg>",
+        );
+
+        assert_eq!(
+            extract_svg_root_metadata(svg),
+            (
+                Some("Title \"quoted\" & [one]".to_string()),
+                Some("Before [raw] & literal A &lt;".to_string()),
+            )
+        );
+    }
+
+    #[test]
+    fn reads_namespaced_root_children() {
+        let svg = concat!(
+            r#"<svg:svg xmlns:svg="http://www.w3.org/2000/svg" xmlns:html="http://www.w3.org/1999/xhtml">"#,
+            "<svg:title>SVG title</svg:title>",
+            "<html:desc>HTML description</html:desc>",
+            "<svg:g><svg:desc>Nested description</svg:desc></svg:g>",
+            "<svg:desc>SVG description</svg:desc>",
+            "</svg:svg>",
+        );
+
+        assert_eq!(
+            extract_svg_root_metadata(svg),
+            (
+                Some("SVG title".to_string()),
+                Some("SVG description".to_string()),
+            )
+        );
+    }
+
+    #[test]
+    fn ignores_comments_cdata_and_nested_descriptions() {
+        let svg = concat!(
+            "<!-- <title>Comment title</title><desc>Comment description</desc> -->",
+            r#"<svg xmlns="http://www.w3.org/2000/svg">"#,
+            "<title>Root title</title>",
+            "<style><![CDATA[/* <desc>CSS description</desc> */]]></style>",
+            "<g><desc>Nested description</desc></g>",
+            "<desc>Root description</desc>",
+            "</svg>",
+        );
+
+        assert_eq!(
+            extract_svg_root_metadata(svg),
+            (
+                Some("Root title".to_string()),
+                Some("Root description".to_string()),
+            )
+        );
+    }
+
+    #[test]
+    fn does_not_promote_descendant_accessibility_to_the_root() {
+        let svg = concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><g>"#,
+            "<title>Node title</title><desc>Node description</desc>",
+            "</g></svg>",
+        );
+
+        assert_eq!(extract_svg_root_metadata(svg), (None, None));
+    }
+}

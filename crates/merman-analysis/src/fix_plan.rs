@@ -1,4 +1,9 @@
-use merman_analysis::{AnalysisDiagnostic, DiagnosticFixEdit};
+//! Deterministic diagnostic fix cataloging, conflict detection, and source application.
+//!
+//! Shared between `merman-cli` and editor/LSP integrations so fix identifiers, canonical edit
+//! ordering, conflict rules, and byte-slice application stay identical across every surface.
+
+use crate::{AnalysisDiagnostic, DiagnosticFixEdit};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -7,18 +12,20 @@ use std::str::FromStr;
 const FIX_ID_PREFIX: &str = "mfix-v1:";
 const FIX_ID_DOMAIN: &[u8] = b"merman-cli/fix-id/v1\0";
 
+/// Stable, content-addressed identifier for a canonical diagnostic fix edit set.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct FixId(String);
+pub struct FixId(String);
 
 impl FixId {
-    #[cfg(test)]
-    pub(crate) fn as_str(&self) -> &str {
+    /// Returns the string representation (`mfix-v1:<64 lowercase hex chars>`).
+    #[must_use]
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 
     fn from_edits(edits: &[CanonicalEdit]) -> Self {
         let mut hasher = Sha256::new();
-        // This framing is part of the CLI contract. Keep it independent of serializers and
+        // This framing is part of the public fix contract. Keep it independent of serializers and
         // diagnostic metadata so titles, rule origins, and payload ordering cannot change an ID.
         hasher.update(FIX_ID_DOMAIN);
         hash_usize(&mut hasher, edits.len());
@@ -64,20 +71,35 @@ impl FromStr for FixId {
     }
 }
 
+/// Error returned when parsing a [`FixId`] fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("fix id must use the form `mfix-v1:<64 lowercase hexadecimal characters>`")]
-pub(crate) struct FixIdParseError;
+pub struct FixIdParseError;
 
+/// Validated byte-range replacement within a UTF-8 source document.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct CanonicalEdit {
+pub struct CanonicalEdit {
     start: usize,
     end: usize,
     replacement: String,
 }
 
 impl CanonicalEdit {
-    #[cfg(test)]
-    pub(crate) fn replacement(&self) -> &str {
+    /// Start byte offset (inclusive).
+    #[must_use]
+    pub const fn start(&self) -> usize {
+        self.start
+    }
+
+    /// End byte offset (exclusive).
+    #[must_use]
+    pub const fn end(&self) -> usize {
+        self.end
+    }
+
+    /// Replacement text inserted for `start..end`.
+    #[must_use]
+    pub fn replacement(&self) -> &str {
         &self.replacement
     }
 
@@ -90,55 +112,89 @@ impl CanonicalEdit {
     }
 }
 
+/// Diagnostic provenance for a [`FixCandidate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FixOrigin {
+pub struct FixOrigin {
     diagnostic_index: usize,
     rule_id: String,
     titles: Vec<String>,
     preferred: bool,
 }
 
+impl FixOrigin {
+    /// Zero-based index of the originating diagnostic in the input slice.
+    #[must_use]
+    pub const fn diagnostic_index(&self) -> usize {
+        self.diagnostic_index
+    }
+
+    /// Originating analysis rule identifier.
+    #[must_use]
+    pub fn rule_id(&self) -> &str {
+        &self.rule_id
+    }
+
+    /// Deduplicated, sorted diagnostic fix titles contributing to this candidate.
+    #[must_use]
+    pub fn titles(&self) -> &[String] {
+        &self.titles
+    }
+
+    /// Whether any contributing fix on this diagnostic was marked preferred.
+    #[must_use]
+    pub const fn preferred(&self) -> bool {
+        self.preferred
+    }
+}
+
+/// Deduplicated fix candidate identified by its canonical edit set.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FixCandidate {
+pub struct FixCandidate {
     id: FixId,
     edits: Vec<CanonicalEdit>,
     origins: Vec<FixOrigin>,
 }
 
 impl FixCandidate {
-    #[cfg(test)]
-    pub(crate) fn id(&self) -> &FixId {
+    /// Content-addressed identifier for this candidate.
+    #[must_use]
+    pub fn id(&self) -> &FixId {
         &self.id
     }
 
-    #[cfg(test)]
-    pub(crate) fn edits(&self) -> &[CanonicalEdit] {
+    /// Canonical, non-overlapping edits applied by this candidate.
+    #[must_use]
+    pub fn edits(&self) -> &[CanonicalEdit] {
         &self.edits
     }
 
-    #[cfg(test)]
-    pub(crate) fn origins(&self) -> &[FixOrigin] {
+    /// Diagnostics that proposed this candidate.
+    #[must_use]
+    pub fn origins(&self) -> &[FixOrigin] {
         &self.origins
     }
 }
 
+/// Caller-supplied filter selecting which rules or exact fix IDs to plan.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct FixSelection {
-    pub(crate) rule_ids: BTreeSet<String>,
-    pub(crate) fix_ids: BTreeSet<FixId>,
+pub struct FixSelection {
+    pub rule_ids: BTreeSet<String>,
+    pub fix_ids: BTreeSet<FixId>,
 }
 
 impl FixSelection {
-    #[cfg(test)]
-    pub(crate) fn rules(rule_ids: impl IntoIterator<Item = String>) -> Self {
+    /// Selects default non-conflicting fixes restricted to `rule_ids`.
+    #[must_use]
+    pub fn rules(rule_ids: impl IntoIterator<Item = String>) -> Self {
         Self {
             rule_ids: rule_ids.into_iter().collect(),
             fix_ids: BTreeSet::new(),
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn exact(fix_ids: impl IntoIterator<Item = FixId>) -> Self {
+    /// Selects an exact set of fixes by [`FixId`].
+    #[must_use]
+    pub fn exact(fix_ids: impl IntoIterator<Item = FixId>) -> Self {
         Self {
             rule_ids: BTreeSet::new(),
             fix_ids: fix_ids.into_iter().collect(),
@@ -158,17 +214,16 @@ struct DiagnosticCandidate {
     preferred: bool,
 }
 
+/// Catalog of validated, deduplicated diagnostic fixes for one source document.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FixCatalog {
+pub struct FixCatalog {
     candidates: BTreeMap<FixId, FixCandidate>,
     diagnostics: Vec<DiagnosticChoice>,
 }
 
 impl FixCatalog {
-    pub(crate) fn build(
-        source: &str,
-        diagnostics: &[AnalysisDiagnostic],
-    ) -> Result<Self, FixPlanError> {
+    /// Builds a validated fix catalog from analysis diagnostics against `source`.
+    pub fn build(source: &str, diagnostics: &[AnalysisDiagnostic]) -> Result<Self, FixPlanError> {
         let mut candidates = BTreeMap::<FixId, FixCandidate>::new();
         let mut choices = Vec::new();
 
@@ -225,12 +280,13 @@ impl FixCatalog {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn candidates(&self) -> impl Iterator<Item = &FixCandidate> {
+    /// Iterates over all deduplicated candidates in stable [`FixId`] order.
+    pub fn candidates(&self) -> impl Iterator<Item = &FixCandidate> {
         self.candidates.values()
     }
 
-    pub(crate) fn plan(&self, selection: &FixSelection) -> Result<FixPlan, FixPlanError> {
+    /// Plans a non-conflicting set of fixes matching `selection`.
+    pub fn plan(&self, selection: &FixSelection) -> Result<FixPlan, FixPlanError> {
         if selection.fix_ids.is_empty() {
             Ok(self.plan_defaults(&selection.rule_ids))
         } else {
@@ -357,36 +413,43 @@ impl FixCatalog {
     }
 }
 
+/// Record of a candidate skipped during default planning because it overlapped an earlier choice.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SkippedFixConflict {
-    pub(crate) rule_id: String,
-    pub(crate) fix_id: FixId,
-    pub(crate) conflicting_fix_id: FixId,
+pub struct SkippedFixConflict {
+    pub rule_id: String,
+    pub fix_id: FixId,
+    pub conflicting_fix_id: FixId,
 }
 
+/// Deterministic, conflict-free plan of canonical edits ready to apply to source text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FixPlan {
+pub struct FixPlan {
     selected_fix_ids: Vec<FixId>,
     edits: Vec<CanonicalEdit>,
     skipped_conflicts: Vec<SkippedFixConflict>,
 }
 
 impl FixPlan {
-    #[cfg(test)]
-    pub(crate) fn selected_fix_ids(&self) -> &[FixId] {
+    /// Identifiers of fixes included in this plan.
+    #[must_use]
+    pub fn selected_fix_ids(&self) -> &[FixId] {
         &self.selected_fix_ids
     }
 
-    #[cfg(test)]
-    pub(crate) fn edits(&self) -> &[CanonicalEdit] {
+    /// Canonical, non-overlapping edits in ascending source order.
+    #[must_use]
+    pub fn edits(&self) -> &[CanonicalEdit] {
         &self.edits
     }
 
-    pub(crate) fn skipped_conflicts(&self) -> &[SkippedFixConflict] {
+    /// Candidates skipped during default planning due to conflicts.
+    #[must_use]
+    pub fn skipped_conflicts(&self) -> &[SkippedFixConflict] {
         &self.skipped_conflicts
     }
 
-    pub(crate) fn apply(&self, source: &str) -> Result<String, FixPlanError> {
+    /// Applies the planned edits to `source`, returning the rewritten document.
+    pub fn apply(&self, source: &str) -> Result<String, FixPlanError> {
         validate_canonical_edits(source, &self.edits).map_err(|reason| {
             FixPlanError::IncompatibleApplicationSource {
                 reason: reason.to_string(),
@@ -405,8 +468,9 @@ impl FixPlan {
     }
 }
 
+/// Errors produced while cataloging, planning, or applying diagnostic fixes.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum FixPlanError {
+pub enum FixPlanError {
     #[error("diagnostic `{rule_id}` fix `{title}` has no edits")]
     EmptyCandidate { rule_id: String, title: String },
     #[error(
@@ -461,7 +525,9 @@ pub(crate) enum FixPlanError {
 }
 
 impl FixPlanError {
-    pub(crate) const fn is_selection_error(&self) -> bool {
+    /// Reports whether the error was caused by caller selection rather than invalid diagnostics.
+    #[must_use]
+    pub const fn is_selection_error(&self) -> bool {
         matches!(
             self,
             Self::UnknownFix { .. }
@@ -635,9 +701,7 @@ const fn hex_digit(nibble: u8) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use merman_analysis::{
-        DiagnosticCategory, DiagnosticFix, DiagnosticSpan, LspRange, Utf16Position,
-    };
+    use crate::{DiagnosticCategory, DiagnosticFix, DiagnosticSpan, LspRange, Utf16Position};
 
     fn span(start: usize, end: usize) -> DiagnosticSpan {
         DiagnosticSpan {
@@ -811,11 +875,11 @@ mod tests {
 
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].origins().len(), 2);
-        assert_eq!(candidates[0].origins()[0].rule_id, "first-rule");
-        assert_eq!(candidates[0].origins()[0].titles, ["first title"]);
-        assert!(!candidates[0].origins()[0].preferred);
-        assert_eq!(candidates[0].origins()[1].rule_id, "second-rule");
-        assert_eq!(candidates[0].origins()[1].titles, ["second title"]);
+        assert_eq!(candidates[0].origins()[0].rule_id(), "first-rule");
+        assert_eq!(candidates[0].origins()[0].titles(), ["first title"]);
+        assert!(!candidates[0].origins()[0].preferred());
+        assert_eq!(candidates[0].origins()[1].rule_id(), "second-rule");
+        assert_eq!(candidates[0].origins()[1].titles(), ["second title"]);
         assert_eq!(
             candidates[0].id().as_str(),
             "mfix-v1:d12d33ff8f9a2c5b19bec239de711f8fa878100cde059545663c36269af866a2"
